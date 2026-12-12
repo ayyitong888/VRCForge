@@ -302,6 +302,9 @@ export function Composer({
     event.preventDefault();
     event.stopPropagation();
     setDragDepth(0);
+    // Desktop drops also arrive through Tauri with filesystem paths. Let that
+    // callback own the drop so the WebView copy cannot append the files twice.
+    if (hasTauriInternals()) return;
     onAttachFiles?.(event.dataTransfer.files);
   };
   useEffect(() => {
@@ -316,6 +319,7 @@ export function Composer({
         return;
       }
       const bounds = composerRef.current?.getBoundingClientRect();
+      const attachFiles = onAttachFilesRef.current;
       const ratio = window.devicePixelRatio || 1;
       const x = payload.position.x / ratio;
       const y = payload.position.y / ratio;
@@ -334,7 +338,7 @@ export function Composer({
           // The existing attachment pipeline reports metadata/read failures after this point.
         }
       }
-      if (!disposed && files.length) onAttachFilesRef.current?.(files);
+      if (!disposed && files.length) attachFiles?.(files);
     }).then((cleanup) => {
       if (disposed) cleanup();
       else unlisten = cleanup;

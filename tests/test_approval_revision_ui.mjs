@@ -13,6 +13,7 @@ const runtimeApi = read("src/lib/api/agent-runtime.ts");
 const history = read("src/lib/conversation-utils.ts");
 const scopedCard = read("src/components/approvals/scoped-pending-approval-card.tsx");
 const workspace = read("src/components/chat/chat-workspace.tsx");
+const inputDock = read("src/components/chat/chat-input-dock.tsx");
 const pendingStrip = read("src/components/approvals/pending-approvals-strip.tsx");
 const runtimeSidebar = read("src/features/runtime/runtime-sidebar.tsx");
 const inlineCard = read("src/components/chat/conversation-card.tsx");
@@ -57,7 +58,9 @@ assert.doesNotMatch(app, /activeView !== "chat" \|\| pendingApprovalPanelOpen/, 
 assert.match(app, /approvalPanel=\{pendingApprovalPanelOpen \? \(\s*<PendingApprovalsStrip/, "the project fallback belongs inside the chat-only right sidebar");
 assert.match(app, /onOpenPendingApprovals=\{\(\) => \{[\s\S]*?openPendingApprovalOwner\(target\)/, "the status row navigates to an exact owner first");
 assert.match(app, /pendingApprovalOwner\(item, activityOwners\)\?\.id === displayChat\.id/, "the bottom card only receives approvals for its exact owning chat");
-assert.match(workspace, /<ScopedPendingApprovalCard\s+approvals=\{scopedPendingApprovals\}/);
+assert.match(workspace, /<ChatInputDock\b/);
+assert.match(inputDock, /<ScopedPendingApprovalCard approvals=\{approvalBlocks\}/);
+assert.match(inputDock, /onModifyApproval=\{onModifyApproval\}/);
 assert.match(runtimeSidebar, /<RuntimePendingItems\b[^>]*onOpenSummary=\{onOpenPendingApprovals\}/);
 const rejectStart = hook.indexOf("async function rejectShell");
 const rejectEnd = hook.indexOf("function clearApprovalAction");

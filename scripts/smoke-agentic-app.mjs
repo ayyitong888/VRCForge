@@ -62,21 +62,28 @@ assertFile(path.join(frontendDir, "index.html"), "Frontend build output is missi
 assertFile(path.join(root, "src-tauri", "tauri.conf.json"), "Tauri config is missing.");
 assertSourceContract(
   path.join(root, "src", "components", "approvals", "scoped-pending-approval-card.tsx"),
-  ["allowFutureEligible", "allowFutureCategory", "data-scoped-pending-approval", "data-approval-composer-replacement"],
+  ["allowFutureEligible", "allowFutureCategory", "data-scoped-pending-approval"],
   "Scoped approval UI must expose the guarded once/future/reject actions.",
 );
 assertSourceContract(
-  path.join(root, "src", "components", "chat", "chat-workspace.tsx"),
+  path.join(root, "src", "components", "chat", "chat-input-dock.tsx"),
   [
-    "data-empty-chat-content",
-    "data-chat-history-scroll",
-    "data-chat-composer-dock",
-    "!approvalComposer ? composer(false) : null",
-    "approvalComposer || composer(true)",
-    "scopedPendingApprovals",
+    "pendingReplyQuestion",
+    "approvalBlocks",
     "ScopedPendingApprovalCard",
+    "submissionBlocked: !pendingReplyQuestion",
   ],
-  "Pending approvals must replace the bottom composer dock while conversation history stays visible.",
+  "Pending approvals and reply mode must be composed by the chat input dock.",
+);
+assertSourceContract(
+  path.join(root, "src", "components", "chat", "chat-workspace.tsx"),
+  ["data-empty-chat-content", "data-chat-composer-dock", "<ChatInputDock"],
+  "The existing workspace and composer dock must remain mounted around the extracted input owner.",
+);
+assertSourceContract(
+  path.join(root, "src", "components", "chat", "chat-history-viewport.tsx"),
+  ["data-chat-history-scroll"],
+  "The chat history scroll owner must remain present alongside the input extraction.",
 );
 assertSourceContract(
   path.join(root, "src", "App.tsx"),
@@ -225,7 +232,13 @@ try {
   });
   assert(attachmentTurn.status === 200, "Agent runtime should accept bounded file/image attachment payloads.");
   assert(attachmentTurn.json.attachments?.[0]?.payloadKind === "text", "Attachment payload kind should be preserved.");
-  assert(attachmentTurn.json.attachments?.[0]?.text === "hello smoke", "Text attachment payload should be preserved.");
+  const preview = attachmentTurn.json.attachments[0];
+  assert(preview.id === "smoke-att-1" && !("text" in preview), "The display receipt must carry attachment identity without the text payload.");
+  const runs = fs.readFileSync(path.join(artifactsDir, "dashboard", "agent_gateway", "runtime-runs.jsonl"), "utf8");
+  const turn = runs.trim().split(/\r?\n/).map(line => JSON.parse(line)).find(row =>
+    row.turnId === attachmentTurn.json.turnId && row.sessionId === attachmentTurn.json.sessionId && row.chatTurnFields?.attachments);
+  const stored = turn?.chatTurnFields.attachments[0];
+  assert(stored?.id === preview.id && stored.text === "hello smoke", "The original turn must retain the exact text attachment.");
   assert(attachmentTurn.json.plan.plannerFailure?.code === "provider_not_configured", "Attachments must not reactivate local planning.");
 
   const workspaceDiff = await requestJson(`${endpoint}/api/app/workspace/diff?root=${encodeURIComponent(root)}&includePatch=true`, "GET");

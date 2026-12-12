@@ -3,7 +3,7 @@ import { createGoalStatusAction } from "./features/goals/goal-actions";
 import { projectDiscoveryState } from "./lib/project-discovery-state";
 import { useDeepLinkNavigation } from "./app/navigation/use-deep-link-navigation";
 import { chatDeepLink, ChatLinkTitlesContext, OpenChatLinkContext } from "./lib/chat-deep-link";
-import { agentRelaySource, displayedUserMessageText, goalRunTrigger, isAgentRelayInput, replayInputIdentity } from "./lib/chat-relay-presentation";
+import { agentRelaySource, goalRunTrigger } from "./lib/chat-relay-presentation";
 import { conversationQuoteFromSelection, dismissConversationQuoteOnOutsidePointerDown } from "./lib/chat-selection-quote";
 import { hasRecentConnectorSelfTest } from "./lib/connector-verification";
 import { isTauri } from "@tauri-apps/api/core";
@@ -87,9 +87,10 @@ import type { AppUpdatePromptState, AppUpdateResult } from "./lib/api/app-update
 import { useCheckpointViews } from "./features/checkpoints/use-checkpoint-views";
 import { useChatRunController, type QueuedTurn } from "./hooks/use-chat-run-controller";
 import { useChatSessions } from "./hooks/use-chat-sessions";
+import { useMessageEdit } from "./hooks/use-message-edit";
 import { useComposerDraft } from "./hooks/use-composer-draft";
-import { chatInputPredictionOwner, clearInputPredictionCache, predictionTurnForChat } from "./hooks/use-chat-input-prediction";
-import { cancelOwnerPrediction, isCurrentPredictionGeneration, predictionActivityTime, releasePredictionEndpoint, scheduleInputPrediction } from "./lib/input-prediction-scheduler";
+import { clearInputPredictionCache } from "./hooks/use-chat-input-prediction";
+import { useComposerPrediction, usePredictionPreference } from "./hooks/use-composer-prediction";
 import { useConversationScroll } from "./hooks/use-conversation-scroll";
 import { useContextCompactionController } from "./hooks/use-context-compaction-controller";
 import { useDoctorWorkspace } from "./features/doctor/use-doctor-workspace";
@@ -120,8 +121,6 @@ import {
   loadAutomaticUpdateCheckEnabled,
   loadDeveloperOptionsEnabled,
   loadRunningEnterAction,
-  loadInputPredictionEnabled,
-  persistInputPredictionEnabled,
   persistAutomaticUpdateCheckEnabled,
   persistRunningEnterAction,
 } from "./lib/app-preferences";
@@ -141,24 +140,17 @@ import { isExternalRuntimeStream, markRuntimeStreamStopping } from "./lib/runtim
 import {
   buildChatHistory,
   buildChatContextUsage,
-  cloneChatAttachments,
   conversationItemText,
-  isRetryableConversationItem,
   pendingConversationRetry,
   latestAgentContextUsage,
-  latestConversationItemId,
-  MAX_FILES_PER_MESSAGE,
-  MAX_QUOTES_PER_MESSAGE,
-  messageAttachmentCounts,
-  selectedTextAttachment,
 } from "./lib/conversation-utils";
-import { ingestChatAttachment } from "./lib/attachment-ingest";
+import { useComposerAttachments } from "./hooks/use-composer-attachments";
 import { serializeChatAttachments } from "./lib/conversation-utils";
 import { resolveContextLimit } from "./lib/context-compaction";
 import { applyContextPressureReceipt } from "./lib/chat-compaction-state";
 import { thinkingTraceLabel } from "./lib/provider-ui";
 import { questionAnswerItem } from "./lib/question-answer";
-import type { ChatAttachment, ComposerAction, ComposerActionId, ContextUsage, ConversationItem } from "./lib/chat-types";
+import type { ComposerAction, ComposerActionId, ContextUsage, ConversationItem } from "./lib/chat-types";
 import { executionModeLabel, permissionVisualState } from "./lib/permission-ui";
 import { resolveComputerUseAccentHex } from "./lib/computer-use-visuals";
 import { normalizeProjectPathKey, projectKey, shortPath } from "./lib/project-path";
@@ -208,7 +200,6 @@ import {
   fetchAgentMemory,
   fetchAgentApprovals,
   fetchAgentQuestions,
-  fetchAgentTurnResponse,
   fetchSubAgent,
   fetchSubAgents,
   mergeSubAgent,
@@ -219,16 +210,6 @@ import {
   updateAdvancedSettings,
 } from "./lib/api";
 import { cn, formatCount } from "./lib/utils";
-
-type EditingMessageDraft = {
-  chatId: string;
-  itemId: string;
-  withdrawnRelay?: boolean;
-  priorInput: string;
-  priorAttachments: ChatAttachment[];
-  draftText: string;
-  draftAttachments: ChatAttachment[];
-};
 
 const STARTUP_BACKGROUND_REFRESH_DELAY_MS = 1200;
 const AsyncAppSidebar = lazy(() =>
@@ -299,7 +280,6 @@ export default function App() {
   const [reviewQuestionReveal, setReviewQuestionReveal] = useState<{ chatId: string; questionId: string } | null>(null);
   const [reviewTurnReveal, setReviewTurnReveal] = useState<{ chatId: string; clientTurnId?: string; turnId?: string } | null>(null);
   const [runningEnterAction, setRunningEnterAction] = useState(loadRunningEnterAction);
-  const [inputPredictionEnabled, setInputPredictionEnabled] = useState(loadInputPredictionEnabled);
   const [developerOptionsEnabled, setDeveloperOptionsEnabled] = useState(() => loadDeveloperOptionsEnabled());
   const actionErrorMessage = useCallback((key: string, cause: unknown, values?: Record<string, string>) => {
     if (developerOptionsEnabled) console.warn(key, cause);
@@ -354,13 +334,7 @@ export default function App() {
   const [subAgentActionBusyTaskIds, setSubAgentActionBusyTaskIds] = useState<Set<string>>(() => new Set());
   const [pendingQuestionReply, setPendingQuestionReply] = useState<{ chatId: string; questionId: string } | null>(null);
   const [dismissedQuestionIds, setDismissedQuestionIds] = useState<Set<string>>(() => new Set());
-  const [attachmentsLoading, setAttachmentsLoading] = useState(false);
-  const attachmentLoadsRef = useRef(0);
   const replySubmitInFlightRef = useRef(false);
-  const [editingMessage, setEditingMessage] = useState<EditingMessageDraft | null>(null);
-  const [savingMessageEdit, setSavingMessageEdit] = useState(false);
-  const messageEditSaveInFlightRef = useRef(false);
-  const messageEditSnapshotRef = useRef<{ draft: EditingMessageDraft | null; chatId: string; busy: boolean }>({ draft: null, chatId: "", busy: false });
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; text: string } | null>(null);
   const conversationEndRef = useRef<HTMLDivElement | null>(null);
   const conversationViewportRef = useRef<TranscriptViewportHandle>(null);
@@ -774,9 +748,6 @@ export default function App() {
     activeProjectPath && projectItems.some((project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(activeProjectPath)),
   );
   const settledQuestionContinuationKeysRef = useRef(new Set<string>());
-  useEffect(() => () => releasePredictionEndpoint(endpoint), [endpoint]);
-  const predictionStartedAt = useMemo(() => Date.now(), [endpoint]);
-  const onPredictionResumeRef = useRef<(event: RuntimeTurnEvent, chatId: string, liveReceipt: boolean) => void>();
   const deliverRuntimeTurnContinuation = useRuntimeTurnContinuationDelivery({
     endpoint,
     chatStorageReady,
@@ -786,7 +757,7 @@ export default function App() {
     appendToChat,
     updateChat,
     onContinuation: (event: RuntimeTurnEvent, ownerChat, liveReceipt) => {
-      onPredictionResumeRef.current?.(event, ownerChat.id, liveReceipt);
+      onPredictionResume(event, ownerChat.id, liveReceipt);
       if (event.continuationSource !== "question_answered") return;
       const questionId = event.clientTurnId?.match(/:question:([^:]+)(?::feedback:[1-9]\d*)?$/)?.[1];
       if (!questionId) return;
@@ -1075,41 +1046,6 @@ export default function App() {
     : undefined, [runtimeConnected, agentProgress, displayChat, runtimeRuns, selectedForegroundTurn?.clientTurnId]);
   const selectedCompaction = compacting && activeChat?.compaction?.status === "compacting";
   const sending = Boolean(selectedForegroundTurn || selectedCompaction || activeRuntimeCancelTarget);
-  const predictionChat = activeChat ?? displayChat;
-  const latestPredictionReply = useMemo(() => predictionChat && inputPredictionEnabled
-    ? predictionTurnForChat(endpoint, predictionChat, scopedAgentQuestions, pendingApprovalItems) : undefined,
-  [predictionChat, endpoint, inputPredictionEnabled, scopedAgentQuestions, pendingApprovalItems]);
-  const onForegroundPrediction = useRef<(chatId: string, sessionId: string, turnId: string, since: number) => void>();
-  const predictionOptions = {
-    endpoint,
-    owner: chatInputPredictionOwner(endpoint, activeChatId, predictionChat?.sessionId || ""),
-    provider: providerSnapshot.provider,
-    model: effectivePredictionModel,
-    reasoningEffort: predictionReasoningEffort,
-    eligible: inputPredictionEnabled && activeView === "chat" && runtimeConnected && providerConfigured
-      && Boolean(predictionChat?.sessionId) && !visibleQueued.length
-      && !attachmentsLoading && !pendingReplyQuestionId && !editingMessage,
-    busy: Boolean(activeChatPending || sending),
-    latestReply: latestPredictionReply,
-  };
-  onForegroundPrediction.current = (chatId, sessionId, turnId, since) => {
-    if (!inputPredictionEnabled || !runtimeConnected || !providerConfigured) return;
-    const chat = getChatById(chatId);
-    if (!chat || chat.sessionId !== sessionId || chat.compaction?.status === "compacting"
-      || queued.some(turn => turn.chatId === chatId) || pendingQuestionReply?.chatId === chatId
-      || editingMessage?.chatId === chatId || (activeChatId === chatId && attachmentLoadsRef.current)) return;
-    const owner = chatInputPredictionOwner(endpoint, chatId, sessionId);
-    if (since < predictionActivityTime(owner)) return;
-    const draft = composerDraft.store.read(`chat:${chatId}`);
-    if (draft.input || draft.attachments.length) return;
-    const turn = predictionTurnForChat(endpoint, chat, agentQuestions, agentApprovals ?? []);
-    if (turn?.turnId === turnId) scheduleInputPrediction({ ...predictionOptions, owner }, turn);
-  };
-  onPredictionResumeRef.current = (event, chatId, liveReceipt) => {
-    if (!event.sessionId || !event.turnId || event.dispatchStopped || event.continuationSource === "foreground_interrupted") return;
-    if (!liveReceipt && !(Date.parse(event.completedAt || "") >= predictionStartedAt)) return;
-    onForegroundPrediction.current?.(chatId, event.sessionId, event.turnId, Date.parse(event.startedAt || ""));
-  };
   const runtimeAwareChatSidebar = useMemo(() => {
     const visibleChatId = activeView === "chat" ? activeChatId : "";
     const activityByChat = new Map(chatSidebar.activityByChat);
@@ -1263,13 +1199,6 @@ export default function App() {
     externalConfirmationCount: externalMcpApprovalItems.length,
     pendingQuestionIds: questionReview.questionIds,
   });
-  useEffect(() => {
-    if (!editingMessage || editingMessage.chatId === activeChatId) {
-      return;
-    }
-    setEditingMessage(null);
-    setRuntimeNotice("");
-  }, [activeChatId, editingMessage, setRuntimeNotice]);
   const {
     openCheckpoints,
     loadCheckpoints,
@@ -1596,9 +1525,32 @@ export default function App() {
   const retryCandidateId = visibleActionIds.retry;
   const latestRetryableItemId = displayChat && retryCandidateId
     && !pendingConversationRetry(displayChat, retryCandidateId, activeSubAgentTasks, runtimeRuns) ? retryCandidateId : "";
-  const retryState = { chatId: activeChatId, busy: sending || compacting || visibleQueued.length > 0, runs: runtimeRuns };
-  const retryStateRef = useRef(retryState);
-  retryStateRef.current = retryState;
+  const { addComposerFiles, removeAttachment, addQuote, hasPendingFiles, validateMessageAttachmentCounts } = useComposerAttachments({
+    scope: composerDraft.scope, setAttachments, reserveAttachmentAppend, endpoint, developerOptionsEnabled,
+    activeChatId, ensureActiveChat, readComposerAttachments, showTransientFailure, actionErrorMessage,
+    replySessionId: pendingReplyQuestionId ? agentQuestions.find(q => q.questionId === pendingReplyQuestionId)?.sessionId : undefined,
+    cancelPrediction: () => cancelPrediction(),
+  });
+  const {
+    editingMessage, editConversationMessage, editPendingConversationTurn, cancelMessageEdit,
+    updateEditingMessageText, removeEditingMessageAttachment, saveMessageEdit, retryConversationItem, editSaveDisabledReason,
+  } = useMessageEdit({
+    endpoint, activeChatId, sending, compacting, hasQueue: visibleQueued.length > 0, runtimeRuns, subAgentTasks, providerSnapshot,
+    getChatById, readContextChat, loadCompleteChat, isChatRunActive, hasUnresolvedRuntimeState,
+    editQueuedTurn, runTurnNow, validateMessageAttachmentCounts, setInput, reserveAttachmentAppend,
+    setRuntimeNotice, setError, actionErrorMessage,
+  });
+  const { inputPredictionEnabled, onInputPredictionChange } = usePredictionPreference(endpoint);
+  const { predictionOptions, beginPredictionSubmission, cancelPrediction, onPredictionResume } = useComposerPrediction({
+    endpoint, activeChatId, chat: activeChat ?? displayChat, getChatById,
+    enabled: inputPredictionEnabled && runtimeConnected && providerConfigured,
+    visible: activeView === "chat", busy: Boolean(activeChatPending || sending),
+    provider: providerSnapshot.provider, model: effectivePredictionModel, reasoningEffort: predictionReasoningEffort,
+    scopedQuestions: scopedAgentQuestions, scopedApprovals: pendingApprovalItems, questions: agentQuestions, approvals: agentApprovals ?? [],
+    hasQueue: chatId => queued.some(turn => turn.chatId === chatId),
+    replyChatId: pendingQuestionReply?.chatId, editChatId: editingMessage?.chatId,
+    hasPendingFiles, readChatDraft: composerDraft.readChatDraft,
+  });
   const hasRunningSubAgents = subAgentTasks.some((task) =>
     ["queued", "running", "cancelling"].includes(task.status) || isParentDeliveryPending(task));
   const activeProjectName =
@@ -2143,246 +2095,6 @@ export default function App() {
     }
   }
 
-  messageEditSnapshotRef.current = {
-    draft: editingMessage,
-    chatId: activeChatId,
-    busy: isChatRunActive(activeChatId) || compacting || visibleQueued.length > 0
-      || Boolean(editingMessage && hasUnresolvedRuntimeState(editingMessage.chatId, getChatById(editingMessage.chatId)?.sessionId || "")),
-  };
-
-  async function editConversationMessage(itemId: string, withdrawnRelay = false) {
-    const chat = await readContextChat(activeChatId).catch(() => undefined);
-    if (!chat || messageEditSnapshotRef.current.chatId !== chat.id) {
-      return;
-    }
-    if (!withdrawnRelay && latestConversationItemId(chat.items, (item) => item.type === "user") !== itemId) {
-      setError(t("chat.latestMessageActionOnly", { defaultValue: "Only the latest message can be changed." }));
-      return;
-    }
-    const index = chat.items.findIndex((item) => item.id === itemId);
-    const item = index >= 0 ? chat.items[index] : null;
-    if (!item || item.type !== "user") {
-      return;
-    }
-    if (withdrawnRelay && (item.queueStatus !== "cancelled" || agentRelaySource(item) === undefined)) return;
-    setEditingMessage({
-      chatId: chat.id,
-      itemId,
-      withdrawnRelay,
-      priorInput: readComposerInput(),
-      priorAttachments: cloneChatAttachments(readComposerAttachments()),
-      draftText: displayedUserMessageText(item),
-      draftAttachments: cloneChatAttachments(item.attachments || []),
-    });
-    setRuntimeNotice(t("chat.editingMessage"));
-  }
-
-  async function editPendingConversationTurn(turnId: string) {
-    const relayInput = isAgentRelayInput(turnId);
-    const owner = getChatById(activeChatId) ?? (relayInput ? await loadCompleteChat(activeChatId).catch(() => undefined) : undefined);
-    const item = owner?.items.find((entry) => entry.type === "user" && entry.clientTurnId === turnId);
-    if (relayInput || (item?.type === "user" && agentRelaySource(item) !== undefined)) {
-      if (item && await editQueuedTurn(turnId, activeChatId)) await editConversationMessage(item.id, true);
-      return;
-    }
-    const appendAttachments = reserveAttachmentAppend();
-    const turn = await editQueuedTurn(turnId, activeChatId);
-    if (!turn) return;
-    setInput(current => current ? `${current}\n\n${turn.text}` : turn.text);
-    appendAttachments(current => turn.attachments.filter(item => !current.some(existing => existing.id === item.id)));
-  }
-
-  function cancelMessageEdit() {
-    if (!editingMessage) {
-      return;
-    }
-    setInput(editingMessage.priorInput);
-    setAttachments(cloneChatAttachments(editingMessage.priorAttachments));
-    setEditingMessage(null);
-    setRuntimeNotice("");
-  }
-
-  function discardMessageEdit() {
-    if (!editingMessage) {
-      return;
-    }
-    setInput(editingMessage.priorInput);
-    setAttachments(cloneChatAttachments(editingMessage.priorAttachments));
-    setEditingMessage(null);
-    setRuntimeNotice("");
-  }
-
-  function updateEditingMessageText(nextText: string) {
-    setEditingMessage((current) => {
-      if (!current) {
-        return current;
-      }
-      return { ...current, draftText: nextText };
-    });
-  }
-
-  function removeEditingMessageAttachment(attachmentId: string) {
-    setEditingMessage((current) => {
-      if (!current) {
-        return current;
-      }
-      return {
-        ...current,
-        draftAttachments: current.draftAttachments.filter((attachment) => attachment.id !== attachmentId),
-      };
-    });
-  }
-
-  async function saveMessageEdit() {
-    const draft = editingMessage;
-    if (!draft || messageEditSaveInFlightRef.current) return false;
-    if (isChatRunActive(activeChatId) || compacting || visibleQueued.length > 0
-      || hasUnresolvedRuntimeState(draft.chatId, getChatById(draft.chatId)?.sessionId || "")) {
-      setError(t("chat.cannotActionWhileRunning"));
-      return true;
-    }
-    const nextText = draft.draftText.trim();
-    const nextAttachments = cloneChatAttachments(draft.draftAttachments);
-    if (!nextText && nextAttachments.length === 0) {
-      discardMessageEdit();
-      return true;
-    }
-    if (!validateMessageAttachmentCounts(nextAttachments)) return true;
-    messageEditSaveInFlightRef.current = true;
-    setSavingMessageEdit(true);
-    try {
-      const originalChat = await readContextChat(draft.chatId);
-      if (!originalChat || messageEditSnapshotRef.current.chatId !== originalChat.id
-        || messageEditSnapshotRef.current.draft !== draft) return true;
-      // Read the exact turn's live owner, not the ledger's historical tool and
-      // approval events. "missing" also means no active/finalizing turn after
-      // restart or recovery-cache expiry; it does not mean execution is pending.
-      const originalItem = originalChat.items.find((item) => item.id === draft.itemId);
-      const clientTurnId = originalItem?.type === "user" ? originalItem.clientTurnId : undefined;
-      if (originalChat.sessionId && clientTurnId) {
-        const state = await fetchAgentTurnResponse(endpoint, originalChat.sessionId, clientTurnId);
-        if (!state.ok || state.sessionId !== originalChat.sessionId || state.clientTurnId !== clientTurnId
-          || !["completed", "failed", "missing"].includes(state.status)) {
-          setError(t("chat.cannotActionWhileRunning"));
-          return true;
-        }
-      }
-      const current = messageEditSnapshotRef.current;
-      if (current.draft !== draft || current.chatId !== draft.chatId || current.busy || isChatRunActive(draft.chatId)) return true;
-      const chat = await readContextChat(draft.chatId);
-      const latest = messageEditSnapshotRef.current;
-      if (!chat || chat.sessionId !== originalChat.sessionId || latest.draft !== draft
-        || latest.chatId !== chat.id || latest.busy || isChatRunActive(chat.id)) return true;
-      const index = chat.items.findIndex((item) => item.id === draft.itemId);
-      const item = index >= 0 ? chat.items[index] : null;
-      if (!item || item.type !== "user") return true;
-      if (!draft.withdrawnRelay && latestConversationItemId(chat.items, (entry) => entry.type === "user") !== draft.itemId) {
-        setError(t("chat.latestMessageActionOnly", { defaultValue: "Only the latest message can be changed." }));
-        return true;
-      }
-      const replay = replayInputIdentity(item, "edit");
-      const editAgentMode = resolveAgentMode(item.agentMode, item.planMode);
-      const turn: QueuedTurn = {
-        ...replay,
-        text: replay.relayAttribution ? draft.draftText : nextText,
-        agentMode: editAgentMode,
-        subAgentRoute: normalizeSubAgentRoute(item.subAgentRoute),
-        planMode: editAgentMode === "plan",
-        unityCaptureRequested: item.unityCaptureRequested,
-        attachments: nextAttachments,
-        providerLabel: providerSnapshot.providerLabel,
-        provider: providerSnapshot.provider,
-        model: providerSnapshot.model,
-      };
-      setEditingMessage(null);
-      setInput(draft.priorInput);
-      setAttachments(cloneChatAttachments(draft.priorAttachments));
-      await runTurnNow(chat.id, turn, draft.withdrawnRelay ? undefined : {
-        baseItems: chat.items.slice(0, index),
-        attachmentPayloads: chat.attachmentPayloads,
-        compactedAttachmentRefs: chat.compactedAttachmentRefs,
-        sessionId: "",
-        restoreOnFailure: {
-          items: chat.items.slice(index),
-          sessionId: chat.sessionId,
-          title: chat.title,
-          updatedAt: chat.updatedAt,
-        },
-      });
-    } catch (cause) {
-      setError(actionErrorMessage("appActionError.editMessage", cause));
-    } finally {
-      messageEditSaveInFlightRef.current = false;
-      setSavingMessageEdit(false);
-    }
-    return true;
-  }
-
-  async function retryConversationItem(itemId: string) {
-    if (isChatRunActive(activeChatId) || retryStateRef.current.busy) {
-      setError(t("chat.cannotActionWhileRunning"));
-      return;
-    }
-    const chat = await readContextChat(activeChatId).catch(cause => {
-      setError(actionErrorMessage("appActionError.editMessage", cause));
-      return undefined;
-    });
-    const state = retryStateRef.current;
-    if (!chat || state.chatId !== chat.id) return;
-    if (state.busy || isChatRunActive(chat.id) || pendingConversationRetry(chat, itemId, subAgentTasksRef.current, state.runs)) {
-      setError(t("chat.cannotActionWhileRunning"));
-      return;
-    }
-    const index = chat.items.findIndex((item) => item.id === itemId);
-    if (index < 0) {
-      return;
-    }
-    if (latestConversationItemId(chat.items, isRetryableConversationItem) !== itemId) {
-      setError(t("chat.latestMessageActionOnly", { defaultValue: "Only the latest message can be changed." }));
-      return;
-    }
-    let userIndex = chat.items[index].type === "user" ? index : -1;
-    if (userIndex < 0) {
-      for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-        if (chat.items[cursor].type === "system_trigger") break;
-        if (chat.items[cursor].type === "user") {
-          userIndex = cursor;
-          break;
-        }
-      }
-    }
-    const userItem = userIndex >= 0 ? chat.items[userIndex] : null;
-    if (!userItem || userItem.type !== "user") {
-      setError(t("chat.noPreviousUserMessage"));
-      return;
-    }
-    const retryAgentMode = resolveAgentMode(userItem.agentMode, userItem.planMode);
-    const turn: QueuedTurn = {
-      ...replayInputIdentity(userItem, "retry"),
-      text: displayedUserMessageText(userItem),
-      agentMode: retryAgentMode,
-      subAgentRoute: normalizeSubAgentRoute(userItem.subAgentRoute),
-      planMode: retryAgentMode === "plan",
-      unityCaptureRequested: userItem.unityCaptureRequested,
-      attachments: cloneChatAttachments(userItem.attachments || []),
-      providerLabel: providerSnapshot.providerLabel,
-      provider: providerSnapshot.provider,
-      model: providerSnapshot.model,
-    };
-    void runTurnNow(chat.id, turn, {
-      baseItems: chat.items.slice(0, userIndex),
-      attachmentPayloads: chat.attachmentPayloads,
-      compactedAttachmentRefs: chat.compactedAttachmentRefs,
-      sessionId: "",
-      restoreOnFailure: {
-        items: chat.items.slice(userIndex),
-        sessionId: chat.sessionId,
-        title: chat.title,
-        updatedAt: chat.updatedAt,
-      },
-    });
-  }
-
   function presentDesktopScreenshot({ status, result, error: detail }: { status?: string; result?: unknown; error?: string }) {
     if (status === "pending_approval") {
       setPendingApprovalPanelOpen(true);
@@ -2629,7 +2341,7 @@ export default function App() {
       setRuntimeNotice(t("common.loading"));
       return;
     }
-    if (attachmentLoadsRef.current > 0) return;
+    if (hasPendingFiles()) return;
     const submittedDraft = readComposerDraft();
     const composerMessage = submittedDraft.input.trim();
     const composerAttachments = submittedDraft.attachments;
@@ -2639,9 +2351,7 @@ export default function App() {
       return;
     }
     if (!validateMessageAttachmentCounts(composerAttachments)) return;
-    const submittedOwner = predictionOptions.owner;
-    const revision = cancelOwnerPrediction(submittedOwner, latestPredictionReply?.turnId);
-    const submittedAt = predictionActivityTime(submittedOwner);
+    const completedReply = beginPredictionSubmission();
     setError("");
     setChatRunError("", activeChatId);
     const owner = activeChatId ? await loadCompleteChat(activeChatId).catch(() => undefined) : undefined;
@@ -2771,11 +2481,7 @@ export default function App() {
       unityCaptureRequested: Boolean(submittedDraft.unityCaptureRequested),
       computerUseVisualTheme: computerUseRequested || activeProjectType === "unity" ? theme : undefined,
       computerUseVisualAccent: computerUseRequested || activeProjectType === "unity" ? resolveComputerUseAccentHex() || undefined : undefined,
-      onCompletedReply: (_reply, sessionId, turnId) => {
-        if (isCurrentPredictionGeneration(submittedOwner, revision)) {
-          onForegroundPrediction.current?.(ownerChatId, sessionId, turnId, submittedAt);
-        }
-      },
+      onCompletedReply: completedReply(ownerChatId),
     };
     let accepted = false;
     try {
@@ -2790,7 +2496,7 @@ export default function App() {
   }
 
   function stopInteractiveActivity(actionId?: string) {
-    cancelOwnerPrediction(predictionOptions.owner, latestPredictionReply?.turnId);
+    cancelPrediction();
     if (actionId) {
       const action = activeDesktopActions.find((candidate) => (candidate.actionId || candidate.id) === actionId);
       const owner = action?.sessionId && action.clientTurnId && foreground.find(({ turn }) =>
@@ -2908,64 +2614,6 @@ export default function App() {
       turnId: resolvedTurnId,
       unityWriteMayHaveExecuted: writeExecuted,
     };
-  }
-
-  function validateMessageAttachmentCounts(items: readonly ChatAttachment[]) {
-    const counts = messageAttachmentCounts(items);
-    if (counts.files <= MAX_FILES_PER_MESSAGE && counts.quotes <= MAX_QUOTES_PER_MESSAGE) return true;
-    showTransientFailure("upload", t("attachments.messageLimits", {
-      files: MAX_FILES_PER_MESSAGE,
-      quotes: MAX_QUOTES_PER_MESSAGE,
-    }));
-    return false;
-  }
-
-  async function addComposerFiles(files: FileList | File[] | null) {
-    if (!files || files.length === 0) {
-      return;
-    }
-    cancelOwnerPrediction(predictionOptions.owner, latestPredictionReply?.turnId);
-    const composerAttachments = readComposerAttachments();
-    const remaining = Math.max(0, MAX_FILES_PER_MESSAGE - messageAttachmentCounts(composerAttachments).files - attachmentLoadsRef.current);
-    if (remaining === 0) {
-      const message = t("attachments.limitReached", { max: MAX_FILES_PER_MESSAGE });
-      showTransientFailure("upload", message);
-      return;
-    }
-    const selected = Array.from(files).slice(0, remaining);
-    const replyQuestion = pendingReplyQuestionId
-      ? agentQuestions.find((question) => question.questionId === pendingReplyQuestionId)
-      : undefined;
-    const chatId = replyQuestion?.sessionId || activeChatId || ensureActiveChat();
-    const nextAttachments: ChatAttachment[] = [];
-    const appendAttachments = reserveAttachmentAppend();
-    attachmentLoadsRef.current += selected.length;
-    setAttachmentsLoading(true);
-    try {
-      for (const file of selected) {
-        try {
-          const attachment = await ingestChatAttachment(file, { endpoint, chatId, developerOptionsEnabled }, t);
-          nextAttachments.push(attachment);
-        } catch (cause) {
-          showTransientFailure("upload", actionErrorMessage("attachments.readFileFailed", cause));
-        }
-      }
-      appendAttachments((current) => {
-        const available = Math.max(0, MAX_FILES_PER_MESSAGE - messageAttachmentCounts(current).files);
-        return nextAttachments.slice(0, available);
-      });
-    } finally {
-      attachmentLoadsRef.current -= selected.length;
-      setAttachmentsLoading(attachmentLoadsRef.current > 0);
-    }
-    if (files.length > remaining) {
-      const message = t("attachments.limitOneTurn", { max: MAX_FILES_PER_MESSAGE });
-      showTransientFailure("upload", message);
-    }
-  }
-
-  function removeAttachment(id: string) {
-    setAttachments((current) => current.filter((attachment) => attachment.id !== id));
   }
 
   async function reconcileSubAgentHandoffs(tasks: SubAgentTask[]) {
@@ -3300,14 +2948,7 @@ export default function App() {
   }
 
   function addSelectionToComposer(text: string) {
-    if (messageAttachmentCounts(readComposerAttachments()).quotes >= MAX_QUOTES_PER_MESSAGE) {
-      showTransientFailure("upload", t("attachments.quoteLimitReached", { max: MAX_QUOTES_PER_MESSAGE }));
-    } else {
-      const quote = selectedTextAttachment(text);
-      reserveAttachmentAppend()((current) => messageAttachmentCounts(current).quotes < MAX_QUOTES_PER_MESSAGE
-        ? [quote]
-        : []);
-    }
+    addQuote(text);
     clearSelectionMenu();
     document.querySelector<HTMLTextAreaElement>("[data-chat-composer-dock] textarea:enabled")?.focus();
   }
@@ -3711,11 +3352,7 @@ export default function App() {
                 }}
                 chat={{
                   inputPredictionEnabled,
-                  onInputPredictionChange: (enabled) => {
-                    if (!enabled) releasePredictionEndpoint(endpoint);
-                    setInputPredictionEnabled(enabled);
-                    persistInputPredictionEnabled(enabled);
-                  },
+                  onInputPredictionChange,
                   runningEnterAction,
                   onRunningEnterActionChange: (action) => {
                     setRunningEnterAction(action);
@@ -3837,7 +3474,7 @@ export default function App() {
               }}
               actions={composerActions}
               onAction={runExplicitWorkspaceAction}
-              disabledReason={activeChatPending || attachmentsLoading ? t("common.loading") : pendingReplyQuestionId ? "" : chatDisabledReason}
+              disabledReason={activeChatPending || hasPendingFiles() ? t("common.loading") : pendingReplyQuestionId ? "" : chatDisabledReason}
               onAttachFiles={(files) => void addComposerFiles(files)}
               onRemoveAttachment={removeAttachment}
               developerOptionsEnabled={developerOptionsEnabled}
@@ -3915,7 +3552,7 @@ export default function App() {
               approvalActions={approvalActions}
               editingItemId={editingMessage?.chatId === activeChatId ? editingMessage.itemId : ""}
               editingText={editingMessage?.draftText || ""}
-              editSaveDisabledReason={editingMessage && (savingMessageEdit || sending || compacting || visibleQueued.length > 0 || hasUnresolvedRuntimeState(editingMessage.chatId, getChatById(editingMessage.chatId)?.sessionId || "")) ? t("chat.cannotActionWhileRunning") : ""}
+              editSaveDisabledReason={editSaveDisabledReason}
               editingAttachments={editingMessage?.draftAttachments || []}
               onEditItemChangeText={updateEditingMessageText}
               onEditItemRemoveAttachment={removeEditingMessageAttachment}

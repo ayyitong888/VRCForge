@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUp, HelpCircle, ListEnd, Loader2, MoreHorizontal, Paperclip, Pause, Pencil, Play, X } from "lucide-react";
+import { AlertTriangle, HelpCircle, Loader2, MoreHorizontal, Pause, Play, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type Ref, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { ChangeGoalStatus, GoalStatus } from "../../features/goals/goal-actions";
@@ -13,9 +13,8 @@ import type {
   ChatCompactionState,
   ConversationItem,
 } from "../../lib/chat-types";
-import { useChatInputPrediction, type PredictionOptions } from "../../hooks/use-chat-input-prediction";
-import { Composer } from "./composer";
-import { useComposerDraftSubscription, type ComposerDraftStore } from "../../hooks/use-composer-draft";
+import { ChatInputDock, ChatReplyModeBanner, type ComposerPrediction, type QueuedChatTurn } from "./chat-input-dock";
+import type { ComposerDraftStore } from "../../hooks/use-composer-draft";
 import { AgentQuestionCard, isManualActionQuestion } from "./agent-question-card";
 import { projectAgentQuestionContinuation, questionContinuationCancelTarget, questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { BackgroundGoalCatchUpCard } from "./background-goal-catch-up-card";
@@ -25,7 +24,6 @@ import { ChatMarkdown } from "./chat-markdown";
 import { SessionHandoffCard } from "./session-handoff-card";
 import { SessionHandoffSend, type SessionHandoffTargetChat } from "./session-handoff-send";
 import { ChatForkBoundary, ChatForkCheckpointNotice } from "./chat-fork-boundary";
-import { ScopedPendingApprovalCard } from "../approvals/scoped-pending-approval-card";
 import { ActionDialog } from "../ui/action-dialog";
 import { Button } from "../ui/button";
 import { matchPathToSkillRuntimeOperation, type PathToSkillOperationSummary } from "../../lib/path-to-skill-context";
@@ -51,29 +49,6 @@ import { automaticTurnWaitStage, isActiveRuntimeRunStatus, runtimeTurnActivitySt
 import { chatCompactionStatusForDisplay, contextPressureRatio } from "../../lib/chat-compaction-state";
 import { chatDeepLink } from "../../lib/chat-deep-link";
 import { useQuestionDockPresentation } from "../../lib/chat-question-dock";
-
-type ComposerPrediction = {
-  options: Omit<PredictionOptions, "hasDraft">;
-};
-
-function PredictiveComposer({ prediction, ...props }: ComponentProps<typeof Composer> & { prediction: ComposerPrediction }) {
-  const controller = useChatInputPrediction({ ...prediction.options, hasDraft: Boolean(props.input),
-    eligible: prediction.options.eligible && !props.attachments?.length });
-  return <Composer {...props} inputSuggestion={controller.suggestion} onInputActivity={controller.onInputActivity}
-    onDismissInputSuggestion={controller.dismiss}
-    setInput={(value) => { controller.onInputActivity(); props.setInput(value); }} />;
-}
-
-function DraftComposer({ draftStore, draftScope, prediction, input, attachments = [], ...props }: ComponentProps<typeof Composer> & {
-  draftStore?: ComposerDraftStore;
-  draftScope: string;
-  prediction?: ComposerPrediction;
-}) {
-  const draft = useComposerDraftSubscription(draftStore, draftScope, { input, attachments });
-  const composer = { ...props, input: draft.input, attachments: draft.attachments,
-    onRemoveUnityCapture: draftStore && !draft.unityCaptureRequested ? undefined : props.onRemoveUnityCapture };
-  return prediction ? <PredictiveComposer {...composer} prediction={prediction} /> : <Composer {...composer} />;
-}
 
 function NewSessionReminder({ chatId, generation }: { chatId: string; generation: string }) {
   const { t } = useTranslation();
@@ -109,85 +84,7 @@ function GoalElapsed({ goal }: { goal: AgentGoal }) {
   return <>{t("goal.elapsed", { time: formatGoalElapsed((goal.elapsedSeconds ?? 0) + tick) })}</>;
 }
 
-export type QueuedChatTurn = {
-  id: string;
-  text: string;
-  attachments: ChatAttachment[];
-  queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled";
-  queueActionError?: { action: "enqueue" | "steer" | "edit" | "remove"; failure: "timed_out" | "failed" };
-  staleBranch?: boolean;
-  queueTransition?: "enqueue" | "dispatch";
-  composerQueued?: boolean;
-};
-
-const QUEUE_VISIBLE_ROWS = 5;
 const NO_QUESTIONS: AgentQuestion[] = [];
-
-function PendingQueuedTurnCard({
-  turn,
-  sending,
-  onEdit,
-  onRemove,
-  onSteer,
-  onResume,
-}: {
-  turn: QueuedChatTurn;
-  sending: boolean;
-  onEdit?: (turnId: string) => void | Promise<unknown>;
-  onRemove?: (turnId: string) => void | Promise<unknown>;
-  onSteer?: (turnId: string) => void | Promise<unknown>;
-  onResume?: () => void;
-}) {
-  const { t } = useTranslation();
-  const [activeAction, setActiveAction] = useState<"steer" | "edit" | "remove" | null>(null);
-  const busy = activeAction !== null || Boolean(turn.queueTransition);
-  const actionErrorText = turn.queueActionError?.failure === "timed_out"
-    ? t("chat.queueActionTimedOut") : t("chat.queueActionFailed");
-  const runAction = async (action: "steer" | "edit" | "remove", callback?: (turnId: string) => void | Promise<unknown>) => {
-    if (busy) return;
-    setActiveAction(action);
-    try {
-      await callback?.(turn.id);
-    } finally {
-      setActiveAction(null);
-    }
-  };
-  const firstAttachment = turn.attachments[0];
-  const imagePreview = firstAttachment?.type.startsWith("image/") ? firstAttachment.dataUrl : undefined;
-  return (
-    <div className="group flex h-9 items-center gap-2 px-3" data-chat-pending-turn={turn.id}>
-      <ListEnd className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
-      {firstAttachment ? (
-        <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground" data-app-tooltip={turn.attachments.map((attachment) => attachment.name).join(", ")} data-chat-pending-turn-attachments>
-          {imagePreview ? <img src={imagePreview} alt={firstAttachment.name} className="h-6 w-6 rounded object-contain" /> : <Paperclip className="h-4 w-4" aria-hidden="true" />}
-          {turn.attachments.length > 1 ? <span>{turn.attachments.length}</span> : null}
-        </span>
-      ) : null}
-      <p className="min-w-0 flex-1 truncate text-sm" data-chat-pending-turn-preview>{turn.text || t("chat.pendingQueue")}</p>
-      <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground/70 group-hover:text-muted-foreground group-focus-within:text-muted-foreground">
-        {turn.queueActionError ? <span id={`chat-pending-action-status-${turn.id}`} role="status" aria-live="polite" data-chat-pending-action-status data-app-tooltip={actionErrorText} className="max-w-48 truncate text-[10px] text-destructive">{actionErrorText}</span> : null}
-        {sending && !turn.staleBranch ? (
-          <Button type="button" variant="ghost" size="icon-sm" className="p-0" data-app-tooltip={turn.queueActionError?.action === "steer" ? actionErrorText : t("chat.sendQueuedNow")} aria-label={t("chat.sendQueuedNow")} aria-describedby={turn.queueActionError?.action === "steer" ? `chat-pending-action-status-${turn.id}` : undefined} disabled={busy} onClick={() => void runAction("steer", onSteer)} data-chat-pending-turn-steer={turn.id}>
-            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        ) : null}
-        {!sending && !turn.staleBranch && !turn.queueTransition && onResume ? <Button type="button" variant="ghost" size="icon-sm" className="p-0" data-app-tooltip={t("chat.resumeFollowups")} aria-label={t("chat.resumeFollowups")} onClick={onResume} data-chat-resume-followups><Play className="h-3.5 w-3.5" aria-hidden="true" /></Button> : null}
-        <Button type="button" variant="ghost" size="icon-sm" className="p-0"
-          aria-label={t("chat.editQueued")} data-app-tooltip={turn.queueActionError?.action === "edit" ? actionErrorText : t("chat.editQueued")} aria-describedby={turn.queueActionError?.action === "edit" ? `chat-pending-action-status-${turn.id}` : undefined} disabled={busy}
-          onClick={async () => {
-            await runAction("edit", onEdit);
-          }}
-          data-chat-pending-turn-edit={turn.id}
-        >
-          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-        </Button>
-        <Button type="button" variant="ghost" size="icon-sm" className="p-0" aria-label={t("chat.removeQueued")} data-app-tooltip={turn.queueActionError?.action === "remove" ? actionErrorText : t("chat.removeQueued")} aria-describedby={turn.queueActionError?.action === "remove" ? `chat-pending-action-status-${turn.id}` : undefined} disabled={busy} onClick={() => void runAction("remove", onRemove)} data-chat-pending-turn-remove={turn.id}>
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-        </Button>
-      </div>
-    </div>
-  );
-}
 
 export function ChatWorkspace({
   projectPromptTitle,
@@ -509,15 +406,8 @@ export function ChatWorkspace({
     (question) => questionContinuationDisplay(question) === "pending",
   );
   const pendingReplyQuestion = pendingQuestionPrompts.find((question) => question.questionId === pendingReplyQuestionId);
-  const approvalBlocksSubmission = !pendingReplyQuestion && scopedPendingApprovals.some((approval) => approval.status === "pending");
   const questionReveal = reviewQuestionReveal ?? undefined;
   const [questionCardVisible, setQuestionCardVisible] = useState(false);
-  const replyBanner = pendingReplyQuestion ? (
-    <div className="mb-2 flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-2 text-xs" data-question-reply-mode>
-      <span className="min-w-0 flex-1 truncate">{t("questionCard.replyInChat")}: {pendingReplyQuestion.header || pendingReplyQuestion.question || pendingReplyQuestion.questionId}</span>
-      <button type="button" className="shrink-0 rounded border border-border px-2 py-1 hover:bg-muted" onClick={onCancelReply}>{t("common.cancel")}</button>
-    </div>
-  ) : null;
   const { items: registryLifecycle, activeEvents: activeSubAgentEvents } = useMemo(() => projectSubAgentRegistry(
     subAgentTasks || [], t("agent.subagentTask"),
   ), [subAgentTasks, t]);
@@ -668,8 +558,10 @@ export function ChatWorkspace({
       setGoalActionBusy(false);
     }
   }
-  const composer = (compact = false) => (
-    <DraftComposer
+  const hasHistory = conversation.length > 0;
+  const composer = (
+    <ChatInputDock
+      questionDock={questionDock}
       prediction={prediction}
       draftStore={composerDraftStore}
       draftScope={composerDraftScope}
@@ -701,10 +593,27 @@ export function ChatWorkspace({
       commands={commands}
       actions={actions}
       onAction={onAction}
-      compact={compact}
-      questionPromptVisible={Boolean(questionDock && questionCardVisible)}
+      compact={hasHistory}
+      questionPromptVisible={questionCardVisible}
       disabledReason={disabledReason}
-      submissionBlocked={approvalBlocksSubmission}
+      queued={queued}
+      onEditQueuedTurn={onEditQueuedTurn}
+      onRemoveQueuedTurn={onRemoveQueuedTurn}
+      onSteerQueuedTurn={onSteerQueuedTurn}
+      onResumeQueue={onResumeQueue}
+      onCancelQueue={onCancelQueue}
+      pendingReplyQuestion={pendingReplyQuestion}
+      approvalBlocks={scopedPendingApprovals}
+      approvalActions={approvalActions}
+      hasLiveApproval={scopedPendingApprovals.some((approval) => {
+        const owner = approval.taskContext;
+        return isLiveTurn(turnOrigins.get(owner?.clientTurnId || "") || turnOrigins.get(owner?.turnId || ""));
+      })}
+      approvalReveal={approvalReveal}
+      approvalDisabled={sending}
+      onApprove={onApprove}
+      onReject={onReject}
+      onModifyApproval={onModifyApproval}
       attachments={attachments}
       onAttachFiles={onAttachFiles}
       onRemoveAttachment={onRemoveAttachment}
@@ -724,64 +633,6 @@ export function ChatWorkspace({
       onCancelReply={onCancelReply}
     />
   );
-  const pendingQueueScrollRef = useRef<HTMLDivElement>(null);
-  const previousQueueSizeRef = useRef(0);
-  useEffect(() => {
-    const list = pendingQueueScrollRef.current;
-    if (list && queued.length > QUEUE_VISIBLE_ROWS && queued.length > previousQueueSizeRef.current) {
-      list.scrollTop = list.scrollHeight;
-    }
-    previousQueueSizeRef.current = queued.length;
-  }, [queued.length]);
-  const pendingQueue = queued.length ? (
-    <section className="mx-4 -mb-2 rounded-t-xl border border-b-0 border-border/70 bg-card pb-2" aria-label={t("chat.pendingQueue")} data-chat-pending-queue>
-      <div
-        ref={pendingQueueScrollRef}
-        className="overflow-y-auto overscroll-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
-        style={{ maxHeight: `${QUEUE_VISIBLE_ROWS * 2.25}rem` }}
-        tabIndex={queued.length > QUEUE_VISIBLE_ROWS ? 0 : undefined}
-        data-chat-pending-queue-scroll
-      >
-        {queued.map((turn) => (
-          <PendingQueuedTurnCard
-            key={turn.id}
-            turn={turn}
-            sending={composerSending}
-            onEdit={onEditQueuedTurn}
-            onRemove={onRemoveQueuedTurn}
-            onSteer={onSteerQueuedTurn}
-            onResume={queued.length === 1 ? onResumeQueue : undefined}
-          />
-        ))}
-      </div>
-      {queued.length > 1 && !composerSending && queued.every((turn) => !turn.queueTransition) ? (
-        <div className="flex justify-end gap-1 px-2 pb-1 text-muted-foreground" data-chat-followup-controls>
-        <Button type="button" variant="ghost" size="icon-sm" className="p-0" data-app-tooltip={t("chat.resumeFollowups")} aria-label={t("chat.resumeFollowups")} onClick={onResumeQueue} data-chat-resume-followups>
-            <Play className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        <Button type="button" variant="ghost" size="icon-sm" className="p-0" data-app-tooltip={t("chat.cancelFollowups")} aria-label={t("chat.cancelFollowups")} onClick={onCancelQueue} data-chat-cancel-followups>
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </div>
-      ) : null}
-    </section>
-  ) : null;
-  const hasLiveApproval = scopedPendingApprovals.some((approval) => {
-    const owner = approval.taskContext;
-    return isLiveTurn(turnOrigins.get(owner?.clientTurnId || "") || turnOrigins.get(owner?.turnId || ""));
-  });
-  const approvalCard = !pendingReplyQuestion && scopedPendingApprovals.length > 0 ? (
-    <ScopedPendingApprovalCard
-      approvals={scopedPendingApprovals}
-      actions={approvalActions}
-      disabled={sending}
-      expandByDefault={hasLiveApproval}
-      reveal={hasLiveApproval ? approvalReveal : null}
-      onApprove={onApprove}
-      onReject={onReject}
-      onModifyApproval={onModifyApproval}
-    />
-  ) : null;
   const activeGoalBar = activeGoal ? (
     <div
       className="mb-2 flex min-h-10 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl border border-border/80 bg-card/95 px-3 py-1.5 text-xs shadow-sm"
@@ -1090,7 +941,6 @@ export function ChatWorkspace({
     });
   }
 
-  const hasHistory = conversation.length > 0;
   const forkBoundary = forkedFromChatId ? (
     <ChatForkBoundary parentId={forkedFromChatId} forkPointMessageId={forkPointMessageId} onOpenParent={onOpenChatById}
       parentTitle={lookupChatTitle?.(forkedFromChatId) || forkSourceTitle || forkedFromChatId} />
@@ -1189,7 +1039,7 @@ export function ChatWorkspace({
               </div>
             </div>
           )}
-            {replyBanner}
+            <ChatReplyModeBanner question={pendingReplyQuestion} onCancel={onCancelReply} />
             <CompactionStatus state={pressureRatio !== undefined && visibleCompaction?.status === "suppressed" ? undefined : visibleCompaction} onCancel={onCancelCompaction} onRetry={onRetryCompaction} />
             {hasHistory && handoffSendOpen ? (
               <div className="mb-2">
@@ -1208,10 +1058,7 @@ export function ChatWorkspace({
             <ChatForkCheckpointNotice endpoint={resourceImageEndpoint} projectPath={resourceProjectPath}
               checkpointId={forkCheckpointId} runtimeRuns={runtimeRuns} />
             {activeGoalBar}
-            {questionDock}
-            {pendingQueue}
-            {approvalCard}
-            {composer(hasHistory)}
+            {composer}
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useReducer, useRef, useSyncExternalStore, type SetStateAction } from "react";
+import { useCallback, useLayoutEffect, useReducer, useRef, useSyncExternalStore, type SetStateAction } from "react";
 import type { ChatAttachment } from "../lib/chat-types";
 import { normalizeProjectPathKey } from "../lib/project-path";
 
@@ -212,7 +212,7 @@ ${text}` : draft.input || text;
   }
 
   const draft = read(scope);
-  return { ...draft, scope, store: draftStore.current, read: () => read(scope), setInput, setAttachments, seedNewConversationDraft, seedLinkedConversationDraft,
+  return { ...draft, scope, store: draftStore.current, read: () => read(scope), readChatDraft: (id: string) => read(chatScope(id)), setInput, setAttachments, seedNewConversationDraft, seedLinkedConversationDraft,
     reserveAttachmentAppend, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission };
 }
 
@@ -220,7 +220,7 @@ export function useComposerDraftSubscription(store: ComposerDraftStore | undefin
   const fallbackSnapshot = useRef(fallback);
   fallbackSnapshot.current = fallback;
   return useSyncExternalStore(
-    (listener) => store ? store.subscribe(scope, listener) : () => undefined,
+    useCallback((listener: () => void) => store ? store.subscribe(scope, listener) : () => undefined, [store, scope]),
     () => store ? store.read(scope) : fallbackSnapshot.current,
     () => fallbackSnapshot.current,
   );

@@ -17,6 +17,8 @@ import {createRoot} from "react-dom/client";
 import {useComposerDraft} from "./src/hooks/use-composer-draft";
 import {isUnstartedChat} from "./src/lib/chat-thread";
 import {buildChatHistory} from "./src/lib/conversation-utils";
+import {useComposerAttachments} from "./src/hooks/use-composer-attachments";
+import {useChatRunController} from "./src/hooks/use-chat-run-controller";
 function Fixture() {
   const initial = new URLSearchParams(location.search).get("chat") ?? "a";
   const [activeChatId,setChatId] = useState(initial);
@@ -26,7 +28,7 @@ function Fixture() {
   const nextChatId = useRef(0);
   const getChatById = id => chats.get(id);
   const activeChat = getChatById(activeChatId);
-  const {input,setInput,attachments,setAttachments,read,beginSubmission,seedNewConversationDraft,unityCaptureRequested} = useComposerDraft(
+  const {scope,reserveAttachmentAppend,input,setInput,attachments,setAttachments,read,beginSubmission,seedNewConversationDraft,unityCaptureRequested} = useComposerDraft(
     activeChatId, activeProjectPath, !activeChat || !isUnstartedChat(activeChat), pendingReplyQuestionId
   );
   const readComposerDraft = read;
@@ -44,11 +46,13 @@ function Fixture() {
   ${handoff}
   window.handoff = openNewConversationWithHandoff;
   const activeChatPending = false, chatAvailable = true;
-  const attachmentLoadsRef = useRef(0), setError = ()=>{}, setChatRunError = ()=>{};
+  const setError = ()=>{}, setChatRunError = ()=>{};
   const activateWorkspace = ()=>{};
-  const validateMessageAttachmentCounts = () => true;
-  const predictionOptions = {owner: activeChatId}, latestPredictionReply = undefined;
-    const cancelOwnerPrediction = () => Symbol(), predictionActivityTime = () => 0;
+  const {addQuote, hasPendingFiles, validateMessageAttachmentCounts} = useComposerAttachments({
+    scope, reserveAttachmentAppend, setAttachments, readComposerAttachments, activeChatId,
+  });
+  window.quote = addQuote;
+  const beginPredictionSubmission = () => () => () => {};
   const loadCompleteChat = async (id) => getChatById(id);
   const sessionHandoff = {consume: async()=>({context:{promptPrefix:"HARNESS HANDOFF TEST DATA"}})};
   const resolveContextLimit = ()=>({known:false}), providerSnapshot = {}, currentModelInfo = null, apiConfig = null;
@@ -59,8 +63,16 @@ function Fixture() {
     setChatId(id);
     return id;
   }
+  const noop = () => {};
+  const {runTurnNow} = useChatRunController({
+    endpoint: location.origin, runtimeConnected: true, ensureActiveChat, getChatById,
+    updateChat: (id, change) => chats.set(id, change(chats.get(id))),
+    touchChat: value => value, refresh: noop, refreshRuntimeRuns: noop, refreshBackgroundGoals: noop,
+    persistChatsNow: async () => {}, setError, handleRuntimeSessionFailure: setError, reportChatSaveError,
+  });
   function submitTurn(turn) {
     window.lastTurn = turn;
+    if (window.captureRequest) return runTurnNow(turn.chatId, turn).then(ok => ok ? "started" : "not_accepted");
     return new Promise(resolve=>{
       window.start = ()=>{getChatById(turn.chatId).sessionId="runtime-session";setProject("D:/project/A");};
       window.finish = resolve;
@@ -183,6 +195,19 @@ try {
   assert.deepEqual(await page.evaluate(()=>window.handoffSource), {chatId:"a",projectPath:"D:/project/pressure"});
   assert.equal(await page.evaluate(()=>window.newProjectType), "general");
   assert.equal(await page.evaluate(()=>window.lastTurn), undefined, "handoff creates a draft without sending");
+  const requests = [];
+  await page.route("**/api/app/agent/message", async route => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({ json: {ok: true} });
+  });
+  await draft().fill("Handwritten message");
+  const response = page.waitForResponse(r => r.url().endsWith("/api/app/agent/message"));
+  await page.evaluate(()=>{window.captureRequest=true; window.quote("Selected passage"); window.submit();});
+  await response;
+  assert.equal(await page.evaluate(() => window.lastTurn.text), "Handwritten message");
+  assert.ok(!requests[0].message.includes("Selected passage"), "attachment metadata must not inline the passage");
+  assert.deepEqual(requests.map(body => [body.message.split("\n")[0], body.attachments.map(file => file.text)]),
+    [["Handwritten message", ["Selected passage"]]], "quote travels exactly once as an attachment, outside the handwritten body");
   console.log("PASS composer draft: independent chats and project scratch, reopen, send outcome, newer text and first-session transition");
 } finally {
   await browser?.close();

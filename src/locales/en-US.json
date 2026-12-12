@@ -1133,6 +1133,7 @@
     "scrollToBottom": "Jump to latest",
     "slashMemory": "Save explicit memory",
     "slashDelegate": "Delegate scoped read-only work to a sub-agent",
+    "editHistoryChanged": "The conversation changed while saving. Review your edit and try again.",
     "latestMessageActionOnly": "Only the latest message can be changed.",
     "deletePermanentlyFailed": "Failed to delete the chat. It has been restored.",
     "deletePermanentlyPartialSuccess": "The chat was deleted, but some task history is still on this device.",

@@ -81,9 +81,9 @@ const bundled = await build({
       plugin.onResolve({filter:/^react-i18next$/},()=>({path:"translation",namespace:"mock"}));
       plugin.onResolve({filter:/^lucide-react$/},()=>({path:"icons",namespace:"mock"}));
       plugin.onLoad({filter:/.*/,namespace:"mock"},args=>({resolveDir:root,contents:args.path==="icons"
-        ? 'import React from "react";export const HelpCircle=()=>null,Pencil=()=>null;export const AlertTriangle=()=>null,AlertCircle=()=>null,Info=()=>null,ArrowDown=()=>null,ArrowUp=()=>null,Bot=()=>null,Check=()=>null,ChevronDown=()=>null,ChevronLeft=()=>null,ChevronRight=()=>null,CircleStop=()=>null,Clock=()=>null,ExternalLink=()=>null,Eye=()=>null,FilePlus2=()=>null,FileText=()=>null,GitFork=()=>null,Hand=()=>null,History=()=>null,ListChecks=()=>null,ListEnd=()=>null,Loader2=(props)=>React.createElement("span",props),Minus=()=>null,MoreHorizontal=()=>null,Paperclip=()=>null,Pause=()=>null,Play=()=>null,Plus=()=>null,TerminalSquare=()=>null,Wrench=()=>null,X=()=>null;'
+        ? 'import React from "react";export const AlertTriangle=()=>null,Archive=()=>null,ArrowDown=()=>null,ArrowUp=()=>null,Camera=()=>null,Check=()=>null,ChevronDown=()=>null,ClipboardList=()=>null,Globe=()=>null,HelpCircle=()=>null,ListEnd=()=>null,Loader2=(props)=>React.createElement("span",props),MessageSquare=()=>null,Minus=()=>null,MousePointer2=()=>null,Network=()=>null,Paperclip=()=>null,Pause=()=>null,Pencil=()=>null,Play=()=>null,Plus=()=>null,RotateCcw=()=>null,Shield=()=>null,ShieldAlert=()=>null,Square=()=>null,Target=()=>null,X=()=>null;'
         : 'export const initReactI18next={};export const useTranslation=()=>({t:key=>key});'}));
-      plugin.onResolve({filter:/.*/},args=>args.importer.endsWith("chat-workspace.tsx")&&mocks[args.path]
+      plugin.onResolve({filter:/.*/},args=>(args.importer.endsWith("chat-workspace.tsx") || args.importer.endsWith("chat-input-dock.tsx"))&&mocks[args.path]
         ? {path:args.path,namespace:"pending-queue"}:undefined);
       plugin.onLoad({filter:/.*/,namespace:"pending-queue"},args=>({contents:`import React from 'react';${mocks[args.path]}`,resolveDir:root}));
     },

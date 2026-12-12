@@ -192,7 +192,7 @@ const backend = createHttpServer(async (req, res) => {
         await new Promise(done => setTimeout(done, 150));
       }
       return respond({ ok: true, chats: selected ? fixtureChats.filter((chat) => chat.id === selected) : fixtureChats,
-        ...(["deferred-continuations", "goal-status", "runtime-review"].includes(issue) && selected ? { itemOrder: fixtureChats.find(chat => chat.id === selected).items.map(item => item.id) } : {}),
+        ...(selected ? { itemOrder: fixtureChats.find(chat => chat.id === selected).items.map(item => item.id) } : {}),
         sources: [], recoveries: [], pendingChatIds: [], chatDigests, chatMetadataShapes });
     }
     return respond({ ok: true, count: 2, path: "fixture.json", chatDigests, chatMetadataShapes });

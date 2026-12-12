@@ -81,7 +81,7 @@ const bundle = await build({
         agentQuestions={questions} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
         runtimeSessionId={chat.sessionId} reviewQuestionReveal={reviewQuestionReveal}
         onReopenQuestion={(questionId) => setReviewQuestionReveal({questionId})}
-        pendingReplyQuestionId={pendingReplyQuestionId} onReplyInChat={setPendingReplyQuestionId}
+        pendingReplyQuestionId={pendingReplyQuestionId} onReplyInChat={setPendingReplyQuestionId} focusInput={Boolean(pendingReplyQuestionId)}
         onCancelReply={() => setPendingReplyQuestionId("")} onDismissQuestion={() => setReviewQuestionReveal(null)}
         onAnswerQuestion={(id, option) => { window.answeredOption = option; setQuestions([]); }}
         scopedPendingApprovals={approvals} approvalActions={execution.approvalActions}
@@ -277,7 +277,13 @@ try {
       }), "the answer card belongs above the existing input");
       await questionCard.locator("[data-question-reply-in-chat]").click();
       await page.locator("[data-question-reply-mode]").waitFor();
+      await input.press("Escape");
+      await page.locator("[data-question-reply-mode]").waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => window.composerSubmitted), 1, "Escape exits question reply mode without sending");
+      await questionCard.locator("[data-question-reply-in-chat]").click();
+      await page.locator("[data-question-reply-mode]").waitFor();
       await page.locator("[data-question-reply-mode] button").click();
+      await page.locator("[data-question-reply-mode]").waitFor({ state: "detached" });
       await questionCard.getByRole("button", { name: /Front/ }).click();
       await questionCard.waitFor({ state: "detached" });
       assert.equal(await page.evaluate(() => window.answeredOption), "front");

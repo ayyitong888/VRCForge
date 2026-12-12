@@ -65,7 +65,8 @@ const bundle = await build({
     });
     window.renderSidebar = async (projectWorkspace, state) => {
       await ready;
-      const progress = state === "next-item" ? items.map((item, index) => ({
+      const progress = state === "other-chat" ? [] : state === "long-title"
+        ? [{...items[0], title: "Long task ".repeat(12) + "last word"}] : state === "next-item" ? items.map((item, index) => ({
         ...item, status: index === 0 ? "completed" : index === 1 ? "running" : item.status,
       })) : items;
       const run = state === "failed" ? terminalRun : state === "unrelated-round" ? newerRun : activeRun;
@@ -153,6 +154,19 @@ try {
     assert.equal(await animationName(), "none");
     assert.equal(await rows.first().getAttribute("data-vrcforge-agent-todo-status"), "in_progress");
   }
+  await page.setViewportSize({width: 320, height: 720});
+  await render(false, "long-title");
+  const title = rows.getByText("Long task ".repeat(12) + "last word", {exact:true});
+  await title.hover();
+  assert.ok(await title.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight > 24),
+    "the complete title wraps in the narrow sidebar without horizontal clipping");
+  const toggle = page.locator("[data-vrcforge-agent-todo] button[aria-expanded]");
+  await toggle.click();
+  await title.waitFor({state: "hidden"});
+  await toggle.click();
+  await title.waitFor({state: "visible"});
+  await render(false, "other-chat");
+  await rows.first().waitFor({state: "detached"});
   assert.deepEqual(errors, []);
   console.log(`PASS: ${replay ? "original" : "synthetic"} TODOs pulse only while working, honoring reduced motion`);
 } finally {

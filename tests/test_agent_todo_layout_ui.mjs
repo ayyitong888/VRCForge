@@ -31,14 +31,13 @@ assert.match(todo, /role="img" aria-label=\{label\}/);
 assert.match(todo, /aria-current=\{active \? "step" : undefined\}/);
 assert.doesNotMatch(todo, /text-red-/);
 assert.doesNotMatch(todo, /item\.summary/);
-assert.match(runtimeUi, /title=\{label\}/);
-assert.match(runtimeUi, /title=\{value\}/);
-assert.match(runtimeUi, /title=\{value \? `\$\{label\}: \$\{value\}` : label\}/);
+assert.match(runtimeUi, /data-app-tooltip=\{label\}/);
+assert.match(runtimeUi, /data-app-tooltip=\{value\}/);
+assert.match(runtimeUi, /data-app-tooltip=\{value \? `\$\{label\}: \$\{value\}` : label\}/);
 assert.match(sidebar, /<AgentTodoPanel progress=\{agentProgress\}/);
 assert.match(sidebar, /data-vrcforge-project-workbench/);
 assert.match(sidebar, /data-vrcforge-environment-status=\{projectWorkspace \? undefined : true\}/);
 assert.match(sections, /title=\{isUnityProject \? t\("workspace\.todo"\) : t\("workspace\.progress"\)\}/);
-assert.match(sections, /title=\{t\("workspace\.subAgents"\)\}/);
 assert.match(sections, /title=\{workspaceSectionTitle\}/);
 assert.match(sections, /attachmentCount > 0 \? \(/);
 assert.match(sections, /title=\{t\("workspace\.sources"\)\}/);
@@ -46,14 +45,9 @@ assert.ok(
   sections.indexOf('title={isUnityProject ? t("workspace.todo") : t("workspace.progress")}') > -1,
   "Project workbench Progress/TODO title should exist",
 );
-assert.ok(
-  sections.indexOf('title={isUnityProject ? t("workspace.todo") : t("workspace.progress")}') < sections.indexOf('title={t("workspace.subAgents")}'),
-  "Progress/TODO must appear before Sub Agents in the project workbench",
-);
-assert.ok(
-  sections.indexOf('title={t("workspace.subAgents")}') < sections.indexOf('title={workspaceSectionTitle}'),
-  "Sub Agents must appear before the workspace/environment section",
-);
+assert.match(sections, /\{subAgentPanel \? <div data-vrcforge-project-sub-agents>\{subAgentPanel\}<\/div> : null\}/);
+assert.ok(sections.indexOf("data-vrcforge-project-sub-agents") < sections.indexOf("title={workspaceSectionTitle}"),
+  "Sub Agents must appear before the workspace/environment section");
 assert.ok(
   sections.indexOf('title={workspaceSectionTitle}') < sections.indexOf('title={t("workspace.sources")}'),
   "Workspace/environment must appear before conditional attachment sources",
@@ -75,13 +69,12 @@ assert.doesNotMatch(sidebar, /openDoctor/);
 assert.doesNotMatch(sidebar, /sidebar\.doctor/);
 assert.doesNotMatch(sidebar, /\{hasEnvironmentAttention \|\| hasStartupIssue \? \(/);
 const todoTitleIndex = sections.indexOf('title={isUnityProject ? t("workspace.todo") : t("workspace.progress")}');
-const subAgentsTitleIndex = sections.indexOf('title={t("workspace.subAgents")}');
 const embeddedTodoIndex = sections.indexOf("<AgentTodoPanelEmbedded progress={agentProgress}");
-const projectTodoBlock = sections.slice(todoTitleIndex, subAgentsTitleIndex);
+const projectTodoBlock = sections.slice(todoTitleIndex, sections.indexOf("data-vrcforge-project-sub-agents"));
 assert.ok(todoTitleIndex >= 0 && embeddedTodoIndex > todoTitleIndex, "Project TODO should use embedded component");
 assert.ok(
-  embeddedTodoIndex < subAgentsTitleIndex,
-  "Embedded TODO should appear before Sub Agents in section order",
+  embeddedTodoIndex < sections.indexOf("data-vrcforge-project-sub-agents"),
+  "Embedded TODO should appear before the optional Sub Agents panel",
 );
 assert.ok(
   projectTodoBlock.indexOf("<AgentTodoPanel progress={agentProgress}") === -1,
@@ -95,8 +88,11 @@ assert.doesNotMatch(sidebar, /GitBranch|workspace\.changedFiles|workspaceDiff|fi
 assert.match(app, /agentProgress=\{agentProgress\}/);
 assert.match(app, /const projectChatWorkspace = activeView === "chat" && Boolean\(activeChat\?\.projectPath\)/);
 assert.match(app, /projectWorkspace=\{projectChatWorkspace\}/);
-assert.match(app, /subAgentPanel=\{projectChatWorkspace \? subAgentActivityPanel : undefined\}/);
-assert.match(app, /subAgentTaskCount=\{activeSubAgentTasks\.length\}/);
+assert.match(app, /subAgentPanel=\{activeView === "chat" \? subAgentActivityPanel : undefined\}/);
+assert.match(app, /<SubAgentPanel\s+tasks=\{activeSubAgentTasks\}/);
+const subAgents = await readFile(resolve(root, "src/components/subagents/sub-agent-panel.tsx"), "utf8");
+assert.match(subAgents, /const title = t\("workspace\.subAgents"\)/);
+assert.match(subAgents, /<RuntimeSection title=\{title\}[\s\S]*?count=\{threads\.length\}/s);
 assert.match(app, /userAttachmentSources=\{userAttachmentSources\}/);
 assert.match(app, /messageId: item\.id/);
 assert.match(app, /attachment,/);

@@ -1131,6 +1131,7 @@
     "scrollToBottom": "回到最新消息",
     "slashMemory": "保存显式记忆",
     "slashDelegate": "把范围明确的只读工作委派给子 agent",
+    "editHistoryChanged": "保存期间对话已更新，请确认编辑内容后重试。",
     "latestMessageActionOnly": "只能修改最新一条消息。",
     "deletePermanentlyFailed": "删除聊天失败，已恢复聊天。",
     "deletePermanentlyPartialSuccess": "聊天已删除，但这次任务的部分记录还没清理完。",

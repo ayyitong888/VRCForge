@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { chromium } from "playwright";
 import { build } from "esbuild";
 
 const root = process.cwd();
@@ -13,8 +13,6 @@ for (const locale of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {
     assert.equal(messages.encryption?.visualCheckpoint?.options?.[key], undefined, `${locale} must not source visual options from encryption`);
   }
 }
-const temp = await fs.mkdtemp(path.join(root, "tests", ".question-dock-"));
-const output = path.join(temp, "render.mjs");
 const mocks = {
   "./composer": 'export const Composer=(props)=>{globalThis.__questionDockComposerProps=props; return React.createElement(React.Fragment,null,React.createElement("textarea",{"data-ordinary-composer":true,defaultValue:props.input}),React.createElement("input",{type:"file","data-composer-attachment":true,onChange:()=>{}}),props.sending?React.createElement("button",{"data-composer-stop":true,disabled:props.stopDisabled,onClick:props.onStop},"Stop"):null);};',
   "./background-goal-catch-up-card": "export const BackgroundGoalCatchUpCard=()=>null;",
@@ -28,94 +26,104 @@ const mocks = {
 };
 const entry = `
 import React from 'react';
-import {renderToStaticMarkup} from 'react-dom/server';
+import {createRoot} from 'react-dom/client';
+import {flushSync} from 'react-dom';
+import {initializeI18n} from './src/i18n';
+const host = document.querySelector('main');
+const root = createRoot(host);
+window.ready = initializeI18n();
 import {ChatWorkspace} from ${JSON.stringify(path.join(root, "src/components/chat/chat-workspace.tsx"))};
-export function render(questions=[],approvals=[],hasHistory=true,sending=false,pendingReplyQuestionId=''){
+window.render = function render(questions=[],approvals=[],hasHistory=true,sending=false,pendingReplyQuestionId=''){
   let stoppedQuestionId=''; let ordinaryStopCount=0; globalThis.__questionDockComposerProps=undefined;
-  const html=renderToStaticMarkup(React.createElement(ChatWorkspace,{
+  flushSync(() => root.render(React.createElement(ChatWorkspace,{
+  sessionHandoffSourceChatId: "chat", reviewQuestionReveal: questions[0] && {questionId: questions[0].questionId},
+  onConversationScroll:()=>{},
   input:'Keep my draft',sending,queueAllowed:sending,conversation:hasHistory?[{id:'old',type:'user',text:'Earlier conversation'}]:[],
   queued:[],agentQuestions:questions,runtimeRuns:[],scopedPendingApprovals:approvals,approvalActions:{},activeGoal:null,
   pendingReplyQuestionId,onReplyInChat:()=>{},onCancelReply:()=>{},focusInput:Boolean(pendingReplyQuestionId),
   attachments:[],commands:[],actions:[],projects:[],backgroundGoalDeliveries:[],backgroundGoalProviderWarnings:[],
   pendingApprovalForResponse:()=>null,onAnswerQuestion:()=>{},onStopQuestionContinuation:(question)=>{stoppedQuestionId=question.questionId;},onStop:()=>{ordinaryStopCount++;},
-}));
-  return {html,composer:globalThis.__questionDockComposerProps,stoppedQuestionId:()=>stoppedQuestionId,ordinaryStopCount:()=>ordinaryStopCount};
+})));
+  const {sending:busy, stopDisabled, questionPromptVisible, submissionBlocked, onStop} = globalThis.__questionDockComposerProps;
+  window.stopComposer = () => {onStop();return {stoppedQuestionId, ordinaryStopCount};};
+  return {html:host.innerHTML,composer:{sending:busy,stopDisabled,questionPromptVisible,submissionBlocked}};
 }
 `;
+const browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
 try {
-  await build({ stdin: { contents: entry, resolveDir: root, sourcefile: "question-dock-entry.mjs" },
-    outfile: output, bundle: true, format: "esm", platform: "node", external: ["react", "react-dom", "react-dom/server", "lucide-react"],
+  const bundle = await build({ stdin: { contents: entry, resolveDir: root, sourcefile: "question-dock-entry.mjs" },
+    write: false, bundle: true, format: "iife", platform: "browser", jsx: "automatic",
     plugins: [{ name: "dock-ports", setup(plugin) {
-      plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: "translation", namespace: "dock" }));
-      plugin.onResolve({ filter: /.*/ }, args => args.importer.endsWith("chat-workspace.tsx") && mocks[args.path]
+      plugin.onResolve({ filter: /.*/ }, args => ["chat-workspace.tsx", "chat-input-dock.tsx"].includes(path.basename(args.importer)) && mocks[args.path]
         ? { path: args.path, namespace: "dock" } : undefined);
-      plugin.onLoad({ filter: /.*/, namespace: "dock" }, args => ({ contents: args.path === "translation"
-        ? 'export const useTranslation=()=>({t:(key,fallback)=>typeof fallback==="string"?fallback:key});'
-        : `import React from 'react';${mocks[args.path]}`, resolveDir: root }));
+      plugin.onLoad({ filter: /.*/, namespace: "dock" }, args => ({ contents: `import React from 'react';${mocks[args.path]}`, resolveDir: root }));
       if (process.env.QUESTION_DOCK_COUNTERFACTUAL === "1") {
         plugin.onLoad({ filter: /chat-workspace\.tsx$/ }, async args => ({
           contents: (await fs.readFile(args.path, "utf8"))
             .replaceAll('questionContinuationDisplay(question) !== "settled"', 'Boolean(question.runtimeContinuation) || question.status === "pending"')
-            .replace('{composer(hasHistory)}', '{pendingQuestionPrompts.length ? null : composer(hasHistory)}'), loader: "tsx",
+            .replace('{composer}', '{pendingQuestionPrompts.length ? null : composer}'), loader: "tsx",
         }));
       }
     } }],
   });
-  const { render } = await import(pathToFileURL(output).href);
+  const page = await browser.newPage({locale: "en-US"});
+  await page.setContent("<style>[data-chat-history-scroll]{height:360px;overflow:auto}</style><main></main>");
+  await page.addScriptTag({content: bundle.outputFiles[0].text});
+  await page.evaluate(() => window.ready);
+  const render = (...args) => page.evaluate(values => window.render(...values), args);
   const pending = { questionId: "q", status: "pending", question: "Choose a repair", options: [
     { id: "install", label: "Reinstall", description: "Keep all user tools and the wardrobe." },
     { id: "later", label: "Later", description: "Leave the project unchanged." },
   ] };
   for (const hasHistory of [false, true]) {
     // The compact layout starts after the mounted question card reports visibility.
-    const {html} = render([pending], [], hasHistory);
+    const {html} = await render([pending], [], hasHistory);
     assert.match(html, /data-ordinary-composer/, "pending Question must retain the ordinary composer");
     assert.match(html, /data-composer-attachment/, "normal chat attachments remain available below ask");
     assert.equal((html.match(/data-ordinary-composer/g) || []).length, 1);
     assert.match(html, /Reinstall/); assert.match(html, /Later/);
     const custom = html.match(/<textarea\b[^>]*>/)?.[0];
     assert.ok(custom && !custom.includes("disabled"), "pending custom reply must be editable");
-    if (hasHistory) assert.match(html, /Earlier conversation/);
-    const settled = render([{ ...pending, status: "answered", runtimeContinuation: { status: "blocked" } }], [], hasHistory).html;
+    if (hasHistory) await page.getByText("Earlier conversation", {exact: true}).waitFor({timeout: 4000});
+    const settled = (await render([{ ...pending, status: "answered", runtimeContinuation: { status: "blocked" } }], [], hasHistory)).html;
     assert.ok(!settled.includes("Choose a repair"), "answered historical cards must leave the dock");
     assert.match(settled, /data-ordinary-composer/); assert.match(settled, /Keep my draft/);
-    assert.equal(render([], [], hasHistory).composer.questionPromptVisible, false, "without ask the ordinary composer height is restored");
-    const approval = render([], [{ id: "a", status: "pending" }], hasHistory);
+    assert.equal((await render([], [], hasHistory)).composer.questionPromptVisible, false, "without ask the ordinary composer height is restored");
+    const approval = await render([], [{ id: "a", status: "pending" }], hasHistory);
     assert.match(approval.html, /data-approval-card/);
     assert.match(approval.html, /data-ordinary-composer/);
     assert.equal(approval.composer.submissionBlocked, true);
   }
-  const running = render([{ ...pending, status: "answered", runtimeContinuation: { status: "running", turnId: "t" } }]);
+  const running = await render([{ ...pending, status: "answered", runtimeContinuation: { status: "running", turnId: "t" } }]);
   assert.ok(!running.html.includes("data-question-continuation-status"), "active continuation must not leave a question-specific dock bar");
   assert.ok(!running.html.includes("Choose a repair"), "answered question card must leave the dock");
   assert.equal((running.html.match(/data-composer-stop/g) || []).length, 1, "active continuation uses the ordinary Composer Stop control");
   assert.equal(running.composer.sending, true, "continuation state must reach the shared Composer busy state");
   assert.equal(running.composer.stopDisabled, false, "the shared Stop is enabled once the continuation has a cancellable identity");
-  await running.composer.onStop();
-  assert.equal(running.stoppedQuestionId(), "q", "shared Composer Stop cancels the active question continuation");
-  const concurrent = render([{ ...pending, status: "answered", runtimeContinuation: { status: "running", turnId: "t" } }], [], true, true);
-  await concurrent.composer.onStop();
-  assert.equal(concurrent.ordinaryStopCount(), 1, "an existing chat run keeps ownership of the shared Stop control");
-  assert.equal(concurrent.stoppedQuestionId(), "", "question Stop does not intercept an unrelated active chat run");
-  const queued = render([{ ...pending, status: "answered", runtimeContinuation: { status: "queued", clientTurnId: "queued-turn" } }]);
+  const runningStop = await page.evaluate(() => window.stopComposer());
+  assert.equal(runningStop.stoppedQuestionId, "q", "shared Composer Stop cancels the active question continuation");
+  const concurrent = await render([{ ...pending, status: "answered", runtimeContinuation: { status: "running", turnId: "t" } }], [], true, true);
+  const concurrentStop = await page.evaluate(() => window.stopComposer());
+  assert.equal(concurrentStop.ordinaryStopCount, 1, "an existing chat run keeps ownership of the shared Stop control");
+  assert.equal(concurrentStop.stoppedQuestionId, "", "question Stop does not intercept an unrelated active chat run");
+  const queued = await render([{ ...pending, status: "answered", runtimeContinuation: { status: "queued", clientTurnId: "queued-turn" } }]);
   assert.equal(queued.composer.sending, true, "queued continuation reaches the shared Composer busy state");
   assert.equal(queued.composer.stopDisabled, false, "queued continuation can be stopped by its client turn ID");
-  const unresolved = render([{ ...pending, status: "answered", runtimeContinuation: { status: "queued" } }]);
+  const unresolved = await render([{ ...pending, status: "answered", runtimeContinuation: { status: "queued" } }]);
   assert.ok(!unresolved.html.includes("data-composer-stop"), "a queued receipt needs a turn identity to own the Composer Stop control");
-  const cancelling = render([{ ...pending, status: "answered", runtimeContinuation: { status: "cancelling", turnId: "t" } }]);
+  const cancelling = await render([{ ...pending, status: "answered", runtimeContinuation: { status: "cancelling", turnId: "t" } }]);
   assert.equal(cancelling.composer.sending, true, "cancelling continuation remains in the shared Composer busy state");
   assert.equal(cancelling.composer.stopDisabled, true, "a second stop is disabled while cancellation is pending");
-  const replying = render([pending], [{ id: "a", status: "pending" }], true, false, "q");
+  const replying = await render([pending], [{ id: "a", status: "pending" }], true, false, "q");
   assert.match(replying.html, /data-question-reply-mode/);
   assert.match(replying.html, /data-ordinary-composer/);
   assert.match(replying.html, /data-composer-attachment/);
   assert.equal(replying.composer.submissionBlocked, false, "a custom answer can still be sent during a concurrent approval");
   assert.ok(!replying.html.includes("Reinstall"), "reply mode hides the option card while retaining the composer");
-  const restored = render([pending], [], true, false, "");
+  const restored = await render([pending], [], true, false, "");
   assert.match(restored.html, /Reinstall/);
   assert.ok(!restored.html.includes("data-question-reply-mode"));
   console.log("question dock: pending retains composer and attachments; custom reply editable; success exits; continuation uses shared Composer Stop");
 } finally {
-  assert.ok(path.resolve(temp).startsWith(path.join(root, "tests", ".question-dock-")));
-  await fs.rm(temp, { recursive: true, force: true });
+  await browser.close();
 }

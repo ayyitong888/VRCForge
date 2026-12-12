@@ -8,7 +8,7 @@ import tailwindcss from "tailwindcss";
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const root = process.cwd();
 const baseline = process.env.VRCFORGE_MESSAGE_EDIT_BASELINE;
-const app = readFileSync(resolve(baseline || root, "src/App.tsx"), "utf8");
+const app = readFileSync(resolve(baseline || root, baseline ? "src/App.tsx" : "src/hooks/use-message-edit.ts"), "utf8");
 const editHandler = app.slice(app.search(/  (?:async )?function editConversationMessage\(/), app.search(/  (?:async )?function retryConversationItem\(/));
 const receipt = process.env.VRCFORGE_MESSAGE_EDIT_TURN_RECEIPT
   ? JSON.parse(readFileSync(process.env.VRCFORGE_MESSAGE_EDIT_TURN_RECEIPT, "utf8"))
@@ -33,7 +33,7 @@ const output = await build({
       const [editingMessage,setEditingMessage]=useState(null);
       const [savingMessageEdit,setSavingMessageEdit]=useState(false);
       const messageEditSaveInFlightRef=useRef(false),messageEditSnapshotRef=useRef(null);
-      const activeChatId='chat', input='原先未发送草稿',attachments=[],compacting=false,visibleQueued=[];
+      const activeChatId='chat', input='原先未发送草稿',attachments=[],compacting=false,hasQueue=false,visibleQueued=[];
       const isChatRunActive=()=>sending,getChatById=()=>chat,cloneChatAttachments=x=>structuredClone(x);
       const readContextChat=async()=>chat,readComposerInput=()=>input,readComposerAttachments=()=>attachments;
       const displayedUserMessageText=item=>item.text,validateMessageAttachmentCounts=()=>true;

@@ -1131,6 +1131,7 @@
     "scrollToBottom": "最新メッセージへ移動",
     "slashMemory": "明示的なメモリを保存",
     "slashDelegate": "範囲を限定した読み取り専用作業をサブ agent に委任",
+    "editHistoryChanged": "保存中に会話が更新されました。編集内容を確認して再試行してください。",
     "latestMessageActionOnly": "変更できるのは最新のメッセージだけです。",
     "deletePermanentlyFailed": "チャットの削除に失敗しました。チャットは復元されました。",
     "deletePermanentlyPartialSuccess": "チャットは削除されましたが、一部の作業履歴が残っています。",
