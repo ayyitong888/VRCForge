@@ -14,7 +14,8 @@ const [theme, utilities] = await Promise.all([
 const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
   import React from "react";
   import { createRoot } from "react-dom/client";
-  import { ChatMarkdown, ChatResourceImageContext } from "./src/components/chat/chat-markdown";
+  import { ChatMarkdown } from "./src/components/chat/chat-markdown";
+import { ChatResourceImageContext } from "./src/features/chat/media/chat-resource-image";
   import { AppTooltipLayer } from "./src/components/ui/app-tooltip";
   import { OpenChatLinkContext } from "./src/lib/chat-deep-link";
   import { installDesktopDropGuard } from "./src/lib/desktop-drop-guard";

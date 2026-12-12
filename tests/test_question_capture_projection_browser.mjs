@@ -9,7 +9,7 @@ const temp = await fs.mkdtemp(path.join(root, "tests", ".question-capture-projec
 const bundle = path.join(temp, "projection.mjs");
 await build({
   stdin: {
-    contents: `export { capturePreviewsForQuestion } from ${JSON.stringify(path.join(root, "src/lib/chat-timeline-presentation.ts"))};`,
+    contents: `export { capturePreviewsForQuestion } from ${JSON.stringify(path.join(root, "src/features/chat/questions/capture-previews.ts"))};`,
     resolveDir: root,
     sourcefile: "question-capture-entry.mjs",
   },

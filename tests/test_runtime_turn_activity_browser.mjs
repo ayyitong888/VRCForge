@@ -40,7 +40,8 @@ import React, { useCallback, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useRuntimeTurnActivity } from './src/hooks/use-runtime-turn-activity';
 import { useRuntimeTurnContinuationDelivery } from './src/hooks/use-runtime-turn-continuation';
-import { buildTimelinePresentation, capturePreviewsForQuestion, mergeConversationTimelineItems } from './src/lib/chat-timeline-presentation';
+import { buildTimelinePresentation, mergeConversationTimelineItems } from './src/lib/chat-timeline-presentation';
+import { capturePreviewsForQuestion } from './src/features/chat/questions/capture-previews';
 window.questionCaptures = question => capturePreviewsForQuestion(question, window.visibleChats[0].items);
 window.projectedTimeline = item => buildTimelinePresentation(mergeConversationTimelineItems([item])[0].response.timeline).entries;
 window.projectedActions = item => window.projectedTimeline(item)

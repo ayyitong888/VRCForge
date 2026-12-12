@@ -1,4 +1,4 @@
-import { createContext, isValidElement, memo, useContext, useEffect, useId, useMemo, useState } from "react";
+import { isValidElement, memo, useContext, useId, useMemo, useState } from "react";
 import type { ComponentPropsWithoutRef, MouseEvent } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { Components } from "react-markdown";
@@ -18,10 +18,8 @@ import { chatIdFromDeepLink, isCodexChatDeepLink, parseVrcforgeDeepLink } from "
 import { ChatDeepLink, VrcforgeDeepLink } from "./chat-deep-link";
 import { hasTauriInternals, invokeTauriWithAbort } from "../../lib/api/http";
 import { MarkdownCodeBlock } from "./markdown-code-block";
-import { ChatImagePreview, type ChatImageSource } from "./chat-image-preview";
-import { loadChatResourceImage, type ChatResourceImageContext as ChatResourceImageRequestContext } from "../../lib/api/chat-resource-image";
-
-export const ChatResourceImageContext = createContext<ChatResourceImageRequestContext | null>(null);
+import { AuthenticatedChatResourceImage, ChatResourceImageContext, isChatResourceImageUri } from "../../features/chat/media/chat-resource-image";
+import type { ChatResourceImageScope } from "../../features/chat/media/load-chat-resource-image";
 
 type MarkdownProps = { text?: string; variant?: "agent" | "user"; allowImages?: boolean; className?: string };
 export const ChatMarkdown = memo(function ChatMarkdown(props: MarkdownProps & { expandedBody?: boolean }) {
@@ -346,7 +344,7 @@ function walkMarkdownTree(node: { children?: Array<Record<string, unknown>> } | 
   for (const child of node.children || []) walkMarkdownTree(child, visit);
 }
 
-function safeMarkdownUrlTransform(url: string, key?: string, tagName?: string, resourceContext?: ChatResourceImageRequestContext | null): string {
+function safeMarkdownUrlTransform(url: string, key?: string, tagName?: string, resourceContext?: ChatResourceImageScope | null): string {
   const trimmed = url.trim();
   if (!trimmed) {
     return "";
@@ -370,79 +368,4 @@ function safeMarkdownUrlTransform(url: string, key?: string, tagName?: string, r
     return trimmed;
   }
   return "";
-}
-
-function isChatResourceImageUri(value: string): boolean {
-  return /^vrcforge:\/\/scene-capture-preview\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\?context=runtime%3A(?:[A-Za-z0-9._~+-]|%[0-9a-f]{2})+(?:&projectStore=[0-9a-f]{32})?&revision=[1-9][0-9]*&store=[0-9a-f]{32}$/i.test(value);
-}
-
-export function ChatCaptureThumbnail({ uri, alt, className, onOpen }: { uri: string; alt: string; className: string; onOpen: (image: ChatImageSource) => void }) {
-  const context = useContext(ChatResourceImageContext);
-  const { t } = useTranslation();
-  if (!context || !isChatResourceImageUri(uri)) return <CaptureThumbnailPlaceholder className={className} label={t("chat.imageUnavailable")} />;
-  return <AuthenticatedChatResourceImage uri={uri} alt={alt} context={context} className="h-full w-full object-contain" thumbnail={{ className, onOpen }} />;
-}
-
-function CaptureThumbnailPlaceholder({ className, label }: { className: string; label: string }) {
-  return <span role="status" className={cn("flex w-full items-center justify-center rounded-md border border-border bg-muted/40 px-2 text-center text-xs text-muted-foreground", className)}>
-    {label}
-  </span>;
-}
-
-export function ChatCaptureResourcePreview({ uri, alt, onClose }: { uri: string; alt: string; onClose: () => void }) {
-  const context = useContext(ChatResourceImageContext);
-  const { t } = useTranslation();
-  if (!context || !isChatResourceImageUri(uri)) return <span role="status">{t("chat.imageUnavailable")}</span>;
-  return <AuthenticatedChatResourceImage uri={uri} alt={alt} context={context} onClosePreview={onClose} />;
-}
-
-function AuthenticatedChatResourceImage({
-  uri, alt, context, className, tooltip, thumbnail, onClosePreview,
-}: {
-  uri: string;
-  alt: string;
-  context: ChatResourceImageRequestContext;
-  className?: string;
-  tooltip?: string;
-  thumbnail?: { className: string; onOpen: (image: ChatImageSource) => void };
-  onClosePreview?: () => void;
-}) {
-  const [src, setSrc] = useState("");
-  const [unavailable, setUnavailable] = useState(false);
-  const { t } = useTranslation();
-  useEffect(() => {
-    const controller = new AbortController();
-    setSrc("");
-    setUnavailable(false);
-    void loadChatResourceImage(context.endpoint, { ...context, uri }, controller.signal)
-      .then((result) => {
-        if (result.uri !== uri || result.mimeType !== "image/png" || !/^[0-9a-f]{64}$/i.test(result.sha256) || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(result.pngBase64) || result.pngBase64.length > 1_400_000) {
-          throw new Error("Invalid authenticated chat image response.");
-        }
-        setSrc(`data:image/png;base64,${result.pngBase64}`);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setUnavailable(true);
-      });
-    return () => controller.abort();
-  }, [context.endpoint, context.chatId, context.projectPath, context.sessionId, context.clientTurnId, uri]);
-  if (!src) {
-    if (thumbnail) return <CaptureThumbnailPlaceholder className={thumbnail.className} label={t(unavailable ? "chat.imageUnavailable" : "common.loading")} />;
-    if (unavailable) return <span role="status">{alt ? `${alt} · ${t("chat.imageUnavailable")}` : t("chat.imageUnavailable")}</span>;
-    if (onClosePreview) return <span role="status">{t("common.loading")}</span>;
-    return alt ? <span>{alt}</span> : null;
-  }
-  if (onClosePreview) return <ChatImagePreview src={src} alt={alt} onClose={onClosePreview} />;
-  const image = <img className={className} src={src} alt={alt} data-app-tooltip={tooltip} />;
-  return thumbnail ? (
-    <button
-      type="button"
-      className={cn("block w-full cursor-zoom-in overflow-hidden rounded-md border border-border bg-muted/40", thumbnail.className)}
-      aria-haspopup="dialog"
-      aria-label={alt ? `${t("chat.imagePreview")} · ${alt}` : t("chat.imagePreview")}
-      onClick={() => thumbnail.onOpen({ src, alt })}
-    >
-      {image}
-    </button>
-  ) : image;
 }
