@@ -460,7 +460,10 @@ export function runtimeContinuationDeliveryState(
     if (item.type !== "agent" || !item.response.dispatchStopped || !isInterruptedRuntimeTurn(item.response)
       || (item.response.sessionId || item.response.session_id) !== event.sessionId) return false;
     const ownerTurnId = item.response.turnId || item.response.turn_id;
-    return Boolean(ownerTurnId && ((ownerTurnId === event.turnId && item.response.clientTurnId === clientTurnId)
+    const exactQuestionCancellation = event.continuationSource === "question_answered" && event.dispatchStopped === true
+      && ownerTurnId === event.turnId && item.response.clientTurnId === clientTurnId
+      && questionContinuationStatus(String(event.status || "").toLowerCase(), String(event.plan?.nextStep || "").toLowerCase()) === "cancelled";
+    return !exactQuestionCancellation && Boolean(ownerTurnId && ((ownerTurnId === event.turnId && item.response.clientTurnId === clientTurnId)
       || (ownerTurnId === event.parentTurnId && item.response.clientTurnId === event.parentClientTurnId)));
   })) return "stale";
   if ((event.continuationSource === "foreground_completed" || event.continuationSource === "sub_agent_waiting")

@@ -8,7 +8,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRI
 const app = readFileSync("src/App.tsx", "utf8");
 const handoffStart = app.indexOf("  const handoffSourceId = useRef(activeChatId);");
 const handoff = app.slice(handoffStart, app.indexOf("  async function compactChat()", handoffStart));
-const submit = app.slice(app.indexOf("  async function submitMessage("), app.indexOf("  function stopInteractiveActivity("));
+const submit = app.slice(app.indexOf("  async function submitMessage("), app.indexOf("  async function reconcileSubAgentHandoffs("));
 assert.match(app, /useComposerDraft\(\s*activeChatId,\s*activeProjectPath,\s*activeChatId === linkedDraftChatId \|\| !activeChat \|\| !isUnstartedChat\(activeChat\),/);
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
@@ -18,7 +18,8 @@ import {useComposerDraft} from "./src/hooks/use-composer-draft";
 import {isUnstartedChat} from "./src/lib/chat-thread";
 import {buildChatHistory} from "./src/lib/conversation-utils";
 import {useComposerAttachments} from "./src/hooks/use-composer-attachments";
-import {useChatRunController} from "./src/hooks/use-chat-run-controller";
+import {submitComposerTurn} from "./src/features/chat/turns/submit-composer-turn";
+import {useChatRunController} from "./src/features/chat/turns/use-chat-run-controller";
 function Fixture() {
   const initial = new URLSearchParams(location.search).get("chat") ?? "a";
   const [activeChatId,setChatId] = useState(initial);

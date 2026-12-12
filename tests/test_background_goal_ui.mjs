@@ -10,7 +10,7 @@ const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
 const hook = read("src/features/attention/use-background-goal-runs.ts");
 const notification = read("src/lib/background-goal-notifications.ts");
 const card = read("src/components/chat/background-goal-catch-up-card.tsx");
-const runController = read("src/hooks/use-chat-run-controller.ts");
+const runController = read("src/features/chat/turns/use-chat-run-controller.ts");
 const goalWake = read("src/hooks/use-goal-wake.ts");
 const app = read("src/App.tsx");
 const apiTypes = read("src/lib/api/types.ts");
@@ -175,7 +175,7 @@ const goalCallbackStart = app.indexOf("onGoalDelivery: async (goal, delivery)");
 const goalCallbackEnd = app.indexOf("useEffect(() =>", goalCallbackStart);
 assert.doesNotMatch(app.slice(goalCallbackStart, goalCallbackEnd), /chatRunSending \|\| compacting/);
 assert.match(app.slice(goalCallbackStart, goalCallbackEnd), /goalRunTrigger\(delivery, resumePrompt\)/);
-assert.match(runController, /turn\.goalDelivery\s+\? goalRunTrigger\(\{ \.\.\.turn\.goalDelivery, clientTurnId: turn\.id, createdAt \}, turn\.text\)/);
+assert.match(read("src/features/chat/turns/prepare-turn-request.ts"), /turn\.goalDelivery\s+\? goalRunTrigger\(\{ \.\.\.turn\.goalDelivery, clientTurnId: turn\.id, createdAt \}, turn\.text\)/);
 
 assert.match(goalWake, /GOAL_WAKE_POLL_INTERVAL_MS = 5_000/);
 assert.match(goalWake, /GOAL_WAKE_MAX_PARALLEL = 2/);

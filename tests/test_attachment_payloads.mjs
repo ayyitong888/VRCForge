@@ -10,7 +10,8 @@ const sourcePath = path.join(root, "src/lib/attachment-payloads.ts");
 const chatSessionsSource = await readFile(path.join(root, "src/features/chat/history/stored-chat.ts"), "utf8");
 const chatThreadSource = await readFile(path.join(root, "src/lib/chat-thread.ts"), "utf8");
 const compactionControllerSource = await readFile(path.join(root, "src/hooks/use-context-compaction-controller.ts"), "utf8");
-const chatRunControllerSource = await readFile(path.join(root, "src/hooks/use-chat-run-controller.ts"), "utf8");
+const requestSource = await readFile(path.join(root, "src/features/chat/turns/prepare-turn-request.ts"), "utf8");
+const chatRunControllerSource = await readFile(path.join(root, "src/features/chat/turns/turn-receipt.ts"), "utf8");
 const appSource = await readFile(path.join(root, "src/App.tsx"), "utf8");
 const attachmentIngestSource = await readFile(path.join(root, "src/lib/attachment-ingest.ts"), "utf8");
 const rustCommandsSource = await readFile(path.join(root, "src-tauri/src/commands.rs"), "utf8");
@@ -239,10 +240,10 @@ test("a compacted attachment reference survives restart-shaped history and expli
 
 test("manual and runtime compaction capture refs only on their successful replacement paths", () => {
   assert.match(compactionControllerSource, /applyCompactedAttachmentReferences\(chat, snapshotItems, appliedItems\)/);
-  assert.match(compactionControllerSource, /attachmentPayloads: snapshot\.attachmentPayloads/);
+  assert.match(compactionControllerSource, /attachmentPayloads: chat\.attachmentPayloads/);
   assert.match(compactionControllerSource, /compactedAttachmentRefs: snapshot\.compactedAttachmentRefs/);
-  assert.match(chatRunControllerSource, /collectCompactedAttachmentReferences\(\s*durableItems\.filter\(\(item\) => marker\.summarizedItemIds\?\.includes\(item\.id\)\)/);
-  assert.match(chatRunControllerSource, /chat\?\.compactedAttachmentRefs/);
+  assert.match(chatRunControllerSource, /collectCompactedAttachmentReferences\(\s*sourceItems\.filter\(\(item\) => marker\.summarizedItemIds\?\.includes\(item\.id\)\)/);
+  assert.match(requestSource, /chat\?\.compactedAttachmentRefs/);
 });
 
 test("successful visible-only history replacement starts a fresh runtime session", () => {

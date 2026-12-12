@@ -12,7 +12,7 @@ const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
 import React, { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { useChatRunController } from "./src/hooks/use-chat-run-controller";
+import { useChatRunController } from "./src/features/chat/turns/use-chat-run-controller";
 import { ConversationCard } from "./src/components/chat/conversation-card";
 import { buildChatHistory, isRetryableConversationItem, latestConversationItemId } from "./src/lib/conversation-utils";
 import { useMessageEdit } from "./src/hooks/use-message-edit";

@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const [app, controller, hook, toast, types, projection, conversation] = await Promise.all([
   readFile(resolve(root, "src", "App.tsx"), "utf8"),
-  readFile(resolve(root, "src", "hooks", "use-chat-run-controller.ts"), "utf8"),
+  readFile(resolve(root, "src", "features", "chat", "turns", "use-chat-run-controller.ts"), "utf8"),
   readFile(resolve(root, "src", "hooks", "use-transient-failure-notice.ts"), "utf8"),
   readFile(resolve(root, "src", "components", "ui", "transient-failure-toast.tsx"), "utf8"),
   readFile(resolve(root, "src", "lib", "api", "types.ts"), "utf8"),
@@ -19,8 +19,9 @@ assert.match(toast, /onDismiss/);
 assert.match(toast, /<X\b/);
 assert.match(toast, /transient-failure-toast/);
 assert.match(app, /<TransientFailureToast/);
-assert.match(app, /showTransientFailure\("upload"/);
-assert.doesNotMatch(app, /showTransientFailure\("upload", attachment\.error\)/);
+const attachments = await readFile(resolve(root, "src/hooks/use-composer-attachments.ts"), "utf8");
+assert.match(attachments, /showTransientFailure\("upload"/);
+assert.doesNotMatch(attachments, /showTransientFailure\("upload", attachment\.error\)/);
 assert.doesNotMatch(controller, /notifyFailure/);
 assert.match(conversation, /projectVisionFailureNotice\(response/);
 assert.match(conversation, /data-chat-vision-error/);

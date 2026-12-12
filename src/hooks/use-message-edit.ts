@@ -6,7 +6,7 @@ import type { ChatAttachment, ChatThread } from "../lib/chat-types";
 import { agentRelaySource, displayedUserMessageText, isAgentRelayInput, replayInputIdentity } from "../lib/chat-relay-presentation";
 import { normalizeSubAgentRoute, resolveAgentMode } from "../lib/agent-mode";
 import { cloneChatAttachments, isRetryableConversationItem, latestConversationItemId, pendingConversationRetry } from "../lib/conversation-utils";
-import type { QueuedTurn, RunSingleTurnOptions } from "./use-chat-run-controller";
+import type { QueuedTurn, RunSingleTurnOptions } from "../features/chat/turns/turn-types";
 import type { useComposerDraft } from "./use-composer-draft";
 import type { ProviderSnapshot } from "../features/providers/use-provider-settings";
 

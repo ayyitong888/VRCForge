@@ -53,7 +53,8 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
 import { ApiError } from "./src/lib/api/http";
-import { useChatRunController } from "./src/hooks/use-chat-run-controller";
+import { useChatRunController } from "./src/features/chat/turns/use-chat-run-controller";
+import { materializeLiveTurns } from "./src/lib/live-chat-turn";
 
 const chat = { id: "chat-fixture", sessionId: "session-fixture", items: [], title: "Existing chat" };
 window.__makeTimeoutError = () => new ApiError("timed out",0,undefined,"runtime_transport_timeout","hardError");
@@ -75,7 +76,7 @@ function Harness({ initialItems = [] }) {
     endpoint: "http://127.0.0.1:8757", runtimeConnected: true, sessionId: "session-fixture",
     activeRuntimeProjectPath: "", getChatById: (id) => id === chat.id ? chat : undefined,
     ensureActiveChat: () => chat.id,
-    updateChat: (id, update) => { if (id === chat.id) Object.assign(chat, update(chat)); },
+    updateChat: (id, update) => { if (id === chat.id) Object.assign(chat, update(materializeLiveTurns(chat))); },
     appendToChat: (id, item) => { if (id === chat.id) chat.items = [...chat.items, item]; },
     touchChat: (value) => value,
     startRuntime: async () => "http://127.0.0.1:8757", refresh: async () => {},
@@ -155,9 +156,9 @@ window.__steerFixtureQueued = (id) => window.__controller.steerQueuedTurn(id);
     name: "steer-hook-test-stubs",
     setup(buildApi) {
       buildApi.onResolve({ filter: /^react-i18next$/ }, () => ({ path: "react-i18next", namespace: "steer-stub" }));
-      buildApi.onResolve({ filter: /^\.\.\/lib\/api$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
+      buildApi.onResolve({ filter: /^(?:\.\.\/){1,3}lib\/api$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
         ? ({ path: "app-api", namespace: "steer-stub" }) : undefined);
-      buildApi.onResolve({ filter: /^\.\.\/lib\/api\/agent-runtime$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
+      buildApi.onResolve({ filter: /^(?:\.\.\/){1,3}lib\/api\/agent-runtime$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
         ? ({ path: "agent-runtime-api", namespace: "steer-stub" }) : undefined);
       buildApi.onLoad({ filter: /.*/, namespace: "steer-stub" }, (args) => ({
         contents: args.path === "react-i18next"

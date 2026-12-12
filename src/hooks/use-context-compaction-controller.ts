@@ -29,7 +29,7 @@ import {
   type ContextCompactionBudgetDecision,
 } from "../lib/context-compaction";
 import { buildChatHistory, latestAgentContextUsage, visibleAgentDialogueText } from "../lib/conversation-utils";
-import type { PrepareTurnContextInput, PreparedTurnContext } from "./use-chat-run-controller";
+import type { PrepareTurnContextInput, PreparedTurnContext } from "../features/chat/turns/turn-types";
 
 type CompactTrigger = "manual" | "auto";
 type CompactPhase = "standalone" | "pre_turn" | "mid_turn";
