@@ -431,23 +431,44 @@ class DesktopComputerUseService:
 
     def desktop_action_vision_analysis(self, message: str, value: Any) -> dict[str, Any] | None:
         result = self.desktop_action_result_payload(value)
-        screenshot_paths: list[str] = []
+        def screenshot_for(candidate: dict[str, Any]) -> dict[str, Any] | None:
+            operation = canonical_desktop_operation(candidate.get("operation"))
+            if operation == "screenshot" and candidate.get("artifactPath"):
+                return candidate
+            if operation == "window_state":
+                screenshot = _ensure_dict(candidate.get("screenshot"))
+                return screenshot if screenshot.get("operation") == "screenshot" and screenshot.get("artifactPath") else None
+            if operation == "inspect_window":
+                for menu in _ensure_list(candidate.get("menus")):
+                    facts = _ensure_dict(_ensure_dict(menu).get("facts"))
+                    screenshot = _ensure_dict(facts.get("screenshot"))
+                    handle = facts.get("windowHandle")
+                    if (
+                        screenshot.get("operation") == "screenshot"
+                        and screenshot.get("artifactPath")
+                        and type(handle) is int and handle > 0
+                        and screenshot.get("windowHandle") == handle
+                        and str(screenshot.get("id") or "").strip()
+                    ):
+                        return screenshot
+                return None
+            if operation == "sequence":
+                selected = None
+                for step in _ensure_list(candidate.get("steps"))[:32]:
+                    if isinstance(step, dict):
+                        nested = self.desktop_action_result_payload(step.get("result"))
+                        image = screenshot_for(nested) if nested else None
+                        if image is not None:
+                            selected = image
+                return selected
+            return None
 
-        def collect(candidate: dict[str, Any]) -> None:
-            if str(candidate.get("operation") or "") == "screenshot" and candidate.get("artifactPath"):
-                screenshot_paths.append(str(candidate["artifactPath"]))
-            if isinstance(candidate.get("screenshot"), dict):
-                collect(_ensure_dict(candidate.get("screenshot")))
-            for step in _ensure_list(candidate.get("steps"))[:32]:
-                if isinstance(step, dict):
-                    collect(_ensure_dict(step.get("result")))
-
-        collect(result)
-        if not screenshot_paths:
+        screenshot = screenshot_for(result)
+        if screenshot is None:
             return None
         try:
             attachment = self._ports.build_screenshot_attachment(
-                Path(screenshot_paths[-1]),
+                Path(str(screenshot.get("artifactPath"))),
                 self.capture_dir,
             )
         except (OSError, ValueError) as exc:
@@ -458,16 +479,24 @@ class DesktopComputerUseService:
                 "error": self._text(exc, 300),
                 "imageCount": 1,
             }
+        image_note = f"{attachment.get('width')}x{attachment.get('height')}px"
+        if (attachment.get("originalWidth"), attachment.get("originalHeight")) != (
+            attachment.get("width"), attachment.get("height")
+        ):
+            image_note += f" from {attachment.get('originalWidth')}x{attachment.get('originalHeight')}px capture"
+        image_identity = []
+        window_handle = screenshot.get("windowHandle")
+        screenshot_id = str(screenshot.get("id") or "").strip()
+        if type(window_handle) is int and window_handle > 0:
+            image_identity.append(f"windowHandle={window_handle}")
+        if screenshot_id:
+            image_identity.append(f"screenshotId={self._text(screenshot_id, 160)}")
+        if image_identity:
+            image_note += "; " + ", ".join(image_identity)
         return self._ports.run_vision_analysis(
-            "Analyze this current desktop screenshot for the next action in the user's explicit Computer Use task. "
-            + f"The attached image is {attachment.get('width')}x{attachment.get('height')} pixels"
-            + (
-                f", downscaled from the {attachment.get('originalWidth')}x{attachment.get('originalHeight')} capture. "
-                if (attachment.get("originalWidth"), attachment.get("originalHeight")) != (attachment.get("width"), attachment.get("height"))
-                else ". "
-            )
-            + "Report pixel coordinates in the attached image's pixel space; the executor maps them back to capture pixels. "
-            + self._text(message, 1200),
+            f"{self._text(message, 1200)}\nImage: {image_note}. "
+            "Usually 1-3 lines: visible facts, blockers, uncertainty. Coordinates use image pixels; no guesses. "
+            "Full detail if requested.",
             [attachment],
         )
 
@@ -519,7 +548,7 @@ class DesktopComputerUseService:
         for key in (
             "operation", "status", "summary", "count", "stepCount", "width", "height",
             "visionWidth", "visionHeight",
-            "ocrEngine", "language",
+            "ocrEngine", "ocrUnavailableReason", "language",
             "windowHandle", "x", "y", "left", "top", "durationMs", "snapshotId",
             "frameWarning", "inputReady", "ownerWindowHandle", "rootOwnerWindowHandle", "minimized", "foreground",
             "elementOffset", "elementCount", "nextElementOffset",

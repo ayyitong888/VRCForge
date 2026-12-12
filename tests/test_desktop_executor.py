@@ -538,15 +538,129 @@ class DesktopExecutorTests(unittest.TestCase):
         }
         controller._capture_screenshot = lambda *_args: (
             entered.append("capture")
-            or {"operation": "screenshot", "artifactRelativePath": "desktop-captures/frame.png"}
+            or {"operation": "screenshot", "artifactPath": "frame.png",
+                "artifactRelativePath": "desktop-captures/frame.png", "width": 10, "height": 10}
         )
+        controller._run_ocr_on_artifact = lambda *_args, **_kwargs: entered.append("ocr") or {"items": []}
+        for screenshot_option in ({}, {"includeScreenshot": True}):
+            with self.subTest(screenshot_option=screenshot_option):
+                entered.clear()
+                result = controller._window_state(
+                    {"windowHandle": 42, "includeOcr": True, **screenshot_option},
+                    {"_captureGuard": lambda: Lease()},
+                    lambda: False,
+                )
+                self.assertEqual(result["operation"], "window_state")
+                self.assertEqual(entered, ["enter", "capture", "exit", "ocr"])
+                self.assertIn("screenshot", result)
+                self.assertIn("ocr", result)
+
+    def test_window_image_flags_reject_non_boolean_values_after_alias_normalization(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        controller._resolve_window = lambda _params: {"windowHandle": 42}
+        cases = (
+            ("get_window_state", {"include_screenshot": "false"}),
+            ("window_state", {"includeScreenshot": "false"}),
+            ("inspect_window", {"include_ocr": "false"}),
+        )
+        for operation, options in cases:
+            with self.subTest(operation=operation, options=options):
+                params = canonical_desktop_params({
+                    "operation": operation,
+                    "windowHandle": 42,
+                    **options,
+                })
+                with self.assertRaisesRegex(DesktopExecutorError, "must be a boolean"):
+                    controller._validate_operation(controller._normalize_operation(params["operation"]), params)
+
+    def test_sequence_rejects_string_image_flag_before_executing_any_step(self) -> None:
+        class SequenceProbe(WindowsDesktopController):
+            def __init__(self) -> None:
+                self.effects: list[str] = []
+                self._resolve_window = lambda _params: {"windowHandle": 42}
+
+            def _execute_operation(self, operation, params, action, cancel_check):
+                if operation == "sequence":
+                    return super()._execute_operation(operation, params, action, cancel_check)
+                self.effects.append(operation)
+                return {"operation": operation}
+
+        controller = SequenceProbe()
+        with self.assertRaisesRegex(DesktopExecutorError, "must be a boolean"):
+            controller.execute({
+                "action": "computer_use",
+                "params": {"operation": "sequence", "steps": [
+                    {"operation": "list_apps"},
+                    {"operation": "get_window_state", "windowHandle": 42,
+                     "include_screenshot": "false"},
+                ]},
+            }, lambda: False)
+        self.assertEqual(controller.effects, [])
+
+    def test_window_state_light_read_uses_accessibility_without_capture(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        menu_capture_flags: list[bool] = []
+        controller._resolve_read_window = lambda _params: {"windowHandle": 83, "minimized": False}
+        controller._self_target_reason = lambda _window: None
+        controller._inspect_window = lambda *_args, **_kwargs: {
+            "focusedElementText": "Selected option", "selectedElementTexts": [],
+            "selectedText": "", "documentText": "",
+        }
+        controller._observe_owned_menus = lambda _result, _params, _action, _cancel, *, capture_allowed: menu_capture_flags.append(capture_allowed)
+        controller._screenshot = lambda *_args: self.fail("a light read must not capture an image")
+
         result = controller._window_state(
-            {"windowHandle": 42, "includeScreenshot": True},
-            {"_captureGuard": lambda: Lease()},
+            {"windowHandle": 83, "includeScreenshot": False, "includeText": True},
+            {},
             lambda: False,
         )
-        self.assertEqual(result["operation"], "window_state")
-        self.assertEqual(entered, ["enter", "capture", "exit"])
+
+        self.assertIsNone(result["screenshot"])
+        self.assertEqual(result["accessibility"]["focused_element"], "Selected option")
+        self.assertNotIn("ocr", result)
+        self.assertEqual(menu_capture_flags, [False])
+
+    def test_window_state_reports_ocr_skipped_when_screenshot_is_explicitly_disabled(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        captured: list[str] = []
+        controller._resolve_read_window = lambda _params: {"windowHandle": 42, "minimized": False}
+        controller._screenshot = lambda *_args: captured.append("capture") or {
+            "operation": "screenshot", "artifactPath": "frame.png", "width": 10, "height": 10,
+        }
+        controller._observe_owned_menus = lambda *_args, **_kwargs: None
+
+        result = controller._window_state(
+            {"windowHandle": 42, "includeScreenshot": False, "includeOcr": True},
+            {},
+            lambda: False,
+        )
+
+        self.assertEqual(captured, [], "a contradictory light-read request must not capture an image")
+        self.assertIsNone(result["screenshot"])
+        self.assertEqual(
+            result["ocrUnavailableReason"],
+            "includeScreenshot=false; OCR was not run and no screenshot was captured.",
+        )
+
+    def test_desktop_capture_trigger_matrix_for_operations_and_aliases(self) -> None:
+        cases = (
+            ({"operation": "window_state"}, True),
+            ({"operation": "window_state", "includeScreenshot": False}, False),
+            ({"operation": "get_window_state", "include_screenshot": False}, False),
+            ({"operation": "inspect_window"}, False),
+            ({"operation": "inspect_window", "includeScreenshot": True}, True),
+            ({"operation": "screenshot"}, True),
+            ({"operation": "ocr_screenshot"}, True),
+            ({"operation": "ocr", "screenshot_id": "frame.png"}, False),
+            ({"operation": "read_snapshot", "snapshotId": "snap-1"}, False),
+            ({"operation": "sequence", "steps": [
+                {"operation": "get_window_state", "include_screenshot": False},
+                {"operation": "inspect_window"},
+            ]}, False),
+        )
+        for params, expected in cases:
+            with self.subTest(params=params):
+                self.assertEqual(DesktopComputerUseService.desktop_action_captures(params), expected)
 
     def test_uac_on_the_regular_desktop_is_also_blocked(self) -> None:
         controller = object.__new__(WindowsDesktopController)
@@ -742,10 +856,16 @@ class DesktopExecutorTests(unittest.TestCase):
             Image.new("RGB", (2, 2), (20, 40, 60)).save(png_buffer, format="PNG")
             png_path = capture_dir / "screen.png"
             png_path.write_bytes(png_buffer.getvalue())
+            popup_path = capture_dir / "popup.png"
+            Image.new("RGB", (2, 2), (80, 50, 20)).save(popup_path, format="PNG")
+            metadata_path = capture_dir / "metadata.png"
+            Image.new("RGB", (2, 2), (1, 1, 1)).save(metadata_path, format="PNG")
             gateway = AgentGateway(root / "config.json", root / "audit")
             seen: list[dict[str, Any]] = []
+            prompts: list[str] = []
 
-            def analyze(_message: str, images: list[dict[str, Any]]) -> dict[str, Any]:
+            def analyze(message: str, images: list[dict[str, Any]]) -> dict[str, Any]:
+                prompts.append(message)
                 seen.extend(images)
                 return {"status": "analyzed", "text": "A settings window is visible."}
 
@@ -755,6 +875,97 @@ class DesktopExecutorTests(unittest.TestCase):
                 vision = gateway.desktop.desktop_action_vision_analysis("inspect settings", result)
                 self.assertEqual(vision["status"], "analyzed")
                 self.assertTrue(seen[-1]["dataUrl"].startswith("data:image/png;base64,"))
+            window_state = {"status": "completed", "result": {
+                "operation": "window_state",
+                "screenshot": {"operation": "screenshot", "artifactPath": str(png_path), "id": "main.png",
+                               "windowHandle": 42, "width": 2, "height": 2},
+                "screenshots": [{"operation": "screenshot", "artifactPath": str(png_path), "width": 2, "height": 2}],
+                "menus": [{"facts": {"windowHandle": 43, "screenshot": {
+                    "operation": "screenshot", "artifactPath": str(popup_path), "id": "popup.png",
+                    "windowHandle": 43, "width": 2, "height": 2,
+                }}}],
+                "metadata": {"unrelatedImage": {
+                    "operation": "screenshot", "artifactPath": str(metadata_path), "id": "metadata.png",
+                }},
+            }}
+            vision = gateway.desktop.desktop_action_vision_analysis(
+                "Inspect settings", window_state
+            )
+            self.assertEqual(vision["status"], "analyzed")
+            self.assertEqual(len(prompts), 3, "one captured image should cause one vision request")
+            main_attachment = desktop_screenshot_attachment(png_path, allowed_root=capture_dir)
+            self.assertEqual(seen[-1]["id"], main_attachment["id"], "the main window image must remain primary")
+            prompt = prompts[-1]
+            self.assertIn("Inspect settings\n", prompt)
+            self.assertIn("windowHandle=42", prompt)
+            self.assertIn("screenshotId=main.png", prompt)
+            self.assertIn("1-3 lines", prompt)
+            self.assertIn("visible facts, blockers", prompt)
+            self.assertIn("Coordinates use image pixels", prompt)
+            self.assertIn("uncertainty", prompt)
+            self.assertIn("Full detail if requested", prompt)
+
+            popup_inspection = {"status": "completed", "result": {
+                "operation": "inspect_window",
+                "menus": [{"facts": {"windowHandle": 43, "screenshot": {
+                    "operation": "screenshot", "artifactPath": str(popup_path),
+                    "id": "popup.png", "windowHandle": 43, "width": 2, "height": 2,
+                }}}],
+                "metadata": {"unrelatedImage": {
+                    "operation": "screenshot", "artifactPath": str(metadata_path), "id": "metadata.png",
+                }},
+            }}
+            popup_vision = gateway.desktop.desktop_action_vision_analysis(
+                "Inspect the open popup", popup_inspection
+            )
+            self.assertEqual(popup_vision["status"], "analyzed")
+            self.assertEqual(len(prompts), 4, "a generated owned-popup image should reach vision once")
+            popup_attachment = desktop_screenshot_attachment(popup_path, allowed_root=capture_dir)
+            self.assertEqual(seen[-1]["id"], popup_attachment["id"])
+            self.assertIn("windowHandle=43", prompts[-1])
+            self.assertIn("screenshotId=popup.png", prompts[-1])
+
+            unbound_menu = {"status": "completed", "result": {
+                "operation": "inspect_window",
+                "menus": [{"facts": {"windowHandle": 43, "screenshot": {
+                    "operation": "screenshot", "artifactPath": str(popup_path), "id": "popup.png",
+                    "windowHandle": 44, "width": 2, "height": 2,
+                }}}],
+            }}
+            self.assertIsNone(gateway.desktop.desktop_action_vision_analysis("Inspect popup", unbound_menu))
+            self.assertEqual(len(prompts), 4, "unbound popup pixels must not be presented as another window")
+
+            sequence_review = {"status": "completed", "result": {
+                "operation": "sequence",
+                "steps": [
+                    {"operation": "screenshot", "result": {
+                        "operation": "screenshot", "artifactPath": str(png_path), "id": "main.png",
+                        "windowHandle": 42, "width": 2, "height": 2,
+                    }},
+                    {"operation": "inspect_window", "result": popup_inspection["result"]},
+                    {"operation": "screenshot", "result": {"operation": "screenshot"}},
+                ],
+                "metadata": {"unrelatedImage": {
+                    "operation": "screenshot", "artifactPath": str(metadata_path), "id": "metadata.png",
+                }},
+            }}
+            sequence_vision = gateway.desktop.desktop_action_vision_analysis("Review the current popup", sequence_review)
+            self.assertEqual(sequence_vision["status"], "analyzed")
+            self.assertEqual(len(prompts), 5)
+            self.assertEqual(seen[-1]["id"], popup_attachment["id"], "sequence uses its last valid, identity-bound image")
+
+            light_read = {"status": "completed", "result": {
+                "operation": "window_state", "screenshot": None, "accessibility": {"documentText": ""},
+            }}
+            self.assertIsNone(gateway.desktop.desktop_action_vision_analysis("read controls", light_read))
+            unavailable = gateway.desktop.desktop_action_vision_analysis("inspect settings", {
+                "status": "completed", "result": {
+                    "operation": "screenshot", "artifactPath": str(root / "outside.png"),
+                },
+            })
+            self.assertEqual(unavailable["status"], "error")
+            self.assertEqual(unavailable["reason"], "desktop_screenshot_unreadable")
+            self.assertEqual(len(prompts), 5, "unavailable images must not trigger another vision request")
             planner = RuntimePlannerService(catalog=None, desktop=None)
             planner._desktop = SimpleNamespace(  # type: ignore[attr-defined]  # noqa: SLF001
                 summarize_action_result=gateway.desktop.desktop_action_observation
@@ -763,7 +974,7 @@ class DesktopExecutorTests(unittest.TestCase):
                 {"tool": "vrcforge_agent_desktop_action", "result": result, "desktopVision": vision}
             )
 
-        self.assertEqual(len(seen), 2)
+        self.assertEqual(len(seen), 5)
         self.assertIn("operation=screenshot", observation)
         self.assertIn("A settings window is visible", observation)
 

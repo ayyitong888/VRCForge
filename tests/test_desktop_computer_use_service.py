@@ -315,6 +315,17 @@ def test_observation_last_page_keeps_whitespace_and_finished_state(tmp_path, bod
     assert "nextTextOffset=" not in observation
 
 
+def test_window_state_observation_reports_ocr_skipped_for_light_read(tmp_path):
+    owner = _enabled_gateway(tmp_path).desktop
+    observation = owner.desktop_action_observation({
+        "operation": "window_state",
+        "screenshot": None,
+        "ocrUnavailableReason": "includeScreenshot=false; OCR was not run and no screenshot was captured.",
+    })
+    assert "ocrUnavailableReason=includeScreenshot=false; OCR was not run and no screenshot was captured." in observation
+    assert "screenshot=(" not in observation
+
+
 def test_selected_text_truncation_does_not_invent_a_document_offset(tmp_path):
     owner = _enabled_gateway(tmp_path).desktop
     observation = owner.desktop_action_observation({

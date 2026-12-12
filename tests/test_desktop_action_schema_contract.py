@@ -27,6 +27,42 @@ def test_native_visible_desktop_schema_declares_two_level_call_shape() -> None:
     )
 
 
+def test_window_state_image_flags_match_default_and_light_read_contract() -> None:
+    schema = canonical_unity_read_tool_input_schema("vrcforge_agent_desktop_action")
+    params = schema["properties"]["params"]
+    properties = params["properties"]
+    assert properties["includeScreenshot"]["type"] == "boolean"
+    assert properties["includeText"]["type"] == "boolean"
+    assert properties["includeOcr"]["type"] == "boolean"
+    validator = Draft202012Validator(schema)
+
+    # Original shape: the screenshot option is omitted, so window_state keeps
+    # its documented image-capture default while OCR is requested.
+    validator.validate({
+        "action": "computer_use",
+        "params": {"operation": "window_state", "windowHandle": 17, "includeOcr": True},
+    })
+    # Generalized shape: an operation alias with a different target explicitly
+    # requests accessibility text without an image.
+    validator.validate({
+        "action": "computer_use",
+        "params": {"operation": "get_window_state", "windowHandle": 83,
+                    "includeScreenshot": False, "includeText": True},
+    })
+    # A caller may ask for OCR while disabling capture. The executor returns a
+    # skipped reason without capturing behind that explicit request.
+    validator.validate({
+        "action": "computer_use",
+        "params": {"operation": "window_state", "windowHandle": 17,
+                    "includeScreenshot": False, "includeOcr": True},
+    })
+    assert not validator.is_valid({
+        "action": "computer_use",
+        "params": {"operation": "window_state", "windowHandle": 17,
+                    "includeScreenshot": "false"},
+    })
+
+
 def test_read_only_list_apps_shape_reaches_desktop_service() -> None:
     payload = {"action": "computer_use", "params": {"operation": "list_apps"}}
     assert FakeDesktopService().request_desktop_action(payload) == {

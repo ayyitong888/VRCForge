@@ -29,11 +29,10 @@ _DESKTOP_ACTION_SCHEMA = {
         "params": {
             "type": "object",
             "description": (
-                "For the selected Unity project use list_windows, then window_state on the returned windowHandle. "
+                "For UI, list_windows first; choose inspect_window for controls/native-menu facts or window_state for an image. "
                 "Use the observed screenshotId and pixel x/y in the returned visionWidth x visionHeight image space "
                 "(the executor maps them back to capture pixels); xRatio/yRatio are scale-invariant alternatives. "
-                "For custom-drawn Unity panels/IMGUI use ocr_screenshot or window_state(includeOcr=true) for OCR text anchors. "
-                "inspect_window reads controls and native menu facts. Set includeScreenshot=true to allow image and OCR fallback for a native popup. "
+                "For custom-drawn Unity panels/IMGUI use ocr_screenshot. "
                 "For an explicitly started Desktop Rescue task outside Unity, list_apps discovers apps."
             ),
             "properties": {
@@ -52,6 +51,9 @@ _DESKTOP_ACTION_SCHEMA = {
                 },
                 "windowHandle": {"type": "integer", "description": "Exact currently observed window, including popup windows."},
                 "screenshotId": {"type": "string", "description": "Fresh screenshot from the same window; pixel x/y use its visionWidth x visionHeight image space."},
+                "includeScreenshot": {"type": "boolean", "description": "window_state default true; images trigger vision. inspect_window default false; true permits (not guarantees) owned-popup image/OCR."},
+                "includeText": {"type": "boolean", "description": "window_state accessibility text; no image + no text = metadata only."},
+                "includeOcr": {"type": "boolean", "description": "window_state OCR anchors; independent of vision. No image means skipped/reported."},
             },
             "additionalProperties": True,
         },

@@ -98,8 +98,8 @@ def register_runtime_controls(
         "vrcforge_agent_desktop_action",
         "When to use: when the user wants an operation in the current Unity window that requires looking at or operating the UI, "
         "including third-party windows, a menu, the Project panel, and controls without accessibility metadata. In a foreground Unity conversation, "
-        "start with {action: 'computer_use', params: {operation: 'list_windows'}}, then use window_state with the exact returned windowHandle. "
-        "If a menu or popup opens, list windows again and capture the actual new window. For click, drag, scroll, or pointer movement, "
+        "start with {action: 'computer_use', params: {operation: 'list_windows'}} and the exact returned windowHandle. "
+        "Use inspect_window for controls/native-menu facts or window_state when an image is needed. If a menu or popup opens, list windows again and inspect or capture the actual new window. For click, drag, scroll, or pointer movement, "
         "use a fresh screenshotId and window-local pixels or a fresh accessibility element where supported. "
         "An explicit Desktop request can continue into relevant ordinary applications when general Computer Use is enabled. Full Permission uses the current task's grant for these apps. Before each click obtain its latest screenshot. "
         "Decide from the task and its consequences whether to ask before sensitive or destructive actions. "

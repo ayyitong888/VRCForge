@@ -643,6 +643,10 @@ class WindowsDesktopController:
         return scoped
 
     def _validate_operation_params(self, operation: str, params: dict[str, Any]) -> None:
+        if operation in {"window_state", "inspect_window"}:
+            for key in ("includeScreenshot", "includeText", "includeOcr"):
+                if key in params and type(params[key]) is not bool:
+                    raise ValueError(f"{key} must be a boolean.")
         has_window_target = (
             params.get("windowHandle") not in (None, "")
             or params.get("hwnd") not in (None, "")
@@ -1154,6 +1158,7 @@ class WindowsDesktopController:
         self._raise_if_cancelled(cancel_check)
         include_screenshot = params.get("includeScreenshot", params.get("include_screenshot", True)) is not False
         include_text = params.get("includeText", params.get("include_text", False)) is True
+        include_ocr = params.get("includeOcr", params.get("include_ocr", False)) is True
         window = self._resolve_read_window(params)
         if include_text:
             reason = self._self_target_reason(window)
@@ -1188,7 +1193,7 @@ class WindowsDesktopController:
                 "document_text": inspection.get("documentText") or "",
             }
         ocr_result = None
-        if params.get("includeOcr", params.get("include_ocr", False)) is True and screenshot and screenshot.get("artifactPath"):
+        if include_ocr and screenshot and screenshot.get("artifactPath"):
             ocr_result = self._run_ocr_on_artifact(
                 Path(str(screenshot["artifactPath"])),
                 capture_width=int(screenshot.get("width") or 0),
@@ -1215,6 +1220,8 @@ class WindowsDesktopController:
         }
         if ocr_result is not None:
             result["ocr"] = ocr_result
+        elif include_ocr and not include_screenshot:
+            result["ocrUnavailableReason"] = "includeScreenshot=false; OCR was not run and no screenshot was captured."
         if include_screenshot or include_text:
             self._observe_owned_menus(result, params, action, cancel_check, capture_allowed=include_screenshot)
         return result
