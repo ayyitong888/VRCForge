@@ -356,11 +356,40 @@ export function runtimePendingQuestionId(response: AgentRuntimeResponse): string
   return completionGate?.reason === "question_pending" ? completionGate.questionId : undefined;
 }
 
+function hasTerminalResult(response: AgentRuntimeResponse): boolean {
+  const terminal = /^(ok|done|completed|success|succeeded|executed|failed|error|rejected)$/i;
+  return !!(response.timeline?.some(event => ["tool_result", "command", "file_edit"].includes(event.kind || "")
+    && terminal.test(event.payload?.status || ""))
+    || response.steps?.some(step => !("historical" in step && step.historical === true)
+      && step.result != null && terminal.test(step.status || "")));
+}
+
+function providerNoticeText(
+  response: AgentRuntimeResponse, status: RuntimeBusinessStatus, translate: RuntimePresentationTranslator,
+  fallback?: string,
+): string {
+  const detail = status.detail;
+  if (!detail || !response.plan.plannerFailure) return "";
+  const identifiers = [
+    detail.statusCode && "HTTP " + detail.statusCode,
+    detail.streamStatusCode && "SSE " + detail.streamStatusCode,
+    detail.providerCode,
+    detail.retryAfter && "Retry-After: " + detail.retryAfter,
+  ].filter(Boolean).join(" · ");
+  if (!identifiers && !detail.providerMessage) return "";
+  return [
+    hasTerminalResult(response) && translate("chat.runtimeTerminal.previousResultsKept"),
+    identifiers, detail.providerMessage || (!detail.providerCode && fallback),
+  ].filter(Boolean).join("\n");
+}
+
 function runtimeBusinessNoticeText(
   response: AgentRuntimeResponse,
   status: RuntimeBusinessStatus,
   translate: RuntimePresentationTranslator,
 ): string {
+  const upstream = providerNoticeText(response, status, translate);
+  if (upstream) return upstream;
   switch (status.code) {
     case "write_readback_pending":
     case "tool_poll_required":
@@ -413,8 +442,9 @@ export function projectRuntimeResponseForDisplay(
     } : undefined;
     const hardNotice: RuntimeTerminalNotice | undefined = hardError && (() => {
       const key = RUNTIME_FAILURE_MESSAGE_KEYS[hardError.code] || chatRunErrorKey(hardError.code);
-      const text = translate(key);
-      return { code: hardError.code, text: text === key ? translate("chat.runError") : text,
+      const localized = translate(key);
+      const fallback = localized === key ? translate("chat.runError") : localized;
+      return { code: hardError.code, text: providerNoticeText(response, hardError, translate, fallback) || fallback,
         hardError: true, diagnostics: hardError };
     })();
     return { ...response, terminalNotice: hardNotice || businessNotice, ...(hardNotice && businessNotice ? { businessNotice } : {}) };
@@ -445,12 +475,7 @@ export function projectRuntimeResponseForDisplay(
     failureMessageKey = "chat.runtimeTerminal.invalidActionMessage";
   }
   if (!failureMessageKey) return response;
-  const terminalResult = /^(ok|done|completed|success|succeeded|executed|failed|error|rejected)$/i;
-  const hasResult = response.timeline?.some((event) =>
-    ["tool_result", "command", "file_edit"].includes(event.kind || "")
-    && terminalResult.test(event.payload?.status || ""))
-    || response.steps?.some((step) => !("historical" in step && step.historical === true)
-      && step.result != null && terminalResult.test(step.status || ""));
+  const hasResult = hasTerminalResult(response);
   const showProgress = !interruptedQuestion && !waitingForShellResult && failureCode !== "checkpoint_restore_failed";
   const progressKey = !showProgress ? undefined
     : hasResult ? "chat.runtimeTerminal.previousResultsKept"

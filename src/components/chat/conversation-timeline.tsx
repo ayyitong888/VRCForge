@@ -810,7 +810,7 @@ function renderRuntimeTerminalStatus(notice: RuntimeTerminalNotice, t: typeof i1
         <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
         <span>{notice.label}</span>
       </div> : null}
-      <p className="break-words">{notice.text}</p>
+      <p className="whitespace-pre-wrap break-words select-text">{notice.text}</p>
       <ToolDiagnostics value={notice.diagnostics} />
     </div>
   );

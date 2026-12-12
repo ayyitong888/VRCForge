@@ -2,6 +2,7 @@
 from collections import defaultdict, deque
 from datetime import datetime
 
+from agent_runtime_event_projection import project_provider_failure
 from chat_resource_image import public_capture_previews
 from chat_transcript_archive import MODEL_CONTEXT_FIELDS
 
@@ -269,6 +270,7 @@ def project_response(response, *, source=None, outer=None, context=False):
             elif isinstance(target, str):
                 summary[key] = target
         info["plan"]["businessStatus"] = summary
+    project_provider_failure(plan, info["plan"])
     if isinstance(plan.get("publicMessages"), list):
         info["plan"]["publicMessages"] = [pick(msg, "id text phase") for msg in plan["publicMessages"] if isinstance(msg, dict)]
     if isinstance(plan.get("task"), dict):

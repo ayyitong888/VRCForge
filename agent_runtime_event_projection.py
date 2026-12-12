@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from agent_question_service import project_user_action_summary
+from backend.providers.errors import upstream_detail
 from chat_resource_image import public_capture_previews
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES
 
@@ -180,6 +181,30 @@ def _project_planner_failure(value: Any) -> dict[str, Any] | None:
         if projected_provider_error:
             projected["providerError"] = projected_provider_error
     return projected or None
+
+
+def project_provider_failure(source: Mapping[str, Any], displayed: dict[str, Any]) -> None:
+    """Use the same public error facts on delivery and when reopening older records."""
+    failure = source.get("plannerFailure")
+    if not isinstance(failure, Mapping) or not isinstance(error := failure.get("providerError"), Mapping):
+        return
+    if displayed.get("plannerFailure") is failure:
+        projected = _project_planner_failure(failure) or {}
+        displayed["plannerFailure"] = {**displayed["plannerFailure"], "providerError": projected.get("providerError", {})}
+    channel = "hardError" if source.get("hardError") else "businessStatus"
+    notice = displayed.get(channel)
+    if not isinstance(notice, dict):
+        return
+    # Older records may only have the message inside the private SDK body.
+    saved = source[channel].get("detail")
+    detail = upstream_detail(error)
+    if isinstance(saved, Mapping):
+        for key in ("statusCode", "providerCode", "providerMessage", "streamStatusCode", "retryAfter"):
+            if key in saved:
+                detail[key] = saved[key]
+    if detail:
+        original = notice.get("detail")
+        notice["detail"] = {**(original if isinstance(original, Mapping) else {}), **detail}
 
 
 def _text(value: Any, limit: int) -> str:
@@ -389,6 +414,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
         result["status"] = "blocked"
     if planner_failure is not None:
         result["plan"]["plannerFailure"] = planner_failure
+        project_provider_failure(plan, result["plan"])
     rejected_action = plan.get("unresolvedArgumentValidation")
     if isinstance(rejected_action, Mapping) and (
         action_id := _planner_failure_identifier(rejected_action.get("actionId"))

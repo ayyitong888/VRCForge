@@ -393,12 +393,12 @@ def stream_response(
                 stream_started = True
                 if activity_callback is not None:
                     activity_callback({"kind": "reasoning_activity"})
-            if event_type in {"error", "response.error", "response.failed"}:
-                raise _stream_failure(event, provider_label)
+            if event_type in {"error", "response.error", "response.failed"} or _value(terminal_response, "error"):
+                raise stream_failure(event, provider_label)
             if event_type == "response.incomplete":
                 details = _value(terminal_response, "incomplete_details") if terminal_response is not None else None
                 if str(_value(details, "reason") or "").strip().lower() != "max_output_tokens":
-                    raise _stream_failure(event, provider_label)
+                    raise stream_failure(event, provider_label)
                 stream_started = True
             if event_type == "response.output_text.delta":
                 delta = str(_value(event, "delta") or "")
@@ -422,10 +422,12 @@ def stream_response(
                     if str(_value(item, "type") or "") == "function_call":
                         completed_call_indexes.add(index)
                 item_type = str(_value(item, "type") or "")
-                if item_type == "function_call" and activity_callback is not None:
+                if item_type in {"function_call", "reasoning"} or (item_type == "message" and _value(item, "content")):
                     stream_started = True
+                if item_type == "function_call" and activity_callback is not None:
                     activity_callback({"kind": "tool_call_activity"})
             if event_type == "response.function_call_arguments.done":
+                stream_started = True
                 index = _value(event, "output_index")
                 if type(index) is int and index >= 0:
                     completed_call_indexes.add(index)
@@ -433,6 +435,7 @@ def stream_response(
                     if isinstance(arguments, str):
                         completed_call_arguments[index] = arguments
             elif event_type == "response.function_call_arguments.delta":
+                stream_started = True
                 index = _value(event, "output_index")
                 delta = _value(event, "delta")
                 if type(index) is int and index >= 0 and isinstance(delta, str):
@@ -449,7 +452,7 @@ def stream_response(
                     == "max_output_tokens"
                 )
                 if status != "completed" and not truncated:
-                    raise RuntimeError(f"{provider_label} stream did not complete successfully.")
+                    raise stream_failure(event, provider_label)
                 result = _model_mapping(response)
                 output = result.get("output")
                 if not isinstance(output, list):
@@ -812,12 +815,12 @@ def _normalized_usage_details(value: Any) -> dict[str, Any]:
     return {key: copy.deepcopy(_value(value, key)) for key in keys if _value(value, key) is not None}
 
 
-def _stream_failure(event: Any, provider_label: str) -> RuntimeError:
+def stream_failure(event: Any, provider_label: str) -> RuntimeError:
     response = _value(event, "response")
-    error = _value(response, "error") or _value(event, "error") or {}
+    error = _value(response, "error") or _value(event, "error") or event
     code = str(_value(error, "code") or "").strip()[:100]
-    message = str(_value(error, "message") or "").strip()[:240]
-    detail = ": ".join(part for part in (code, message) if part)
+    message = str(error if isinstance(error, str) else _value(error, "message") or "").strip()
+    detail = ": ".join(part for part in (code, message[:240]) if part)
     suffix = f" ({detail})" if detail else ""
     failure = RuntimeError(f"{provider_label} stream did not complete successfully{suffix}.")
     # Stream-level error codes are provider metadata, not HTTP status.  Keep
@@ -827,6 +830,8 @@ def _stream_failure(event: Any, provider_label: str) -> RuntimeError:
         setattr(failure, "stream_error_code", code)
     if message:
         setattr(failure, "stream_error_message", message)
+    if _value(error, "retryable") is False:
+        setattr(failure, "no_more_retry", True)
     response_status = str(_value(response, "status") or "").strip()[:40]
     if response_status:
         setattr(failure, "stream_error_status", response_status)
@@ -840,7 +845,7 @@ def _stream_failure(event: Any, provider_label: str) -> RuntimeError:
     headers = _value(response, "headers") or _value(event, "headers")
     if isinstance(headers, Mapping):
         safe_headers = {}
-        for key in ("retry-after", "x-no-more-retry", "x-retry-metadata"):
+        for key in ("retry-after", "x-no-more-retry", "x-retry-metadata", "x-should-retry"):
             value = headers.get(key)
             if value is not None:
                 safe_headers[key] = str(value)[:80]

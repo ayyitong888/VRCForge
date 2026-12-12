@@ -58,6 +58,20 @@ const translations = {
   "chat.runtimeTerminal.providerRequestFailedMessage": "LOCALIZED_PROVIDER_REQUEST_FAILED",
 };
 const localized = projectRuntimeResponseForDisplay(response, (key) => translations[key] || key);
+for (const [channel, code, detail, expected] of [
+  ["hardError", "provider_rate_limited", { statusCode: 429 }, "HTTP 429\nLOCALIZED_PROVIDER_RATE_LIMITED"],
+  ["hardError", "provider_server_error", { statusCode: 503, providerCode: "service_stopped",
+    providerMessage: 'Service unavailable: click "Start service".' }, 'HTTP 503 · service_stopped\nService unavailable: click "Start service".'],
+  ["businessStatus", "provider_request_failed", { providerCode: "index_offline",
+    streamStatusCode: 502, providerMessage: "Index is offline." }, "SSE 502 · index_offline\nIndex is offline."],
+]) {
+  const failed = { ...response, plan: { ...response.plan, plannerFailure: { code, phase: "post_tool" },
+    [channel]: { code, message: "Local fallback", detail } } };
+  const display = projectRuntimeResponseForDisplay(failed, key => translations[key] || key);
+  assert.equal(display.terminalNotice.text, "RESULTS_KEPT\n" + expected);
+  assert.equal(display.plan.reply, rawAssistantText);
+  assert.deepEqual(display.timeline, response.timeline);
+}
 assert.equal(localized.plan.reply, rawAssistantText);
 assert.equal(localized.terminalNotice.text, `RESULTS_KEPT ${translations["chat.runtimeTerminal.noProgressMessage"]}`);
 assert.equal(localized.timeline[0].payload.summary, response.timeline[0].payload.summary,

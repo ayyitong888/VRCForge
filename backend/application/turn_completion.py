@@ -27,6 +27,24 @@ class TurnCompletion:
             return payload
         if isinstance(payload.get("harnessJourneyReceipt"), dict):
             return payload
+        plan = ensure_dict(payload.get("plan"))
+        failure = ensure_dict(plan.get("plannerFailure"))
+        cause = failure.get("code")
+        if isinstance(cause, str) and cause.startswith("provider_") and failure.get("providerError"):
+            notice = ensure_dict(plan.get("hardError") or plan.get("businessStatus"))
+            detail = ensure_dict(notice.get("detail"))
+            # HTTP completed successfully even when the upstream request failed.
+            # Log only the terminal public facts, never the SDK body or request.
+            try:
+                self.logs.emit_log("warn", "provider", "Model request failed.", {
+                    "turnId": payload.get("turnId") or payload.get("turn_id"), "code": cause,
+                    "phase": failure.get("phase"), "retryAttempts": failure.get("retryAttempts", 0),
+                    **{key: failure[key] for key in ("retryDecision", "transportPhase") if key in failure},
+                    **{key: detail[key] for key in ("statusCode", "providerCode", "providerMessage",
+                                                    "streamStatusCode", "retryAfter") if key in detail},
+                }, essential=True)
+            except Exception:  # A diagnostic sink cannot suppress the original error.
+                pass
         try:
             receipt = self.authority.issue(payload)
         except JourneyReceiptError:

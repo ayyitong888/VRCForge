@@ -676,7 +676,15 @@ export type RuntimeOutputTruncation = {
   extensions: number;
 };
 
-export type RuntimeHardError = { code: string; message: string };
+type RuntimeProviderDetail = {
+  statusCode?: number;
+  streamStatusCode?: number;
+  providerCode?: string;
+  providerMessage?: string;
+  retryAfter?: string;
+};
+
+export type RuntimeHardError = { code: string; message: string; detail?: RuntimeProviderDetail };
 
 type RuntimeReadback = { tool?: string; arguments?: Record<string, unknown> };
 
@@ -689,6 +697,7 @@ export type UserActionSummary = {
 export type RuntimeBusinessStatus = {
   code: string;
   message?: string;
+  detail?: RuntimeProviderDetail;
   next?: RuntimeReadback & { action?: string; instruction?: string };
   pollTarget?: RuntimeReadback | string;
   questionId?: string;

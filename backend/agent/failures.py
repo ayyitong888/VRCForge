@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Mapping
 from urllib.error import HTTPError
 
@@ -13,6 +15,7 @@ from backend.compaction import budget as compaction_budget
 from backend.context import observations
 from backend.providers import errors as provider_errors
 from backend.tools import schemas as planner_schemas
+from credential_redaction import redact_credential_text
 from provider_runtime_adapters import ProviderResponseError, ProviderTokenLimitError
 from responses_native_protocol import NativeFinalAnswerMissing
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_channel
@@ -158,6 +161,8 @@ def planner_failure_plan(
     )
     if provider_error_details:
         planner_failure["providerError"] = provider_error_details
+    if provider_error is not None and provider_no_more_retry(provider_error):
+        planner_failure["retryable"] = False
     if retry_attempts:
         planner_failure["retryAttempts"] = retry_attempts
     if retry_decision:
@@ -188,7 +193,7 @@ def planner_failure_plan(
             message=message,
             detail={
                 "phase": phase,
-                "statusCode": provider_error_details.get("statusCode"),
+                **provider_errors.upstream_detail(provider_error_details),
             },
             retryable=planner_failure["retryable"],
         ),
@@ -263,8 +268,7 @@ def planner_argument_error_plan(
 
 
 def provider_http_status(exc: Exception) -> int | None:
-    if type(exc) is RuntimeError and isinstance(exc.__cause__, Exception):
-        exc = exc.__cause__
+    exc = provider_errors.transport_error(exc)
     status = getattr(exc, "status_code", None)
     if type(status) is not int:
         status = getattr(getattr(exc, "response", None), "status_code", None)
@@ -280,11 +284,8 @@ def provider_input_overflow(exc: Exception) -> bool:
     status = provider_http_status(exc)
     if status not in {None, 400, 413, 422}:
         return False
-    transport = exc.__cause__ if type(exc) is RuntimeError and isinstance(exc.__cause__, Exception) else exc
-    body = getattr(transport, "body", None) or getattr(transport, "response_json", None)
-    body = body if isinstance(body, Mapping) else {}
-    error = body.get("error")
-    error = error if isinstance(error, Mapping) else body
+    transport = provider_errors.transport_error(exc)
+    error = provider_errors.error_fields(provider_errors.response_body(exc))
     code = (getattr(exc, "stream_error_code", None) or error.get("code")
             or getattr(transport, "code", None))
     if isinstance(code, str) and code in {"context_length_exceeded", "context_window_exceeded"}:
@@ -316,9 +317,12 @@ def planner_failure_code(exc: Exception) -> str:
         return "planner_invalid_response"
     if provider_input_overflow(exc):
         return "context_window_exceeded"
-    transport_error = exc.__cause__ if type(exc) is RuntimeError and isinstance(exc.__cause__, Exception) else exc
+    transport_error = provider_errors.transport_error(exc)
     message = str(exc).casefold()
     status_code = provider_http_status(exc)
+    fields = provider_errors.error_fields(provider_errors.response_body(exc))
+    stream_error_code = str(getattr(exc, "stream_error_code", None) or fields.get("code")
+                            or fields.get("status") or fields.get("type") or "").strip().casefold()
     if status_code in {401, 403}:
         return "provider_auth_failed"
     if status_code == 404:
@@ -327,22 +331,22 @@ def planner_failure_code(exc: Exception) -> str:
         return "provider_timeout"
     if status_code == 429:
         return "provider_rate_limited"
-    if status_code in {502, 503, 504} and any(marker in message for marker in ("capacity", "overload", "busy", "unavailable")):
+    overloaded = stream_error_code in {
+        "capacity", "capacity_exceeded", "model_capacity_exceeded",
+        "server_overloaded", "server_is_overloaded", "overloaded", "overloaded_error",
+    }
+    if status_code in {502, 503, 504} and (overloaded or (
+        stream_error_code in {"", "server_error", "internal_server_error"}
+        and re.search(r"\b(?:overload(?:ed)?|at capacity|capacity (?:unavailable|exceeded))\b",
+                      str(fields.get("message") or message), re.IGNORECASE)
+    )):
         return "provider_capacity"
     if status_code is not None and 500 <= status_code <= 599:
         return "provider_server_error"
-    body = getattr(exc, "body", None)
-    stream_error_code = str(
-        getattr(exc, "stream_error_code", None)
-        or (body.get("code") if isinstance(body, Mapping) else "")
-    ).strip().casefold()
     if status_code is None:
         if stream_error_code in {"rate_limit_exceeded", "rate_limited", "rate_limit"}:
             return "provider_rate_limited"
-        if stream_error_code in {
-            "capacity", "capacity_exceeded", "model_capacity_exceeded",
-            "server_overloaded", "server_is_overloaded", "overloaded",
-        }:
+        if overloaded:
             return "provider_capacity"
         if stream_error_code in {"server_error", "internal_server_error"}:
             return "provider_server_error"
@@ -400,64 +404,76 @@ def provider_retry_reason(exc: Exception) -> str:
     return ""
 
 
+def _retry_headers(exc: Exception) -> dict[str, str]:
+    source = provider_errors.transport_error(exc)
+    body = provider_errors.response_body(exc)
+    result = {}
+    for headers in (provider_errors.error_fields(body).get("headers"),
+                    body.get("headers") if isinstance(body, Mapping) else None,
+                    getattr(source, "headers", None), getattr(getattr(source, "response", None), "headers", None)):
+        if isinstance(headers, Mapping):
+            for name, value in headers.items():
+                if isinstance(name, str) and name.lower() in {"x-retry-metadata", "x-no-more-retry", "x-should-retry", "retry-after"}:
+                    result[name.lower()] = str(value).strip()
+    return result
+
+
+def _retry_after(headers: Mapping[str, str]) -> float | None:
+    value = headers.get("retry-after")
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        try:
+            return (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
+        except (ValueError, TypeError, OverflowError):
+            return None
+
+
 def provider_no_more_retry(exc: Exception) -> bool:
     if bool(getattr(exc, "no_more_retry", False)):
         return True
-    candidates = [getattr(exc, "body", None)]
-    response = getattr(exc, "response", None)
-    candidates.append(getattr(response, "body", None) if response is not None else None)
-    for body in candidates:
-        if not isinstance(body, Mapping):
-            continue
-        headers = body.get("headers")
-        if isinstance(headers, Mapping) and str(headers.get("x-retry-metadata") or "").upper() == "NO_MORE_RETRY":
-            return True
-        if str(body.get("code") or "").casefold() in {"no_more_retry", "no-more-retry"}:
-            return True
-    return False
+    headers = _retry_headers(exc)
+    # A server's minimum delay must not be shortened to fit the interactive wait limit.
+    if (headers.get("x-retry-metadata", "").upper() == "NO_MORE_RETRY"
+            or headers.get("x-no-more-retry", "").lower() in {"1", "true", "yes"}
+            or headers.get("x-should-retry", "").lower() == "false"
+            or (_retry_after(headers) or 0) > 5):
+        return True
+    fields = provider_errors.error_fields(provider_errors.response_body(exc))
+    code = str(getattr(exc, "stream_error_code", None) or fields.get("code") or "").casefold()
+    # Only a structured terminal state can suppress an otherwise transient
+    # failure. Free text (including quoted user input) is not a retry directive.
+    return (fields.get("retryable") is False or code in {"no_more_retry", "no-more-retry"}
+            or bool(re.search(r"(?:^|[._:-])(?:disabled|stopped)$", code)))
 
 
 def provider_retry_delay(exc: Exception, attempt: int) -> float:
-    headers = getattr(exc, "headers", None)
-    if headers is None:
-        response = getattr(exc, "response", None)
-        headers = getattr(response, "headers", None) if response is not None else None
-    retry_after = headers.get("retry-after") if hasattr(headers, "get") else None
-    try:
-        if retry_after is not None:
-            return min(5.0, max(0.1, float(retry_after)))
-    except (TypeError, ValueError):
-        pass
+    retry_after = _retry_after(_retry_headers(exc))
+    if retry_after is not None:
+        return min(5.0, max(0.1, retry_after))
     return min(2.0, 0.25 * (2 ** max(0, attempt - 1)))
 
 
 def planner_provider_error_details(exc: Exception | None) -> dict[str, object]:
     if exc is None:
         return {}
-    message = re.sub(
-        r"(?i)\b(api[_-]?key|authorization|bearer|token|secret|password)\b(\s*[:=]\s*)([^\s,;}]+)",
-        r"\1\2<redacted>",
-        str(exc)[:2_000],
-    )
     details: dict[str, object] = {
         "type": type(exc).__name__,
-        "message": message,
+        "message": redact_credential_text(str(exc)).replace("[REDACTED]", "<redacted>")[:2_000],
     }
     exception_fields = exc.__dict__
-    response = exception_fields.get("response")
-    try:
-        response_fields = vars(response) if response is not None else {}
-    except TypeError:
-        response_fields = {}
+    if isinstance(started := exception_fields.get("stream_started"), bool):
+        details["streamStarted"] = started
     if (status_code := provider_http_status(exc)) is not None:
         details["statusCode"] = status_code
-    body = exception_fields.get("body")
+    body = provider_errors.response_body(exc)
     if isinstance(body, Mapping):
         details["body"] = redaction.copy_planner_value(dict(body))
-    headers = exception_fields.get("headers")
-    if headers is None:
-        headers = response_fields.get("headers")
-    if hasattr(headers, "get"):
+    elif isinstance(body, str) and body:
+        details["body"] = redact_credential_text(body)
+    if headers := _retry_headers(exc):
         retry_after = headers.get("retry-after")
         if retry_after is not None:
             details["retryAfter"] = str(retry_after)[:40]
@@ -468,17 +484,15 @@ def planner_provider_error_details(exc: Exception | None) -> dict[str, object]:
         details["streamErrorCode"] = stream_error_code.strip()[:100]
     stream_error_message = exception_fields.get("stream_error_message")
     if isinstance(stream_error_message, str) and stream_error_message.strip():
-        details["streamErrorMessage"] = re.sub(
-            r"(?i)\b(api[_-]?key|authorization|bearer|token|secret|password)\b(\s*[:=]\s*)([^\s,;}]+)",
-            r"\1\2<redacted>",
-            stream_error_message[:500],
-        )
+        details["streamErrorMessage"] = redact_credential_text(stream_error_message)
     stream_error_status = exception_fields.get("stream_error_status")
     if isinstance(stream_error_status, str) and stream_error_status.strip():
         details["streamErrorStatus"] = stream_error_status.strip()[:40]
     stream_error_status_code = exception_fields.get("stream_error_status_code")
     if type(stream_error_status_code) is int and stream_error_status_code > 0:
         details["streamErrorStatusCode"] = stream_error_status_code
+    if code := provider_errors.upstream_detail(details).get("providerCode"):
+        details["code"] = code
     return details
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.providers.errors import reported_error
 from backend.providers.gateway import Gateway, anthropic_auth, google_gateway_client, openai_auth
 
 import argparse
@@ -2239,20 +2240,13 @@ def request_responses_plan_with_metadata(
         )
     if native_messages is not None or native_tools is not None:
         raise ValueError("Native Responses history requires a supported native Responses adapter.")
-    provider = normalize_provider_name(settings.llm_provider)
-    retry_kwargs = _llm_sdk_retry_kwargs(settings)
-    if provider not in {"deepseek", "openrouter"} and "max_retries" not in retry_kwargs:
-        # Generic/custom Responses requests already have a bounded planner
-        # retry loop; leave the SDK's implicit retries disabled unless the
-        # caller explicitly opts in through Settings.
-        retry_kwargs["max_retries"] = 0
     adapter_type = DeepSeekResponsesAdapter if provider == "deepseek" else OpenAIResponsesAdapter
     adapter = adapter_type(
         api_key=settings.llm_api_key,
         base_url=settings.llm_base_url,
         client_factory=client_factory,
         **({"gateway": settings.gateway} if provider == "custom" else {}),
-        **(retry_kwargs | _openrouter_transport_kwargs(settings)),
+        **(_llm_sdk_retry_kwargs(settings) | _openrouter_transport_kwargs(settings)),
     )
     response = adapter.send_request(
         ProviderRuntimeRequest(
@@ -3110,11 +3104,11 @@ def build_gemini_generate_config(settings: Settings, types_module: Any) -> Any |
 
 
 def _llm_sdk_retry_kwargs(settings: Settings) -> dict[str, int]:
-    """Return an explicit SDK retry override for bounded internal lanes."""
+    """The planner owns retries unless the caller explicitly opts into SDK retries."""
 
     value = getattr(settings, "llm_sdk_max_retries", None)
     if value is None:
-        return {}
+        return {"max_retries": 0}
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError("LLM SDK max retries must be a non-negative integer.")
     return {"max_retries": value}
@@ -3229,7 +3223,7 @@ def request_openai_compatible_plan_with_metadata(
                         raise RuntimeError("Native Chat stream cancelled.")
                     error = get_value(event, "error")
                     if error:
-                        raise RuntimeError(f"{provider_display_name(settings.llm_provider)} stream error: {stringify_provider_error(error)}")
+                        raise reported_error(provider_display_name(settings.llm_provider), error)
                     if get_value(event, "usage") is not None:
                         usage_event = event
                     response_model = actual_response_model(event) or response_model
@@ -3346,10 +3340,7 @@ def request_openai_compatible_plan_with_metadata(
         response = client.chat.completions.create(**request_payload)
         response_error = get_value(response, "error")
         if response_error:
-            raise RuntimeError(
-                f"{provider_display_name(settings.llm_provider)} returned an error: "
-                f"{stringify_provider_error(response_error)}"
-            )
+            raise reported_error(provider_display_name(settings.llm_provider), response_error)
         response_choices = get_value(response, "choices") or []
         if response_choices:
             response_finish = get_value(response_choices[0], "finish_reason")
@@ -3789,18 +3780,6 @@ def extract_openai_message_text(response: Any) -> str:
         return "\n".join(parts)
 
     return str(content or "")
-
-
-def stringify_provider_error(error: Any) -> str:
-    """Return a bounded, non-secret provider error summary."""
-
-    if isinstance(error, dict):
-        for key in ("message", "code", "type"):
-            value = error.get(key)
-            if value:
-                return str(value)[:500]
-        return "provider error"
-    return str(error)[:500]
 
 
 def extract_anthropic_message_text(response: Any) -> str:

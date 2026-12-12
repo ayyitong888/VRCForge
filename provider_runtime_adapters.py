@@ -7,6 +7,7 @@ credential, and never executes a returned tool call.
 
 from __future__ import annotations
 
+from backend.providers.errors import reported_error
 from backend.providers.gateway import Gateway, openai_auth
 
 import json
@@ -304,6 +305,8 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
             raise RuntimeError(f"{self._provider_label} requires a model.")
 
     def parse_response(self, response: Any, *, planner_mode: bool = True) -> ProviderRuntimeResponse:
+        if error := _value(response, "error"):
+            raise reported_error(self._provider_label, error)
         try:
             return self._parse_response(response, planner_mode=planner_mode)
         except (ValueError, RuntimeError) as exc:
@@ -497,6 +500,8 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
         return json.dumps(arguments, ensure_ascii=False)
 
     def _consume_stream(self, stream: Any, callback: Callable[[str], None], *, planner_mode: bool, activity_callback: Callable[[dict[str, Any]], None] | None = None) -> ProviderRuntimeResponse:
+        from responses_native_protocol import stream_failure
+
         text_parts: list[str] = []
         tool_args: list[str] = []
         tool_item: Any = None
@@ -505,26 +510,34 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
         argument_deltas: dict[int, list[str]] = {}
         usage: dict[str, Any] = {}
         final_seen = False
+        stream_started = False
         def stream_error(message: str) -> RuntimeError:
             error = RuntimeError(message)
-            error.stream_started = bool(text_parts or tool_args or tool_item is not None)
+            error.stream_started = stream_started
             return error
         def events_with_state() -> Any:
             try:
                 yield from stream
             except Exception as exc:
-                setattr(exc, "stream_started", bool(text_parts or tool_args or tool_item is not None))
+                setattr(exc, "stream_started", stream_started)
                 raise
         for event in events_with_state():
             event_type = str(_value(event, "type") or "")
             if "reasoning" in event_type or "summary" in event_type:
+                stream_started = True
                 if activity_callback is not None:
                     activity_callback({"kind": "reasoning_activity"})
-            if event_type == "response.failed":
-                raise stream_error(f"{self._provider_label} stream did not complete.")
+            if (event_type in {"response.function_call_arguments.delta", "response.function_call_arguments.done"}
+                    or _value(_value(event, "item"), "type") in {"function_call", "reasoning"}):
+                stream_started = True
+            if event_type in {"error", "response.error", "response.failed"}:
+                failure = stream_failure(event, self._provider_label)
+                failure.stream_started = stream_started
+                raise failure
             if event_type == "response.output_text.delta":
                 delta = str(_value(event, "delta") or "")
                 if delta:
+                    stream_started = True
                     text_parts.append(delta)
                     callback(delta)
             elif event_type in {"response.function_call_arguments.delta", "response.output_item.added"}:
@@ -557,8 +570,12 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
                     event_type == "response.incomplete"
                     and str(_value(incomplete_details, "reason") or "").strip().lower() == "max_output_tokens"
                 )
-                if event_type == "response.incomplete" and not truncated:
-                    raise stream_error(f"{self._provider_label} stream did not complete.")
+                if _value(final_response, "error") or (not truncated and (
+                    event_type == "response.incomplete" or _value(final_response, "status") == "failed"
+                )):
+                    failure = stream_failure(event, self._provider_label)
+                    failure.stream_started = stream_started
+                    raise failure
                 usage = _usage(final_response)
                 final_output = _as_list(_value(final_response, "output"))
                 if truncated and not final_output and started_calls:
@@ -634,7 +651,7 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
                 return ProviderRuntimeResponse(text=completed_text, usage=usage, reasoning_summary=_summaries(_as_list(_value(final_response, "output"))), model=str(_value(final_response, "model") or "").strip())
         if not final_seen:
             error = ConnectionError(f"{self._provider_label} stream ended before response.completed.")
-            error.stream_started = bool(text_parts or tool_args or tool_item is not None)
+            error.stream_started = stream_started
             raise error
         raise stream_error(f"{self._provider_label} stream returned no response.")
 
