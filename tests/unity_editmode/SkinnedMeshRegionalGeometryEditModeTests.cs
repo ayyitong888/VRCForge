@@ -4,12 +4,108 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEngine;
+using VRCForge.Core.MCP;
 using VRCForge.Editor;
 
 namespace VRCForge.Tests.EditMode
 {
     public sealed class SkinnedMeshRegionalGeometryEditModeTests
     {
+        private static void AssertUnmeasurable(VRCForgeToolResult result, int shared, int rest, int baked, int weights)
+        {
+            Assert.That(result.IsSuccessful, Is.False, "Misaligned geometry must not produce a measurement.");
+            Assert.That(result.ErrorCode, Is.EqualTo("skinned_mesh_vertex_alignment_invalid"), result.Message);
+            var details = JObject.FromObject(result.Payload);
+            Assert.That((string)details["reason"], Is.EqualTo(weights == 0 ? "missing_bone_weights" : "vertex_count_mismatch"));
+            Assert.That((int)details["sharedVertexCount"], Is.EqualTo(shared));
+            Assert.That((int)details["restVertexCount"], Is.EqualTo(rest));
+            Assert.That((int)details["bakedVertexCount"], Is.EqualTo(baked));
+            Assert.That((int)details["boneWeightCount"], Is.EqualTo(weights));
+            foreach (var key in new[] { "rest", "play", "world", "geometryFindings", "regionMeasuredVertexCount", "layerFit" })
+                Assert.That(details[key], Is.Null, key);
+        }
+
+        [TestCase(6, 5)]
+        [TestCase(6, 7)]
+        [TestCase(5, 6)]
+        public void VertexAlignmentRejectsShortOrLongInputsBeforeRegionalGeometry(int restCount, int bakedCount)
+        {
+            WithChestSource(renderer =>
+            {
+                var rest = renderer.sharedMesh.vertices;
+                var baked = rest.ToArray();
+                Array.Resize(ref rest, restCount);
+                Array.Resize(ref baked, bakedCount);
+                var result = SkinnedMeshRegionInspection.Measure(renderer, 0,
+                    new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
+                    {
+                        boneRegion = "chest", measureChestShape = false, includeSuspectBlendshapes = false
+                    }, rest, baked, null);
+                AssertUnmeasurable(result, 6, restCount, bakedCount, 6);
+            });
+        }
+
+        private static void WithUnweightedRenderer(Action<SkinnedMeshRenderer> test)
+        {
+            var go = new GameObject("UnweightedInspectionFixture");
+            var mesh = new Mesh { vertices = new[] { Vector3.zero, Vector3.right, Vector3.up }, triangles = new[] { 0, 1, 2 } };
+            try
+            {
+                var renderer = go.AddComponent<SkinnedMeshRenderer>();
+                renderer.sharedMesh = mesh;
+                Assert.That(mesh.GetBonesPerVertex().Length, Is.Zero);
+                test(renderer);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+                UnityEngine.Object.DestroyImmediate(mesh);
+            }
+        }
+
+        [Test]
+        public void VertexAlignmentRejectsMissingWeightsWithoutReturningBounds()
+        {
+            WithUnweightedRenderer(renderer =>
+            {
+                var result = (VRCForgeToolResult)InspectSkinnedMeshDeformationTool.HandleCommand(
+                    new JObject { ["gameObjectPath"] = ComponentCrudCore.GetHierarchyPath(renderer.transform) });
+                AssertUnmeasurable(result, 3, 3, 3, 0);
+            });
+        }
+
+        [Test]
+        public void VertexAlignmentReleasesTemporaryMeshWhenSharedBakeThrows()
+        {
+            WithUnweightedRenderer(renderer =>
+            {
+                var meshes = Resources.FindObjectsOfTypeAll<Mesh>().Select(mesh => mesh.GetInstanceID()).ToArray();
+                var error = Assert.Catch<InvalidOperationException>(() => SkinnedMeshRegionInspection.BakeVertices(renderer));
+                Assert.That(error.Message, Does.Contain("missing_bone_weights"));
+                Assert.That(error.Message, Does.Contain("shared=3, rest=3, baked=3, weights=0"));
+                CollectionAssert.AreEquivalent(meshes, Resources.FindObjectsOfTypeAll<Mesh>().Select(mesh => mesh.GetInstanceID()));
+            });
+        }
+
+        [Test]
+        public void VertexAlignmentAcceptsAnUnreadableWeightedMeshWithoutChangingIt()
+        {
+            WithChestSource(renderer =>
+            {
+                var source = renderer.sharedMesh;
+                source.UploadMeshData(true);
+                var result = (VRCForgeToolResult)InspectSkinnedMeshDeformationTool.HandleCommand(
+                    new JObject { ["gameObjectPath"] = ComponentCrudCore.GetHierarchyPath(renderer.transform) });
+                Assert.That(result.IsSuccessful, Is.True, result.Message);
+                var metrics = JObject.FromObject(result.Payload);
+                Assert.That((int)metrics["rest"]["vertexCount"], Is.EqualTo(6));
+                Assert.That((int)metrics["play"]["vertexCount"], Is.EqualTo(6));
+                Assert.That(SkinnedMeshRegionInspection.BakeVertices(renderer), Has.Length.EqualTo(6));
+                Assert.That(renderer.sharedMesh, Is.SameAs(source));
+                Assert.That(source.isReadable, Is.False);
+            });
+        }
+
         [TestCase(0, "incompatible_vertex_mapping", true, true)]
         [TestCase(0, "comparable", true, false)]
         [TestCase(17, "incompatible_vertex_mapping", false, true)]

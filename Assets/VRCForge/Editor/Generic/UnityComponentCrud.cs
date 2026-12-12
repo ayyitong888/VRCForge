@@ -1984,6 +1984,9 @@ namespace VRCForge.Editor
                     return SkinnedMeshRegionInspection.Measure(renderer, componentIndex, p, restVertices, playVertices, baked.normals);
                 if (p.referenceGameObjectPath != null || p.clothingRendererPaths != null || p.footwearRendererPaths != null || p.referencePlane != null)
                     throw new ArgumentException("Reference and clothing or footwear measurements require boneRegion.");
+                var failure = SkinnedMeshRegionInspection.AlignmentFailure(renderer.sharedMesh, restVertices,
+                    playVertices, renderer.sharedMesh.GetBonesPerVertex().Length);
+                if (failure != null) return failure;
                 int restFiniteCount, playFiniteCount, worldFiniteCount;
                 float[] restDistances, playDistances, worldDistances;
                 var restAabb = Aabb(restVertices, Matrix4x4.identity, out restFiniteCount, out restDistances);
@@ -2026,6 +2029,10 @@ namespace VRCForge.Editor
                             determinantMax = determinants.Count == 0 ? 1f : determinants.Max()
                         }
                     });
+            }
+            catch (SkinnedMeshRegionInspection.VertexAlignmentException ex)
+            {
+                return ex.Failure;
             }
             catch (Exception ex)
             {

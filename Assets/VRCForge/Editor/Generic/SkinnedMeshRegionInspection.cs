@@ -59,10 +59,35 @@ namespace VRCForge.Editor
             return weight.weight2 >= weight.weight3 ? weight.boneIndex2 : weight.boneIndex3;
         }
 
+        internal static VRCForgeToolResult AlignmentFailure(Mesh source, Vector3[] rest, Vector3[] baked, int boneWeightCount)
+        {
+            var sharedVertexCount = source.vertexCount;
+            var restVertexCount = rest?.Length ?? 0;
+            var bakedVertexCount = baked?.Length ?? 0;
+            if (sharedVertexCount > 0 && sharedVertexCount == restVertexCount &&
+                sharedVertexCount == bakedVertexCount && sharedVertexCount == boneWeightCount)
+                return null;
+
+            var reason = boneWeightCount == 0 ? "missing_bone_weights" : "vertex_count_mismatch";
+            return VRCForgeToolResult.FailedWithCode("skinned_mesh_vertex_alignment_invalid",
+                $"Cannot measure '{source.name}': {reason} (shared={sharedVertexCount}, rest={restVertexCount}, baked={bakedVertexCount}, weights={boneWeightCount}).",
+                new { reason, sharedVertexCount, restVertexCount, bakedVertexCount, boneWeightCount });
+        }
+
+        // A nested bake must abort the whole measurement, including any earlier layer findings.
+        internal sealed class VertexAlignmentException : InvalidOperationException
+        {
+            internal VRCForgeToolResult Failure { get; }
+            internal VertexAlignmentException(VRCForgeToolResult failure) : base(failure.Message) => Failure = failure;
+        }
+
         internal static VRCForgeToolResult Measure(SkinnedMeshRenderer renderer, int componentIndex,
             InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters options, Vector3[] rest,
             Vector3[] baked, Vector3[] bakedNormals)
         {
+            var weights = renderer.sharedMesh.boneWeights;
+            var failure = AlignmentFailure(renderer.sharedMesh, rest, baked, weights.Length);
+            if (failure != null) return failure;
             var region = options.boneRegion.Trim();
             var axes = RegionAxes(region);
             var animator = renderer.GetComponentInParent<Animator>(true);
@@ -87,7 +112,6 @@ namespace VRCForge.Editor
 
             var bones = renderer.bones;
             var poses = renderer.sharedMesh.bindposes;
-            var weights = renderer.sharedMesh.boneWeights;
             var toLocal = renderer.transform.worldToLocalMatrix;
             var frames = new Dictionary<int, (Vector3 restCenter, Vector3 restAxis, Vector3 bakedCenter, Vector3 bakedAxis)>();
             foreach (var (human, end) in axes)
@@ -129,7 +153,7 @@ namespace VRCForge.Editor
             // A clothing request addresses one limb axis. Auxiliary skin bones
             // share that axis for the fit mask without redefining the structural measurements.
             var fitFrame = fitVertices == null ? default : frames.Values.FirstOrDefault();
-            for (var i = 0; i < rest.Length && i < weights.Length; i++)
+            for (var i = 0; i < rest.Length; i++)
             {
                 var dominant = DominantBone(weights[i]);
                 var structural = frames.TryGetValue(dominant, out var frame);
@@ -139,7 +163,7 @@ namespace VRCForge.Editor
                         continue;
                     frame = fitFrame;
                 }
-                var haveBaked = i < baked.Length && Finite(baked[i]);
+                var haveBaked = Finite(baked[i]);
                 if (structural)
                 {
                     selected.Add(i);
@@ -335,7 +359,8 @@ namespace VRCForge.Editor
 
             // A topology-changing build can renumber vertices. Its counts above remain useful,
             // but index-based differences are only defensible for the same indexed rest geometry.
-            if (!rest.SequenceEqual(SourceVectors(reference.sharedMesh)) || !currentMask.SequenceEqual(referenceMask))
+            var referenceRest = SourceVectors(reference.sharedMesh);
+            if (!rest.SequenceEqual(referenceRest) || !currentMask.SequenceEqual(referenceMask))
                 return result;
             result.comparisonStatus = "comparable";
             result.removedTriangleCount = CountMissingTriangles(referenceTriangles, currentTriangles);
@@ -345,7 +370,7 @@ namespace VRCForge.Editor
             result.newlyOrphanedVertexCount = newlyOrphaned.Count();
             result.newlyOrphanedLocations = SampleWorldVertices(current, baked, newlyOrphaned);
             result.removedTriangleLocations = ReferenceTriangleLocations(current, baked, referenceTriangles, currentTriangles);
-            var referenceBaked = BakeVertices(reference);
+            var referenceBaked = BakeVertices(reference, referenceRest);
             referencePose = (reference, referenceAvatar, referenceBaked);
             result.displacement = MeasureDisplacement(current, currentAvatar.transform, baked,
                 reference, referenceAvatar.transform, referenceBaked, selected.Where(index => currentCovered[index] && referenceCovered[index]).ToList());
@@ -480,13 +505,18 @@ namespace VRCForge.Editor
             return missing;
         }
 
-        internal static Vector3[] BakeVertices(SkinnedMeshRenderer renderer)
+        internal static Vector3[] BakeVertices(SkinnedMeshRenderer renderer, Vector3[] rest = null)
         {
+            var source = renderer.sharedMesh;
             var baked = new Mesh();
             try
             {
                 renderer.BakeMesh(baked, false);
-                return baked.vertices;
+                var vertices = baked.vertices;
+                // GetBonesPerVertex is a borrowed per-vertex view, not the variable-length influence list.
+                var failure = AlignmentFailure(source, rest ?? SourceVectors(source), vertices, source.GetBonesPerVertex().Length);
+                if (failure != null) throw new VertexAlignmentException(failure);
+                return vertices;
             }
             finally
             {
