@@ -52,6 +52,12 @@ const bundle = await build({
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatWorkspace } from "./src/components/chat/chat-workspace";
+import { ChatPresentation } from "./src/components/chat/chat-presentation";
+import { ChatHistory } from "./src/components/chat/chat-history";
+import { ChatInputDock } from "./src/components/chat/chat-input-dock";
+import { ChatAttention } from "./src/components/chat/chat-attention";
+import { ChatAttention } from "./src/components/chat/chat-attention";
+import { SessionHandoffSend } from "./src/components/chat/session-handoff-send";
 import { SidebarMenus } from "./src/components/sidebar/sidebar-menus";
 import { useChatSessions } from "./src/hooks/use-chat-sessions";
 import { useComposerDraft } from "./src/hooks/use-composer-draft";
@@ -101,6 +107,10 @@ function Fixture() {
   };
   window.forkTwice = id => Promise.all([fork(id), fork(id)]);
   window.openFixtureChatLink = openLink;
+  const handoff = handoffOpen ? <SessionHandoffSend endpoint={location.origin} sourceChatId={chat?.id || ""}
+    targetChats={[]} targetProjects={[{path:ownedProjects[1],title:"Other fixture project"}]} open={handoffOpen}
+    onOpenChange={setHandoffOpen} beforeSend={sessions.persistChatsNow}
+    onCreated={(id)=>{setHandoffOpen(false);void openCreated(id);}}/> : null;
   return <OpenChatLinkContext.Provider value={openLink}>
     <output id="view-only">{navigationOnlyChatId}</output>
     <output id="current-chat">{chat?.id || ""}</output>
@@ -116,37 +126,31 @@ function Fixture() {
       chats={sessions.sidebarChats} customPathSet={new Set()} collapsedProjects={{}} pinnedProjectSet={new Set()}
       onCloseChatMenu={() => setChatMenu(null)} onForkLatest={(id) => void fork(id)}
     />
-    <ChatWorkspace
-      projectPromptTitle="Fixture" input={draft.input} setInput={draft.setInput} sending={false} queueAllowed={false}
-      onSubmit={(event) => { event?.preventDefault(); window.sent = (window.sent || 0) + 1; }}
-      onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason=""
-      attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
-      providerLabel="" model="" activeGoal={null} onChangeGoalStatus={noop} goalEndpoint=""
-      projects={[]} onBindProject={noop} conversation={chat?.items || []} queued={[]}
-      resourceImageEndpoint={location.origin} resourceProjectPath={chat?.projectPath}
-      resourceChatId={chat?.id} runtimeSessionId={chat?.sessionId}
-      forkedFromChatId={chat?.forkedFromChatId} forkSourceTitle={chat?.forkSourceTitle} forkPointMessageId={chat?.forkPointMessageId} forkCheckpointId={chat?.forkCheckpointId}
-      deepLinkAnchor={deepLinkAnchor} onDeepLinkAnchorMissing={() => setMissingAnchorNotices((count) => count + 1)}
-      onRevealConversationItem={conversationScroll.revealItem}
-      onForkItem={(id) => void fork(chat.id, id)} onOpenChatById={openChatById}
-      lookupChatTitle={(id) => sessions.sidebarChats.find((chat) => chat.id === id)?.title}
-      agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
-      onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop}
-      onBackgroundGoalCatchUpDismiss={noop} onAnswerQuestion={noop}
-      conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={conversationScroll.onScroll}
-      showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={() => null}
-      approvalActions={{}} latestRetryableItemId="a1" latestEditableUserItemId="u1"
-      editingItemId="" editingText="" editingAttachments={[]} onEditItemChangeText={noop}
-      onEditItemRemoveAttachment={noop} onCopyItem={noop} onRetryItem={noop} onEditItem={noop}
-      onEditItemSave={noop} onEditItemCancel={noop} scopedPendingApprovals={[]}
-      onApprove={noop} onReject={noop} onModifyApproval={noop} onOpenDoctor={noop}
-      runtimeRuns={[]} onSaveOperationAsSkill={noop}
-      sessionHandoffEndpoint={location.origin} sessionHandoffSourceChatId={chat?.id || ""} sessionHandoffTargetChats={[]}
-      sessionHandoffTargetProjects={[{ path: ownedProjects[1], title: "Other fixture project" }]}
-      beforeHandoffSend={sessions.persistChatsNow}
-      onHandoffCreated={(id) => { setHandoffOpen(false); void openCreated(id); }}
-      handoffSendOpen={handoffOpen} onHandoffSendOpenChange={setHandoffOpen}
-    />
+    <ChatPresentation conversation={chat?.items || []} sessionHandoffSourceChatId={chat?.id || ""}
+      resourceImageEndpoint={location.origin} resourceProjectPath={chat?.projectPath} resourceChatId={chat?.id}
+      runtimeSessionId={chat?.sessionId} runtimeRuns={[]} agentQuestions={[]} editingItemId=""
+      onAnswerQuestion={noop} onDismissQuestion={noop}>
+      {({history,dock,attention})=><ChatWorkspace
+        history={<ChatHistory view={history} handoff={handoff} hasQueue={false} projectPromptTitle="Fixture" sending={false}
+          forkedFromChatId={chat?.forkedFromChatId} forkSourceTitle={chat?.forkSourceTitle} forkPointMessageId={chat?.forkPointMessageId}
+          deepLinkAnchor={deepLinkAnchor} onDeepLinkAnchorMissing={() => setMissingAnchorNotices((count) => count + 1)}
+          onRevealConversationItem={conversationScroll.revealItem} onForkItem={(id) => void fork(chat.id, id)}
+          onOpenChatById={openChatById} lookupChatTitle={(id) => sessions.sidebarChats.find((chat) => chat.id === id)?.title}
+          backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
+          onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop} onBeginReading={noop}
+          conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={conversationScroll.onScroll}
+          showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={() => null} approvalActions={{}}
+          latestRetryableItemId="a1" latestEditableUserItemId="u1" editingText="" editingAttachments={[]}
+          onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={noop} onRetryItem={noop} onEditItem={noop}
+          onEditItemSave={noop} onEditItemCancel={noop} onApprove={noop} onReject={noop} onModifyApproval={noop}
+          onOpenDoctor={noop} onSaveOperationAsSkill={noop}/>}
+        dock={<ChatInputDock view={dock} input={draft.input} setInput={draft.setInput} sending={false} queueAllowed={false}
+          onSubmit={(event) => { event?.preventDefault(); window.sent = (window.sent || 0) + 1; }}
+          onSwitchMode={noop} commands={[]} actions={[]} attachments={[]} projects={[]} disabledReason=""
+          scopedPendingApprovals={[]} approvalActions={{}} onApprove={noop} onReject={noop} onModifyApproval={noop}
+          attention={<ChatAttention view={attention} handoff={handoff} activeGoal={null} onChangeGoalStatus={async()=>{}}
+            forkCheckpointId={chat?.forkCheckpointId}/>}/>} />}
+    </ChatPresentation>
   </OpenChatLinkContext.Provider>;
 }
 void initializeI18n().then(async (i18n) => {

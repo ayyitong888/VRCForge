@@ -1,0 +1,238 @@
+import { HelpCircle } from "lucide-react";
+import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { AgentApproval, AgentQuestion, AgentRuntimeRun } from "../../lib/api";
+import type { ConversationItem } from "../../lib/chat-types";
+import { AgentQuestionCard, isManualActionQuestion } from "./agent-question-card";
+import { projectAgentQuestionContinuation, questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
+import { ChatMarkdown } from "./chat-markdown";
+import { mergeConversationTimelineItems } from "../../lib/chat-thread";
+import { projectSubAgentRegistry } from "../../lib/subagent-ui";
+import type { SubAgentTask } from "../../lib/api/sub-agents";
+import { projectConversationSteeringMessages } from "../../lib/chat-steering-projection";
+import { useChatQuestionSources } from "../../hooks/use-chat-question-sources";
+import { projectProcessRounds } from "../../lib/chat-process-rounds";
+import { projectQuestionVisualOwners } from "../../lib/chat-question-ownership";
+import { capturePreviewsForQuestion } from "../../features/chat/questions/capture-previews";
+import { runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
+import { runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
+import { useQuestionDockPresentation } from "../../lib/chat-question-dock";
+import type { ReactNode } from "react";
+
+const NO_QUESTIONS: AgentQuestion[] = [];
+
+function useChatPresentation({
+  conversation,
+  sessionHandoffSourceChatId,
+  runtimeRuns,
+  agentQuestions,
+  resourceImageEndpoint,
+  resourceChatId,
+  resourceProjectPath,
+  runtimeSessionId,
+  readOnlyHistory,
+  subAgentTasks,
+  editingItemId,
+  onAnswerQuestion,
+  onDismissQuestion,
+  onQuestionSpeechDismissed,
+  onReopenQuestion,
+  reviewQuestionReveal,
+  onReplyInChat,
+  dismissedQuestionIds,
+  pendingReplyQuestionId,
+}: {
+  conversation: ConversationItem[];
+  sessionHandoffSourceChatId: string;
+  runtimeRuns: AgentRuntimeRun[];
+  agentQuestions: AgentQuestion[];
+  resourceImageEndpoint?: string;
+  resourceChatId?: string;
+  resourceProjectPath?: string;
+  runtimeSessionId?: string;
+  readOnlyHistory?: boolean;
+  subAgentTasks?: SubAgentTask[];
+  editingItemId: string;
+  onAnswerQuestion: (questionId: string, optionId: string, value: string) => void | Promise<void>;
+  onDismissQuestion: (questionId: string) => void;
+  onQuestionSpeechDismissed?: (questionId: string) => void;
+  onReopenQuestion?: (questionId: string) => void;
+  reviewQuestionReveal?: { questionId: string } | null;
+  onReplyInChat?: (questionId: string) => void;
+  dismissedQuestionIds?: ReadonlySet<string>;
+  pendingReplyQuestionId?: string;
+}) {
+  const { t } = useTranslation();
+  const projectedAgentQuestions = useMemo(
+    () =>
+      agentQuestions.length ? agentQuestions.map((question) => projectAgentQuestionContinuation(question, runtimeRuns)) : NO_QUESTIONS,
+    [agentQuestions, runtimeRuns],
+  );
+  const pendingAgentQuestions = projectedAgentQuestions.filter((question) => questionContinuationDisplay(question) !== "settled");
+  const retiredLoopPauses = new Set(projectedAgentQuestions
+    .filter((question) => question.retiredLoopPause)
+    .map((question) => question.originClientTurnId));
+  const activeQuestionContinuation = pendingAgentQuestions.find(
+    (question) => questionContinuationDisplay(question) === "active",
+  );
+  const pendingQuestionPrompts = pendingAgentQuestions.filter(
+    (question) => questionContinuationDisplay(question) === "pending",
+  );
+  const pendingReplyQuestion = pendingQuestionPrompts.find((question) => question.questionId === pendingReplyQuestionId);
+  const questionReveal = reviewQuestionReveal ?? undefined;
+  const [questionCardVisible, setQuestionCardVisible] = useState(false);
+  const { items: registryLifecycle, activeEvents: activeSubAgentEvents } = useMemo(() => projectSubAgentRegistry(
+    subAgentTasks || [], t("agent.subagentTask"),
+  ), [subAgentTasks, t]);
+  const historyQuestions = useChatQuestionSources(conversation, agentQuestions, resourceImageEndpoint,
+    runtimeSessionId, resourceProjectPath);
+  const itemProjections = useMemo(() => new WeakMap<ConversationItem, ConversationItem>(), [sessionHandoffSourceChatId]);
+  const steeringProjection = useMemo(() => projectConversationSteeringMessages(mergeConversationTimelineItems(conversation.filter(
+    (item) => item.type !== "user" || item.id === editingItemId || !(item.composerQueued || (
+      item.queuedFrom && (item.queueStatus === "queued" || item.queueStatus === "waiting_for_resources"
+        || item.queueStatus === "paused" || item.queueStatus === "cancelled")
+    )),
+  ), registryLifecycle, itemProjections), historyQuestions, runtimeSessionId), [conversation, editingItemId, registryLifecycle, itemProjections, historyQuestions, runtimeSessionId]);
+  const { items: conversationItems, rounds: processRounds } = useMemo(() => projectProcessRounds(steeringProjection.items.map((item) => {
+    if (item.type !== "question_answer") return item;
+    if (item.question !== undefined && item.selectedOptionId !== undefined) return item;
+    const receipt = agentQuestions.find((candidate) => candidate.questionId === item.questionId);
+    if (!receipt) return item;
+    const selectedOptionId = item.selectedOptionId ?? (item.revision !== undefined
+      && receipt.questionFeedbackRevision === item.revision ? receipt.selectedOptionId : undefined);
+    const question = item.question ?? receipt.question;
+    return question !== item.question || selectedOptionId !== item.selectedOptionId
+      ? { ...item, question, selectedOptionId }
+      : item;
+  }), runtimeSessionId), [steeringProjection, agentQuestions, runtimeSessionId]);
+  const turnOrigins = new Map<string, Extract<ConversationItem, { type: "agent" | "streaming" }>>();
+  for (const item of conversationItems) {
+    if (item.type === "agent") {
+      const { clientTurnId, turnId, turn_id } = item.response;
+      if (clientTurnId) turnOrigins.set(clientTurnId, item);
+      const backendTurnId = turnId || turn_id;
+      if (backendTurnId) turnOrigins.set(backendTurnId, item);
+    } else if (item.type === "streaming") {
+      turnOrigins.set(item.clientTurnId, item);
+      if (item.turnId) turnOrigins.set(item.turnId, item);
+    }
+  }
+  const questionOrigin = (question: AgentQuestion | undefined) => {
+    if (!question) return undefined;
+    const clientTurnId = question.originClientTurnId || "";
+    return turnOrigins.get(clientTurnId)
+      || turnOrigins.get(question.originTurnId || "");
+  };
+  const isLiveTurn = (origin?: Extract<ConversationItem, { type: "agent" | "streaming" }>) => {
+    if (!origin) return false;
+    if (origin.type === "streaming") {
+      return runtimeTurnActivityStatus(runtimeRuns, origin.sessionId || runtimeSessionId, origin.clientTurnId) !== false;
+    }
+    const { response } = origin;
+    return !origin.completedAt && !response.completedAt
+      && runtimeTurnActivityStatus(runtimeRuns, response.sessionId || response.session_id || runtimeSessionId, response.clientTurnId) === true;
+  };
+  const liveQuestions = pendingQuestionPrompts.filter(question => isLiveTurn(questionOrigin(question)));
+  const pendingQuestionsByOrigin = new Map<ConversationItem, AgentQuestion[]>();
+  const inlineActionQuestionIds = new Set<string>();
+  for (const question of pendingQuestionPrompts) {
+    const origin = questionOrigin(question);
+    if (!origin || origin.forkInherited) continue;
+    const response = origin.type === "agent" ? origin.response : undefined;
+    const isPendingReceipt = response && runtimePendingQuestionId(response) === question.questionId;
+    if (isManualActionQuestion(question) && (question.needsUserAction === true || isPendingReceipt)) {
+      inlineActionQuestionIds.add(question.questionId);
+    }
+    const questions = pendingQuestionsByOrigin.get(origin) || [];
+    const receiptSummary = isPendingReceipt ? response.plan.businessStatus?.userActionSummary : undefined;
+    questions.push(receiptSummary && !question.userActionSummary ? { ...question, userActionSummary: receiptSummary } : question);
+    pendingQuestionsByOrigin.set(origin, questions);
+  }
+  const dockQuestions = pendingQuestionPrompts.filter((question) => !inlineActionQuestionIds.has(question.questionId)
+    && !dismissedQuestionIds?.has(question.questionId));
+  const renderQuestionEntry = (question: AgentQuestion, showPrompt: boolean) => inlineActionQuestionIds.has(question.questionId) ? (
+    <AgentQuestionCard key={question.questionId} inlineAction questions={[question]}
+      reveal={questionReveal} onAnswerQuestion={onAnswerQuestion} onDismissQuestion={onDismissQuestion}
+      onReplyInChat={onReplyInChat} capturePreviewsForQuestion={questionCapturePreviews}
+      resourceImageContextForQuestion={questionResourceImageContext} />
+  ) : (
+    <div key={question.questionId} className="mt-2 space-y-2 text-sm" data-chat-question-prompt={question.questionId}>
+      {question.question && showPrompt ? (
+        <div data-chat-quote-content><ChatMarkdown text={question.question} /></div>
+      ) : null}
+      <button type="button" className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-sm hover:bg-muted"
+        onClick={() => onReopenQuestion?.(question.questionId)} data-chat-answer-question={question.questionId}>
+        <HelpCircle className="h-4 w-4" aria-hidden="true" />
+        {t("questionCard.answerQuestion")}
+      </button>
+    </div>
+  );
+  const conversationRenderScope = sessionHandoffSourceChatId || "chat";
+  const questionCapturePreviews = (question: AgentQuestion) => readOnlyHistory ? [] : capturePreviewsForQuestion(question, conversationItems);
+  const questionResourceImageContext = (question: AgentQuestion) => {
+    const capturePreviews = questionCapturePreviews(question);
+    if (!capturePreviews.length || !resourceImageEndpoint || !resourceChatId || !resourceProjectPath) return undefined;
+    const ownerTurn = String(question.originClientTurnId || "").trim();
+    return {
+      endpoint: resourceImageEndpoint,
+      chatId: resourceChatId,
+      projectPath: resourceProjectPath,
+      sessionId: capturePreviews[0].sessionId,
+      clientTurnId: ownerTurn,
+    };
+  };
+  const openQuestion = useQuestionDockPresentation({ chatId: sessionHandoffSourceChatId, sessionId: runtimeSessionId || "",
+    conversation, questions: dockQuestions, liveQuestions, reveal: questionReveal, onSpeechDismissed: onQuestionSpeechDismissed });
+  const questionOwnership = projectQuestionVisualOwners({
+    items: conversationItems,
+    pendingQuestionPrompts,
+    inlineActionQuestionIds,
+    openDockQuestionId: openQuestion?.questionId,
+    pendingReplyQuestionId: pendingReplyQuestion?.questionId,
+    placedQuestionIds: steeringProjection.placedQuestionIds,
+    steeringQuestionMessages: steeringProjection.questionMessages,
+  });
+  const questionDock = (
+    <AgentQuestionCard
+      questions={openQuestion && !pendingReplyQuestion ? [openQuestion] : []}
+      reveal={questionReveal}
+      onAnswerQuestion={onAnswerQuestion}
+      onDismissQuestion={onDismissQuestion}
+      onVisibilityChange={setQuestionCardVisible}
+      onReplyInChat={onReplyInChat}
+      capturePreviewsForQuestion={questionCapturePreviews}
+      resourceImageContextForQuestion={questionResourceImageContext}
+    />
+  );
+
+  const hasHistory = conversation.length > 0;
+  // Both surfaces use the same placement decision. Only the history renderer needs the row indexes.
+  const history = {
+    conversationRenderScope, hasHistory, readOnlyHistory, resourceImageEndpoint, resourceChatId, resourceProjectPath,
+    runtimeRuns, runtimeSessionId, subAgentTasks, editingItemId, activeSubAgentEvents,
+    conversationItems, processRounds, steeringProjection, projectedAgentQuestions, retiredLoopPauses,
+    turnOrigins, isLiveTurn, pendingQuestionPrompts, questionOwnership, pendingQuestionsByOrigin,
+    inlineActionQuestionIds, renderQuestionEntry,
+  };
+  const dock = {
+    hasHistory, pendingReplyQuestion, questionDock, questionCardVisible, activeQuestionContinuation,
+    isLiveApproval: (approval: AgentApproval) => {
+      const owner = approval.taskContext;
+      return isLiveTurn(turnOrigins.get(owner?.clientTurnId || "") || turnOrigins.get(owner?.turnId || ""));
+    },
+  };
+  const attention = { hasHistory, pendingReplyQuestion, conversation, resourceChatId,
+    resourceImageEndpoint, resourceProjectPath, runtimeRuns, readOnlyHistory };
+  return { history, dock, attention };
+}
+
+type Presentation = ReturnType<typeof useChatPresentation>;
+export type AttentionView = Readonly<Presentation["attention"]>;
+export type HistoryView = Readonly<Presentation["history"]>;
+export type DockView = Readonly<Presentation["dock"]>;
+
+export function ChatPresentation({ children, ...source }: Parameters<typeof useChatPresentation>[0] & {
+  children: (view: Presentation) => ReactNode;
+}) {
+  return children(useChatPresentation(source));
+}

@@ -4,7 +4,7 @@ import { mergeConversationTimelineItems } from "../src/lib/chat-timeline-present
 
 const thread = fs.readFileSync("src/lib/chat-thread.ts", "utf8");
 const helper = fs.readFileSync("src/lib/chat-timeline-presentation.ts", "utf8");
-const workspace = fs.readFileSync("src/components/chat/chat-workspace.tsx", "utf8");
+const workspace = fs.readFileSync("src/components/chat/chat-presentation.tsx", "utf8");
 
 assert.match(thread, /mergeConversationTimelineItems/);
 assert.match(helper, /export function mergeConversationTimelineItems/);

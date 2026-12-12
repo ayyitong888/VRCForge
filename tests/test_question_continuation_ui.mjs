@@ -12,12 +12,14 @@ const hookOutput = path.join(temp, "runtime-continuation.mjs");
 await build({ entryPoints: [path.join(root, "src/hooks/use-runtime-turn-continuation.ts")], outfile: hookOutput, bundle: true, format: "esm", platform: "node", external: ["react"] });
 const continuation = await import(`${pathToFileURL(hookOutput).href}?logic=question-continuation`);
 const appSource = await fs.readFile(path.join(root, "src/App.tsx"), "utf8");
-assert.match(appSource, /queueAllowed=\{\(Boolean\(selectedForegroundTurn\) \|\| pendingParentWorkSessionIds\.has\(activeChat\?\.sessionId \|\| ""\)\)\s*&& !selectedForeground\?\.stopRequested\}/, "question continuations allow the same durable Enter queue as foreground turns");
+const inputDockSource = await fs.readFile(path.join(root, "src/components/chat/chat-input-dock.tsx"), "utf8");
+assert.match(appSource, /foreground: selectedForeground, activeChat,[\s\S]*?pendingParentWork: pendingParentWorkSessionIds\.has\(activeChat\?\.sessionId \|\| ""\)/);
+assert.match(inputDockSource, /queueAllowed: \(Boolean\(foreground\) \|\| pendingParentWork\) && !foreground\?\.stopRequested/, "question continuations allow the same durable Enter queue as foreground turns");
 const { applyQuestionContinuationDelta, projectAgentQuestionContinuation, projectQuestionContinuationActivity, questionContinuationCancelTarget, questionContinuationDisplay, questionContinuationStatus, responseFromRuntimeTurnEvent } = continuation;
-const workspaceSource = await fs.readFile(path.join(root, "src/components/chat/chat-workspace.tsx"), "utf8");
+const workspaceSource = await fs.readFile(path.join(root, "src/components/chat/chat-history.tsx"), "utf8");
 const cardSource = await fs.readFile(path.join(root, "src/components/chat/conversation-card.tsx"), "utf8");
-assert.match(workspaceSource, /const activeStreamingItems = conversationItems\.filter/);
-assert.match(workspaceSource, /<StreamingPhaseStatus item=\{item\} preparing=/);
+assert.match(workspaceSource, /const questionPreparing = questionRuntime/);
+assert.match(workspaceSource, /shouldSuppressStreamingHeartbeat\(turnPendingQuestionId\)/);
 assert.doesNotMatch(cardSource, /<StreamingPhaseStatus item=\{item\}/, "live phase status is not left underneath the empty continuation card");
 assert.match(cardSource, /data-chat-current-activity/);
 assert.match(cardSource, /role="status"/);
@@ -108,16 +110,14 @@ for (const [runStatus, nextStep, expected] of [
 }
 
 const mockTranslation = path.join(temp, "react-i18next.mjs");
-const mockIcons = path.join(temp, "lucide-react.mjs");
 const mockI18n = path.join(temp, "i18n.mjs");
 const entry = path.join(temp, "entry.mjs");
 const output = path.join(temp, "rendered.mjs");
 await fs.writeFile(mockTranslation, 'export function useTranslation(){return {t:(key,fallback)=>typeof fallback === "string" ? fallback : key};}\n');
-await fs.writeFile(mockIcons, 'export const Check=()=>null; export const ChevronLeft=()=>null; export const ChevronRight=()=>null; export const Copy=()=>null; export const FilePlus2=()=>null; export const HelpCircle=()=>null; export const Loader2=()=>null; export const MessageSquare=()=>null; export const Pencil=()=>null; export const Save=()=>null; export const RotateCcw=()=>null; export const Wrench=()=>null; export const X=()=>null; export const Minus=()=>null; export const Plus=()=>null; export const Hand=()=>null; export const Camera=()=>null; export const ClipboardList=()=>null; export const MousePointer2=()=>null; export const AlertTriangle=()=>null; export const Brain=()=>null; export const ExternalLink=()=>null; export const GitFork=()=>null; export const SkipForward=()=>null;\n');
 await fs.writeFile(mockI18n, 'export const SUPPORTED_LOCALES=[]; export default { t: (key) => key };\n');
 await fs.writeFile(path.join(temp, "chat-markdown.mjs"), 'export const ChatMarkdown=({text})=>text;\n');
 await fs.writeFile(path.join(temp, "composer.mjs"), 'export const AttachmentStrip=()=>null;\n');
-await fs.writeFile(path.join(temp, "conversation-timeline.mjs"), 'export const RunRow=()=>null; export const SharedTurnProcessHeader=()=>null; export const ToolDiagnosticsContext=({children})=>children; export const buildAgentTimelineRows=()=>[]; export const buildDurableTimelineRows=()=>[]; export const displayPlanner=()=>""; export const formatPayload=()=>""; export const formatRuntimeModelLine=()=>"";\n');
+await fs.writeFile(path.join(temp, "conversation-timeline.mjs"), 'export const RunRow=()=>null; export const SharedTurnContinuationAnchor=()=>null; export const TimelineApprovalRuns=()=>null; export const SharedTurnProcessHeader=()=>null; export const ToolDiagnosticsContext=({children})=>children; export const buildAgentTimelineRows=()=>[]; export const buildDurableTimelineRows=()=>[]; export const displayPlanner=()=>""; export const formatPayload=()=>""; export const formatRuntimeModelLine=()=>"";\n');
 await fs.writeFile(path.join(temp, "badge.mjs"), 'export const Badge=()=>null;\n');
 await fs.writeFile(path.join(temp, "button.mjs"), 'export const Button=()=>null;\n');
 await fs.writeFile(path.join(temp, "data-line.mjs"), 'export const DataLine=()=>null;\n');
@@ -173,10 +173,9 @@ if (settledCard.includes("data-chat-current-activity")) throw new Error("termina
 try {
   await build({
     entryPoints: [entry], outfile: output, bundle: true, format: "esm", platform: "node",
-    external: ["react", "react-dom/server"],
+    external: ["react", "react-dom/server", "lucide-react"],
     plugins: [{ name: "question-ui-mocks", setup(plugin) {
       plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: mockTranslation }));
-      plugin.onResolve({ filter: /^lucide-react$/ }, () => ({ path: mockIcons }));
       plugin.onResolve({ filter: /\/i18n$/ }, () => ({ path: mockI18n }));
       plugin.onResolve({ filter: /\/chat-markdown$/ }, () => ({ path: path.join(temp, "chat-markdown.mjs") }));
       plugin.onResolve({ filter: /\/composer$/ }, () => ({ path: path.join(temp, "composer.mjs") }));

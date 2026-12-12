@@ -146,8 +146,8 @@ const perfInstrumentPlugin = {
       const replacement = `${needle}\n  if (globalThis.__perfCounts) globalThis.__perfCounts.${counterKey} += 1;`;
       return { contents: source.replace(needle, replacement), loader };
     };
-    plugin.onLoad({ filter: /src[\\/]components[\\/]chat[\\/]chat-workspace\.tsx$/ }, (args) => (
-      wrapExact(args.path, "  const { t } = useTranslation();", "chatWorkspaceRenders", "tsx")
+    plugin.onLoad({ filter: /src[\\/]components[\\/]chat[\\/]chat-history\.tsx$/ }, (args) => (
+      wrapExact(args.path, "  const { t } = useTranslation();", "chatHistoryRenders", "tsx")
     ));
     plugin.onLoad({ filter: /src[\\/]lib[\\/]chat-process-rounds\.ts$/ }, (args) => (
       wrapExact(args.path, "  const orderedItems = [...items];", "projectProcessRounds", "ts")
@@ -167,6 +167,10 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { initializeI18n } from "./src/i18n";
 import { ChatWorkspace } from "./src/components/chat/chat-workspace";
+import { ChatPresentation } from "./src/components/chat/chat-presentation";
+import { ChatHistory } from "./src/components/chat/chat-history";
+import { ChatAttention } from "./src/components/chat/chat-attention";
+import { ChatInputDock } from "./src/components/chat/chat-input-dock";
 import { Composer } from "./src/components/chat/composer";
 import { ConversationCard } from "./src/components/chat/conversation-card";
 import { SubAgentSidebar } from "./src/components/subagents/sub-agent-sidebar";
@@ -178,7 +182,7 @@ import { normalizeSubAgentRoute } from "./src/lib/agent-mode";
 import { subAgentLifecycleItems } from "./src/lib/chat-timeline-presentation";
 
 globalThis.__perfCounts = {
-  chatWorkspaceRenders: 0,
+  chatHistoryRenders: 0,
   projectProcessRounds: 0,
   buildTimelinePresentation: 0,
   buildDurableTimelineRows: 0,
@@ -193,6 +197,7 @@ function BenchmarkHarness({ initialItems }) {
   const [runs, setRuns] = useState([]);
   const [sending, setSending] = useState(false);
   const endRef = useRef(null);
+  const viewport = useRef(null);
   const { store, scope, setInput } = useComposerDraft("bench-chat", "D:/fixture/bench", true, "", undefined, false);
 
   const predictionOwner = chatInputPredictionOwner(window.location.origin, "bench-chat", "bench-session");
@@ -216,6 +221,7 @@ function BenchmarkHarness({ initialItems }) {
   }), [predictionOwner, sending]);
 
   window.__bench = {
+    reveal: (id) => viewport.current?.scrollToMessage(id),
     setItems: (next) => flushSync(() => setItems(next)),
     setQuestions: (next) => flushSync(() => setQuestions(next)),
     setRuns: (next) => flushSync(() => setRuns(next)),
@@ -225,72 +231,36 @@ function BenchmarkHarness({ initialItems }) {
 
   return (
     <div className="flex h-screen flex-col">
-      <ChatWorkspace
-        projectPromptTitle=""
-        input=""
-        setInput={setInput}
-        composerDraftStore={store}
-        composerDraftScope={scope}
-        prediction={prediction}
-        sending={sending}
-        queueAllowed={false}
-        onSubmit={noop}
-        onSwitchMode={noop}
-        commands={[]}
-        actions={[]}
-        onAction={noop}
-        disabledReason=""
-        attachments={[]}
-        onAttachFiles={noop}
-        onRemoveAttachment={noop}
-        model="gpt-4.1"
-        activeGoal={null}
-        onChangeGoalStatus={noop}
-        goalEndpoint=""
-        projects={[]}
-        onBindProject={noop}
-        conversation={items}
-        queued={[]}
-        agentQuestions={questions}
-        backgroundGoalDeliveries={[]}
-        backgroundGoalProviderWarnings={[]}
-        onBackgroundGoalCatchUpRendered={noop}
-        onBackgroundGoalProviderWarningsRendered={noop}
-        onBackgroundGoalCatchUpDismiss={noop}
-        onAnswerQuestion={noop}
-        conversationEndRef={endRef}
-        onConversationMouseUp={noop}
-        onConversationScroll={noop}
-        showScrollToBottom={false}
-        onScrollToBottom={noop}
-        pendingApprovalForResponse={() => null}
-        approvalActions={{}}
-        latestRetryableItemId=""
-        latestEditableUserItemId=""
-        editingItemId=""
-        editingText=""
-        editingAttachments={[]}
-        onEditItemChangeText={noop}
-        onEditItemRemoveAttachment={noop}
-        onCopyItem={asyncNoop}
-        onRetryItem={noop}
-        onEditItem={noop}
-        onEditItemSave={noop}
-        onEditItemCancel={noop}
-        scopedPendingApprovals={[]}
-        onApprove={noop}
-        onReject={noop}
-        onModifyApproval={noop}
-        onOpenDoctor={noop}
-        runtimeRuns={runs}
-        runtimeSessionId="bench-session"
-        onSaveOperationAsSkill={noop}
-        sessionHandoffEndpoint=""
-        sessionHandoffSourceChatId="bench-chat"
-        sessionHandoffTargetChats={[]}
-        handoffSendOpen={false}
-        onHandoffSendOpenChange={noop}
-      />
+      <ChatPresentation
+        conversation={items} agentQuestions={questions} onAnswerQuestion={noop} editingItemId="" runtimeRuns={runs}
+        runtimeSessionId="bench-session" sessionHandoffSourceChatId="bench-chat"
+      >
+        {({ history, dock, attention }) => (
+          <ChatWorkspace
+            history={<ChatHistory view={history} hasQueue={false}
+              projectPromptTitle="" sending={sending} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
+              onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop}
+              onBackgroundGoalCatchUpDismiss={noop} conversationEndRef={endRef} conversationViewportRef={viewport} onBeginReading={noop} onConversationMouseUp={noop}
+              onConversationScroll={noop} showScrollToBottom={false} onScrollToBottom={noop}
+              pendingApprovalForResponse={() => null} approvalActions={{}} latestRetryableItemId=""
+              latestEditableUserItemId="" editingText="" editingAttachments={[]} onEditItemChangeText={noop}
+              onEditItemRemoveAttachment={noop} onCopyItem={asyncNoop} onRetryItem={noop} onEditItem={noop}
+              onEditItemSave={noop} onEditItemCancel={noop} onApprove={noop} onReject={noop} onModifyApproval={noop}
+              onOpenDoctor={noop} onSaveOperationAsSkill={noop}
+            />}
+            dock={<ChatInputDock view={dock}
+              input="" setInput={setInput} composerDraftStore={store} composerDraftScope={scope} prediction={prediction}
+              sending={sending} queueAllowed={false} onSubmit={noop} onSwitchMode={noop} commands={[]} actions={[]}
+              onAction={noop} disabledReason="" attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
+              model="gpt-4.1" activeGoal={null} goalEndpoint="" projects={[]} onBindProject={noop} approvalActions={{}}
+              scopedPendingApprovals={[]} onApprove={noop} onReject={noop} onModifyApproval={noop}
+              attention={<ChatAttention view={attention}
+                activeGoal={null} onChangeGoalStatus={noop}
+              />}
+            />}
+          />
+        )}
+      </ChatPresentation>
     </div>
   );
 }
@@ -535,14 +505,16 @@ try {
   // 1) Visual benchmark replay (portable default fixture, 79 items)
   // =========================================================================
   await page.evaluate((items) => window.__mountBenchmark(items), benchmarkChat.items);
+  // The two samples occupy different windows of the virtualized transcript.
+  await page.waitForFunction(id => window.__bench?.reveal(id), questionAnswer.id);
   await page.waitForSelector(`[data-question-answer="${questionAnswer.questionId}"]`);
 
-  const benchText = await page.locator("#root").innerText();
+  const sampleAText = await page.locator("#root").innerText();
   // Sample A: visual review question and answer
   assert.equal(
-    countOccurrences(benchText, sampleAPrompt),
+    countOccurrences(sampleAText, sampleAPrompt),
     1,
-    `Sample A prompt must appear strictly once in benchmark DOM, got ${countOccurrences(benchText, sampleAPrompt)}`,
+    `Sample A prompt must appear strictly once in benchmark DOM, got ${countOccurrences(sampleAText, sampleAPrompt)}`,
   );
   const sampleACard = page.locator(`[data-question-answer="${questionAnswer.questionId}"]`);
   const sampleAAnchorText = await sampleACard.locator("[data-question-answer-anchor]").innerText();
@@ -557,6 +529,9 @@ try {
   );
 
   // Sample B: four-angle review + shared process round container
+  await page.waitForFunction(id => window.__bench.reveal(id), rootSegment.id);
+  await page.locator('[data-conversation-item-id="' + rootSegment.id + '"]').waitFor({ state: "attached" });
+  const benchText = await page.locator("#root").innerText();
   const [sampleBPrompt1, sampleBPrompt2] = processPrompts;
   assert.equal(
     countOccurrences(benchText, sampleBPrompt1),
@@ -605,7 +580,7 @@ try {
   await composerTextarea.click();
   await page.evaluate(() => {
     globalThis.__perfCounts = {
-      chatWorkspaceRenders: 0,
+      chatHistoryRenders: 0,
       projectProcessRounds: 0,
       buildTimelinePresentation: 0,
       buildDurableTimelineRows: 0,
@@ -618,7 +593,7 @@ try {
   assert.deepEqual(
     perfAfterTyping,
     {
-      chatWorkspaceRenders: 0,
+      chatHistoryRenders: 0,
       projectProcessRounds: 0,
       buildTimelinePresentation: 0,
       buildDurableTimelineRows: 0,

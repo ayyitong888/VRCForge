@@ -35,9 +35,9 @@ function Fixture() { return <main><UsageSummary usage={call} compactionUsage={co
 createRoot(document.getElementById("root")).render(<Fixture/>);
 `;
 const conversationCardSource = readFileSync("src/components/chat/conversation-card.tsx", "utf8");
-const chatWorkspaceSource = readFileSync("src/components/chat/chat-workspace.tsx", "utf8");
+const chatWorkspaceSource = readFileSync("src/components/chat/chat-history.tsx", "utf8");
 assert.doesNotMatch(conversationCardSource, /UsageSummary/, "per-reply cards no longer own the usage summary");
-assert.doesNotMatch(chatWorkspaceSource, /UsageSummary|data-chat-usage-panel|latestAgentItem\.response\.contextUsage/, "chat workspace does not render a per-reply usage panel");
+assert.doesNotMatch(chatWorkspaceSource, /UsageSummary|data-chat-usage-panel|latestAgentItem\.response\.contextUsage/, "chat history does not render a per-reply usage panel");
 const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: entry }, bundle: true, write: false, format: "iife", jsx: "automatic", plugins: [mockPlugin] });
 const server = createServer((_request, response) => { response.writeHead(200, { "content-type": "text/html" }); response.end(`<div id="root"></div><script>${bundle.outputFiles[0].text}</script>`); });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));

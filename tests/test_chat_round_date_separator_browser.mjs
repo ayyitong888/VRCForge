@@ -37,6 +37,10 @@ const bundled = await build({
 import React, { useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatWorkspace } from "./src/components/chat/chat-workspace";
+import { ChatPresentation } from "./src/components/chat/chat-presentation";
+import { ChatHistory } from "./src/components/chat/chat-history";
+import { ChatAttention } from "./src/components/chat/chat-attention";
+import { ChatInputDock } from "./src/components/chat/chat-input-dock";
 import { scheduleInputPrediction } from "./src/lib/input-prediction-scheduler";
 import { useComposerDraft } from "./src/hooks/use-composer-draft";
 import { projectQuestionContinuationActivity } from "./src/hooks/use-runtime-turn-continuation";
@@ -74,43 +78,51 @@ function Fixture() {
       priorItemsShared: conversation.slice(0, -1).every((item, i) => settled.items[i] === item) };
   };
   const chat = projectQuestionContinuationActivity({ id: "fixture", sessionId, items: conversation }, questions, runs);
-  return <><ChatWorkspace
-    projectPromptTitle="New task welcome"
-    conversationPending={false}
-    conversationPendingMessage="Loading selected conversation…"
-    composerDraftStore={draft.store} composerDraftScope={draft.scope}
-    prediction={{ options: { owner: JSON.stringify(["", "fixture", "question-replay"]),
-      eligible: true, busy: false, provider: "fixture", model: "fixture", endpoint: "" } }}
-    input={draft.read().input} setInput={draft.setInput} sending={false} queueAllowed={false}
-    onSubmit={noop} onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason=""
-    attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
-    providerLabel="" model="" activeGoal={null} onChangeGoalStatus={noop} goalEndpoint=""
-    projects={[]} onBindProject={noop} conversation={chat.items} queued={[]}
-    agentQuestions={questions} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
-    onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop}
-    onBackgroundGoalCatchUpDismiss={noop} dismissedQuestionIds={dismissedQuestionIds}
-    reviewQuestionReveal={reviewQuestionReveal}
-    onReplyInChat={setPendingReplyQuestionId} pendingReplyQuestionId={pendingReplyQuestionId}
-    onCancelReply={() => setPendingReplyQuestionId("")}
-    onDismissQuestion={(id) => { setDismissedQuestionIds(new Set([id])); setReviewQuestionReveal(null); }}
-    onReopenQuestion={(questionId) => { setDismissedQuestionIds(new Set()); setReviewQuestionReveal({ questionId }); }}
-    onAnswerQuestion={(id, option, value) => {
-      window.answerCalls = [...(window.answerCalls || []), { id, option, value }];
-      const answered = { ...questions.find((question) => question.questionId === id), status: "answered", selectedOptionId: option };
-      setQuestions([answered]);
-      setConversation((items) => [...items, questionAnswerItem(answered, value)]);
-    }}
-    conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={noop}
-    showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={() => null}
-    approvalActions={{}} latestRetryableItemId="" latestEditableUserItemId=""
-    editingItemId="" editingText="" editingAttachments={[]} onEditItemChangeText={noop}
-    onEditItemRemoveAttachment={noop} onCopyItem={noop} onRetryItem={noop} onEditItem={noop}
-    onEditItemSave={noop} onEditItemCancel={noop} scopedPendingApprovals={[]}
-    onApprove={noop} onReject={noop} onModifyApproval={noop} onOpenDoctor={noop}
-    runtimeRuns={runs} runtimeSessionId={sessionId} onSaveOperationAsSkill={noop}
-    sessionHandoffEndpoint="" sessionHandoffSourceChatId="" sessionHandoffTargetChats={[]}
-    handoffSendOpen={false} onHandoffSendOpenChange={noop}
-  />
+  return <><ChatPresentation
+        conversation={chat.items} agentQuestions={questions} dismissedQuestionIds={dismissedQuestionIds}
+        reviewQuestionReveal={reviewQuestionReveal} onReplyInChat={setPendingReplyQuestionId}
+        pendingReplyQuestionId={pendingReplyQuestionId}
+        onDismissQuestion={(id) => { setDismissedQuestionIds(new Set([id])); setReviewQuestionReveal(null); }}
+        onReopenQuestion={(questionId) => { setDismissedQuestionIds(new Set()); setReviewQuestionReveal({ questionId }); }}
+        onAnswerQuestion={(id, option, value) => {
+          window.answerCalls = [...(window.answerCalls || []), { id, option, value }];
+          const answered = { ...questions.find((question) => question.questionId === id), status: "answered", selectedOptionId: option };
+          setQuestions([answered]);
+          setConversation((items) => [...items, questionAnswerItem(answered, value)]);
+        }}
+        editingItemId="" runtimeRuns={runs} runtimeSessionId={sessionId} sessionHandoffSourceChatId=""
+      >
+        {({ history, dock, attention }) => (
+          <ChatWorkspace
+            history={<ChatHistory view={history} hasQueue={false}
+              projectPromptTitle="New task welcome" conversationPending={false}
+              conversationPendingMessage="Loading selected conversation…" sending={false} backgroundGoalDeliveries={[]}
+              backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
+              onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop}
+              conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={noop}
+              showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={() => null}
+              approvalActions={{}} latestRetryableItemId="" latestEditableUserItemId="" editingText=""
+              editingAttachments={[]} onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={noop}
+              onRetryItem={noop} onEditItem={noop} onEditItemSave={noop} onEditItemCancel={noop} onApprove={noop}
+              onReject={noop} onModifyApproval={noop} onOpenDoctor={noop} onSaveOperationAsSkill={noop}
+            />}
+            dock={<ChatInputDock view={dock}
+              composerDraftStore={draft.store} composerDraftScope={draft.scope}
+              prediction={{ options: { owner: JSON.stringify(["", "fixture", "question-replay"]),
+                eligible: true, busy: false, provider: "fixture", model: "fixture", endpoint: "" } }}
+              input={draft.read().input} setInput={draft.setInput} sending={false} queueAllowed={false} onSubmit={noop}
+              onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason="" attachments={[]}
+              onAttachFiles={noop} onRemoveAttachment={noop} model="" activeGoal={null} goalEndpoint="" projects={[]}
+              onBindProject={noop} onCancelReply={() => setPendingReplyQuestionId("")} approvalActions={{}}
+              scopedPendingApprovals={[]} onApprove={noop} onReject={noop} onModifyApproval={noop}
+              attention={<ChatAttention view={attention}
+                conversationPending={false} activeGoal={null} onChangeGoalStatus={noop}
+                onCancelReply={() => setPendingReplyQuestionId("")}
+              />}
+            />}
+          />
+        )}
+      </ChatPresentation>
     <aside className="fixed right-0 top-0 w-72">
       {questions.some(question => question.status === "pending") ? <button type="button" data-open-sidebar-questions
         onClick={() => {
@@ -168,7 +180,7 @@ try {
   await cdp.send("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
   const counts = async () => {
     const { result } = await cdp.send("Profiler.takePreciseCoverage");
-    const names = ["ChatWorkspace", "projectProcessRounds", "buildAgentTimelineRows", "buildDurableTimelineRows"];
+    const names = ["ChatWorkspace", "ChatHistory", "useChatPresentation", "projectProcessRounds", "buildAgentTimelineRows", "buildDurableTimelineRows"];
     return Object.fromEntries(names.map(name => [name, result.flatMap(script => script.functions)
       .filter(fn => fn.functionName === name).reduce((sum, fn) => sum + fn.ranges[0].count, 0)]));
   };
@@ -248,6 +260,7 @@ try {
       await render(replay.items);
       const working = page.locator(`[data-conversation-streaming-turn="${active.clientTurnId}"]`);
       const displayedAnswer = page.locator(`[data-question-answer="${answered.questionId}"]`);
+      await working.waitFor({ state: "attached" });
       assert.equal(await working.locator(`[data-question-answer="${answered.questionId}"]`).count(), 1,
         "a late answer stays visible in the active turn even before its first public event");
       const activeStatus = page.locator("[data-chat-current-activity]");

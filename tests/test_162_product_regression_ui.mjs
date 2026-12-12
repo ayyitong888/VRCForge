@@ -7,7 +7,7 @@ const read = (path) => readFile(resolve(root, path), "utf8");
 
 const [app, workspace, workbench, runtimeSidebar, appSidebar, workspaceHeader, subAgentSidebar] = await Promise.all([
   read("src/App.tsx"),
-  read("src/components/chat/chat-workspace.tsx"),
+  read("src/components/chat/chat-attention.tsx"),
   read("src/components/runtime/project-workbench-sections.tsx"),
   read("src/features/runtime/runtime-sidebar.tsx"),
   read("src/components/sidebar/app-sidebar.tsx"),
@@ -25,9 +25,9 @@ assert.match(app, /message === "\/goal" \|\| message\.startsWith\("\/goal "\)/);
 assert.match(app, /createAgentGoal\(/);
 assert.doesNotMatch(workbench, /AgentGoalManagement|WorkflowManagement/);
 assert.match(workspace, /data-chat-active-goal-elapsed/);
-assert.match(workspace, /formatGoalElapsed\(goalElapsedSeconds\)/);
+assert.match(workspace, /formatGoalElapsed\(\(goal\.elapsedSeconds \?\? 0\) \+ tick\)/);
 assert.match(workspace, /t\("goal\.elapsed", \{ time: formatGoalElapsed/);
-assert.match(workspace, /window\.setInterval\(\(\) => setGoalLocalTick/);
+assert.match(workspace, /window\.setInterval\(\(\) => setTick/);
 
 // Only the top-right titlebar / workspace header owns left & right collapse toggles;
 // sidebars themselves do not duplicate inner collapse buttons or detached rails.
@@ -42,9 +42,10 @@ const viewport = await read("src/components/chat/chat-history-viewport.tsx");
 assert.match(viewport, /data-chat-scroll-to-bottom/);
 assert.match(viewport, /onClick=\{onScrollToBottom\}/);
 assert.match(app, /const conversationScroll = useConversationScroll\(/);
-assert.match(app, /conversationScroll\.onScroll\(/);
-assert.match(app, /showScrollToBottom=\{!conversationScroll\.pinned\}/);
-assert.match(app, /onScrollToBottom=\{conversationScroll\.scrollToBottom\}/);
+const navigation = await read("src/components/chat/history-navigation.ts");
+assert.match(navigation, /scroll\.onScroll\(element, edge\)/);
+assert.match(navigation, /showScrollToBottom: !scroll\.pinned/);
+assert.match(navigation, /onScrollToBottom: scroll\.scrollToBottom/);
 
 // Model button accessibility and layout are exercised in test_composer_compact_alignment_browser.mjs.
 

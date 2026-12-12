@@ -39,18 +39,24 @@ const bundle = await build({
     import { createRoot } from "react-dom/client";
     import { initializeI18n } from "./src/i18n";
     import { ChatWorkspace } from "./src/components/chat/chat-workspace";
+    import { ChatPresentation } from "./src/components/chat/chat-presentation";
+    import { ChatHistory } from "./src/components/chat/chat-history";
     const noop = () => {};
     function Fixture() {
       const [conversation, setConversation] = useState([]);
       window.setConversation = setConversation;
-      return <ChatWorkspace conversation={conversation} conversationEndRef={null}
-        projectPromptTitle="" input="" setInput={noop} sending={true} queueAllowed={false} onSubmit={noop}
-        onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason="" attachments={[]}
-        onAttachFiles={noop} onRemoveAttachment={noop} providerLabel="" model="" activeGoal={null}
-        projects={[]} queued={[]} agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
-        onConversationScroll={noop} pendingApprovalForResponse={()=>null} scopedPendingApprovals={[]}
-        approvalActions={{}} editingAttachments={[]} runtimeRuns={[]} sessionHandoffTargetChats={[]}
-        sessionHandoffSourceChatId="message-order-fixture" />;
+      return <ChatPresentation conversation={conversation} sessionHandoffSourceChatId="message-order-fixture"
+        runtimeRuns={[]} agentQuestions={[]} editingItemId="" onAnswerQuestion={noop} onDismissQuestion={noop}>
+        {({history})=><ChatWorkspace history={<ChatHistory view={history} projectPromptTitle="" hasQueue={false} sending={true}
+          backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
+          onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop} onBeginReading={noop}
+          onRevealConversationItem={noop} conversationEndRef={null} onConversationMouseUp={noop} onConversationScroll={noop}
+          showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={()=>null} approvalActions={{}}
+          latestRetryableItemId="" latestEditableUserItemId="" editingText="" editingAttachments={[]}
+          onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={async()=>false} onRetryItem={noop}
+          onEditItem={noop} onEditItemSave={noop} onEditItemCancel={noop} onApprove={noop} onReject={noop}
+          onModifyApproval={noop} onOpenDoctor={noop} onSaveOperationAsSkill={noop}/>} dock={null}/>}
+      </ChatPresentation>;
     }
     void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<Fixture/>));
   ` },

@@ -11,7 +11,9 @@ const oldEffects = app.slice(app.indexOf("  useEffect(() => {\n    updateConvers
 if (baseline) assert.match(oldEffects, /\[activeChatId, conversation.length\]/, "baseline must replay the actual old App effects");
 else {
   assert.match(app, /const conversationScroll = useConversationScroll\(/, "App must use the tested transcript scroll owner");
-  assert.match(app, /onScrollToBottom=\{conversationScroll\.scrollToBottom\}/);
+  assert.match(app, /historyNavigation\(displayChat, deepLinkAnchor, conversationScroll,/);
+  const navigation = readFileSync("src/components/chat/history-navigation.ts", "utf8");
+  assert.match(navigation, /onScrollToBottom: scroll\.scrollToBottom/);
   assert.doesNotMatch(app, /\[activeChatId, conversation.length\]/, "remove the incomplete old follow effect");
 }
 const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `

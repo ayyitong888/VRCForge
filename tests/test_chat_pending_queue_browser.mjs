@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
 import postcss from "postcss";
 import tailwind from "tailwindcss";
-import {execFileSync} from "node:child_process";
 import {readFileSync} from "node:fs";
 const css=(await postcss([tailwind("tailwind.config.ts")]).process("@tailwind base; @tailwind utilities;",{from:undefined})).css;
 
@@ -13,7 +13,11 @@ const bundled = await build({
   stdin: { resolveDir: root, loader: "tsx", contents: `
     import React, {useState} from 'react';
     import {createRoot} from 'react-dom/client';
+    import {ChatPresentation} from './src/components/chat/chat-presentation';
     import {ChatWorkspace} from './src/components/chat/chat-workspace';
+    import {ChatHistory} from './src/components/chat/chat-history';
+    import {ChatInputDock} from './src/components/chat/chat-input-dock';
+    import {PendingQueue} from './src/components/chat/pending-queue';
     window.queueCalls=[];
     window.nextQueueActionFailure=null;
     const finishQueueAction=async action=>{
@@ -37,14 +41,21 @@ const bundled = await build({
       const edit=async id=>{const turn=queued.find(turn=>turn.id===id);window.queueCalls.push({kind:'edit',id,attachments:turn.attachments});const outcome=await finishQueueAction('edit');if(outcome!=='completed'){setQueued(current=>current.map(item=>item.id===id?{...item,queueActionError:{action:'edit',failure:outcome}}:item));return;}setInput(turn.text);setQueued(current=>current.filter(turn=>turn.id!==id));};
       const remove=async id=>{window.queueCalls.push({kind:'remove',id});const outcome=await finishQueueAction('remove');if(outcome!=='completed'){setQueued(current=>current.map(item=>item.id===id?{...item,queueActionError:{action:'remove',failure:outcome}}:item));return;}setQueued(current=>current.filter(turn=>turn.id!==id));};
       const steer=async id=>{window.queueCalls.push({kind:'steer',id});const outcome=await finishQueueAction('steer');if(outcome!=='completed')setQueued(current=>current.map(item=>item.id===id?{...item,queueActionError:{action:'steer',failure:outcome}}:item));};
-      return <ChatWorkspace input={input} setInput={setInput} sending={true} queueAllowed={true} onSubmit={()=>{}} onQueue={()=>{}} onSteerNow={()=>{}} onSwitchMode={()=>{}}
-        sessionHandoffSourceChatId="fixture"
-        conversation={[{id:'old',type:'user',text:'已发送历史'},{id:'queued-user',type:'user',text:'待发送提示',queuedFrom:!sent,queueStatus:sent?undefined:'queued'}]}
-        queued={queued} onEditQueuedTurn={edit} onRemoveQueuedTurn={remove} onSteerQueuedTurn={steer}
-        agentQuestions={[]} runtimeRuns={[]} scopedPendingApprovals={[]} approvalActions={{}} activeGoal={null}
-        attachments={[]} commands={[]} actions={[]} projects={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
-        pendingApprovalForResponse={()=>null} onAnswerQuestion={()=>{}} onStopQuestionContinuation={()=>{}}
-        onConversationMouseUp={()=>{}} onConversationScroll={()=>{}} onCopyItem={()=>{}} onRetryItem={()=>{}} />;
+      const conversation=[{id:'old',type:'user',text:'已发送历史'},{id:'queued-user',type:'user',text:'待发送提示',queuedFrom:!sent,queueStatus:sent?undefined:'queued'}];
+      return <ChatPresentation conversation={conversation} sessionHandoffSourceChatId="fixture" runtimeRuns={[]} agentQuestions={[]} editingItemId="" onAnswerQuestion={()=>{}} onDismissQuestion={()=>{}}>
+        {({history,dock})=><ChatWorkspace history={<ChatHistory view={history} projectPromptTitle="" hasQueue={queued.length>0} sending={true}
+          backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={()=>{}} onBackgroundGoalProviderWarningsRendered={()=>{}} onBackgroundGoalCatchUpDismiss={()=>{}}
+          onBeginReading={()=>{}} onRevealConversationItem={()=>{}} conversationEndRef={null} onConversationMouseUp={()=>{}} onConversationScroll={()=>{}} showScrollToBottom={false} onScrollToBottom={()=>{}}
+          pendingApprovalForResponse={()=>null} approvalActions={{}} latestRetryableItemId="" latestEditableUserItemId="" editingText="" editingAttachments={[]}
+          onEditItemChangeText={()=>{}} onEditItemRemoveAttachment={()=>{}} onCopyItem={async()=>false} onRetryItem={()=>{}} onEditItem={()=>{}} onEditItemSave={()=>{}} onEditItemCancel={()=>{}}
+          onApprove={()=>{}} onReject={()=>{}} onModifyApproval={()=>{}} onOpenDoctor={()=>{}} onSaveOperationAsSkill={()=>{}}/>}
+        dock={<ChatInputDock view={dock} input={input} setInput={setInput} sending={true} queueAllowed={true} onSubmit={()=>{}}
+          onQueue={()=>{}} onSteerNow={()=>{}} onSwitchMode={()=>{}} commands={[]} actions={[]} attachments={[]} projects={[]}
+          activeGoal={null} disabledReason="" scopedPendingApprovals={[]} approvalActions={{}}
+          onApprove={()=>{}} onReject={()=>{}} onModifyApproval={()=>{}}
+          queue={queued.length ? sending=><PendingQueue queued={queued} sending={sending} onEditQueuedTurn={edit} onRemoveQueuedTurn={remove}
+            onSteerQueuedTurn={steer} onResumeQueue={()=>{}} onCancelQueue={()=>{}}/> : undefined} />}/>}
+      </ChatPresentation>;
     }
     createRoot(document.getElementById('root')).render(<Fixture/>);
   ` },
@@ -56,7 +67,13 @@ const bundled = await build({
   plugins: [{
     name: "pending-queue-stubs",
     setup(plugin) {
-      if(process.env.VRCFORGE_QUEUE_BASELINE) plugin.onLoad({filter:/chat-workspace\.tsx$/},()=>({loader:"tsx",contents:execFileSync("git",["show",`${process.env.VRCFORGE_QUEUE_BASELINE}:src/components/chat/chat-workspace.tsx`],{encoding:"utf8"})}));
+      const baseline = process.env.VRCFORGE_QUEUE_BASELINE;
+      if (baseline) {
+        plugin.onLoad({ filter: /[\\/](pending-queue|chat-input-dock|chat-presentation)\.tsx$/ }, ({ path }) => ({
+          loader: "tsx",
+          contents: execFileSync("git", ["show", `${baseline}:src/components/chat/${path.split(/[\\/]/).at(-1)}`], { encoding: "utf8" }),
+        }));
+      }
       const mocks = {
         "./composer": 'export const Composer=(props)=>React.createElement("textarea",{"data-composer":true,"aria-label":"composer",value:props.input,onChange:()=>{}});',
         "./agent-question-card": 'export const AgentQuestionCard=()=>null,isManualActionQuestion=()=>false;',
@@ -81,9 +98,9 @@ const bundled = await build({
       plugin.onResolve({filter:/^react-i18next$/},()=>({path:"translation",namespace:"mock"}));
       plugin.onResolve({filter:/^lucide-react$/},()=>({path:"icons",namespace:"mock"}));
       plugin.onLoad({filter:/.*/,namespace:"mock"},args=>({resolveDir:root,contents:args.path==="icons"
-        ? 'import React from "react";export const AlertTriangle=()=>null,Archive=()=>null,ArrowDown=()=>null,ArrowUp=()=>null,Camera=()=>null,Check=()=>null,ChevronDown=()=>null,ClipboardList=()=>null,Globe=()=>null,HelpCircle=()=>null,ListEnd=()=>null,Loader2=(props)=>React.createElement("span",props),MessageSquare=()=>null,Minus=()=>null,MousePointer2=()=>null,Network=()=>null,Paperclip=()=>null,Pause=()=>null,Pencil=()=>null,Play=()=>null,Plus=()=>null,RotateCcw=()=>null,Shield=()=>null,ShieldAlert=()=>null,Square=()=>null,Target=()=>null,X=()=>null;'
+        ? 'import React from "react";export const AlertTriangle=()=>null,Archive=()=>null,ArrowDown=()=>null,ArrowUp=()=>null,Camera=()=>null,Check=()=>null,ChevronDown=()=>null,ClipboardList=()=>null,Globe=()=>null,HelpCircle=()=>null,ListEnd=()=>null,Loader2=(props)=>React.createElement("span",props),MessageSquare=()=>null,Minus=()=>null,MousePointer2=()=>null,Network=()=>null,Paperclip=()=>null,Pause=()=>null,Pencil=()=>null,Play=()=>null,Plus=()=>null,RotateCcw=()=>null,Shield=()=>null,ShieldAlert=()=>null,ShieldCheck=()=>null,Square=()=>null,Target=()=>null,X=()=>null;'
         : 'export const initReactI18next={};export const useTranslation=()=>({t:key=>key});'}));
-      plugin.onResolve({filter:/.*/},args=>(args.importer.endsWith("chat-workspace.tsx") || args.importer.endsWith("chat-input-dock.tsx"))&&mocks[args.path]
+      plugin.onResolve({filter:/.*/},args=>(["chat-workspace.tsx","chat-presentation.tsx","chat-history.tsx","chat-input-dock.tsx","pending-queue.tsx"].some(name=>args.importer.endsWith(name)))&&mocks[args.path]
         ? {path:args.path,namespace:"pending-queue"}:undefined);
       plugin.onLoad({filter:/.*/,namespace:"pending-queue"},args=>({contents:`import React from 'react';${mocks[args.path]}`,resolveDir:root}));
     },

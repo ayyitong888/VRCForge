@@ -6,9 +6,9 @@ import { RuntimeQueueArbitrator, takeNextRunnableQueuedTurn } from "../src/lib/r
 
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");
-const [app, workspace, card, composer, projection, streaming, runController, capture, timeline, chatThread, timelinePresentation] = await Promise.all([
+const [app, workspace, card, composer, projection, streaming, runController, capture, timeline, chatThread, timelinePresentation, queue, delivery] = await Promise.all([
   read("src/App.tsx"),
-  read("src/components/chat/chat-workspace.tsx"),
+  read("src/components/chat/chat-history.tsx"),
   read("src/components/chat/conversation-card.tsx"),
   read("src/components/chat/composer.tsx"),
   read("src/lib/conversation-utils.ts"),
@@ -18,6 +18,8 @@ const [app, workspace, card, composer, projection, streaming, runController, cap
   read("src/components/chat/conversation-timeline.tsx"),
   read("src/lib/chat-thread.ts"),
   read("src/lib/chat-timeline-presentation.ts"),
+  read("src/components/chat/pending-queue.tsx"),
+  read("src/components/chat/chat-input-dock.tsx"),
 ]);
 
 const userBranch = card.slice(card.indexOf('if (item.type === "user")'), card.indexOf('if (item.type === "error")'));
@@ -37,7 +39,7 @@ assert.match(composer, /primaryAction === "stop" \? stopDisabled : !canSubmit/);
 assert.match(composer, /ArrowUp/);
 assert.match(composer, /fill-current/);
 assert.doesNotMatch(streamingStatus, /Loader2|animate-spin/, "the duplicate streaming spinner is removed while the real phase label remains");
-assert.match(app, /queueAllowed=\{\(chatRunSending \|\| pendingQuestionSessionIds\.has\(activeChat\?\.sessionId \|\| ""\)\) && !stopRequested\}/, "foreground and question-continuation runs allow durable Enter queues; compaction alone and stopping runs do not");
+assert.match(delivery, /queueAllowed: \(Boolean\(foreground\) \|\| pendingParentWork\) && !foreground\?\.stopRequested/, "foreground and question-continuation runs allow durable Enter queues; compaction alone and stopping runs do not");
 
 assert.match(streaming, /export type AgentRuntimePhase/);
 assert.match(streaming, /normalizeAgentRuntimePhase/);
@@ -119,8 +121,8 @@ assert.match(runController, /item\.type !== "user" \|\| item\.clientTurnId !== t
 assert.match(runController, /resumeQueuedTurns/);
 assert.match(runController, /cancelQueuedTurns/);
 assert.doesNotMatch(runController, /MAX_QUEUED_TURNS|queue_full/);
-assert.match(workspace, /data-chat-resume-followups/);
-assert.match(workspace, /data-chat-cancel-followups/);
+assert.match(queue, /data-chat-resume-followups/);
+assert.match(queue, /data-chat-cancel-followups/);
 for (const forbidden of ["ReasoningTracePanel", "thinkingTraceLabel", "thinking.provider", "hiddenSummary", "opaqueRetained"]) {
   assert.doesNotMatch(timeline, new RegExp(forbidden.replace(/[.]/g, "\\.")), `timeline must not expose ${forbidden}`);
 }
