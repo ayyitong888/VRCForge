@@ -76,7 +76,7 @@ const SubAgentPanel = lazy(() =>
 import { SubAgentSidebar } from "./components/subagents/sub-agent-sidebar";
 import type { SubAgentTimelineCache } from "./components/subagents/sub-agent-conversation";
 import { type UserAttachmentSource } from "./components/runtime/project-workbench-sections";
-import { useApprovalExecution } from "./hooks/use-approval-execution";
+import { useApprovalExecution } from "./features/approvals/use-approval-execution";
 import { useAppUpdate } from "./hooks/use-app-update";
 const AppUpdatePopup = lazy(() =>
   import("./components/ui/app-update-popup").then((module) => ({ default: module.AppUpdatePopup })),
@@ -1214,8 +1214,7 @@ export default function App() {
   } = useApprovalExecution({
     endpoint,
     activeRuntimeProjectPath,
-    activeChatId,
-    activeView,
+    checkpointsVisible: activeView === "checkpoints",
     pendingApprovalItems: projectPendingApprovalItems,
     externalApprovalItems: externalMcpApprovalItems,
     setRuntimeNotice,

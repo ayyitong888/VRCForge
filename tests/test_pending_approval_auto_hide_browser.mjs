@@ -16,7 +16,7 @@ import React, { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { ScopedPendingApprovalCard } from ${JSON.stringify(path.join(root, "src/components/approvals/scoped-pending-approval-card.tsx"))};
 import { PendingApprovalsStrip } from ${JSON.stringify(path.join(root, "src/components/approvals/pending-approvals-strip.tsx"))};
-import { useApprovalExecution } from ${JSON.stringify(path.join(root, "src/hooks/use-approval-execution.ts"))};
+import { useApprovalExecution } from ${JSON.stringify(path.join(root, "src/features/approvals/use-approval-execution.ts"))};
 import { useWorkspaceLayout } from ${JSON.stringify(path.join(root, "src/app/shell/use-workspace-layout.ts"))};
 const approval = { id: "approval-1", status: "pending", taskContext: { approvalRevisionUsed: false } };
 function Fixture() {
@@ -34,7 +34,7 @@ function Fixture() {
   });
   ${revealEffect}
   const actions = useApprovalExecution({
-    endpoint: window.location.origin, activeRuntimeProjectPath: "D:/DifferentProject", activeChatId: "", activeView: "chat",
+    endpoint: window.location.origin, activeRuntimeProjectPath: "D:/DifferentProject", checkpointsVisible: false,
     pendingApprovalItems: [], externalApprovalItems: externalMcpApprovalItems,
     setRuntimeNotice: () => {}, setError: (error) => { if (error) window.externalApprovalError = error; },
     appendToChat: () => { window.externalApprovalAppended = true; }, chatIdForSessionId: () => "wrong-chat",

@@ -1,32 +1,30 @@
-import { chatTurnFields } from "../lib/chat-timeline-presentation";
-import type { Dispatch, SetStateAction } from "react";
-import { useRef, useState } from "react";
+import { chatTurnFields } from "../../lib/chat-timeline-presentation";
+import { normalizeProjectPathKey } from "../../lib/project-path";
+import { readAppliedApproval, recoveryEffects } from "./approval-receipt";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ActiveView } from "../lib/app-view";
-import type { AgentApproval, AgentDesktopAction, AgentRuntimeResponse } from "../lib/api";
+import type { AgentApproval, AgentDesktopAction, AgentRuntimeResponse } from "../../lib/api";
 import {
   approveAgentApproval,
-  fetchAgentApprovals,
   rejectAgentApproval,
   requestApprovalRevision,
-} from "../lib/api";
-import type { ApprovalActionState, ConversationItem } from "../lib/chat-types";
-import { approvalIdFromResponse, asRecord, isAgentShellResult } from "../lib/runtime-parsing";
+} from "../../lib/api";
+import type { ApprovalActionState, ConversationItem } from "../../lib/chat-types";
+import { approvalIdFromResponse, isAgentShellResult } from "../../lib/runtime-parsing";
 
 type UseApprovalExecutionParams = {
   endpoint: string;
   activeRuntimeProjectPath: string;
-  activeChatId: string;
-  activeView: ActiveView;
-  pendingApprovalItems: AgentApproval[];
-  externalApprovalItems: AgentApproval[];
+  checkpointsVisible: boolean;
+  pendingApprovalItems: readonly AgentApproval[];
+  externalApprovalItems: readonly AgentApproval[];
   setRuntimeNotice: (message: string) => void;
   setError: (message: string) => void;
   onDesktopAction?: (action: AgentDesktopAction) => void;
   appendToChat: (chatId: string, item: ConversationItem) => void;
   chatIdForSessionId: (sessionId: string) => string;
-  refresh: (target?: string) => Promise<void>;
-  refreshRuntimeRuns: (includeEvents?: boolean, target?: string) => Promise<void>;
+  refresh: () => Promise<void>;
+  refreshRuntimeRuns: (includeEvents: boolean) => Promise<void>;
   loadCheckpoints: () => Promise<void>;
   reloadChatStorageState: () => Promise<boolean>;
 };
@@ -34,8 +32,7 @@ type UseApprovalExecutionParams = {
 export function useApprovalExecution({
   endpoint,
   activeRuntimeProjectPath,
-  activeChatId,
-  activeView,
+  checkpointsVisible,
   pendingApprovalItems,
   externalApprovalItems,
   setRuntimeNotice,
@@ -51,6 +48,22 @@ export function useApprovalExecution({
   const { t } = useTranslation();
   const [approvalActions, setApprovalActions] = useState<Record<string, ApprovalActionState>>({});
   const activeApprovalActions = useRef(new Set<string>());
+
+  const project = normalizeProjectPathKey(activeRuntimeProjectPath);
+  const visible = useRef({ endpoint, project, checkpointsVisible });
+  useLayoutEffect(() => {
+    visible.current = { endpoint, project, checkpointsVisible };
+  }, [endpoint, project, checkpointsVisible]);
+
+  // Chat writes carry their own owner. Page feedback belongs only to the submitting workspace.
+  function stillVisible() {
+    return visible.current.endpoint === endpoint && visible.current.project === project;
+  }
+
+  async function refreshDecision() {
+    if (stillVisible()) await refresh();
+    if (stillVisible()) await refreshRuntimeRuns(false);
+  }
 
   function beginApprovalAction(approvalId: string, action: ApprovalActionState) {
     if (activeApprovalActions.current.has(approvalId)) return false;
@@ -139,16 +152,11 @@ export function useApprovalExecution({
           createdAt: requestedAt,
         });
       }
-      if (payload.continuationError) {
-        setRuntimeNotice(payload.continuationError);
-      } else {
-        setRuntimeNotice(t("approval.modifyNotice"));
-      }
+      if (stillVisible()) setRuntimeNotice(payload.continuationError || t("approval.modifyNotice"));
       appendContinuation(payload.continuation);
-      await refresh();
-      await refreshRuntimeRuns(false);
+      await refreshDecision();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (stillVisible()) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       clearApprovalAction(approval.id);
     }
@@ -172,16 +180,15 @@ export function useApprovalExecution({
       }
       receivedApproval = true;
       if (externalApproval) {
-        await refresh();
+        if (stillVisible()) await refresh();
         return;
       }
-      if (payload.continuationError) {
+      if (stillVisible() && payload.continuationError) {
         setRuntimeNotice(payload.continuationError);
       }
-      if (payload.desktopAction) onDesktopAction?.(payload.desktopAction);
+      if (stillVisible() && payload.desktopAction) onDesktopAction?.(payload.desktopAction);
       const executionResult = payload.execution?.result;
       const shellResult = isAgentShellResult(executionResult) ? executionResult : undefined;
-      const executionRecord = asRecord(payload.execution);
       const completionNotice =
         ["needs_user_action", "awaiting_approval"].includes(payload.execution?.status ?? "")
         && typeof payload.execution?.outcome?.summary === "string"
@@ -198,52 +205,28 @@ export function useApprovalExecution({
         });
       }
       appendContinuation(payload.continuation);
-      await refresh();
-      await refreshRuntimeRuns(false);
-      const executionApproval = asRecord(executionRecord?.approval);
-      const executionTargetTool =
-        (typeof executionRecord?.targetTool === "string" ? executionRecord.targetTool : "")
-        || (typeof executionApproval?.targetTool === "string" ? executionApproval.targetTool : "")
-        || payload.approval?.targetTool
-        || pendingTargetTool;
-      const executionResultRecord = asRecord(executionResult);
-      if (
-        executionTargetTool === "vrcforge_repair_project_chat_store"
-        && ["applied", "done", "executed"].includes(String(executionRecord?.status ?? ""))
-      ) {
-        await reloadChatStorageState();
-      }
-      const resolvedRecoveries = executionResultRecord?.resolvedApplyRecoveries;
-      const shouldRefreshCheckpoints =
-        activeView === "checkpoints" ||
-        executionTargetTool === "vrcforge_restore_checkpoint" ||
-        executionTargetTool === "vrcforge_resolve_interrupted_apply_recovery" ||
-        Array.isArray(resolvedRecoveries);
-      if (shouldRefreshCheckpoints) {
-        await loadCheckpoints();
-      }
+      await refreshDecision();
+      const effects = recoveryEffects(payload.approval?.targetTool || pendingTargetTool, payload.execution);
+      if (stillVisible() && effects.history) await reloadChatStorageState();
+      if (stillVisible() && (visible.current.checkpointsVisible || effects.checkpoints)) await loadCheckpoints();
     } catch {
       if (receivedApproval) {
-        setError(t("approval.decisionResultRefreshFailed"));
+        if (stillVisible()) setError(t("approval.decisionResultRefreshFailed"));
         return;
       }
       // Losing the reply does not tell us whether the write finished. Read
       // back this exact approval; do not send the write request again.
-      const latest = externalApproval ? null : await fetchAgentApprovals(endpoint, {
-        projectRoot: approvalScope.expectedProjectRoot,
-        globalOnly: approvalScope.globalOnly,
-      }).catch(() => null);
-      const approval = latest?.ok ? latest.approvals.find((item) => item.id === approvalId) : undefined;
-      if (approval?.status === "applied") {
-        const targetTool = approval.targetTool || pendingTargetTool;
+      const approval = externalApproval ? undefined : await readAppliedApproval(endpoint, approvalId, approvalScope);
+      if (!stillVisible()) return;
+      if (approval) {
+        const effects = recoveryEffects(approval.targetTool || pendingTargetTool, { status: approval.status });
         await Promise.allSettled([
           refresh(),
           refreshRuntimeRuns(false),
-          ...(targetTool === "vrcforge_repair_project_chat_store" ? [reloadChatStorageState()] : []),
-          ...(activeView === "checkpoints" || targetTool === "vrcforge_restore_checkpoint" ||
-            targetTool === "vrcforge_resolve_interrupted_apply_recovery" ? [loadCheckpoints()] : []),
+          ...(effects.history ? [reloadChatStorageState()] : []),
+          ...(visible.current.checkpointsVisible || effects.checkpoints ? [loadCheckpoints()] : []),
         ]);
-        setRuntimeNotice(t("approval.decisionResultApplied"));
+        if (stillVisible()) setRuntimeNotice(t("approval.decisionResultApplied"));
       } else {
         setError(t("approval.decisionResultUnconfirmed"));
       }
@@ -262,10 +245,10 @@ export function useApprovalExecution({
         throw new Error(payload.message || `Approval ${approvalId} could not be rejected.`);
       }
       if (externalApprovalItems.some((item) => item.id === approvalId)) {
-        await refresh();
+        if (stillVisible()) await refresh();
         return;
       }
-      if (payload.continuationError) {
+      if (stillVisible() && payload.continuationError) {
         setRuntimeNotice(payload.continuationError);
       }
       const approval = pendingApprovalItems.find((item) => item.id === approvalId);
@@ -281,10 +264,9 @@ export function useApprovalExecution({
         });
       }
       appendContinuation(payload.continuation);
-      await refresh();
-      await refreshRuntimeRuns(false);
+      await refreshDecision();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (stillVisible()) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       clearApprovalAction(approvalId);
     }
