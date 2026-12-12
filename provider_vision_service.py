@@ -543,7 +543,7 @@ def _default_anthropic_client(api_key: str, base_url: str | None = None, *, gate
         raise RuntimeError("The anthropic package is not installed.") from exc
     if base_url:
         import httpx
-        transport = httpx.Client(follow_redirects=False)
+        transport = httpx.Client(verify=httpx.create_ssl_context(), follow_redirects=False)
         return anthropic.Anthropic(**anthropic_auth(gateway, transport, api_key), base_url=base_url, http_client=transport)
     return anthropic.Anthropic(api_key=api_key)
 
@@ -557,7 +557,7 @@ def _default_openai_client(api_key: str, base_url: str | None, timeout: float, *
     except ImportError as exc:
         raise RuntimeError("The openai package is not installed.") from exc
     import httpx
-    transport = httpx.Client(follow_redirects=False)
+    transport = httpx.Client(verify=httpx.create_ssl_context(), follow_redirects=False)
     return OpenAI(
         **openai_auth(gateway, transport, api_key), base_url=base_url, timeout=timeout,
         http_client=transport, max_retries=0,

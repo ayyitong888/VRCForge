@@ -3187,7 +3187,7 @@ def request_openai_compatible_plan_with_metadata(
             ],
         ]
 
-    http_client = httpx.Client(follow_redirects=False, timeout=_httpx_timeout(httpx))
+    http_client = httpx.Client(verify=httpx.create_ssl_context(), follow_redirects=False, timeout=_httpx_timeout(httpx))
     gateway = settings.gateway if settings.llm_provider == "custom" else None
     client = openai_client(
         OpenAI, gateway, settings.llm_api_key if gateway else settings.llm_api_key or "ollama",
@@ -3466,7 +3466,7 @@ def request_anthropic_plan_with_metadata(
             *image_blocks,
         ]
 
-    http_client = httpx.Client(follow_redirects=False)
+    http_client = httpx.Client(verify=httpx.create_ssl_context(), follow_redirects=False)
     client_kwargs: dict[str, Any] = {
         **anthropic_auth(settings.gateway if settings.llm_provider == "custom" else None, http_client, settings.llm_api_key,
                          streaming=stream_callback is not None and not image_paths),

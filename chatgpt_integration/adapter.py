@@ -243,6 +243,7 @@ class ChatGPTResponsesAdapter:
                 "The 'openai' package is not installed. Run pip install -r requirements.txt and try again."
             ) from exc
         kwargs["http_client"] = httpx.Client(
+            verify=httpx.create_ssl_context(),
             follow_redirects=False,
             timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0),
         )

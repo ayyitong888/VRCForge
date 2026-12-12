@@ -689,3 +689,34 @@ def test_native_empty_completion_is_allowed_only_after_hidden_continuation():
         ordinary.send_native_request(
             model="account-model", messages=[{"role": "user", "content": CONTINUE_MESSAGE}], tools=[],
         )
+
+def test_chatgpt_client_loads_trust_once_across_proxy_transports(monkeypatch):
+    import ssl
+
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    for name in ("ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE"):
+        monkeypatch.delenv(name, raising=False)
+
+    original_load = ssl.SSLContext.load_verify_locations
+    loaded_contexts = []
+
+    def record_load(context, *args, **kwargs):
+        loaded_contexts.append(context)
+        return original_load(context, *args, **kwargs)
+
+    monkeypatch.setattr(ssl.SSLContext, "load_verify_locations", record_load)
+    adapter = ChatGPTResponsesAdapter(
+        api_key="fixture-account",
+        base_url=CHATGPT_RESPONSES_BASE_URL,
+        access_token_provider=lambda _account: "fixture-token",
+    )
+    for _ in range(2):
+        with adapter._client():
+            pass
+
+    assert len(loaded_contexts) == 2
+    assert loaded_contexts[0] is not loaded_contexts[1]
+    assert all(ctx.check_hostname and ctx.verify_mode == ssl.CERT_REQUIRED for ctx in loaded_contexts)

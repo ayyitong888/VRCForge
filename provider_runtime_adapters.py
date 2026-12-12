@@ -205,6 +205,7 @@ class _ResponsesRequestBase:
         # 600-second read and implicit retries, which is unsafe for interactive
         # planner turns and reasoning-only SSE streams.
         kwargs["http_client"] = httpx.Client(
+            verify=httpx.create_ssl_context(),
             follow_redirects=False,
             timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0),
         )
