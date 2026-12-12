@@ -33,6 +33,7 @@ const parent = makeChat(parentId, "Fixture original", [
 const parentBefore = JSON.stringify(parent);
 const chats = [parent];
 const requests = [];
+let missingFork = false;
 const unexpected = [];
 let checkpoints = [{ id: "checkpoint-later" }];
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -55,7 +56,7 @@ import { SidebarMenus } from "./src/components/sidebar/sidebar-menus";
 import { useChatSessions } from "./src/hooks/use-chat-sessions";
 import { useComposerDraft } from "./src/hooks/use-composer-draft";
 import { useConversationScroll } from "./src/hooks/use-conversation-scroll";
-import { forkSession } from "./src/lib/api/session-handoff";
+import { useChatNavigation } from "./src/app/navigation/use-chat-navigation";
 import { OpenChatLinkContext, parseVrcforgeDeepLink } from "./src/lib/chat-deep-link";
 import { initializeI18n } from "./src/i18n";
 const noop = () => {};
@@ -80,33 +81,28 @@ function Fixture() {
   const chat = sessions.displayChat;
   const conversationScroll = useConversationScroll({ chatKey: chat?.id || "", endRef: conversationEndRef });
   const draft = useComposerDraft(sessions.activeChatId, projectPath, true, "", chat?.forkDraft);
-  const openCreated = async (id) => {
-    const ok = await sessions.openPersistedChat(id);
-    if (!ok) throw Error("created chat missing");
-    sessionStorage.setItem("selected", id);
-  };
-  const openLink = (uri) => {
+  const {openCreatedConversation: openCreated, forkConversation: fork, openLinkedChat, openChatById, navigationOnlyChatId} =
+    useChatNavigation({
+      endpoint: location.origin, sidebarChats: sessions.sidebarChats,
+      findPersistedChat: sessions.findPersistedChat, persistChatsNow: sessions.persistChatsNow, setError,
+      showChat: (entry, anchor) => {
+        sessions.openChat(entry, anchor);
+        sessionStorage.setItem("selected", entry.id);
+      },
+    });
+  const openLink = async (uri) => {
     const link = parseVrcforgeDeepLink(uri);
-    if (link?.kind === "fork") {
-      void fork(link.chatId, link.messageId);
-      return;
-    }
+    if (link?.kind === "fork") return fork(link.chatId, link.messageId, true);
     if (link?.kind !== "chat") return;
-    const chatId = link.chatId;
-    const entry = sessions.sidebarChats.find((row) => row.id === chatId);
-    if (entry) {
-      sessions.openChat(entry);
-      sessionStorage.setItem("selected", entry.id);
-      if (link.messageId !== undefined) setDeepLinkAnchor({ chatId, messageId: link.messageId, sequence: ++anchorSequence.current });
+    const {chatId, messageId} = link;
+    if (await openLinkedChat(chatId, messageId) && messageId !== undefined) {
+      setDeepLinkAnchor({ chatId, messageId, sequence: ++anchorSequence.current });
     }
   };
-  const fork = async (sourceChatId, messageId) => {
-    await sessions.persistChatsNow();
-    const response = await forkSession(location.origin, { sourceChatId, messageId });
-    await openCreated(response.chatId);
-  };
+  window.forkTwice = id => Promise.all([fork(id), fork(id)]);
   window.openFixtureChatLink = openLink;
   return <OpenChatLinkContext.Provider value={openLink}>
+    <output id="view-only">{navigationOnlyChatId}</output>
     <output id="current-chat">{chat?.id || ""}</output>
     <output id="current-project">{projectPath}</output>
     <output id="storage-error">{error}</output>
@@ -132,7 +128,7 @@ function Fixture() {
       forkedFromChatId={chat?.forkedFromChatId} forkSourceTitle={chat?.forkSourceTitle} forkPointMessageId={chat?.forkPointMessageId} forkCheckpointId={chat?.forkCheckpointId}
       deepLinkAnchor={deepLinkAnchor} onDeepLinkAnchorMissing={() => setMissingAnchorNotices((count) => count + 1)}
       onRevealDeepLinkItem={conversationScroll.revealItem}
-      onForkItem={(id) => void fork(chat.id, id)} onOpenChatById={openLink}
+      onForkItem={(id) => void fork(chat.id, id)} onOpenChatById={openChatById}
       lookupChatTitle={(id) => sessions.sidebarChats.find((chat) => chat.id === id)?.title}
       agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
       onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop}
@@ -169,7 +165,7 @@ const server = createServer(async (request, response) => {
   };
   if (url.pathname === "/") {
     response.setHeader("Content-Type", "text/html; charset=utf-8");
-    response.end("<style>svg{width:16px;height:16px}[role=listbox]{z-index:10;background:white}[role=option]{display:flex}</style><main id=root></main><script src=/fixture.js></script>");
+    response.end("<style>[data-chat-history-scroll]{height:600px;overflow:auto;position:relative}.flow-root{display:flow-root;padding-bottom:1.5rem}svg{width:16px;height:16px}[role=listbox]{z-index:10;background:white}[role=option]{display:flex}</style><main id=root></main><script src=/fixture.js></script>");
   } else if (url.pathname === "/fixture.js") {
     response.setHeader("Content-Type", "text/javascript");
     response.end(bundle.outputFiles[0].text);
@@ -210,6 +206,10 @@ const server = createServer(async (request, response) => {
     requests.push(body);
     let child;
     if (url.pathname.endsWith("/fork")) {
+      if (missingFork) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return json({ok: true, chatId: "not-in-catalogue"});
+      }
       const index = parent.items.findIndex((item) => item.id === body.messageId);
       const selected = parent.items[index];
       const copy = parent.items.slice(0, selected ? index + Number(selected.type === "agent") : undefined)
@@ -253,7 +253,7 @@ try {
   await page.goto(origin);
   const waitChat = async (id) => {
     try {
-      await page.waitForFunction((id) => document.querySelector("#current-chat")?.textContent === id, id);
+      await page.waitForFunction((id) => document.querySelector("#current-chat")?.textContent === id && Boolean(document.querySelector("[data-conversation-item-id]")), id);
     } catch (cause) {
       const visible = await page.locator("#current-chat, #storage-error").allTextContents();
       throw new Error(`Expected ${id}. ${JSON.stringify({ visible, requests, errors, unexpected })}`, { cause });
@@ -271,7 +271,8 @@ try {
   assert.equal(await page.locator("[data-fork-inherited]").count(), 4);
   assert.equal(await row("a2").innerText().then((text) => text.includes("Latest complete assistant answer.")), true);
   assert.equal(await parentLink.getAttribute("href"), `vrcforge://chat/${parentId}?msg=a2`);
-  assert.equal(await row("a2").evaluate((node) => node.nextElementSibling?.hasAttribute("data-chat-fork-boundary")), true);
+  assert.deepEqual(await page.locator("[data-conversation-item-id], [data-chat-fork-boundary]").evaluateAll(nodes =>
+    nodes.map(node => node.dataset.conversationItemId ?? "boundary")), ["u1", "a1", "u2", "a2", "boundary"]);
   await page.locator("[data-fork-checkpoint-change]").waitFor();
   assert.equal(await page.locator("[data-fork-checkpoint-change]").evaluate((node) => node.closest("[data-chat-history-scroll]") === null), true);
   await parentLink.click();
@@ -345,6 +346,16 @@ try {
   assert.equal(await page.evaluate(() => window.sent || 0), 0);
   assert.equal(JSON.stringify(parent), parentBefore);
   assert.equal(await page.locator("#storage-error").innerText(), "");
+  await card.getByRole("link").click();
+  await waitChat(parentId);
+  assert.equal(await page.locator("#view-only").innerText(), parentId);
+  missingFork = true;
+  const beforeFork = requests.length;
+  await page.evaluate(id => window.forkTwice(id), parentId);
+  await page.getByText("The new conversation was created. Open it from the chat list.", {exact:true}).waitFor();
+  assert.deepEqual(requests.slice(beforeFork), [{ sourceChatId: parentId }]);
+  assert.equal(await page.locator("#current-chat").innerText(), parentId);
+  assert.equal(await page.locator("#view-only").innerText(), parentId, "a failed fork open cannot select the linked Unity project");
   assert.deepEqual(unexpected, []);
   assert.deepEqual(errors, []);
   console.log("PASS Edge one-step handoff, fork cuts, parent deep link, checkpoint notice, and cold draft reload");

@@ -64,8 +64,7 @@ const bundle = await build({
         const [activeProjectPath,setActiveProjectPath]=React.useState("");
         const state=useProjectManagement({endpoint:"http://127.0.0.1:9",runtimeConnected:false,
           activeProjectPath,activeProjectType:"unity",projects:probeProjects,
-          refresh:asyncNoop,startRuntime:async()=>null,setError:noop,
-          onProjectAdded:noop,onActiveProjectHidden:noop});
+          refresh:asyncNoop,startRuntime:async()=>null,setError:noop});
         const sorted=sortSidebarProjects(state.projectItems,probeChats,state.pinnedProjectSet,state.projectOrder);
         return <div data-testid="project-order-probe">
           <output data-testid="project-hook-probe">{JSON.stringify({activeProjectPath,

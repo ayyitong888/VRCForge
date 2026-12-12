@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
-import { resolveDeepLinkProject, type DeepLinkAnchor } from "../lib/chat-deep-link";
-import type { ProjectType } from "../lib/chat-types";
-import { useChatDeepLinks } from "./use-chat-deep-links";
+import { resolveDeepLinkProject, type DeepLinkAnchor } from "../../lib/chat-deep-link";
+import type { ProjectType } from "../../lib/chat-types";
+import { useChatDeepLinks } from "../../hooks/use-chat-deep-links";
 
 type DeepLinkNavigation = {
   ready: boolean;
@@ -9,11 +9,17 @@ type DeepLinkNavigation = {
   isKnownChat: (chatId: string) => boolean;
   openChat: (chatId: string, messageId?: string) => Promise<boolean>;
   forkChat: (chatId: string, messageId?: string) => Promise<void>;
-  newDraft: (projectPath: string, projectType: ProjectType, prompt: string, sourceChatId?: string) => void;
+  createLinkedDraft: (projectPath: string, projectType: ProjectType) => string;
+  seedLinkedConversationDraft: (id: string, text: string) => void;
+  markLinkedDraft: (id: string) => void;
+  onLinkedDraft: (id: string, path: string, sourceChatId?: string) => void;
   notify: (message: "chat.linkTargetMissing" | "chat.linkProjectUnavailable" | "chat.linkAnchorMissing") => void;
 };
 
-export function useDeepLinkNavigation({ ready, projects, isKnownChat, openChat, forkChat, newDraft, notify }: DeepLinkNavigation) {
+export function useDeepLinkNavigation({
+  ready, projects, isKnownChat, openChat, forkChat, notify,
+  createLinkedDraft, seedLinkedConversationDraft, markLinkedDraft, onLinkedDraft,
+}: DeepLinkNavigation) {
   const [anchor, setAnchor] = useState<DeepLinkAnchor>();
   const sequence = useRef(0);
   const openLink = useChatDeepLinks(ready, async (link) => {
@@ -22,7 +28,10 @@ export function useDeepLinkNavigation({ ready, projects, isKnownChat, openChat, 
       const project = link.project ? resolveDeepLinkProject(link.project, projects) : undefined;
       const projectPath = project?.path || "";
       const projectType = project?.projectType || (projectPath ? "unity" : "general");
-      newDraft(projectPath, projectType, link.prompt ?? "", link.from && isKnownChat(link.from) ? link.from : undefined);
+      const id = createLinkedDraft(projectPath, projectType);
+      markLinkedDraft(id);
+      seedLinkedConversationDraft(id, link.prompt ?? "");
+      onLinkedDraft(id, projectPath, link.from && isKnownChat(link.from) ? link.from : undefined);
       if (link.project && !project) notify("chat.linkProjectUnavailable");
       return;
     }

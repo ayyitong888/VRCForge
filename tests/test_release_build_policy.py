@@ -163,7 +163,7 @@ def test_desktop_project_selection_is_confirmed_before_unity_readiness() -> None
         encoding="utf-8"
     )
     hook = (
-        REPO_ROOT / "src" / "hooks" / "use-dashboard-project-selection.ts"
+        REPO_ROOT / "src" / "app" / "navigation" / "use-dashboard-project-selection.ts"
     ).read_text(encoding="utf-8")
 
     assert '"/api/state".to_string()' in commands

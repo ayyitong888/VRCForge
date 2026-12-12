@@ -55,7 +55,6 @@ const bundle = await build({
         const management = useProjectManagement({
           endpoint:location.origin, runtimeConnected:true, activeProjectPath, projects:discovery, projectScanStartedAt, projectCatalogueReady:true,
           refresh:async()=>{}, startRuntime:async()=>null, setError:noop,
-          onProjectAdded:noop, onActiveProjectHidden:noop,
         });
         const paths = useMemo(()=>management.projectItems.map(project=>project.path),[management.projectItems]);
         const sessions = useChatSessions({

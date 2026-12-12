@@ -17,6 +17,7 @@ const bundle = await build({
       import { initReactI18next } from "react-i18next";
       import en from "./src/locales/en-US.json";
       import { AppSidebar } from "./src/components/sidebar/app-sidebar";
+      import { projectNavigation } from "./src/app/navigation/project-navigation";
       import { useChatSessions } from "./src/hooks/use-chat-sessions";
       i18n.use(initReactI18next).init({lng:"en",resources:{en:{translation:en}},interpolation:{escapeValue:false}});
       const projects = [
@@ -46,6 +47,13 @@ const bundle = await build({
           projectPaths:paths,customProjectPaths:paths,activeProjectPath,activeProjectType,
           setActiveProjectPath,setActiveProjectType,setActiveView,setError:noop,
           expandProjectGroup:noop,initialChatState:initial});
+        const navigation = projectNavigation({
+          activeProjectPath, projectItems: projects, activateWorkspace: noop, clearDraftHandoff: noop,
+          selectProject: sessions.selectProject, newConversation: sessions.newConversation,
+          addProjectPath: async () => projects[1], browseProjectFolder: async () => undefined,
+          hideProjectPath: async path => path === projects[1].path,
+        });
+        window.navigation = navigation;
         const state={activeChatId:sessions.activeChatId,activeProjectPath,activeProjectType,
           title:sessions.activeChat?.title||"new conversation",items:sessions.activeChat?.items||[],
           chatCount:sessions.chats.length};
@@ -59,7 +67,7 @@ const bundle = await build({
             collapsedProjects={collapsedProjects} temporaryChatsCollapsed={false}
             pinnedProjectSet={new Set()} renamingProjectPath="" projectRenameDraft=""
             renamingChatId="" renameDraft="" projectDisplayName={p=>p.name}
-            onSelectProject={path=>sessions.newConversation(path,projects.find(p=>p.path===path).projectType)}
+            onSelectProject={navigation.newConversationForProject}
             onOpenChat={sessions.openChat} onNewTemporaryChat={sessions.newTemporaryChat}
             onToggleProjectCollapse={path=>setCollapsed(v=>({...v,[path]:!v[path]}))}
             onTogglePinChat={sessions.togglePinChat} onDeleteChat={noop}
@@ -105,6 +113,15 @@ try {
     assert.equal(restored.activeProjectPath,`/fixture/${type}`);
     assert.equal(restored.items[0].text,type+" saved value");
   }
+  await page.evaluate(() => window.navigation.browseProject());
+  assert.equal((await read()).activeChatId,"general-old","cancelled folder picker keeps the chat");
+  await page.evaluate(() => window.navigation.addProject());
+  await page.waitForFunction(() => document.querySelector("pre").textContent.includes("unity-old"));
+  await page.evaluate(() => window.navigation.hideProject("/fixture/general"));
+  assert.equal((await read()).activeChatId,"unity-old","unsaved hide keeps the chat");
+  await page.evaluate(() => window.navigation.hideProject("/fixture/unity"));
+  await page.waitForFunction(() => JSON.parse(document.querySelector("pre").textContent).activeProjectPath === "");
+  assert.equal((await read()).activeProjectType,"general");
   assert.deepEqual(errors,[]);
   console.log("PASS: General/Unity project rows open drafts; chat rows restore exact history; repeat/same-project navigation preserves stored chats.");
 } finally {

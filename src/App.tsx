@@ -1,7 +1,7 @@
 import { useRuntimeConnection } from "./features/connection/use-runtime-connection";
 import { createGoalStatusAction } from "./features/goals/goal-actions";
 import { projectDiscoveryState } from "./lib/project-discovery-state";
-import { useDeepLinkNavigation } from "./hooks/use-deep-link-navigation";
+import { useDeepLinkNavigation } from "./app/navigation/use-deep-link-navigation";
 import { chatDeepLink, ChatLinkTitlesContext, OpenChatLinkContext } from "./lib/chat-deep-link";
 import { agentRelaySource, displayedUserMessageText, goalRunTrigger, isAgentRelayInput, replayInputIdentity } from "./lib/chat-relay-presentation";
 import { conversationQuoteFromSelection, dismissConversationQuoteOnOutsidePointerDown } from "./lib/chat-selection-quote";
@@ -113,7 +113,7 @@ import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView } from "./lib/app-view";
 import { presentApproval } from "./lib/approval-presentation";
 import type { RuntimePendingItem, RuntimePendingItemTarget } from "./components/runtime/runtime-pending-items";
 import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionBelongsToRuntimeScope, questionContinuationOwner, runtimeProgressOwner, runtimeReviewTargets, runtimeTurnItemForChat } from "./lib/runtime-scope";
-import { forkSession, replyToSessionHandoff } from "./lib/api/session-handoff";
+import { replyToSessionHandoff } from "./lib/api/session-handoff";
 import { flushChatsBeforeQuit } from "./lib/app-quit";
 import {
   DEVELOPER_OPTIONS_ENABLED_KEY,
@@ -129,7 +129,9 @@ import { isAbsoluteLocalPath, isTauriRuntime } from "./lib/app-runtime";
 import {
   connectStartupWorkspace, dismissStartupSplash, isStartupSimulation,
 } from "./lib/startup-splash";
-import { useDashboardProjectSelection } from "./hooks/use-dashboard-project-selection";
+import { projectNavigation } from "./app/navigation/project-navigation";
+import { useDashboardProjectSelection } from "./app/navigation/use-dashboard-project-selection";
+import { useChatNavigation } from "./app/navigation/use-chat-navigation";
 import { finalizeInterruptedStreamingTurn } from "./lib/chat-streaming";
 import { isUnstartedChat } from "./lib/chat-thread";
 import { chatTurnFields, subAgentLifecycleItems } from "./lib/chat-timeline-presentation";
@@ -313,10 +315,9 @@ export default function App() {
   const initialGlobalQuestionFetchRef = useRef(false);
   const [savingAdvancedSettings, setSavingAdvancedSettings] = useState(false);
   const [handoffSendOpen, setHandoffSendOpen] = useState(false);
-  const pendingConversationForks = useRef(new Set<string>());
   const [draftHandoffSource, setDraftHandoffSource] = useState<{ chatId: string; projectPath: string; draftChatId?: string }>();
   const [linkedDraftChatId, setLinkedDraftChatId] = useState("");
-  const [navigationOnlyChatId, setNavigationOnlyChatId] = useState("");
+
   const [appUpdatePrompt, setAppUpdatePrompt] = useState<AppUpdatePromptState | null>(null);
   const [automaticUpdateCheckEnabled, setAutomaticUpdateCheckEnabled] = useState(
     () => loadAutomaticUpdateCheckEnabled(),
@@ -381,11 +382,6 @@ export default function App() {
   const subAgentInspectRequestRef = useRef(0);
   const subAgentSelectionIntentRef = useRef(initialSubAgentTask?.id || "");
   const selectionMenuRef = useRef<HTMLDivElement | null>(null);
-  const chatSessionActionsRef = useRef<{
-    selectProject: (projectPath: string, projectType?: ProjectType) => void;
-    newConversation: (projectPath?: string, projectType?: ProjectType) => void;
-  } | null>(null);
-
   const {
     endpoint, bootstrap, cachedProjectSnapshot, runtimeConnected, backgroundRuntimeReady,
     loading: startingRuntime, loadingProjects: scanningProjects, startupIssue, hasStartupIssue, isCurrentEndpoint,
@@ -546,8 +542,8 @@ export default function App() {
     sidebarProjectsForChats,
     hiddenProjects,
     addProjectPath,
-    removeCustomProject,
-    hideProject,
+    removeCustomProject: removeCustomProjectPath,
+    hideProject: hideProjectPath,
     unhideProject,
     recycleProject,
     projectDisplayName,
@@ -581,12 +577,6 @@ export default function App() {
     refreshProjects: (target?: string) => refreshProjectList(target, { throwOnError: true, allowDuringStartup: true }),
     startRuntime,
     setError,
-    onProjectAdded: (projectPath, projectType) => {
-      chatSessionActionsRef.current?.selectProject(projectPath, projectType);
-    },
-    onActiveProjectHidden: () => {
-      chatSessionActionsRef.current?.newConversation("");
-    },
   });
   const chatSessionProjectPaths = useMemo(() => projectItems.map((project) => projectKey(project)).filter(Boolean), [projectItems]);
   const rightSidebarVisible = sidebarsVisible && activeView === "chat";
@@ -667,8 +657,8 @@ export default function App() {
     newTemporaryChat,
     archiveProjectChats,
     recycleProjectWithChats,
-    openChat,
-    openPersistedChat,
+    openChat: showChat,
+    findPersistedChat,
     createLinkedDraft,
     selectProject,
   } = useChatSessions({
@@ -708,55 +698,19 @@ export default function App() {
   const readComposerInput = () => readComposerDraft().input;
   const readComposerAttachments = () => readComposerDraft().attachments;
   persistChatsNowRef.current = persistChatsNow;
-  const openChatById = (chatId: string) => {
-    const chat = sidebarChats.find((entry) => entry.id === chatId);
-    if (!chat) return false;
-    openChat(chat);
-    return true;
-  };
-  const openCreatedConversation = async (chatId: string, navigationOnly = false) => {
-    setNavigationOnlyChatId(navigationOnly ? chatId : "");
-    try {
-      if (await openPersistedChat(chatId)) return;
-    } catch {
-      // The creation receipt is already durable. Report only the navigation problem.
-    }
-    setError(t("chat.createdChatOpenFailed"));
-  };
-  const forkConversation = async (sourceChatId: string, messageId?: string, navigationOnly = false) => {
-    if (!sourceChatId) return;
-    const key = JSON.stringify([sourceChatId, messageId]);
-    if (pendingConversationForks.current.has(key)) return;
-    pendingConversationForks.current.add(key);
-    try {
-      await persistChatsNow(sourceChatId);
-      const result = await forkSession(endpoint, { sourceChatId, messageId });
-      if (result.ok && result.chatId) await openCreatedConversation(result.chatId, navigationOnly);
-      else setError(t("chat.forkCreateFailed"));
-    } catch {
-      setError(t("chat.forkCreateFailed"));
-    } finally {
-      pendingConversationForks.current.delete(key);
-    }
-  };
+  const {
+    openChat, openChatById, openPersistedChat, openLinkedChat, openCreatedConversation, forkConversation,
+    navigationOnlyChatId, activateWorkspace, markLinkedDraft,
+  } = useChatNavigation({ endpoint, sidebarChats, findPersistedChat, showChat, persistChatsNow, setError });
   const { openLink: openChatLink, anchor: deepLinkAnchor } = useDeepLinkNavigation({
     ready: chatStorageReady,
     projects: projectItems,
     isKnownChat: (chatId) => sidebarChats.some(chat => chat.id === chatId && !isUnstartedChat(chat)),
-    openChat: async (chatId, messageId) => {
-      setNavigationOnlyChatId(chatId);
-      try {
-        return await openPersistedChat(chatId, messageId);
-      } catch {
-        return openChatById(chatId);
-      }
-    },
+    openChat: openLinkedChat,
     forkChat: (chatId, messageId) => forkConversation(chatId, messageId, true),
-    newDraft: (projectPath, projectType, prompt, sourceChatId) => {
-      const draftChatId = createLinkedDraft(projectPath, projectType);
+    createLinkedDraft, seedLinkedConversationDraft, markLinkedDraft,
+    onLinkedDraft: (draftChatId, projectPath, sourceChatId) => {
       setLinkedDraftChatId(draftChatId);
-      setNavigationOnlyChatId(draftChatId);
-      seedLinkedConversationDraft(draftChatId, prompt);
       setDraftHandoffSource(sourceChatId ? { chatId: sourceChatId, projectPath, draftChatId } : undefined);
     },
     notify: message => showTransientNotice("warning", "deepLink", t(message)),
@@ -800,7 +754,6 @@ export default function App() {
     () => sidebarProjectsForChats(sidebarChats),
     [sidebarChats, sidebarProjectsForChats],
   );
-  chatSessionActionsRef.current = { selectProject, newConversation };
   const workspaceChat = displayChat ?? activeChat ?? previewChat;
   const workspaceProjectPath = (workspaceChat ? workspaceChat.projectPath || "" : activeProjectPath).trim();
   const workspaceProjectType: ProjectType = workspaceChat
@@ -808,33 +761,21 @@ export default function App() {
     : activeProjectType;
   const workspaceUnityProjectPath = workspaceProjectType === "unity" ? workspaceProjectPath : "";
   useDashboardProjectSelection({
-    endpoint,
-    runtimeConnected,
-    projectPath: workspaceProjectPath,
-    projectType: workspaceProjectType,
-    activeChatId,
-    navigationOnly: Boolean(activeChatId && activeChatId === navigationOnlyChatId),
-    confirmedProjectPath: authoritativeSelectedProjectPath,
-    onConfirmedProjectPath: (projectPath) => chatSessionActionsRef.current?.selectProject(projectPath, "unity"),
-    applyConfirmedHealth,
-    setError,
+    endpoint, runtimeConnected, projectPath: workspaceProjectPath, projectType: workspaceProjectType,
+    activeChatId, navigationOnly: Boolean(activeChatId && activeChatId === navigationOnlyChatId),
+    confirmedProjectPath: authoritativeSelectedProjectPath, applyConfirmedHealth, setError,
+    onConfirmedProjectPath: path => selectProject(path, "unity"),
   });
-  const projectTypeForPath = (projectPath: string): ProjectType => {
-    const normalized = normalizeProjectPathKey(projectPath);
-    const project = projectItems.find((candidate) => normalizeProjectPathKey(projectKey(candidate)) === normalized);
-    return project?.projectType === "general" ? "general" : "unity";
-  };
-  const selectProjectByPath = (projectPath: string) => {
-    setNavigationOnlyChatId("");
-    selectProject(projectPath, projectTypeForPath(projectPath));
-  };
+  const {
+    selectProjectByPath, newConversationForProject, addProject, browseProject, saveProjectEdit, hideProject, removeCustomProject,
+  } = projectNavigation({
+    activeProjectPath, projectItems, activateWorkspace, selectProject, newConversation,
+    clearDraftHandoff: () => setDraftHandoffSource(undefined),
+    addProjectPath, browseProjectFolder, saveEditProject, hideProjectPath, removeCustomProjectPath,
+  });
   const onboardingSelectedProjectReady = Boolean(
     activeProjectPath && projectItems.some((project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(activeProjectPath)),
   );
-  const newConversationForProject = (projectPath?: string) => {
-    setDraftHandoffSource(undefined);
-    newConversation(projectPath, projectPath ? projectTypeForPath(projectPath) : "general");
-  };
   const settledQuestionContinuationKeysRef = useRef(new Set<string>());
   useEffect(() => () => releasePredictionEndpoint(endpoint), [endpoint]);
   const predictionStartedAt = useMemo(() => Date.now(), [endpoint]);
@@ -886,6 +827,7 @@ export default function App() {
 
   function openTemporaryChat() {
     projectInitRef.current = true;
+    activateWorkspace();
     newTemporaryChat();
   }
 
@@ -925,7 +867,6 @@ export default function App() {
   const externalMcpApprovalItems = runtimeConnected ? bootstrap?.externalMcpConfirmations ?? [] : [];
   const pendingApprovalInbox = [...projectPendingApprovalItems, ...externalMcpApprovalItems];
   const openRuntimeChat = useCallback((owner: ChatThread) => {
-    setNavigationOnlyChatId("");
     openChat(owner);
     setSelectedSubAgentPanelOpen(false);
     setSubAgentSidebarOpen(false);
@@ -2902,7 +2843,7 @@ export default function App() {
       }
     }
     const nextClientTurnId = `turn-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    setNavigationOnlyChatId("");
+    activateWorkspace();
     const ownerChatId = ensureActiveChat();
     const finishSubmission = beginSubmission(submittedDraft);
     const ownerChat = owner || getChatById(ownerChatId);
@@ -3650,7 +3591,7 @@ export default function App() {
           }}
           onProjectRenameChange={setProjectRenameDraft}
           onProjectRenameCommit={commitRenameProject}
-          onOpenChat={(chat) => { setNavigationOnlyChatId(""); openChat(chat); }}
+          onOpenChat={openChat}
           onTogglePinChat={togglePinChat}
           onDeleteChat={setDeleteTargetId}
           onChatMenu={(chatId, event) => {
@@ -4192,11 +4133,11 @@ export default function App() {
             onRemoveCustomProject={removeCustomProject}
             onRestoreProject={unhideProject}
             onNewProjectPathChange={setNewProjectPath}
-            onBrowseProjectFolder={isTauriRuntime() ? () => void browseProjectFolder() : undefined}
+            onBrowseProjectFolder={isTauriRuntime() ? browseProject : undefined}
             pickingProjectFolder={pickingProjectFolder}
             onProjectTypeChange={setNewProjectType}
             onClearError={() => setProjectModalError("")}
-            onAddProjectPath={() => void addProjectPath()}
+            onAddProjectPath={addProject}
             onRefreshProjects={() => void refreshManagedProjectList()}
             loadingProjects={managingProjects || scanningProjects || projectScanState.scanning}
             discoveryPending={projectScanState.notChecked}
@@ -4206,7 +4147,7 @@ export default function App() {
             onEditProjectPathChange={setEditProjectPathDraft}
             onStartEditProject={startEditProject}
             onCancelEditProject={cancelEditProject}
-            onSaveEditProject={() => void saveEditProject()}
+            onSaveEditProject={saveProjectEdit}
           />
         ) : null}
       </Suspense>

@@ -1,7 +1,7 @@
 import { Dispatch, SetStateAction, useEffect, useRef } from "react";
 
-import { AppBootstrap, refreshUnityReadiness, selectUnityProject } from "../lib/api";
-import { normalizeProjectPathKey } from "../lib/project-path";
+import { AppBootstrap, refreshUnityReadiness, selectUnityProject } from "../../lib/api";
+import { normalizeProjectPathKey } from "../../lib/project-path";
 
 type UseDashboardProjectSelectionParams = {
   endpoint: string;

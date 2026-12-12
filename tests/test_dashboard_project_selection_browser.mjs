@@ -13,7 +13,7 @@ const bundle = await build({
     contents: `
       import React, { useEffect, useState } from "react";
       import { createRoot } from "react-dom/client";
-      import { useDashboardProjectSelection } from "./src/hooks/use-dashboard-project-selection";
+      import { useDashboardProjectSelection } from "./src/app/navigation/use-dashboard-project-selection";
 
       function Fixture() {
         const restored = new URLSearchParams(window.location.search).has("restored");
@@ -70,7 +70,7 @@ const bundle = await build({
   plugins: [{
     name: "fixture-api",
     setup(buildApi) {
-      buildApi.onResolve({ filter: /^\.\.\/lib\/api$/ }, () => ({ path: "fixture-api", namespace: "fixture-api" }));
+      buildApi.onResolve({ filter: /^\.\.\/\.\.\/lib\/api$/ }, () => ({ path: "fixture-api", namespace: "fixture-api" }));
       buildApi.onLoad({ filter: /^fixture-api$/, namespace: "fixture-api" }, () => ({
         loader: "ts",
         contents: `

@@ -1675,8 +1675,8 @@ export function useChatSessions({
     }, "recycle-project");
   }
 
-  function openChat(chat: ChatThread) {
-    setHistoryAnchor(undefined);
+  function openChat(chat: ChatThread, anchorItemId?: string) {
+    setHistoryAnchor(anchorItemId ? { chatId: chat.id, itemId: anchorItemId } : undefined);
     setActiveView("chat");
     setActiveChatId(chat.id);
     setActiveProjectPath(chat.projectPath);
@@ -1684,16 +1684,13 @@ export function useChatSessions({
     setChatMenu(null);
   }
 
-  async function openPersistedChat(chatId: string, anchorItemId?: string) {
+  async function findPersistedChat(chatId: string) {
     let entry = catalogRef.current.find((candidate) => candidate.id === chatId);
     if (!entry) {
       await reloadChatStorageState();
       entry = catalogRef.current.find((candidate) => candidate.id === chatId);
     }
-    if (!entry) return false;
-    openChat(getChatById(chatId) ?? { ...entry, items: [] });
-    if (anchorItemId) setHistoryAnchor({ chatId, itemId: anchorItemId });
-    return true;
+    return entry ? getChatById(chatId) ?? { ...entry, items: [] } : undefined;
   }
 
   function selectProject(projectPath: string, projectType: ProjectType = "unity") {
@@ -1771,7 +1768,7 @@ export function useChatSessions({
     archiveProjectChats,
     recycleProjectWithChats,
     openChat,
-    openPersistedChat,
+    findPersistedChat,
     createLinkedDraft,
     selectProject,
   };

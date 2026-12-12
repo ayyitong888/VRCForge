@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../ui/button";
 import type { SessionHandoffSummary } from "../../lib/api/session-handoff";
+import { VrcforgeDeepLink } from "./chat-deep-link";
 import { chatDeepLink } from "../../lib/chat-deep-link";
 
 export function SessionHandoffCard({ handoff, onAccept, onDismiss, onPause, onResume, onReply, busy, readOnly, initialSource, onOpenSource }: {
@@ -23,10 +24,10 @@ export function SessionHandoffCard({ handoff, onAccept, onDismiss, onPause, onRe
           : initialSource === "user" ? t("sessionHandoff.initialHuman")
           : t("sessionHandoff.kindStatus", { kind, status })}</span>
         {initialSource && handoff.source_chat_id ? (
-          <a className="hover:underline" href={chatDeepLink(handoff.source_chat_id)} onClick={onOpenSource ? (event) => {
-            event.preventDefault();
-            onOpenSource(handoff.source_chat_id);
-          } : undefined}>{t("chat.handoffSource")}</a>
+          <VrcforgeDeepLink href={chatDeepLink(handoff.source_chat_id)}
+            onOpenFallback={onOpenSource ? () => onOpenSource(handoff.source_chat_id) : undefined}>
+            {t("chat.handoffSource")}
+          </VrcforgeDeepLink>
         ) : null}
       </div>
       <p className={initialSource ? "mt-1 whitespace-pre-wrap break-words text-sm" : "mt-1 text-sm"}>{summary}</p>

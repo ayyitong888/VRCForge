@@ -78,7 +78,11 @@ function Fixture() {
     setOpened(timelinePage.key);
     timelinePage.loadMore();
   };
-  window.navigate = id => sessions.openPersistedChat(id);
+  window.navigate = async id => {
+    const target = await sessions.findPersistedChat(id);
+    if (target) sessions.openChat(target);
+    return Boolean(target);
+  };
   window.append = async (id, suffix = "appended") => {
     const owner = await sessions.loadChat(id);
     if (!owner) throw new Error("No complete owner");

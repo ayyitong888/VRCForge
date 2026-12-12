@@ -6,7 +6,7 @@ import { build } from "esbuild";
 
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const app = readFileSync("src/App.tsx", "utf8");
-const handoffStart = app.indexOf("  function openNewConversationWithHandoff()");
+const handoffStart = app.indexOf("  const handoffSourceId = useRef(activeChatId);");
 const handoff = app.slice(handoffStart, app.indexOf("  async function compactChat()", handoffStart));
 const submit = app.slice(app.indexOf("  async function submitMessage("), app.indexOf("  function stopInteractiveActivity("));
 assert.match(app, /useComposerDraft\(\s*activeChatId,\s*activeProjectPath,\s*activeChatId === linkedDraftChatId \|\| !activeChat \|\| !isUnstartedChat\(activeChat\),/);
@@ -39,11 +39,13 @@ function Fixture() {
   const t = key=>key, activeProjectType = "general";
   const setDraftHandoffSource = source => {window.handoffSource = source;};
   const newConversation = (path, type) => {setChatId("");setProject(path);window.newProjectType=type;};
+  const readContextChat = async () => displayChat;
+  const reportChatSaveError = error => { throw error; };
   ${handoff}
   window.handoff = openNewConversationWithHandoff;
   const activeChatPending = false, chatAvailable = true;
   const attachmentLoadsRef = useRef(0), setError = ()=>{}, setChatRunError = ()=>{};
-  const setNavigationOnlyChatId = ()=>{};
+  const activateWorkspace = ()=>{};
   const validateMessageAttachmentCounts = () => true;
   const predictionOptions = {owner: activeChatId}, latestPredictionReply = undefined;
     const cancelOwnerPrediction = () => Symbol(), predictionActivityTime = () => 0;

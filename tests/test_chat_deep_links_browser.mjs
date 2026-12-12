@@ -9,7 +9,7 @@ const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
     import React, {useState} from 'react';
     import {createRoot} from 'react-dom/client';
-    import {useDeepLinkNavigation} from './src/hooks/use-deep-link-navigation';
+    import {useDeepLinkNavigation} from './src/app/navigation/use-deep-link-navigation';
     import {useComposerDraft} from './src/hooks/use-composer-draft';
     import {parseVrcforgeDeepLink, chatDeepLink} from './src/lib/chat-deep-link';
     window.parseLink = parseVrcforgeDeepLink;
@@ -41,12 +41,15 @@ const bundle = await build({
           composer.seedLinkedConversationDraft(draftId,messageId ? '提示原话，等待人工发送' : '');
           setActive({id:draftId,path:''});
         },
-        newDraft: (path,type,content,from) => {
+        createLinkedDraft: (path,type) => {
           const id = 'draft-' + (window.fixture.drafts.length + 1);
-          window.fixture.drafts.push({id,path,type,from});
-          composer.seedLinkedConversationDraft(id,content);
+          window.fixture.drafts.push({id,path,type});
           setActive({id,path});
+          return id;
         },
+        markLinkedDraft: id => { window.fixture.viewOnly = id; },
+        seedLinkedConversationDraft: composer.seedLinkedConversationDraft,
+        onLinkedDraft: (id,path,from) => { window.fixture.drafts.find(d => d.id === id).from = from; },
         notify: message => window.fixture.notices.push(message),
       });
       window.openLocal = openLink;
@@ -87,6 +90,7 @@ try {
   await page.evaluate(()=>window.ready(true));
   const draft = page.locator('textarea');
   await page.waitForFunction(()=>window.fixture.drafts.length===1);
+  assert.equal(await page.evaluate(()=>window.fixture.viewOnly),'draft-1');
   assert.deepEqual(await page.evaluate(()=>window.fixture.drafts[0]),{id:'draft-1',path:'D:/Fixtures/已登记 工程',type:'general',from:'cold'});
   assert.equal(await draft.inputValue(), '继续比较 A & B\n保留 + 号');
 

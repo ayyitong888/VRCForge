@@ -55,8 +55,6 @@ const bundle = await build({
           refreshProjects: async () => {},
           startRuntime: async () => null,
           setError: noop,
-          onProjectAdded: noop,
-          onActiveProjectHidden: noop,
         });
         const [activeChat, setActiveChat] = React.useState("a");
         if (new URLSearchParams(location.search).has("duplicates")) return <main style={{ width: 260 }}>

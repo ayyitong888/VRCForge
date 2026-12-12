@@ -47,8 +47,6 @@ type UseProjectManagementParams = {
   refreshProjects?: (target?: string) => Promise<void>;
   startRuntime: () => Promise<string | null>;
   setError: (message: string) => void;
-  onProjectAdded: (projectPath: string, projectType?: ProjectType) => void;
-  onActiveProjectHidden: () => void;
 };
 
 export function useProjectManagement({
@@ -62,8 +60,6 @@ export function useProjectManagement({
   refreshProjects,
   startRuntime,
   setError,
-  onProjectAdded,
-  onActiveProjectHidden,
 }: UseProjectManagementParams) {
   const { t } = useTranslation();
   const [showProjectModal, setShowProjectModal] = useState(false);
@@ -309,7 +305,7 @@ export function useProjectManagement({
     try { if (refreshProjects) await refreshProjects(); }
     catch (cause) { setProjectListError(cause instanceof Error ? cause.message : String(cause)); }
     if (normalizeProjectPathKey(activeProjectPath) === normalizeProjectPathKey(previous)) {
-      onProjectAdded(nextPath, existing?.projectType || "unity");
+      return { path: nextPath, projectType: existing?.projectType || "unity" };
     }
   }
 
@@ -347,7 +343,7 @@ export function useProjectManagement({
         // The cached Unity list stays usable until the next background refresh.
       }
     }
-    onProjectAdded(path, newProjectType);
+    return { path, projectType: newProjectType };
   }
 
   async function browseProjectFolder() {
@@ -356,7 +352,7 @@ export function useProjectManagement({
     setProjectModalError("");
     try {
       const selected = await invoke<string | null>("select_folder", { initialPath: newProjectPath || undefined });
-      if (selected) await addProjectPath(selected);
+      if (selected) return await addProjectPath(selected);
     } catch (cause) {
       setProjectModalError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -399,25 +395,23 @@ export function useProjectManagement({
     return result;
   }
 
-  function removeCustomProject(path: string) {
-    void persistProjectPrefs({
+  async function removeCustomProject(path: string) {
+    const saved = await persistProjectPrefs({
       ...projectPrefs,
       customPaths: projectPrefs.customPaths.filter((item) => normalizeProjectPathKey(item) !== normalizeProjectPathKey(path)),
       customProjects: projectPrefs.customProjects.filter((item) => normalizeProjectPathKey(item.path) !== normalizeProjectPathKey(path)),
       hiddenPaths: [...projectPrefs.hiddenPaths.filter((item) => normalizeProjectPathKey(item) !== normalizeProjectPathKey(path)), path],
-    }).then((saved) => {
-      if (saved && normalizeProjectPathKey(activeProjectPath) === normalizeProjectPathKey(path)) onActiveProjectHidden();
     });
+    return Boolean(saved);
   }
 
-  function hideProject(path: string) {
+  async function hideProject(path: string) {
     if (!path) return;
-    void persistProjectPrefs({
+    const saved = await persistProjectPrefs({
       ...projectPrefs,
       hiddenPaths: [...projectPrefs.hiddenPaths.filter((item) => normalizeProjectPathKey(item) !== normalizeProjectPathKey(path)), path],
-    }).then((saved) => {
-      if (saved && normalizeProjectPathKey(activeProjectPath) === normalizeProjectPathKey(path)) onActiveProjectHidden();
     });
+    return Boolean(saved);
   }
 
   function unhideProject(path: string) {
