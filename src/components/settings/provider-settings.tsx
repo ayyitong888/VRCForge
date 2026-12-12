@@ -58,6 +58,8 @@ type ProviderSetupProps = VertexActions & {
 };
 
 type VisionProfileSetupProps = VertexActions & {
+  apiType: ProviderApiType;
+  onApiTypeChange: (value: ProviderApiType) => void;
   provider: string;
   apiKey: string;
   baseUrl: string;
@@ -253,7 +255,7 @@ export function ProviderSetup({
         ) : null}
         <SettingsFieldLabel label={i18n.t("provider.model")} onboardingTarget="model">
           <div className="flex min-w-0 items-center gap-2">
-            {hasModelList ? (
+            {hasModelList && provider !== "custom" ? (
               <AppSelect
                 value={missingModel ? "" : model}
                 onValueChange={(value) => onModelChange(value)}
@@ -272,8 +274,14 @@ export function ProviderSetup({
                 onChange={(event) => onModelChange(event.target.value)}
                 placeholder={i18n.t("provider.modelPlaceholder")}
                 className="w-full min-w-0"
+                list={hasModelList ? "custom-model-suggestions" : undefined}
               />
             )}
+            {hasModelList && provider === "custom" ? (
+              <datalist id="custom-model-suggestions">
+                {modelChoices.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+              </datalist>
+            ) : null}
             <Button
               type="button"
               variant="outline"
@@ -352,6 +360,7 @@ export function ProviderSetup({
 }
 
 export function VisionProfileSetup({
+  apiType, onApiTypeChange,
   vertexAccountConfigured, vertexAccountSaving, onImportVertexAccount, onClearVertexAccount,
   provider,
   apiKey,
@@ -446,6 +455,17 @@ export function VisionProfileSetup({
                   value={baseUrl}
                   onChange={(event) => onBaseUrlChange(event.target.value)}
                   className="w-full"
+                />
+              </SettingsFieldLabel>
+            ) : null}
+            {provider === "custom" ? (
+              <SettingsFieldLabel label={i18n.t("provider.apiType")}>
+                <AppSelect
+                  value={apiType}
+                  onValueChange={(value) => onApiTypeChange(value as ProviderApiType)}
+                  options={supportedApiTypeOptions(provider, model).map((value) => ({
+                    value, label: i18n.t("provider.apiType_" + value),
+                  }))}
                 />
               </SettingsFieldLabel>
             ) : null}

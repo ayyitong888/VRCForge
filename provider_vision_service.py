@@ -12,10 +12,12 @@ from __future__ import annotations
 import base64
 import binascii
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol, Sequence
 
 from chat_attachment_limits import MAX_MESSAGE_FILE_ATTACHMENTS
+from provider_endpoint_policy import custom_gemini_http_options, endpoint_for_protocol
+from provider_protocol_runtime import execute_provider_protocol_negotiation
 
 
 VISION_CAPABLE_MODEL_MARKERS = (
@@ -64,6 +66,7 @@ class VisionModelConfig:
     api_key: str
     base_url: str
     model: str
+    api_type: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +113,7 @@ class ProviderVisionSdkPorts:
 
     google_client: Callable[[VisionModelConfig, tuple[str, str] | None], Any]
     google_part_from_bytes: Callable[[bytes, str], Any]
-    anthropic_client: Callable[[str], Any]
+    anthropic_client: Callable[..., Any]
     openai_client: Callable[[str, str | None, float], Any]
 
 
@@ -149,6 +152,7 @@ class ProviderVisionService:
                     api_key=profile.api_key,
                     base_url=profile.base_url,
                     model=profile.model,
+                    api_type=profile.api_type,
                 ),
                 "visionProfile",
                 "",
@@ -354,6 +358,18 @@ class ProviderVisionSdkRunner:
             return self._run_google(config, prompt, decoded)
         if config.provider == "anthropic":
             return self._run_anthropic(config, prompt, decoded)
+        if config.provider == "custom":
+            def dispatch(candidate, _stream):
+                if candidate.api_type == "generate_content":
+                    return self._run_google(config, prompt, decoded)
+                if candidate.api_type == "messages":
+                    return self._run_anthropic(config, prompt, decoded)
+                return self._run_openai_compatible(config, prompt, decoded, candidate.api_type)
+
+            return execute_provider_protocol_negotiation(
+                provider="custom", model=config.model, requested_api_type=config.api_type or "chat_completions",
+                dispatch=dispatch,
+            )
         return self._run_openai_compatible(config, prompt, decoded)
 
     def _run_google(
@@ -395,7 +411,13 @@ class ProviderVisionSdkRunner:
         prompt: str,
         decoded: Sequence[tuple[str, str]],
     ) -> tuple[str, dict[str, Any]]:
-        client = self._sdk.anthropic_client(config.api_key)
+        if config.provider == "custom":
+            client = self._sdk.anthropic_client(
+                config.api_key,
+                endpoint_for_protocol(config.base_url, "messages", provider="custom"),
+            )
+        else:
+            client = self._sdk.anthropic_client(config.api_key)
         content: list[dict[str, Any]] = [
             {
                 "type": "image",
@@ -431,15 +453,26 @@ class ProviderVisionSdkRunner:
         config: VisionModelConfig,
         prompt: str,
         decoded: Sequence[tuple[str, str]],
+        protocol: str = "chat_completions",
     ) -> tuple[str, dict[str, Any]]:
         if not config.base_url.strip() and config.provider not in {"openai"}:
             raise RuntimeError("Base URL is empty.")
+        base_url = config.base_url or None
+        if config.provider == "custom":
+            base_url = endpoint_for_protocol(config.base_url, protocol, provider="custom")
+        client = self._sdk.openai_client(config.api_key or "ollama", base_url, 60.0)
+        if protocol == "responses":
+            content = [{"type": "input_text", "text": prompt}, *[
+                {"type": "input_image", "image_url": f"data:{mime};base64,{payload}"}
+                for mime, payload in decoded
+            ]]
+            response = client.responses.create(model=config.model, input=[{"role": "user", "content": content}])
+            return str(response.output_text or "").strip(), extract_openai_usage(response)
         message_content: list[dict[str, Any]] = [
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{payload}"}}
             for mime, payload in decoded
         ]
         message_content.append({"type": "text", "text": prompt})
-        client = self._sdk.openai_client(config.api_key or "ollama", config.base_url or None, 60.0)
         vision_kwargs: dict[str, Any] = {
             "model": config.model,
             "messages": [{"role": "user", "content": message_content}],
@@ -487,6 +520,13 @@ def _default_google_client(
         project, location = vertex_location
         from backend.providers.vertex_account import vertex_client
         return vertex_client(project, location)
+    if config.provider == "custom":
+        from google.genai import types as genai_types
+
+        return genai.Client(
+            api_key=config.api_key,
+            http_options=genai_types.HttpOptions(**custom_gemini_http_options(config.base_url)),
+        )
     return genai.Client(api_key=config.api_key)
 
 
@@ -498,11 +538,14 @@ def _default_google_part_from_bytes(data: bytes, mime_type: str) -> Any:
     return genai_types.Part.from_bytes(data=data, mime_type=mime_type)
 
 
-def _default_anthropic_client(api_key: str) -> Any:
+def _default_anthropic_client(api_key: str, base_url: str | None = None) -> Any:
     try:
         import anthropic
     except ImportError as exc:
         raise RuntimeError("The anthropic package is not installed.") from exc
+    if base_url:
+        import httpx
+        return anthropic.Anthropic(api_key=api_key, base_url=base_url, http_client=httpx.Client(follow_redirects=False))
     return anthropic.Anthropic(api_key=api_key)
 
 
@@ -514,7 +557,8 @@ def _default_openai_client(api_key: str, base_url: str | None, timeout: float) -
         from openai import OpenAI
     except ImportError as exc:
         raise RuntimeError("The openai package is not installed.") from exc
-    return OpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+    import httpx
+    return OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, http_client=httpx.Client(follow_redirects=False))
 
 
 def split_image_data_url(data_url: str) -> tuple[str, str]:
@@ -560,8 +604,8 @@ def build_vision_analysis_prompt(message: str, images: Sequence[dict[str, Any]])
 
 def extract_openai_usage(response: Any) -> dict[str, Any]:
     usage = getattr(response, "usage", None)
-    prompt_tokens = getattr(usage, "prompt_tokens", None)
-    completion_tokens = getattr(usage, "completion_tokens", None)
+    prompt_tokens = getattr(usage, "prompt_tokens", getattr(usage, "input_tokens", None))
+    completion_tokens = getattr(usage, "completion_tokens", getattr(usage, "output_tokens", None))
     total_tokens = getattr(usage, "total_tokens", None)
     if prompt_tokens is None and completion_tokens is None and total_tokens is None:
         return {"exact": False, "unavailableReason": "provider_usage_missing"}

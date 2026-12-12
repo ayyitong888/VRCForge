@@ -31,6 +31,7 @@ export type ProviderSnapshot = {
 export type ModelOptionsScope = {
   provider: string;
   baseUrl: string;
+  apiType?: ProviderApiType;
 };
 
 type UseProviderSettingsParams = {
@@ -73,6 +74,7 @@ export function useProviderSettings({
   selectedVisionProvider.current = visionProvider;
   const [visionApiKey, setVisionApiKey] = useState("");
   const [visionBaseUrl, setVisionBaseUrl] = useState("");
+  const [visionApiType, setVisionApiType] = useState<ProviderApiType>("auto");
   const [visionModel, setVisionModel] = useState("");
   // Dedicated image routing is opt-in. When disabled, the current chat model
   // receives image attachments directly.
@@ -148,7 +150,7 @@ export function useProviderSettings({
     }).then((payload) => {
       if (!active) return;
       setModelOptions(payload.models || []);
-      setModelOptionsScope({ provider: payload.provider || apiConfig.provider, baseUrl: payload.baseUrl || apiConfig.base_url || "" });
+      setModelOptionsScope({ provider: payload.provider || apiConfig.provider, baseUrl: payload.baseUrl || apiConfig.base_url || "", apiType: apiConfig.api_type || apiConfig.apiType });
     }).catch(() => { /* Unavailable metadata remains unknown; never invent a cap. */ });
     return () => { active = false; };
   }, [endpoint, runtimeConnected, apiConfig?.configured, apiConfig?.provider, apiConfig?.model,
@@ -184,12 +186,13 @@ export function useProviderSettings({
       return;
     }
     setVisionProvider(visionConfig.provider || "");
+    setVisionApiType(visionConfig.api_type ?? "chat_completions");
     setVisionBaseUrl(visionConfig.base_url || "");
     const model = visionConfig.model || "";
     const hasModel = hasExplicitProviderModel(visionConfig.provider || "", model);
     setVisionModel(hasModel ? model : "");
     setVisionEnabled(visionConfig.enabled === true && hasModel);
-  }, [visionConfig?.provider, visionConfig?.base_url, visionConfig?.model, visionConfig?.enabled]);
+  }, [visionConfig?.provider, visionConfig?.base_url, visionConfig?.model, visionConfig?.api_type, visionConfig?.enabled]);
 
   const apiKeySaved = hasSavedProviderKey(apiProvider, apiConfig, visionConfig);
   const savedProvider = apiConfig?.provider || "gemini";
@@ -236,7 +239,11 @@ export function useProviderSettings({
     };
   }
 
-  const selectedModelInfo = modelOptions.find((item) => item.id === apiModel);
+  const editorModels = apiProvider !== "custom" || (
+    modelOptionsScope?.provider === apiProvider && modelOptionsScope.baseUrl.trim() === apiBaseUrl.trim()
+    && modelOptionsScope.apiType === apiType
+  ) ? modelOptions : [];
+  const selectedModelInfo = editorModels.find((item) => item.id === apiModel);
   const selectedModelCapabilities = selectedModelInfo?.capabilities ??
     (apiConfig?.provider === apiProvider && apiConfig?.model === apiModel ? apiConfig.capabilities : undefined);
   const selectedModelCapabilitySource = selectedModelInfo?.capabilitySource ??
@@ -398,7 +405,8 @@ export function useProviderSettings({
 
   function handleVisionProviderChange(provider: string) {
     setVisionProvider(provider);
-    if (provider === "vertexai") setVisionApiKey("");
+    setVisionApiKey("");
+    setVisionApiType("auto");
     const model = provider ? defaultModelForProvider(provider) : "";
     const hasModel = hasExplicitProviderModel(provider, model);
     setVisionModel(hasModel ? model : "");
@@ -437,6 +445,7 @@ export function useProviderSettings({
         provider: visionProvider,
         api_key: visionApiKey.trim(),
         base_url: visionBaseUrl.trim(),
+        ...(visionProvider === "custom" ? { api_type: visionApiType } : {}),
         ...(model ? { model } : {}),
         enabled,
       });
@@ -495,7 +504,7 @@ export function useProviderSettings({
       }
       const models = payload.models || [];
       setModelOptions(models);
-      setModelOptionsScope({ provider: payload.provider || apiProvider, baseUrl: payload.baseUrl || apiBaseUrl.trim() });
+      setModelOptionsScope({ provider: payload.provider || apiProvider, baseUrl: payload.baseUrl || apiBaseUrl.trim(), apiType });
       if (models.length === 0) {
         setModelsError(t("provider.noModelsReturned"));
       }
@@ -583,6 +592,7 @@ export function useProviderSettings({
   const predictionProvider = normalizeProviderForContext(savedProvider);
   const savedModels = modelOptionsScope
     && normalizeProviderForContext(modelOptionsScope.provider) === predictionProvider
+    && (predictionProvider !== "custom" || modelOptionsScope.apiType === (apiConfig?.api_type || apiConfig?.apiType))
     && modelOptionsScope.baseUrl.trim() === savedBaseUrl.trim() ? modelOptions : [];
   const prediction = usePredictionModelPreferences(predictionProvider, savedModel);
 
@@ -615,7 +625,7 @@ export function useProviderSettings({
         savedResolvedApiType: apiConfig?.provider === apiProvider ? apiConfig?.resolvedApiType : undefined,
         modelCapabilities: selectedModelCapabilities, capabilitySource: selectedModelCapabilitySource,
         thinkingLevel: apiThinkingLevel, reasoningVariants, keySaved: apiKeySaved,
-        saving: savingApiConfig, models: modelOptions, loadingModels, modelsError, testingProvider, providerTestMessage,
+        saving: savingApiConfig, models: editorModels, loadingModels, modelsError, testingProvider, providerTestMessage,
         ...vertexActions("api"),
         onLoadModels: () => void loadModels(),
         onTestProvider: runProviderTest,
@@ -639,6 +649,7 @@ export function useProviderSettings({
       visionActive: Boolean(visionConfig?.configured && visionConfig.enabled),
       vision: {
         provider: visionProvider, apiKey: visionApiKey, baseUrl: visionBaseUrl, model: visionModel,
+        apiType: visionApiType, onApiTypeChange: setVisionApiType,
         enabled: visionEnabled, saving: savingVisionConfig, configured: Boolean(visionConfig?.provider),
         ...vertexActions("vision"),
         keySaved: hasSavedProviderKey(visionProvider, visionConfig),

@@ -13,6 +13,12 @@ from typing import Any, Callable
 
 from backend.providers.vertex_account import vertex_client, vertex_fingerprint
 from backend.providers.configuration_service import ProviderApiConfig
+from provider_endpoint_policy import endpoint_for_protocol
+from backend.providers.custom_model_catalog import (
+    default_custom_anthropic_client,
+    default_custom_google_client,
+    fetch_custom_models,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +38,8 @@ class ProviderModelCatalogSdkPorts:
     google_ai_studio_client: Callable[[str], Any]
     google_vertex_client: Callable[[str, str], Any]
     anthropic_client: Callable[[str], Any]
+    custom_google_client: Callable[[str, dict[str, object]], Any] = default_custom_google_client
+    custom_anthropic_client: Callable[[str, str], Any] = default_custom_anthropic_client
 
 
 class ProviderModelCatalogService:
@@ -154,6 +162,11 @@ class ProviderModelCatalogService:
                 models = self.fetch_vertex_ai_models(config)
             elif config.provider == "anthropic":
                 models = self.fetch_anthropic_models(config)
+            elif config.provider == "custom":
+                models = fetch_custom_models(
+                    config, self._sdk.custom_google_client, self._sdk.custom_anthropic_client,
+                    self.normalize_provider_model_list, self.fetch_openai_compatible_models,
+                )
             else:
                 models = self.fetch_openai_compatible_models(config)
         advertised = {item["id"]: tokens for item in models
@@ -255,7 +268,10 @@ class ProviderModelCatalogService:
     @staticmethod
     def _model_cache_key(config: ProviderApiConfig) -> tuple[str, str, str]:
         credential_fingerprint = vertex_fingerprint() if config.provider == "vertexai" else hashlib.sha256(config.api_key.encode("utf-8")).hexdigest()
-        return (config.provider.strip().lower(), config.base_url.strip(), credential_fingerprint)
+        source = config.base_url.strip()
+        if config.provider == "custom":
+            source += "#" + (config.api_type or "chat_completions")
+        return (config.provider.strip().lower(), source, credential_fingerprint)
 
     def supported_reasoning_efforts(self, config: ProviderApiConfig) -> list[str] | None:
         """Return catalog effort support, or None when metadata is unavailable."""
@@ -288,22 +304,23 @@ class ProviderModelCatalogService:
             raise RuntimeError(
                 "Base URL is empty. Enter a provider API endpoint before loading models."
             )
+        base_url = endpoint_for_protocol(config.base_url, config.api_type or "chat_completions", provider=config.provider)
         client = self._sdk.openai_client(
             config.api_key or "ollama",
-            config.base_url,
+            base_url,
             20.0,
         )
         try:
             response = client.models.list()
+            return self.normalize_provider_model_list(response, self._policy.provider_display_name(config.provider))
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(
                 f"{self._policy.provider_display_name(config.provider)} "
                 f"model list request failed: {exc}"
             ) from exc
-        return self.normalize_provider_model_list(
-            response,
-            self._policy.provider_display_name(config.provider),
-        )
+        finally:
+            if callable(close := getattr(client, "close", None)):
+                close()
 
     def fetch_google_ai_studio_models(
         self,
@@ -545,7 +562,8 @@ def _default_openai_client(api_key: str, base_url: str, timeout: float) -> Any:
             "The openai package is not installed, so OpenAI-compatible model "
             "listing is unavailable."
         ) from exc
-    return OpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+    import httpx
+    return OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, http_client=httpx.Client(follow_redirects=False))
 
 
 def _default_google_ai_studio_client(api_key: str) -> Any:

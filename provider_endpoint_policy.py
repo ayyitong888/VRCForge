@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -59,6 +60,11 @@ def endpoint_for_protocol(value: object, api_type: str, *, provider: str = "") -
     """
 
     normalized = normalize_provider_endpoint(value)
+    if provider == "custom":
+        parsed = urlsplit(normalized)
+        # Remove a pasted operation, even when auto is trying a different protocol.
+        path = re.sub(r"/(?:chat/completions|responses|messages|models/.+:(?:streamGenerateContent|generateContent))$", "", parsed.path)
+        normalized = parsed._replace(path=path).geturl()
     if str(api_type).strip().lower() != "messages":
         return normalized
     parsed = urlsplit(normalized)
@@ -72,3 +78,14 @@ def endpoint_for_protocol(value: object, api_type: str, *, provider: str = "") -
     if path.split("/")[-1:] == ["v1"]:
         path = path[:-3]
     return urlunsplit((parsed.scheme, parsed.netloc, path.rstrip("/"), "", ""))
+
+
+def custom_gemini_http_options(value: object) -> dict[str, object]:
+    """Let google-genai insert the version exactly once after the gateway prefix."""
+    parsed = urlsplit(endpoint_for_protocol(value, "generate_content", provider="custom"))
+    prefix, _, version = parsed.path.rpartition("/")
+    if re.fullmatch(r"v[0-9]+(?:beta[0-9]*|alpha[0-9]*)?", version):
+        parsed = parsed._replace(path=prefix)
+    else:
+        version = "v1beta"
+    return {"base_url": parsed.geturl(), "api_version": version, "client_args": {"follow_redirects": False}}

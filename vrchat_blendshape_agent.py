@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping
 from pydantic import BaseModel, Field, ValidationError
 from backend.common.values import extract_json_block, McpResult
 from model_provider_adapters import normalize_provider_api_type, validate_provider_api_key
-from provider_endpoint_policy import endpoint_for_protocol, normalize_provider_endpoint
+from provider_endpoint_policy import custom_gemini_http_options, endpoint_for_protocol, normalize_provider_endpoint
 from provider_protocol_negotiation import (
     DEEPSEEK_FLASH_MODELS,
     DEEPSEEK_PRO_MODEL,
@@ -2029,6 +2029,9 @@ def request_llm_plan_with_metadata(
             llm_provider=candidate.provider,
             llm_model=candidate.model,
             llm_api_type=candidate.api_type,
+            llm_base_url=endpoint_for_protocol(settings.llm_base_url, candidate.api_type, provider="custom")
+            if candidate.provider == "custom" and candidate.api_type in {"responses", "chat_completions"}
+            else settings.llm_base_url,
         )
         if candidate.api_type != "responses" and any("responses_output" in message for message in (native_messages or ())):
             raise ValueError("ChatGPT Responses history cannot be sent through a legacy chat route.")
@@ -2445,12 +2448,7 @@ def request_gemini_plan_with_metadata(
     if normalize_provider_name(settings.llm_provider) == "custom":
         if genai_types is None:
             raise RuntimeError("The installed google-genai package does not expose custom endpoint options.")
-        import httpx
-
-        client_kwargs["http_options"] = genai_types.HttpOptions(
-            baseUrl=normalize_provider_endpoint(settings.llm_base_url),
-            httpxClient=httpx.Client(follow_redirects=False),
-        )
+        client_kwargs["http_options"] = genai_types.HttpOptions(**custom_gemini_http_options(settings.llm_base_url))
     client = genai.Client(**client_kwargs)
     watcher_stop, watcher = _start_provider_cancel_watcher(client, cancel_event, name="vrcforge-gemini-cancel")
     try:

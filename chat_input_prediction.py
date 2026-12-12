@@ -17,7 +17,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from backend.providers.configuration_service import ProviderApiConfig, ProviderConfigurationService
-from provider_endpoint_policy import endpoint_for_protocol, normalize_provider_endpoint
+from provider_endpoint_policy import custom_gemini_http_options, endpoint_for_protocol
 from vrchat_blendshape_agent import (
     Settings,
     build_anthropic_request_payload,
@@ -142,7 +142,7 @@ async def request_prediction_text(
             from google.genai import types
 
             options = types.HttpOptions(
-                base_url=normalize_provider_endpoint(config.base_url) if config.provider == "custom" else None,
+                **(custom_gemini_http_options(config.base_url) if config.provider == "custom" else {}),
                 timeout=int(PREDICTION_TIMEOUT * 1000),
                 retry_options=types.HttpRetryOptions(attempts=1),
                 httpx_async_client=transport,
@@ -185,7 +185,9 @@ async def request_prediction_text(
             # Model generation itself always runs on the cancellable transport.
             credential = await asyncio.to_thread(get_chatgpt_auth_service().access_token, credential)
         client = AsyncOpenAI(
-            api_key=credential or "ollama", base_url=config.base_url or None,
+            api_key=credential or "ollama",
+            base_url=endpoint_for_protocol(config.base_url, protocol, provider="custom")
+            if config.provider == "custom" else config.base_url or None,
             http_client=transport, max_retries=0,
         )
         if protocol == "responses":

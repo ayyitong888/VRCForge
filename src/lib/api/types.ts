@@ -187,6 +187,7 @@ export type ApiConfig = {
 };
 
 export type VisionConfig = {
+  api_type?: ProviderApiType;
   provider: string;
   providerLabel?: string;
   api_key?: string;

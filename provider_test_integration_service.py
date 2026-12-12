@@ -15,7 +15,7 @@ from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderApiConfigRequestPort,
 )
-from provider_endpoint_policy import endpoint_for_protocol, normalize_provider_endpoint
+from provider_endpoint_policy import custom_gemini_http_options, endpoint_for_protocol
 from provider_protocol_negotiation import (
     is_explicit_protocol_compatibility_error,
     provider_protocol_candidates,
@@ -325,6 +325,8 @@ class ProviderTextProbeRunner:
             config.model,
             config.api_type,
         )
+        if config.provider == "custom" and resolved_api_type in {"responses", "chat_completions"}:
+            config = replace(config, base_url=endpoint_for_protocol(config.base_url, resolved_api_type, provider="custom"))
         if resolved_api_type == "responses":
             if config.provider == "chatgpt":
                 from chatgpt_integration.adapter import ChatGPTResponsesAdapter
@@ -476,14 +478,9 @@ def _default_google_client(
             from google.genai import types as genai_types
         except ImportError as exc:
             raise RuntimeError("The installed google-genai package does not expose custom endpoint options.") from exc
-        import httpx
-
         return genai.Client(
             api_key=config.api_key,
-            http_options=genai_types.HttpOptions(
-                baseUrl=normalize_provider_endpoint(config.base_url),
-                httpxClient=httpx.Client(follow_redirects=False),
-            ),
+            http_options=genai_types.HttpOptions(**custom_gemini_http_options(config.base_url)),
         )
     return genai.Client(api_key=config.api_key)
 

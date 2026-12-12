@@ -256,7 +256,7 @@ def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path)
     ]
     with _planner_loopback(responses, records, native=True) as base_url:
         config_path = tmp_path / "provider-config.json"
-        configured_service = _configured_service(config_path, base_url)
+        configured_service = _configured_service(config_path, base_url + "/chat/completions")
 
         def execute_skill(_owner, tool, _params, agent_name=None, owner_id="", *, restored_absent_paths=(), read_scope=None):
             return {
@@ -323,6 +323,26 @@ def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path)
     assert "fixture-loop-key" not in json.dumps(result)
 
 
+def test_custom_auto_chat_negotiates_on_saved_endpoint_without_catalog(tmp_path, monkeypatch):
+    records = []
+    # This gateway serves only Chat Completions. The first POST gets a 404.
+    with _planner_loopback([{}, {"assistant_text": "Connected."}], records, native=True) as url:
+        owner = _configured_service(tmp_path / "provider-config.json", url + "/chat/completions", "auto")
+        owner.save_api_config(owner.current_api_config())
+        owner.reload_from_disk()
+        with _isolated_gateway(tmp_path) as gateway:
+            monkeypatch.setattr(composition._RUNTIME_PLANNER_TURN, "configuration", owner)
+            result = gateway.turns.run_turn({
+                "message": "Confirm the connection.", "session_id": "custom-auto",
+                "client_turn_id": "custom-auto-turn", "maxAgenticTurns": 2,
+            })
+    assert [record["path"] for record in records] == ["/v1/responses", "/v1/chat/completions"]
+    assert all(record["body"]["model"] == "loop-model" for record in records)
+    assert all(record["authorization"] == "Bearer fixture-loop-key" for record in records)
+    assert result["plan"]["nextStep"] == "done"
+    assert result["plan"]["reply"] == "Connected."
+
+
 def test_real_provider_protocol_failure_cannot_finish_as_success(tmp_path) -> None:
     records: list[dict[str, object]] = []
     with _planner_loopback([], records) as base_url:
@@ -353,7 +373,9 @@ def _run_non_chat_protocol_loop(tmp_path, api_type: str, protocol_name: str) -> 
         {"action": "reply", "reply": f"{protocol_name} loop finished.", "continueLoop": False, "completion_claim": {"satisfied": True, "evidence_action_ids": [canonical_action_id("skill", "vrcforge_read_text_file", {"path": "ProjectSettings/ProjectVersion.txt"})]}},
     ]
     with _provider_protocol_loopback(api_type, responses, records) as base_url:
-        configured_service = _configured_service(tmp_path / f"{api_type}-provider-config.json", base_url, api_type)
+        operation = {"responses": "/responses", "messages": "/messages",
+                     "generate_content": "/models/pasted:generateContent"}[api_type]
+        configured_service = _configured_service(tmp_path / f"{api_type}-provider-config.json", base_url + operation, api_type)
 
         def execute_skill(_owner, tool, _params, agent_name=None, owner_id="", *, restored_absent_paths=(), read_scope=None):
             return {"ok": True, "tool": tool, "status": "executed", "result": {"ok": True, "marker": tool}, "outcome": {"status": "ok", "summary": tool + " completed", "verification": {"state": "not_required", "checks": []}}}
@@ -388,7 +410,7 @@ def test_anthropic_messages_protocol_loopback_supports_multiturn_finish(tmp_path
     assert len(result["steps"]) == 1
     assert all(step["status"] == "executed" for step in result["steps"])
     assert len(records) == 2
-    assert all(record["path"].split("?", 1)[0].endswith("/messages") for record in records), records
+    assert all(record["path"].split("?", 1)[0] == "/v1/messages" for record in records), records
     assert all(record["authorization"] == "" for record in records)
     assert all(record["x_api_key"] == "fixture-loop-key" for record in records)
     assert all(record["anthropic_version"] for record in records)
@@ -407,7 +429,7 @@ def test_gemini_generate_content_protocol_loopback_supports_multiturn_finish(tmp
     assert len(result["steps"]) == 1
     assert all(step["status"] == "executed" for step in result["steps"])
     assert len(records) == 2
-    assert all("/models/loop-model:streamGenerateContent" in record["path"] for record in records)
+    assert all(record["path"].split("?", 1)[0] == "/v1/models/loop-model:streamGenerateContent" for record in records)
     assert all(record["x_goog_api_key"] == "fixture-loop-key" or "key=fixture-loop-key" in record["path"] for record in records)
     assert all(record["body"]["contents"] for record in records)
     assert "vrcforge_read_text_file completed" in json.dumps(records[1]["body"])

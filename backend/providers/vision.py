@@ -18,6 +18,7 @@ def main_config(configuration: ProviderConfigurationService) -> VisionModelConfi
         api_key=config.api_key,
         base_url=config.base_url,
         model=config.model,
+        api_type=config.api_type,
     )
 
 
@@ -29,6 +30,7 @@ def profile_config(configuration: ProviderConfigurationService) -> VisionProfile
         base_url=config.base_url,
         model=config.model,
         enabled=config.enabled,
+        api_type=config.api_type,
     )
 
 

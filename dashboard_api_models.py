@@ -143,6 +143,7 @@ class VisionConfigRequest(BaseModel):
     api_key: str = ""
     base_url: str | None = None
     model: str | None = None
+    api_type: str | None = None
     enabled: bool = True
 
 

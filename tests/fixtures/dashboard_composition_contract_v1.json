@@ -13482,6 +13482,7 @@
             "api_key": {"type": "string", "title": "Api Key", "default": ""},
             "base_url": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Base Url"},
             "model": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Model"},
+            "api_type": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Api Type"},
             "enabled": {"type": "boolean", "title": "Enabled", "default": true}
           },
           "type": "object",

@@ -374,7 +374,7 @@ export function updateModelContextWindow(endpoint: string, provider: string, mod
 
 export async function updateVisionConfig(
   endpoint: string,
-  config: { provider: string; api_key: string; base_url?: string; model?: string; enabled: boolean },
+  config: { provider: string; api_key: string; base_url?: string; model?: string; api_type?: ProviderApiType; enabled: boolean },
 ) {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<{ ok?: boolean; apiConfig: ApiConfig; visionConfig: VisionConfig }>("update_vision_config", {

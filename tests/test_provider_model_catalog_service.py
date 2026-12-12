@@ -30,11 +30,19 @@ def _client(response: Any) -> Any:
     return SimpleNamespace(models=SimpleNamespace(list=lambda **_kwargs: response))
 
 
+def _failing_client(error: Exception) -> Any:
+    def fail(**_kwargs: Any) -> Any:
+        raise error
+
+    return SimpleNamespace(models=SimpleNamespace(list=fail))
+
+
 def _service(
     *,
     calls: list[tuple[Any, ...]] | None = None,
     response: Any = None,
     context_cache_path: Path | None = None,
+    openai_error: Exception | None = None,
 ) -> ProviderModelCatalogService:
     observed = calls if calls is not None else []
     fake_response = response or {"data": [{"id": "model-a"}]}
@@ -50,7 +58,8 @@ def _service(
         ),
         ProviderModelCatalogSdkPorts(
             openai_client=lambda key, url, timeout: (
-                observed.append(("openai", key, url, timeout)) or _client(fake_response)
+                observed.append(("openai", key, url, timeout))
+                or (_failing_client(openai_error) if openai_error else _client(fake_response))
             ),
             google_ai_studio_client=lambda key: (
                 observed.append(("gemini", key)) or _client(fake_response)
@@ -60,6 +69,12 @@ def _service(
             ),
             anthropic_client=lambda key: (
                 observed.append(("anthropic", key)) or _client(fake_response)
+            ),
+            custom_google_client=lambda key, options: (
+                observed.append(("custom_google", key, options)) or _client(fake_response)
+            ),
+            custom_anthropic_client=lambda key, url: (
+                observed.append(("custom_anthropic", key, url)) or _client(fake_response)
             ),
         ),
         context_cache_path=context_cache_path,
@@ -136,6 +151,70 @@ def test_catalog_dispatches_to_injected_sdk_only(
     if provider == "vertexai":
         assert ("resolve", "projects/project-a/locations/us-test1") in calls
         assert ("vertex", "project-a", "us-test1") in calls
+
+
+@pytest.mark.parametrize(
+    ("api_type", "factory", "expected_url"),
+    [
+        ("responses", "openai", "https://provider.example/v1"),
+        ("chat_completions", "openai", "https://provider.example/v1"),
+        ("messages", "custom_anthropic", "https://provider.example"),
+    ],
+)
+def test_custom_catalog_uses_selected_protocol_factory_and_endpoint(api_type, factory, expected_url):
+    calls = []
+    service = _service(calls=calls)
+    config = replace(_config("custom"), api_type=api_type)
+
+    assert service.fetch_provider_models(config) == [{"id": "model-a", "label": "model-a"}]
+    assert any(call[1:3] == ("safe-key", expected_url) for call in calls if call[0] == factory)
+
+
+def test_custom_gemini_catalog_uses_gateway_base_and_api_version_options():
+    calls = []
+    service = _service(calls=calls)
+    config = replace(_config("custom"), api_type="generate_content")
+
+    assert service.fetch_provider_models(config) == [{"id": "model-a", "label": "model-a"}]
+    call = next(call for call in calls if call[0] == "custom_google")
+    assert call[1] == "safe-key"
+    assert call[2]["base_url"] == "https://provider.example"
+    assert call[2]["api_version"] == "v1"
+
+
+def test_custom_catalog_auto_uses_responses_candidate_without_auth_retry():
+    calls = []
+    service = _service(calls=calls)
+    config = replace(_config("custom"), api_type="auto")
+
+    service.fetch_provider_models(config)
+
+    assert ("openai", "safe-key", "https://provider.example/v1", 20.0) in calls
+    assert not any(call[0] in {"custom_google", "custom_anthropic"} for call in calls)
+
+
+def test_custom_catalog_auto_falls_back_only_for_protocol_unsupported_status():
+    calls = []
+    error = RuntimeError("unsupported endpoint")
+    error.status_code = 404
+    service = _service(calls=calls, openai_error=error)
+    config = replace(_config("custom"), api_type="auto")
+
+    service.fetch_provider_models(config)
+
+    assert any(call[0] == "custom_anthropic" for call in calls)
+    assert not any(call[0] == "custom_google" for call in calls)
+
+
+def test_custom_catalog_auto_keeps_auth_failure_on_selected_endpoint():
+    calls = []
+    service = _service(calls=calls, openai_error=RuntimeError("HTTP 401 unauthorized"))
+    config = replace(_config("custom"), api_type="auto")
+
+    with pytest.raises(RuntimeError, match="model list request failed"):
+        service.fetch_provider_models(config)
+
+    assert not any(call[0] in {"custom_anthropic", "custom_google"} for call in calls)
 
 
 def test_catalog_rejects_missing_required_key_before_sdk() -> None:

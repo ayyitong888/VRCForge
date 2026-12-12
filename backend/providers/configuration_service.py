@@ -56,6 +56,7 @@ class ProviderVisionConfigRequestPort(Protocol):
     api_key: str
     base_url: str | None
     model: str | None
+    api_type: str | None
     enabled: bool
 
 
@@ -100,6 +101,7 @@ class ProviderVisionConfig:
     base_url: str = ""
     model: str = ""
     enabled: bool = False
+    api_type: str | None = None
 
     @property
     def configured(self) -> bool:
@@ -306,7 +308,8 @@ class ProviderConfigurationService:
         else:
             with self._lock:
                 base_url = self._saved_api_endpoints_locked().get(selected_provider, self._policy.get_provider_defaults(selected_provider)["base_url"])
-            request = ProviderApiConfig(provider=selected_provider, api_key="", base_url=base_url, model=selected_model,
+                protocol = self._load_config_document_locked().get("custom_api_type") if selected_provider == "custom" else None
+            request = ProviderApiConfig(api_type=protocol, provider=selected_provider, api_key="", base_url=base_url, model=selected_model,
                                         thinking_level=current.thinking_level if thinking_level is not None else "")
         return self.resolve_api_request(request)
 
@@ -348,6 +351,8 @@ class ProviderConfigurationService:
             # rehydrate its explicit empty key from legacy runtime settings.
             if provider == "vertexai":
                 api_key = ""
+            elif provider == "custom" and section.get("provider"):
+                api_key = str(section.get("api_key") or "").strip()
             elif section.get("provider") == "chatgpt" and "api_key" in section:
                 api_key = str(section.get("api_key") or "").strip()
             else:
@@ -425,6 +430,8 @@ class ProviderConfigurationService:
                     defaults["base_url"],
                 ),
                 model=model,
+                api_type=self._policy.normalize_provider_api_type(provider, model, vision_section.get("api_type"))[0]
+                if provider == "custom" else None,
                 # An existing vision profile must be explicitly enabled before
                 # it can receive image bytes; omitted legacy fields stay off.
                 enabled=bool(model and vision_section.get("enabled", False)),
@@ -447,9 +454,9 @@ class ProviderConfigurationService:
             provider,
             defaults["base_url"] if saved_endpoint is None else saved_endpoint,
         )
-        # Model discovery precedes selecting a model and its execution protocol.
+        # Custom gateways use the selected protocol for discovery even without a model.
         requested_api_type = None
-        if not catalog_only:
+        if not catalog_only or provider == "custom":
             requested_api_type, _resolved_api_type = self._policy.normalize_provider_api_type(
                 provider, model, request.api_type,
             )
@@ -511,6 +518,8 @@ class ProviderConfigurationService:
                 defaults["base_url"],
             ),
             model=model,
+            api_type=self._policy.normalize_provider_api_type(provider, model, request.api_type)[0]
+            if provider == "custom" else None,
             enabled=bool(request.enabled),
         )
 
@@ -535,7 +544,9 @@ class ProviderConfigurationService:
                     if saved.provider == config.provider and saved.api_key.strip()
                     else api_keys.get(config.provider) or vision_keys.get(config.provider) or ""
                 )
-            if saved_key and saved_endpoint is not None and config.base_url != saved_endpoint:
+                if config.provider == "custom" and not api_keys.get("custom"):
+                    saved_endpoint = self._custom_vision_endpoint_locked()
+            if saved_key and (saved_endpoint is not None or config.provider == "custom") and config.base_url != saved_endpoint:
                 raise ValueError("Enter a credential for the new endpoint, or choose the saved provider endpoint.")
             if saved_key:
                 config = replace(config, api_key=saved_key)
@@ -585,10 +596,21 @@ class ProviderConfigurationService:
                     if saved.provider == config.provider and saved.api_key.strip()
                     else vision_keys.get(config.provider) or api_keys.get(config.provider) or ""
                 )
+                if saved_key and config.provider == "custom":
+                    endpoint = (self._custom_vision_endpoint_locked() if vision_keys.get("custom")
+                                else self._saved_api_endpoints_locked().get("custom"))
+                    if config.base_url != endpoint:
+                        raise ValueError("Enter a credential for the new endpoint, or choose the saved provider endpoint.")
             if saved_key:
                 config = replace(config, api_key=saved_key)
         self._policy.validate_provider_api_key(config.api_key)
         return config
+
+    def _custom_vision_endpoint_locked(self) -> str | None:
+        saved = self.current_vision_config()
+        if saved.provider == "custom":
+            return saved.base_url
+        return self._load_config_document_locked().get("custom_vision_base_url")
 
     def _load_provider_key_maps_locked(
         self,
@@ -774,6 +796,18 @@ class ProviderConfigurationService:
                     "vision": vision_keys,
                 },
             }
+            custom_protocol = document.get("custom_api_type")
+            for profile in (committed_api, api):
+                if profile.provider == "custom":
+                    custom_protocol = profile.api_type
+            if custom_protocol:
+                payload["custom_api_type"] = custom_protocol
+            vision_endpoint = document.get("custom_vision_base_url")
+            for profile in (committed_vision, vision):
+                if profile.provider == "custom":
+                    vision_endpoint = profile.base_url
+            if vision_endpoint:
+                payload["custom_vision_base_url"] = vision_endpoint
             if vision.provider:
                 payload["vision"] = {
                     "provider": vision.provider,
@@ -781,6 +815,7 @@ class ProviderConfigurationService:
                     "base_url": vision.base_url,
                     "model": vision.model,
                     "enabled": vision.enabled,
+                    **({"api_type": vision.api_type} if vision.api_type else {}),
                 }
             self._write_backup_if_needed_locked()
             self._persistence.atomic_write_json(self._persistence.config_path, payload)
@@ -857,6 +892,7 @@ class ProviderConfigurationService:
             "base_url": config.base_url,
             "model": config.model,
             "enabled": config.enabled,
+            **({"api_type": config.api_type} if config.api_type else {}),
             "configured": config.configured,
             "apiKeyRequired": (
                 self._policy.provider_requires_api_key(config.provider)

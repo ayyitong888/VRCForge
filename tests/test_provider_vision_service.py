@@ -106,6 +106,14 @@ def test_provider_vision_service_selects_vision_capable_main_model() -> None:
     assert "avatar.png" in runner.calls[0][1]
 
 
+def test_custom_vision_profile_protocol_reaches_runner():
+    runner = _Runner()
+    profile = VisionProfileConfig("custom", "fixture", "http://127.0.0.1:9999/gw", "manual", True, api_type="messages")
+    service = _service(VisionModelConfig("openai", "main", "", "other"), profile, runner)
+    assert service.analyze("inspect", [{"name": "avatar.png"}])["source"] == "visionProfile"
+    assert runner.calls[0][0].api_type == "messages"
+
+
 def test_provider_vision_service_prefers_enabled_profile_over_vision_capable_main() -> None:
     main = VisionModelConfig("openai", "main-key", "https://main.example/v1", "gpt-4o")
     profile = VisionProfileConfig(
@@ -721,6 +729,34 @@ def test_provider_vision_sdk_runner_shapes_anthropic_request_through_typed_fake(
             }
         ],
     }
+
+
+def test_custom_generate_content_uses_google_sdk_http_options_for_gateway_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from google import genai
+    from provider_vision_service import _default_google_client
+
+    calls: dict[str, object] = {}
+
+    def make_client(**kwargs: object) -> object:
+        calls.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(genai, "Client", make_client)
+    config = VisionModelConfig(
+        "custom", "generated-fake-key",
+        "https://gateway.example/prefix/v1beta/models/chosen:generateContent",
+        "chosen/model", api_type="generate_content",
+    )
+
+    _default_google_client(config, None)
+
+    options = calls["http_options"]
+    assert calls["api_key"] == "generated-fake-key"
+    assert options.base_url == "https://gateway.example/prefix"
+    assert options.api_version == "v1beta"
+    assert options.client_args == {"follow_redirects": False}
 
 
 def test_dashboard_composes_typed_provider_vision_without_root_facades() -> None:

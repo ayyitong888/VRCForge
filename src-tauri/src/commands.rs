@@ -93,9 +93,30 @@ pub(crate) struct DesktopVisionConfigRequest {
     #[serde(default, alias = "baseUrl")]
     base_url: Option<String>,
     model: Option<String>,
+    #[serde(default, alias = "apiType")]
+    api_type: Option<String>,
     enabled: bool,
     #[serde(default, alias = "timeoutMs")]
     timeout_ms: Option<u64>,
+}
+
+#[test]
+fn custom_provider_protocol_survives_desktop_requests() {
+    for protocol in ["auto", "responses", "chat_completions", "messages", "generate_content"] {
+        let payload = serde_json::json!({
+            "provider": "custom", "api_type": protocol, "enabled": true,
+            "base_url": "http://127.0.0.1:9999/gateway/v1", "model": "team/vision",
+            "capability": "text"
+        });
+        let main: DesktopProviderConfigRequest = serde_json::from_value(payload.clone()).unwrap();
+        let probe: DesktopProviderTestRequest = serde_json::from_value(payload.clone()).unwrap();
+        let vision: DesktopVisionConfigRequest = serde_json::from_value(payload).unwrap();
+        assert_eq!(main.api_type.as_deref(), Some(protocol));
+        assert_eq!(probe.api_type, main.api_type);
+        assert_eq!(vision.api_type, main.api_type);
+        assert_eq!(vision.base_url, main.base_url);
+        assert_eq!(vision.model, main.model);
+    }
 }
 
 #[derive(Deserialize)]
@@ -760,7 +781,7 @@ pub async fn update_vision_config(
             request.api_key,
             request.base_url,
             request.model,
-            None,
+            request.api_type,
         );
         if let serde_json::Value::Object(object) = &mut body {
             object.insert(

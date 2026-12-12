@@ -7,7 +7,7 @@ import json
 from backend.host import composition as host
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_model_history
 from responses_native_protocol import build_responses_input
-from tests.test_native_context_compaction import Compactor, fixture
+from tests.test_native_context_compaction import Compactor, compaction_limit_with_headroom, fixture
 from tests.test_runtime_provider_session_override import configured_owner
 from vrchat_blendshape_agent import _native_messages_to_anthropic, _native_messages_to_gemini
 
@@ -68,9 +68,10 @@ def test_project_recovery_flags_reach_the_native_provider_request(tmp_path, monk
 def test_mid_turn_change_measures_smaller_model_before_sending(tmp_path, monkeypatch):
     owner, original = configured_owner(tmp_path)
     monkeypatch.setattr(host, "PROVIDER_CONFIGURATION", owner)
-    monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda config: config.context_window)
-    owner.save_api_config(replace(original, context_window=300_000))
+    monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda config, *, discover=True: config.context_window)
+    owner.save_api_config(original, context_window_update=300_000)
     binding = RuntimePlannerProviderTurnBinding(host.PROVIDER_CONFIGURATION, host.PROVIDER_MODEL_CATALOG)
+    smaller_window = compaction_limit_with_headroom()
     compactor = Compactor()
     _, planner, model, turn = fixture(compactor)
     planner.turn_scope.binding = binding
@@ -78,12 +79,12 @@ def test_mid_turn_change_measures_smaller_model_before_sending(tmp_path, monkeyp
         first = planner.plan_agent_turn("Continue checking", {}, {}, native_turn=turn)
         assert first["nextStep"] == "done" and not compactor.calls
         assert turn.snapshot()["messages"][-1]["providerRoute"] == replace(original, thinking_level="").native_binding()
-        owner.save_api_config(replace(original, model="next", context_window=8_000, thinking_level="high"))
+        owner.save_api_config(replace(original, model="next", thinking_level="high"), context_window_update=smaller_window)
         second = planner.plan_agent_turn("Continue checking", {}, {}, native_turn=turn)
         assert second["nextStep"] == "done"
         assert binding.current_config().thinking_level == "high"
     assert len(compactor.calls) == 1 and len(model.requests) == 2
-    assert turn.compaction["contextLimit"] == 8_000 and turn.compaction["applied"]
+    assert turn.compaction["contextLimit"] == smaller_window and turn.compaction["applied"]
     assert "old context old context" not in str(model.requests[-1]["messages"])
     assert "Continue checking" in str(model.requests[-1]["messages"])
 
@@ -160,7 +161,7 @@ def test_three_physical_requests_switch_protocols_between_two_tool_receipts(tmp_
                     "outcome": {"status": "ok", "summary": f"Read marker {len(observed)}", "verification": {"state":"not_required","checks":[]}}}
         with _isolated_gateway(tmp_path) as gateway:
             monkeypatch.setattr(host._RUNTIME_PLANNER_TURN, "configuration", config)
-            monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda *_: 128_000)
+            monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda config, *, discover=True: 128_000)
             monkeypatch.setattr(type(gateway.runtime_skills), "execute", read)
             result = gateway.turns.run_turn({"message":"Check the two files.", "session_id":"switch-protocol",
                                              "client_turn_id":"one", "maxAgenticTurns":4})
