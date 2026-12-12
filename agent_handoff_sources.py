@@ -46,6 +46,25 @@ def handoff_job_status(operations, session_id, project_root):
     return list(jobs.values())
 
 
+def retire_historical_next_actions(operations, job_readbacks):
+    """Hide an old suggestion when the same job has an observed terminal receipt."""
+    terminal_routes = {identity[1:] for identity in job_readbacks}
+    for row in operations:
+        if not (action := row.get("nextAction")):
+            continue
+        if row.get("settlementCallId") or (row.get("jobStatusReceipt") or {}).get("statusCallId"):
+            row.pop("nextAction")
+            continue
+        args = action.get("arguments")
+        project = (row.get("selectors") or {}).get("projectPath") or (row.get("selectors") or {}).get("project_path")
+        if isinstance(args, Mapping) and project and isinstance(args.get("projectPath"), str):
+            requested = ntpath.normcase(ntpath.normpath(args["projectPath"]))
+            if (requested == ntpath.normcase(ntpath.normpath(project))
+                    and args.get("jobId") == row.get("jobId") and isinstance(action.get("tool"), str)
+                    and isinstance(args.get("jobId"), str) and (requested, action["tool"], args["jobId"]) in terminal_routes):
+                row.pop("nextAction")
+
+
 def index_todos(items):
     return {item.get("progressId") or item.get("id"): item for item in items
             if isinstance(item, Mapping) and isinstance(item.get("progressId") or item.get("id"), str)}

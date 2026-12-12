@@ -326,6 +326,14 @@ def fit_handoff_post_context(
     if tokens <= target:
         return summary, blocks, tokens
     if narrative:
+        from backend.compaction.completion_facts import fold_handoff_next_actions
+
+        for archive_only in (False, True):
+            folded = fold_handoff_next_actions(summary, archive_only=archive_only)
+            if folded != summary and (cost := measure(folded, blocks)) < tokens:
+                summary, tokens = folded, cost
+                if tokens <= target:
+                    return summary, blocks, tokens
         blocks, tokens = _fit_narrative_user_quotes(summary, blocks, target, measure, tokens)
         if tokens <= target:
             return summary, blocks, tokens

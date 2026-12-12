@@ -692,13 +692,6 @@ def _receipt_arguments(transaction: Sequence[Mapping[str, Any]]) -> dict[str, di
     return requests
 
 
-def _receipt_evidence(observation: Mapping[str, Any], receipt_id: Any) -> dict[str, Any]:
-    return {"receiptId": receipt_id, **{
-        key: observation[key] for key in ("kind", "runtimeTool", "actionId", "status", "outcome", "handoffReceipt")
-        if observation.get(key) is not None
-    }}
-
-
 def _narrative_source(entry: dict[str, Any]) -> dict[str, Any] | None:
     if entry["role"] == "runtime":
         return None
@@ -728,7 +721,7 @@ def _narrative_source(entry: dict[str, Any]) -> dict[str, Any] | None:
             if observation_text:
                 extracts.append(observation_text)
             receipt_id = row.get("tool_call_id")
-            receipt = _receipt_evidence(observation, receipt_id)
+            receipt = completion_facts.receipt_evidence(observation, receipt_id, _HANDOFF_OBSERVATION_EXCERPT_CHARS)
             if isinstance(receipt_id, str) and isinstance(arguments := requests.get(receipt_id), dict) and arguments:
                 receipt["arguments"] = arguments
             for key in ("readback", "readbackEvidence", "references"):
@@ -767,7 +760,7 @@ def _retained_tail_receipts(messages: Sequence[Mapping[str, Any]], redactor: _Re
             if not isinstance(observation, dict):
                 continue
             receipt_id = row.get("tool_call_id")
-            receipt = _receipt_evidence(observation, receipt_id)
+            receipt = completion_facts.receipt_evidence(observation, receipt_id, _HANDOFF_OBSERVATION_EXCERPT_CHARS)
             arguments = requests.get(receipt_id)
             if isinstance(arguments, dict) and arguments:
                 receipt["arguments"] = arguments
@@ -1511,6 +1504,7 @@ def compact_context(
     had_job_notes = False
     if native_narrative:
         prior_narrative = completion_facts.without_pinned_section(prior_narrative)
+        _, prior_narrative = completion_facts.split_handoff_next_actions(prior_narrative)
         had_job_notes, prior_narrative = completion_facts.split_handoff_job_notes(prior_narrative)
     related_receipts: set[str] = set()
     observed_paths = {fact["value"] for fact in known_facts if fact["kind"] == "path"}
@@ -2119,16 +2113,22 @@ def compact_context(
 
     recovery_summary_text = complete_summary
     pinned = completion_facts.pinned_section(known_facts) if native_narrative else ""
+    historical_actions = completion_facts.handoff_next_action_section(
+        safe_operations, retained_tail_messages, jobs, _HANDOFF_OBSERVATION_EXCERPT_CHARS, MAX_SUMMARY_CHARS,
+    ) if native_narrative and handoff and summary else ""
+    narrative_limit = _NATIVE_NARRATIVE_MAX_CHARS - len(pinned) - len(historical_actions)
     if summary and (jobs or had_job_notes):
         facts, quoted = completion_facts.render_handoff_job_section(jobs, complete_summary)
         complete_summary = facts + quoted
-        summary = facts + _bound_summary(quoted, _NATIVE_NARRATIVE_MAX_CHARS - len(pinned) - len(facts))
-    elif pinned and summary:
-        summary = _bound_summary(complete_summary, _NATIVE_NARRATIVE_MAX_CHARS - len(pinned))
+        summary = facts + _bound_summary(quoted, narrative_limit - len(facts))
+    elif (pinned or historical_actions) and summary:
+        summary = _bound_summary(complete_summary, narrative_limit)
     if pinned and summary:
         summary = pinned + summary
         complete_summary = pinned + complete_summary
         recovery_summary_text = pinned + recovery_summary_text
+    summary = historical_actions + summary
+    complete_summary = historical_actions + complete_summary
 
     next_position = pages[completed_pages]["start"] if completed_pages < len(pages) else {"entryIndex": len(entries), "textOffset": 0}
     if not pages:

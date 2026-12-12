@@ -337,7 +337,7 @@ def test_async_job_handoff_separates_host_query_from_historical_prose_after_reco
     project = r"C:\Fixture\Atlas"
     query = {"tool": "inspect_lease", "arguments": {"projectPath": project, "jobId": "lease-c017"}}
     launcher = receipt("start-lease", "action-start", tool="issue_lease", status="pending", jobId="lease-c017",
-                       jobStatusReceipt={"sessionId": "owner", **query, "status": "unconfirmed"})
+                       jobStatusReceipt={"sessionId": "owner", **query, "status": "unconfirmed"}, nextAction=query)
     archive = archived(launcher)
     operations = native_handoff_operations({"messages": [], "compactionRecovery": [archive]}, current_updates_only=True)
     options = dict(handoff=True, native_narrative=True, input_mode="native", real_context_limit=272000,
@@ -345,6 +345,7 @@ def test_async_job_handoff_separates_host_query_from_historical_prose_after_reco
                    pending_write_sources=[{"id": "lease-c017", "reader": "preview_interrupted_fixture"}])
     first = compact_context([{"role": "user", "text": "Check the original lease."}], summarizer=lambda _: text, **options)
     assert first["ok"]
+    assert "Historical tool nextAction receipts" not in first["summary"]
     header, notes = first["summary"].split("\nHistorical handoff notes", 1)
     rows = json.loads(header.splitlines()[1])
     assert rows == [{"jobId": "lease-c017", "producer": "issue_lease", "sourceCallId": "start-lease",
@@ -380,9 +381,9 @@ def test_async_job_handoff_does_not_promote_a_remote_route_or_a_different_owner(
     remote = {"tool": "issue_lease", "arguments": {"projectPath": project, "jobId": "lease-c017"}}
     fields = native_handoff_receipt_fields({"result": {"jobId": "lease-c017", "status": "running",
         "jobStatusReceipt": {"sessionId": "owner", "status": "unconfirmed", **remote}, "nextAction": remote}})
-    assert fields == {"jobId": "lease-c017", "resultStatus": "running"}
+    assert fields == {"jobId": "lease-c017", "resultStatus": "running", "nextAction": remote}
     row = dict(callId="source", tool="issue_lease", operationKind="write", jobId="lease-c017", state="readback_pending", **{
-        "jobStatusReceipt": {"sessionId": "different-owner", "status": "unconfirmed", **remote},
+        "jobStatusReceipt": {"sessionId": "different-owner", "status": "unconfirmed", **remote}, "nextAction": remote,
     })
     missing = {key: value for key, value in row.items() if key != "jobStatusReceipt"}
     row["jobStatusReceipt"]["arguments"]["projectPath"] = r"C:\Fixture\Other"
@@ -391,6 +392,70 @@ def test_async_job_handoff_does_not_promote_a_remote_route_or_a_different_owner(
     for source in (row, other_project):
         job, = handoff_job_status([source], "owner", project)
         assert job["status"] == "unconfirmed" and "query" not in job
+
+
+def test_ordinary_next_action_preserves_nested_object_and_uses_original_receipt_when_too_large():
+    from agent_native_handoff_blocks import fit_handoff_post_context
+    from context_compaction import compact_context
+
+    project = r"C:\Fixture\Atlas"
+    selector = {"asset": "Assets/Set/Clockwork.prefab", "slots": [{"coordinate": "north", "count": 4}]}
+    suggested = {"tool": "inspect_segment", "arguments": {"selection": selector, "probe": "tile-7"}}
+    assert native_handoff_receipt_fields({"outcome": {"nextAction": "Prior wording"}}) == {"nextAction": "Prior wording"}
+    assert native_handoff_receipt_fields({}) == {}
+    oversized = {**suggested, "arguments": {**suggested["arguments"], "samples": ["界" * 2500]}}
+    protected = {**suggested, "arguments": {**suggested["arguments"], "secret": "private-fixture"}}
+    direct = {"role": "assistant", "tool_calls": [{"id": "source", "function": {
+        "name": "issue_segment", "arguments": json.dumps({"projectPath": project, "selection": selector}),
+    }}]}
+
+    def snapshot(action):
+        fields = native_handoff_receipt_fields({"outcome": {"nextAction": "Earlier vague wording"},
+                                               "result": {"result": {"nextAction": action, "status": "running"}}})
+        assert fields["nextAction"] == action
+        source = receipt("source", "action-source", tool="issue_segment", status="pending", **fields)
+        return {"messages": [], "compactionRecovery": [archived(direct, source)]}
+
+    prompts = []
+
+    def compact(action, prior=""):
+        source = snapshot(action)
+        operations = native_handoff_operations(source, current_updates_only=True)
+
+        def summarize(prompt):
+            prompts.append(prompt)
+            return "The segment request was recorded."
+
+        entries = [*source["compactionRecovery"][0]["sourceEntries"],
+                   {"role": "agent", "text": "Preserve the exact segment observation."}]
+        return compact_context(entries,
+                               summarizer=summarize, handoff=True, native_narrative=True, project_root=project,
+                               prior_narrative=prior, outstanding_operations=operations)["summary"]
+
+    first = compact(protected)
+    rows = json.loads(first.splitlines()[1])
+    evidence, = rows
+    pointer = {"sourceCallId": "source", "sourceTool": "issue_segment", "sourceState": "executing",
+               "originalReceipt": {"executionId": "source"}}
+    assert evidence == {**pointer, "nextAction": {
+        **suggested, "arguments": {**suggested["arguments"], "secret": "[REDACTED_SECRET]"},
+    }}
+    assert "Host async job receipts" not in first
+    repeated = compact(protected, prior=first)
+    assert first == repeated and "Historical tool nextAction receipts" not in prompts[-1]
+
+    long = compact(oversized)
+    assert json.loads(long.splitlines()[1]) == [pointer]
+    assert "界" not in prompts[-1] and '"originalReceipt":{"executionId":"source"}' in prompts[-1]
+    assert lookup_native_handoff_receipt(snapshot(oversized), pointer["originalReceipt"]["executionId"])[
+        "handoffReceipt"]["nextAction"] == oversized
+    folded, _, _ = fit_handoff_post_context(first, {"narrative": True, "messageArchive": {}},
+                                            len(long), lambda text, _: len(text))
+    assert folded == long
+    tight, _, _ = fit_handoff_post_context(folded, {"narrative": True, "messageArchive": {}},
+                                            len(folded) - 1, lambda text, _: len(text))
+    assert json.loads(tight.splitlines()[1]) == []
+    assert "Other receipts remain in the conversation recovery archive." in tight
 
 
 def test_only_the_matching_status_reader_settles_the_same_async_job():

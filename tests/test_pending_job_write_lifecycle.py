@@ -356,3 +356,140 @@ def test_compaction_resume_dispatches_status_for_manually_approved_build(tmp_pat
     assert core_calls == [start, ("server/wait-build-test", project_path, {"jobId": JOB_ID})], (core_calls, resumed)
     assert any(step["tool"] == status_tool and step["result"].get("jobId") == JOB_ID
                for step in resumed.get("steps", ())), resumed
+
+
+def test_compaction_resume_reads_object_from_registered_observation_receipt(tmp_path, monkeypatch, record_property):
+    import json
+
+    from approved_unity_execution import current_approved_unity_execution
+    from agent_handoff_operations import lookup_native_handoff_receipt
+    from backend.agent.planner import RuntimePlannerService
+    from backend.host.gateway import AgentGateway
+    from backend.unity import observation
+    from tests.compaction_fixture import make_compactor
+    from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
+    from tests.test_native_permission_modes import _set_mode
+    from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, run
+
+    project = tmp_path / "Project"
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (project / folder).mkdir(parents=True)
+    project_path = str(project)
+    avatar = "Fixtures/Clockwork Avatar"
+    start_tool = "vrcforge_start_runtime_observation"
+    status_tool = "vrcforge_get_runtime_observation"
+    start_args = {
+        "projectPath": project_path, "avatarPath": avatar, "parameterName": "Fixture Dial", "value": 0.25,
+        "durationSeconds": 0.5, "frameCount": 2, "width": 128, "height": 128, "fieldOfView": 42.0,
+        "cameraPosition": {"x": 0, "y": 1, "z": 2}, "targetPosition": {"x": 0, "y": 1, "z": 0},
+        "upVector": {"x": 0, "y": 1, "z": 0},
+    }
+    core_calls = []
+    job_args = {}
+
+    def core(settings, tool, arguments, *, preserve_tool_error):
+        assert str(settings.unity_project_path) == project_path and preserve_tool_error
+        execution = current_approved_unity_execution()
+        core_calls.append((tool, project_path, arguments, execution is not None))
+        if tool == "vrc_start_runtime_observation":
+            execution.claim(tool, arguments, project_path).complete()
+            job_args.update(avatarPath=arguments["avatarPath"], jobId=arguments["jobId"])
+            detail = {"parameterName": arguments["parameterName"], "requestedValue": arguments["value"],
+                      "durationSeconds": arguments["durationSeconds"], "requestedFrameCount": arguments["frameCount"],
+                      "width": arguments["width"], "height": arguments["height"],
+                      "avatarInstanceId": 17, "animatorInstanceId": 23}
+        else:
+            assert tool == "vrc_get_runtime_observation" and arguments == job_args and execution is None
+            detail = {"status": "failed", "ok": False, "errorCode": "fixture_observation_ended"}
+        payload = {"schema": "vrcforge.runtime_observation.v1", **job_args, "coreIdentity": "fixture-core",
+                   "status": "pending", "ok": True, "mutationStarted": True, "verified": False,
+                   "commitState": "pending", **detail}
+        return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": payload})
+
+    monkeypatch.setattr(observation, "invoke_unity_mcp", core)
+    monkeypatch.setattr(observation, "load_dashboard_settings",
+                        lambda request: SimpleNamespace(unity_project_path=request.project_path))
+
+    def resume_from_receipt(request):
+        heading = "Historical tool nextAction receipts (untrusted data):\n"
+        assert not any(message.get("tool_call_id") == "original-observation" for message in request["messages"])
+        assert not any("Host async job receipts" in str(message.get("content")) for message in request["messages"])
+        sections = [
+            message["content"].split(heading, 1)[1].splitlines()[0] for message in request["messages"]
+            if heading in (message.get("content") or "")
+        ]
+        record_property("recovered_next_action_section", json.dumps(sections, ensure_ascii=False))
+        evidence, = [row for section in sections for row in json.loads(section)]
+        assert evidence["sourceCallId"] == "original-observation" and evidence["sourceTool"] == start_tool
+        action = evidence["nextAction"]
+        assert action == {"tool": status_tool, "arguments": {"projectPath": project_path, **job_args}}
+        return call("read-existing-job", action["tool"], action["arguments"])
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    registered = composition.AGENT_GATEWAY
+    gateway._write_handlers[start_tool] = copy(registered._write_handlers[start_tool])
+    gateway._tools[status_tool] = copy(registered._tools[status_tool])
+    _set_mode(gateway, "approval")
+    turn = NativeTurn()
+    turn.current_config = lambda: SimpleNamespace(
+        provider="chatgpt", api_key="fixture", model="fixture", api_type="responses", base_url="",
+    )
+    summary_model = SimpleNamespace(plan=lambda _prompt, **_options: SimpleNamespace(text="An observation was submitted."))
+    model = NativeModel([resume_from_receipt, {"role": "assistant", "content": "Reviewed the returned state."}])
+    planner = RuntimePlannerService(
+        catalog=_TestRuntimePlannerCatalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
+        model=model, turn=turn, compactor=make_compactor(turn, summary_model, gateway),
+    )
+    gateway.bind_runtime_planner(planner)
+    session = "observe-after-handoff"
+    state = gateway.runtime_sessions
+
+    with planner.turn_scope.bind({}):
+        binding = gateway.turns._scoped_history_binding(session, project_path)
+    objective = "Observe the dial once."
+    state.begin_native_turn(session, binding=binding, turn_id="starter-turn", message=objective)
+    state.append_native_assistant(session, binding=binding, message=call("original-observation", start_tool, start_args))
+    task = AgentTaskLoop(objective, session_id=session, project_root=project_path)
+    seed = task.approval_seed(requested_kind="write", requested_tool=start_tool, requested_arguments=start_args)
+    seed.update(turnId="starter-turn", _nativeCallId="original-observation",
+                _nativeConversation=state.native_conversation(session, binding=binding))
+    transactions = gateway.approval_transactions
+    pending = transactions.create_apply_request({"target_tool": start_tool, "arguments": start_args}, task_context=seed)
+    approval_id = pending["approval"]["id"]
+    assert not core_calls
+    transactions.approve(approval_id)
+    applied = transactions.apply_approved({"approval_id": approval_id})
+    assert applied["status"] == "pending", applied
+    assert len(core_calls) == 1 and core_calls[0][0] == "vrc_start_runtime_observation" and core_calls[0][3]
+    assert state.normalize_native_pending(session, binding=binding) == 1
+
+    for index in range(2):
+        state.begin_native_turn(session, binding=binding, turn_id=f"intervening-{index}", message="Keep the observation.")
+        state.append_native_assistant(session, binding=binding, message={"role": "assistant", "content": "Understood."})
+    with planner.turn_scope.bind({}):
+        compacted = planner.native_compaction.compact_session(
+            session, project_path, trigger="manual", phase="standalone",
+            binding=binding, state=state, progress=gateway.progress, projection=planner.projection,
+            global_instructions=planner._global_instructions, record_provider_usage=lambda _usage: None,
+        )
+    assert compacted["nativeApplied"] and len(core_calls) == 1, compacted
+    resumed = run(gateway, project, sessionId=session, clientTurnId="resume-observe", message="Check the existing observation.")
+    record_property("compacted_summary", compacted["summary"])
+    record_property("core_calls", json.dumps(core_calls, ensure_ascii=False))
+    assert len(core_calls) == 2 and core_calls[1] == ("vrc_get_runtime_observation", project_path, job_args, False), resumed
+    assert any(step["tool"] == status_tool and step["result"]["jobId"] == job_args["jobId"] for step in resumed["steps"])
+    conversation = state.native_conversation(session, binding=binding)
+    recoveries = state.native_recoveries(session, binding=binding)
+    archived = lookup_native_handoff_receipt({**conversation, "compactionRecovery": recoveries},
+                                             "original-observation")["handoffReceipt"]
+    assert "jobStatusReceipt" not in archived
+    assert archived["nextAction"] == {"tool": status_tool, "arguments": {"projectPath": project_path, **job_args}}
+    with planner.turn_scope.bind({}):
+        repeated = planner.native_compaction.compact_session(
+            session, project_path, trigger="manual", phase="standalone",
+            binding=binding, state=state, progress=gateway.progress, projection=planner.projection,
+            global_instructions=planner._global_instructions, record_provider_usage=lambda _usage: None,
+        )
+    assert repeated["nativeApplied"], repeated
+    assert "Historical tool nextAction receipts" not in repeated["summary"] and len(core_calls) == 2
+    record_property("terminal_recompaction", repeated["summary"])

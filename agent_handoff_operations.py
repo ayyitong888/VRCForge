@@ -14,6 +14,7 @@ from agent_tool_result_reader import INPUT_SCHEMA, PAGE_SCHEMA, TOOL_NAME
 from credential_redaction import redact_credential_text
 from outfit_package_inspector import ARCHIVE_CURSOR_PATTERN, INSPECTION_SCHEMA
 from agent_handoff_legacy_receipt import legacy_write_receipt_fields
+from agent_handoff_sources import retire_historical_next_actions
 
 
 def _object(value):
@@ -148,6 +149,8 @@ def native_handoff_receipt_fields(step):
         result_page = _retained_result_page(result)
     source_read = archive_source_read_for_step(step)
     recovery = _object(result.get("recovery"))
+    next_actions = [source.get("nextAction") for source in (outcome, result, detail)]
+    structured_action = next((dict(value) for value in next_actions if _object(value)), None)
     interrupted = (
         outcome.get("status") in {"interrupted", "cancelled", "canceled"}
         or result.get("status") in {"interrupted", "cancelled", "canceled"}
@@ -165,12 +168,13 @@ def native_handoff_receipt_fields(step):
         "jobId": outcome.get("jobId") or job.get("jobId") or job.get("job_id"),
         "approvalId": outcome.get("approvalId") or result.get("approvalId") or _object(result.get("approval")).get("id"),
         "persistenceState": outcome.get("persistenceState") or job.get("persistenceState") or result.get("persistenceState"),
-        "nextAction": outcome.get("nextAction") or result.get("nextAction") or detail.get("nextAction"),
+        "nextAction": next((value for value in next_actions if value), None),
         "errorCode": _object(outcome.get("error")).get("code") or result.get("errorCode") or result.get("code"),
         "resultStatus": detail.get("status") or result.get("status"),
         "resultRef": result_ref if _is_result_ref(result_ref) else None,
     }
     return {**{key: value for key, value in fields.items() if isinstance(value, str) and value.strip()},
+            **({"nextAction": structured_action} if structured_action else {}),
             **({"jobStatusReceipt": step["jobStatusReceipt"]} if step.get("jobStatusReceipt") else {}),
             **({"resultPage": result_page} if result_page else {}),
             **({"sourceRead": source_read} if source_read else {}),
@@ -292,6 +296,12 @@ def _state(observation, fields, awaiting_consumer):
     return "done" if status in {"ok", "done", "empty", "success", "executed", "completed", "applied"} else "failed"
 
 
+def _open_historical_next_action(operation):
+    return operation.get("nextAction") and operation["state"] in {
+        "executing", "readback_pending", "receipt_pending", "unknown", "partial",
+    }
+
+
 def _job_status_identity(receipt):
     args = _object(receipt.get("arguments"))
     return (receipt.get("sessionId"), _normalized_job_project(args.get("projectPath")),
@@ -368,6 +378,7 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
                                       "id": identity, "kind": kind, "callId": call_id, "tool": tool,
                                       "state": _state(observation, fields, call_id in unconsumed), **request,
                                       **({"jobStatusReceipt": job_status} if job_status else {}),
+                                      **({"nextAction": value} if (value := _object(fields.get("nextAction"))) else {}),
                                       **({"resultPage": result_page} if result_page else {}),
                                       **({"sourceRead": source_read} if source_read else {}),
                                       **({"interrupted": True} if fields.get("interrupted") is True else {}),
@@ -417,6 +428,7 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
                 "id": dispatch_id, "kind": "receipt", "callId": dispatch_id,
                 "tool": args.get("tool", function.get("name")), "state": "executing",
             }
+    retire_historical_next_actions(operations.values(), job_readbacks)
     if not current_updates_only:
         return list(operations.values())
     # The current request may carry pending native calls whose receipt is not
@@ -431,7 +443,7 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
     corrected_actions = {call_context.get(call_id, {}).get("correctsActionId") for call_id in live_calls} - {None}
     # Archived inputs still settle outstanding jobs and bind resumed cursor pages.
     # Only transitions supported by a current receipt go back into the graph.
-    return [row for row in operations.values() if row["callId"] in live_calls
+    current = [row for row in operations.values() if row["callId"] in live_calls
             or (row.get("operationKind") == "write" and row.get("jobStatusReceipt") and (
                 row["state"] in {"executing", "readback_pending"} or row["jobStatusReceipt"].get("statusCallId") in live_calls
             ))
@@ -439,6 +451,9 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
             or (row["callId"] in prior_calls and row["state"] in {"done", "failed"})
             or row.get("actionId") in corrected_actions
             or any(row.get(key) in live_calls for key in ("jobId", "executionId", "checkpointId", "approvalId"))]
+    current_calls = {row["callId"] for row in current}
+    return current + [{key: row[key] for key in ("callId", "tool", "state", "nextAction")}
+                      for row in operations.values() if row["callId"] not in current_calls and _open_historical_next_action(row)]
 
 
 def legacy_handoff_operations(steps):
