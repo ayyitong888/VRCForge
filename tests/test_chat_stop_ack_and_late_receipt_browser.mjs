@@ -83,7 +83,7 @@ function Harness(){
  const activeDesktopActions=[{actionId:'desktop-b',sessionId:'other-session',clientTurnId:'peer'}];
  const stopObservedRuntimeTurn=(target,reason)=>window.observedStops.push({...target,reason});
  const cancelDesktopAction=id=>window.desktopStops.push(id);
- const selectedCompaction=false;
+ const compacting=false;
  const cancelCompaction=()=>{};
  ${stopHandler}
  const outcome=chats[0]?.items.find(i=>i.type==='error'||i.response?.continuationSource==='foreground_interrupted');
