@@ -33,7 +33,9 @@ class RuntimePlannerCompactor:
             if callable(record_usage):
                 record_usage(prompt, dict(usage))
         summarizer: Callable[[str], Any] | None = None
-        if not provider_requires_api_key(config.provider) or str(config.api_key or "").strip():
+        if not provider_requires_api_key(config.provider) or str(config.api_key or "").strip() or (
+            config.provider == "custom" and config.gateway.mode == "none"
+        ):
             def summarize(prompt: str) -> str:
                 nonlocal deadline_exceeded
                 try:

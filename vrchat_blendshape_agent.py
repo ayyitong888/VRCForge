@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.providers.gateway import Gateway, anthropic_auth, google_gateway_client, openai_auth
+
 import argparse
 import base64
 import json
@@ -150,6 +152,7 @@ class Settings:
     llm_api_type: str | None = None
     unity_project_path: str = ""
     chatgpt_fast_mode: bool = False
+    gateway: Gateway = Gateway()
 
 
 @dataclass
@@ -832,6 +835,7 @@ def load_settings(
     return Settings(
         llm_provider=llm_settings["provider"],
         llm_api_key=llm_settings["api_key"],
+        gateway=llm_settings.get("gateway", Gateway()),
         llm_base_url=llm_settings["base_url"],
         llm_model=llm_settings["model"],
         llm_api_key_env=llm_settings["api_key_env"],
@@ -871,6 +875,11 @@ def build_llm_settings(
     defaults = get_provider_defaults(provider)
     if provider == "vertexai":
         api_key_env = api_key = ""
+    elif provider == "custom":
+        api_key_env = ""
+        source = override if "provider" in override else llm_settings
+        gateway = Gateway.parse(source.get("gateway"))
+        api_key = "" if gateway.mode == "none" else str(source.get("api_key") or "").strip()
     elif provider == "chatgpt":
         api_key_env = ""
         api_key = str(override.get("api_key") or llm_settings.get("api_key") or "").strip()
@@ -909,6 +918,7 @@ def build_llm_settings(
     return {
         "provider": provider,
         "api_key_env": api_key_env,
+        **({"gateway": gateway} if provider == "custom" else {}),
         "api_key": api_key,
         "base_url": normalize_base_url(base_url_value, provider, defaults["base_url"]),
         "model": model,
@@ -1658,7 +1668,9 @@ def create_blendshape_plan(
     reference_image_paths: Sequence[str | Path] | None = None,
     reference_image_labels: Sequence[str] | None = None,
 ) -> BlendshapePlan:
-    if provider_requires_api_key(settings.llm_provider) and not settings.llm_api_key:
+    if provider_requires_api_key(settings.llm_provider) and not settings.llm_api_key and not (
+        settings.llm_provider == "custom" and settings.gateway.mode == "none"
+    ):
         provider_name = provider_display_name(settings.llm_provider)
         raise RuntimeError(
             f"{provider_name} API key is empty. Set {settings.llm_api_key_env} or use --plan-json for a local MVP run."
@@ -1699,7 +1711,9 @@ def create_material_tuning_plan(
     reference_image_paths: Sequence[str | Path] | None = None,
     reference_image_labels: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    if provider_requires_api_key(settings.llm_provider) and not settings.llm_api_key:
+    if provider_requires_api_key(settings.llm_provider) and not settings.llm_api_key and not (
+        settings.llm_provider == "custom" and settings.gateway.mode == "none"
+    ):
         provider_name = provider_display_name(settings.llm_provider)
         raise RuntimeError(
             f"{provider_name} API key is empty. Save a provider config before generating a shader tuning plan."
@@ -2157,6 +2171,7 @@ def request_responses_plan_with_metadata(
             api_key=settings.llm_api_key,
             base_url=settings.llm_base_url,
             client_factory=client_factory,
+            **({"gateway": settings.gateway} if provider == "custom" else {}),
             **(
                 {"session_id": session_id, "native_turn_state": native_turn_state,
                  **({"fast_mode": True} if settings.chatgpt_fast_mode else {})}
@@ -2236,6 +2251,7 @@ def request_responses_plan_with_metadata(
         api_key=settings.llm_api_key,
         base_url=settings.llm_base_url,
         client_factory=client_factory,
+        **({"gateway": settings.gateway} if provider == "custom" else {}),
         **(retry_kwargs | _openrouter_transport_kwargs(settings)),
     )
     response = adapter.send_request(
@@ -2448,8 +2464,10 @@ def request_gemini_plan_with_metadata(
     if normalize_provider_name(settings.llm_provider) == "custom":
         if genai_types is None:
             raise RuntimeError("The installed google-genai package does not expose custom endpoint options.")
-        client_kwargs["http_options"] = genai_types.HttpOptions(**custom_gemini_http_options(settings.llm_base_url))
-    client = genai.Client(**client_kwargs)
+        options = genai_types.HttpOptions(**custom_gemini_http_options(settings.llm_base_url))
+        client = google_gateway_client(settings.llm_api_key, options, settings.gateway)
+    else:
+        client = genai.Client(**client_kwargs)
     watcher_stop, watcher = _start_provider_cancel_watcher(client, cancel_event, name="vrcforge-gemini-cancel")
     try:
         if cancel_event is not None and cancel_event.is_set():
@@ -3172,8 +3190,9 @@ def request_openai_compatible_plan_with_metadata(
     http_client = httpx.Client(follow_redirects=False, timeout=_httpx_timeout(httpx))
     retry_kwargs = _llm_sdk_retry_kwargs(settings)
     retry_kwargs.update(_openrouter_transport_kwargs(settings))
+    gateway = settings.gateway if settings.llm_provider == "custom" else None
     client = OpenAI(
-        api_key=settings.llm_api_key or "ollama",
+        **openai_auth(gateway, http_client, settings.llm_api_key if gateway else settings.llm_api_key or "ollama"),
         base_url=settings.llm_base_url,
         http_client=http_client,
         **retry_kwargs,
@@ -3439,7 +3458,7 @@ def request_anthropic_plan_with_metadata(
 
     http_client = httpx.Client(follow_redirects=False)
     client_kwargs: dict[str, Any] = {
-        "api_key": settings.llm_api_key,
+        **anthropic_auth(settings.gateway if settings.llm_provider == "custom" else None, http_client, settings.llm_api_key),
         "http_client": http_client,
         **_llm_sdk_retry_kwargs(settings),
     }

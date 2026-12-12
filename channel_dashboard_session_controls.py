@@ -1,5 +1,7 @@
 """Dashboard composition callbacks for channel session controls."""
 from __future__ import annotations
+
+from backend.providers.gateway import gateway_args
 import asyncio
 from dataclasses import replace
 from typing import Any
@@ -86,7 +88,8 @@ async def compact_chat(*, chat: dict[str, Any], project_root: str, instructions:
     resolved = configuration.resolve_session_config(provider=provider, model=model)
     effective = replace(settings, llm_provider=resolved.provider, llm_api_key=resolved.api_key,
                         llm_base_url=resolved.base_url, llm_model=resolved.model,
-                        llm_api_type=resolved.api_type, gemini_thinking_level=resolved.thinking_level)
+                        llm_api_type=resolved.api_type, gemini_thinking_level=resolved.thinking_level,
+                        **gateway_args(resolved))
     history = ChannelRuntimeAdapter._runtime_history(chat.get("items") or [])
     if any(isinstance(item, dict) and item.get("type") == "user" and item.get("attachments")
            for item in chat.get("items") or []):
@@ -95,7 +98,9 @@ async def compact_chat(*, chat: dict[str, Any], project_root: str, instructions:
         history.append({"role": "user", "text": instructions.strip()})
     if not history:
         return {"ok": False, "reason": "no_content"}
-    if provider_requires_key(provider) and not str(effective.llm_api_key or "").strip():
+    if provider_requires_key(provider) and not str(effective.llm_api_key or "").strip() and not (
+        provider == "custom" and effective.gateway.mode == "none"
+    ):
         return {"ok": False, "reason": "provider_not_configured"}
     result = await asyncio.to_thread(compact_context, history,
         summarizer=lambda prompt: request_plan(effective, prompt), trigger="manual",

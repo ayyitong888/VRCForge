@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from backend.providers.gateway import anthropic_auth, google_gateway_client, openai_auth
+
 import asyncio
 import json
 import os
@@ -134,6 +136,7 @@ async def request_prediction_text(
     trust_env = not local_model
     certificate_environment = (os.getenv("SSL_CERT_FILE"), os.getenv("SSL_CERT_DIR")) if trust_env else ()
     ssl_context = _prediction_ssl_context(trust_env, certificate_environment)
+    gateway = config.gateway if config.provider == "custom" else None
     async with httpx.AsyncClient(
         timeout=PREDICTION_TIMEOUT, follow_redirects=False, trust_env=trust_env, verify=ssl_context,
     ) as transport:
@@ -152,7 +155,8 @@ async def request_prediction_text(
                 from backend.providers.vertex_account import vertex_client
                 client = vertex_client(project, location, http_options=options)
             else:
-                client = genai.Client(api_key=config.api_key, http_options=options)
+                client = (google_gateway_client(config.api_key, options, gateway) if gateway else
+                          genai.Client(api_key=config.api_key, http_options=options))
             try:
                 generation = build_gemini_generate_config(settings, types)
                 result = await client.aio.models.generate_content(model=config.model, contents=prompt, config=generation)
@@ -168,7 +172,7 @@ async def request_prediction_text(
             # Manual thinking is only enabled for an explicit prediction effort.
             if config.provider == "anthropic" and not explicit_reasoning:
                 payload.pop("thinking", None)
-            client = AsyncAnthropic(api_key=config.api_key, base_url=base_url, http_client=transport, max_retries=0)
+            client = AsyncAnthropic(**anthropic_auth(gateway, transport, config.api_key), base_url=base_url, http_client=transport, max_retries=0)
             result = await client.messages.create(**payload, stream=False)
             return "".join(item.text for item in result.content if item.type == "text") if result.stop_reason == "end_turn" else ""
 
@@ -185,7 +189,7 @@ async def request_prediction_text(
             # Model generation itself always runs on the cancellable transport.
             credential = await asyncio.to_thread(get_chatgpt_auth_service().access_token, credential)
         client = AsyncOpenAI(
-            api_key=credential or "ollama",
+            **openai_auth(gateway, transport, credential if gateway else credential or "ollama"),
             base_url=endpoint_for_protocol(config.base_url, protocol, provider="custom")
             if config.provider == "custom" else config.base_url or None,
             http_client=transport, max_retries=0,

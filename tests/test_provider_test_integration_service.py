@@ -440,17 +440,17 @@ def test_probe_runner_custom_site_routes_each_explicit_protocol_without_silent_c
             return SimpleNamespace(text="responses")
 
     sdk = ProviderProbeSdkPorts(
-        responses_adapter=lambda _key, url: FakeResponses(),
+        responses_adapter=lambda _key, url, *, gateway: FakeResponses(),
         google_client=lambda config, _location: (
             observed.append(("generate_content", config.base_url))
             or SimpleNamespace(models=SimpleNamespace(generate_content=lambda **_kwargs: SimpleNamespace(text="google")))
         ),
         google_types=lambda: "types",
-        anthropic_client=lambda _key, url: (
+        anthropic_client=lambda _key, url, *, gateway: (
             observed.append(("messages", url))
             or SimpleNamespace(messages=SimpleNamespace(create=lambda **_kwargs: SimpleNamespace(content=[SimpleNamespace(text="messages")])))
         ),
-        openai_client=lambda _key, url, _timeout: (
+        openai_client=lambda _key, url, _timeout, *, gateway: (
             observed.append(("chat_completions", str(url)))
             or SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kwargs: SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="chat"))]))))
         ),

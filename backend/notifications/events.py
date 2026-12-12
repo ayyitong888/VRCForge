@@ -7,6 +7,11 @@ from backend.common.values import utc_now_iso
 
 
 def build_event_message(event_type: str, payload: Any) -> dict[str, Any]:
+    if event_type == "config" and isinstance(payload, dict):
+        payload = dict(payload)
+        for section in ("apiConfig", "visionConfig"):
+            if isinstance(payload.get(section), dict):
+                payload[section] = {k: v for k, v in payload[section].items() if k != "api_key"}
     return {"type": event_type, "payload": payload, "timestamp": utc_now_iso()}
 
 

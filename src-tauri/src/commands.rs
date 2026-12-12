@@ -26,6 +26,27 @@ use tauri::{
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DesktopGatewayAuthMode {
+    Default,
+    None,
+    Bearer,
+    ApiKey,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct DesktopGatewayHeader {
+    name: String,
+    value: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct DesktopGatewayConfig {
+    mode: DesktopGatewayAuthMode,
+    headers: Vec<DesktopGatewayHeader>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopRuntimeSnapshotRequest {
@@ -46,6 +67,8 @@ pub(crate) struct DesktopProviderConfigRequest {
     model: Option<String>,
     #[serde(default, alias = "apiType")]
     api_type: Option<String>,
+    #[serde(default)]
+    gateway: Option<DesktopGatewayConfig>,
     #[serde(default, alias = "thinkingLevel")]
     thinking_level: Option<String>,
     #[serde(default, alias = "contextWindow")]
@@ -95,6 +118,8 @@ pub(crate) struct DesktopVisionConfigRequest {
     model: Option<String>,
     #[serde(default, alias = "apiType")]
     api_type: Option<String>,
+    #[serde(default)]
+    gateway: Option<DesktopGatewayConfig>,
     enabled: bool,
     #[serde(default, alias = "timeoutMs")]
     timeout_ms: Option<u64>,
@@ -106,16 +131,26 @@ fn custom_provider_protocol_survives_desktop_requests() {
         let payload = serde_json::json!({
             "provider": "custom", "api_type": protocol, "enabled": true,
             "base_url": "http://127.0.0.1:9999/gateway/v1", "model": "team/vision",
+            "gateway": {"mode": "api_key", "headers": [{"name": "X-Team", "value": "fixture-secret"}]},
             "capability": "text"
         });
         let main: DesktopProviderConfigRequest = serde_json::from_value(payload.clone()).unwrap();
         let probe: DesktopProviderTestRequest = serde_json::from_value(payload.clone()).unwrap();
-        let vision: DesktopVisionConfigRequest = serde_json::from_value(payload).unwrap();
+        let vision: DesktopVisionConfigRequest = serde_json::from_value(payload.clone()).unwrap();
         assert_eq!(main.api_type.as_deref(), Some(protocol));
         assert_eq!(probe.api_type, main.api_type);
         assert_eq!(vision.api_type, main.api_type);
         assert_eq!(vision.base_url, main.base_url);
         assert_eq!(vision.model, main.model);
+        assert!(matches!(main.gateway.as_ref().unwrap().mode, DesktopGatewayAuthMode::ApiKey));
+        assert_eq!(main.gateway.as_ref().unwrap().headers[0].name, "X-Team");
+        assert_eq!(main.gateway.as_ref().unwrap().headers[0].value, "fixture-secret");
+        let serialized = serde_json::to_value(main.gateway.as_ref().unwrap()).unwrap();
+        assert_eq!(serialized, payload["gateway"]);
+        let probe_json = serde_json::to_value(probe.gateway.as_ref().unwrap()).unwrap();
+        let vision_json = serde_json::to_value(vision.gateway.as_ref().unwrap()).unwrap();
+        assert_eq!(probe_json, serialized);
+        assert_eq!(vision_json, serialized);
     }
 }
 
@@ -129,6 +164,8 @@ pub(crate) struct DesktopProviderTestRequest {
     model: Option<String>,
     #[serde(default, alias = "apiType")]
     api_type: Option<String>,
+    #[serde(default)]
+    gateway: Option<DesktopGatewayConfig>,
     #[serde(default, alias = "thinkingLevel")]
     thinking_level: Option<String>,
     capability: String,
@@ -705,6 +742,9 @@ pub async fn update_api_config(
             request.base_url,
             request.model,
             request.api_type,
+            request
+                .gateway
+                .map(|gateway| serde_json::to_value(gateway).expect("gateway config serializes")),
         );
         if let serde_json::Value::Object(object) = &mut body {
             if let Some(thinking_level) = request.thinking_level {
@@ -782,6 +822,9 @@ pub async fn update_vision_config(
             request.base_url,
             request.model,
             request.api_type,
+            request
+                .gateway
+                .map(|gateway| serde_json::to_value(gateway).expect("gateway config serializes")),
         );
         if let serde_json::Value::Object(object) = &mut body {
             object.insert(
@@ -818,6 +861,9 @@ pub async fn fetch_provider_models(
                     request.base_url,
                     request.model,
                     request.api_type,
+                    request
+                        .gateway
+                        .map(|gateway| serde_json::to_value(gateway).expect("gateway config serializes")),
                 )),
                 request.timeout_ms,
             ),
@@ -898,6 +944,9 @@ pub async fn test_provider_capability(
             request.base_url,
             request.model,
             request.api_type,
+            request
+                .gateway
+                .map(|gateway| serde_json::to_value(gateway).expect("gateway config serializes")),
         );
         if let serde_json::Value::Object(object) = &mut body {
             object.insert(

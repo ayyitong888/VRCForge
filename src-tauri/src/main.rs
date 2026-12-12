@@ -1087,12 +1087,13 @@ mod tests {
             Some("https://example.test".to_string()),
             Some("model-a".to_string()),
             None,
+            None,
         );
         assert!(without_key.get("api_key").is_none());
         assert!(without_key.get("api_type").is_none());
 
         let with_blank_key =
-            provider_config_body("gemini".to_string(), Some(String::new()), None, None, None);
+            provider_config_body("gemini".to_string(), Some(String::new()), None, None, None, None);
         assert_eq!(
             with_blank_key
                 .get("api_key")
@@ -1106,6 +1107,7 @@ mod tests {
             None,
             Some("deepseek-v4-flash".to_string()),
             Some("responses".to_string()),
+            None,
         );
         assert_eq!(with_api_type["api_type"], "responses");
     }

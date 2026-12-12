@@ -131,6 +131,7 @@ def _fallback_settings(
     return Settings(
         llm_provider=str(llm.get("provider") or DEFAULT_LLM_PROVIDER),
         llm_api_key=str(llm.get("api_key") or ""),
+        **({"gateway": llm["gateway"], "llm_api_type": llm.get("api_type")} if "gateway" in llm else {}),
         llm_base_url=str(llm.get("base_url") or ""),
         llm_model=str(llm.get("model") or ""),
         llm_api_key_env=str(llm.get("api_key_env") or ""),

@@ -26,7 +26,9 @@ class McpSelection:
         """Call the configured provider once without entering the runtime execution loop."""
 
         config = self.configuration.current_api_config()
-        if provider_requires_api_key(config.provider) and not config.api_key:
+        if provider_requires_api_key(config.provider) and not config.api_key and not (
+            config.provider == "custom" and config.gateway.mode == "none"
+        ):
             raise RuntimeError("LLM API key is not configured for selection acceptance.")
         provider, model, config_digest, resolved_api_type = scoped_catalog.mcp_trigger_selection_config_binding(config)
         result = plan_mcp_tool_selection(

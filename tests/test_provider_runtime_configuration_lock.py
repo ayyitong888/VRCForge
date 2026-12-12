@@ -38,7 +38,7 @@ def test_reasoning_save_keeps_current_production_turn_snapshot(monkeypatch, tmp_
     from types import SimpleNamespace
     owner, _ = setup_owner(tmp_path)
     monkeypatch.setattr(composition, "PROVIDER_CONFIGURATION", owner)
-    monkeypatch.setattr(composition, "PROVIDER_MODEL_CATALOG", SimpleNamespace(resolve_context_limit=lambda _: 1024))
+    monkeypatch.setattr(composition, "PROVIDER_MODEL_CATALOG", SimpleNamespace(resolve_context_limit=lambda _, *, discover: 1024))
     binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     with binding.bind({}):
         original = binding.current_config()

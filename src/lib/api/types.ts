@@ -147,6 +147,7 @@ export type ProviderApiType = "auto" | "chat_completions" | "responses" | "gener
 export type ProviderCapabilityKey = "text" | "structured_json" | "vision" | "reasoning" | "tools";
 
 export type ApiConfig = {
+  gateway?: ProviderGatewayConfig;
   vertexAccount?: import("../vertex-account").VertexAccount;
   runtimeLocked?: boolean;
   savedProviderBaseUrls?: Record<string, string>;
@@ -187,6 +188,7 @@ export type ApiConfig = {
 };
 
 export type VisionConfig = {
+  gateway?: ProviderGatewayConfig;
   api_type?: ProviderApiType;
   provider: string;
   providerLabel?: string;
@@ -198,6 +200,11 @@ export type VisionConfig = {
   enabled: boolean;
   configured: boolean;
   apiKeyRequired: boolean;
+};
+
+export type ProviderGatewayConfig = {
+  mode: "default" | "none" | "bearer" | "api_key";
+  headers: Array<{ name: string; value: string }>;
 };
 
 export type ProviderModelInfo = {

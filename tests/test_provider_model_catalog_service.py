@@ -57,7 +57,7 @@ def _service(
             ),
         ),
         ProviderModelCatalogSdkPorts(
-            openai_client=lambda key, url, timeout: (
+            openai_client=lambda key, url, timeout, *, gateway=None: (
                 observed.append(("openai", key, url, timeout))
                 or (_failing_client(openai_error) if openai_error else _client(fake_response))
             ),
@@ -70,10 +70,10 @@ def _service(
             anthropic_client=lambda key: (
                 observed.append(("anthropic", key)) or _client(fake_response)
             ),
-            custom_google_client=lambda key, options: (
+            custom_google_client=lambda key, options, *, gateway=None: (
                 observed.append(("custom_google", key, options)) or _client(fake_response)
             ),
-            custom_anthropic_client=lambda key, url: (
+            custom_anthropic_client=lambda key, url, *, gateway=None: (
                 observed.append(("custom_anthropic", key, url)) or _client(fake_response)
             ),
         ),

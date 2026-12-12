@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from backend.providers.configuration import dashboard_profile
+
 import asyncio
 import copy
 import json
@@ -850,7 +852,7 @@ class WorkspaceSnapshots:
         else:
             status = readiness.CURRENT_UNITY_STATUS
         health = self.build_full_health_payload()
-        api_config = self.providers.serialize_api_config(include_secret=include_secret)
+        api_config = dashboard_profile(self.providers.serialize_api_config(include_secret=include_secret))
         if not include_secret:
             health_api_config = health.get("apiConfig")
             if isinstance(health_api_config, dict):

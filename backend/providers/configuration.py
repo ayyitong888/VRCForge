@@ -18,11 +18,20 @@ from vrchat_blendshape_agent import (
 )
 
 
+def dashboard_profile(profile: dict[str, Any]) -> dict[str, Any]:
+    """The legacy dashboard accepts raw provider keys, but Custom secrets stay server-side."""
+    if profile.get("provider") == "custom":
+        profile.pop("api_key", None)
+        for header in profile.get("gateway", {}).get("headers", []):
+            header["value"] = ""
+    return profile
+
+
 def configuration_payload(configuration: ProviderConfigurationService) -> dict[str, Any]:
     return {
         "configPath": str(configuration.config_path),
-        "apiConfig": configuration.serialize_api_config(include_secret=True),
-        "visionConfig": configuration.serialize_vision_config(include_secret=True),
+        "apiConfig": dashboard_profile(configuration.serialize_api_config(include_secret=True)),
+        "visionConfig": dashboard_profile(configuration.serialize_vision_config(include_secret=True)),
         "effective": configuration.build_effective_model_summary(),
     }
 

@@ -1132,6 +1132,7 @@ pub(crate) fn provider_config_body(
     base_url: Option<String>,
     model: Option<String>,
     api_type: Option<String>,
+    gateway: Option<serde_json::Value>,
 ) -> serde_json::Value {
     let mut body = serde_json::Map::new();
     body.insert("provider".to_string(), serde_json::Value::String(provider));
@@ -1148,6 +1149,9 @@ pub(crate) fn provider_config_body(
     );
     if let Some(api_type) = api_type {
         body.insert("api_type".to_string(), serde_json::Value::String(api_type));
+    }
+    if let Some(gateway) = gateway {
+        body.insert("gateway".to_string(), gateway);
     }
     serde_json::Value::Object(body)
 }

@@ -7,6 +7,8 @@ credential, and never executes a returned tool call.
 
 from __future__ import annotations
 
+from backend.providers.gateway import Gateway, openai_auth
+
 import json
 import threading
 from dataclasses import dataclass, field
@@ -171,8 +173,9 @@ class _ResponsesRequestBase:
 
     def __init__(
         self, *, api_key: str, base_url: str, client_factory: Callable[..., Any] | None = None,
-        max_retries: int | None = None,
+        max_retries: int | None = None, gateway: Gateway | None = None,
     ) -> None:
+        self._gateway = gateway
         self._api_key = validate_provider_api_key(api_key)
         self._base_url = str(base_url or "").rstrip("/")
         if not self._base_url:
@@ -204,6 +207,7 @@ class _ResponsesRequestBase:
             follow_redirects=False,
             timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0),
         )
+        kwargs.update(openai_auth(self._gateway, kwargs["http_client"], self._api_key))
         return OpenAI(**kwargs)
 
     def _empty_completion_error(self) -> str:

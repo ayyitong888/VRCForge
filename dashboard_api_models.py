@@ -109,6 +109,7 @@ class ApiConfigRequest(BaseModel):
     # ``None`` means an on-disk/request legacy configuration: preserve its
     # provider's historical transport instead of treating it as new ``auto``.
     api_type: str | None = None
+    gateway: dict[str, Any] | None = None
     # Model-aware reasoning variant; empty means provider default/no override.
     thinking_level: str = ""
     # Legacy configuration field. Omission keeps the per-model setting.
@@ -144,6 +145,7 @@ class VisionConfigRequest(BaseModel):
     base_url: str | None = None
     model: str | None = None
     api_type: str | None = None
+    gateway: dict[str, Any] | None = None
     enabled: bool = True
 
 

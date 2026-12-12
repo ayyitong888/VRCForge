@@ -1,5 +1,5 @@
 import { ApiError, hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
-import type { AdvancedSettingsState, ApiConfig, AppBootstrap, AppHealth, AppSessionHandshake, DeveloperOptionsChallenge, DiagnosticLogLevel, DiagnosticsStatus, DoctorFixMode, DoctorFixResult, DoctorReport, PermissionState, ProjectSelectionState, ProjectSnapshot, ProviderApiType, ProviderCapabilityKey, ProviderModelInfo, ScopedUnityReadiness, SupportBundlePreview, SupportBundleResult, SupportFeedbackPreview, UnityMcpRepairResult, UnityReadinessRefresh, VisionConfig, WorkspaceDiffSummary } from "./types";
+import type { AdvancedSettingsState, ApiConfig, AppBootstrap, AppHealth, AppSessionHandshake, DeveloperOptionsChallenge, DiagnosticLogLevel, DiagnosticsStatus, DoctorFixMode, DoctorFixResult, DoctorReport, PermissionState, ProjectSelectionState, ProjectSnapshot, ProviderApiType, ProviderCapabilityKey, ProviderGatewayConfig, ProviderModelInfo, ScopedUnityReadiness, SupportBundlePreview, SupportBundleResult, SupportFeedbackPreview, UnityMcpRepairResult, UnityReadinessRefresh, VisionConfig, WorkspaceDiffSummary } from "./types";
 
 export async function fetchBootstrap(
   endpoint: string,
@@ -326,7 +326,7 @@ export async function updateAdvancedSettings(
 
 export async function updateApiConfig(
   endpoint: string,
-  config: { provider: string; api_key: string; base_url?: string; model?: string; api_type?: ProviderApiType; thinking_level?: string },
+  config: { provider: string; api_key: string; base_url?: string; model?: string; api_type?: ProviderApiType; thinking_level?: string; gateway?: ProviderGatewayConfig },
 ) {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<{ ok?: boolean; apiConfig: ApiConfig; visionConfig?: VisionConfig }>("update_api_config", {
@@ -374,7 +374,7 @@ export function updateModelContextWindow(endpoint: string, provider: string, mod
 
 export async function updateVisionConfig(
   endpoint: string,
-  config: { provider: string; api_key: string; base_url?: string; model?: string; api_type?: ProviderApiType; enabled: boolean },
+  config: { provider: string; api_key: string; base_url?: string; model?: string; api_type?: ProviderApiType; enabled: boolean; gateway?: ProviderGatewayConfig },
 ) {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<{ ok?: boolean; apiConfig: ApiConfig; visionConfig: VisionConfig }>("update_vision_config", {
@@ -446,7 +446,7 @@ export type ProviderReasoningVariants = {
 
 export async function fetchProviderModels(
   endpoint: string,
-  config: { provider: string; api_key?: string; base_url?: string; model?: string; api_type?: ProviderApiType },
+  config: { provider: string; api_key?: string; base_url?: string; model?: string; api_type?: ProviderApiType; gateway?: ProviderGatewayConfig },
 ): Promise<ProviderModelList> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<ProviderModelList>("fetch_provider_models", {
@@ -479,7 +479,7 @@ export async function fetchReasoningVariants(
 
 export async function testProviderCapability(
   endpoint: string,
-  request: { provider: string; api_key?: string; base_url?: string; model?: string; api_type?: ProviderApiType; thinking_level?: string; capability: "text" | "structured" | "vision" },
+  request: { provider: string; api_key?: string; base_url?: string; model?: string; api_type?: ProviderApiType; thinking_level?: string; capability: "text" | "structured" | "vision"; gateway?: ProviderGatewayConfig },
 ): Promise<ProviderTestResult> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<ProviderTestResult>("test_provider_capability", {

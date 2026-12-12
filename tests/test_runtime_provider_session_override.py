@@ -19,7 +19,7 @@ from tests.test_provider_configuration_service import _owner
 
 @pytest.fixture(autouse=True)
 def offline_model_capacity(monkeypatch):
-    monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda config: None)
+    monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda config, *, discover: None)
 
 
 def configured_owner(tmp_path):

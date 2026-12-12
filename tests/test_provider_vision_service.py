@@ -756,7 +756,9 @@ def test_custom_generate_content_uses_google_sdk_http_options_for_gateway_prefix
     assert calls["api_key"] == "generated-fake-key"
     assert options.base_url == "https://gateway.example/prefix"
     assert options.api_version == "v1beta"
+    hooks = options.client_args.pop("event_hooks")
     assert options.client_args == {"follow_redirects": False}
+    assert len(hooks["request"]) == len(hooks["response"]) == 1
 
 
 def test_dashboard_composes_typed_provider_vision_without_root_facades() -> None:

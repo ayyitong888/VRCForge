@@ -3,6 +3,10 @@
 from backend.host.settings import configure_paths
 import json
 from contextlib import contextmanager
+from dataclasses import replace
+
+import pytest
+from backend.providers.gateway import Gateway
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import RLock, Thread
 from typing import Iterator
@@ -101,6 +105,7 @@ def _planner_loopback(
                 {
                     "path": self.path,
                     "authorization": self.headers.get("Authorization", ""),
+                    "gateway_team": self.headers.get("X-Team", ""),
                     "body": json.loads(raw.decode("utf-8")),
                 }
             )
@@ -167,6 +172,7 @@ def _provider_protocol_loopback(api_type: str, responses: list[dict[str, object]
             records.append({
                 "path": self.path,
                 "authorization": self.headers.get("Authorization", ""),
+                "gateway_team": self.headers.get("X-Team", ""),
                 "x_api_key": self.headers.get("x-api-key", ""),
                 "anthropic_version": self.headers.get("anthropic-version", ""),
                 "x_goog_api_key": self.headers.get("x-goog-api-key", ""),
@@ -323,12 +329,16 @@ def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path)
     assert "fixture-loop-key" not in json.dumps(result)
 
 
-def test_custom_auto_chat_negotiates_on_saved_endpoint_without_catalog(tmp_path, monkeypatch):
+@pytest.mark.parametrize("anonymous", [False, True])
+def test_custom_auto_chat_negotiates_on_saved_endpoint_without_catalog(tmp_path, monkeypatch, anonymous):
     records = []
     # This gateway serves only Chat Completions. The first POST gets a 404.
     with _planner_loopback([{}, {"assistant_text": "Connected."}], records, native=True) as url:
         owner = _configured_service(tmp_path / "provider-config.json", url + "/chat/completions", "auto")
-        owner.save_api_config(owner.current_api_config())
+        config = owner.current_api_config()
+        if anonymous:
+            config = replace(config, api_key="", gateway=Gateway("none", (("x-team", "fixture-team"),)))
+        owner.save_api_config(config)
         owner.reload_from_disk()
         with _isolated_gateway(tmp_path) as gateway:
             monkeypatch.setattr(composition._RUNTIME_PLANNER_TURN, "configuration", owner)
@@ -338,7 +348,9 @@ def test_custom_auto_chat_negotiates_on_saved_endpoint_without_catalog(tmp_path,
             })
     assert [record["path"] for record in records] == ["/v1/responses", "/v1/chat/completions"]
     assert all(record["body"]["model"] == "loop-model" for record in records)
-    assert all(record["authorization"] == "Bearer fixture-loop-key" for record in records)
+    assert all(record["authorization"] == ("" if anonymous else "Bearer fixture-loop-key") for record in records)
+    assert all(record["gateway_team"] == ("fixture-team" if anonymous else "") for record in records)
+    assert "fixture-team" not in json.dumps(result)
     assert result["plan"]["nextStep"] == "done"
     assert result["plan"]["reply"] == "Connected."
 
@@ -365,7 +377,7 @@ def test_real_provider_protocol_failure_cannot_finish_as_success(tmp_path) -> No
     assert result["plan"]["nextStep"] in {"provider_failed", "tool_failed", "planner_failed"}
 
 
-def _run_non_chat_protocol_loop(tmp_path, api_type: str, protocol_name: str) -> tuple[dict[str, object], list[dict[str, object]]]:
+def _run_non_chat_protocol_loop(tmp_path, api_type: str, protocol_name: str, *, anonymous=False) -> tuple[dict[str, object], list[dict[str, object]]]:
     records: list[dict[str, object]] = []
     # Native callers must select a tool in the initial resident file block.
     responses = [
@@ -376,6 +388,10 @@ def _run_non_chat_protocol_loop(tmp_path, api_type: str, protocol_name: str) -> 
         operation = {"responses": "/responses", "messages": "/messages",
                      "generate_content": "/models/pasted:generateContent"}[api_type]
         configured_service = _configured_service(tmp_path / f"{api_type}-provider-config.json", base_url + operation, api_type)
+        if anonymous:
+            configured_service.save_api_config(replace(configured_service.current_api_config(), api_key="",
+                                                       gateway=Gateway("none", (("x-team", "fixture-team"),))))
+            configured_service.reload_from_disk()
 
         def execute_skill(_owner, tool, _params, agent_name=None, owner_id="", *, restored_absent_paths=(), read_scope=None):
             return {"ok": True, "tool": tool, "status": "executed", "result": {"ok": True, "marker": tool}, "outcome": {"status": "ok", "summary": tool + " completed", "verification": {"state": "not_required", "checks": []}}}
@@ -437,3 +453,15 @@ def test_gemini_generate_content_protocol_loopback_supports_multiturn_finish(tmp
     assert result["contextUsage"]["cumulativeOutputTokens"] == 14
     assert result["contextUsage"]["cumulativeTotalTokens"] == 36
     assert "fixture-loop-key" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("protocol", ["responses", "messages", "generate_content"])
+def test_custom_anonymous_native_loop_keeps_only_explicit_headers(tmp_path, protocol):
+    result, records = _run_non_chat_protocol_loop(tmp_path, protocol, "Gateway", anonymous=True)
+    assert result["plan"]["reply"] == "Gateway loop finished."
+    assert len(records) == 2
+    for record in records:
+        assert record["gateway_team"] == "fixture-team"
+        assert not (record["authorization"] or record["x_api_key"] or record["x_goog_api_key"])
+        assert "key=" not in record["path"]
+    assert "fixture-team" not in json.dumps(result)

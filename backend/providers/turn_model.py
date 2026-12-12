@@ -585,7 +585,9 @@ class PreparedModel:
         if native_request is None and (refresh := getattr(self.turn, "refresh_request", None)):
             refresh()
         config = self.turn.current_config()
-        if provider_requires_api_key(config.provider) and not config.api_key:
+        if provider_requires_api_key(config.provider) and not config.api_key and not (
+            config.provider == "custom" and config.gateway.mode == "none"
+        ):
             raise PlannerProviderNotConfiguredError("LLM API key is not configured.")
         if self.scope.signals.cancelled():
             raise RuntimePlannerProviderCancelledError("Provider planning was cancelled before admission.")

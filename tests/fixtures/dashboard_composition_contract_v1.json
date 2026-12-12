@@ -11417,6 +11417,7 @@
             "api_key": {"type": "string", "title": "Api Key", "default": ""},
             "base_url": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Base Url"},
             "model": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Model"},
+            "gateway": {"anyOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}], "title": "Gateway"},
             "api_type": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Api Type"},
             "thinking_level": {"type": "string", "title": "Thinking Level", "default": ""},
             "context_window": {"anyOf": [{"type": "integer", "minimum": 0.0}, {"type": "null"}], "title": "Context Window"}
@@ -11430,6 +11431,7 @@
             "api_key": {"type": "string", "title": "Api Key", "default": ""},
             "base_url": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Base Url"},
             "model": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Model"},
+            "gateway": {"anyOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}], "title": "Gateway"},
             "api_type": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Api Type"},
             "thinking_level": {"type": "string", "title": "Thinking Level", "default": ""},
             "context_window": {"anyOf": [{"type": "integer", "minimum": 0.0}, {"type": "null"}], "title": "Context Window"}
@@ -12567,6 +12569,7 @@
             "api_key": {"type": "string", "title": "Api Key", "default": ""},
             "base_url": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Base Url"},
             "model": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Model"},
+            "gateway": {"anyOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}], "title": "Gateway"},
             "api_type": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Api Type"},
             "thinking_level": {"type": "string", "title": "Thinking Level", "default": ""},
             "context_window": {"anyOf": [{"type": "integer", "minimum": 0.0}, {"type": "null"}], "title": "Context Window"},
@@ -13482,6 +13485,7 @@
             "api_key": {"type": "string", "title": "Api Key", "default": ""},
             "base_url": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Base Url"},
             "model": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Model"},
+            "gateway": {"anyOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}], "title": "Gateway"},
             "api_type": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Api Type"},
             "enabled": {"type": "boolean", "title": "Enabled", "default": true}
           },

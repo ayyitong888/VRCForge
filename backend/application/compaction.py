@@ -1,6 +1,8 @@
 """Compact an active native session or a standalone desktop transcript."""
 from __future__ import annotations
 
+from backend.providers.gateway import gateway_args
+
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 import hashlib
@@ -79,9 +81,12 @@ class ManualCompaction:
                     config = self.turn.current_config()
                     settings = replace(settings, llm_provider=config.provider, llm_model=config.model,
                                        llm_api_key=config.api_key, llm_base_url=config.base_url,
-                                       llm_api_type=config.api_type, gemini_thinking_level=config.thinking_level)
+                                       llm_api_type=config.api_type, gemini_thinking_level=config.thinking_level,
+                                       **gateway_args(config))
                 summarizer: Callable[[str], Any] | None = None
-                if not provider_requires_api_key(settings.llm_provider) or str(settings.llm_api_key or "").strip():
+                if not provider_requires_api_key(settings.llm_provider) or str(settings.llm_api_key or "").strip() or (
+                    settings.llm_provider == "custom" and settings.gateway.mode == "none"
+                ):
                     def summarize(prompt: str) -> str:
                         try:
                             response = model_sdk.request_llm_plan_with_metadata(settings, prompt)

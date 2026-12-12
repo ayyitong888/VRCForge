@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
+from backend.providers.gateway import Gateway, gateway_args, openai_auth
+
 import json
 import logging
 import re
@@ -151,7 +152,7 @@ class ProviderModelCatalogService:
             models = get_chatgpt_auth_service().models(config.api_key)
         else:
             self._policy.validate_provider_api_key(config.api_key)
-            if self._policy.provider_requires_api_key(config.provider) and not config.api_key.strip():
+            if self._policy.provider_requires_api_key(config.provider) and config.gateway.mode != "none" and not config.api_key.strip():
                 raise RuntimeError(
                     f"{self._policy.provider_display_name(config.provider)} API key is empty. "
                     "Enter an API key before loading models."
@@ -267,7 +268,7 @@ class ProviderModelCatalogService:
 
     @staticmethod
     def _model_cache_key(config: ProviderApiConfig) -> tuple[str, str, str]:
-        credential_fingerprint = vertex_fingerprint() if config.provider == "vertexai" else hashlib.sha256(config.api_key.encode("utf-8")).hexdigest()
+        credential_fingerprint = vertex_fingerprint() if config.provider == "vertexai" else config.gateway.fingerprint(config.api_key)
         source = config.base_url.strip()
         if config.provider == "custom":
             source += "#" + (config.api_type or "chat_completions")
@@ -306,9 +307,9 @@ class ProviderModelCatalogService:
             )
         base_url = endpoint_for_protocol(config.base_url, config.api_type or "chat_completions", provider=config.provider)
         client = self._sdk.openai_client(
-            config.api_key or "ollama",
+            config.api_key if config.provider == "custom" else config.api_key or "ollama",
             base_url,
-            20.0,
+            20.0, **gateway_args(config),
         )
         try:
             response = client.models.list()
@@ -551,7 +552,7 @@ def default_provider_model_catalog_sdk_ports() -> ProviderModelCatalogSdkPorts:
     )
 
 
-def _default_openai_client(api_key: str, base_url: str, timeout: float) -> Any:
+def _default_openai_client(api_key: str, base_url: str, timeout: float, *, gateway: Gateway | None = None) -> Any:
     from provider_runtime_adapters import ensure_openai_resources_loaded
 
     ensure_openai_resources_loaded()
@@ -563,7 +564,8 @@ def _default_openai_client(api_key: str, base_url: str, timeout: float) -> Any:
             "listing is unavailable."
         ) from exc
     import httpx
-    return OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, http_client=httpx.Client(follow_redirects=False))
+    transport = httpx.Client(follow_redirects=False)
+    return OpenAI(**openai_auth(gateway, transport, api_key), base_url=base_url, timeout=timeout, http_client=transport)
 
 
 def _default_google_ai_studio_client(api_key: str) -> Any:

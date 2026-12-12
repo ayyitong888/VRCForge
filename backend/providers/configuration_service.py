@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
 from backend.providers.vertex_account import vertex_account_status, vertex_fingerprint
+from backend.providers.gateway import Gateway
+from backend.providers.credentials import provider_key_maps, request_gateway
 from provider_protocol_negotiation import require_explicit_provider_model
 
 
@@ -49,6 +51,7 @@ class ProviderApiConfigRequestPort(Protocol):
     api_type: str | None
     thinking_level: str
     context_window: int | None
+    gateway: dict[str, Any] | None
 
 
 class ProviderVisionConfigRequestPort(Protocol):
@@ -58,6 +61,7 @@ class ProviderVisionConfigRequestPort(Protocol):
     model: str | None
     api_type: str | None
     enabled: bool
+    gateway: dict[str, Any] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +74,7 @@ class ProviderApiConfig:
     thinking_level: str = ""
     context_window: int = 0
     chatgpt_fast_mode: bool = False
+    gateway: Gateway = Gateway()
 
     def native_binding(self) -> str:
         """Return the private replay binding for a native or negotiated route."""
@@ -80,7 +85,9 @@ class ProviderApiConfig:
             credential_fingerprint_field = "apiKeyFingerprint"
         else:
             return ""
-        key_fingerprint = vertex_fingerprint() if self.provider == "vertexai" else hashlib.sha256(self.api_key.encode("utf-8")).hexdigest()
+        key_fingerprint = (vertex_fingerprint() if self.provider == "vertexai" else
+                           self.gateway.fingerprint(self.api_key) if self.provider == "custom" else
+                           hashlib.sha256(self.api_key.encode("utf-8")).hexdigest())
         payload = {
             "provider": self.provider,
             "baseUrl": self.base_url,
@@ -102,6 +109,7 @@ class ProviderVisionConfig:
     model: str = ""
     enabled: bool = False
     api_type: str | None = None
+    gateway: Gateway = Gateway()
 
     @property
     def configured(self) -> bool:
@@ -176,13 +184,15 @@ class ProviderConfigurationService:
             if api_config is not None:
                 current = self.current_api_config()
                 if api_config.provider == current.provider:
-                    if (api_config.base_url, api_config.api_key) == (current.base_url, current.api_key):
+                    if (api_config.base_url, api_config.api_key, api_config.gateway) == (current.base_url, current.api_key, current.gateway):
                         return
                 else:
                     keys, vision_keys = self._load_provider_key_maps_locked()
                     endpoints = self._saved_api_endpoints_locked()
                     if api_config.provider not in endpoints and not (keys.get(api_config.provider) or vision_keys.get(api_config.provider)):
                         return
+                    if api_config.provider == "custom" and api_config.gateway != self._saved_gateway_locked():
+                        raise ProviderConfigurationBusyError("Finish or stop the active task before changing gateway credentials.")
                     if (api_config.provider in endpoints and api_config.base_url == endpoints[api_config.provider]
                             and api_config.api_key == (keys.get(api_config.provider) or vision_keys.get(api_config.provider) or "")):
                         return
@@ -309,7 +319,9 @@ class ProviderConfigurationService:
             with self._lock:
                 base_url = self._saved_api_endpoints_locked().get(selected_provider, self._policy.get_provider_defaults(selected_provider)["base_url"])
                 protocol = self._load_config_document_locked().get("custom_api_type") if selected_provider == "custom" else None
+                gateway = self._saved_gateway_locked() if selected_provider == "custom" else Gateway()
             request = ProviderApiConfig(api_type=protocol, provider=selected_provider, api_key="", base_url=base_url, model=selected_model,
+                                        gateway=gateway,
                                         thinking_level=current.thinking_level if thinking_level is not None else "")
         return self.resolve_api_request(request)
 
@@ -357,6 +369,9 @@ class ProviderConfigurationService:
                 api_key = str(section.get("api_key") or "").strip()
             else:
                 api_key = str(section.get("api_key") or settings.llm_api_key).strip()
+            gateway = Gateway.parse(section.get("gateway"), Gateway()) if provider == "custom" else Gateway()
+            if provider == "custom" and gateway.mode == "none":
+                api_key = ""
             base_url = self._policy.normalize_base_url(
                 section.get("base_url"),
                 provider,
@@ -384,6 +399,7 @@ class ProviderConfigurationService:
                 thinking_level=self._policy.normalize_reasoning_effort(raw_thinking_level),
                 chatgpt_fast_mode=provider == "chatgpt" and bool(api_key) and section.get("chatgpt_fast_mode") is True,
                 context_window=self._context_windows_locked(config_document).get(provider, {}).get(model, 0),
+                gateway=gateway,
             )
 
         try:
@@ -432,6 +448,7 @@ class ProviderConfigurationService:
                 model=model,
                 api_type=self._policy.normalize_provider_api_type(provider, model, vision_section.get("api_type"))[0]
                 if provider == "custom" else None,
+                gateway=Gateway.parse(vision_section.get("gateway"), Gateway()) if provider == "custom" else Gateway(),
                 # An existing vision profile must be explicitly enabled before
                 # it can receive image bytes; omitted legacy fields stay off.
                 enabled=bool(model and vision_section.get("enabled", False)),
@@ -481,9 +498,13 @@ class ProviderConfigurationService:
                     f"Reasoning variant '{raw_thinking_level}' is not supported by "
                     f"{provider}/{model}; supported: {supported_text}."
                 )
+        gateway = Gateway()
+        if provider == "custom":
+            with self._lock:
+                gateway = request_gateway(getattr(request, "gateway", None), base_url, saved_endpoint, self._saved_gateway_locked())
         return ProviderApiConfig(
             provider=provider,
-            api_key="" if provider == "vertexai" else self._validated_key(request.api_key),
+            api_key="" if provider == "vertexai" or gateway.mode == "none" else self._validated_key(request.api_key),
             base_url=base_url,
             model=model,
             api_type=requested_api_type,
@@ -492,6 +513,7 @@ class ProviderConfigurationService:
                 getattr(request, "context_window", 0),
                 strict=True,
             ),
+            gateway=gateway,
         )
 
     def normalize_vision_request(
@@ -509,18 +531,22 @@ class ProviderConfigurationService:
         if request.enabled and not model:
             raise ValueError("Choose a model before enabling the vision profile.")
         defaults = self._policy.get_provider_defaults(provider)
+        normalized_base_url = self._policy.normalize_base_url(request.base_url, provider, defaults["base_url"])
+        gateway = Gateway()
+        if provider == "custom":
+            with self._lock:
+                saved = self.current_vision_config()
+                gateway = request_gateway(getattr(request, "gateway", None), normalized_base_url,
+                                          saved.base_url if saved.provider == "custom" else None, saved.gateway)
         return ProviderVisionConfig(
             provider=provider,
-            api_key="" if provider == "vertexai" else self._validated_key(request.api_key),
-            base_url=self._policy.normalize_base_url(
-                request.base_url,
-                provider,
-                defaults["base_url"],
-            ),
+            api_key="" if provider == "vertexai" or gateway.mode == "none" else self._validated_key(request.api_key),
+            base_url=normalized_base_url,
             model=model,
             api_type=self._policy.normalize_provider_api_type(provider, model, request.api_type)[0]
             if provider == "custom" else None,
             enabled=bool(request.enabled),
+            gateway=gateway,
         )
 
     def resolve_api_request(
@@ -535,7 +561,7 @@ class ProviderConfigurationService:
         with self._lock:
             saved_endpoint = self._saved_api_endpoints_locked().get(provider)
         config = self.normalize_api_request(request, catalog_only=catalog_only, saved_endpoint=saved_endpoint)
-        if config.provider != "vertexai" and not config.api_key.strip():
+        if config.provider != "vertexai" and config.gateway.mode != "none" and not config.api_key.strip():
             with self._lock:
                 saved = self.current_api_config()
                 api_keys, vision_keys = self._load_provider_key_maps_locked()
@@ -587,7 +613,7 @@ class ProviderConfigurationService:
         """Normalize a Vision request with the same provider-key contract."""
 
         config = self.normalize_vision_request(request)
-        if config.provider and config.provider != "vertexai" and not config.api_key.strip():
+        if config.provider and config.provider != "vertexai" and config.gateway.mode != "none" and not config.api_key.strip():
             with self._lock:
                 saved = self.current_vision_config()
                 api_keys, vision_keys = self._load_provider_key_maps_locked()
@@ -606,6 +632,12 @@ class ProviderConfigurationService:
         self._policy.validate_provider_api_key(config.api_key)
         return config
 
+    def _saved_gateway_locked(self) -> Gateway:
+        current = self.current_api_config()
+        if current.provider == "custom":
+            return current.gateway
+        return Gateway.parse(self._load_config_document_locked().get("custom_gateway"))
+
     def _custom_vision_endpoint_locked(self) -> str | None:
         saved = self.current_vision_config()
         if saved.provider == "custom":
@@ -617,54 +649,7 @@ class ProviderConfigurationService:
         document: dict[str, Any] | None = None,
     ) -> tuple[dict[str, str], dict[str, str]]:
         config_document = document if document is not None else self._load_config_document_locked()
-        raw_provider_keys = config_document.get("provider_keys")
-        provider_keys = raw_provider_keys if isinstance(raw_provider_keys, dict) else {}
-
-        def normalized_map(value: Any) -> dict[str, str]:
-            result: dict[str, str] = {}
-            if not isinstance(value, dict):
-                return result
-            for raw_provider, raw_key in value.items():
-                if not isinstance(raw_key, str) or not raw_key.strip():
-                    continue
-                try:
-                    provider = self._policy.normalize_provider_name(str(raw_provider))
-                except (AttributeError, RuntimeError, TypeError, ValueError):
-                    continue
-                if provider:
-                    result[provider] = raw_key.strip()
-            return result
-
-        api_keys = normalized_map(provider_keys.get("api"))
-        vision_keys = normalized_map(provider_keys.get("vision"))
-
-        def merge_section(target: dict[str, str], value: Any) -> None:
-            if not isinstance(value, dict):
-                return
-            raw_provider = str(value.get("provider") or "").strip()
-            raw_key = str(value.get("api_key") or "").strip()
-            if not raw_provider or not raw_key:
-                return
-            try:
-                provider = self._policy.normalize_provider_name(raw_provider)
-            except (AttributeError, RuntimeError, TypeError, ValueError):
-                return
-            if provider:
-                target[provider] = raw_key
-
-        def merge_config(
-            target: dict[str, str],
-            config: ProviderApiConfig | ProviderVisionConfig | None,
-        ) -> None:
-            if config is not None and config.provider and config.api_key.strip():
-                target[config.provider] = config.api_key.strip()
-
-        # Legacy current-section credentials remain authoritative for their lane.
-        merge_section(api_keys, config_document.get("api"))
-        merge_section(vision_keys, config_document.get("vision"))
-        merge_config(api_keys, self._api_config)
-        merge_config(vision_keys, self._vision_config)
-        return api_keys, vision_keys
+        return provider_key_maps(config_document, self._api_config, self._vision_config, self._policy.normalize_provider_name)
 
     def _saved_key_providers(self) -> list[str]:
         with self._lock:
@@ -770,6 +755,10 @@ class ProviderConfigurationService:
             ):
                 if config.provider and config.api_key.strip():
                     target[config.provider] = config.api_key.strip()
+            if api.provider == "custom" and api.gateway.mode == "none":
+                api_keys.pop("custom", None)
+            if vision.provider == "custom" and vision.gateway.mode == "none":
+                vision_keys.pop("custom", None)
             if _clear_chatgpt_account_id:
                 for target in (api_keys, vision_keys):
                     if target.get("chatgpt") == _clear_chatgpt_account_id:
@@ -790,12 +779,15 @@ class ProviderConfigurationService:
                     "thinking_level": api.thinking_level,
                     "context_window": api.context_window,
                     **({"chatgpt_fast_mode": True} if api.chatgpt_fast_mode else {}),
+                    **({"gateway": api.gateway.document(public=False)} if api.provider == "custom" else {}),
                 },
                 "provider_keys": {
                     "api": api_keys,
                     "vision": vision_keys,
                 },
             }
+            if api.provider != "custom" and "custom" in endpoints:
+                payload["custom_gateway"] = self._saved_gateway_locked().document()
             custom_protocol = document.get("custom_api_type")
             for profile in (committed_api, api):
                 if profile.provider == "custom":
@@ -816,6 +808,7 @@ class ProviderConfigurationService:
                     "model": vision.model,
                     "enabled": vision.enabled,
                     **({"api_type": vision.api_type} if vision.api_type else {}),
+                    **({"gateway": vision.gateway.document(public=False)} if vision.provider == "custom" else {}),
                 }
             self._write_backup_if_needed_locked()
             self._persistence.atomic_write_json(self._persistence.config_path, payload)
@@ -853,8 +846,10 @@ class ProviderConfigurationService:
     def serialize_api_config(self, include_secret: bool, *, include_context_window: bool = True) -> dict[str, Any]:
         config = self.current_api_config()
         requires_key = self._policy.provider_requires_api_key(config.provider)
+        api_key_required = requires_key and not (config.provider == "custom" and config.gateway.mode == "none")
         vertex = vertex_account_status()
         credential_fingerprint = (vertex["credentialFingerprint"] if config.provider == "vertexai" else
+                                  config.gateway.fingerprint(config.api_key) if config.provider == "custom" else
                                   hashlib.sha256(config.api_key.encode("utf-8")).hexdigest() if config.api_key else "")
         return {
             "provider": config.provider,
@@ -862,6 +857,7 @@ class ProviderConfigurationService:
             "api_key": config.api_key if include_secret else self.mask_secret(config.api_key),
             "apiKeyPresent": bool(config.api_key),
             "credentialFingerprint": credential_fingerprint,
+            **({"gateway": config.gateway.document(public=not include_secret)} if config.provider == "custom" else {}),
             "vertexAccount": vertex,
             "base_url": config.base_url,
             "model": config.model,
@@ -871,8 +867,8 @@ class ProviderConfigurationService:
             **(self._context_window_projection(config) if include_context_window else {}),
             "usesBaseUrl": config.provider not in {"anthropic", "gemini"},
             "authHeader": self._policy.provider_auth_label(config.provider),
-            "apiKeyRequired": requires_key,
-            "configured": not requires_key or bool(config.api_key),
+            "apiKeyRequired": api_key_required,
+            "configured": not api_key_required or bool(config.api_key),
             "runtimeLocked": self.runtime_configuration_locked(),
             "savedProviderBaseUrls": self._saved_api_endpoints_locked(),
             "savedKeyProviders": self._saved_key_providers(),
@@ -892,10 +888,12 @@ class ProviderConfigurationService:
             "base_url": config.base_url,
             "model": config.model,
             "enabled": config.enabled,
+            **({"gateway": config.gateway.document(public=not include_secret)} if config.provider == "custom" else {}),
             **({"api_type": config.api_type} if config.api_type else {}),
             "configured": config.configured,
             "apiKeyRequired": (
                 self._policy.provider_requires_api_key(config.provider)
+                and not (config.provider == "custom" and config.gateway.mode == "none")
                 if config.provider
                 else False
             ),
@@ -926,7 +924,7 @@ class ProviderConfigurationService:
             "configuredContextWindow": context["contextWindow"],
             "contextWindow": context["effectiveContextWindow"],
             "authHeader": self._policy.provider_auth_label(config.provider),
-            "apiKeyRequired": self._policy.provider_requires_api_key(config.provider),
+            "apiKeyRequired": self._policy.provider_requires_api_key(config.provider) and config.gateway.mode != "none",
         }
 
     def _context_window_projection(self, config: ProviderApiConfig) -> dict[str, Any]:

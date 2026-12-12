@@ -9,6 +9,8 @@ image channel.
 
 from __future__ import annotations
 
+from backend.providers.gateway import Gateway, gateway_args, anthropic_auth, google_gateway_client, openai_auth
+
 import base64
 import binascii
 import re
@@ -67,6 +69,7 @@ class VisionModelConfig:
     base_url: str
     model: str
     api_type: str | None = field(default=None, kw_only=True)
+    gateway: Gateway = field(default=Gateway(), kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +140,7 @@ class ProviderVisionService:
         if profile.enabled and not profile.configured:
             return None, "", "The enabled vision profile is not configured; choose a provider and model or disable it."
         if profile.configured and profile.enabled:
-            if self._policy.provider_requires_api_key(profile.provider) and not profile.api_key.strip():
+            if self._policy.provider_requires_api_key(profile.provider) and profile.gateway.mode != "none" and not profile.api_key.strip():
                 return (
                     None,
                     "",
@@ -152,7 +155,7 @@ class ProviderVisionService:
                     api_key=profile.api_key,
                     base_url=profile.base_url,
                     model=profile.model,
-                    api_type=profile.api_type,
+                    api_type=profile.api_type, gateway=profile.gateway,
                 ),
                 "visionProfile",
                 "",
@@ -164,7 +167,7 @@ class ProviderVisionService:
             # provider owns the authoritative answer: always send the image
             # through its multimodal request channel and return any provider
             # rejection as the bounded visual-action failure.
-            if self._policy.provider_requires_api_key(main.provider) and not main.api_key.strip():
+            if self._policy.provider_requires_api_key(main.provider) and main.gateway.mode != "none" and not main.api_key.strip():
                 return (
                     None,
                     "",
@@ -414,7 +417,7 @@ class ProviderVisionSdkRunner:
         if config.provider == "custom":
             client = self._sdk.anthropic_client(
                 config.api_key,
-                endpoint_for_protocol(config.base_url, "messages", provider="custom"),
+                endpoint_for_protocol(config.base_url, "messages", provider="custom"), gateway=config.gateway,
             )
         else:
             client = self._sdk.anthropic_client(config.api_key)
@@ -460,7 +463,7 @@ class ProviderVisionSdkRunner:
         base_url = config.base_url or None
         if config.provider == "custom":
             base_url = endpoint_for_protocol(config.base_url, protocol, provider="custom")
-        client = self._sdk.openai_client(config.api_key or "ollama", base_url, 60.0)
+        client = self._sdk.openai_client(config.api_key if config.provider == "custom" else config.api_key or "ollama", base_url, 60.0, **gateway_args(config))
         if protocol == "responses":
             content = [{"type": "input_text", "text": prompt}, *[
                 {"type": "input_image", "image_url": f"data:{mime};base64,{payload}"}
@@ -523,9 +526,8 @@ def _default_google_client(
     if config.provider == "custom":
         from google.genai import types as genai_types
 
-        return genai.Client(
-            api_key=config.api_key,
-            http_options=genai_types.HttpOptions(**custom_gemini_http_options(config.base_url)),
+        return google_gateway_client(
+            config.api_key, genai_types.HttpOptions(**custom_gemini_http_options(config.base_url)), config.gateway,
         )
     return genai.Client(api_key=config.api_key)
 
@@ -538,18 +540,19 @@ def _default_google_part_from_bytes(data: bytes, mime_type: str) -> Any:
     return genai_types.Part.from_bytes(data=data, mime_type=mime_type)
 
 
-def _default_anthropic_client(api_key: str, base_url: str | None = None) -> Any:
+def _default_anthropic_client(api_key: str, base_url: str | None = None, *, gateway: Gateway | None = None) -> Any:
     try:
         import anthropic
     except ImportError as exc:
         raise RuntimeError("The anthropic package is not installed.") from exc
     if base_url:
         import httpx
-        return anthropic.Anthropic(api_key=api_key, base_url=base_url, http_client=httpx.Client(follow_redirects=False))
+        transport = httpx.Client(follow_redirects=False)
+        return anthropic.Anthropic(**anthropic_auth(gateway, transport, api_key), base_url=base_url, http_client=transport)
     return anthropic.Anthropic(api_key=api_key)
 
 
-def _default_openai_client(api_key: str, base_url: str | None, timeout: float) -> Any:
+def _default_openai_client(api_key: str, base_url: str | None, timeout: float, *, gateway: Gateway | None = None) -> Any:
     from provider_runtime_adapters import ensure_openai_resources_loaded
 
     ensure_openai_resources_loaded()
@@ -558,7 +561,8 @@ def _default_openai_client(api_key: str, base_url: str | None, timeout: float) -
     except ImportError as exc:
         raise RuntimeError("The openai package is not installed.") from exc
     import httpx
-    return OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, http_client=httpx.Client(follow_redirects=False))
+    transport = httpx.Client(follow_redirects=False)
+    return OpenAI(**openai_auth(gateway, transport, api_key), base_url=base_url, timeout=timeout, http_client=transport)
 
 
 def split_image_data_url(data_url: str) -> tuple[str, str]:

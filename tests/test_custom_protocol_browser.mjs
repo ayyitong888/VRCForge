@@ -8,6 +8,7 @@ const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright
 const saved = {
   provider: "custom", configured: true, apiKeyPresent: true, base_url: "http://127.0.0.1:9/gateway/v1",
   model: "fixture-model", api_type: "auto", resolvedApiType: "chat_completions",
+  gateway: { mode: "bearer", headers: [{ name: "X-Team", value: "" }] },
 };
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
@@ -65,8 +66,9 @@ const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const payload = JSON.parse(raw);
-    writes.push(payload);
+    writes.push(JSON.parse(JSON.stringify(payload)));
     Object.assign(saved, payload, { resolvedApiType: payload.api_type });
+    if (saved.gateway) saved.gateway.headers = saved.gateway.headers.map(({ name }) => ({ name, value: "" }));
     sendJson(res, { ok: true });
   } else if (url.pathname === "/api/app/provider/reasoning-variants") {
     sendJson(res, { variants: [] });
@@ -85,7 +87,7 @@ try {
   const provider = page.getByRole("combobox").first();
   const model = page.locator('[data-onboarding-provider="model"] input');
   const baseUrl = page.getByRole("textbox", { name: "Base URL", exact: true });
-  const key = page.locator('input[type="password"]');
+  const key = page.getByRole("textbox", { name: "API Key" });
   const select = async (name, value) => {
     const control = page.getByRole("combobox", { name });
     await control.click();
@@ -95,6 +97,11 @@ try {
   assert.equal(await model.inputValue(), "fixture-model");
   assert.equal(await baseUrl.inputValue(), saved.base_url);
   assert.equal(await key.getAttribute("placeholder"), "Key saved; leave blank to keep current");
+  assert.equal(await page.getByRole("combobox", { name: "Gateway authentication" }).getAttribute("value"), "bearer");
+  const extraHeader = page.getByRole("textbox", { name: "Header name" });
+  const extraValue = page.getByRole("textbox", { name: "Header value" });
+  assert.equal(await extraHeader.inputValue(), "X-Team");
+  await extraValue.fill("fixture-gateway-secret");
 
   await page.getByRole("button", { name: "Refresh model list", exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[data-onboarding-provider="model"] input') !== null);
@@ -112,6 +119,7 @@ try {
     ["messages", "Messages"], ["generate_content", "Generate Content"],
   ];
   for (const [protocol, label] of protocolOptions) {
+    await extraValue.fill("fixture-gateway-secret");
     await select("API type", label);
     const requestPromise = page.waitForRequest((request) => request.url().endsWith("/api/app/provider/test"));
     await page.getByRole("button", { name: "Test connection", exact: true }).click();
@@ -121,6 +129,8 @@ try {
     assert.equal(probe.api_type, protocol);
     assert.equal(probe.model, "manual/vendor-model-v2");
     assert.equal(probe.base_url, saved.base_url);
+    assert.equal(probe.gateway.mode, "bearer");
+    assert.deepEqual(probe.gateway.headers, [{ name: "X-Team", value: "fixture-gateway-secret" }]);
 
     const responsePromise = page.waitForResponse((response) => response.url().endsWith("/api/config"));
     await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -129,7 +139,8 @@ try {
     assert.equal(writes.at(-1).model, "manual/vendor-model-v2");
     assert.equal(writes.at(-1).base_url, saved.base_url);
     assert.equal(writes.at(-1).api_key, "");
-    await page.waitForFunction(() => document.querySelector('input[type="password"]')?.placeholder === "Key saved; leave blank to keep current");
+    assert.deepEqual(writes.at(-1).gateway.headers, [{ name: "X-Team", value: "fixture-gateway-secret" }]);
+    await page.waitForFunction(() => document.querySelector('[aria-label="Header value"]')?.value === "");
     assert.equal(await page.getByRole("combobox", { name: "API type" }).getAttribute("value"), protocol);
   }
   assert.equal(probes.length, protocolOptions.length);
@@ -138,11 +149,29 @@ try {
   assert.equal(await model.inputValue(), "manual/vendor-model-v2", "saved off-catalog model reloads");
   assert.equal(await baseUrl.inputValue(), saved.base_url, "configured gateway prefix reloads");
   assert.equal(await page.getByRole("combobox", { name: "API type" }).getAttribute("value"), "generate_content");
+  assert.equal(await extraValue.inputValue(), "", "saved gateway header values are not returned to the editor");
+  await key.fill("fixture-old-endpoint-key");
+  await baseUrl.fill("http://127.0.0.1:9/other-gateway/v1");
+  assert.equal(await page.getByRole("textbox", { name: "Header name" }).count(), 0, "changing endpoint clears saved header drafts");
+  assert.equal(await key.inputValue(), "", "changing endpoint clears the unsaved key draft");
+  await select("Gateway authentication", "No authentication");
+  const switchedProbePromise = page.waitForRequest((request) => request.url().endsWith("/api/app/provider/test"));
+  await page.getByRole("button", { name: "Test connection", exact: true }).click();
+  const switchedProbe = (await switchedProbePromise).postDataJSON();
+  assert.deepEqual(switchedProbe.gateway.headers, [], "new endpoint receives no previous custom headers");
+  assert.equal(switchedProbe.gateway.mode, "none");
+  assert.equal(switchedProbe.api_key, "");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  assert.equal(writes.at(-1).api_key, "");
+  assert.equal(writes.at(-1).gateway.mode, "none", "local no-key configuration can be saved explicitly");
   await provider.click();
   await page.getByRole("option", { name: "OpenAI", exact: true }).click();
   assert.equal(await page.getByRole("combobox", { name: "API type" }).getAttribute("value"), "auto");
+  const otherProviderProbe = page.waitForRequest((request) => request.url().endsWith("/api/app/provider/test"));
+  await page.getByRole("button", { name: "Test connection", exact: true }).click();
+  assert.equal((await otherProviderProbe).postDataJSON().gateway, undefined, "non-Custom providers keep their existing request shape");
   assert.equal(writes.at(-1).provider, "custom", "switching provider only changes the draft");
-  console.log("PASS Custom manual model survives failed catalog discovery, selected protocol reaches probe and save, and provider switch resets protocol");
+  console.log("PASS Custom protocol, gateway authentication and header secrets reach probe/save, saved values stay masked, and endpoint changes clear old headers");
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));

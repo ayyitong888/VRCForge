@@ -3,7 +3,7 @@ import { hasExplicitProviderModel, supportedApiTypeOptions } from "../../lib/pro
 import { Check, Eye, Loader2, MessageSquare, RefreshCw } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import i18n from "../../i18n";
-import type { ProviderApiType, ProviderModelInfo, ProviderReasoningVariants } from "../../lib/api";
+import type { ProviderApiType, ProviderGatewayConfig, ProviderModelInfo, ProviderReasoningVariants } from "../../lib/api";
 import { providerCapabilities, providerNeedsApiKey } from "../../lib/provider-ui";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -22,6 +22,8 @@ type VertexActions = {
 };
 
 type ProviderSetupProps = VertexActions & {
+  gateway: ProviderGatewayConfig;
+  onGatewayChange: (gateway: ProviderGatewayConfig) => void;
   credentialsLocked?: boolean;
   endpoint: string;
   provider: string;
@@ -58,6 +60,8 @@ type ProviderSetupProps = VertexActions & {
 };
 
 type VisionProfileSetupProps = VertexActions & {
+  gateway: ProviderGatewayConfig;
+  onGatewayChange: (gateway: ProviderGatewayConfig) => void;
   apiType: ProviderApiType;
   onApiTypeChange: (value: ProviderApiType) => void;
   provider: string;
@@ -77,6 +81,39 @@ type VisionProfileSetupProps = VertexActions & {
   onSubmit: (event?: FormEvent) => void;
   onClear: () => void;
 };
+
+function GatewayAuthentication({ value, onChange, disabled }: { value: ProviderGatewayConfig; disabled?: boolean; onChange: (value: ProviderGatewayConfig) => void }) {
+  const updateHeader = (index: number, key: "name" | "value", field: string) =>
+    onChange({ ...value, headers: value.headers.map((header, current) => current === index ? { ...header, [key]: field } : header) });
+  return (
+    <div className="grid gap-2">
+      <SettingsFieldLabel label={i18n.t("provider.gatewayAuth")}>
+        <AppSelect disabled={disabled} value={value.mode} onValueChange={(mode) => onChange({ ...value, mode: mode as ProviderGatewayConfig["mode"] })}
+          className="w-full" options={(["default", "none", "bearer", "api_key"] as const).map((mode) => ({
+            value: mode, label: i18n.t(`provider.gatewayAuth_${mode}`),
+          }))} />
+      </SettingsFieldLabel>
+      <div className="flex items-center justify-between">
+        <span className="text-xs text-muted-foreground">{i18n.t("provider.gatewayHeaders")}</span>
+        <Button type="button" disabled={disabled} variant="outline" onClick={() => onChange({ ...value, headers: [...value.headers, { name: "", value: "" }] })}>
+          {i18n.t("provider.gatewayAddHeader")}
+        </Button>
+      </div>
+      {value.headers.map((header, index) => (
+        <div key={index} className="flex gap-2">
+          <Input disabled={disabled} aria-label={i18n.t("provider.gatewayHeaderName")} value={header.name}
+            onChange={(event) => updateHeader(index, "name", event.target.value)} placeholder={i18n.t("provider.gatewayHeaderName")} />
+          <Input disabled={disabled} aria-label={i18n.t("provider.gatewayHeaderValue")} value={header.value} type="password" autoComplete="off"
+            onChange={(event) => updateHeader(index, "value", event.target.value)} placeholder={i18n.t("provider.gatewayHeaderValue")} />
+          <Button type="button" variant="outline" disabled={disabled} aria-label={i18n.t("provider.gatewayRemoveHeader")}
+            onClick={() => onChange({ ...value, headers: value.headers.filter((_, current) => current !== index) })}>
+            {i18n.t("common.clear")}
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function apiProviderOptions() {
   return [
@@ -120,6 +157,8 @@ export function ProviderSetup({
   onTestProvider,
   onProviderChange,
   onApiKeyChange,
+  gateway,
+  onGatewayChange,
   onBaseUrlChange,
   onModelChange,
   onProtocolAutoNegotiationChange,
@@ -154,7 +193,8 @@ export function ProviderSetup({
   const hasModelList = modelChoices.length > 0;
   const missingModel = !hasExplicitProviderModel(provider, model);
   const testingBlocked = !runtimeConnected || saving || Boolean(testingProvider) || (provider === "deepseek" && missingModel);
-  const readyForModel = Boolean(apiKey.trim() || keySaved || !providerNeedsApiKey(provider));
+  const readyForModel = Boolean(apiKey.trim() || keySaved || !providerNeedsApiKey(provider)
+    || (provider === "custom" && gateway.mode === "none"));
   const saveHint = missingModel && readyForModel ? i18n.t("provider.chooseModelToSave")
     : !modelsError && keySaved && !apiKey.trim() ? i18n.t("provider.savedKeyTestHint") : "";
   const capabilities = providerCapabilities(modelCapabilities, capabilitySource);
@@ -200,7 +240,7 @@ export function ProviderSetup({
           />
         ) : (
           <SettingsFieldLabel label={i18n.t("provider.apiKey")} onboardingTarget="credentials">
-            {providerNeedsApiKey(provider) ? (
+            {providerNeedsApiKey(provider) && !(provider === "custom" && gateway.mode === "none") ? (
               <Input
                 spellCheck={false}
                 autoCorrect="off"
@@ -237,6 +277,7 @@ export function ProviderSetup({
             />
           </SettingsFieldLabel>
         ) : null}
+        {provider === "custom" ? <GatewayAuthentication disabled={credentialsLocked || saving} value={gateway} onChange={onGatewayChange} /> : null}
         {provider !== "chatgpt" ? (
           <div>
             <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-background px-3 py-3">
@@ -360,6 +401,7 @@ export function ProviderSetup({
 }
 
 export function VisionProfileSetup({
+  gateway, onGatewayChange,
   apiType, onApiTypeChange,
   vertexAccountConfigured, vertexAccountSaving, onImportVertexAccount, onClearVertexAccount,
   provider,
@@ -382,7 +424,8 @@ export function VisionProfileSetup({
   const requiresBaseUrl = PROVIDERS_REQUIRING_BASE_URL.includes(provider);
   const missingModel = !hasExplicitProviderModel(provider, model);
   const saveDisabled =
-    !runtimeConnected || saving || Boolean(enabled && !missingModel && providerNeedsApiKey(provider) && !apiKey.trim() && !keySaved);
+    !runtimeConnected || saving || Boolean(enabled && !missingModel && providerNeedsApiKey(provider)
+      && !apiKey.trim() && !keySaved && !(provider === "custom" && gateway.mode === "none"));
 
   return (
     <Card as="form" onSubmit={onSubmit} className="p-4">
@@ -401,6 +444,7 @@ export function VisionProfileSetup({
                 {i18n.t(!provider ? "vision.providerRequired" : missingModel ? "vision.modelRequired" : "vision.disabledDescription")}
               </span>
             ) : null}
+            {provider === "custom" ? <GatewayAuthentication disabled={saving} value={gateway} onChange={onGatewayChange} /> : null}
           </span>
         </label>
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")}>
@@ -423,7 +467,7 @@ export function VisionProfileSetup({
               />
             ) : (
               <SettingsFieldLabel label={i18n.t("provider.apiKey")}>
-                {providerNeedsApiKey(provider) ? (
+                {providerNeedsApiKey(provider) && !(provider === "custom" && gateway.mode === "none") ? (
                   <Input
                     spellCheck={false}
                     autoCorrect="off"

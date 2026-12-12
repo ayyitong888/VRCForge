@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
+from backend.providers.gateway import Gateway, gateway_args, anthropic_auth, google_gateway_client, openai_auth
+
 import json
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -151,7 +152,7 @@ class ProviderTestIntegrationService:
         descriptor = self._ports.provider_config_descriptor(config)
         if (
             self._ports.provider_requires_api_key(config.provider)
-            and not config.api_key.strip()
+            and config.gateway.mode != "none" and not config.api_key.strip()
         ):
             return {
                 "ok": False,
@@ -190,7 +191,7 @@ class ProviderTestIntegrationService:
             config.model,
             config.api_type,
         )
-        fingerprint = vertex_fingerprint() if config.provider == "vertexai" else hashlib.sha256(config.api_key.encode("utf-8")).hexdigest() if config.api_key else ""
+        fingerprint = vertex_fingerprint() if config.provider == "vertexai" else config.gateway.fingerprint(config.api_key) if config.api_key or config.provider == "custom" else ""
         attempts: list[dict[str, Any]] = []
         successful: list[tuple[Any, str, bool]] = []
         for candidate in candidates:
@@ -228,7 +229,7 @@ class ProviderTestIntegrationService:
                             if compatibility_error
                             else "failed"
                         ),
-                        "message": self._bounded_probe_error(exc, config.api_key),
+                        "message": config.gateway.redact(self._bounded_probe_error(exc, config.api_key), config.api_key),
                     }
                 )
                 if not compatibility_error:
@@ -268,7 +269,7 @@ class ProviderTestIntegrationService:
                 if structured_ok
                 else "Provider responded, but structured JSON did not validate."
             ),
-            "responsePreview": text[:240],
+            "responsePreview": config.gateway.redact(text, config.api_key)[:240],
             "credentialFingerprint": fingerprint,
         }
 
@@ -336,7 +337,7 @@ class ProviderTextProbeRunner:
                     **({"fast_mode": True} if config.chatgpt_fast_mode else {}),
                 )
             else:
-                adapter = self._sdk.responses_adapter(config.api_key, config.base_url)
+                adapter = self._sdk.responses_adapter(config.api_key, config.base_url, **gateway_args(config))
             response = adapter.send_request(
                 self._policy.runtime_request_factory(
                     model=config.model,
@@ -385,7 +386,7 @@ class ProviderTextProbeRunner:
                 if config.base_url
                 else ""
             )
-            client = self._sdk.anthropic_client(config.api_key, base_url)
+            client = self._sdk.anthropic_client(config.api_key, base_url, **gateway_args(config))
             with _cancellable_probe_client(client, cancel_event):
                 request_payload = self._policy.build_anthropic_request_payload(
                     settings,
@@ -408,9 +409,9 @@ class ProviderTextProbeRunner:
         if structured:
             kwargs["response_format"] = {"type": "json_object"}
         client = self._sdk.openai_client(
-            config.api_key or "ollama",
+            config.api_key if config.provider == "custom" else config.api_key or "ollama",
             config.base_url or None,
-            30.0,
+            30.0, **gateway_args(config),
         )
         with _cancellable_probe_client(client, cancel_event):
             response = client.chat.completions.create(**kwargs)
@@ -439,7 +440,7 @@ class ProviderTextProbeRunner:
             execute_tool_name="",
             export_path=Path("Assets/VRCForge/blendshapes_export.json"),
             min_confidence=0.0,
-            llm_api_type=config.api_type,
+            llm_api_type=config.api_type, **gateway_args(config),
             **({"chatgpt_fast_mode": True} if config.chatgpt_fast_mode else {}),
         )
 
@@ -454,10 +455,10 @@ def default_provider_probe_sdk_ports() -> ProviderProbeSdkPorts:
     )
 
 
-def _default_responses_adapter(api_key: str, base_url: str) -> ResponsesAdapterPort:
+def _default_responses_adapter(api_key: str, base_url: str, *, gateway: Gateway | None = None) -> ResponsesAdapterPort:
     from provider_runtime_adapters import OpenAIResponsesAdapter
 
-    return OpenAIResponsesAdapter(api_key=api_key, base_url=base_url)
+    return OpenAIResponsesAdapter(api_key=api_key, base_url=base_url, gateway=gateway)
 
 
 def _default_google_client(
@@ -478,9 +479,8 @@ def _default_google_client(
             from google.genai import types as genai_types
         except ImportError as exc:
             raise RuntimeError("The installed google-genai package does not expose custom endpoint options.") from exc
-        return genai.Client(
-            api_key=config.api_key,
-            http_options=genai_types.HttpOptions(**custom_gemini_http_options(config.base_url)),
+        return google_gateway_client(
+            config.api_key, genai_types.HttpOptions(**custom_gemini_http_options(config.base_url)), config.gateway,
         )
     return genai.Client(api_key=config.api_key)
 
@@ -496,15 +496,16 @@ def _default_google_types() -> Any:
     return genai_types
 
 
-def _default_anthropic_client(api_key: str, base_url: str) -> Any:
+def _default_anthropic_client(api_key: str, base_url: str, *, gateway: Gateway | None = None) -> Any:
     try:
         import anthropic
         import httpx
     except ImportError as exc:
         raise RuntimeError("The anthropic package is not installed.") from exc
+    transport = httpx.Client(follow_redirects=False)
     kwargs: dict[str, Any] = {
-        "api_key": api_key,
-        "http_client": httpx.Client(follow_redirects=False),
+        **anthropic_auth(gateway, transport, api_key),
+        "http_client": transport,
     }
     if base_url:
         kwargs["base_url"] = base_url
@@ -515,6 +516,7 @@ def _default_openai_client(
     api_key: str,
     base_url: str | None,
     timeout: float,
+    *, gateway: Gateway | None = None,
 ) -> Any:
     from provider_runtime_adapters import ensure_openai_resources_loaded
 
@@ -524,12 +526,8 @@ def _default_openai_client(
         import httpx
     except ImportError as exc:
         raise RuntimeError("The openai package is not installed.") from exc
-    return OpenAI(
-        api_key=api_key,
-        base_url=base_url,
-        timeout=timeout,
-        http_client=httpx.Client(follow_redirects=False),
-    )
+    transport = httpx.Client(follow_redirects=False)
+    return OpenAI(**openai_auth(gateway, transport, api_key), base_url=base_url, timeout=timeout, http_client=transport)
 
 
 @contextmanager

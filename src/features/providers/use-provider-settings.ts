@@ -6,6 +6,7 @@ import {
   AppBootstrap,
   ProviderModelInfo,
   ProviderApiType,
+  ProviderGatewayConfig,
   ProviderReasoningVariants,
   fetchProviderModels,
   fetchReasoningVariants,
@@ -32,6 +33,7 @@ export type ModelOptionsScope = {
   provider: string;
   baseUrl: string;
   apiType?: ProviderApiType;
+  draftCredentials?: boolean;
 };
 
 type UseProviderSettingsParams = {
@@ -63,6 +65,7 @@ export function useProviderSettings({
   const [apiBaseUrl, setApiBaseUrl] = useState("");
   const [apiModel, setApiModel] = useState("gemini-2.5-flash");
   const [apiType, setApiType] = useState<ProviderApiType>("auto");
+  const [apiGateway, setApiGateway] = useState<ProviderGatewayConfig>({ mode: "default", headers: [] });
   // Provider default (send nothing) is distinct from an explicit `none` variant.
   const [apiThinkingLevel, setApiThinkingLevel] = useState("default");
   const [reasoningVariants, setReasoningVariants] = useState<ProviderReasoningVariants | null>(null);
@@ -75,6 +78,7 @@ export function useProviderSettings({
   const [visionApiKey, setVisionApiKey] = useState("");
   const [visionBaseUrl, setVisionBaseUrl] = useState("");
   const [visionApiType, setVisionApiType] = useState<ProviderApiType>("auto");
+  const [visionGateway, setVisionGateway] = useState<ProviderGatewayConfig>({ mode: "default", headers: [] });
   const [visionModel, setVisionModel] = useState("");
   // Dedicated image routing is opt-in. When disabled, the current chat model
   // receives image attachments directly.
@@ -110,6 +114,7 @@ export function useProviderSettings({
     setApiBaseUrl(apiConfig.base_url || "");
     setApiModel(apiConfig.model || defaultModelForProvider(apiConfig.provider || "gemini"));
     setApiType(apiConfig.api_type || apiConfig.apiType || "auto");
+    setApiGateway(apiConfig.gateway ?? { mode: "default", headers: [] });
     previousExplicitProtocol.current = null;
     setApiThinkingLevel(apiConfig.thinking_level || "default");
     setModelOptions([]);
@@ -120,7 +125,7 @@ export function useProviderSettings({
     setProviderTestFingerprint("");
     setProviderTestCredentialFingerprint("");
     setProviderTestEndpoint("");
-  }, [apiConfig?.provider, apiConfig?.base_url, apiConfig?.model, apiConfig?.api_type, apiConfig?.apiType, apiConfig?.thinking_level, apiConfig?.credentialFingerprint, apiConfig?.apiKeyPresent, apiConfig?.configured]);
+  }, [apiConfig?.provider, apiConfig?.base_url, apiConfig?.model, apiConfig?.api_type, apiConfig?.apiType, apiConfig?.thinking_level, apiConfig?.credentialFingerprint, apiConfig?.apiKeyPresent, apiConfig?.configured, publicGatewayScope(apiConfig?.gateway)]);
 
   useEffect(() => {
     // A probe belongs to one runtime endpoint. Reconnecting or switching the
@@ -141,6 +146,7 @@ export function useProviderSettings({
   useEffect(() => {
     if (!runtimeConnected || !apiConfig?.configured || apiConfig.provider === "chatgpt" || apiProvider !== apiConfig.provider
         || apiModel !== apiConfig.model) return;
+    const generation = modelLoadGeneration.current;
     let active = true;
     // Capacity is metadata, not a generation probe. Load it for the saved model
     // so the chat meter works without opening Settings and pressing Load models.
@@ -148,7 +154,7 @@ export function useProviderSettings({
       provider: apiConfig.provider, api_key: "", base_url: apiConfig.base_url || "",
       model: apiConfig.model, api_type: apiConfig.api_type || apiConfig.apiType,
     }).then((payload) => {
-      if (!active) return;
+      if (!active || generation !== modelLoadGeneration.current) return;
       setModelOptions(payload.models || []);
       setModelOptionsScope({ provider: payload.provider || apiConfig.provider, baseUrl: payload.baseUrl || apiConfig.base_url || "", apiType: apiConfig.api_type || apiConfig.apiType });
     }).catch(() => { /* Unavailable metadata remains unknown; never invent a cap. */ });
@@ -187,12 +193,13 @@ export function useProviderSettings({
     }
     setVisionProvider(visionConfig.provider || "");
     setVisionApiType(visionConfig.api_type ?? "chat_completions");
+    setVisionGateway(visionConfig.gateway ?? { mode: "default", headers: [] });
     setVisionBaseUrl(visionConfig.base_url || "");
     const model = visionConfig.model || "";
     const hasModel = hasExplicitProviderModel(visionConfig.provider || "", model);
     setVisionModel(hasModel ? model : "");
     setVisionEnabled(visionConfig.enabled === true && hasModel);
-  }, [visionConfig?.provider, visionConfig?.base_url, visionConfig?.model, visionConfig?.api_type, visionConfig?.enabled]);
+  }, [visionConfig?.provider, visionConfig?.base_url, visionConfig?.model, visionConfig?.api_type, visionConfig?.enabled, publicGatewayScope(visionConfig?.gateway)]);
 
   const apiKeySaved = hasSavedProviderKey(apiProvider, apiConfig, visionConfig);
   const savedProvider = apiConfig?.provider || "gemini";
@@ -298,7 +305,8 @@ export function useProviderSettings({
       !apiProvider
       || apiProvider === "chatgpt"
       || !apiModel
-      || (providerNeedsApiKey(apiProvider) && !apiKey.trim() && !apiKeySaved)
+      || (providerNeedsApiKey(apiProvider) && !apiKey.trim() && !apiKeySaved
+        && !(apiProvider === "custom" && apiGateway.mode === "none"))
     ) {
       return;
     }
@@ -319,9 +327,11 @@ export function useProviderSettings({
         base_url: apiBaseUrl.trim(),
         model: apiModel.trim(),
         api_type: apiType,
+        ...(apiProvider === "custom" ? { gateway: apiGateway } : {}),
         thinking_level: apiThinkingLevel === "default" ? "" : apiThinkingLevel,
       });
       setApiKey("");
+      if (apiProvider === "custom") setApiGateway(maskGatewayValues);
       await refresh(targetEndpoint);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -334,6 +344,7 @@ export function useProviderSettings({
     previousExplicitProtocol.current = null;
     setApiProvider(provider);
     setApiKey("");
+    setApiGateway({ mode: "default", headers: [] });
     setApiModel(defaultModelForProvider(provider));
     setApiType("auto");
     const defaultUrl = provider === "vertexai" && vertexAccount?.projectId
@@ -389,8 +400,32 @@ export function useProviderSettings({
   }
 
   function handleApiBaseUrlChange(value: string) {
+    if (apiProvider === "custom" && apiBaseUrl.trim() && value.trim() !== apiBaseUrl.trim()) {
+      setApiKey("");
+      setApiGateway({ mode: "default", headers: [] });
+    }
     setApiBaseUrl(value);
     invalidateProviderTest();
+  }
+
+  function handleApiGatewayChange(value: ProviderGatewayConfig) {
+    setApiGateway(value);
+    setModelOptionsScope(null);
+    if (value.mode === "none") setApiKey("");
+    invalidateProviderTest();
+  }
+
+  function handleVisionBaseUrlChange(value: string) {
+    if (visionProvider === "custom" && visionBaseUrl.trim() && value.trim() !== visionBaseUrl.trim()) {
+      setVisionApiKey("");
+      setVisionGateway({ mode: "default", headers: [] });
+    }
+    setVisionBaseUrl(value);
+  }
+
+  function handleVisionGatewayChange(value: ProviderGatewayConfig) {
+    setVisionGateway(value);
+    if (value.mode === "none") setVisionApiKey("");
   }
 
   function handleApiTypeChange(value: ProviderApiType) {
@@ -407,6 +442,7 @@ export function useProviderSettings({
     setVisionProvider(provider);
     setVisionApiKey("");
     setVisionApiType("auto");
+    setVisionGateway({ mode: "default", headers: [] });
     const model = provider ? defaultModelForProvider(provider) : "";
     const hasModel = hasExplicitProviderModel(provider, model);
     setVisionModel(hasModel ? model : "");
@@ -431,7 +467,8 @@ export function useProviderSettings({
       setError(t("vision.providerRequired"));
       return;
     }
-    if (enabled && providerNeedsApiKey(visionProvider) && !visionApiKey.trim() && !visionKeySaved) {
+    if (enabled && providerNeedsApiKey(visionProvider) && !visionApiKey.trim() && !visionKeySaved
+        && !(visionProvider === "custom" && visionGateway.mode === "none")) {
       return;
     }
     setSavingVisionConfig(true);
@@ -446,10 +483,12 @@ export function useProviderSettings({
         api_key: visionApiKey.trim(),
         base_url: visionBaseUrl.trim(),
         ...(visionProvider === "custom" ? { api_type: visionApiType } : {}),
+        ...(visionProvider === "custom" ? { gateway: visionGateway } : {}),
         ...(model ? { model } : {}),
         enabled,
       });
       setVisionApiKey("");
+      if (visionProvider === "custom") setVisionGateway(maskGatewayValues);
       await refresh(targetEndpoint);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -465,6 +504,7 @@ export function useProviderSettings({
       await updateVisionConfig(endpoint, { provider: "", api_key: "", base_url: "", enabled: false });
       setVisionProvider("");
       setVisionApiKey("");
+      setVisionGateway({ mode: "default", headers: [] });
       setVisionBaseUrl("");
       setVisionModel("");
       setVisionEnabled(false);
@@ -498,13 +538,18 @@ export function useProviderSettings({
         base_url: apiBaseUrl.trim(),
         model: apiModel.trim(),
         api_type: apiType,
+        ...(apiProvider === "custom" ? { gateway: apiGateway } : {}),
       });
       if (generation !== modelLoadGeneration.current) {
         return;
       }
       const models = payload.models || [];
       setModelOptions(models);
-      setModelOptionsScope({ provider: payload.provider || apiProvider, baseUrl: payload.baseUrl || apiBaseUrl.trim(), apiType });
+      setModelOptionsScope({
+        provider: payload.provider || apiProvider, baseUrl: payload.baseUrl || apiBaseUrl.trim(), apiType,
+        draftCredentials: apiProvider === "custom" && Boolean(apiKey.trim() || apiGateway.headers.some((row) => row.value)
+          || publicGatewayScope(apiGateway) !== publicGatewayScope(apiConfig?.gateway)),
+      });
       if (models.length === 0) {
         setModelsError(t("provider.noModelsReturned"));
       }
@@ -550,6 +595,7 @@ export function useProviderSettings({
         base_url: apiBaseUrl.trim(),
         model: apiModel.trim(),
         api_type: apiType,
+        ...(apiProvider === "custom" ? { gateway: apiGateway } : {}),
         thinking_level: apiThinkingLevel === "default" ? "" : apiThinkingLevel,
         capability,
       });
@@ -590,7 +636,7 @@ export function useProviderSettings({
     && providerTestCredentialFingerprint === credentialFingerprint;
 
   const predictionProvider = normalizeProviderForContext(savedProvider);
-  const savedModels = modelOptionsScope
+  const savedModels = modelOptionsScope && !modelOptionsScope.draftCredentials
     && normalizeProviderForContext(modelOptionsScope.provider) === predictionProvider
     && (predictionProvider !== "custom" || modelOptionsScope.apiType === (apiConfig?.api_type || apiConfig?.apiType))
     && modelOptionsScope.baseUrl.trim() === savedBaseUrl.trim() ? modelOptions : [];
@@ -622,6 +668,7 @@ export function useProviderSettings({
         || apiConfig?.savedProviderBaseUrls?.[apiProvider] !== undefined),
       api: {
         provider: apiProvider, apiKey, baseUrl: apiBaseUrl, model: apiModel, apiType,
+        gateway: apiGateway, onGatewayChange: handleApiGatewayChange,
         savedResolvedApiType: apiConfig?.provider === apiProvider ? apiConfig?.resolvedApiType : undefined,
         modelCapabilities: selectedModelCapabilities, capabilitySource: selectedModelCapabilitySource,
         thinkingLevel: apiThinkingLevel, reasoningVariants, keySaved: apiKeySaved,
@@ -649,13 +696,14 @@ export function useProviderSettings({
       visionActive: Boolean(visionConfig?.configured && visionConfig.enabled),
       vision: {
         provider: visionProvider, apiKey: visionApiKey, baseUrl: visionBaseUrl, model: visionModel,
+        gateway: visionGateway, onGatewayChange: handleVisionGatewayChange,
         apiType: visionApiType, onApiTypeChange: setVisionApiType,
         enabled: visionEnabled, saving: savingVisionConfig, configured: Boolean(visionConfig?.provider),
         ...vertexActions("vision"),
         keySaved: hasSavedProviderKey(visionProvider, visionConfig),
         onProviderChange: handleVisionProviderChange,
         onApiKeyChange: setVisionApiKey,
-        onBaseUrlChange: setVisionBaseUrl,
+        onBaseUrlChange: handleVisionBaseUrlChange,
         onModelChange: handleVisionModelChange,
         onEnabledChange: setVisionEnabled,
         onSubmit: saveVisionProfile,
@@ -669,4 +717,12 @@ export type ProviderEditor = ReturnType<typeof useProviderSettings>["editor"];
 
 function providerFingerprint(config: { provider: string; baseUrl: string; model: string; apiType: ProviderApiType }): string {
   return [config.provider, config.baseUrl.trim(), config.model.trim(), config.apiType].join("\u001f");
+}
+
+function maskGatewayValues(gateway: ProviderGatewayConfig): ProviderGatewayConfig {
+  return { mode: gateway.mode, headers: gateway.headers.map(({ name }) => ({ name, value: "" })) };
+}
+
+function publicGatewayScope(gateway?: ProviderGatewayConfig): string {
+  return gateway ? [gateway.mode, ...gateway.headers.map(({ name }) => name)].join("\u001f") : "";
 }
