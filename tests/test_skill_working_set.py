@@ -4,6 +4,7 @@ from unittest.mock import Mock
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
 from backend.agent.turns import TurnEngine
 from backend.context.instructions import project_provider_history
+from backend.context.native import persistent_knowledge_view
 from backend.context.knowledge import KnowledgeContext, scope_skill_receipts
 from responses_native_protocol import build_responses_input
 from tests.test_native_context_compaction import fixture
@@ -80,7 +81,7 @@ def test_reported_effect_retrieves_method_in_sdk_without_copying_past_case_choic
     assert "case-a" in text and "PRIVATE PRIOR CHOICE" not in text
 
 
-def test_only_requested_file_ranges_remain_in_sdk_and_old_history_stays_recoverable():
+def test_range_changes_append_selection_without_rewriting_previous_bodies():
     _, planner, _, _ = fixture(prior=False, limit=32000)
 
     def page(version, start, body):
@@ -98,17 +99,22 @@ def test_only_requested_file_ranges_remain_in_sdk_and_old_history_stays_recovera
                slot([page("2", 6, "ghijkl")]), {"role": "user", "content": "Inspect the seam."}]
     original = json.dumps(history)
 
-    def sent(need=None):
-        wire = build_responses_input(project_provider_history(planner.turn_scope.metadata, history, related_context=need))
-        return [page["text"] for row in wire if isinstance(text := row.get("content"), str)
-                and text.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
-                for page in json.loads(text[len(NATIVE_RUNTIME_CONTEXT_PREFIX):]).get("relatedContext", {}).get("deliveries", [])]
+    def sent(messages):
+        return build_responses_input(project_provider_history(planner.turn_scope.metadata, messages))
 
-    assert sent() == []
-    assert "".join(sent(context([current]))) == "abcdefghijkl"
-    assert "".join(sent(context([page("2", 3, "defghi")]))) == "defghi"
-    assert sent(context([page("1", 0, "DEPRECATED!!")])) == ["DEPRECATED!!"]
+    initial = sent(history)
+    assert all(json.dumps(initial).count(text) == 1 for text in ("DEPRECATED!!", "abcdef", "ghijkl"))
     assert json.dumps(history) == original
+    for selected in (current, page("2", 3, "defghi"), page("1", 0, "DEPRECATED!!")):
+        need = context([selected])
+        change = persistent_knowledge_view(need, history)
+        assert change["selectedRanges"] == [{k: selected[k] for k in ("name", "file", "version", "start", "end")}]
+        assert "deliveries" not in change
+        history.append(native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": change})))
+        assert not persistent_knowledge_view(need, history)
+        assert sent(history)[:-1] == initial
+        initial = sent(history)
+    assert persistent_knowledge_view({"sources": []}, history) == {"sources": [], "selectedRanges": []}
 
 
 def test_explicit_reads_follow_current_installation_and_keep_recoverable_paired_receipts():
@@ -124,13 +130,18 @@ def test_explicit_reads_follow_current_installation_and_keep_recoverable_paired_
         return {"role": "tool", "tool_call_id": call_id, "content": json.dumps({"observations": [obs]})}
 
     original = [receipt("call_first"), receipt("call_repeated")]
+    read["content"] = "changed body"
+    original.append(receipt("call_changed"))
     sent = list(original)
-    scope_skill_receipts(sent, work["sources"])
-    assert "first body" not in sent[0]["content"] and "call_first" in sent[0]["content"]
-    assert "first body" in sent[1]["content"]
+    scope_skill_receipts(sent)
+    assert sent[0] == original[0] and sent[2] == original[2]
+    assert "first body" not in sent[1]["content"]
+    assert sent[1]["tool_call_id"] == "call_repeated"
+    assert json.loads(sent[1]["content"])["observations"][0]["sameReadAs"] == {"receiptId": "call_first"}
     versions["guide"] = "2"
     work, _ = TurnEngine._runtime_related_knowledge(owner, service, "check", [], [], work, None)
-    sent = list(original)
-    scope_skill_receipts(sent, work["sources"])
-    assert all("first body" not in row["content"] for row in sent)
-    assert all("first body" in row["content"] for row in original)
+    assert work["sources"] == []
+    assert "first body" in original[1]["content"]
+    retained = original[1:]
+    scope_skill_receipts(retained)
+    assert retained == original[1:]  # The first copy was compacted away.

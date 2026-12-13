@@ -124,29 +124,50 @@ def project_native_resume_reads(messages, read_catalog: Callable[[], tool_contra
             {**graph, "resumeReadCalls": calls}, ensure_ascii=False, separators=(",", ":"))
 
 
+def _ranges(view):
+    return [{k: page[k] for k in ("name", "file", "version", "start", "end") if k in page}
+            for page in view.get("deliveries", ())]
+
+
 def persistent_knowledge_view(related, messages):
-    """Keep durable guidance only. The provider projection owns current retrieval."""
+    """Only retained host observations count as delivered, including after compaction."""
     if not related:
         return {}
-    view = context_instructions._knowledge_for_messages(related, messages)
-    view = {key: value for key, value in view.items() if key not in {"historicalClues", "mechanismWarnings"}}
-    has_payload = (
-        view.get("deliveries") or view.get("catalog")
-        or any(isinstance(item, Mapping) and item.get("stage") == "current_sources"
-               for item in values.ensure_list(view.get("diagnostics")))
-        or any(isinstance(h, Mapping) and h.get("loadCall") is not None for h in values.ensure_list(view.get("toolHints")))
-    )
-    if not has_payload and not view.get("sources"):
-        return {}
-    prior = [rc for item in messages
-             if isinstance(rc := context_instructions._owned_runtime_context(item).get("relatedContext"), Mapping)]
-    if view in prior:
-        return {}
-    if not has_payload:
-        prior_sources = [src for rc in prior for src in values.ensure_list(rc.get("sources"))]
-        if all(src in prior_sources for src in values.ensure_list(view.get("sources"))):
-            return {}
-    return view
+    from backend.context.knowledge import clue_changes
+
+    visible, previous = {}, {}
+    for message in messages:
+        if not (prior := context_instructions._owned_runtime_context(message).get("relatedContext")):
+            continue
+        clue_changes(visible, prior)
+        previous.update(prior)
+        if prior.get("deliveries") and "selectedRanges" not in prior:
+            previous["selectedRanges"] = _ranges(prior)
+
+    changes = clue_changes(visible, related)
+    if visible and "objects" in related and related["objects"] != previous.get("objects", []):
+        changes["objects"] = related["objects"]
+    if "sources" in related and related["sources"] != previous.get("sources", []):
+        changes["sources"] = related["sources"]
+    if related.get("deliveries"):
+        view = context_instructions._knowledge_for_messages(related, messages)
+        if view.get("deliveries"):
+            changes["deliveries"] = view["deliveries"]
+        selected = _ranges(related)
+        if selected != previous.get("selectedRanges", []) and selected != _ranges(changes):
+            changes["selectedRanges"] = selected
+    elif changes.get("sources") == [] and previous.get("selectedRanges"):
+        changes["selectedRanges"] = []
+    for key in ("catalog", "diagnostics", "toolHints"):
+        items = related.get(key)
+        if not items or items == previous.get(key):
+            continue
+        if key == "diagnostics" and not any(item.get("stage") == "current_sources" for item in items):
+            continue
+        if key == "toolHints" and not any(item.get("loadCall") is not None for item in items):
+            continue
+        changes[key] = items
+    return changes
 
 
 def build_native_plan_request(

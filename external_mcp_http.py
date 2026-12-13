@@ -338,7 +338,7 @@ def create_asgi_app(
         if on_knowledge_delivery and method in {"tools/call", "prompts/get"}:
             from backend.context.resources import delivered_ranges
             related, pages = delivered_ranges(method, payload.get("result", {}))
-            if pages or related.get("historicalClues"):
+            if pages or related.get("historicalClues") or related.get("withdrawn"):
                 delivery = BackgroundTask(on_knowledge_delivery, owner, related, pages)
         return JSONResponse(payload, status_code=status, background=delivery)
 

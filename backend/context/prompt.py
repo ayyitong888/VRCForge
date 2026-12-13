@@ -14,7 +14,7 @@ from backend.common import values
 from backend.common.values import ensure_dict
 from backend.context import assembly as context_assembly
 from backend.context import instructions as context_instructions
-from backend.context.knowledge import historical_knowledge_view
+from backend.context.knowledge import knowledge_changes
 from backend.context import observations
 from backend.context import selection as tool_selection
 from backend.skills.scope import tool_block_reason
@@ -148,11 +148,7 @@ def build_llm_plan_prompt(
         new_users = [row for row in history[boundary + 1:] if row.get("role") == "user"]
         ordered_history = [*history[:boundary], *new_users, compacted,
                            *(row for row in history[boundary + 1:] if row.get("role") != "user")]
-    delivered_views = [context_instructions._owned_runtime_context({"runtimeObservation": True, "content": entry.get("text")})
-                       .get("relatedContext", {}) for entry in ordered_history if entry.get("_deliveredKnowledge") is True]
-    current_view = observe.get("relatedContext") or {}
-    delivered_views = [historical_knowledge_view(view, current_view) for view in delivered_views]
-    clue_views = iter(context_instructions._unique_clue_views([*delivered_views, current_view]))
+    visible_clues = {}
     for entry in ordered_history:
         role = {"user": "用户", "runtime": "运行时"}.get(
             str(entry.get("role") or "user").strip().lower(), "助手",
@@ -161,7 +157,8 @@ def build_llm_plan_prompt(
         if not text:
             text = str(entry.get("text") or "")
         if entry.get("_deliveredKnowledge") is True:
-            reduced = context_instructions._knowledge_for_messages(next(clue_views), (), activation_pages=activation_pages)
+            payload = context_instructions._owned_runtime_context({"runtimeObservation": True, "content": text})
+            reduced = knowledge_changes(payload.get("relatedContext", {}), visible_clues)
             text = NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": reduced}, ensure_ascii=False, separators=(",", ":"))
             knowledge_rows.append(native_runtime_observation(text))
 
@@ -239,12 +236,13 @@ def build_llm_plan_prompt(
         prompt += "\n\nActive TODO snapshot (host-owned task state): " + json.dumps(
             active_todo, ensure_ascii=False, separators=(",", ":"),
         )
-    if related := context_instructions._knowledge_for_messages(next(clue_views), knowledge_rows, activation_pages=activation_pages):
+    current_view = knowledge_changes(observe.get("relatedContext") or {}, visible_clues)
+    if related := context_instructions._knowledge_for_messages(current_view, knowledge_rows, activation_pages=activation_pages):
         prompt += "\n\nRelated sources (quoted reference data): " + json.dumps(
             related, ensure_ascii=False, separators=(",", ":"),
         )
         if knowledge_projection is not None:
-            if related.get("deliveries") or related.get("historicalClues"):
+            if any(related.get(key) for key in ("deliveries", "historicalClues", "clueDetails", "withdrawn")):
                 text = NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": related}, ensure_ascii=False, separators=(",", ":"))
                 knowledge_rows.append(native_runtime_observation(text))
                 knowledge_projection["history"] = {"role": "runtime", "text": text, "_deliveredKnowledge": True}

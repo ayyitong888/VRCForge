@@ -7,8 +7,6 @@ from agent_runtime_session_state import (
     NATIVE_RUNTIME_CONTEXT_PREFIX,
     model_handoff_payload,
     native_model_history,
-    native_runtime_observation,
-    native_runtime_state_content,
     quote_tool_history_without_reasoning,
 )
 from backend.common import redaction, values
@@ -451,7 +449,7 @@ def _runtime_skill_scope(observe: Mapping[str, object], *, catalog=None, selecte
                 if tool_block_reason(policy, tool.runtime_name) or (
                         tool.name not in loaded and tool_block_reason(policy, "vrcforge_load_internal_tool_block")):
                     reader["requiresSkillExit"] = True
-    scope_use = ("Apply this Skill only to its active task scope and respect the current user's decisions. "
+    scope_use = ("Prior scopes are historical. Apply this Skill only to its active task scope and respect the current user's decisions. "
                  "The scope does not authorize writes.")
     scope_use += (" Use an available source.read for a missing section or source.receipt for the original load. "
                   "If this scope excludes the tools or guide you need, call exit_skill with its name and a reason, then consult the relevant guide.")
@@ -496,26 +494,6 @@ def _visible_knowledge(messages):
     return guidance_continuation((), (), messages, {}, include_live=True)["retainedGuidanceReads"]
 
 
-def _unique_clue_views(views):
-    """Keep the first delivered copy, or the expanded copy when only its pointer was visible."""
-    owners = {}
-    for index, view in enumerate(views):
-        for offset, clue in enumerate(view.get("historicalClues", ())):
-            key = (clue["clueId"], clue["revision"])
-            if key not in owners or (clue.get("details") and not owners[key][2]):
-                owners[key] = (index, offset, bool(clue.get("details")))
-    result = []
-    for index, view in enumerate(views):
-        clues = view.get("historicalClues", ())
-        kept = [c for offset, c in enumerate(clues) if owners[(c["clueId"], c["revision"])][:2] == (index, offset)]
-        if len(kept) != len(clues):
-            view = {key: value for key, value in view.items() if key != "historicalClues"}
-            if kept:
-                view["historicalClues"] = kept
-        result.append(view)
-    return result
-
-
 def _knowledge_for_messages(related, messages, *, activation_pages=()):
     """Project selected source ranges against the messages this request actually retains."""
     if not related or not related.get("deliveries"):
@@ -552,35 +530,6 @@ def _legacy_activation_pages(steps):
                     start = item.get("textOffset", page.get("textOffset", 0))
                     pages.append({**source, "start": start, "end": start + len(item["value"])})
     return pages
-
-
-def _project_final_knowledge(messages, related):
-    """Refill the selected page after all history/receipt projections, including compaction."""
-    if not related or not (related.get("deliveries") or related.get("historicalClues")):
-        return
-    start = 0
-    if related.get("historicalClues"):
-        # Only the current tail can own transient findings, even if a much
-        # earlier context block happens to have the very same (or empty) sources.
-        start = next((index + 1 for index in reversed(range(len(messages)))
-                      if messages[index].get("role") != "system"), 0)
-    for pos in reversed(range(start, len(messages))):
-        context = _owned_runtime_context(messages[pos])
-        if ("relatedContext" in context
-                and ensure_dict(context["relatedContext"]).get("sources") == related.get("sources")):
-            break
-    else:
-        view = _knowledge_for_messages(related, messages)
-        if view.get("deliveries") or view.get("historicalClues"):
-            position = -1 if messages and native_runtime_state_content(messages[-1]) else len(messages)
-            messages.insert(position, native_runtime_observation(
-                NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))))
-        return
-    view = _knowledge_for_messages(related, [*messages[:pos], *messages[pos + 1:]])
-    if context["relatedContext"] != view:
-        context["relatedContext"] = view
-        messages[pos] = {**messages[pos], "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
-            context, ensure_ascii=False, separators=(",", ":"))}
 
 
 def _without_legacy_memory_slots(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -650,22 +599,6 @@ def _without_skill_scope(message: dict[str, Any], payload: dict[str, Any]) -> di
     )}
 
 
-def _latest_skill_scope_only(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Old host scope fields are removed from the provider copy, never the transcript."""
-    retained = []
-    current_seen = False
-    for message in reversed(messages):
-        payload = _owned_runtime_context(message)
-        if "skillContext" in payload or "skillPolicy" in payload:
-            if current_seen:
-                message = _without_skill_scope(message, payload)
-                if message is None:
-                    continue
-            current_seen = True
-        retained.append(message)
-    return list(reversed(retained))
-
-
 def _read_only_runtime_constraint(observe: Mapping[str, object]) -> str:
     if observe.get("childReadOnly") is True:
         return "Read-only child. Research within the inherited scope. Writes, Shell, and further delegation are unavailable."
@@ -682,32 +615,20 @@ def project_provider_history(
     projected = native_model_history(messages, handoff_snapshot=handoff_snapshot,
                                      provider_route=metadata.provider_route, todo_items=todo_items)
     projected = _without_legacy_memory_slots(projected)
-    projected = _latest_skill_scope_only(projected)
-    from backend.context.knowledge import historical_knowledge_view, scope_skill_receipts, without_retired_warnings
-    active_source = {}
+    from backend.context.knowledge import knowledge_changes, scope_skill_receipts
+    visible = {}
     for i, message in enumerate(projected):
         payload = _owned_runtime_context(message)
-        if (scope := ensure_dict(payload.get("skillContext"))).get("status") == "active":
-            active_source = ensure_dict(scope.get("source"))
         if related := payload.get("relatedContext"):
-            view = historical_knowledge_view(related, related_context)
+            view = knowledge_changes(related, visible)
             if view != related:
                 projected[i] = {**message, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
                     {**payload, "relatedContext": view}, ensure_ascii=False, separators=(",", ":"))}
-    if related_context is not None and "sources" in related_context:
-        scope_skill_receipts(projected, [*related_context["sources"], active_source])
+    scope_skill_receipts(projected)
     if resume_read_projection:
         resume_read_projection(projected)
     if metadata.provider == "deepseek" and metadata.thinking_level != "none":
         projected = quote_tool_history_without_reasoning(projected)
-    _project_final_knowledge(projected, without_retired_warnings(related_context))
-    slots = [(i, ctx) for i, msg in enumerate(projected)
-             if (ctx := _owned_runtime_context(msg)) and (ctx.get("relatedContext") or {}).get("historicalClues")]
-    views = [ctx["relatedContext"] for _, ctx in slots]
-    for (i, ctx), view in zip(slots, _unique_clue_views(views)):
-        if view is not ctx["relatedContext"]:
-            projected[i] = {**projected[i], "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
-                {**ctx, "relatedContext": view}, ensure_ascii=False, separators=(",", ":"))}
     omit_delivered_milestones(projected, map(model_handoff_payload, projected), map(_owned_runtime_context, reversed(projected)), todo_items)
     return _project_handoff_guidance(projected)
 

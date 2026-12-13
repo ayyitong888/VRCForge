@@ -662,10 +662,14 @@ class TurnEngine:
         try:
             reason = (blocker or {}).get("reason", "")
             query = "\n".join(filter(None, (intent, reason, *(investigation_query(row) for row in investigation))))
+            clues = service.clue_snapshot() if investigation or blocker else None
             result = service.resolve(
                 knowledge.SkillSelection(result), user_intent=query, entities=objects, selection={"query": query},
-                clues=None if investigation or blocker else {}, expand=True, method_details_only=True,
+                clues=clues or {}, expand=True, method_details_only=True,
             )
+            if clues is not None:
+                # Host-only. Compare against the retained history, not just the last query's matches.
+                result["_availableClueIds"] = list(clues)
         except (OSError, ValueError, RuntimeError) as exc:
             result.setdefault("diagnostics", []).append({"stage": "lookup", "status": "failed", "message": type(exc).__name__})
         return result, blocker or previous_blocker

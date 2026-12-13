@@ -213,8 +213,6 @@ class KnowledgeContext:
         if (selection or {}).get("name") and not selection.get("clueId"):
             return result
         clues = self.clue_snapshot() if clues is None else clues
-        if not clues:
-            return result
         selected = (selection or {}).get("clueId")
         query = " ".join([user_intent, (selection or {}).get("query", ""), *(ref["value"] for ref in entities or [])])
         query_terms = _terms(query) - _QUERY_FILLER_WORDS
@@ -222,8 +220,6 @@ class KnowledgeContext:
             clue_id = pointer["clueId"]
             row = clues[clue_id]
             if selected and selected != clue_id:
-                continue
-            if not selected and any(seen["clueId"] == clue_id and seen["revision"] == pointer["revision"] for seen in visible_clues):
                 continue
             method = row["kind"] == "diagnostic_method"
             check = row["check"] if method else row["usefulCheck"]
@@ -248,6 +244,11 @@ class KnowledgeContext:
                     for use in (uses if expanded else uses[-1:])
                 ]
             result.setdefault("historicalClues", []).append(clue)
+        if visible_clues and not selected:
+            visible = {ref["clueId"]: ref for ref in visible_clues}
+            matches = result.pop("historicalClues", [])
+            result.update(clue_changes(visible, {"historicalClues": matches, "_availableClueIds": clues},
+                                       include_details=False))
         return result
 
     def select_skill(self, *, user_intent, entities, selection, prior, expand, tool_name, entries):
@@ -382,37 +383,55 @@ def without_retired_warnings(view):
     return view
 
 
-def historical_knowledge_view(view, current):
-    """Keep only current reference ranges in a provider copy of an earlier automatic delivery."""
+def clue_ref(clue):
+    return {"clueId": clue["clueId"], "revision": clue["revision"]}
+
+
+def clue_changes(visible, view, *, include_details=True):
+    """Advance the caller's view of delivered MCP revisions, returning only new facts."""
+    changes = {}
+    withdrawn = list(view.get("withdrawn", ()))
+    if "_availableClueIds" in view:
+        # No match is not a withdrawal. Only a successful directory lookup can establish absence.
+        available = set(view["_availableClueIds"])
+        withdrawn.extend(clue_ref(row) for key, row in visible.items() if key not in available)
+    for ref in withdrawn:
+        key = ref["clueId"]
+        if key in visible and clue_ref(visible[key]) == ref:
+            changes.setdefault("withdrawn", []).append(ref)
+            del visible[key]
+    for clue in (*view.get("historicalClues", ()), *view.get("clueDetails", ())):
+        key = clue["clueId"]
+        old = visible.get(key)
+        if old and clue_ref(old) == clue_ref(clue):
+            if include_details and clue.get("details") and not old.get("details"):
+                changes.setdefault("clueDetails", []).append({**clue_ref(clue), "details": clue["details"]})
+                visible[key] = {**old, "details": clue["details"]}
+            continue
+        if old:
+            changes.setdefault("superseded", []).append(clue_ref(old))
+        changes.setdefault("historicalClues", []).append(clue)
+        visible[key] = clue
+    return changes
+
+
+def knowledge_changes(view, visible):
+    """Keep earlier deliveries in place, including when replaying stored full snapshots."""
     view = without_retired_warnings(view)
-    if not view.get("deliveries") and not view.get("historicalClues"):
-        return view
-    current = current or {}
-    reduced = {k: v for k, v in view.items() if k not in {"deliveries", "historicalClues"}}
-    for old in view.get("deliveries", ()):
-        for wanted in current.get("deliveries", ()):
-            if any(old.get(k) != wanted.get(k) for k in ("name", "file", "version")):
-                continue
-            start, end = max(old["start"], wanted["start"]), min(old["end"], wanted["end"])
-            if start < end:
-                text = old["text"][start - old["start"]:end - old["start"]]
-                if text == wanted["text"][start - wanted["start"]:end - wanted["start"]]:
-                    reduced.setdefault("deliveries", []).append({**old, "start": start, "end": end, "text": text})
-    # Current retrieval belongs at the request tail. Intersecting it with
-    # earlier deliveries changes the prefix whenever investigation focus moves.
-    return reduced
+    remaining = {k: v for k, v in view.items()
+                 if k not in {"historicalClues", "clueDetails", "superseded", "withdrawn", "_availableClueIds"}}
+    return {**remaining, **clue_changes(visible, view)}
 
 
-def scope_skill_receipts(messages, sources):
-    """Keep paired read receipts, replacing superseded Skill bodies with their owned receipt IDs."""
+def scope_skill_receipts(messages):
+    """Only a later identical read may point to an earlier receipt in this history."""
     from agent_handoff_legacy_receipt import projected_object
 
     def key(source):
         return (source.get("name"), source.get("file") or "SKILL.md", source.get("version"))
 
-    wanted = {key(source) for source in sources}
     page_owners = {}
-    records = []
+    seen = {}
     for index, message in enumerate(messages):
         text = message.get("content")
         if message.get("role") != "tool" or not isinstance(text, str) or not any(
@@ -436,29 +455,24 @@ def scope_skill_receipts(messages, sources):
             elif not source and obs.get("runtimeTool") == "vrcforge_read_tool_result":
                 page = projected_object(body, "retainedResultPage")
                 source = page_owners.get(page.get("resultRef"))
-            if isinstance(source, dict) and source.get("name"):
-                records.append((index, receipt, obs, source, bool(full), page))
-    complete = set()
-    pages = set()
-    for index, receipt, obs, source, full, page in reversed(records):
-        identity = key(source)
-        items = page.get("items") or []
-        cursor = None
-        if page.get("resultRef") and isinstance(page.get("textOffset"), int) and len(items) == 1 and isinstance(items[0].get("value"), str):
-            cursor = (page["resultRef"], page.get("source"), page.get("jsonPointer"), page["textOffset"], len(items[0]["value"]))
-        if identity in wanted and identity not in complete and (cursor is None or cursor not in pages):
+            if not isinstance(source, dict) or not source.get("name"):
+                continue
+            identity = key(source)
             if full:
-                complete.add(identity)
-            elif cursor is not None:
-                pages.add(cursor)
-            continue
-        obs.pop("installedSkillRead", None)
-        obs.pop("skillActivationSource", None)
-        obs["installedSkillSource"] = {k: source[k] for k in ("name", "file", "version") if source.get(k)}
-        obs["observation"] = ""
-        message = messages[index]
-        obs["originalReceipt"] = {"receiptId": message["tool_call_id"]}
-        messages[index] = {**message, "content": json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))}
+                identity += ("read", json.dumps(full, ensure_ascii=False, sort_keys=True), body)
+            elif page.get("resultRef") and isinstance(page.get("textOffset"), int):
+                identity += ("page", body)
+            else:
+                continue
+            if identity not in seen:
+                seen[identity] = message["tool_call_id"]
+                continue
+            obs.pop("installedSkillRead", None)
+            obs.pop("skillActivationSource", None)
+            obs["installedSkillSource"] = {k: source[k] for k in ("name", "file", "version") if source.get(k)}
+            obs["observation"] = ""
+            obs["sameReadAs"] = {"receiptId": seen[identity]}
+            messages[index] = {**message, "content": json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))}
 
 
 def todo_knowledge_focus(latest_feedback, active_todo, steps, human_input):

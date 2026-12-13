@@ -10,7 +10,7 @@ from backend.external.resources import resource_identity
 from execution_target import project_root_key, validate_execution_target
 from agent_investigation_context import investigation_focus, investigation_query, todo_investigation
 from backend.context.avatar_reference import read_avatar_reference
-from backend.context.knowledge import KnowledgeContext
+from backend.context.knowledge import KnowledgeContext, clue_changes, clue_ref
 from backend.context.resources import read_knowledge_topic
 from investigation_sources import attribute_uses
 from backend.external.resource_contract import McpResourceError
@@ -51,11 +51,9 @@ class ExternalKnowledge:
             for page in pages:
                 if page not in spans:
                     spans.append(page)
-            clues = list(state.get("visibleClues", ()))
-            for clue in related.get("historicalClues", ()):
-                ref = {"clueId": clue["clueId"], "revision": clue["revision"]}
-                if ref not in clues:
-                    clues.append(ref)
+            visible = {ref["clueId"]: ref for ref in state.get("visibleClues", ())}
+            clue_changes(visible, related)
+            clues = [clue_ref(clue) for clue in visible.values()]
             if spans != state.get("visible", []) or clues != state.get("visibleClues", []):
                 self._save(record["canonicalUri"], {**state, "visible": spans, "visibleClues": clues}, previous=record)
 
@@ -175,8 +173,6 @@ class ExternalKnowledge:
             # An explicit page offset requests that page again after client compaction.
             requested_page = arguments.get("selection") or {}
             visible = [] if "offset" in requested_page else [*state.get("visible", ()), *presented]
-            selected_clue = (selection or {}).get("clueId")
-            visible_clues = [ref for ref in state.get("visibleClues", ()) if ref["clueId"] != selected_clue]
             user_intent = "\n".join(filter(None, (intent, semantics, question)))
             current_entities = entities if focus_changed else topic_entities
             skill = service.select_skill(user_intent=user_intent, entities=current_entities, selection=selection,
@@ -186,7 +182,7 @@ class ExternalKnowledge:
                                             ) if skill.tool_query else {}
             projection = service.resolve(
                 skill, user_intent=user_intent, entities=current_entities, selection=selection, visible=visible,
-                expand=expand, tool_matches=matches, visible_clues=visible_clues, visible_evidence=sources,
+                expand=expand, tool_matches=matches, visible_clues=state.get("visibleClues", ()), visible_evidence=sources,
                 method_details_only=receipt is not None,
             )
             projection["objects"] = topic_entities
