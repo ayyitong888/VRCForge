@@ -207,6 +207,8 @@ def test_manually_approved_build_recovers_its_registered_status_query(pending_ca
 
     from agent_handoff_operations import native_handoff_operations
     from agent_handoff_sources import handoff_job_status
+    from backend.agent.compaction import retain_handoff_job_receipt
+    from tests.test_native_runtime_gateway import call as native_call
 
     gateway, service, base, receipts, calls, _ = pending_case
     receipts[BUILD_TEST] = _startup("build_test")[2]
@@ -238,9 +240,39 @@ def test_manually_approved_build_recovers_its_registered_status_query(pending_ca
     snapshot = state.native_conversation(session, binding=binding)
     jobs = handoff_job_status(native_handoff_operations(snapshot), session, project)
     assert jobs == [{"jobId": JOB_ID, "producer": BUILD_TEST, "sourceCallId": call,
+                     "lastObservedPhase": "initializing_sdk", "lastObservedCallId": call,
                      "status": "unconfirmed", "query": {"tool": build.BUILD_TEST_STATUS_TOOL,
                          "arguments": {"projectPath": project, "jobId": JOB_ID}}}]
     assert calls == [BUILD_TEST]
+
+    reader = build.BUILD_TEST_STATUS_TOOL
+    query = jobs[0]["query"]["arguments"]
+    def read(call_id, phase, *, arguments=query, tool=reader, owner=session, result_job=JOB_ID):
+        result = {"ok": True, "status": phase, "jobId": result_job}
+        step = {"tool": tool, "kind": "skill", "actionId": call_id, "result": result,
+                "outcome": normalize_agent_tool_result(result, fallback_summary=tool, write=False),
+                "status": "executed"}
+        retain_handoff_job_receipt(step, step, arguments, owner, lambda _: None,
+                                   lambda route: (tool, route["arguments"], False) if tool == reader else None)
+        snapshot["messages"].extend([native_call(call_id, tool, arguments),
+            {"role": "tool", "tool_call_id": call_id,
+             "content": json.dumps({"observations": [service._ports.native_result_observation(step)]})}])
+        job, = handoff_job_status(native_handoff_operations(snapshot, session_id=session), session, project)
+        return job
+
+    running = read("build-read", "running")
+    assert running == {**jobs[0], "lastObservedPhase": "running", "lastObservedCallId": "build-read"}
+    assert read("other-job", "pending", arguments={**query, "jobId": "4" * 32}, result_job="4" * 32) == running
+    assert read("wrong-returned-job", "pending", result_job="4" * 32) == running
+    assert read("other-project", "pending", arguments={**query, "projectPath": project + "-other"}) == running
+    assert read("other-reader", "pending", tool="vrcforge_get_avatar_upload_status") == running
+    assert read("other-session", "completed", owner="other-session") == running
+    for owner, root in (("other-session", project), (session, project + "-other")):
+        foreign, = handoff_job_status(native_handoff_operations(snapshot), owner, root)
+        assert "lastObservedPhase" not in foreign and "query" not in foreign
+    settled = read("finished", "completed")
+    assert settled == {"jobId": JOB_ID, "producer": BUILD_TEST, "sourceCallId": call,
+                       "status": "completed", "statusCallId": "finished"}
 
 
 def test_compaction_resume_dispatches_status_for_manually_approved_build(tmp_path, monkeypatch):

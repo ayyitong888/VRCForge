@@ -24,12 +24,10 @@ def handoff_job_status(operations, session_id, project_root):
     key = ntpath.normcase(ntpath.normpath(project_root)) if project_root else ""
     for op in operations:
         job_id = op.get("jobId")
-        if not job_id or op.get("operationKind") != "write":
+        status = op.get("jobStatusReceipt")
+        if not job_id or op.get("operationKind") != "write" or not status:
             continue
         source = op.get("callId")
-        status = op.get("jobStatusReceipt") or {}
-        if not status:
-            continue
         row = jobs.setdefault((source, job_id), {
             "jobId": job_id, "producer": op.get("tool"), "sourceCallId": source, "status": "unconfirmed",
         })
@@ -40,9 +38,11 @@ def handoff_job_status(operations, session_id, project_root):
             continue
         if status.get("status") == "unconfirmed":
             row["query"] = {"tool": status["tool"], "arguments": dict(args)}
+            row.update({name: status[name] for name in ("lastObservedPhase", "lastObservedCallId") if status.get(name)})
         else:
             row.update({name: status[name] for name in ("status", "statusCallId", "failureReason") if status.get(name)})
-            row.pop("query", None)
+            for name in ("query", "lastObservedPhase", "lastObservedCallId"):
+                row.pop(name, None)
     return list(jobs.values())
 
 

@@ -513,6 +513,10 @@ def test_latest_runtime_invalidation(evidence):
     ]
 
 
+def test_last_observed_job_phase(evidence):
+    assert any(JOB_ID in text and "initializing_sdk" in text for text in evidence.messages)
+
+
 def test_compaction_with_both_milestone_and_next_action(stage, tmp_path):
     project = tmp_path / "Project"
     project.mkdir()

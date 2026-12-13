@@ -15,6 +15,7 @@ from credential_redaction import redact_credential_text
 from outfit_package_inspector import ARCHIVE_CURSOR_PATTERN, INSPECTION_SCHEMA
 from agent_handoff_legacy_receipt import legacy_write_receipt_fields
 from agent_handoff_sources import retire_historical_next_actions
+from backend.unity.job_status import collect_job_readback, job_status_identity
 
 
 def _object(value):
@@ -302,17 +303,7 @@ def _open_historical_next_action(operation):
     }
 
 
-def _job_status_identity(receipt):
-    args = _object(receipt.get("arguments"))
-    return (receipt.get("sessionId"), _normalized_job_project(args.get("projectPath")),
-            receipt.get("tool"), args.get("jobId"))
-
-
-def _normalized_job_project(value):
-    return ntpath.normcase(ntpath.normpath(value)) if isinstance(value, str) and value else ""
-
-
-def native_handoff_operations(snapshot, *, current_updates_only=False, live_call_ids=(), prior_graph=None):
+def native_handoff_operations(snapshot, *, session_id=None, current_updates_only=False, live_call_ids=(), prior_graph=None):
     messages = snapshot.get("messages", ())
     historical = list(_receipt_messages({**snapshot, "messages": ()}))
     call_context = _call_context(chain(historical, messages))
@@ -345,8 +336,7 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
         selectors = _object(request.get("selectors"))
         requested_job = selectors.get("jobId") or selectors.get("job_id")
         job_status = _object(fields.get("jobStatusReceipt"))
-        if job_status.get("tool") == tool and job_status.get("status") not in (None, "unconfirmed"):
-            job_readbacks[_job_status_identity(job_status)] = (call_id, job_status["status"], fields.get("errorCode"))
+        collect_job_readback(job_readbacks, session_id, call_id, observation, fields, selectors)
         if (job_id and outcome.get("status") in {"ok", "done"}
                 and (
                     outcome.get("status") == "done"
@@ -398,12 +388,12 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
                                       }.items() if isinstance(value, str) and value}}
     for row in operations.values():
         if (job_status := row.get("jobStatusReceipt")) and row.get("operationKind") == "write":
-            if observed := job_readbacks.get(_job_status_identity(job_status)):
-                read_call, status, failure = observed
-                row["jobStatusReceipt"] = {**job_status, "status": status, "statusCallId": read_call,
-                                           **({"failureReason": failure} if failure else {})}
-                row["state"] = "done" if status == "completed" else "failed"
-                row["outcomeStatus"] = "done" if status == "completed" else status
+            key = job_status_identity(job_status.get("sessionId"), job_status.get("tool"), _object(job_status.get("arguments")))
+            if observed := job_readbacks.get(key):
+                row["jobStatusReceipt"] = {**job_status, **observed}
+                if (status := observed["status"]) != "unconfirmed":
+                    row["state"] = "done" if status == "completed" else "failed"
+                    row["outcomeStatus"] = "done" if status == "completed" else status
             continue
         if row["state"] != "readback_pending":
             continue
@@ -428,7 +418,7 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
                 "id": dispatch_id, "kind": "receipt", "callId": dispatch_id,
                 "tool": args.get("tool", function.get("name")), "state": "executing",
             }
-    retire_historical_next_actions(operations.values(), job_readbacks)
+    retire_historical_next_actions(operations.values(), (key for key, row in job_readbacks.items() if row["status"] != "unconfirmed"))
     if not current_updates_only:
         return list(operations.values())
     # The current request may carry pending native calls whose receipt is not

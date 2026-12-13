@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ntpath
 from typing import Any, Callable
 
+from agent_tool_result_contract import TERMINAL_JOB_STATUSES
+from credential_redaction import redact_credential_text
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
 from backend.tools.contracts import AgentTool, AgentWriteHandler
@@ -40,6 +43,44 @@ def write_job_status(writer: AgentWriteHandler | None, pending, project_path, se
     if pending and writer and isinstance(writer.handler, AsyncJobWriter):
         return writer.handler.status_receipt(pending, project_path, session_id)
     return {}
+
+
+def job_status_identity(session, tool, args):
+    path = args.get("projectPath") or args.get("project_path")
+    project = ntpath.normcase(ntpath.normpath(path)) if isinstance(path, str) and path else ""
+    return session, project, tool, args.get("jobId", args.get("job_id"))
+
+
+def _phase_observation(call_id, phase):
+    observation = {"status": "unconfirmed"}
+    if (isinstance(phase, str) and len(phase) <= 64 and phase.isascii() and phase.replace("-", "_").isidentifier()
+            and phase.casefold() not in TERMINAL_JOB_STATUSES and phase.casefold() not in {"unknown", "unconfirmed"}
+            and redact_credential_text(phase) == phase):
+        observation.update(lastObservedPhase=phase, lastObservedCallId=call_id)
+    return observation
+
+
+def collect_job_readback(readbacks, session, call_id, observation, fields, selectors):
+    """Index only actual receipts. An active read must match its producer's registered route."""
+    tool = observation.get("runtimeTool")
+    receipt = backend_values.ensure_dict(fields.get("jobStatusReceipt"))
+    if receipt:
+        key = job_status_identity(receipt.get("sessionId"), receipt.get("tool"), backend_values.ensure_dict(receipt.get("arguments")))
+        status = receipt.get("status")
+        if receipt.get("tool") == tool and status not in (None, "unconfirmed"):
+            readbacks[key] = {"status": status, "statusCallId": call_id}
+            if failure := fields.get("errorCode"):
+                readbacks[key]["failureReason"] = failure
+        elif (status == "unconfirmed" and observation.get("kind") == "write"
+              and all(key) and key[-1] == fields.get("jobId")):
+            readbacks.setdefault(key, _phase_observation(call_id, fields.get("resultStatus")))
+        return
+    # Pending reads in existing histories have selectors and a result, but no terminal host receipt.
+    if (session and observation.get("kind") == "skill"
+            and backend_values.ensure_dict(observation.get("outcome")).get("status") in {"pending", "ok", "done"}):
+        key = job_status_identity(session, tool, selectors)
+        if key[-1] == fields.get("jobId") and (readbacks.get(key) or {}).get("status") == "unconfirmed":
+            readbacks[key] = _phase_observation(call_id, fields.get("resultStatus"))
 
 
 def read_agent_compile_errors(params: dict[str, Any]) -> dict[str, Any]:

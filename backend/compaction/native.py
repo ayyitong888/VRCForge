@@ -352,7 +352,7 @@ class NativeBudget:
                 "_priorGuidance": continuation.get("archivedGuidanceReads", ()),
                 "_handoffTaskInputs": blocks["taskInputs"],
                 "_handoffTodo": todo_items,
-                "_outstandingOperations": native_handoff_operations(handoff_snapshot, current_updates_only=True,
+                "_outstandingOperations": native_handoff_operations(handoff_snapshot, session_id=native_turn.session_id, current_updates_only=True,
                                                                    live_call_ids=pending_call_ids, prior_graph=prior_graph),
                 "_liveCallIds": pending_call_ids,
                 "_handoffOwnerScope": {"sessionId": native_turn.session_id, "projectRoot": project_root},
