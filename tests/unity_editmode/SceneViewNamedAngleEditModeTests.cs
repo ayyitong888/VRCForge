@@ -20,16 +20,20 @@ namespace VRCForge.Tests.EditMode
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         }
 
-        private static Vector3 NamedAngleCameraPosition(string angle)
+        private static Bounds AvatarBounds(out Quaternion baseRotation)
         {
             var resolve = typeof(SceneViewCaptureTool).GetMethod(
                 "TryResolveCaptureTarget", BindingFlags.NonPublic | BindingFlags.Static);
             Assert.NotNull(resolve, "TryResolveCaptureTarget must stay reachable for the capture contract");
             var resolveArgs = new object[] { "CaptureAvatar", "avatar", null, null, null };
             Assert.IsTrue((bool)resolve.Invoke(null, resolveArgs), "Capture target must resolve");
-            var bounds = (Bounds)resolveArgs[2];
-            var baseRotation = (Quaternion)resolveArgs[3];
+            baseRotation = (Quaternion)resolveArgs[3];
+            return (Bounds)resolveArgs[2];
+        }
 
+        private static Vector3 NamedAngleCameraPosition(string angle)
+        {
+            var bounds = AvatarBounds(out var baseRotation);
             var apply = typeof(SceneViewCaptureTool).GetMethod(
                 "ApplyNamedAngle", BindingFlags.NonPublic | BindingFlags.Static);
             Assert.NotNull(apply, "ApplyNamedAngle must stay reachable for the capture contract");
@@ -37,6 +41,55 @@ namespace VRCForge.Tests.EditMode
             apply.Invoke(null, applyArgs);
             var rotation = baseRotation * Quaternion.Euler((float)applyArgs[2], (float)applyArgs[3], (float)applyArgs[4]);
             return bounds.center - rotation * Vector3.forward * 3f;
+        }
+
+        [Test]
+        public void HiddenAlternativesDoNotWidenTheAvatarFrame()
+        {
+            var avatar = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            avatar.name = "CaptureAvatar";
+            var expected = avatar.GetComponent<Renderer>().bounds;
+            foreach (var mode in new[] { "inactive", "disabled", "suppressed" })
+            {
+                var child = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                child.transform.SetParent(avatar.transform, false);
+                child.transform.localPosition = Vector3.right * 12f;
+                if (mode == "inactive") child.SetActive(false);
+                else if (mode == "disabled") child.GetComponent<Renderer>().enabled = false;
+                else child.GetComponent<Renderer>().forceRenderingOff = true;
+            }
+            var frame = AvatarBounds(out _);
+            Debug.Log($"Hidden alternatives: center={frame.center}, size={frame.size}");
+            Assert.AreEqual(expected, frame);
+        }
+
+        [Test]
+        public void SkinnedAvatarUsesPosedGeometryInsteadOfExpandedCullingBounds()
+        {
+            var avatar = new GameObject("CaptureAvatar");
+            var skin = avatar.AddComponent<SkinnedMeshRenderer>();
+            var bone = new GameObject("Bone").transform;
+            bone.SetParent(avatar.transform, false);
+            var mesh = new Mesh();
+            try
+            {
+                mesh.vertices = new[] { new Vector3(-0.5f, 0, 0), new Vector3(0.5f, 0, 0), new Vector3(0, 2, 0) };
+                mesh.triangles = new[] { 0, 1, 2 };
+                var weight = new BoneWeight { boneIndex0 = 0, weight0 = 1 };
+                mesh.boneWeights = new[] { weight, weight, weight };
+                mesh.bindposes = new[] { Matrix4x4.identity };
+                skin.bones = new[] { bone };
+                skin.rootBone = avatar.transform;
+                skin.sharedMesh = mesh;
+                skin.localBounds = new Bounds(Vector3.zero, Vector3.one * 12);
+                bone.localPosition = Vector3.right;
+                var frame = AvatarBounds(out _);
+                Debug.Log($"Posed avatar: center={frame.center}, size={frame.size}");
+                Assert.That(frame.size.y, Is.EqualTo(2f).Within(0.001f));
+                Assert.That(frame.center.x, Is.EqualTo(1f).Within(0.001f));
+                Assert.That(skin.localBounds.size.y, Is.EqualTo(12f));
+            }
+            finally { Object.DestroyImmediate(mesh); }
         }
 
         [Test]

@@ -180,13 +180,15 @@ namespace VRCForge.Editor
                     setRotation = true;
                 }
 
+                bool targetResolved = focused;
                 bool TryGetTarget(out Bounds bounds, out Quaternion rotation, out string path)
                 {
-                    if (!focused) return TryResolveCaptureTarget(avatarPath, captureScope, out bounds, out rotation, out path);
+                    if (!targetResolved)
+                        targetResolved = TryResolveCaptureTarget(avatarPath, captureScope, out focusBounds, out focusRotation, out focusAvatarPath);
                     bounds = focusBounds;
                     rotation = focusRotation;
                     path = focusAvatarPath;
-                    return true;
+                    return targetResolved;
                 }
 
                 string FramingKind(bool orbit) => !orbit || captureScope == "scene" ? "scene"
@@ -1032,15 +1034,10 @@ namespace VRCForge.Editor
         {
             var rotation = baseRotation * Quaternion.Euler(pitch, yaw, roll);
             targetCenter = bounds.center;
-            var maxHorizontal = Mathf.Max(bounds.extents.x, bounds.extents.z);
-            var vertical = bounds.extents.y;
-            if (focused)
-            {
-                // Project the world-space bounds onto the actual camera basis, including aspect.
-                float Extent(Vector3 axis) => Vector3.Dot(bounds.extents, Abs(axis));
-                maxHorizontal = Extent(rotation * Vector3.right) * height / width;
-                vertical = Extent(rotation * Vector3.up);
-            }
+            // Frame the projected width and height of the subject in the requested view.
+            float Extent(Vector3 axis) => Vector3.Dot(bounds.extents, Abs(axis));
+            var maxHorizontal = Extent(rotation * Vector3.right) * height / width;
+            var vertical = Extent(rotation * Vector3.up);
             orthographicSize = Mathf.Clamp(
                 Mathf.Max(vertical * 1.05f, maxHorizontal * 1.25f),
                 focused ? 0.03f : 0.18f,
@@ -1155,7 +1152,7 @@ namespace VRCForge.Editor
             rotation = Quaternion.identity;
             resolvedPath = string.Empty;
             var renderer = rendererPath.Length > 0 ? ResolveTransform(rendererPath)?.GetComponent<Renderer>() : null;
-            if (rendererPath.Length > 0 && (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)) return false;
+            if (rendererPath.Length > 0 && renderer == null) return false;
             var root = avatarPath.Length > 0 ? ResolveTransform(avatarPath) : renderer != null ? FindAvatarOrientationRoot(renderer.transform) : null;
             if (avatarPath.Length == 0 && renderer == null)
             {
@@ -1165,20 +1162,13 @@ namespace VRCForge.Editor
             if (root == null || (renderer != null && !renderer.transform.IsChildOf(root))) return false;
             var animator = root.GetComponentInParent<Animator>(true) ?? root.GetComponentInChildren<Animator>(true);
             if (avatarPath.Length == 0 && animator != null) root = animator.transform;
-            if (!TryResolveCaptureTarget(GetTransformPath(root), "avatar", out var avatarBounds, out rotation, out resolvedPath)) return false;
-            if (renderer != null) rendererPath = GetTransformPath(renderer.transform);
-            var rendererBounds = renderer != null ? renderer.bounds : default;
-            if (renderer is SkinnedMeshRenderer skin)
+            resolvedPath = GetTransformPath(root);
+            rotation = CaptureRotation(root);
+            Bounds rendererBounds = default;
+            if (renderer != null)
             {
-                var baked = new Mesh();
-                try
-                {
-                    skin.BakeMesh(baked, false);
-                    var vertices = baked.vertices.Where(v => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z)).ToArray();
-                    if (vertices.Length == 0) return false;
-                    rendererBounds = GeometryUtility.CalculateBounds(vertices, skin.localToWorldMatrix);
-                }
-                finally { UnityEngine.Object.DestroyImmediate(baked); }
+                if (!TryFramingBounds(renderer, out rendererBounds)) return false;
+                rendererPath = GetTransformPath(renderer.transform);
             }
             if (region.Length == 0)
             {
@@ -1202,6 +1192,7 @@ namespace VRCForge.Editor
             if (joints.Length == 0) return false;
             bounds = new Bounds(joints[0], Vector3.zero);
             foreach (var joint in joints.Skip(1)) bounds.Encapsulate(joint);
+            var avatarBounds = MeasureSubject(root, false, renderer, rendererBounds);
             bounds.Expand(Mathf.Max(avatarBounds.size.y * (region == "chest" ? 0.21f : 0.13f), 0.03f));
             return renderer == null || bounds.Intersects(rendererBounds);
         }
@@ -1223,38 +1214,64 @@ namespace VRCForge.Editor
                 return false;
             }
 
-            var renderers = target.GetComponentsInChildren<Renderer>(true);
-            Bounds avatarBounds;
-            var hasBounds = false;
-            foreach (var renderer in renderers)
-            {
-                if (renderer == null)
-                {
-                    continue;
-                }
+            bounds = MeasureSubject(target, captureScope == "face");
+            baseRotation = CaptureRotation(target);
+            resolvedAvatarPath = GetTransformPath(target);
+            return true;
+        }
 
-                if (!hasBounds)
-                {
-                    bounds = renderer.bounds;
-                    hasBounds = true;
-                }
-                else
-                {
-                    bounds.Encapsulate(renderer.bounds);
-                }
+        private static bool TryFramingBounds(Renderer renderer, out Bounds bounds)
+        {
+            bounds = default;
+            if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy
+                || renderer.forceRenderingOff || renderer.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly)
+                return false;
+            if (!(renderer is SkinnedMeshRenderer skin))
+            {
+                bounds = renderer.bounds;
+                return true;
             }
 
-            if (!hasBounds)
+            // Skinned bounds are for culling and can be much larger than the current pose.
+            if (skin.sharedMesh == null) return false;
+            var baked = new Mesh();
+            try
             {
-                bounds = new Bounds(target.position, Vector3.one * 0.5f);
+                skin.BakeMesh(baked, false);
+                var vertices = baked.vertices.Where(v => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z)).ToArray();
+                if (vertices.Length == 0) return false;
+                bounds = GeometryUtility.CalculateBounds(vertices, skin.localToWorldMatrix);
+                return true;
             }
-            avatarBounds = bounds;
+            finally { UnityEngine.Object.DestroyImmediate(baked); }
+        }
 
-            if (captureScope == "face")
+        private static Bounds MeasureSubject(Transform target, bool face, Renderer measured = null, Bounds measuredBounds = default)
+        {
+            bool hasBounds = false, hasFace = false;
+            Bounds bounds = default, faceBounds = default;
+            foreach (var renderer in target.GetComponentsInChildren<Renderer>())
             {
-                bounds = BuildFaceFocusBounds(target, avatarBounds, renderers);
-            }
+                Bounds current = measuredBounds;
+                if (renderer != measured && !TryFramingBounds(renderer, out current)) continue;
+                if (hasBounds) bounds.Encapsulate(current);
+                else bounds = current;
+                hasBounds = true;
 
+                if (!face || !IsFaceRendererCandidate(target, renderer)) continue;
+                if (hasFace) faceBounds.Encapsulate(current);
+                else faceBounds = current;
+                hasFace = true;
+            }
+            if (!hasBounds) bounds = new Bounds(target.position, Vector3.one * 0.5f);
+            if (!face) return bounds;
+            if (hasFace && faceBounds.size.y < bounds.size.y * 0.58f)
+                return PadBounds(faceBounds, 1.18f, 0.08f);
+            return BuildFaceFocusBounds(bounds);
+        }
+
+        private static Quaternion CaptureRotation(Transform target)
+        {
             // Named captures must be deterministic under Gesture Manager animation:
             // use the avatar root's horizontal heading, never an animated Neck/Head
             // transform that may be supplied as avatarPath.
@@ -1265,10 +1282,7 @@ namespace VRCForge.Editor
             {
                 forward = Vector3.forward;
             }
-            baseRotation = Quaternion.LookRotation(-forward.normalized, Vector3.up);
-
-            resolvedAvatarPath = GetTransformPath(target);
-            return true;
+            return Quaternion.LookRotation(-forward.normalized, Vector3.up);
         }
 
         private static Transform FindAvatarOrientationRoot(Transform target)
@@ -1287,33 +1301,8 @@ namespace VRCForge.Editor
             return target.root != null ? target.root : target;
         }
 
-        private static Bounds BuildFaceFocusBounds(Transform avatarRoot, Bounds avatarBounds, Renderer[] renderers)
+        private static Bounds BuildFaceFocusBounds(Bounds avatarBounds)
         {
-            var hasFaceRendererBounds = false;
-            var faceRendererBounds = avatarBounds;
-            foreach (var renderer in renderers)
-            {
-                if (renderer == null || !IsFaceRendererCandidate(avatarRoot, renderer))
-                {
-                    continue;
-                }
-
-                if (!hasFaceRendererBounds)
-                {
-                    faceRendererBounds = renderer.bounds;
-                    hasFaceRendererBounds = true;
-                }
-                else
-                {
-                    faceRendererBounds.Encapsulate(renderer.bounds);
-                }
-            }
-
-            if (hasFaceRendererBounds && faceRendererBounds.size.y < avatarBounds.size.y * 0.58f)
-            {
-                return PadBounds(faceRendererBounds, 1.18f, 0.08f);
-            }
-
             var height = Mathf.Max(avatarBounds.size.y, 0.5f);
             var faceHeight = Mathf.Clamp(height * 0.32f, 0.32f, 1.25f);
             var faceWidth = Mathf.Clamp(height * 0.24f, 0.28f, 1.05f);

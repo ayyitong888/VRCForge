@@ -886,10 +886,9 @@ class RuntimePlannerService:
                                 loop_state or []
                             ):
                                 message = (
-                                    "The visual audit failed and the original images were discarded "
-                                    "by the failure policy."
-                                    " Reattach images to continue, or approve a new capture if fresh "
-                                    "screenshots are needed."
+                                    "The visual audit failed and its capture receipt can no longer be reused. "
+                                    "Inspect the retained review images if available. "
+                                    "A new audit requires a fresh managed capture."
                                 )
                                 return {
                                     **base,

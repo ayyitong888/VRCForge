@@ -8,6 +8,9 @@ import json
 import math
 import mimetypes
 import os
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -19,6 +22,7 @@ from backend.unity.capture_angles import normalize_capture_angles
 from backend.unity.results import UnityOperationRejected
 from dashboard_api_models import DashboardRequest, ManagedVisionAuditMultiRequest, VisionAuditMultiRequest
 from provider_vision_service import ProviderVisionService
+from unity_mcp_core_client import _RUNTIME_CORE_DISPATCH
 
 
 # Narrow host ports. The host binds these to its already-constructed singletons.
@@ -207,6 +211,22 @@ def capture_framing_metadata(capture: Mapping[str, Any]) -> dict[str, str]:
             if isinstance(value := capture.get(key), str) and value}
 
 
+def _retain_review_images(images: list[dict[str, Any]], angles: tuple[str, ...]) -> dict[str, Any]:
+    # Only direct children of the capture root qualify as fresh evidence.
+    # A review copy cannot be issued a receipt, even after latest is overwritten.
+    root = Path(images[0]["imagePath"]).parent
+    saved = []
+    try:
+        directory = Path(tempfile.mkdtemp(prefix="vision-review-", dir=root))
+        for index, image in enumerate(images):
+            path = directory / f"{index + 1}.png"
+            path.write_bytes(image["imageBytes"])
+            saved.append({"angle": angles[index], "artifact": path.relative_to(root.parent).as_posix()})
+    except OSError:
+        return {"reviewImages": saved, "reviewError": "Could not save all original images for review."}
+    return {"reviewImages": saved}
+
+
 def _audit_verified_avatar_images(
     verified_images: list[dict[str, Any]],
     angles: tuple[str, ...],
@@ -254,6 +274,7 @@ def _audit_verified_avatar_images(
         return {
             "ok": False,
             "overallStatus": "failed",
+            **_retain_review_images(verified_images, angles),
             "angles": list(angles),
             "coverageComplete": False,
             "visualVerified": False,
@@ -268,8 +289,7 @@ def _audit_verified_avatar_images(
             "results": results,
         }
 
-    results: list[dict[str, Any]] = []
-    for angle, image in zip(angles, verified_images, strict=True):
+    def audit_one(angle: str, image: dict[str, Any]) -> dict[str, Any]:
         image_path = str(image.get("imagePath") or "")
         framing = {key: image[key] for key in ("captureScope", "cameraEvidence") if key in image}
         base_result = {"angle": angle, **framing}
@@ -281,6 +301,9 @@ def _audit_verified_avatar_images(
                 }
             )
         try:
+            admit = _RUNTIME_CORE_DISPATCH.get()
+            if admit is not None and not admit(write=False, settlement_read=False):
+                return {**base_result, "status": "failed", "error": "Runtime stopped before image audit."}
             audit = run_provider_vision_audit_bytes(
                 image["imageBytes"],
                 mime_type=mimetypes.guess_type(image_path)[0] or "image/png",
@@ -289,35 +312,35 @@ def _audit_verified_avatar_images(
                    if verification_question else {}),
             )
         except VisionProviderRequestError as exc:
-            results.append(
-                {
-                    **base_result,
-                    "status": "failed",
-                    "error": f"Image audit failed: {exc}",
-                    "providerError": dict(exc.details),
-                }
-            )
-            continue
+            return {
+                **base_result,
+                "status": "failed",
+                "error": f"Image audit failed: {exc}",
+                "providerError": dict(exc.details),
+            }
         except Exception as exc:  # noqa: BLE001 - every Provider/image failure must fail this bounded audit closed.
-            results.append({**base_result, "status": "failed", "error": f"Image audit failed: {exc}"})
-            continue
+            return {**base_result, "status": "failed", "error": f"Image audit failed: {exc}"}
         audit_error = validate_multi_vision_audit_result(audit, targeted=bool(verification_question))
         if audit_error:
-            results.append(
-                {
-                    **base_result,
-                    "status": "failed",
-                    "error": audit_error,
-                    "audit": audit if isinstance(audit, dict) else {},
-                }
-            )
-            continue
+            return {
+                **base_result,
+                "status": "failed",
+                "error": audit_error,
+                "audit": audit if isinstance(audit, dict) else {},
+            }
         status = str(audit["status"])
         if verification_question and status != "inconclusive" and audit.get("targetAssessable") is not True:
             status = "inconclusive"
             audit = {**audit, "status": status, "issues": [], "annotations": [],
                      "summary": "The audit could not establish that the requested target is directly assessable."}
-        results.append({**base_result, "status": status, "audit": audit})
+        return {**base_result, "status": status, "audit": audit}
+
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="vision-audit") as pool:
+        pending = [
+            pool.submit(copy_context().run, audit_one, angle, image)
+            for angle, image in zip(angles, verified_images, strict=True)
+        ]
+        results = [future.result() for future in pending]
 
     covered_angles = {
         str(result.get("angle") or "")
@@ -355,6 +378,7 @@ def _audit_verified_avatar_images(
     return {
         "ok": ok,
         "overallStatus": overall_status,
+        **(_retain_review_images(verified_images, angles) if overall_status != "pass" else {}),
         **({"verificationQuestion": verification_question} if verification_question else {}),
         "angles": list(angles),
         "coverageComplete": coverage_complete,
@@ -474,7 +498,7 @@ def _managed_visual_failure_projection(
 ) -> dict[str, Any]:
     """Project one bounded Provider failure without retaining image payloads."""
 
-    first = failed_results[0] if failed_results else {}
+    first = next((row for row in failed_results if row.get("providerError")), failed_results[0])
     provider_error = (
         dict(first.get("providerError"))
         if isinstance(first.get("providerError"), Mapping)
@@ -511,7 +535,7 @@ def _managed_visual_failure_projection(
     disposition_text = (
         "The managed images were retained for one bounded retry."
         if disposition == "retained_for_bounded_retry"
-        else "Original images were discarded."
+        else "The managed retry receipt was discarded."
     )
     prefix = f"{route} " if route else ""
     if route_context:
@@ -745,6 +769,7 @@ class VisionProviderRequestError(RuntimeError):
             "retryable": retryable,
             "retainImages": retain_images,
             "error": error,
+            **({"usage": analysis["usage"]} if analysis.get("usage") else {}),
         }
         route = " · ".join(item for item in (provider_label or provider, model) if item)
         super().__init__(f"{route + ': ' if route else ''}{error}")
@@ -803,5 +828,10 @@ def run_provider_vision_audit_bytes(
         raise VisionProviderRequestError(analysis)
     payload = try_parse_json(str(analysis.get("text") or ""))
     if not isinstance(payload, dict):
-        raise RuntimeError("Image analysis did not return valid JSON.")
-    return normalize_vision_audit_payload(payload, targeted=bool(verification_question))
+        raise VisionProviderRequestError({
+            **analysis, "errorType": "invalid_json", "error": "Image analysis did not return valid JSON.",
+        })
+    audit = normalize_vision_audit_payload(payload, targeted=bool(verification_question))
+    if analysis.get("usage"):
+        audit["usage"] = analysis["usage"]
+    return audit

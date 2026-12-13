@@ -55,6 +55,7 @@ VISION_CAPABLE_MODEL_MARKERS = (
     "llama-4",
 )
 VISION_CAPABLE_MODEL_RE = re.compile(r"(^|[-_/.])(o[134])([-_.]|$)|(^|[-_/.])vl([-_.]|$)")
+VISION_OUTPUT_BUDGET = 4096
 VISION_IMAGE_MAX_ITEMS = MAX_MESSAGE_FILE_ATTACHMENTS
 VISION_IMAGE_MAX_BYTES = 10 * 1024 * 1024
 
@@ -217,8 +218,17 @@ class ProviderVisionService:
             "model": config.model,
             "source": source,
         }
+        usage = {}
         try:
             text, usage = self._runner.run(config, prompt, images)
+            if usage.get("finishReason") == "length":
+                return {
+                    "status": "error",
+                    "errorType": "output_truncated" if text.strip() else "empty_response",
+                    "error": "Vision output reached the token limit." if text.strip()
+                    else "Vision output reached the token limit without returning text.",
+                    "retryable": False, "retainImages": False, "usage": usage, **route,
+                }
             if not text.strip():
                 raise RuntimeError(f"{route['providerLabel']} returned an empty vision analysis.")
         except Exception as exc:  # noqa: BLE001 - provider failures are a typed visual result.
@@ -229,6 +239,7 @@ class ProviderVisionService:
                 "errorType": error_type,
                 "retryable": retryable,
                 "retainImages": retain_images,
+                **({"usage": usage} if usage else {}),
                 **route,
             }
         return {"status": "analyzed", "text": text, **route, "usage": usage}
@@ -389,20 +400,11 @@ class ProviderVisionSdkRunner:
         response = client.models.generate_content(model=config.model, contents=contents)
         text = str(getattr(response, "text", "") or "").strip()
         metadata = getattr(response, "usage_metadata", None)
-        prompt_tokens = getattr(metadata, "prompt_token_count", None)
-        output_tokens = getattr(metadata, "candidates_token_count", None)
-        total_tokens = getattr(metadata, "total_token_count", None)
-        if prompt_tokens is None and output_tokens is None and total_tokens is None:
-            usage: dict[str, Any] = {"exact": False, "unavailableReason": "provider_usage_missing"}
-        else:
-            usage = {"exact": True}
-            if prompt_tokens is not None:
-                usage["inputTokens"] = int(prompt_tokens)
-            if output_tokens is not None:
-                usage["outputTokens"] = int(output_tokens)
-            if total_tokens is not None:
-                usage["totalTokens"] = int(total_tokens)
-        return text, usage
+        return text, _vision_usage(
+            inputTokens=getattr(metadata, "prompt_token_count", None),
+            outputTokens=getattr(metadata, "candidates_token_count", None),
+            totalTokens=getattr(metadata, "total_token_count", None),
+        )
 
     def _run_anthropic(
         self,
@@ -427,7 +429,7 @@ class ProviderVisionSdkRunner:
         content.append({"type": "text", "text": prompt})
         response = client.messages.create(
             model=config.model,
-            max_tokens=1024,
+            max_tokens=VISION_OUTPUT_BUDGET,
             messages=[{"role": "user", "content": content}],
         )
         parts = getattr(response, "content", []) or []
@@ -435,17 +437,11 @@ class ProviderVisionSdkRunner:
         usage_obj = getattr(response, "usage", None)
         input_tokens = getattr(usage_obj, "input_tokens", None)
         output_tokens = getattr(usage_obj, "output_tokens", None)
-        if input_tokens is None and output_tokens is None:
-            usage: dict[str, Any] = {"exact": False, "unavailableReason": "provider_usage_missing"}
-        else:
-            usage = {"exact": True}
-            if input_tokens is not None:
-                usage["inputTokens"] = int(input_tokens)
-            if output_tokens is not None:
-                usage["outputTokens"] = int(output_tokens)
-            if input_tokens is not None and output_tokens is not None:
-                usage["totalTokens"] = int(input_tokens) + int(output_tokens)
-        return text, usage
+        return text, _vision_usage(
+            inputTokens=input_tokens, outputTokens=output_tokens,
+            totalTokens=int(input_tokens) + int(output_tokens)
+            if input_tokens is not None and output_tokens is not None else None,
+        )
 
     def _run_openai_compatible(
         self,
@@ -484,16 +480,19 @@ class ProviderVisionSdkRunner:
         if config.provider == "ollama":
             vision_kwargs["reasoning_effort"] = "none"
         if self._policy.model_rejects_fixed_temperature(config.model):
-            vision_kwargs["max_completion_tokens"] = 1024
+            vision_kwargs["max_completion_tokens"] = VISION_OUTPUT_BUDGET
         else:
             vision_kwargs["temperature"] = 0
-            vision_kwargs["max_tokens"] = 1024
+            vision_kwargs["max_tokens"] = VISION_OUTPUT_BUDGET
         response = client.chat.completions.create(**vision_kwargs)
         choices = getattr(response, "choices", None)
         choice = choices[0] if choices else None
         message = getattr(choice, "message", None)
         provider_errors.raise_for_reported_error(config.provider, response, choice, message)
-        return str(getattr(message, "content", "") or "").strip(), extract_openai_usage(response)
+        usage = extract_openai_usage(response)
+        if getattr(choice, "finish_reason", None) == "length":
+            usage["finishReason"] = "length"
+        return str(getattr(message, "content", "") or "").strip(), usage
 
 
 def default_provider_vision_sdk_ports() -> ProviderVisionSdkPorts:
@@ -605,18 +604,21 @@ def build_vision_analysis_prompt(message: str, images: Sequence[dict[str, Any]])
     return "\n".join(lines)
 
 
+def _vision_usage(**tokens: int | None) -> dict[str, Any]:
+    counts = {key: int(value) for key, value in tokens.items() if value is not None}
+    if not counts:
+        return {"exact": False, "unavailableReason": "provider_usage_missing"}
+    return {"exact": True, **counts}
+
+
 def extract_openai_usage(response: Any) -> dict[str, Any]:
     usage = getattr(response, "usage", None)
-    prompt_tokens = getattr(usage, "prompt_tokens", getattr(usage, "input_tokens", None))
-    completion_tokens = getattr(usage, "completion_tokens", getattr(usage, "output_tokens", None))
-    total_tokens = getattr(usage, "total_tokens", None)
-    if prompt_tokens is None and completion_tokens is None and total_tokens is None:
-        return {"exact": False, "unavailableReason": "provider_usage_missing"}
-    payload: dict[str, Any] = {"exact": True}
-    if prompt_tokens is not None:
-        payload["inputTokens"] = int(prompt_tokens)
-    if completion_tokens is not None:
-        payload["outputTokens"] = int(completion_tokens)
-    if total_tokens is not None:
-        payload["totalTokens"] = int(total_tokens)
-    return payload
+    prompt = getattr(usage, "prompt_tokens_details", None)
+    output = getattr(usage, "completion_tokens_details", None)
+    return _vision_usage(
+        inputTokens=getattr(usage, "prompt_tokens", getattr(usage, "input_tokens", None)),
+        outputTokens=getattr(usage, "completion_tokens", getattr(usage, "output_tokens", None)),
+        totalTokens=getattr(usage, "total_tokens", None),
+        cacheReadTokens=getattr(prompt, "cached_tokens", None),
+        reasoningTokens=getattr(output, "reasoning_tokens", None),
+    )

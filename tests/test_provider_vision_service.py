@@ -514,7 +514,7 @@ def test_provider_vision_sdk_runner_shapes_openai_request_through_typed_fake(ima
             }
         ],
         "temperature": 0,
-        "max_tokens": 1024,
+        "max_tokens": 4096,
     }
 
 
@@ -630,7 +630,7 @@ def test_provider_vision_sdk_runner_disables_ollama_reasoning_for_bounded_visual
             }
         ],
         "temperature": 0,
-        "max_tokens": 1024,
+        "max_tokens": 4096,
         "reasoning_effort": "none",
     }
 
@@ -711,7 +711,7 @@ def test_provider_vision_sdk_runner_shapes_anthropic_request_through_typed_fake(
     assert calls["client"] == "safe-key"
     assert calls["request"] == {
         "model": "claude-sonnet",
-        "max_tokens": 1024,
+        "max_tokens": 4096,
         "messages": [
             {
                 "role": "user",
