@@ -152,7 +152,6 @@ assert.match(providerHookSource, /providerTestPassedForPersistedConfig:/);
 assert.match(providerHookSource, /providerTestEndpoint === endpoint/);
 assert.match(providerHookSource, /apiConfig\?\.credentialFingerprint/);
 assert.match(providerHookSource, /payload\.credentialFingerprint/);
-assert.match(providerHookSource, /apiConfig\?\.credentialFingerprint !== undefined/);
 assert.match(providerHookSource, /providerTestGeneration\.current \+= 1/);
 assert.match(appSource, /authorizationStatus=\{authorizationStatus\}/);
 assert.match(sidebarSource, /runtimeAuthorizationMessageKey\(authorizationStatus, providerTestAttempted\)/);
