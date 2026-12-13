@@ -34,9 +34,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Return a non-mutating create-new preview.", IsRequired = false)] public bool? preview { get; set; } = false;
             [VRCForgeInput("Must remain false; overwrite is unsupported.", IsRequired = false)] public bool? overwrite { get; set; } = false;
             [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Expected source scene GUID.", IsRequired = false)] public string expectedSourceGuid { get; set; } = "";
-            [VRCForgeInput("Approved source scene file SHA-256, required for apply.", IsRequired = false)] public string expectedSourceFileDigest { get; set; } = "";
-            [VRCForgeInput("Approved source scene .meta SHA-256, required for apply.", IsRequired = false)] public string expectedSourceMetaDigest { get; set; } = "";
+            [VRCForgeInput("Expected source scene GUID from preview, required for apply.", IsRequired = false)] public string expectedSourceGuid { get; set; } = "";
             [VRCForgeInput("Expected destination parent folder path.", IsRequired = false)] public string expectedDestinationParentPath { get; set; } = "";
             [VRCForgeInput("Expected destination-absent assertion.", IsRequired = false)] public bool? expectedDestinationAbsent { get; set; }
             [VRCForgeInput("Expected requested open behavior.", IsRequired = false)] public bool? expectedOpenAsOnlyActiveScene { get; set; }
@@ -207,7 +205,8 @@ namespace VRCForge.Editor
                 SourcePath = sourcePath,
                 DestinationPath = destinationPath,
                 DestinationParentPath = parentPath,
-                SourceEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(sourcePath, "source scene asset"),
+                SourceEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(
+                    sourcePath, "source scene asset", includeContentDigests: !preview, includeMetaDigest: false),
                 SourceLoaded = sourceLoaded.IsValid() && sourceLoaded.isLoaded,
                 OpenAsOnlyActiveScene = openAsOnlyActiveScene,
                 OriginalSceneSetup = setup
@@ -223,9 +222,8 @@ namespace VRCForge.Editor
             {
                 throw new VRCForgeTargetChangedException("The active Unity project changed before duplicating the scene.");
             }
-            var expectedSourceGuid = parameters["expectedSourceGuid"]?.ToString() ?? string.Empty;
-            if (!string.IsNullOrWhiteSpace(expectedSourceGuid)
-                && !string.Equals(expectedSourceGuid, snapshot.SourceEvidence.Guid, StringComparison.OrdinalIgnoreCase))
+            var expectedSourceGuid = RequiredString(parameters, "expectedSourceGuid");
+            if (!string.Equals(expectedSourceGuid, snapshot.SourceEvidence.Guid, StringComparison.OrdinalIgnoreCase))
             {
                 throw new VRCForgeTargetChangedException("The source scene GUID changed before duplicating the scene.");
             }
@@ -243,14 +241,6 @@ namespace VRCForge.Editor
                 && parameters["expectedOpenAsOnlyActiveScene"].Value<bool>() != snapshot.OpenAsOnlyActiveScene)
             {
                 throw new SceneObjectCopyException("openAsOnlyActiveScene mismatch.");
-            }
-            if (RequiredString(parameters, "expectedSourceFileDigest") != snapshot.SourceEvidence.File.Digest)
-            {
-                throw new VRCForgeTargetChangedException("The source scene file contents changed after preview. Request a new approval.");
-            }
-            if (RequiredString(parameters, "expectedSourceMetaDigest") != snapshot.SourceEvidence.Meta.Digest)
-            {
-                throw new VRCForgeTargetChangedException("The source scene .meta contents changed after preview. Request a new approval.");
             }
         }
 
@@ -328,21 +318,15 @@ namespace VRCForge.Editor
             }
         }
 
-        private static JObject SourcePayload(SceneDuplicateSnapshot snapshot, bool includeFingerprints = false)
+        private static JObject SourcePayload(SceneDuplicateSnapshot snapshot)
         {
-            var source = new JObject
+            return new JObject
             {
                 ["assetPath"] = snapshot.SourcePath,
                 ["guid"] = snapshot.SourceEvidence.Guid,
                 ["mainAssetType"] = typeof(SceneAsset).FullName,
                 ["loaded"] = snapshot.SourceLoaded
             };
-            if (includeFingerprints)
-            {
-                source["fileDigest"] = snapshot.SourceEvidence.File.Digest;
-                source["metaDigest"] = snapshot.SourceEvidence.Meta.Digest;
-            }
-            return source;
         }
 
         private static object TargetPayload(
@@ -452,7 +436,7 @@ namespace VRCForge.Editor
                     checkpointRestoreRequired = false,
                     manualRecoveryRequired = false,
                     projectPath = ProjectPath,
-                        source = SourcePayload(this, includeFingerprints: true),
+                    source = SourcePayload(this),
                     target = new
                     {
                         assetPath = DestinationPath,
