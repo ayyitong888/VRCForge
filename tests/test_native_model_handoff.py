@@ -74,9 +74,20 @@ def _request(planner, snapshot, observe=None):
         global_instructions="ORIGINAL_AGENT_RULES", project_instructions="EXACT_PROJECT_AGENTS")[0]
 
 
-def test_manual_native_handoff_orders_user_graph_and_exact_pending_approval_after_restart():
+def test_manual_native_handoff_orders_user_graph_and_exact_pending_approval_after_restart(tmp_path):
+    from agent_native_history_store import NativeHistoryStore
+    from backend.tasks.progress import ProgressEvidence
+    from tests.test_native_handoff_blocks import _state
+    from tests.test_todo_lean_and_readonly import _domain
+
+    todo = _domain(tmp_path).replace({
+        "sessionId": "s",
+        "items": [{"progressId": "task1", "title": "TODO_EXACT_CONTENT", "status": "in_progress"}],
+    }, ProgressEvidence())
+    history_path = tmp_path / "native-history"
     compactor = ModelHandoff()
-    state, planner, model, turn = fixture(compactor, prior=False, current="ORIGINAL_USER_TASK", limit=32_000)
+    state, planner, model, turn = fixture(compactor, prior=False, current="ORIGINAL_USER_TASK", limit=32_000,
+                                          store=NativeHistoryStore(history_path))
     for index in range(8):
         _pair(state, index)
         if index == 0:
@@ -87,7 +98,7 @@ def test_manual_native_handoff_orders_user_graph_and_exact_pending_approval_afte
     before = turn.snapshot()
     pending_start = next(i for i, item in enumerate(before["messages"]) if any(call["id"] == approval_call_id for call in item.get("tool_calls", [])))
     with planner.turn_scope.bind({}):
-        request = _request(planner, before, {"activeTodo": [{"id": "task1", "content": "TODO_EXACT_CONTENT", "status": "in_progress"}]})
+        request = _request(planner, before, {"activeTodo": todo["items"]})
         candidate, _ = planner.native_compaction.compact(request, turn, force=True, preserve_pending=True, has_todo=True)
     assert turn.compaction["applied"] is True
     assert not model.requests
@@ -106,20 +117,21 @@ def test_manual_native_handoff_orders_user_graph_and_exact_pending_approval_afte
     assert "ORIGINAL_USER_TASK" in rewritten_prompt.split("\nTASK_INPUTS=", 1)[1].split("\nPRIOR_HANDOFF=", 1)[0]
     assert "group-4-a" in rewritten_prompt
     assert "group-0-a" in rewritten_prompt and "group-0-b" in rewritten_prompt
-    assert any("OLD_TODO_CONTENT" in entry["text"] for entry in after["compactionRecovery"][-1]["sourceEntries"])
     records = json.loads(rewritten_prompt.split("REDACTED_ENTRIES=", 1)[1])
     assert "group-5-a" in json.dumps(records) and approval_call_id not in json.dumps(records)
     next_record = next(record for record in records if "group-1-a" in json.dumps(record.get("transaction")))
-    archive = after["compactionRecovery"][-1]
+    restarted = _state(NativeHistoryStore(history_path))
+    restored = restarted.restore_native_conversation("s", binding="b", snapshot=before)
+    assert restored == after
+    archive = restarted.native_recoveries("s", binding="b")[-1]
+    assert any("OLD_TODO_CONTENT" in entry["text"] for entry in archive["sourceEntries"])
     assert archive["sourceDigest"] in rewritten_prompt
     assert any("OLD_PROGRESS_ONLY_LIST" in row["text"] for row in archive["sourceEntries"])
     assert "group-1-a" in archive["sourceEntries"][next_record["recordIndex"]]["text"]
-    assert after["activeDispatchCallId"] == approval_call_id
-    assert state._native_pending(after) == {approval_call_id}
-    restored = state.restore_native_conversation("s", binding="b", snapshot=before)
-    assert restored == after
-    state.settle_native_call("s", binding="b", call_id=approval_call_id, content='{"status":"approved"}')
-    assert not state._native_pending(turn.snapshot())
+    assert restored["activeDispatchCallId"] == approval_call_id
+    assert restarted._native_pending(restored) == {approval_call_id}
+    restarted.settle_native_call("s", binding="b", call_id=approval_call_id, content='{"status":"approved"}')
+    assert not restarted._native_pending(restarted.native_conversation("s", binding="b"))
 
 
 def test_long_active_turn_retains_all_user_texts_and_last_public_reply():

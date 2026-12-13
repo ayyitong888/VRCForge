@@ -374,6 +374,41 @@ def test_async_job_handoff_separates_host_query_from_historical_prose_after_reco
     assert "> Pending reader: issue_lease" in retired["summary"]
 
 
+def test_recompaction_retires_host_job_after_next_action_and_verified_milestone():
+    from context_compaction import compact_context
+
+    project = r"C:\Fixture\Atlas"
+    query = {"tool": "inspect_lease", "arguments": {"projectPath": project, "jobId": "lease-c017"}}
+    job = receipt("start-lease", "action-start", tool="issue_lease", status="pending", jobId="lease-c017",
+                  jobStatusReceipt={"sessionId": "owner", **query, "status": "unconfirmed"}, nextAction=query)
+    action = {"tool": "get_measurements", "arguments": {"target": "Avatar/Dial"}}
+    suggestion = receipt("read-info", "action-read", tool="inspect_avatar", status="pending", nextAction=action)
+    operations = native_handoff_operations({"messages": [], "compactionRecovery": [archived(job, suggestion)]},
+                                           current_updates_only=True)
+    milestone = {"target": "Avatar/Dial", "capability": "face_tracking", "status": "completed",
+                 "observedAt": "2026-12-11T10:12:00Z", "source": "vrcforge_gesture_manager_status", "receiptId": "read-manager"}
+    options = dict(handoff=True, native_narrative=True, project_root=project, handoff_session_id="owner")
+    text = "Observe the current measurements."
+    first = compact_context([{"role": "user", "text": "Check current work."}], summarizer=lambda _: text,
+                            outstanding_operations=operations, todo_items=[{"milestones": [milestone]}], **options)
+    job_heading = "Host async job receipts (status data):\n"
+    assert first["completionFactsVerified"]
+    assert json.loads(first["summary"].splitlines()[1])[0]["nextAction"] == action
+    assert json.loads(first["summary"].split(job_heading, 1)[1].splitlines()[0])[0]["query"] == query
+
+    prompts = []
+    def summarize(prompt):
+        prompts.append(prompt)
+        return text
+
+    retired = compact_context([{"role": "agent", "text": "Continue."}], summarizer=summarize,
+                              prior_handoff=first["machineHandoff"], prior_narrative=first["summary"],
+                              outstanding_operations=[], **options)
+    assert prompts and all("Host async job receipts" not in prompt for prompt in prompts)
+    assert retired["completionFactsVerified"]
+    assert job_heading + "[]" in retired["summary"] and "> " + text in retired["summary"]
+
+
 def test_async_job_handoff_does_not_promote_a_remote_route_or_a_different_owner():
     from agent_handoff_sources import handoff_job_status
 

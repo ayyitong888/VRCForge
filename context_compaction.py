@@ -1503,8 +1503,8 @@ def compact_context(
     known_facts = completion_facts.merge_receipts(prior_fact_node.get("verifiedReceiptFacts", ()), new_facts)
     had_job_notes = False
     if native_narrative:
-        prior_narrative = completion_facts.without_pinned_section(prior_narrative)
         _, prior_narrative = completion_facts.split_handoff_next_actions(prior_narrative)
+        prior_narrative = completion_facts.without_pinned_section(prior_narrative)
         had_job_notes, prior_narrative = completion_facts.split_handoff_job_notes(prior_narrative)
     related_receipts: set[str] = set()
     observed_paths = {fact["value"] for fact in known_facts if fact["kind"] == "path"}
@@ -2203,7 +2203,9 @@ def compact_context(
         result["completionFactCount"] = sum(row["status"] == "completed" for row in completion_facts.compact_facts(known_facts))
         if pinned:
             retained = handoff_graph["nodes"]["verified-receipt-facts"]["verifiedReceiptFacts"]
-            result["completionFactsVerified"] = summary.startswith(pinned) and completion_facts.pinned_section(retained) == pinned
+            result["completionFactsVerified"] = (
+                summary.startswith(historical_actions + pinned) and completion_facts.pinned_section(retained) == pinned
+            )
             if not result["completionFactsVerified"]:
                 result.update(ok=False, fallbackReason="completion_facts_incomplete")
         if complete and guidance_need:
