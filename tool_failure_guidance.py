@@ -30,6 +30,8 @@ def _text(value: Any) -> str:
 
 
 def search_error(error: str, surface: str) -> dict:
+    if not error.strip():
+        return instruction("Report the failure without attributing a cause.")
     if surface == "http":
         return {**instruction(f"Call tools/list and search the returned catalogue using this error: {error}"),
                 "method": "tools/list", "query": error}
@@ -64,10 +66,10 @@ def validate_failure_guidance(
     missing = [key for key, value in (("what", what), ("why", why), ("next", valid)) if not value]
     if missing and warn_if_incomplete:
         warn_incomplete_tool_receipt(f"Incomplete tool failure guidance: {', '.join(missing)}")
-    diagnosis = why or _text(error) or what or "The tool did not report a cause."
+    diagnosis = why or _text(error)
     return {
         "what": what or "Tool execution failed.",
-        "why": diagnosis,
+        "why": diagnosis or "The tool did not report a cause.",
         "next": deepcopy(route) if valid else search_error(diagnosis, surface),
     }
 

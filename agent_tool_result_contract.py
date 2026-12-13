@@ -783,6 +783,7 @@ def normalize_agent_tool_result(
         else ""
     )
     error: dict[str, Any] | None = None
+    missing_read_cause = False
     if running_write_without_job:
         summary = "The write is still reported as running but has no job handle; completion is unknown."
         error = {
@@ -851,7 +852,10 @@ def normalize_agent_tool_result(
                     if isinstance(item, Mapping) and isinstance(item.get("text"), str) and item["text"].strip():
                         summary = item["text"].strip()[:600]
                         break
-        summary = summary or _first_text(views, ("summary",)) or str(fallback_summary or f"Tool operation: {status}.").strip()
+        summary = summary or _first_text(views, ("summary",))
+        # A generated display label is not a diagnosis or a catalogue query.
+        missing_read_cause = not write and status == "failed" and not summary
+        summary = summary or str(fallback_summary or f"{tool_name or 'Tool operation'}: {status}.").strip()
         code = projected_error["code"] or _first_text(failure_views, ("code", "errorCode", "reason"))
         if not code and verification["state"] == "failed":
             code = "verification_failed"
@@ -1088,7 +1092,7 @@ def normalize_agent_tool_result(
         result["diagnostics"] = diagnostics
     needs_guidance = (write and status != "done") or (not write and status not in {"ok", "empty"})
     if needs_guidance or error is not None:
-        diagnosis = _first_text([cause or {}], ("message",)) or result["summary"]
+        diagnosis = _first_text([cause or {}], ("message",)) or ("" if missing_read_cause else result["summary"])
         if status == "awaiting_approval":
             route = instruction("Resolve the outstanding approval, input or verification recorded in the receipt.")
         elif status == "rollback_failed":
@@ -1114,7 +1118,7 @@ def normalize_agent_tool_result(
             route = instruction("Inspect the failed verification checks and their evidence, then repeat the check after correcting the cause.")
         else:
             route = search_error(diagnosis, surface)
-        tool = _first_text(causal_views, ("tool", "toolName"))
+        tool = _first_text(causal_views, ("tool", "toolName")) or tool_name
         guidance_sources = [*causal_views, result]
         for view in causal_views:
             rollback = view.get("unitySceneRollback")

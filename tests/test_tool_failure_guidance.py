@@ -143,6 +143,16 @@ def test_stdio_errors_deliver_an_executable_next(transport, monkeypatch):
 
 
 @pytest.mark.parametrize("surface", ["internal", "stdio", "http"])
+def test_failed_read_without_cause_does_not_search_its_own_status(surface):
+    receipt = normalize_agent_tool_result({"ok": False}, write=False, tool_name="inspect_item", surface=surface)
+    assert receipt["status"] == "failed"
+    assert "inspect_item" in receipt["what"]
+    assert receipt["why"] == "The tool did not report a cause."
+    assert receipt["next"]["action"] == "follow_instruction"
+    assert "query" not in receipt["next"]
+
+
+@pytest.mark.parametrize("surface", ["internal", "stdio", "http"])
 def test_generic_failed_read_returns_an_invocable_catalogue_search(surface):
     from tool_failure_guidance import search_error
 

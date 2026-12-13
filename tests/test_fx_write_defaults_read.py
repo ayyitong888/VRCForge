@@ -9,6 +9,30 @@ from backend.unity import inspection
 from agent_tool_result_reader import scan_result_summary
 
 
+@pytest.mark.parametrize("only", [True, False])
+def test_fx_failure_reaches_model_without_inventing_write_defaults(tmp_path, monkeypatch, only):
+    from agent_tool_result_contract import normalize_agent_tool_result
+    from backend.common.values import McpResult
+    from backend.context.observations import _planner_operation_facts
+
+    route = {"action": "call_tool", "tool": "vrcforge_read_avatar_descriptor",
+             "arguments": {"avatarPath": "Avatar"}}
+    failure = {"success": False, "code": "scan_failed", "error": "FX scan stopped before reading states.",
+               "data": {"next": route, "diagnostics": {"phase": "controller"}}}
+    core = Mock(return_value=McpResult(exit_code=1, stdout="", stderr="",
+                                      payload={"isError": True, "structuredContent": failure}))
+    monkeypatch.setattr(inspection, "load_dashboard_settings", lambda _: object(), raising=False)
+    monkeypatch.setattr(inspection.unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path, raising=False)
+    monkeypatch.setattr(inspection, "invoke_unity_mcp", core)
+    raw = inspection.scan_fx_animator_sync({"projectPath": str(tmp_path), "writeDefaultsOnly": only})
+    assert raw["ok"] is False and raw["diagnostics"] == failure["data"]["diagnostics"]
+    assert not {"writeDefaultsStatus", "writeDefaultsOnCount", "writeDefaultsOffCount"} & raw.keys()
+    outcome = normalize_agent_tool_result(raw, write=False, tool_name="vrcforge_scan_fx_animator")
+    assert outcome["status"] == "failed" and outcome["summary"] == failure["error"]
+    facts = _planner_operation_facts(outcome)
+    assert (facts["what"], facts["why"], facts["next"]) == (failure["code"], failure["error"], route)
+
+
 def test_fx_scan_exposes_write_defaults_before_large_result_paging(monkeypatch):
     states = [{"name": f"State {index}", "state_path": f"Nested/State {index}",
                "write_default_values": index != 0} for index in range(70)]

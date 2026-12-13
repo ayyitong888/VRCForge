@@ -213,6 +213,8 @@ def _sanitize_animation_binding_continuations(payload: dict[str, Any], request: 
 
 
 def _summarize_fx_write_defaults(payload: dict[str, Any], *, only: bool = False) -> dict[str, Any]:
+    if payload.get("ok") is False:
+        return payload
     on = off = unknown = 0
     on_example = off_example = ""
     for layer in payload.get("layers") or []:
