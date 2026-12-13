@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from agent_progress_evidence import accepted_receipt, matched_checks
 from agent_receipt_facts import extract_receipt_facts
 from backend.common.values import ensure_dict, ensure_list
-from backend.compaction.completion_facts import RUNTIME_READ
+from backend.compaction.completion_facts import RUNTIME_READ, confirmed_milestones, merge_receipts
 from backend.tasks import asset_trials, questions as question_tasks
 from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
 from backend.tasks.todo_gates import (
@@ -263,7 +263,7 @@ def check_pre_write_pointer_gate(
     return {"status": "not_executed", "result": result, "outcome": outcome}
 
 
-_RESTORED_INSTALL_WRITES = frozenset({
+_INSTALL_TOOLS = frozenset({
     "vrcforge_install_vpm_package", "vrcforge_package_install_request", "vrcforge_import_outfit_package",
 })
 
@@ -274,126 +274,61 @@ def _path_identity(value):
     return ntpath.normcase(ntpath.normpath(value.strip().replace("/", "\\")))
 
 
-def _receipt_views(step):
-    pending = [ensure_dict(step.get("result"))]
-    seen = set()
-    while pending and len(seen) < 12:
-        view = pending.pop(0)
-        if id(view) in seen:
-            continue
-        seen.add(id(view))
-        yield view
-        for key in ("result", "payload", "structuredContent", "data"):
-            nested = view.get(key)
-            if isinstance(nested, dict):
-                pending.append(nested)
+def _latest_ft_receipt(facts, avatar, progress, session_id, project_root, native_turn):
+    from agent_handoff_operations import _receipts
+
+    def matching(rows):
+        return [row for row in rows if row.get("kind") == "completion" and row.get("capability") == "face_tracking"
+                and row.get("target") == avatar]
+
+    prior = matching(facts)
+    if not prior:
+        return {}
+    current = matching(confirmed_milestones(progress.scoped_todos(session_id, project_root)))
+    for _, observation in _receipts(native_turn.snapshot().get("messages", ())):
+        if observation.get("runtimeTool") == RUNTIME_READ:
+            rows = ensure_list(ensure_dict(observation.get("handoffReceipt")).get("capabilityFacts"))
+            current.extend(matching(confirmed_milestones([{"milestones": rows}])))
+    if current:
+        return merge_receipts(confirmed_milestones([{"milestones": prior}]), current)[-1]
+    return prior[-1]
 
 
-def _successful_current_step(step):
-    if step.get("historical") is True:
-        return False
-    outcome = ensure_dict(step.get("outcome"))
-    if (outcome.get("error") or step.get("error")
-            or str(outcome.get("status") or step.get("status") or "").casefold()
-            not in {"ok", "done", "verified", "executed", "completed", "applied"}):
-        return False
-    return True
-
-
-def _matching_install_read(tool, arguments, steps, project_root):
-    project = _path_identity(arguments.get("projectPath") or arguments.get("project_path") or project_root)
-    if tool in {"vrcforge_install_vpm_package", "vrcforge_package_install_request"}:
-        package_id = str(arguments.get("packageId") or arguments.get("package_id") or "").casefold()
-        for step in steps:
-            if step.get("tool") != "vrcforge_package_install_plan" or not _successful_current_step(step):
-                continue
-            for result in _receipt_views(step):
-                state = ensure_dict(result.get("packageState"))
-                if (result.get("ok") is True and result.get("readOnly") is True
-                        and _path_identity(result.get("projectPath")) == project
-                        and str(state.get("packageId") or "").casefold() == package_id):
-                    return True
-        return False
-    package = _path_identity(arguments.get("packagePath") or arguments.get("package_path"))
-    for step in steps:
-        if step.get("tool") != "vrcforge_plan_outfit_import" or not _successful_current_step(step):
-            continue
-        for result in _receipt_views(step):
-            if result.get("ok") is not True or result.get("preview") is not True:
-                continue
-            plan = ensure_dict(result.get("plan"))
-            source = ensure_dict(plan.get("source"))
-            if (_path_identity(plan.get("projectPath")) == project
-                    and _path_identity(source.get("path")) == package):
-                return True
-    return False
-
-
-def _restored_install_readback_decision(native_turn, session_id, project_root, kind, definition,
-                                        tool, arguments, steps):
-    if not session_id or not (kind == "write" or definition and definition.write) or tool not in _RESTORED_INSTALL_WRITES:
-        return None
-    graph_reader = getattr(native_turn, "native_handoff_graph", None)
-    graph = graph_reader() if callable(graph_reader) else None
+def attach_install_history(step_payload, loop_step, progress, native_turn, session_id, project_root, arguments):
+    tool = loop_step.get("tool")
+    if tool not in _INSTALL_TOOLS or not session_id or not project_root:
+        return
+    outcome = ensure_dict(step_payload.get("outcome"))
+    if not outcome or outcome.get("toolRoutingStarted") is False:
+        return
+    if _path_identity(arguments.get("projectPath") or arguments.get("project_path") or project_root) != _path_identity(project_root):
+        return
+    graph = native_turn.native_handoff_graph()
     node = ensure_dict(ensure_dict(ensure_dict(graph).get("nodes")).get("verified-receipt-facts"))
-    facts = ensure_list(node.get("verifiedReceiptFacts"))
-    args = ensure_dict(arguments)
-    avatar = avatar_path_argument(args)
-    same_avatar = bool(avatar) and any(
-        fact.get("kind") == "completion" and fact.get("capability") == "face_tracking"
-        and fact.get("status") == "completed" and _path_identity(fact.get("target")) == _path_identity(avatar)
-        for fact in map(ensure_dict, facts)
-    )
-    imported_source = next((fact for fact in map(ensure_dict, facts)
-                            if fact.get("kind") == "path" and fact.get("installed") is True
-                            and fact.get("source") == "vrcforge_import_outfit_package"
-                            and _path_identity(fact.get("target")) == _path_identity(
-                                args.get("packagePath") or args.get("package_path"))), None)
-    if not same_avatar and not (tool == "vrcforge_import_outfit_package" and imported_source):
-        return None
-    if _matching_install_read(tool, args, steps, project_root):
-        return None
-
-    if tool in {"vrcforge_install_vpm_package", "vrcforge_package_install_request"}:
-        read_arguments = {
-            "projectPath": args.get("projectPath") or args.get("project_path") or project_root,
-            "packageId": args.get("packageId") or args.get("package_id"),
-        }
-        for key in ("packageVersion", "upgrade"):
-            if key in args:
-                read_arguments[key] = args[key]
-        read_tool = "vrcforge_package_install_plan"
+    facts = [row for row in ensure_list(node.get("verifiedReceiptFacts")) if isinstance(row, dict)]
+    if tool == "vrcforge_import_outfit_package":
+        target = _path_identity(arguments.get("packagePath") or arguments.get("package_path"))
+        fact = next((row for row in reversed(facts) if row.get("kind") == "path"
+                     and _path_identity(row.get("target")) == target), {})
+        if (not target or fact.get("installed") is not True or fact.get("source") != tool
+                or _path_identity(fact.get("value")) != target):
+            return
+        text = f"Outfit import from {fact['value']} was verified"
     else:
-        read_arguments = {
-            "packagePath": imported_source.get("value") if imported_source else args.get("packagePath") or args.get("package_path"),
-            "projectPath": args.get("projectPath") or args.get("project_path") or project_root,
-        }
-        read_tool = "vrcforge_plan_outfit_import"
-    if not read_arguments.get("projectPath") or (read_tool == "vrcforge_package_install_plan" and not read_arguments.get("packageId")):
-        return None
-    source_receipt_id = str((imported_source or {}).get("receiptId") or "")
-    summary = ("A restored face-tracking completion matches this Avatar. Read the exact package state before repeating the install."
-               if same_avatar else "This exact UnityPackage source was already imported. Read its current project plan before importing it again.")
-    result = {
-        "code": "restored_install_readback_required", "summary": summary,
-        "progressId": "", "pointerReadCall": {"tool": read_tool, "arguments": read_arguments},
-        "sourceReceiptId": source_receipt_id, "mutationStarted": False, "toolRoutingStarted": False,
-    }
-    outcome = {"status": "not_executed", "summary": summary, "reason": result["code"],
-               "error": {"code": result["code"], "message": summary, "retryable": True},
-               "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
-               "checkpointRecoveryRequired": False, "safeToRetry": True}
-    return {"status": "not_executed", "result": result, "outcome": outcome}
+        target = avatar_path_argument(arguments).replace("\\", "/")
+        if not target:
+            return
+        fact = _latest_ft_receipt(facts, target, progress, session_id, project_root, native_turn)
+        if fact.get("status") != "completed":
+            return
+        text = f"Face tracking for {fact['target']} was confirmed"
+    if receipt := fact.get("receiptId"):
+        summary = f"{text} at receipt {receipt}."
+        outcome["summary"] = " ".join(filter(None, (outcome.get("summary"), summary)))
+        step_payload["outcome"] = loop_step["outcome"] = outcome
 
 
 def pre_write_pointer_decision(*args, steps=(), **kwargs):
-    if len(args) >= 6:
-        decision = _restored_install_readback_decision(
-            args[1], args[2], args[3], args[4], args[5],
-            kwargs.get("tool", ""), kwargs.get("arguments"), steps,
-        )
-        if decision:
-            return decision, None
     decision = check_pre_write_pointer_gate(*args, **kwargs)
     if decision and (warning := decision.get("warning")):
         return None, warning

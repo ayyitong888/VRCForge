@@ -2275,7 +2275,7 @@ def run_turn_body(
         activation_instructions = ""
         step_payload, todo_warning = todo_gate_hooks.pre_write_pointer_decision(
             self.progress, native_turn, session_id, project_root, action_kind, planned_definition,
-            tool=planned_tool, arguments=planned_arguments, full_permission=full_permission, steps=steps,
+            tool=planned_tool, arguments=planned_arguments, full_permission=full_permission,
         )
         if step_payload:
             step_tool, action_arguments = planned_tool, execution_arguments
@@ -2501,6 +2501,8 @@ def run_turn_body(
 
         if todo_warning:
             todo_gate_hooks.attach_pointer_warning(step_payload, loop_state[-1], todo_warning)
+        todo_gate_hooks.attach_install_history(step_payload, loop_state[-1], self.progress, native_turn,
+                                              session_id, project_root, action_arguments)
 
         instruction_scope_only = bool(
             action_kind == "skill"
