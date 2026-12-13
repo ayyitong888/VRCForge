@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter, defaultdict, deque
+from collections import defaultdict, deque
 from typing import Any
 
 from agent_progress_evidence import completion_checks, matched_checks, scoped_completion_receipts
@@ -12,6 +12,7 @@ from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_list
 from backend.tasks import todo_gates, todo_milestones
 from backend.tools.contracts import AgentGatewayError
+from credential_redaction import redact_credential_text
 
 
 def bind_requirements(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any]) -> set[str]:
@@ -93,8 +94,45 @@ def project_legacy_visual_feedback(item: dict[str, Any]) -> None:
     item["rejectedVisualActionIds"] = sorted(rejected)
 
 
+def _quote_source(quote, inputs):
+    if isinstance(quote, str) and quote.strip() and len(quote) <= 600:
+        for input_id, text in inputs:
+            if input_id and quote in text:
+                return {"inputId": input_id, "quote": redact_credential_text(quote)}
+    raise AgentGatewayError("Cite up to 600 verbatim characters from the user's instruction.", status_code=400)
+
+
+def _requirement_sources(turn, values, graph):
+    if turn:
+        yield from reversed(turn.user_inputs)
+    # Compaction has already checked these exact excerpts against their user messages.
+    nodes = (graph or {}).get("nodes", {})
+    for node_id in ensure_list(values.get("requirementIds")):
+        node = nodes.get(node_id, {}) if isinstance(node_id, str) else {}
+        if node.get("userRequirement") is True and node.get("kind") in {"goal", "decision"}:
+            for ref in node.get("evidence", ()):
+                if ref.get("type") == "message":
+                    yield ref["id"], node["text"]
+
+
+def _bind_sources(entry, previous, slots, values, turn, graph):
+    prior = previous.get("completionCheckSources", {})
+    sources = {str(new): prior[str(old)] for new, old in slots.items() if str(old) in prior}
+    for index, check in enumerate(values.get("completionChecks", ())):
+        if "userQuote" in check:
+            quote = check["userQuote"]
+            if str(index) in sources:
+                if sources[str(index)]["quote"] != quote:
+                    raise AgentGatewayError("Keep the original source of a retained user check.", status_code=400)
+            else:
+                sources[str(index)] = _quote_source(quote, _requirement_sources(turn, values, graph))
+    if sources or prior:
+        entry["completionCheckSources"] = sources
+
+
 def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any],
-                    receipt_facts: list[dict[str, Any]], receipts=()) -> dict[str, str] | None:
+                    facts, turn) -> dict[str, str] | None:
+    receipts = turn.completion_receipts if turn else ()
     defer_save = values.get("deferSceneSave")
     if defer_save is not None and not isinstance(defer_save, bool):
         raise AgentGatewayError("deferSceneSave must be a boolean.", status_code=400)
@@ -107,17 +145,22 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
     checks = previous.get("completionChecks")
     if "completionChecks" in values:
         try:
-            checks = completion_checks(values["completionChecks"], allow_milestones=True)
+            raw = values["completionChecks"]
+            if isinstance(raw, list):
+                raw = [{k: v for k, v in item.items() if k != "userQuote"} if isinstance(item, dict) else item
+                       for item in raw]
+            checks = [] if raw == [] else completion_checks(raw, allow_milestones=True)
         except ValueError as exc:
             raise AgentGatewayError(str(exc), status_code=400) from exc
     entry["milestones"] = todo_milestones.merge(
-        previous.get("milestones"), receipt_facts,
+        previous.get("milestones"), facts.receipt_facts,
         todo_milestones.cited_refs({"investigation": entry.get("investigation") or previous.get("investigation") or {}}),
         entry.get("harnessChecks"), checks or (),
     )
-    if checks:
+    if checks is not None:
         prior = previous.get("completionChecks") or []
         slots = _retained_check_slots(prior, checks)
+        _bind_sources(entry, previous, slots, values, turn, facts.graph)
         old_evidence = previous.get("completionEvidence") or {}
         evidence = {str(new): old_evidence[str(old)] for new, old in slots.items() if str(old) in old_evidence}
         old_pages = previous.get("completionPages") or {}
@@ -138,7 +181,7 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
             entry["status"] = "blocked"
             return {"progressId": entry["progressId"],
                     "reason": "Unresolved subtasks: " + ", ".join(check["subtaskId"] for check in remaining)}
-        if (not pending_reviews and entry["status"] not in {"cancelled", "deleted"}
+        if (checks and not pending_reviews and entry["status"] not in {"cancelled", "deleted"}
                 and not todo_gates.has_open_checks(entry)
                 and all(evidence.get(str(index)) for index in range(len(checks)))):
             entry["status"] = "completed"
@@ -154,7 +197,7 @@ def _check_changes(previous_items, current_items):
     previous = {(row["progressId"], row.get("instanceId")): row for row in previous_items}
     current = {(row["progressId"], row.get("instanceId")): row for row in current_items}
     removed = []
-    destinations = Counter()
+    destinations = defaultdict(deque)
     for identity in dict.fromkeys((*previous, *current)):
         old, new = previous.get(identity, {}), current.get(identity, {})
         prior = () if old.get("status") in {"deleted", "cancelled"} else old.get("completionChecks") or ()
@@ -167,24 +210,73 @@ def _check_changes(previous_items, current_items):
                                 "title": old["title"], "checkIndex": index, "check": check,
                                 "evidenceRef": evidence.get(str(index))})
         if new.get("status") in todo_gates.UNCHECKED_TODO_STATUSES and old.get("status") != "completed":
-            destinations.update(_completion_check_key(check) for index, check in enumerate(checks)
-                                if index not in slots and not (new.get("completionEvidence") or {}).get(str(index)))
+            for index, check in enumerate(checks):
+                if index not in slots and not (new.get("completionEvidence") or {}).get(str(index)):
+                    destinations[_completion_check_key(check)].append((new, str(index)))
     return removed, destinations
 
 
-def require_retained_completion_checks(previous_items, proposed_items):
+def _scope_changes(params, progress_id, turn, removed, proposed):
+    changes = params.get("scopeChanges", [])
+    if not isinstance(changes, list):
+        raise AgentGatewayError("scopeChanges must be an array.", status_code=400)
+    if not changes:
+        return {}
+    available = {(row["progressId"], row["checkIndex"]) for row in removed}
+    citations = {}
+    for change in changes:
+        if not isinstance(change, dict):
+            raise AgentGatewayError("Each scope change must name a removed check and quote the user.", status_code=400)
+        pid, index = change.get("progressId", progress_id), change.get("checkIndex")
+        if not isinstance(pid, str) or type(index) is not int or (pid, index) not in available:
+            raise AgentGatewayError("Identify each removed check once by its original progressId and checkIndex.", status_code=400)
+        available.remove((pid, index))
+        source = _quote_source(change.get("quote"), turn.user_inputs[-1:] if turn else ())
+        if "replacementIndex" in change:
+            target, slot = proposed.get(pid, {}), change["replacementIndex"]
+            if (type(slot) is not int or not 0 <= slot < len(target.get("completionChecks", ()))
+                    or target["status"] in {"cancelled", "deleted"}):
+                raise AgentGatewayError("replacementIndex must identify the revised check on the same TODO.", status_code=400)
+            sources = target.setdefault("completionCheckSources", {})
+            if str(slot) in sources and sources[str(slot)] != source:
+                raise AgentGatewayError("The replacement already has a different user requirement.", status_code=400)
+            sources[str(slot)] = source
+            source = {**source, "replacementIndex": slot}
+        citations[pid, index] = source
+    return citations
+
+
+def require_retained_completion_checks(previous_items, proposed_items, params, turn, progress_id=None):
     removed, destinations = _check_changes(previous_items, proposed_items)
+    previous = {row["progressId"]: row for row in previous_items}
+    proposed = {row["progressId"]: row for row in proposed_items}
+    changes = _scope_changes(params, progress_id, turn, removed, proposed)
     for row in removed:
-        if row["evidenceRef"]:
+        pid, index = row["progressId"], row["checkIndex"]
+        source = previous[pid].get("completionCheckSources", {}).get(str(index))
+        if not source or row["evidenceRef"]:
             continue
-        key = _completion_check_key(row["check"])
-        if not destinations[key]:
+        if change := changes.get((pid, index)):
+            if change["inputId"] == source["inputId"]:
+                raise AgentGatewayError("Quote a new user instruction changing this requirement.", status_code=409)
+            continue
+        targets = destinations[_completion_check_key(row["check"])]
+        while targets:
+            target, slot = targets.popleft()
+            sources = target.setdefault("completionCheckSources", {})
+            if slot not in sources or sources[slot] == source:
+                sources[slot] = source
+                break
+        else:
             raise AgentGatewayError(
-                f"TODO {row['progressId']} has an unverified completionChecks[{row['checkIndex']}]. "
-                "Keep this check on the card or move it to an open TODO in the same replacement.", status_code=409)
-        destinations[key] -= 1
+                f"TODO {pid} has an unverified completionChecks[{index}]. Keep it, move it to an open TODO "
+                "or quote the user's change in scopeChanges.", status_code=409)
+    return changes
 
 
-def removed_completion_checks(previous_items, current_items):
+def removed_completion_checks(previous_items, current_items, changes):
     removed, _ = _check_changes(previous_items, current_items)
+    for row in removed:
+        if change := changes.get((row["progressId"], row["checkIndex"])):
+            row["scopeChange"] = change
     return {"removedCompletionChecks": redact_sensitive(removed)} if removed else {}

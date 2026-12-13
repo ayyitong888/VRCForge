@@ -8,6 +8,7 @@ from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONEN
 
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
 from backend.external.catalog import CONTEXT_PROPERTY
+from backend.tasks.todo_progress_schema import COMPLETION_CHECKS, SCOPE_CHANGES
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA
 from pdf_document_reader import PDF_READ_PROPERTIES
 from unity_asset_move import MOVE_INPUT_SCHEMA
@@ -1295,26 +1296,7 @@ _PROGRESS_ITEM_PROPERTIES = {
         "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"},
         "description": "Exact userRequirement node IDs from this conversation's current handoff graph that this concrete TODO implements. Omit to keep this item's existing links; use [] to clear them.",
     },
-    "completionChecks": {
-        "type": "array", "minItems": 1, "maxItems": 16,
-        "description": "Use exact tool selectors or bind each independent blocker to a unique subtaskId and an exact milestone target and capability. All checks must match.",
-        "items": {
-            "type": "object", "additionalProperties": False,
-            "properties": {
-                "tool": {"type": "string", "minLength": 1, "description": "Exact runtime tool name."},
-                "arguments": {"type": "object", "description": "Expected call arguments, matched by exact values for the fields provided."},
-                "result": {"type": "object", "description": "Expected receipt fields, matched by exact values for the fields provided."},
-                "subtaskId": {"type": "string", "pattern": r"\S", "description": "Stable within this TODO, including after reordering."},
-                "target": {"type": "string", "pattern": r"\S"},
-                "capability": {"type": "string", "pattern": r"\S"},
-            },
-            "anyOf": [
-                {"required": ["tool"], "anyOf": [{"required": ["arguments"]}, {"required": ["result"]}],
-                 "not": {"anyOf": [{"required": [key]} for key in ("subtaskId", "target", "capability")]}},
-                {"required": ["subtaskId", "target", "capability"], "maxProperties": 3},
-            ],
-        },
-    },
+    "completionChecks": COMPLETION_CHECKS,
 }
 _PROGRESS_ITEM_SCHEMA = {
     "type": "object", "additionalProperties": True, "properties": _PROGRESS_ITEM_PROPERTIES,
@@ -1323,9 +1305,12 @@ _PROGRESS_ITEM_SCHEMA = {
 UNITY_READ_TOOL_INPUT_SCHEMAS.update({
     "vrcforge_progress_replace": {
         "type": "object", "additionalProperties": True,
-        "properties": {name: {"type": "array", "items": _PROGRESS_ITEM_SCHEMA,
-            "description": "Complete replacement TODO list. Include an existing ID to retain that work item. Omit the ID to create new work. Explicit [] clears the current scoped list."}
-            for name in ("items", "plan")},
+        "properties": {
+            **{name: {"type": "array", "items": _PROGRESS_ITEM_SCHEMA,
+                      "description": "Complete TODO list. Keep IDs for retained work, omit for new work. [] clears the list."}
+               for name in ("items", "plan")},
+            "scopeChanges": SCOPE_CHANGES,
+        },
         "anyOf": [{"required": ["items"]}, {"required": ["plan"]}],
     },
     "vrcforge_progress_create": {
@@ -1336,12 +1321,16 @@ UNITY_READ_TOOL_INPUT_SCHEMAS.update({
         "type": "object", "additionalProperties": True,
         "properties": {
             **{name: schema for name, schema in _PROGRESS_ITEM_PROPERTIES.items() if name not in {"step", "content"}},
+            "scopeChanges": SCOPE_CHANGES,
         },
         "anyOf": [{"required": ["progressId"]}, {"required": ["id"]}],
     },
     "vrcforge_progress_delete": {
         "type": "object", "additionalProperties": True,
-        "properties": {name: _PROGRESS_ITEM_PROPERTIES[name] for name in ("progressId", "id")},
+        "properties": {
+            **{name: _PROGRESS_ITEM_PROPERTIES[name] for name in ("progressId", "id")},
+            "scopeChanges": SCOPE_CHANGES,
+        },
         "anyOf": [{"required": ["progressId"]}, {"required": ["id"]}],
     },
 })

@@ -72,6 +72,8 @@ def removed_check_receipt(step):
                 detail[key] = redact_credential_text(value)[:160]
                 truncated |= len(value) > 160
         shown["check"] = detail
+        if change := row.get("scopeChange"):
+            shown["scopeChange"] = {**change, "quote": redact_credential_text(change["quote"])}
         if truncated:
             shown["detailLimited"] = True
         rows.append(shown)

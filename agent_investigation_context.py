@@ -69,14 +69,6 @@ def compact_investigation(value, *, bound_references=False):
     return view
 
 
-def feedback_source(text: str, **source_ids: str) -> dict:
-    """Point to the owned input; large messages remain in their original conversation."""
-    if not text:
-        return {}
-    quote = redact_credential_text(text)
-    return {**source_ids, "text": quote[:600], **({"truncated": True} if len(quote) > 600 else {})}
-
-
 def investigation_focus(summary, *, bound_references=False):
     """Bound the current comparison and keep the references behind its reported effect."""
     compact = compact_investigation(summary, bound_references=bound_references)
