@@ -11,8 +11,7 @@ RESULT_SCHEMA = "vrcforge.scene_asset_duplicate.v1"
 APPROVAL_SCHEMA = "vrcforge.scene_asset_duplicate_approval.v1"
 OPERATION = "duplicate_scene_asset"
 
-_HEX_32 = re.compile(r"^[0-9a-f]{32}$")
-_HEX_64 = re.compile(r"^[0-9a-f]{64}$")
+_GUID = re.compile(r"^[0-9a-f]{32}$")
 _REQUEST_KEYS = (
     "sourceScenePath",
     "destinationScenePath",
@@ -91,12 +90,7 @@ def bind_authoritative_preview(
     if _int(result.get("mutationCount"), "mutationCount", 0, 0) != 0:
         raise SceneAssetDuplicateError("Scene duplicate preview mutationCount is invalid.")
 
-    raw_source = _dict(result.get("source"), "scene duplicate source")
-    source = {
-        **_source(raw_source),
-        "fileDigest": _hex(raw_source.get("fileDigest"), "source.fileDigest", _HEX_64),
-        "metaDigest": _hex(raw_source.get("metaDigest"), "source.metaDigest", _HEX_64),
-    }
+    source = _source(result.get("source"))
     target = _preview_target(result.get("target"))
     if source["assetPath"] != requested_source or target["assetPath"] != requested_destination:
         raise SceneAssetDuplicateError("The preview changed the requested scene paths.")
@@ -111,8 +105,6 @@ def bind_authoritative_preview(
         "overwrite": False,
         "expectedProjectPath": project_path,
         "expectedSourceGuid": source["guid"],
-        "expectedSourceFileDigest": source["fileDigest"],
-        "expectedSourceMetaDigest": source["metaDigest"],
         "expectedDestinationParentPath": target["parentPath"],
         "expectedDestinationAbsent": True,
         "expectedOpenAsOnlyActiveScene": requested_open,
@@ -183,7 +175,7 @@ def _source(value: Any) -> dict[str, Any]:
     source = _dict(value, "scene duplicate source")
     result = {
         "assetPath": _scene_path(source.get("assetPath"), "source.assetPath"),
-        "guid": _hex(source.get("guid"), "source.guid", _HEX_32),
+        "guid": _guid(source.get("guid"), "source.guid"),
         "mainAssetType": str(source.get("mainAssetType") or ""),
         "loaded": _bool(source.get("loaded"), "source.loaded"),
     }
@@ -220,7 +212,7 @@ def _apply_target(value: Any) -> dict[str, Any]:
     target = _dict(value, "scene duplicate apply target")
     result = {
         "assetPath": _scene_path(target.get("assetPath"), "target.assetPath"),
-        "guid": _hex(target.get("guid"), "target.guid", _HEX_32),
+        "guid": _guid(target.get("guid"), "target.guid"),
         "mainAssetType": str(target.get("mainAssetType") or ""),
         "bytesIdenticalToSource": target.get("bytesIdenticalToSource"),
         "createNew": target.get("createNew"),
@@ -285,9 +277,9 @@ def _dict(value: Any, label: str) -> dict[str, Any]:
     return value
 
 
-def _hex(value: Any, label: str, pattern: re.Pattern[str]) -> str:
+def _guid(value: Any, label: str) -> str:
     text = value.strip().lower() if isinstance(value, str) else ""
-    if pattern.fullmatch(text) is None:
+    if _GUID.fullmatch(text) is None:
         raise SceneAssetDuplicateError(f"{label} is invalid.")
     return text
 
