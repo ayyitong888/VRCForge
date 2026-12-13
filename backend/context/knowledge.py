@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 from agent_investigation_context import investigation_context, investigation_focus, investigation_results
 from backend.common.values import ensure_dict
-from backend.context.engram_graph import resolve_warning_slice
 from credential_redaction import redact_credential_text
 from diagnostic_dreaming import diagnostic_record_version
 from tool_discovery_search import _QUERY_FILLER_WORDS, _terms
@@ -192,10 +191,8 @@ class KnowledgeContext:
 
     def resolve(self, skill, *, user_intent="", entities=None, selection=None, visible=(),
                 expand=False, tool_matches=None, clues=None, visible_clues=(), visible_evidence=None,
-                method_details_only=False, mechanism_context=None):
+                method_details_only=False):
         result = skill.projection
-        if mechanism_context and (warnings := resolve_warning_slice(**mechanism_context)):
-            result["mechanismWarnings"] = warnings
         if tool_matches is not None:
             result["toolHints"] = self._tool_hints(tool_matches)
         elif skill.entry:
@@ -378,10 +375,16 @@ def project_knowledge(sources, read_preferences, list_diagnostic_records, projec
     return KnowledgeContext(sources, historical_records=historical_records, installed_catalog=installed_catalog)
 
 
+def without_retired_warnings(view):
+    """Do not replay old injected guidance when resuming a previous session."""
+    if view and "mechanismWarnings" in view:
+        return {key: value for key, value in view.items() if key != "mechanismWarnings"}
+    return view
+
+
 def historical_knowledge_view(view, current):
     """Keep only current reference ranges in a provider copy of an earlier automatic delivery."""
-    if "mechanismWarnings" in view:
-        view = {key: value for key, value in view.items() if key != "mechanismWarnings"}
+    view = without_retired_warnings(view)
     if not view.get("deliveries") and not view.get("historicalClues"):
         return view
     current = current or {}
@@ -503,14 +506,11 @@ def fresh_knowledge_steps(steps, resumed_action):
 
 def knowledge_step_evidence(steps, previous_blocker):
     objects = []
-    tool_name = ""
     blocker = None
     for step in steps:
         if step.get("historical") or not step.get("actionId"):
             continue
         refs = KnowledgeContext.entity_refs(step.get("result"), step.get("arguments") or step.get("harnessArguments"))
-        if refs or step.get("kind") == "write":
-            tool_name = step.get("tool", "")
         if refs:
             objects.extend(ref for ref in refs if ref not in objects)
         outcome = ensure_dict(step.get("outcome"))
@@ -524,4 +524,4 @@ def knowledge_step_evidence(steps, previous_blocker):
             blocker = {"tool": step.get("tool"), "reason": str(outcome.get("why") or step.get("error")
                                                                or outcome.get("reason") or "")[:400]}
     blocked = bool(blocker and blocker != previous_blocker)
-    return objects, tool_name, blocker, blocked
+    return objects, blocker, blocked

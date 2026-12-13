@@ -9,6 +9,7 @@ from sqlite3 import Error as SQLiteError
 from backend.external.resources import resource_identity
 from execution_target import project_root_key, validate_execution_target
 from agent_investigation_context import investigation_focus, investigation_query, todo_investigation
+from backend.context.avatar_reference import read_avatar_reference
 from backend.context.knowledge import KnowledgeContext
 from backend.context.resources import read_knowledge_topic
 from investigation_sources import attribute_uses
@@ -59,6 +60,8 @@ class ExternalKnowledge:
                 self._save(record["canonicalUri"], {**state, "visible": spans, "visibleClues": clues}, previous=record)
 
     def query(self, arguments, *, receipt=None, tool_name="", captured=(), observation_arguments=None, presented=(), entries=None):
+        if receipt is None and "reference" in arguments:
+            return read_avatar_reference(arguments["reference"])
         registry = self.resources.registry
         if not registry or not self.resources.context.get():
             return {}

@@ -646,6 +646,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_get_knowledge_context": {
         "type": "object", "additionalProperties": False,
         "properties": {
+            "reference": {"type": "string", "description": "For built-in avatar notes only, pass 'index' for titles or an exact returned ID for one topic."},
             "userIntent": {"type": "string", "description": "The user's current question or observation."},
             "contextId": CONTEXT_PROPERTY,
             "investigation": {**INVESTIGATION_SCHEMA, "description": "The current task investigation. Link concrete attempts and observations by exact operation Resource URI. For useOutcomes, workItemRef is this task contextId."},

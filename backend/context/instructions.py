@@ -556,10 +556,10 @@ def _legacy_activation_pages(steps):
 
 def _project_final_knowledge(messages, related):
     """Refill the selected page after all history/receipt projections, including compaction."""
-    if not related or not (related.get("deliveries") or related.get("historicalClues") or related.get("mechanismWarnings")):
+    if not related or not (related.get("deliveries") or related.get("historicalClues")):
         return
     start = 0
-    if related.get("mechanismWarnings") or related.get("historicalClues"):
+    if related.get("historicalClues"):
         # Only the current tail can own transient findings, even if a much
         # earlier context block happens to have the very same (or empty) sources.
         start = next((index + 1 for index in reversed(range(len(messages)))
@@ -571,7 +571,7 @@ def _project_final_knowledge(messages, related):
             break
     else:
         view = _knowledge_for_messages(related, messages)
-        if view.get("deliveries") or view.get("historicalClues") or view.get("mechanismWarnings"):
+        if view.get("deliveries") or view.get("historicalClues"):
             position = -1 if messages and native_runtime_state_content(messages[-1]) else len(messages)
             messages.insert(position, native_runtime_observation(
                 NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))))
@@ -683,7 +683,7 @@ def project_provider_history(
                                      provider_route=metadata.provider_route, todo_items=todo_items)
     projected = _without_legacy_memory_slots(projected)
     projected = _latest_skill_scope_only(projected)
-    from backend.context.knowledge import historical_knowledge_view, scope_skill_receipts
+    from backend.context.knowledge import historical_knowledge_view, scope_skill_receipts, without_retired_warnings
     active_source = {}
     for i, message in enumerate(projected):
         payload = _owned_runtime_context(message)
@@ -700,7 +700,7 @@ def project_provider_history(
         resume_read_projection(projected)
     if metadata.provider == "deepseek" and metadata.thinking_level != "none":
         projected = quote_tool_history_without_reasoning(projected)
-    _project_final_knowledge(projected, related_context)
+    _project_final_knowledge(projected, without_retired_warnings(related_context))
     slots = [(i, ctx) for i, msg in enumerate(projected)
              if (ctx := _owned_runtime_context(msg)) and (ctx.get("relatedContext") or {}).get("historicalClues")]
     views = [ctx["relatedContext"] for _, ctx in slots]

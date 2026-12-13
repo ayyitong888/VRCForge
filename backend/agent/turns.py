@@ -639,7 +639,7 @@ class TurnEngine:
         return binding
 
     def _runtime_related_knowledge(self, service, intent, investigation, steps, prior, previous_blocker):
-        fresh_objects, tool_name, blocker, _ = knowledge.knowledge_step_evidence(steps, previous_blocker)
+        fresh_objects, blocker, _ = knowledge.knowledge_step_evidence(steps, previous_blocker)
         # The installed directory and its reader are already in the planner catalog.
         # Only the main agent chooses a file. Site observations can suggest a
         # historical check but never open a Skill or change its permissions.
@@ -665,8 +665,6 @@ class TurnEngine:
             result = service.resolve(
                 knowledge.SkillSelection(result), user_intent=query, entities=objects, selection={"query": query},
                 clues=None if investigation or blocker else {}, expand=True, method_details_only=True,
-                mechanism_context={"observed_entities": fresh_objects, "tool_name": (blocker or {}).get("tool") or tool_name,
-                                   "tool_error": reason, "user_objection": intent},
             )
         except (OSError, ValueError, RuntimeError) as exc:
             result.setdefault("diagnostics", []).append({"stage": "lookup", "status": "failed", "message": type(exc).__name__})
