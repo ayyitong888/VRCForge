@@ -82,3 +82,58 @@ def test_wardrobe_fx_contract_requires_owner_mode_and_different_exit_checks():
     assert rule["preserveVerifiedAvatarMode"] and not rule["introduceMixedModes"]
     assert rule["off"] == "explicitly_configure_each_affected_animated_property_and_restore_it_in_the_responsible_state_or_layer"
     assert rule["on"] == "verify_relevant_hierarchy_defaults_and_read_back_affected_animated_properties_after_switch"
+
+@pytest.mark.parametrize(("options", "author_result"), [
+    pytest.param({"authorDefaultsBlendshapeNames": ["Size"]},
+                 {"weights": [{"name": "Size", "weight": 35}]}, id="named-source-weight"),
+    pytest.param({"authorDefaultsBlendshapeNames": ["Absent"]}, None, id="missing-source"),
+    pytest.param({"measureSourceChestSizeKeys": True, "authorDefaultsBlendshapeNames": ["Other"]},
+                 {"weights": [{"name": "Size", "weight": 0}],
+                  "sourceSizing": {"status": "measured", "testedShapeCount": 7, "keys": [{"name": "Size"}]}},
+                 id="geometry-selects-keys"),
+    pytest.param({"measureSourceChestSizeKeys": True},
+                 {"weights": [], "sourceSizing": {"status": "source_geometry_unavailable", "keys": []}},
+                 id="unavailable-geometry"),
+])
+def test_public_fx_author_read_reaches_core_and_preserves_source_evidence(tmp_path, monkeypatch, options, author_result):
+    from jsonschema import Draft202012Validator
+
+    from backend.agent.tool_actions import invoke_runtime_tool
+    from backend.common.values import McpResult
+    from backend.host import composition
+    from tests.test_agent_gateway_integrity import _external_gateway
+    from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
+
+    tool = "vrcforge_scan_fx_animator"
+    registered = composition.AGENT_GATEWAY._tools[tool]
+    gateway = _external_gateway(tmp_path)
+    gateway.register_tool(tool, registered.description, registered.category, registered.handler, write=False)
+    request = {"projectPath": str(tmp_path), "avatarPath": "Avatar", "authorDefaultsRendererPath": "Avatar/Body", **options}
+    internal = next(row for row in gateway.registry_projection.build_tool_registry()["tools"] if row["name"] == tool)
+    external = next(row for row in gateway.build_external_mcp_tools("planning", tool_blocks=["*"]) if row["name"] == tool)
+    for schema in (canonical_unity_read_tool_input_schema(tool), internal["inputsSchema"], external["inputSchema"]):
+        Draft202012Validator(schema).validate(request)
+
+    if author_result is not None:
+        author_result = {"assetPath": "Assets/Avatar.prefab", "rendererPath": "Avatar/Body", **author_result}
+    expected_args = {"avatarPath": "Avatar", "outputPath": "", "refreshAssets": False, "controllerPath": "",
+                     "authorDefaultsRendererPath": "Avatar/Body", "authorDefaultsBlendshapeNames": None, **options}
+    calls = []
+
+    def core(_settings, command, args):
+        calls.append((command, args))
+        return McpResult(exit_code=0, stdout="", stderr="", payload={"data": {
+            "avatar_path": "Avatar", "author_prefab_blendshape_defaults": author_result,
+            "layers": [], "summary": {"stateCount": 0},
+        }})
+
+    monkeypatch.setattr(inspection, "load_dashboard_settings", lambda _: object())
+    monkeypatch.setattr(inspection.unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(inspection, "invoke_unity_mcp", core)
+    local = invoke_runtime_tool(gateway._tool_agent_context, gateway._tool_owner_context,
+                                registered, request, "test", "test")
+    remote = gateway.external_tools.call_external_mcp_tool(tool, request)["result"]
+    assert calls == [("vrc_scan_fx_animator", expected_args)] * 2
+    for result in (local, remote):
+        assert result["author_prefab_blendshape_defaults"] == author_result
+        assert result["writeDefaultsStatus"] == "no_states"

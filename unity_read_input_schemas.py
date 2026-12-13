@@ -800,7 +800,19 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "projectPath": {"type": "string", "description": "Unity project root; omit for the active project."},
             "avatarPath": {"type": "string", "description": "Scene hierarchy path of the avatar root."},
             "controllerPath": {"type": "string", "description": "Project-relative AnimatorController asset path; overrides the avatar FX controller."},
-            "writeDefaultsOnly": {"type": "boolean", "default": False, "description": "For Write Defaults audits, pass true to return the status, On/Off counts, and exact state examples without layers, parameters, or clips."},
+            "authorDefaultsRendererPath": {
+                **_GAME_OBJECT_PATH_PROPERTY, "minLength": 1,
+                "description": "Exact scene renderer path under avatarPath. With named keys or source measurement, read the corresponding author prefab. Omit controllerPath to resolve the avatar descriptor. Missing or ambiguous source data yields null author_prefab_blendshape_defaults.",
+            },
+            "authorDefaultsBlendshapeNames": {
+                "type": "array", "items": {"type": "string", "minLength": 1},
+                "description": "With authorDefaultsRendererPath, pass exact case-sensitive keys to read source prefab weights. The result identifies assetPath, rendererPath and weights. If any requested key is missing, the entire defaults result is null.",
+            },
+            "measureSourceChestSizeKeys": {
+                "type": "boolean", "default": False,
+                "description": "With authorDefaultsRendererPath, classify chest size keys from source prefab geometry. Geometry selection takes precedence over supplied names. Read sourceSizing.status to distinguish measured keys from unavailable measurements.",
+            },
+            "writeDefaultsOnly": {"type": "boolean", "default": False, "description": "Omits author prefab evidence. For Write Defaults audits, pass true to return the status, On/Off counts, and exact state examples without layers, parameters, or clips."},
         },
     },
     "vrcforge_scan_animation_bindings": {

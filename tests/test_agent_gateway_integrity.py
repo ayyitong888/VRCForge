@@ -1234,6 +1234,10 @@ def test_unity_read_schemas_are_precise_for_both_external_and_internal_agents(tm
         "avatarPath",
         "controllerPath",
         "writeDefaultsOnly",
+        "authorDefaultsRendererPath",
+        "authorDefaultsBlendshapeNames",
+        "measureSourceChestSizeKeys",
+        "contextId",
     }
     bone_schema = external["vrcforge_inspect_skinned_mesh_bone_usage"]["inputSchema"]
     assert bone_schema["required"] == ["gameObjectPath", "projectPath"]
