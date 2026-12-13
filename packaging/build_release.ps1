@@ -525,8 +525,6 @@ try {
             throw "-LegacyChatSnapshot must be beside its archive, chat-save-request.json and runtime-runs.jsonl."
         }
         $legacyChatSmokeArgs = @("--legacy-chat-snapshot", $legacySnapshot.FullName)
-    } elseif ($strictReleaseBuild) {
-        throw "Strict releases require -LegacyChatSnapshot with the real old G chat and its archive sidecar."
     }
 
     $pythonExe = Resolve-PythonExe

@@ -3,6 +3,9 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -37,64 +40,37 @@ def load_script(name: str):
     return module
 
 
-def test_legacy_chat_release_replay_saves_an_archived_project_snapshot(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
+@pytest.mark.skipif(os.name != "nt", reason="the strict release builder uses Windows PowerShell")
+def test_strict_release_reaches_the_targeted_gate_without_a_private_snapshot(tmp_path):
+    packaging = tmp_path / "packaging"
+    packaging.mkdir()
+    builder = packaging / "build_release.ps1"
+    # A regression run may itself be inside a build holding the production mutex.
+    source = (REPO_ROOT / "packaging" / builder.name).read_text(encoding="utf-8")
+    builder.write_text(source.replace("VRCForge.Release.BuildPublish.v1", f"VRCForge.Test.Build.{os.getpid()}"),
+                       encoding="utf-8")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    # Stop at the next build stage, before any release artifact can be produced.
+    (scripts / "release_gate.py").write_text("raise SystemExit('reached targeted gate')", encoding="utf-8")
+    probe = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(builder)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert probe.returncode != 0
+    assert "reached targeted gate" in probe.stderr, probe.stderr
 
-    import chat_transcript_archive as archive
-    from backend.host import composition
 
+def test_default_legacy_chat_release_replay_saves_an_archived_project_snapshot(monkeypatch):
     smoke = load_script("smoke_packaged_backend.py")
-    monkeypatch.setattr(composition.chat_actions, "capture_memory", lambda *_: {})
-    snapshot = tmp_path / "source" / "chat-transcripts.json"
-    snapshot.parent.mkdir()
-    chat = {
-        "id": "legacy",
-        "title": "Existing chat",
-        "projectPath": "old-project-path",
-        "items": [
-            {"id": "msg", "type": "user", "text": "Inspect project"},
-            {"id": "tool", "type": "agent", "response": {
-                "steps": [{"result": "old tool output " * 10_000}],
-                "plan": {"reply": "Done", "summary": "Done", "planner": "runtime", "shellNeeded": False},
-            }},
-        ],
-    }
-    packed, pending = archive.encode_chats([chat])
-    assert pending
-    original = json.dumps({"version": 2, "scope": "project", "chats": packed})
-    snapshot.write_text(original, encoding="utf-8")
-    for digest, blob in pending.items():
-        path = archive.blob_path(snapshot, digest)
-        path.parent.mkdir(parents=True)
-        path.write_bytes(blob["data"])
-    startup_request = {
-        "chatId": "legacy",
-        "projectPath": "old-project-path",
-        "sourceRevisions": [],
-        "displayPatch": True,
-        "chatPatch": {
-            "baseDigest": "old-digest",
-            "metadataPatch": [],
-            "itemOrder": ["msg", "tool", "reply"],
-            "itemPatches": {"msg": [{"op": "replace", "path": "/text", "value": "Inspect older project"}]},
-            "newItems": {"reply": {"id": "reply", "type": "user", "text": "Saved after upgrade"}},
-        },
-    }
-    snapshot.with_name(smoke.LEGACY_CHAT_REQUEST).write_text(json.dumps(startup_request), encoding="utf-8")
-
-    client = TestClient(composition.app)
-
-    def request(method, url, body=None):
-        response = client.request(method, url, json=body)
-        assert response.is_success, response.json()
-        return response.json()
-
-    assert smoke.replay_legacy_chat_save(snapshot, tmp_path / "isolated-project", request) == {
-        "ok": True,
-        "oldItems": 2,
-        "savedItems": 3,
-    }
-    assert snapshot.read_text(encoding="utf-8") == original
+    monkeypatch.setattr(sys, "argv", ["smoke_packaged_backend.py"])
+    snapshot = smoke.parse_args().legacy_chat_snapshot
+    original = snapshot.read_bytes()
+    result = smoke.packaged_legacy_chat_save(
+        snapshot, [sys.executable, str(REPO_ROOT / "dashboard_server.py")], REPO_ROOT, 60,
+    )
+    assert result == {"ok": True, "oldItems": 2, "savedItems": 3}
+    assert snapshot.read_bytes() == original
 
 
 def write_support_bundle(path: Path, *, diagnostics: dict) -> None:

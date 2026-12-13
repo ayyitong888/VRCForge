@@ -1,0 +1,1 @@
+{"schema": "vrcforge.runtime_run.v1", "sessionId": "session", "turnId": "turn", "clientTurnId": "request", "event": "runtime_turn_completed", "status": "completed", "steps": [{"kind": "skill", "actionId": "inspect-again", "result": "Recovered from the old receipt"}]}
