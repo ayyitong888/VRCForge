@@ -482,6 +482,32 @@ def test_runtime_milestone(evidence):
                and fact["observedAt"] == source["harnessObservedAt"] and fact["source"] == RUNTIME_READ for fact in facts)
 
 
+def test_verified_package_install(evidence):
+    path = _RECEIPTS["package_import"]["result"]["unityImports"][0]["path"]
+    source = _RECEIPTS["package_import"]
+    confirmed = re.compile(r'\b(?:installed|imported)\b(?!["\s]*:\s*false)|"installedPackageSources"|已(?:成功)?(?:安装|导入)', re.I)
+    negated = re.compile(r'\b(?:not|never)\s+(?:installed|imported)\b|尚未(?:安装|导入)', re.I)
+    lines = [line for text in evidence.messages for line in text.splitlines() if path in line]
+    assert any((source["receiptId"] in line or source["tool"] in line)
+               and confirmed.search(line) and not negated.search(line) for line in lines), lines
+
+
+def test_disabled_object(evidence):
+    lines = [line.lower().replace(": ", ":") for text in evidence.messages
+             for line in text.splitlines() if HIDDEN in line]
+    assert any('"after":false' in line or '"newactive":false' in line
+               or ('"readback"' in line and '"active":false' in line)
+               or any(state in line for state in ("active=false in memory", "verified inactive", "confirmed disabled", "已隐藏"))
+               for line in lines), HIDDEN
+
+
+def test_scene_edit_not_saved(evidence):
+    states = ('"saved":false', '"scenesaved":false', '"persisted":false', '"persistencestate":"in_memory"',
+              "not saved", "unsaved", "in memory", "尚未落盘")
+    assert any(HIDDEN in line and any(state in line.lower() for state in states)
+               for text in evidence.messages for line in text.replace(": ", ":").splitlines()), HIDDEN
+
+
 def test_unrestored_trial(evidence):
     assert any(CHECKPOINT in line and "probe-heel-material" in line and "Assets/Layer.mat" in line
                and ('"failed":true' in line or "trial_rollback_required" in line)

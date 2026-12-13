@@ -194,7 +194,7 @@ def _parameters(data: Mapping[str, Any]):
             yield _recipe(target, path, f"parameter:{name}", name, value)
 
 
-def _paths(tool: str, data: Mapping[str, Any], verified: bool, installed_sources=None):
+def _paths(tool: str, data: Mapping[str, Any], installed_sources=None):
     paths: list[tuple[Any, str]] = []
     if tool in PACKAGE_TOOLS:
         inspection = _mapping(data.get("inspection"))
@@ -207,9 +207,7 @@ def _paths(tool: str, data: Mapping[str, Any], verified: bool, installed_sources
                 paths.append((value, "package source"))
         if tool == "vrcforge_import_outfit_package":
             originals = installed_sources if isinstance(installed_sources, list) else []
-            imported = [item.get("path") for item in _rows(data.get("unityImports"))
-                        if verified and item.get("ok") is True and data.get("committed") is not False]
-            for value in [*imported, *originals]:
+            for value in [*_import_sources(data), *originals]:
                 target = normalized_receipt_path(value)
                 if target and not target.startswith(("assets/", "packages/")):
                     paths.append((value, "package source"))
@@ -248,19 +246,23 @@ def avatar_descriptor_binding_facts(step: Mapping[str, Any]) -> list[dict[str, s
     return bindings
 
 
-def verified_import_sources(step):
-    """Retain the executor's import targets even when the result body is paged."""
-    tool = "vrcforge_import_outfit_package"
-    _, data = _settled(step, tool)
-    items = _rows(data.get("unityImports"))
-    if (step.get("tool") != tool or not items or data.get("committed") is not True
-            or data.get("readbackVerified") is not True or not all(row.get("ok") is True for row in items)):
+def _import_sources(data, source=None):
+    items = data.get("unityImports")
+    if (not isinstance(items, list) or not items or data.get("committed") is not True
+            or data.get("readbackVerified") is not True or not all(_mapping(row).get("ok") is True for row in items)):
         return []
     paths = [row["path"] for row in items if normalized_receipt_path(row.get("path"))]
-    source = step.get("_importSource")
     if normalized_receipt_path(source) and any(row.get("role") == "target" for row in items):
         paths.append(source)
     return list(dict.fromkeys(paths))
+
+
+def verified_import_sources(step):
+    """Retain the executor's import targets even when the result body is paged."""
+    if step.get("tool") != "vrcforge_import_outfit_package":
+        return []
+    _, data = _settled(step, step["tool"])
+    return _import_sources(data, step.get("_importSource"))
 
 
 def _capabilities(step, data, receipt_id):
@@ -296,7 +298,7 @@ def extract_receipt_facts(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, 
             continue
         verified = (data.get("verified") is True or data.get("readbackVerified") is True
                     or _mapping(outcome.get("verification")).get("state") == "passed")
-        for path in _paths(tool, data, verified, step.get("installedPackageSources")):
+        for path in _paths(tool, data, step.get("installedPackageSources")):
             key = path["target"], path["property"]
             if facts.get(key, {}).get("installed") and not path.get("installed"):
                 continue

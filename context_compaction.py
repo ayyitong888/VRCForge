@@ -14,6 +14,7 @@ from typing import Any, Callable, Collection, Mapping, Sequence
 
 from agent_receipt_facts import PACKAGE_TOOLS, PREFAB_TOOLS, avatar_descriptor_binding_facts, extract_receipt_facts
 from backend.compaction import completion_facts
+from backend.compaction.scene_receipt_facts import current_receipt_facts, matches_project, receipt_text
 from backend.providers import errors as provider_errors
 
 from agent_handoff_graph import (
@@ -1208,7 +1209,7 @@ def _annotate_prior_notes(text: str) -> str:
 
 
 def _render_verified_facts(candidate: str, facts: Sequence[Mapping[str, Any]], previous_notes: Sequence[str],
-                           related_receipts: set[str]) -> str:
+                           related_receipts: set[str], prior_facts=()) -> str:
     notes = []
     body = []
     offset = 0
@@ -1220,9 +1221,11 @@ def _render_verified_facts(candidate: str, facts: Sequence[Mapping[str, Any]], p
     sections = [part for part in body if part]
 
     def cited(fact):
-        return f"At receipt {fact['receiptId']}: {fact['text']}"
+        return f"At receipt {fact['receiptId']}: {receipt_text(fact)}"
 
-    confirmed_lines = {line for fact in facts for line in (fact["text"], cited(fact))}
+    confirmed_lines = {line for fact in (*prior_facts, *facts) for line in (
+        fact["text"], cited(fact), f"At receipt {fact['receiptId']}: {fact['text']}",
+    )}
     prose_lines = {line.strip().removeprefix("- ") for part in sections for line in part.splitlines()}
     observations = [line for line in dict.fromkeys([*notes, *previous_notes])
                     if line and line not in confirmed_lines and line not in prose_lines]
@@ -1256,13 +1259,14 @@ PROJECT_VERIFIED_PREREQUISITE = "verified_prerequisite"
 PROJECT_CORRECTED_PACKAGE_PATH = "corrected_package_path"
 
 
-def native_project_memory_steps(history: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def native_project_memory_steps(history: Sequence[Mapping[str, Any]], project_root: str = "") -> list[dict[str, Any]]:
     """Read host-owned call IDs and structured receipts from native compaction input."""
     steps = []
     for entry in history:
         if entry.get("role") != "tool" or not isinstance(entry.get("text"), str):
             continue
         group = _handoff_native_transaction(entry["text"]) or ()
+        requests = _receipt_arguments(group)
         corrections = {}
         for row in group:
             if row.get("role") != "assistant":
@@ -1287,6 +1291,8 @@ def native_project_memory_steps(history: Sequence[Mapping[str, Any]]) -> list[di
                 receipt = observation.get("handoffReceipt")
                 receipt = receipt if isinstance(receipt, dict) else {}
                 data = structured.get("data") if isinstance(structured, dict) else {}
+                if not matches_project(observation.get("runtimeTool"), requests.get(receipt_id), data, project_root):
+                    continue
                 steps.append({**{key: observation[key] for key in ("actionId", "status", "outcome", "readback") if key in observation},
                               "tool": observation.get("runtimeTool"), "receiptId": receipt_id,
                               "installedPackageSources": receipt.get("installedPackageSources"),
@@ -1493,14 +1499,14 @@ def compact_context(
     ratio = float(input_estimate_ratio)
     if not math.isfinite(ratio) or ratio < 1:
         raise ContextCompactionInputError("input_estimate_ratio must be finite and at least one")
-    memory_steps = native_project_memory_steps(history) if native_narrative else ()
+    memory_steps = native_project_memory_steps(history, project_root) if native_narrative else ()
     new_facts = extract_receipt_facts(memory_steps)
     if native_narrative:
         new_facts = [*completion_facts.confirmed_milestones(todo_items), *new_facts]
     previous_graph = parse_handoff_graph(prior_handoff) if native_narrative and prior_handoff else None
     prior_fact_node = next((node for node in previous_graph["nodes"].values()
                             if "verifiedReceiptFacts" in node), {}) if previous_graph else {}
-    known_facts = completion_facts.merge_receipts(prior_fact_node.get("verifiedReceiptFacts", ()), new_facts)
+    known_facts = current_receipt_facts(prior_fact_node.get("verifiedReceiptFacts", ()), new_facts, memory_steps)
     had_job_notes = False
     if native_narrative:
         _, prior_narrative = completion_facts.split_handoff_next_actions(prior_narrative)
@@ -2048,6 +2054,7 @@ def compact_context(
                     candidate = _render_verified_facts(
                         completion_facts.without_pinned_section(candidate),
                         [fact for fact in known_facts if fact["kind"] != "completion"], previous_notes, related_receipts,
+                        prior_fact_node.get("verifiedReceiptFacts", ()),
                     )
                 completed_summaries.append(candidate)
                 if native_narrative:
