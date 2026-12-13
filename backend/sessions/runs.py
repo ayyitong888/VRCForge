@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, NamedTuple
 
 from backend.common.values import public_runtime_payload
+from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, historical_removed_check_text
 from backend.sessions.run_overview import RuntimeRunOverview
 from backend.tools.contracts import AgentGatewayError
 from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure, reported_read_action_ids
@@ -781,8 +782,14 @@ class AgentRuntimeRunLedger:
         if not session_id or (not project_root and not receipt_id):
             return
         project = self._normalized_project_path(project_root) if project_root else ""
+        removal = bool(receipt_id and receipt_id.startswith(REMOVAL_RECEIPT_PREFIX))
+        requested_action = receipt_id
+        if removal:
+            requested_action, _, result_ref = receipt_id.removeprefix(REMOVAL_RECEIPT_PREFIX).rpartition(":")
+            if not project or not requested_action or not result_ref:
+                return
         seen = set()
-        for event in self._exact_run_events(session_id, "", contains=receipt_id or tuple(f'"{name}"' for name in _RUN_BOUNDARIES)):
+        for event in self._exact_run_events(session_id, "", contains=requested_action or tuple(f'"{name}"' for name in _RUN_BOUNDARIES)):
             event_project = event.get("projectRoot")
             if (event.get("event") not in _RUN_BOUNDARIES or not isinstance(event_project, str)
                     or (self._normalized_project_path(event_project) if event_project else "") != project):
@@ -795,7 +802,14 @@ class AgentRuntimeRunLedger:
                     continue
                 identity = step.get("actionId") or activation_receipt
                 if (not isinstance(identity, str) or not identity or identity in seen
-                        or (receipt_id and identity != receipt_id)):
+                        or (requested_action and identity != requested_action)):
+                    continue
+                if removal:
+                    if _ensure_dict(step.get("resultRead")).get("resultRef") != result_ref:
+                        continue
+                    if body := historical_removed_check_text(step):
+                        yield {"receiptId": receipt_id, "role": "tool", "text": body}
+                        return
                     continue
                 model = _ensure_dict(step.get("modelInformation"))
                 descriptor = _ensure_dict(step.get("modelInformationRead"))

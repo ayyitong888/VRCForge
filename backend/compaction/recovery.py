@@ -9,6 +9,7 @@ from agent_native_history_store import project_native_binding
 from agent_tool_result_reader import DeferredModelText, retain_model_information
 from backend.common.values import ensure_dict
 from backend.context import observations as planner_observations
+from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX
 from backend.sessions.history_format import normalize_compaction_recovery, recovery_identity
 from backend.tools.contracts import AgentGatewayError
 
@@ -154,7 +155,9 @@ class TurnRecovery:
         return self.native_turn.read_recovery(entry) if entry is not None else None
 
     def current_history_receipts(self, receipt_id: str | None):
-        if receipt_id:
+        if not self.native_binding and not (receipt_id and receipt_id.startswith(REMOVAL_RECEIPT_PREFIX)):
+            return
+        if self.native_binding and receipt_id:
             for step in self.steps:
                 if step.get("skillActivationReceiptId") == receipt_id:
                     text = ensure_dict(ensure_dict(step.get("modelInformation")).get("payload")).get("text")

@@ -21,6 +21,7 @@ from parameter_bit_packing import APPROVAL_SCHEMA as BIT_PACKING_APPROVAL_SCHEMA
 from parameter_bit_packing import MAX_PARAMETER_COST as BIT_PACKING_MAX_COST
 from parameter_bit_packing import RESULT_SCHEMA as BIT_PACKING_RESULT_SCHEMA
 from planner_structured_tool_evidence import project_structured_tool_evidence
+from backend.context.removed_checks import removed_check_receipt
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,9 @@ def complete_model_information(
     if superseded_by:
         fields.append("supersededBy=" + observations.sanitize_planner_observation_text(superseded_by, None))
     tool_name = str(step.get("tool") or "").strip()
+    if removal := removed_check_receipt(step):
+        fields.append("removalReceipt=" + json.dumps(removal, ensure_ascii=False, separators=(",", ":")))
+        result = {k: v for k, v in result.items() if k != "removedCompletionChecks"}
     if tool_name.startswith("vrcforge_progress_") and isinstance(result, dict) and result.get("completionPending"):
         fields.append("completionPending=" + json.dumps(
             observations._sanitize_complete_planner_value(redaction.copy_planner_value(result["completionPending"])),

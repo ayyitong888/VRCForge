@@ -2400,7 +2400,7 @@ def run_turn_body(
                                              handoff_lookup=partial(turn_recovery.read_handoff_record, history),
                                              recovery_lookup=turn_recovery.current_recoveries,
                                              archive_lookup=turn_recovery.read_archive if native_binding else None,
-                                             receipt_lookup=turn_recovery.current_history_receipts if native_binding else None,
+                                             receipt_lookup=turn_recovery.current_history_receipts,
                                              ) if step_tool == RESULT_READER_TOOL else nullcontext()
                 ), (bind_attachment_inspection_chat(attachment_owners) if step_tool == "vrcforge_inspect_chat_attachment" else nullcontext()):
                     def refresh_visual_checkpoint():

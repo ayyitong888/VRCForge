@@ -226,6 +226,7 @@ class AgentProgressDomain:
         active = [row for row in scoped if row.get("status") != "deleted"]
         snapshot = self._agent_progress_page(active, limit=50, project_root=project_root, session_id=session_id)
         asset_trials.report_detached(snapshot, scoped, omitted)
+        snapshot.update(todo_progress_state.removed_completion_checks(existing.values(), active))
         expected = {row["progressId"]: redact_sensitive(row) for row in normalized_items}
         observed = {
             row["progressId"]: redact_sensitive(row)
@@ -284,7 +285,8 @@ class AgentProgressDomain:
         progress_id = str(progress_id or "").strip()
         if not progress_id:
             raise AgentGatewayError("progressId is required.", status_code=400)
-        existing = self.find(progress_id, params, include_retained=True)
+        existing = self.find(progress_id, params, include_retained=True, mark_unlisted=True)
+        was_listed = not existing.pop("_unlisted", False)
         require_agent_item_scope(existing, params, label="Progress item")
         status = str(params.get("status") or existing.get("status") or "pending").strip().lower()
         if status not in {"pending", "in_progress", "running", "completed", "cancelled", "blocked", "deleted"}:
@@ -316,7 +318,8 @@ class AgentProgressDomain:
         progress = self.find(progress_id, event)
         return {"ok": True, "progress": progress,
                 "readbackVerified": all(progress.get(key) == value for key, value in event.items()),
-                **({"completionPending": [pending]} if pending else {})}
+                **({"completionPending": [pending]} if pending else {}),
+                **todo_progress_state.removed_completion_checks([existing] if was_listed else (), [progress])}
 
     def _write_scope(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
         return self.scoped_todos(session_id, project_root, projected=list(self.project(include_retained=True).values()))
@@ -524,10 +527,10 @@ class AgentProgressDomain:
     def _has_progress_history(self) -> bool:
         return any(path.exists() for path in iter_jsonl_generations(self.log_path)[1:])
 
-    def find(self, progress_id: str, params: dict[str, Any], *, include_retained=False) -> dict[str, Any]:
+    def find(self, progress_id: str, params: dict[str, Any], *, include_retained=False, mark_unlisted=False) -> dict[str, Any]:
         matches = [
             item
-            for item in self.project(include_deleted=True, include_retained=include_retained).values()
+            for item in self.project(include_deleted=True, include_retained=include_retained, mark_unlisted=mark_unlisted).values()
             if str(item.get("progressId") or "") == progress_id
         ]
         requested_session = str(params.get("sessionId") or params.get("session_id") or "").strip()
@@ -545,7 +548,7 @@ class AgentProgressDomain:
             ]
         if (not include_retained and (not matches or any(not item.get("instanceId") for item in matches))
                 and self._has_progress_history()):
-            return self.find(progress_id, params, include_retained=True)
+            return self.find(progress_id, params, include_retained=True, mark_unlisted=mark_unlisted)
         if not matches:
             raise AgentGatewayError(f"Progress item was not found: {progress_id}", status_code=404)
         if len(matches) > 1:
@@ -593,7 +596,7 @@ class AgentProgressDomain:
 
     def project(
         self, *, include_deleted: bool = False, include_replacement_tombstones: bool = False,
-        include_retained: bool = False, omitted_trials: dict | None = None,
+        include_retained: bool = False, omitted_trials: dict | None = None, mark_unlisted: bool = False,
     ) -> dict[str, dict[str, Any]]:
         progress: dict[str, dict[str, Any]] = {}
         deleted: set[str] = set()
@@ -684,7 +687,9 @@ class AgentProgressDomain:
             todo_gates.record_claim(progress[item_key])
             if omitted_trials is not None and item_key in deleted and progress[item_key].get("pendingTrial"):
                 omitted_trials[item_key, progress[item_key].get("instanceId")] = progress[item_key]
-        for item in progress.values():
+        for key, item in progress.items():
+            if mark_unlisted and key in deleted:
+                item["_unlisted"] = True
             todo_gates.discard_retired_checks(item)
             todo_pointer.discard_legacy_wardrobe_pointer(item)
             if item.get("investigation") is None:

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import re
+from collections import Counter
 from typing import Any
 
 from agent_progress_evidence import completion_checks, matched_checks, scoped_completion_receipts
+from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_list
 from backend.tasks import todo_gates, todo_milestones
 from backend.tools.contracts import AgentGatewayError
@@ -103,3 +106,25 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
         return {"progressId": entry["progressId"], "questionId": pending_reviews[-1],
                 "reason": "The user's visual feedback is still open. Obtain a fresh, linked visual acceptance."}
     return None
+
+
+def removed_completion_checks(previous_items, current_items):
+    """Compare scoped journal snapshots before applying receipt redaction."""
+    current = {(item["progressId"], item.get("instanceId")): item for item in current_items
+               if item.get("status") != "deleted"}
+    removed = []
+    for old in previous_items:
+        if old.get("status") == "deleted" or not old.get("completionChecks"):
+            continue
+        remaining = current.get((old["progressId"], old.get("instanceId")), {}).get("completionChecks") or ()
+        counts = Counter(json.dumps(check, sort_keys=True) for check in remaining)
+        evidence = old.get("completionEvidence") or {}
+        for index, check in enumerate(old["completionChecks"]):
+            key = json.dumps(check, sort_keys=True)
+            if counts[key]:
+                counts[key] -= 1
+            else:
+                removed.append({"progressId": old["progressId"], "instanceId": old.get("instanceId"),
+                                "title": old["title"], "checkIndex": index, "check": check,
+                                "evidenceRef": evidence.get(str(index))})
+    return {"removedCompletionChecks": redact_sensitive(removed)} if removed else {}

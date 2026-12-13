@@ -1821,6 +1821,8 @@ class AgentRuntimeSessionState:
                 continue
             if ((message["role"] == "user" or message.get("runtimeObservation") is True)
                     and index not in user_sources and str(message.get("content")).startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)):
+                if message.get("runtimeObservation") is True and '"historicalRemovedChecks":' in message["content"]:
+                    blocks["historicalRemovedChecks"] = json.loads(message["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):]).get("historicalRemovedChecks")
                 from agent_handoff_guidance import delivered_related_guidance
                 if next(delivered_related_guidance(message), None) is None:
                     continue

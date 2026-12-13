@@ -14,6 +14,7 @@ import json
 import re
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
+from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, removed_check_page_root
 from backend.tools.scan_weight_receipts import scan_weight_fields
 from planner_structured_tool_evidence import _identity_key, _key, _private_or_opaque, project_structured_tool_evidence
 
@@ -931,7 +932,7 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
                 record = next((entry for entry in _transaction_receipt_rows(context.archives()) if entry["receiptId"] == identity), None)
             if record is None and context.receipt_lookup:
                 record = next((entry for entry in context.receipt_lookup(identity) if entry.get("receiptId") == identity), None)
-                if record:
+                if record and not identity.startswith(REMOVAL_RECEIPT_PREFIX):
                     record = {**record, "text": sanitize(record["text"], None)}
             if record is None and context.handoff_lookup:
                 execution = context.handoff_lookup("executionId", identity)
@@ -1032,7 +1033,7 @@ def _retained_page(step, params, position, sanitize, *, stale, host_verification
         payload = model["payload"]
         root = {"text": payload.read()} if isinstance(payload, DeferredModelText) else payload
     else:
-        root = step["result"]
+        root = removed_check_page_root(step, position.pointer)
     pointer = position.pointer
     try:
         value = _select(root, pointer, sanitize)

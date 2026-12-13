@@ -12,6 +12,7 @@ from agent_tool_result_contract import _views
 from backend.agent import contracts as turn_contracts
 from backend.common import redaction, values
 from backend.common.values import ensure_dict
+from backend.context.removed_checks import removal_control_text
 from backend.tools import contracts as tool_contracts
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
 from external_tool_result_contract import OPERATION_PROGRESS_FIELDS
@@ -1066,7 +1067,7 @@ def llm_loop_step_observation(render_information, inputs, step: dict[str, object
             if key not in {"observed", "expected", "delta", "evidence", "causeChain"}
         }
         control_step["tool"] = "model_information_control"
-        control = render_information(inputs, control_step, native_contract=native_contract)
+        control = render_information(inputs, control_step, native_contract=native_contract) + removal_control_text(step)
         if native_fields is None and (receipt := tool_diagnostic_receipt(step.get("result"))):
             control += "; toolReceipt=" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))
         if not native_contract:

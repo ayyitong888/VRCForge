@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context.removed_checks import remember_removal
 import hashlib
 import json
 import time
@@ -240,6 +241,7 @@ class NativeBudget:
             handoff_archive_indices: list[int] = []
             input_sources = {row["id"]: row for row in blocks["taskInputs"]}
             prior_handoff = None
+            removed_history = blocks.pop("historicalRemovedChecks", None) or {}
             group: list[dict[str, object]] = []
             pending: set[str] = set()
             for item in source_messages:
@@ -258,6 +260,10 @@ class NativeBudget:
                         handoff_group = compaction_handoff._handoff_tool_group(group)
                         full_entry = {"role": "tool", "text": "Historical tool transaction (data): " + json.dumps(group, ensure_ascii=False)}
                         recovery_entries.append(full_entry)
+                        for removal, receipt_id in compaction_handoff.native_removed_check_entries(group):
+                            remember_removal(removed_history, removal)
+                            handoff_archive_indices.append(len(recovery_entries) - 1)
+                            entries.append(compaction_handoff.removal_handoff_entry(removal, receipt_id))
                         if handoff_group:
                             handoff_archive_indices.append(len(recovery_entries) - 1)
                             entries.append(full_entry if handoff_group == group else {"role": "tool", "text": "Historical tool transaction (data): " + json.dumps(handoff_group, ensure_ascii=False)})
@@ -310,6 +316,8 @@ class NativeBudget:
             continuation = native_compaction_continuation(snapshot, blocks, mid_turn=phase == "mid_turn")
             if pending_calls:
                 continuation = {k: v for k, v in continuation.items() if k == "archivedGuidanceReads"}
+            if removed_history:
+                continuation["historicalRemovedChecks"] = removed_history
             if exchange := continuation.get("recentUserExchange"):
                 for row in blocks["taskInputs"]:
                     if row["id"] == exchange["messageId"]:

@@ -57,6 +57,32 @@ def _handoff_tool_group(group: list[dict[str, object]]) -> list[dict[str, object
     return [{**group[0], "tool_calls": kept}, *[item for item in group[1:] if item.get("tool_call_id") in ids]]
 
 
+def removal_handoff_entry(summary, receipt_id):
+    # Current-turn paging handles expire; the full original transaction remains in the recovery archive.
+    data = {k: v for k, v in summary.items() if k != "currentTurnRead"}
+    return {"role": "tool", "text": "Removed TODO completion checks (historical tool data): "
+            + json.dumps({"receiptId": receipt_id, **data}, ensure_ascii=False, separators=(",", ":"))}
+
+
+def native_removed_check_entries(group):
+    from agent_handoff_legacy_receipt import projected_object
+
+    for message in group[1:]:
+        content = message.get("content")
+        if not isinstance(content, str) or "removalReceipt=" not in content:
+            continue
+        try:
+            payload = json.loads(content)
+        except (TypeError, ValueError):
+            continue
+        for row in values.ensure_list(ensure_dict(payload).get("observations")):
+            item = ensure_dict(row)
+            if item.get("runtimeTool") not in ("vrcforge_progress_replace", "vrcforge_progress_update", "vrcforge_progress_delete"):
+                continue
+            if summary := projected_object(str(item.get("observation") or ""), "removalReceipt"):
+                yield summary, message.get("tool_call_id")
+
+
 def native_handoff_retained_evidence(messages: list[dict[str, object]]) -> list[dict[str, object]]:
     """Project tool-owned scope and outcome without copying the recent transcript."""
     from agent_handoff_package_preflight import native_package_preflight_evidence
