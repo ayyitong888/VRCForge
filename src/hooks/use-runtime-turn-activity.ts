@@ -189,7 +189,8 @@ export function mergeTruncatedRuntimeTimeline(
 }
 
 function applyRuntimeActivityPage(chat: ChatThread, identity: Identity, events: ChatTimelineEvent[], completed: boolean): ChatThread {
-  if (chat.sessionId !== identity.sessionId) return chat;
+  // An empty ledger tail says nothing about rows omitted from a saved chat preview.
+  if (chat.sessionId !== identity.sessionId || !events.length) return chat;
   const receipt = truncatedTimelineReceipt(chat, identity);
   if (receipt) {
     const merged = mergeTruncatedRuntimeTimeline(receipt, events, completed);
@@ -380,9 +381,12 @@ export function useRuntimeTurnActivity(params: Params) {
             latest.current.updateChat(activity.chatId, chat => {
               if (chat.sessionId !== activity.sessionId) return chat;
               const receipt = chat.items.find(item => item.type === "agent" && responseMatchesIdentity(item.response, activity));
-              if (receipt?.type !== "agent" || (!pending.length && !receipt.response.timelineTruncated
-                && (receipt.response.status || !status))) return chat;
-              const merged = mergeTruncatedRuntimeTimeline(receipt, pending, true);
+              if (receipt?.type !== "agent") return chat;
+              // The last page may already be in the live row when a short receipt replaces it.
+              const completedTimeline = pending.length || (receipt.response.timelineTruncated && page.events.length);
+              if (!completedTimeline && (receipt.response.status || !status)) return chat;
+              const merged = completedTimeline ? mergeTruncatedRuntimeTimeline(receipt, pending, true)
+                : { ...receipt, response: { ...receipt.response } };
               if (!merged.response.status && status) merged.response.status = status;
               return { ...chat, items: chat.items.map(item => item === receipt ? merged : item) };
             });

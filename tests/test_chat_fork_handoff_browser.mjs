@@ -52,7 +52,7 @@ const sourceFor = (chat) => sources().find((source) => (source.projectPath || ""
 
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatWorkspace } from "./src/components/chat/chat-workspace";
 import { ChatPresentation } from "./src/components/chat/chat-presentation";
@@ -73,6 +73,20 @@ const noop = () => {};
 const ownedProjects = [${JSON.stringify(project)}, ${JSON.stringify(otherProject)}];
 const general = [];
 const initial = { chats: [], activeChatId: sessionStorage.getItem("selected") || ${JSON.stringify(parentId)} };
+// A stable chat still receives refreshed task lists and callbacks on each poll.
+const pinnedChat = { id: "fixed", projectPath: "", items: [] };
+function HandoffRetention() {
+  const [tick, setTick] = useState(0);
+  const owner = { activeChatId: pinnedChat.id, displayChat: pinnedChat, sidebarChats: [], projectItems: [],
+    closeSend: () => {}, openCreatedConversation: () => {} };
+  useSessionHandoff(location.origin, owner);
+  useEffect(() => {
+    if (!tick) window.previousHandoffOwner = new WeakRef(owner);
+    if (tick < 3) setTick(tick + 1);
+    else window.handoffReady = true;
+  }, [tick]);
+  return null;
+}
 function Fixture() {
   const [projectPath, setProjectPath] = useState(ownedProjects[0]);
   const [chatMenu, setChatMenu] = useState(null);
@@ -177,7 +191,7 @@ function Fixture() {
 }
 void initializeI18n().then(async (i18n) => {
   await i18n.changeLanguage("en-US");
-  createRoot(document.getElementById("root")).render(<Fixture />);
+  createRoot(document.getElementById("root")).render(<><Fixture /><HandoffRetention /></>);
 });
 ` },
   bundle: true, jsx: "automatic", platform: "browser", write: false,
@@ -297,6 +311,12 @@ try {
   const parentLink = divider.getByRole("link", { name: "Forked from Fixture original" });
   const composer = page.locator("[data-vrcforge-composer-dropzone] textarea");
   await waitChat(parentId);
+  await page.waitForFunction(() => window.handoffReady);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("HeapProfiler.collectGarbage");
+  assert.equal(await page.evaluate(() => Boolean(window.previousHandoffOwner.deref())), false,
+    "reply must release the previous render's callbacks and task lists when the display chat stays the same");
+  await cdp.detach();
   await page.getByRole("button", { name: "Options" }).click();
   await page.getByRole("menuitem", { name: "Fork from latest" }).click();
   await waitChat("branch-latest");

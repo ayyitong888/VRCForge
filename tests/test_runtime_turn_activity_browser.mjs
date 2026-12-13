@@ -359,6 +359,51 @@ try {
   await page.evaluate(() => window.setEndpoint('http://fixture-b'));
   await page.waitForFunction(() => window.requests.find(r => r.clientTurnId === 'second-cid').aborted);
   await page.evaluate(() => window.root.unmount());
+  await page.goto(`http://127.0.0.1:${server.address().port}/?stopped`);
+  await page.waitForFunction(() => window.resetChats);
+  for (const size of [24, 32]) {
+    const origin = { sessionId: "stopped", clientTurnId: "input-" + size, turnId: "turn-" + size,
+      status: "interrupted", dispatchStopped: true };
+    const history = Array.from({ length: size }, (_, sequence) => ({
+      id: "result-" + sequence, sequence, timestamp: new Date(1792972800000 + sequence * 1000).toISOString(),
+      kind: "tool_result", payload: { actionId: "action-" + sequence, summary: "Read" },
+    }));
+    const preview = { id: "owner", sessionId: origin.sessionId, items: [
+      { id: "input", type: "user", clientTurnId: origin.clientTurnId, text: "Inspect" },
+      { id: "stop", type: "agent", timeline: history.slice(-24), response: { ...origin,
+        continuationSource: "foreground_interrupted", plan: { nextStep: "interrupted", reply: "" },
+        timelineTruncated: size > 24, ...(size > 24 && { timelineSource: { chatId: "owner", itemId: "stop" } }) } },
+    ] };
+    await page.evaluate(({ origin, preview }) => {
+      window.finalState = { ...origin, ok: true };
+      window.resetChats([preview]);
+      window.replaceRuns([origin]);
+    }, { origin, preview });
+    await page.waitForFunction(() => window.pendingPages.length === 1);
+    await page.evaluate(({ origin, history }) => window.pendingPages.shift()({
+      ok: true, run: origin, events: history, nextSequence: history.length, hasMore: false,
+    }), { origin, history });
+    await page.waitForFunction(size => window.visibleChats[0].items[1].timeline.length === size, size);
+    // Saving the merged history returns a bounded display row. The cursor is already at the end.
+    await page.evaluate(preview => window.resetChats([preview]), preview);
+    await page.waitForFunction(() => window.pendingPages.length === 1 && window.visibleChats[0].items[1].timeline.length === 24);
+    assert.equal(await page.evaluate(() => window.requests.at(-1).afterSequence), size);
+    const finishEmptyPage = () => page.evaluate(async origin => {
+      const before = window.visibleChats[0];
+      const reads = window.receiptReads;
+      window.pendingPages.shift()({ ok: true, run: origin, events: [], nextSequence: window.requests.at(-1).afterSequence, hasMore: false });
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { same: before === window.visibleChats[0], reads: window.receiptReads - reads };
+    }, origin);
+    assert.deepEqual(await finishEmptyPage(), { same: true, reads: 1 }, "an empty tail may check the receipt but must not dirty the saved preview");
+    // The authority can also arrive while a second read at that same cursor is in flight.
+    await page.evaluate(run => window.replaceRuns([run]), origin);
+    await page.waitForFunction(() => window.pendingPages.length === 1);
+    preview.items[1].response.plan.taskCompletion = { status: "interrupted" };
+    await page.evaluate(chat => window.resetChats([chat]), preview);
+    await page.waitForFunction(() => window.visibleChats[0].items[1].response.plan.taskCompletion?.status === "interrupted");
+    assert.deepEqual(await finishEmptyPage(), { same: true, reads: 0 }, "settlement must preserve the authoritative receipt and its history preview");
+  }
   await page.goto(`http://127.0.0.1:${server.address().port}/?crashed`);
   await page.waitForFunction(() => window.pendingPages.length === 1 && document.body.textContent.includes("rendererRecovery.crash"), null, { timeout: 4000 });
   assert.deepEqual(await page.evaluate(() => [window.markers, window.scans, window.requests.length]), [1, 1, 1]);
