@@ -374,6 +374,10 @@ def build_native_plan_request(
         turn_context["sessionHandoff"] = session_handoff
     if question_task := ensure_dict(observe.get("questionTask")):
         turn_context["questionTask"] = question_task
+    if facts := observe.get("trialFacts"):
+        turn_context["trialFacts"] = facts
+        if count := observe.get("trialFactsOmittedCount"):
+            turn_context["trialFactsOmittedCount"] = count
     if investigation := observe.get("investigationContext"):
         turn_context["investigationContext"] = investigation
     skipped_questions = values.ensure_list(observe.get("skippedNativeQuestions"))

@@ -1,12 +1,12 @@
 """Bind a recorded fitting experiment to its actual write and recovery receipt."""
 from __future__ import annotations
 
-import ntpath
+from collections import Counter
 
 from agent_investigation_context import investigation_focus
+from execution_target import project_root_key
 from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime
 from backend.tasks.todo_wardrobe_evidence import has_verified_capture, named_paths, rows
-from backend.tools.contracts import AgentGatewayError
 from credential_redaction import redact_credential_text
 
 
@@ -65,9 +65,12 @@ def _probe(row):
     if not (_success(row) and row.get("tool") in PROBES and row.get("actionId")
             and outcome.get("committed", data.get("committed")) is True):
         return None
-    trial = {"tool": row["tool"], "actionId": row["actionId"],
+    trial = {"tool": row["tool"], "actionId": row["actionId"], "recoveryStatus": "no_verified_restore",
+             "currentState": "unknown",
              "checkpointId": outcome.get("checkpointId") or data.get("checkpointId") or "",
              "observedAt": row.get("harnessObservedAt") or ""}
+    if ref := row.get("receiptId") or row.get("id"):
+        trial["receiptId"] = ref
     if row["tool"] == MATERIAL:
         evidence = ensure_dict(data.get("before"))
         before, after = ensure_dict(evidence.get("state")), ensure_dict(data.get("after"))
@@ -116,7 +119,7 @@ def _probe(row):
 
 
 def _members(trial):
-    return [*trial.get("earlierWrites", []), trial]
+    return [*(dict(w) for w in trial.get("earlierWrites", [])), {k: v for k, v in trial.items() if k != "earlierWrites"}]
 
 
 def _trial_write_view(write):
@@ -127,8 +130,10 @@ def _trial_write_view(write):
 
     view = {key: excerpt(write[key]) for key in (
         "actionId", "tool", "checkpointId", "materialAssetPath", "clipPath", "avatarPath",
-        "observedAt", "observationReceipt", "observationRef",
+        "observedAt", "observationReceipt", "observationRef", "receiptId", "effectStatus", "acceptanceReceipt",
     ) if isinstance(write.get(key), str) and write[key]}
+    view["recoveryStatus"] = "no_verified_restore"
+    view["currentState"] = "unknown"
     if isinstance(write.get("failed"), bool):
         view["failed"] = write["failed"]
     if targets := ensure_list(write.get("targets")):
@@ -206,68 +211,53 @@ def bind_attempt(entry, turn, scope):
                   and _success(steps[i])), None)
     if index is None:
         return
+    if any(row.get("tool", "").startswith("vrcforge_progress_") and _success(row) for row in steps[index + 1:]):
+        return
     step = steps[index]
     observed = step.get("tool") in _OBSERVATIONS
     if not observed and step.get("tool") not in PROBES:
         return
-    pending = entry.get("pendingTrial")
+    pending = entry.get("pendingTrial") or {}
+    members = _members(pending) if pending else []
+    # Only writes cited by this attempt or evidenced by its observation belong to it.
+    candidates = []
+    for position in range(index, -1, -1):
+        row = steps[position]
+        if row.get("tool", "").startswith("vrcforge_progress_") and _success(row):
+            break
+        write = _probe(row)
+        if write and observed and step["tool"] in _CAPTURES:
+            write["view"] = next(_camera_views(_data(step)), None)
+        if write and (position == index or observed and _matches(write, step)):
+            if not any(restored(write, later) for later in steps[position + 1:]):
+                candidates.append(write)
+    for write in reversed(candidates):
+        if not any(_same_write(write, member) for member in members):
+            members.append(write)
     at = step.get("harnessObservedAt") or ""
-    receipt = step.get("receiptId") or ref
-    question = str(investigation.get("currentQuestion") or "").strip()
-    if not pending:
-        writes = []
-        for position in range(index, -1, -1):
-            row = steps[position]
-            if row.get("tool") in ("vrcforge_progress_update", "vrcforge_progress_replace") and _success(row):
-                break
-            if (write := _probe(row)) and not any(restored(write, later) for later in steps[position + 1:]):
-                writes.append(write)
-        if not writes:
-            return
-        pending = {**writes[0], "earlierWrites": writes[:0:-1], "hypothesis": question}
-        if observed and step["tool"] in _CAPTURES:
-            pending["view"] = next(_camera_views(_data(step)), None)
-    if observed and verdict == "effective":
-        if (_newer(at, pending.get("observedAt")) and receipt != pending.get("observationReceipt")
-                and _matches(pending, step)):
-            entry["pendingTrial"] = None
-            return
-        if entry.get("pendingTrial"):
-            return
-    elif entry.get("pendingTrial") and ref != pending["actionId"] and not (observed and _matches(pending, step)):
-        return
-    failed = pending.get("failed") or verdict in ("ineffective", "failed", "rejected")
-    entry["pendingTrial"] = {
-        **pending, "failed": failed, "observationRef": ref, "observationReceipt": receipt,
-        "observedAt": at if _newer(at, pending.get("observedAt")) else pending.get("observedAt", ""),
-        "combining": bool(not failed and verdict == "combining" and ref == pending["actionId"]
-                          and question and question == pending.get("hypothesis")),
-    }
+    observation = step.get("receiptId") or ref
+    for member in members:
+        if observed:
+            if not _matches(member, step) or not _newer(at, member.get("observedAt")):
+                continue
+            if step["tool"] in _CAPTURES:
+                member["view"] = next(_camera_views(_data(step)), None)
+        elif not candidates or not _same_write(member, candidates[0]):
+            continue
+        member.update(observationRef=ref, observationReceipt=observation, observedAt=at or member.get("observedAt", ""))
+        if verdict in ("ineffective", "failed", "rejected"):
+            member.update(failed=True, effectStatus=verdict)
+        elif observed and verdict == "effective":
+            member.update(failed=False, effectStatus="observed_effective")
+        else:
+            member.setdefault("failed", False)
+    if members:
+        entry["pendingTrial"] = {**members[-1], "earlierWrites": members[:-1]}
 
 
-def _original(trial):
-    if trial.get("originalProperties"):
-        return {"materialAssetPath": trial["materialAssetPath"], "propertyChanges": trial["originalProperties"],
-                **({"renderQueue": trial["originalQueue"]} if "originalQueue" in trial else {})}
-    if trial.get("originalAdjustments"):
-        return {"avatarPath": trial["avatarPath"], "adjustments": trial["originalAdjustments"]}
-    return None
-
-
-def _continuation(item, trial, tool, args):
-    investigation = ensure_dict(item.get("investigation"))
-    if (not trial.get("combining") or trial.get("failed") or item.get("status") not in ("in_progress", "running")
-            or investigation.get("currentQuestion") != trial["hypothesis"]):
-        return False
-    targets = {path for member in _members(trial) for path in member.get("targets", ())}
-    if tool == SHAPES:
-        edits = ensure_list(args.get("adjustments"))
-        return bool(edits) and all(ensure_dict(edit).get("renderer_path") in targets for edit in edits)
-    if tool == MATERIAL:
-        return bool(args.get("propertyChanges") and args.get("materialAssetPath") and any(
-            part.get("materialAssetPath") == args["materialAssetPath"] for part in _members(trial)))
-    return (tool == CURVE and not args.keys() & {"clips", "curves", "curveSets"}
-            and f"{args.get('animatorRootPath')}/{args.get('bindingPath')}" in targets)
+def _same_write(left, right):
+    return (left["actionId"], left.get("checkpointId")) == (right["actionId"], right.get("checkpointId")) and (
+        not left.get("receiptId") or not right.get("receiptId") or left["receiptId"] == right["receiptId"])
 
 
 def restored(trial, receipt):
@@ -295,71 +285,119 @@ def restored(trial, receipt):
             and all(scalars.get(row["propertyName"]) == row["value"] for row in trial["originalProperties"]))
 
 
-def settle(item, trial, receipt, question):
-    """Authenticated feedback accepts the cited group. Recovery unwinds one confirmed write at a time."""
+def settle(item, trial, receipt, question, ambiguous_actions):
+    members = _members(trial)
+    changes = []
+    kept = []
+    for write in members:
+        if question:
+            if (question.get("kind") == "visual_checkpoint" and question.get("status") == "answered"
+                    and question.get("resolution") == "pass" and question.get("selectedOptionId") != "skip"
+                    and item["progressId"] in question.get("reviewedTodoIds", ())
+                    and write["actionId"] in question.get("reviewedActionIds", ())
+                    and write["actionId"] not in ambiguous_actions and write.get("acceptanceReceipt") != question.get("questionId")
+                    and _newer(question.get("createdAt"), write.get("observedAt")) and question.get("questionId")):
+                write = {**write, "acceptanceReceipt": question["questionId"]}
+                changes.append(_trial_write_view(write))
+        elif restored(write, receipt):
+            changes.append({**_trial_write_view(write), "recoveryStatus": "verified_restored",
+                            "currentState": "restored_at_receipt",
+                            "recoveryReceipt": receipt.get("id") or receipt.get("actionId") or write["checkpointId"]})
+            continue
+        kept.append(write)
+    if not changes:
+        return trial, []
+    return ({**kept[-1], "earlierWrites": kept[:-1]} if kept else None), changes
+
+
+def scoped_projection(progress, session_id, project_root, *, tombstones=False, retained=False):
+    omitted = {}
+    current = progress.project(include_retained=retained, include_replacement_tombstones=tombstones,
+                               omitted_trials=omitted)
+    return (progress.scoped_todos(session_id, project_root, projected=list(current.values())),
+            progress.scoped_todos(session_id, project_root, projected=list(omitted.values())))
+
+
+def owner_facts(item, trial):
+    return {"progressId": item["progressId"], "instanceId": item.get("instanceId"),
+            **investigation_observations({"pendingTrial": trial}, active=False)}
+
+
+def report_detached(page, current, omitted):
+    detached = [*omitted, *(r for r in current if r["status"] in ("completed", "cancelled"))]
+    if facts := [owner_facts(item, item["pendingTrial"]) for item in detached if item.get("pendingTrial")]:
+        bounded_facts(page, facts)
+
+
+def bounded_facts(view, facts):
+    view["trialFacts"] = facts[-8:]
+    if len(facts) > 8:
+        view["trialFactsOmittedCount"] = len(facts) - 8
+
+
+def receipt_warning(facts):
+    rows = []
+    omitted = 0
+    for fact in facts:
+        if trial := fact.get("pendingTrial"):
+            earlier = len(trial.get("earlierWrites", ()))
+            omitted += trial.get("earlierWriteCount", earlier) - earlier
+            rows.extend((w, "no verified restore") for w in _members(trial))
+        rows.extend((w, "restored at " + str(w["recoveryReceipt"])) for w in fact.get("restoredWrites", ()))
+    omitted += max(len(rows) - 3, 0)
+    return "Asset trial receipts: " + "; ".join(
+        f"{w['actionId']} ({', '.join(w.get('targets', ())) or w.get('materialAssetPath') or w.get('clipPath') or 'target unknown'}, "
+        f"checkpoint {w.get('checkpointId') or 'unknown'}): {status}" for w, status in rows[-3:]) + (
+            f"; {omitted} earlier records omitted" if omitted else "")
+
+
+def _same_trial_target(previous, write):
+    if previous["tool"] != write["tool"]:
+        return False
+    if write["tool"] == MATERIAL:
+        return write.get("materialAssetPath") == previous.get("materialAssetPath")
+    if write["tool"] == CURVE:
+        return (bool(write.get("clipPath")) and write["clipPath"] == previous.get("clipPath")
+                and bool(set(write["targets"]).intersection(previous.get("targets", ()))))
+    old_shapes = {(edit["renderer_path"], edit["blendshape_name"]) for edit in previous.get("originalAdjustments", ())}
+    return any((edit["renderer_path"], edit["blendshape_name"]) in old_shapes for edit in write.get("originalAdjustments", ()))
+
+
+def settle_scoped(progress, session_id, project_root, receipt, question):
+    current, omitted = scoped_projection(progress, session_id, project_root, retained=True)
+    facts = []
+    owners = [item for item in (*omitted, *current) if item.get("pendingTrial")]
+    ambiguous_actions = set()
     if question:
-        if (question.get("kind") == "visual_checkpoint" and question.get("status") == "answered"
-                and question.get("resolution") == "pass" and question.get("selectedOptionId") != "skip"
-                and item["progressId"] in question.get("reviewedTodoIds", ())
-                and all(part["actionId"] in question.get("reviewedActionIds", ()) for part in _members(trial))
-                and _newer(question.get("createdAt"), trial.get("observedAt"))):
-            return None
-        return trial
-    earlier = trial.get("earlierWrites", [])
-    if restored(trial, receipt):
-        if not earlier:
-            return None
-        return {**earlier[-1], "earlierWrites": earlier[:-1], "failed": True, "combining": False,
-                "view": trial.get("view"), "observedAt": receipt.get("harnessObservedAt") or trial["observedAt"]}
-    if _continuation(item, trial, receipt.get("tool"), ensure_dict(receipt.get("arguments"))) and (write := _probe(receipt)):
-        previous = {key: value for key, value in trial.items() if key != "earlierWrites"}
-        return {**write, "earlierWrites": [*earlier, previous], "failed": False, "combining": False,
-                "hypothesis": trial["hypothesis"], "view": trial.get("view")}
-    return trial
-
-
-def _exits(trial):
-    exits = []
-    if trial["checkpointId"]:
-        exits.append(f"restore checkpoint {trial['checkpointId']} with approval")
-    if _original(trial):
-        exits.append("restore originalValues and verify readback")
-    exits.extend(("cite a fresh observation of the same target with lastAttempt.disposition=effective",
-                  "ask for visual_checkpoint(resolution=pass) with reviewedTodoIds and all trial reviewedActionIds"))
-    return ", or ".join(exits) + "."
-
-
-def require_retained(trial, progress_id):
-    if trial:
-        raise AgentGatewayError(f"TODO {progress_id} has an unresolved asset trial. Please {_exits(trial)}", status_code=409)
-
-
-def before_probe(progress, session, project, tool, arguments):
-    if not (session and project and tool in PROBES) or arguments.get("preview") is True:
-        return None
-    for item in progress.scoped_todos(session, project):
-        if not (trial := item.get("pendingTrial")):
-            continue
-        requested_project = arguments.get("projectPath") or arguments.get("project_path") or project
-        same_project = ntpath.normcase(ntpath.normpath(str(requested_project))) == ntpath.normcase(ntpath.normpath(project))
-        original = _original(trial)
-        edits = {k: v for k, v in arguments.items() if k not in {
-            "projectPath", "project_path", "preview", "userInstruction", "userInstructionQuote", "reason"}}
-        if same_project and (tool == trial["tool"] and original == edits or _continuation(item, trial, tool, arguments)):
-            continue
-        summary = f"Trial {trial['actionId']} ({trial['tool']}) is unresolved. Please {_exits(trial)}"
-        if not trial.get("failed") and trial.get("hypothesis"):
-            summary += " For one more step on the same target keep currentQuestion and cite the write with disposition=combining."
-        code = "trial_rollback_required"
-        result = {"code": code, "summary": summary, "progressId": item["progressId"],
-                  "checkpointId": trial["checkpointId"], "trialActionId": trial["actionId"],
-                  "reviewedActionIds": [part["actionId"] for part in _members(trial)],
-                  "mutationStarted": False, "toolRoutingStarted": False}
-        if original:
-            result["originalValues"] = {"projectPath": project, **original}
-        outcome = {"status": "not_executed", "reason": code, "summary": summary,
-                   "error": {"code": code, "message": summary, "retryable": True},
-                   "mutationStarted": False, "toolRoutingStarted": False, "committed": False,
-                   "checkpointRecoveryRequired": False, "safeToRetry": True}
-        return {"status": "not_executed", "result": result, "outcome": outcome}
-    return None
+        counts = Counter(write["actionId"] for item in owners if item["progressId"] in question.get("reviewedTodoIds", ())
+                         for write in _members(item["pendingTrial"]) if _newer(question.get("createdAt"), write.get("observedAt")))
+        ambiguous_actions = {action for action, count in counts.items() if count > 1}
+    elif receipt:
+        args = ensure_dict(receipt.get("arguments"))
+        requested_root = args.get("projectPath") or args.get("project_path")
+        if requested_root and project_root_key(requested_root) != project_root_key(project_root):
+            receipt = {}
+        # An ordinary value readback cannot identify which past write was undone when several match.
+        if receipt.get("tool") != RESTORE and sum(restored(write, receipt) for item in owners
+                                                  for write in _members(item["pendingTrial"])) > 1:
+            receipt = {}
+    new_write = _probe(receipt or {})
+    for item in owners:
+        trial = item["pendingTrial"]
+        updated, changes = settle(item, trial, receipt, question, ambiguous_actions)
+        if (new_write and not changes and item in current and item.get("status") in ("in_progress", "running")
+                and item.get("investigation") and not any(_same_write(w, new_write) for w in _members(trial))
+                and any(_same_trial_target(w, new_write) for w in _members(trial))):
+            updated = {**new_write, "failed": False, "earlierWrites": _members(trial)}
+            changes = [_trial_write_view(new_write)]
+        if changes:
+            progress.journal.append(progress.log_path, "vrcforge.agent_progress.v1", {
+                "event": "trial_updated", "progressId": item["progressId"], "instanceId": item.get("instanceId"),
+                "sessionId": session_id, "projectRoot": item["projectRoot"], "pendingTrial": updated,
+                "trialChanges": changes})
+        if updated:
+            facts.append(owner_facts(item, updated))
+        if restored_facts := [fact for fact in changes if fact["recoveryStatus"] == "verified_restored"]:
+            facts.append({"progressId": item["progressId"], "instanceId": item.get("instanceId"),
+                          "restoredWrites": restored_facts})
+    return facts

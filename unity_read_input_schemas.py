@@ -72,7 +72,7 @@ INVESTIGATION_SCHEMA = {
                        "properties": {key: {"type": "string"} for key in CANDIDATE_FIELDS}}},
         "lastAttempt": {"type": "object", "properties": {
             **{key: {"type": "string"} for key in ATTEMPT_FIELDS},
-            "disposition": {"type": "string", "description": "For asset trials cite a fresh same-target observation for effective. Use combining on a committed write to continue one step on that target under the same currentQuestion. A failed trial requires verified recovery, recheck or explicit visual acceptance."},
+            "disposition": {"type": "string", "description": "For asset trials cite the committed write or a fresh observation of the same target. Describe its observed effect."},
             "deliveryRefs": {"type": "array", "items": {"type": "string"}, "description": "Artifacts delivered by this action."}}},
         "useOutcomes": {"type": "array", "description": "Report the observed effect of trying a historical clue. effective includes ruling out an explanation. Use ineffective for an opposed observation and unconfirmed when the effect is unknown. Include your note and cite the action and observation when available. Execution status and source attribution are recorded separately.", "items": {
             "type": "object", "properties": {key: {"type": ["string", "null"]} for key in USE_OUTCOME_FIELDS},

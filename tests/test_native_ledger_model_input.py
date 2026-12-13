@@ -782,6 +782,56 @@ def test_wrapped_shape_trials_keep_both_writes_after_handoff(stage, tmp_path):
                 ("shape-1", "checkpoint-1", [LAYER], "Avatar"), ("shape-2", "checkpoint-2", [LAYER], "Avatar")]
 
 
+def test_closed_trial_receipts_survive_two_compactions_and_cold_start(tmp_path):
+    from agent_progress_evidence import accepted_receipt
+    from backend.agent.todo_gate_hooks import after_tool_result
+    from tests.test_outfit_trial_safety import LAYER
+
+    project = tmp_path / "Project"
+    project.mkdir()
+    gateway = _gateway(tmp_path)
+    binding = project_native_binding(str(project))
+    scope = {"sessionId": SESSION, "projectRoot": str(project)}
+    ledger = gateway.progress_writes
+    card = {"id": "fit", "title": "Fit heel", "status": "in_progress"}
+    old = ledger.replace({**scope, "items": [card]})["items"][0]["instanceId"]
+    steps = []
+    turn = NativeRuntimeTurn(gateway.runtime_sessions, gateway.turns.runtime_planner.projection.observe_result,
+                             SESSION, "fit", binding, "Check heel.", steps, None, None, None, project_context_active=True)
+    for action, checkpoint in (("first-fit", "checkpoint-one"), ("second-fit", "checkpoint-two")):
+        write = _write(action, checkpoint=checkpoint)
+        args = {"materialAssetPath": write["result"]["materialAssetPath"]}
+        receipt = accepted_receipt(write["tool"], "write", action, args, write["result"], write["outcome"], status="done")
+        after_tool_result(gateway.progress, turn, SESSION, str(project), write, receipt, args,
+                          write["harnessObservedAt"], [], requested_arguments=args, steps=steps)
+        _replay(turn, steps, write, arguments=args)
+        token = gateway.progress.turn.set(ProgressTurn(SESSION, str(project), binding, None, tuple(steps)))
+        try:
+            ledger.update("fit", {**scope, "investigation": {"currentQuestion": "Check heel",
+                          "lastAttempt": {"actionRef": action, "disposition": "ineffective"}}})
+        finally:
+            gateway.progress.turn.reset(token)
+    result_message = next(m for m in turn.snapshot()["messages"] if m.get("tool_call_id") == "second-fit")
+    [observation] = json.loads(result_message["content"])["observations"]
+    assert any("checkpoint-one" in warning and LAYER in warning and "no verified restore" in warning
+               for warning in observation["journalWarnings"])
+    assert ledger.update("fit", {**scope, "status": "completed"})["progress"]["status"] == "completed"
+    ledger.replace({**scope, "items": []})
+    fresh = ledger.replace({**scope, "items": [{**card, "title": "Check another target"}]})["items"][0]
+    assert fresh["instanceId"] != old and not fresh.get("pendingTrial")
+    _compact(gateway, project, binding)
+    messages = _request_after_handoff(gateway, project, binding, "after-cold-start")
+    evidence = SimpleNamespace(messages=messages)
+    [owner] = _slots(evidence, "trialFacts")
+    trial = owner["pendingTrial"]
+    assert owner["instanceId"] == old and owner["progressId"] == "fit"
+    assert [(w["actionId"], w["checkpointId"], w["targets"], w["recoveryStatus"]) for w in
+            [*trial["earlierWrites"], trial]] == [
+                ("first-fit", "checkpoint-one", [LAYER], "no_verified_restore"),
+                ("second-fit", "checkpoint-two", [LAYER], "no_verified_restore")]
+    assert all(not row.get("pendingTrial") for row in _slots(evidence, "activeTodo"))
+
+
 if __name__ == "__main__":
     fixture_project = Path(sys.argv[1])
     restored = _gateway(fixture_project.parent)

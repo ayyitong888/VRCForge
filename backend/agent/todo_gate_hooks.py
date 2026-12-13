@@ -124,8 +124,14 @@ def attach_write_checks(progress, session_id, project_root, receipt, steps=()):
 
 def _settle_trial(progress, session_id, project_root, step, receipt):
     if session_id and receipt and receipt["tool"] in asset_trials.PROBES | {asset_trials.RESTORE}:
-        progress.settle_trial(session_id, project_root, {**receipt, "actionId": step.get("actionId"),
-                                                         "harnessObservedAt": step.get("harnessObservedAt")})
+        facts = progress.settle_trial(session_id, project_root, {**receipt, "actionId": step.get("actionId"),
+                                                                "harnessObservedAt": step.get("harnessObservedAt")})
+        if facts:
+            asset_trials.bounded_facts(step["result"], facts)
+            outcome = step["outcome"]
+            data = ensure_dict(outcome.get("data"))
+            outcome["data"] = {**data, "journalWarnings": [*ensure_list(data.get("journalWarnings")),
+                                                            asset_trials.receipt_warning(facts)]}
 
 
 def attach_resumed_write_checks(progress, session_id, project_root, step, arguments, steps):
@@ -382,9 +388,6 @@ def _restored_install_readback_decision(native_turn, session_id, project_root, k
 
 def pre_write_pointer_decision(*args, steps=(), **kwargs):
     if len(args) >= 6:
-        if (args[4] == "write" or args[5] and args[5].write) and (blocked := asset_trials.before_probe(
-                args[0], args[2], args[3], kwargs.get("tool"), ensure_dict(kwargs.get("arguments")))):
-            return blocked, None
         decision = _restored_install_readback_decision(
             args[1], args[2], args[3], args[4], args[5],
             kwargs.get("tool", ""), kwargs.get("arguments"), steps,

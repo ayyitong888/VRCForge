@@ -8,7 +8,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from agent_progress_evidence import accepted_receipt, step_refs
 from backend.common.values import ensure_dict
-from backend.tasks.asset_trials import investigation_observations, require_retained
+from backend.tasks.asset_trials import investigation_observations
 from backend.context.engram_graph import IMPACT_TOOL
 from backend.tasks.todo_milestones import latest_facts, open_subtasks
 from backend.tasks.todo_regional_geometry import deformation_allows_completion
@@ -201,8 +201,6 @@ def revoke_harness_visual_checks(entry, rejected: set[str]) -> list[HarnessCheck
 
 
 def require_no_open_terminal(entry: Mapping[str, Any]) -> None:
-    if entry.get("status") in _TERMINAL_STATUSES:
-        require_retained(entry.get("pendingTrial"), entry["progressId"])
     if entry.get("status") in _TERMINAL_STATUSES and has_open_checks(entry):
         raise AgentGatewayError(
             f"TODO {entry['progressId']} still has open harnessChecks. Keep it on the list until those checks are verified.",
@@ -239,9 +237,6 @@ def require_valid_replacement(
     entries: list[dict[str, Any]], existing: Mapping[str, Mapping[str, Any]],
 ) -> None:
     kept = {item["progressId"] for item in entries}
-    for progress_id, item in existing.items():
-        if progress_id not in kept:
-            require_retained(item.get("pendingTrial"), progress_id)
     dropped = [progress_id for progress_id, item in existing.items()
                if progress_id not in kept and item.get("status") not in _TERMINAL_STATUSES and has_open_checks(item)]
     if dropped:

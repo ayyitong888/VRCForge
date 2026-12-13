@@ -93,7 +93,7 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
             entry["status"] = "blocked"
             return {"progressId": entry["progressId"],
                     "reason": "Unresolved subtasks: " + ", ".join(check["subtaskId"] for check in remaining)}
-        if (not pending_reviews and not entry.get("pendingTrial") and entry["status"] != "deleted"
+        if (not pending_reviews and entry["status"] != "deleted"
                 and not todo_gates.has_open_checks(entry)
                 and all(evidence.get(str(index)) for index in range(len(checks)))):
             entry["status"] = "completed"

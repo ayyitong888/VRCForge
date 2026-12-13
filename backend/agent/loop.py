@@ -1317,8 +1317,7 @@ def run_turn_body(
                 compaction_result, compaction_blocked = compact_legacy_history({
                     **observe, "runtimeInputSource": input_source, "sessionHandoff": session_handoff,
                     **({"relatedContext": related_knowledge} if related_knowledge else {}),
-                    "activeTodo": self.progress.list(limit=None, session_id=session_id,
-                        project_root=project_root, exact_scope=True)["items"],
+                    **self.progress.model_context(session_id, project_root),
                 })
             if stop.take():
                 discard_runtime_compaction_for_cancel()
@@ -1398,9 +1397,7 @@ def run_turn_body(
                 planner_observe["pendingQuestions"] = question_tasks.pending_question_context(self.questions, session_id, project_root)
                 planner_observe["outstandingGoalChecks"] = turn_goals()[1]
         if session_id and not queued_native_action:
-            planner_observe["activeTodo"] = self.progress.list(
-                limit=None, session_id=session_id, project_root=project_root, exact_scope=True,
-            )["items"]
+            planner_observe.update(self.progress.model_context(session_id, project_root))
             investigation, live_todos, knowledge_owner, current_questions, focus = knowledge.todo_knowledge_focus(
                 latest_feedback, planner_observe["activeTodo"], steps, input_source.is_human,
             )

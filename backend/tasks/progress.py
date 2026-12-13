@@ -222,10 +222,10 @@ class AgentProgressDomain:
             "items": normalized_items,
         }
         self.journal.append(self.log_path, "vrcforge.agent_progress.v1", event)
-        projected = list(self.project(include_replacement_tombstones=True).values())
-        scoped = self.scoped_todos(session_id, project_root, projected=projected)
+        scoped, omitted = asset_trials.scoped_projection(self, session_id, project_root, tombstones=True)
         active = [row for row in scoped if row.get("status") != "deleted"]
         snapshot = self._agent_progress_page(active, limit=50, project_root=project_root, session_id=session_id)
+        asset_trials.report_detached(snapshot, scoped, omitted)
         expected = {row["progressId"]: redact_sensitive(row) for row in normalized_items}
         observed = {
             row["progressId"]: redact_sensitive(row)
@@ -352,13 +352,7 @@ class AgentProgressDomain:
 
     def settle_trial(self, session_id, project_root, receipt=None, *, question=None):
         with self._lock:
-            for item in self._write_scope(session_id, project_root):
-                trial = item.get("pendingTrial")
-                if trial and (updated := asset_trials.settle(item, trial, receipt, question)) is not trial:
-                    self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
-                        "event": "progress_updated", "progressId": item["progressId"],
-                        "sessionId": session_id, "projectRoot": item["projectRoot"], "pendingTrial": updated,
-                    })
+            return asset_trials.settle_scoped(self, session_id, project_root, receipt, question)
 
     def completion_tools(self, session_id: str, project_root: str) -> set[str]:
         return {
@@ -422,7 +416,7 @@ class AgentProgressDomain:
                 if evidence == previous and pages == previous_pages and not review_settled and not milestones_changed:
                     continue
                 complete = (checks and len(evidence) == len(checks) and not remaining_reviews
-                            and not item.get("pendingTrial") and not todo_gates.has_open_checks(item))
+                            and not todo_gates.has_open_checks(item))
                 self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated",
                     "progressId": item["progressId"],
@@ -563,13 +557,20 @@ class AgentProgressDomain:
         with self._lock:
             return self.update(progress_id, {**params, "status": "deleted"}, ProgressEvidence())
 
+    def model_context(self, session_id, project_root):
+        page = self.list(limit=None, session_id=session_id, project_root=project_root, exact_scope=True)
+        return {"activeTodo": page["items"], **{k: page[k] for k in ("trialFacts", "trialFactsOmittedCount") if k in page}}
+
     def list(self, *, limit: int | None = 50, project_root: str = "", session_id: str = "",
                             exact_scope: bool = False) -> dict[str, Any]:
         if exact_scope or self.turn.get() is not None:
-            progress = self.scoped_todos(session_id, project_root)
+            progress, omitted = asset_trials.scoped_projection(self, session_id, project_root)
         else:
-            progress = list(self.project().values())
-        return self._agent_progress_page(progress, limit=limit, project_root=project_root, session_id=session_id)
+            return self._agent_progress_page(list(self.project().values()), limit=limit,
+                                             project_root=project_root, session_id=session_id)
+        page = self._agent_progress_page(progress, limit=limit, project_root=project_root, session_id=session_id)
+        asset_trials.report_detached(page, progress, omitted)
+        return page
 
     @staticmethod
     def _agent_progress_page(
@@ -592,7 +593,7 @@ class AgentProgressDomain:
 
     def project(
         self, *, include_deleted: bool = False, include_replacement_tombstones: bool = False,
-        include_retained: bool = False,
+        include_retained: bool = False, omitted_trials: dict | None = None,
     ) -> dict[str, dict[str, Any]]:
         progress: dict[str, dict[str, Any]] = {}
         deleted: set[str] = set()
@@ -647,6 +648,12 @@ class AgentProgressDomain:
                         "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
                     }
                     todo_gates.record_claim(progress[item_key])
+                    if omitted_trials is not None and item.get("status") == "deleted" and item.get("pendingTrial"):
+                        omitted_trials[item_key, item.get("instanceId")] = progress[item_key]
+                if omitted_trials is not None:
+                    for key, old in active_before.items():
+                        if key in deleted and old.get("pendingTrial"):
+                            omitted_trials[key, old.get("instanceId")] = old
                 continue
             progress_id = str(event.get("progressId") or "").strip()
             if not progress_id:
@@ -657,6 +664,12 @@ class AgentProgressDomain:
             if str(event.get("status") or "") == "deleted" or event_name == "progress_deleted":
                 deleted.add(item_key)
             previous = progress.get(item_key, {})
+            if event_name == "trial_updated":
+                if previous and item_key not in deleted and previous.get("instanceId") == event.get("instanceId"):
+                    previous["pendingTrial"] = event.get("pendingTrial")
+                elif omitted_trials is not None:
+                    omitted_trials[item_key, event.get("instanceId")] = event
+                continue
             progress[item_key] = {
                 **previous,
                 **event,
@@ -669,6 +682,8 @@ class AgentProgressDomain:
                 "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
             }
             todo_gates.record_claim(progress[item_key])
+            if omitted_trials is not None and item_key in deleted and progress[item_key].get("pendingTrial"):
+                omitted_trials[item_key, progress[item_key].get("instanceId")] = progress[item_key]
         for item in progress.values():
             todo_gates.discard_retired_checks(item)
             todo_pointer.discard_legacy_wardrobe_pointer(item)
