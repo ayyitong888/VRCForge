@@ -81,6 +81,31 @@ def build_filtered_scan_diagnostics(
                 selected.setdefault(path, set()).add(name)
             else:
                 selected.setdefault(path, set())
+    if requested_blendshape_names:
+        renderers_by_path: dict[str, list[Mapping[str, Any]]] = {}
+        for renderer in _avatar_renderers(export_payload, avatar_path):
+            path = str(renderer.get("rendererPath") or "")
+            renderers_by_path.setdefault(path, []).append(renderer)
+        groups = []
+        for path in dict.fromkeys(str(row.get("rendererPath") or "") for row in returned_rows):
+            renderers = renderers_by_path.get(path, [])
+            if not path or len(renderers) != 1:
+                groups.append({"rendererPath": path, "status": "unknown"})
+                continue
+            active = []
+            for position, shape in enumerate(renderers[0].get("blendshapes") or ()):
+                if not isinstance(shape, Mapping):
+                    continue
+                name = shape.get("name") or shape.get("blendshapeName")
+                weight = shape.get("currentWeight")
+                if name and name not in selected[path] and is_non_zero_weight(weight):
+                    index = shape.get("index")
+                    active.append((float(weight), index if type(index) is int else position, name))
+            active.sort(key=lambda item: (-item[0], item[1]))
+            groups.append({"rendererPath": path, "otherNonZeroCount": len(active),
+                           "blendshapes": [{"name": name, "currentWeight": weight} for weight, _, name in active[:8]],
+                           "omittedCount": max(0, len(active) - 8)})
+        return {"otherActiveBlendshapes": groups}
     for path in requested_renderer_paths or ():
         if path:
             selected.setdefault(path, set(requested_blendshape_names or ()))

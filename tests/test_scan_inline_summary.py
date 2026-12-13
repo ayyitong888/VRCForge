@@ -134,3 +134,46 @@ def test_source_continuation_never_exposes_secret_or_redacted_argument():
         exported = json.dumps(DIAGNOSTICS.archive.redact_support_payload(summary))
         assert "secret-marker" not in json.dumps(summary)
         assert "C:/private" not in exported
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_exact_weight_and_source_geometry_reach_first_native_observation(large):
+    padding = {"layers": ["padding" * 650]} if large else {}
+
+    def fields(tool, result):
+        scan = {**step({**result, **padding}), "tool": tool}
+        observation = observations.native_result_observation(context_assembly.complete_model_information, None, scan)
+        summary, _ = json.JSONDecoder().raw_decode(observation["observation"].split("scanSummary=", 1)[1])
+        assert len(json.dumps(summary, ensure_ascii=False, separators=(",", ":"))) <= 6000
+        assert summary["inlineComplete"] is (not large)
+        return summary["fields"]
+
+    targets = [{"blendshapeName": "Exact", "rendererPath": "Body", "currentWeight": 0}]
+    groups = [{"rendererPath": "Body", "otherNonZeroCount": 9, "omittedCount": 1,
+               "blendshapes": [{"name": f"K{i}", "currentWeight": -i} for i in range(1, 9)]},
+              {"rendererPath": "Duplicate", "status": "unknown"}]
+    result = fields("vrcforge_scan_blendshapes", {"blendshapeNames": ["Exact"], "blendshapes": targets,
+                                                  "otherActiveBlendshapes": groups})
+    assert result["blendshapes"] == targets
+    assert result["otherActiveBlendshapes"] == groups
+    for status, weights in [("measured", [{"name": "Sized", "weight": 0}]), ("source_geometry_unavailable", [])]:
+        author = {"rendererPath": "Body", "weights": weights, "sourceSizing": {
+            "status": status, "testedShapeCount": 7, "keys": [{"name": w["name"]} for w in weights]}}
+        result = fields("vrcforge_scan_fx_animator", {"author_prefab_blendshape_defaults": author})
+        assert result["author_prefab_blendshape_defaults"] == author
+    result = fields("vrcforge_scan_fx_animator", {"author_prefab_blendshape_defaults": None})
+    assert result["author_prefab_blendshape_defaults"] is None
+
+
+def test_large_exact_receipt_counts_whole_omitted_rows_and_keeps_unknown_total():
+    targets = [{"rendererPath": f"Root/Mesh{i}", "blendshapeName": "Exact", "currentWeight": 0} for i in range(150)]
+    groups = [{"rendererPath": row["rendererPath"], "status": "unknown"} for row in targets]
+    source = {"blendshapeNames": ["Exact"], "blendshapes": targets, "otherActiveBlendshapes": groups}
+    scan = {**step(source), "tool": "vrcforge_scan_blendshapes"}
+    summary = scan_result_summary(scan, sanitize)
+    fields = summary["fields"]
+    assert fields["unknownRendererCount"] == 150
+    assert len(fields["blendshapes"]) + fields["omittedTargetCount"] == 150
+    assert len(fields["otherActiveBlendshapes"]) + fields["omittedRendererCount"] == 150
+    assert fields["blendshapes"] == targets[:len(fields["blendshapes"])]
+    assert len(json.dumps(summary, ensure_ascii=False, separators=(",", ":"))) <= 6000

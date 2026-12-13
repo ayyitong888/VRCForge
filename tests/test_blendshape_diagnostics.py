@@ -229,3 +229,29 @@ def test_preview_and_supervised_apply_report_co_active_weights_without_auto_zero
     assert manual_result["ok"] is True
     siblings = manual_result["coActiveNonZeroOnTouchedRenderers"][0]["blendshapes"]
     assert {row["name"] for row in siblings} == {"(Wear bra)Chest_Wide", "Shrink_Outer_on"}
+
+
+def test_exact_query_counts_sorted_companions_only_on_resolved_matches(scan_fixture):
+    invoke, export, calls = scan_fixture
+    body = _renderer("Body", [("Target", 0), ("negative", -1), ("tie1", 10), ("tie2", 10),
+                              ("higher", 20), ("zero", 0)] + [(f"minus{i}", -i) for i in range(2, 7)])
+    dress = _renderer("Dress", [("Target", -3), ("DressOnly", 7)])
+    body["blendshapes"][2:4] = reversed(body["blendshapes"][2:4])
+    export["avatars"][0]["renderers"] = [body, dress]
+
+    def read(name):
+        return invoke(avatarPath=AVATAR, scope="all", rendererPaths=[body["rendererPath"], dress["rendererPath"]],
+                      blendshapeNames=[name])
+
+    result = read("Target")
+    assert [row["currentWeight"] for row in result["blendshapes"]] == [0, -3]
+    first, second = result["otherActiveBlendshapes"]
+    assert [row["name"] for row in first["blendshapes"]] == [
+        "higher", "tie1", "tie2", "negative", "minus2", "minus3", "minus4", "minus5"]
+    assert first["otherNonZeroCount"] == 9 and first["omittedCount"] == 1
+    assert second["blendshapes"] == [{"name": "DressOnly", "currentWeight": 7}]
+    assert read("Absent")["otherActiveBlendshapes"] == []
+    dress["rendererPath"] = body["rendererPath"]
+    duplicate = invoke(avatarPath=AVATAR, scope="all", blendshapeNames=["Target"])
+    assert duplicate["otherActiveBlendshapes"] == [{"rendererPath": body["rendererPath"], "status": "unknown"}]
+    assert calls["exports"] == 3

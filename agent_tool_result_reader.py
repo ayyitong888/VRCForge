@@ -14,6 +14,7 @@ import json
 import re
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
+from backend.tools.scan_weight_receipts import scan_weight_fields
 from planner_structured_tool_evidence import _identity_key, _key, _private_or_opaque, project_structured_tool_evidence
 
 TOOL_NAME = "vrcforge_read_tool_result"
@@ -376,6 +377,7 @@ def scan_result_summary(step: Mapping[str, Any], sanitize: Callable[[object, int
                 continue
             summary = candidate
     summary["pagingControlsIncomplete"] = incomplete
+    summary["fields"].update(scan_weight_fields(step, sanitize, MAX_SCAN_SUMMARY_CHARS - _size(summary) - 2))
     return summary
 
 
