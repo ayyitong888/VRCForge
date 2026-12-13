@@ -33,6 +33,7 @@ REQUIRED_SUPPORT_MEMBERS = {
     "agent-audit.json",
     "checkpoints.json",
 }
+DEFAULT_LEGACY_SNAPSHOT = REPO_ROOT / "tests" / "fixtures" / "legacy-chat-save" / "snapshot.json"
 LEGACY_CHAT_REQUEST = "chat-save-request.json"
 LEGACY_RUNTIME_RUNS = "runtime-runs.jsonl"
 
@@ -64,8 +65,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=0, help="Loopback port. Zero selects a free ephemeral port.")
     parser.add_argument("--timeout", type=float, default=60.0, help="Backend startup timeout in seconds.")
     parser.add_argument(
-        "--legacy-chat-snapshot", type=Path,
-        help=f"Private one-chat project snapshot beside its archive, {LEGACY_CHAT_REQUEST} and {LEGACY_RUNTIME_RUNS}.",
+        "--legacy-chat-snapshot", type=Path, default=DEFAULT_LEGACY_SNAPSHOT,
+        help=f"Override the bundled legacy chat with a snapshot beside its archive, {LEGACY_CHAT_REQUEST} and {LEGACY_RUNTIME_RUNS}.",
     )
     return parser.parse_args()
 
@@ -690,7 +691,7 @@ def replay_legacy_chat_save(snapshot: Path, project: Path, request: ChatReplayRe
     archive = snapshot.with_name(f".{snapshot.name}.archive")
     chats = json.loads(saved_path.read_text(encoding="utf-8-sig"))["chats"]
     if len(chats) != 1 or not chats[0]["items"] or not archive.is_dir():
-        raise ValueError("Expected a private project snapshot of one archived chat")
+        raise ValueError("Expected a project snapshot of one archived chat")
     shutil.copytree(archive, saved_path.with_name(f".{saved_path.name}.archive"), symlinks=True)
     chat_id = chats[0]["id"]
     body = json.loads(snapshot.with_name(LEGACY_CHAT_REQUEST).read_text(encoding="utf-8-sig"))
@@ -702,6 +703,11 @@ def replay_legacy_chat_save(snapshot: Path, project: Path, request: ChatReplayRe
     scope = urllib.parse.urlencode({"chatId": chat_id, "chatProjectPath": str(project)})
     url = f"/api/app/chats?{scope}"
     owner = request("GET", f"{url}&owner=1")
+    if snapshot == DEFAULT_LEGACY_SNAPSHOT:
+        timeline = owner["chats"][0]["items"][1]["timeline"]
+        locators = [(event["kind"], event["payload"]["detailRef"]["stepIndex"]) for event in timeline]
+        if locators != [("tool_call", 0), ("tool_result", 0)]:
+            raise RuntimeError("Legacy call and result no longer identify the same stored step")
     full_url = f"{url}&owner=1&full=1"
     before = request("GET", full_url)["chats"][0]
     previous_disk = saved_path.read_bytes()
@@ -722,10 +728,16 @@ def replay_legacy_chat_save(snapshot: Path, project: Path, request: ChatReplayRe
             or [item["id"] for item in saved["items"]] != expected_order
             or list(restored_by_id) != expected_order):
         raise RuntimeError("Legacy chat save did not persist the edit and preserve its history")
+    if snapshot == DEFAULT_LEGACY_SNAPSHOT:
+        # The two removals affect only display locators. The full archived reply stays intact.
+        # The appended desktop preview must acquire the step that exists only in the old ledger.
+        receipt = json.loads(snapshot.with_name(LEGACY_RUNTIME_RUNS).read_text(encoding="utf-8"))
+        if restored["items"][:-1] != before["items"] or restored["items"][-1]["response"].get("steps") != receipt["steps"]:
+            raise RuntimeError("Legacy replay changed archived history or lost the terminal tool receipt")
     return {"ok": True, "oldItems": len(before["items"]), "savedItems": len(saved["items"])}
 
 
-def packaged_legacy_chat_save(snapshot: Path, backend_exe: Path, packaged_root: Path, timeout: float) -> dict[str, Any]:
+def packaged_legacy_chat_save(snapshot: Path, backend_command: list[str], packaged_root: Path, timeout: float) -> dict[str, Any]:
     # This fixture may contain private messages, tool output and machine paths.
     # Keep its profile, diagnostic logs and raw HTTP responses outside release evidence.
     with tempfile.TemporaryDirectory(prefix="vrcforge-legacy-chat-") as directory:
@@ -752,7 +764,7 @@ def packaged_legacy_chat_save(snapshot: Path, backend_exe: Path, packaged_root: 
             "VRCFORGE_DESKTOP_EXECUTOR": "0",
         })
         process = subprocess.Popen(
-            [str(backend_exe), "--host", "127.0.0.1", "--port", str(port)],
+            [*backend_command, "--host", "127.0.0.1", "--port", str(port)],
             cwd=str(packaged_root),
             env=env,
             stdin=subprocess.DEVNULL,
@@ -874,7 +886,7 @@ def main() -> int:
     raw_privacy_values: dict[str, Any] = {}
     raw_api_bodies: list[str] = []
     support_bundle_file: Path | None = None
-    legacy_chat_evidence: dict[str, Any] = {"required": args.legacy_chat_snapshot is not None}
+    legacy_chat_evidence: dict[str, Any] = {"required": True}
 
     try:
         missing_inputs = [
@@ -1100,15 +1112,14 @@ def main() -> int:
             "redacted": bundle_response.get("redacted"),
             "validation": bundle_validation,
         }
-        if args.legacy_chat_snapshot is not None:
-            try:
-                legacy_chat_evidence.update(packaged_legacy_chat_save(
-                    args.legacy_chat_snapshot, backend_exe, packaged_root, max(1.0, args.timeout),
-                ))
-            except (OSError, ValueError, KeyError, IndexError, RuntimeError, subprocess.SubprocessError) as exc:
-                failure = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-                legacy_chat_evidence.update(ok=False, error=failure)
-                assertions.append(f"Packaged legacy chat save failed: {failure}")
+        try:
+            legacy_chat_evidence.update(packaged_legacy_chat_save(
+                args.legacy_chat_snapshot, [str(backend_exe)], packaged_root, max(1.0, args.timeout),
+            ))
+        except (OSError, ValueError, KeyError, IndexError, RuntimeError, subprocess.SubprocessError) as exc:
+            failure = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+            legacy_chat_evidence.update(ok=False, error=failure)
+            assertions.append(f"Packaged legacy chat save failed: {failure}")
     except Exception as exc:  # noqa: BLE001 - evidence must record the concrete runtime failure.
         raw_privacy_values["exception"] = str(exc)
         assertions.append(str(exc))

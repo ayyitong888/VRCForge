@@ -1,0 +1,45 @@
+{
+  "chatId": "legacy",
+  "projectPath": "fixture-project",
+  "sourceRevisions": [],
+  "displayPatch": true,
+  "chatPatch": {
+    "baseDigest": "captured-digest",
+    "metadataPatch": [],
+    "itemOrder": [
+      "question",
+      "inspection",
+      "continuation"
+    ],
+    "itemPatches": {
+      "inspection": [
+        {
+          "op": "remove",
+          "path": "/timeline/1/payload/detailRef/stepIndex"
+        },
+        {
+          "op": "remove",
+          "path": "/timeline/0/payload/detailRef/stepIndex"
+        }
+      ]
+    },
+    "newItems": {
+      "continuation": {
+        "id": "continuation",
+        "type": "agent",
+        "response": {
+          "sessionId": "session",
+          "turnId": "turn",
+          "clientTurnId": "request",
+          "displayTurn": true,
+          "plan": {
+            "reply": "Inspection complete",
+            "summary": "Inspection complete",
+            "planner": "runtime",
+            "shellNeeded": false
+          }
+        }
+      }
+    }
+  }
+}

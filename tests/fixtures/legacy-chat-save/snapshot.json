@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "scope": "project",
+  "chats": [
+    {
+      "id": "legacy",
+      "title": "Existing chat",
+      "projectPath": "fixture-project",
+      "sessionId": "session",
+      "items": [
+        {
+          "id": "question",
+          "type": "user",
+          "text": "Inspect the project"
+        },
+        {
+          "id": "inspection",
+          "type": "agent",
+          "__vrcforge_chat_transcript_archive__": {
+            "schema": "vrcforge.chat_transcript_archive.v1",
+            "digest": "1674ab1d73f03f5fb9a9df2f48a3e86f619f41394ef8ccc4ec675ec3738059ac",
+            "chatId": "legacy",
+            "itemId": "inspection",
+            "itemType": "agent",
+            "sha256": "1abe620ea6af844c2da6964efb83f3a9f1e4fa321a3566255f58a5ed9dcb8f0c",
+            "uncompressedBytes": 77203,
+            "codec": "gzip",
+            "compressedBytes": 419
+          }
+        }
+      ]
+    }
+  ]
+}
