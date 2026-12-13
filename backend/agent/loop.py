@@ -765,6 +765,8 @@ def run_turn_body(
     def is_native_read_observation(tool_name: str, *, has_requirement: bool) -> bool:
         if not native_binding or has_requirement:
             return False
+        # Internal visibility and external MCP publication are independent.
+        # An optional read does not become mandatory just because it is private.
         observed_tool = self.tool_for_name(str(tool_name or "").strip())
         return bool(
             observed_tool is not None
@@ -773,10 +775,6 @@ def run_turn_body(
             and not observed_tool.advanced
             and not observed_tool.requires_user_activation
             and not self.write_handler(observed_tool.name)
-            and (
-                observed_tool.name == RESULT_READER_TOOL
-                or self.external_catalog.read_tool_block(observed_tool, self.external_config.ensure_config())
-            )
         )
     from chat_display_projection import public_tool_input
 

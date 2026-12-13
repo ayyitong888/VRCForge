@@ -45,6 +45,26 @@ class TurnCompletion:
                 }, essential=True)
             except Exception:  # A diagnostic sink cannot suppress the original error.
                 pass
+        elif (plan.get("nextStep") == "tool_failed" or plan.get("hardError")
+              or ensure_dict(plan.get("completionGate")).get("status") == "failed"):
+            gate = ensure_dict(plan.get("completionGate"))
+            error = ensure_dict(plan.get("hardError")) or ensure_dict(plan.get("error"))
+            code = error.get("code") or cause or gate.get("reason") or plan.get("nextStep")
+            # Only attribute the error when a single outstanding action owns it.
+            # Never write the model's report, tool arguments or raw response.
+            matches = [
+                action for action in ensure_dict(plan.get("task")).get("actions") or []
+                if isinstance(action, dict) and action.get("status") == "failed"
+                and ensure_dict(ensure_dict(action.get("outcome")).get("error")).get("code") == code
+            ]
+            try:
+                self.logs.emit_log("error", "agent", "Agent turn failed.", {
+                    "turnId": payload.get("turnId") or payload.get("turn_id"),
+                    "nextStep": plan.get("nextStep"), "code": code, "reason": gate.get("reason"),
+                    **({key: matches[0].get(key) for key in ("actionId", "tool")} if len(matches) == 1 else {}),
+                }, essential=True)
+            except Exception:  # Keep the terminal receipt even if the log cannot be written.
+                pass
         try:
             receipt = self.authority.issue(payload)
         except JourneyReceiptError:

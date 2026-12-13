@@ -2698,6 +2698,7 @@ class AgentTaskLoop:
             return True
         outcome = action.get("outcome") or {}
         error = outcome.get("error") or {}
+        optional_read = action.get("kind") == "skill" and action.get("_nativeReadObservation") is True
         desktop_rejected = desktop_preflight_rejected(str(action.get("tool") or ""), outcome)
         shell_rejected_before_dispatch = (
             action.get("kind") == "shell" and error.get("code") in SHELL_PREFLIGHT_REJECTION_CODES
@@ -2721,10 +2722,7 @@ class AgentTaskLoop:
                     break
             else:
                 return True
-        elif not (
-            (action.get("kind") == "skill" and action.get("_nativeReadObservation") is True)
-            or shell_rejected_before_dispatch or desktop_rejected
-        ):
+        elif not (optional_read or shell_rejected_before_dispatch or desktop_rejected):
             return True
         if desktop_rejected:
             for later in reversed(self._actions.values()):
@@ -2740,7 +2738,9 @@ class AgentTaskLoop:
             return True
         if _status(error.get("type")) == "verification":
             return True
-        if (not shell_rejected_before_dispatch
+        # A failed measurement supplies no verification. A default profile
+        # alone cannot create a requirement for an optional read.
+        if (not optional_read and not shell_rejected_before_dispatch
                 and _TOOL_DEFAULT_VERIFICATION_PROFILE.get(str(action.get("tool")), "canonical_tool_result") != "canonical_tool_result"):
             return True
         for requirement in self._requirements.values():
