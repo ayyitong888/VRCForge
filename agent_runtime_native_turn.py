@@ -198,7 +198,8 @@ class NativeRuntimeTurn:
         self._queued_classification_tools = None
         self.on_call_settled: Callable[[Mapping[str, Any], str, str], None] | None = None
         self.buffered_read_content: Callable[[str], str | None] | None = None
-        self._local_read_proposals: dict[str, tuple[str, dict[str, Any]] | None] = {}
+        self._read_proposals: dict[str, tuple[str, dict[str, Any]] | None] = {}
+        self.read_catalogs: dict | None = None
         self.receipt_call_id = ""
         self.receipt_has_multiple_calls = False
         self.subagent_batch_call_ids: tuple[str, ...] = ()
@@ -586,7 +587,7 @@ class NativeRuntimeTurn:
         self.receipt_call_id = self._queued_calls[0]["id"] if self._queued_calls else ""
         self.receipt_has_multiple_calls = len(self._queued_calls) > 1
         self._queued_failure_scopes.clear()
-        self._local_read_proposals.clear()
+        self._read_proposals.clear()
         self._queued_classification_tools = None
         public_content = receipt.get("content")
         self._queued_public_content = public_content if isinstance(public_content, str) else None
@@ -630,6 +631,9 @@ class NativeRuntimeTurn:
         # Persist the dispatch marker before the call runs so a crash while the
         # tool executes settles as execution_unknown, never not_executed.
         self._state.mark_native_dispatch(self._session_id, binding=self._binding, call_id=str(call["id"]))
+        if (self.read_catalogs is None and self._queued_failure_scopes.get(call["id"]) == "project_read"
+                and self._read_proposals.get(call["id"]) is not None):
+            self.read_catalogs = {}
         self._native_decision = {"ids": [call["id"]], "calls": [call], "cursor": len(self._loop_state)}
         public_content = self._queued_public_content
         self._queued_public_content = None
@@ -656,16 +660,22 @@ class NativeRuntimeTurn:
         for call in (*active_calls, *self._queued_calls):
             # A navigation proposal may have changed the current visible
             # scope since admission. Never prefetch a now-unavailable sibling.
-            scope, local_read = classify_queued_call(call, current_tools)
+            scope, proposal = classify_queued_call(call, current_tools)
             self._queued_failure_scopes[call["id"]] = scope
-            self._local_read_proposals[call["id"]] = local_read
+            self._read_proposals[call["id"]] = proposal
 
-    def parallel_read_prefix(self):
-        if self._local_read_proposals.get(self.active_call_id) is not None:
-            for call in self._queued_calls[:3]:
-                if (proposal := self._local_read_proposals.get(call["id"])) is None:
-                    break
-                yield call["id"], *proposal
+    def parallel_read_prefix(self, *, project_bound: bool):
+        scope = self._queued_failure_scopes.get(self.active_call_id)
+        if scope == "project_read" and not project_bound:
+            return
+        if self._read_proposals.get(self.active_call_id) is None:
+            return
+        for call in self._queued_calls[:3]:
+            if self._queued_failure_scopes.get(call["id"]) != scope:
+                break
+            if (proposal := self._read_proposals.get(call["id"])) is None:
+                break
+            yield call["id"], *proposal
 
     def mark_parallel_reads(self, call_ids: list[str]) -> None:
         self._state.mark_native_parallel_reads(self._session_id, binding=self._binding, call_ids=call_ids)

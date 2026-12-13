@@ -464,11 +464,20 @@ class ScopedCatalog:
     source: PlannerCatalogPort
     profile: str
     allowed: frozenset[str] | None
+    snapshots: dict | None = field(default=None, compare=False, repr=False)
 
     def allows(self, name: str) -> bool:
         return self.allowed is None or name in self.allowed
 
     def read(self, exposure_layer: str, *, project_context_active: bool = True, tools_only: bool = False):
+        if self.snapshots is None:
+            return self._read(exposure_layer, project_context_active, tools_only)
+        key = (self.profile, self.allowed, exposure_layer, project_context_active, tools_only)
+        if key not in self.snapshots:
+            self.snapshots[key] = self._read(exposure_layer, project_context_active, tools_only)
+        return self.snapshots[key]
+
+    def _read(self, exposure_layer: str, project_context_active: bool, tools_only: bool):
         read = getattr(self.source, "read_tools", self.source.read) if tools_only else self.source.read
         catalog = read(exposure_layer, project_context_active=project_context_active)
         if self.profile == "orchestrator":
@@ -503,5 +512,5 @@ class CatalogScope:
     profile: ContextVar = field(default_factory=lambda: ContextVar("runtime_tool_profile", default="worker"))
     allowed: ContextVar = field(default_factory=lambda: ContextVar("runtime_role_tool_names", default=None))
 
-    def view(self, source: PlannerCatalogPort) -> ScopedCatalog:
-        return ScopedCatalog(source, self.profile.get(), self.allowed.get())
+    def view(self, source: PlannerCatalogPort, *, snapshots: dict | None = None) -> ScopedCatalog:
+        return ScopedCatalog(source, self.profile.get(), self.allowed.get(), snapshots)

@@ -555,7 +555,9 @@ def run_turn_body(
                             "text": native_question_answer["text"]})
     try:
         native_turn = timed_preparation(turn_id, "native_restore", NativeRuntimeTurn,
-            self._runtime_session_state, self.runtime_planner.projection.observe_result, session_id, turn_id,
+            self._runtime_session_state,
+            lambda step, **options: self.runtime_planner.projection.observe_result(step, **options),
+            session_id, turn_id,
             native_binding, message, loop_state, continuation_context,
             continuation_completion, continuation_observation,
             initial_history=history, client_turn_id=client_turn_id,
@@ -1253,6 +1255,10 @@ def run_turn_body(
         iteration_started = time.perf_counter()
         settle_started = time.perf_counter()
         native_turn.settle(flush_steers=False)
+        # Only already-dispatched siblings share this group's catalog. The
+        # next owner must see fresh permissions before launching any reads.
+        if not read_batch.buffered:
+            native_turn.read_catalogs = None
         settled_at = time.perf_counter()
         if handoff_terminal is not None:
             last_plan = handoff_terminal
@@ -2166,15 +2172,7 @@ def run_turn_body(
         # Keep semantic identity for loop detection and effect suppression.
         # Each native read/delegation has its own task record and obligation.
         occurrence_id = ""
-        ordinary_native_read = bool(
-            native_turn.active_call_id and action_kind == "skill"
-            and planned_definition and not planned_definition.write
-            and planned_definition.category == "read/debug"
-            and not planned_definition.advanced
-            and not planned_definition.requires_user_activation
-            and (planned_tool != "vrcforge_browser" or planned_arguments.get("operation") == "read")
-            and not self.write_handler(planned_tool)
-        )
+        ordinary_native_read = read_batch.ordinary_read(action_kind, planned_definition, planned_arguments)
         if ordinary_native_read or (
             native_turn.active_call_id and action_kind == "skill" and planned_tool in SUB_AGENT_TASK_TOOLS
         ):

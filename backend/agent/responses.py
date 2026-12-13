@@ -181,13 +181,17 @@ def classify_queued_call(call, tools) -> tuple[str, tuple[str, dict[str, Any]] |
         return "progress_update", None
     if tool.effective_effect is not ToolEffect.READ:
         return "", None
-    if UNITY_PROJECT_ACCESS in tool.capabilities:
-        return "project_read", None
+    scope = "project_read" if UNITY_PROJECT_ACCESS in tool.capabilities else "local_read"
     if call["function"]["name"] == "vrcforge_runtime_action":
         # Corrections must reach the serial action/evidence gate instead
         # of running speculatively with independent reads.
-        return "local_read", None
-    return "local_read", (tool.runtime_name, payload["skill_params"])
+        return scope, None
+    arguments = payload["skill_params"]
+    # Unity READ also includes scene-view changes and multi-query samples.
+    # Only independent object and scalar component reads may run ahead.
+    if scope == "project_read" and ("independent_read" not in tool.capabilities or "queries" in arguments):
+        return scope, None
+    return scope, (tool.runtime_name, arguments)
 
 
 def native_action_payload(receipt, tools, *, catalog=None):

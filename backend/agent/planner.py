@@ -75,10 +75,11 @@ class RuntimePlannerService:
         self._role_instructions = ContextVar("runtime_role_instructions", default="")
         self.catalog_scope = catalog_scope or scoped_catalog.CatalogScope()
         self.tool_profile_scope = self.catalog_scope.profile
+        self._read_catalogs = ContextVar("runtime_read_group_catalogs", default=None)
 
     @property
     def catalog_view(self) -> scoped_catalog.ScopedCatalog:
-        return self.catalog_scope.view(self._catalog)
+        return self.catalog_scope.view(self._catalog, snapshots=self._read_catalogs.get())
 
     @property
     def projection(self) -> context_assembly.ContextInputs:
@@ -88,9 +89,11 @@ class RuntimePlannerService:
     def bind_tool_profile(self, profile: str):
         """Scope catalogue and control projections to this turn, including nested tool discovery."""
         token = self.tool_profile_scope.set(profile)
+        group_token = self._read_catalogs.set(None)
         try:
             yield profile
         finally:
+            self._read_catalogs.reset(group_token)
             self.tool_profile_scope.reset(token)
 
     @property
@@ -289,6 +292,7 @@ class RuntimePlannerService:
                 planner_label = metadata.planner_label or planner_label
                 queued_names = native_turn.queued_tool_names if native and native_turn.has_queued_calls else None
                 queued_receipt = native_turn.next_receipt() if queued_names is not None else None
+                self._read_catalogs.set(native_turn.read_catalogs if queued_receipt is not None else None)
                 if queued_receipt is None and context_usage is not None:
                     compaction_budget.update_context_usage_scope(self.turn_scope.last_usage_route, self.work_context_budget, context_usage, metadata, metadata.verified_context_limit)
                 persist_scan_policy = getattr(native_turn, "persist_scan_result_policy", None) if native else None
@@ -596,9 +600,11 @@ class RuntimePlannerService:
                                 if len(calls) > 1:
                                     native_turn.prepare_admitted_batch(native_tools)
                                 receipt = native_turn.next_receipt()
+                                if native_turn.has_queued_calls:
+                                    self._read_catalogs.set(native_turn.read_catalogs)
                                 native_call_ids = [receipt["tool_calls"][0]["id"]]
-                        # Re-read current authority for every dispatch, but never grant a tool
-                        # absent from this receipt's original advertised scope.
+                        # Each new dispatch checks current authority. Settling already-started
+                        # reads never expands the receipt's original advertised scope.
                         native_tools = [tool for tool in native_tools
                                         if tool.name in (native_turn.admitted_tool_names or set())]
                         if native_turn.has_queued_calls:

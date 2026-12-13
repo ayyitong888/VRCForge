@@ -23,6 +23,7 @@ from backend.agent.tool_actions import GENERAL_READ_TOOLS
 class NativeReadBatch:
     buffered: dict[str, tuple[str, dict[str, Any], dict[str, Any]]]
     bind_arguments: Callable[[str, dict[str, Any]], None]
+    ordinary_read: Callable[[str, Any, dict[str, Any]], bool]
     run: Callable[[str, dict[str, Any], dict[str, Any]], tuple[dict[str, Any], dict[str, Any]] | None]
 
 
@@ -71,12 +72,23 @@ def prepare_read_batch(
         if tool_name in {"vrcforge_skill_manifest", "vrcforge_skill_check"}:
             arguments.setdefault("exposureLayer", current_exposure())
 
+    def is_read_tool(tool) -> bool:
+        return bool(
+            tool is not None and not tool.write and tool.category == "read/debug"
+            and not tool.advanced and not tool.requires_user_activation and not has_write_handler(tool.name)
+        )
+
+    def ordinary_read(kind, tool, arguments) -> bool:
+        return bool(
+            native_turn.active_call_id and kind == "skill" and is_read_tool(tool)
+            and (tool.name != "vrcforge_browser" or arguments.get("operation") == "read")
+        )
+
     def can_overlap_reads(tool_name: str) -> bool:
         tool = tool_for_name(tool_name)
         return bool(
-            tool is not None and tool.effective_effect is ToolEffect.READ
-            and tool.category == "read/debug" and not tool.advanced and not tool.requires_user_activation
-            and not tool.polling and not tool.await_observation and not has_write_handler(tool_name)
+            is_read_tool(tool) and tool.effective_effect is ToolEffect.READ
+            and not tool.polling and not tool.await_observation
             and tool_name not in MEMORY_TOOL_NAMES and tool_name not in CONVERSATION_TOOL_NAMES
             and tool_name not in {
                 RESULT_READER_TOOL, "vrcforge_inspect_chat_attachment", "vrcforge_tool_registry",
@@ -120,7 +132,9 @@ def prepare_read_batch(
         if not call_id or child_read_only or not can_overlap_reads(tool_name):
             return None
         siblings = []
-        for sibling_id, sibling_name, arguments in native_turn.parallel_read_prefix():
+        for sibling_id, sibling_name, arguments in native_turn.parallel_read_prefix(
+            project_bound=bool(project_context_active and project_root),
+        ):
             if not can_overlap_reads(sibling_name):
                 break
             try:
@@ -155,4 +169,4 @@ def prepare_read_batch(
             return futures[0].result()
 
     native_turn.buffered_read_content = buffered_read_content
-    return NativeReadBatch(buffered_reads, bind_read_arguments, run_native_read_batch)
+    return NativeReadBatch(buffered_reads, bind_read_arguments, ordinary_read, run_native_read_batch)
