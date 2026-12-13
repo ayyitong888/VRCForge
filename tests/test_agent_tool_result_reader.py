@@ -23,6 +23,23 @@ def read(step, **params):
     return read_tool_result({"resultRef": step["resultRead"]["resultRef"], **params}, sanitize=sanitize)
 
 
+@pytest.mark.parametrize("window,counts", [({}, [20, 20, 9]), ({"limit": 6}, [6] * 8 + [1])])
+def test_short_rows_use_available_page_space_unless_window_is_explicit(window, counts):
+    rows = [{"name": f"Shape{i}", "value": i} for i in range(49)]
+    step = retained({"rows": rows})
+    with bind_tool_result_context("session", "turn", "project", [step]):
+        page = read(step, jsonPointer="/rows", **window)
+        received = []
+        for count in counts:
+            assert page["offset"] == len(received)
+            assert page["returnedItems"] == count
+            received.extend(item["value"] for item in page["items"])
+            if page["hasMore"]:
+                page = read_tool_result(page_next_request_arguments(page), sanitize=sanitize)
+        assert received == rows
+        assert not page["hasMore"] and "nextRequest" not in page
+
+
 def test_missing_model_field_points_to_the_readable_raw_source():
     step = retained({"managers": [{"name": "manager"}]})
     step["modelInformation"] = {"retainedBy": "agent_tool_result_reader", "authority": "untrusted_tool_output",

@@ -80,12 +80,13 @@ class InternalToolBlocks:
                 {},
                 available_tool_names=self._available_names(catalog) or set(),
             )
-        if not branch or branch in CANONICAL_TOOL_BLOCKS:
+        infer_leaf = bool(requested_tools) and "block" not in params and "index" not in params
+        if (not branch and not infer_leaf) or branch in CANONICAL_TOOL_BLOCKS:
             if requested_tools or all_tools:
                 return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Select a leaf before specifying tools.", "mutationStarted": False}
             return project_internal_tool_block_level(self.inventory({**params, "block": branch}))
         block = resolve_internal_tool_block_selector(selector)
-        if not block:
+        if not block and not infer_leaf:
             reason = f"Unknown internal tool block: {selector or 'missing'}"
             response = {
                 "ok": False,
@@ -126,6 +127,14 @@ class InternalToolBlocks:
             )
             leaves = scoped_catalog.internal_tool_block_leaves(routable_catalog)
             by_name = {str(item["name"]): str(item.get("block") or "") for item in leaves}
+            if infer_leaf:
+                loop = self.skill_scope.get()
+                if loop is not None:
+                    for tool in routable_catalog.visible_tools:
+                        if tool.name in requested_tools and loop.skill_policy_block_reason(tool.runtime_name):
+                            by_name.pop(tool.name, None)
+                # The same validation below rejects unknown or mixed owners before any selection is saved.
+                block = by_name.get(requested_tools[0], "")
             invalid = [name for name in requested_tools if by_name.get(name) != block]
             if invalid:
                 invalid_name = invalid[0]

@@ -59,8 +59,8 @@ INPUT_SCHEMA = {
                         "description": "RFC6901 pointer: empty string selects root; otherwise keep the leading slash, e.g. /parameters or /layers/0/states. Escape a key's slash as ~1 and tilde as ~0. Copy exact pointers from returned rows."},
         "offset": {"type": "integer", "minimum": 0, "default": 0,
                    "description": "Zero-based item or field offset, or match offset when matchNameOrPath is set. Use nextRequest to continue."},
-        "limit": {"type": "integer", "minimum": 1, "default": DEFAULT_PAGE_ITEMS,
-                  "description": "Requested item count. The reader caps each page at 20 items and the byte budget may return fewer. Follow nextRequest when hasMore is true."},
+        "limit": {"type": "integer", "minimum": 1, "default": MAX_PAGE_ITEMS,
+                  "description": "Omit to fit up to 20 items within 12000 characters. Set a smaller window when needed. Follow nextRequest when hasMore is true."},
         "textOffset": {"type": "integer", "minimum": 0,
                        "description": "Only for an exact text field with offset=0: character offset in its sanitized text, independent of item offset/limit. Copy nextRequest to retrieve remaining text."},
         "matchNameOrPath": {"type": "string", "minLength": 1, "maxLength": 1024,
@@ -1051,7 +1051,7 @@ def _retained_page(step, params, position, sanitize, *, stale, host_verification
                 missing["next"]["arguments"] = {**params, "source": "result"}
                 missing["interpretation"] = "The field is absent from the model projection but is present in the retained result. No values were read."
         return missing
-    offset, requested_limit = position.offset, params.get("limit", DEFAULT_PAGE_ITEMS)
+    offset, requested_limit = position.offset, params.get("limit", MAX_PAGE_ITEMS)
     if type(offset) is not int or offset < 0 or type(requested_limit) is not int or requested_limit < 1:
         raise ValueError("offset must be a nonnegative integer and limit must be a positive integer")
     limit = min(requested_limit, MAX_PAGE_ITEMS)

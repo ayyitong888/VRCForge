@@ -30,6 +30,47 @@ def _load(session_id, block, tools):
     })
 
 
+def test_exact_names_load_one_visible_leaf_without_a_search():
+    loader = composition.INTERNAL_TOOL_BLOCKS
+    params = {"sessionId": "exact-owner", "exposureLayer": "execution", "projectContextActive": True}
+    names = [SHAPES, "unity_scan_blendshape_drivers"]
+    try:
+        result = loader.load({**params, "tools": names})
+        assert result["status"] == "loaded" and result["block"] == MESH
+        assert result["selectedTools"] == names
+        step = {"tool": "vrcforge_load_internal_tool_block", "status": "executed", "result": result}
+        observation = composition.RUNTIME_PLANNER.projection.observe_result(step, project_context_active=True)
+        assert {item["name"] for item in observation["loadedToolDefinitions"]} == set(names)
+        assert loader.load({**params, "tools": names})["status"] == "reused"
+    finally:
+        loader.sessions.discard_session(params["sessionId"])
+
+
+def test_omitted_leaf_never_loads_a_partial_or_unavailable_selection():
+    loader = composition.INTERNAL_TOOL_BLOCKS
+    session = "no-partial-selection"
+    try:
+        for names in ([ITEMS, SHAPES], [SHAPES, "unknown_tool"], ["unity_apply_blendshapes"]):
+            result = loader.load({"sessionId": session, "tools": names,
+                                  "exposureLayer": "planning", "projectContextActive": True})
+            assert result["ok"] is False and result["mutationStarted"] is False
+        assert loader.sessions.internal_tool_selections(session) == {}
+    finally:
+        loader.sessions.discard_session(session)
+
+
+def test_exact_name_does_not_bypass_active_skill_policy():
+    loop = AgentTaskLoop("Inspect hierarchy", session_id="exact-skill-scope", turn_id="turn")
+    loop.activate_skill_policy(name="inspect", allowed_tools=["vrcforge_load_internal_tool_block"],
+                               disallowed_tools=["vrcforge_scan_blendshapes"])
+    with _model_turn(loop):
+        loader = composition.INTERNAL_TOOL_BLOCKS
+        result = loader.load({"sessionId": loop.session_id, "tools": [SHAPES],
+                              "exposureLayer": "execution", "projectContextActive": True})
+        assert not result["ok"] and result["unavailableTools"] == [SHAPES]
+        assert MESH not in loader.sessions.internal_tool_selections(loop.session_id)
+
+
 @contextmanager
 def _model_turn(loop, blocks=("core",)):
     sessions = composition.AGENT_GATEWAY.runtime_sessions
