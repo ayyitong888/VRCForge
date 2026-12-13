@@ -1295,6 +1295,7 @@ def native_project_memory_steps(history: Sequence[Mapping[str, Any]], project_ro
                     continue
                 steps.append({**{key: observation[key] for key in ("actionId", "status", "outcome", "readback") if key in observation},
                               "tool": observation.get("runtimeTool"), "receiptId": receipt_id,
+                              "request": requests.get(receipt_id),
                               "installedPackageSources": receipt.get("installedPackageSources"),
                               "capabilityFacts": receipt.get("capabilityFacts"), "result": data,
                               "correctionForActionId": corrections.get(receipt_id)})

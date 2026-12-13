@@ -10,7 +10,9 @@ from agent_runtime_session_state import model_handoff_continuation, model_handof
 from agent_tool_result_contract import normalize_agent_tool_result
 from general_agent_tools import read_text_file
 from outfit_package_inspector import ArchiveInspectionIndex, inspect_outfit_package
-from tests.test_native_ledger_model_input import SESSION, _compact, _correct_failed_read, _gateway, _reading, _replay
+from tests.test_native_ledger_model_input import (
+    SESSION, _compact, _correct_failed_read, _gateway, _reading, _replay, _request_after_handoff,
+)
 from tests.test_native_runtime_gateway import call
 
 
@@ -25,7 +27,7 @@ def _turn(gateway, identity, binding, steps):
                              SESSION, identity, binding, "Inspect the project.", steps, None, None, None)
 
 
-@pytest.mark.parametrize("reinspect", [False, True])
+@pytest.mark.parametrize("reinspect", [None, "partial", "unknown"])
 def test_consumed_archive_position_retires_before_and_after_recompaction(tmp_path, reinspect):
     project = tmp_path / "Project"
     project.mkdir()
@@ -60,20 +62,73 @@ def test_consumed_archive_position_retires_before_and_after_recompaction(tmp_pat
         cursor = fact["nextRequest"]["arguments"]["archiveCursor"]
     assert coverage["status"] == "complete"
     assert "unfinishedSourceReads" not in frontier()
+    expected = {"sourceCallId": action_id, "sourceTool": "vrcforge_inspect_outfit_package",
+                "packagePath": str(project / "outfit.zip"), **coverage}
+    assert frontier()["completedSourceReads"] == [expected]
+    _compact(gateway, project, binding)
+    assert "unfinishedSourceReads" not in frontier()
+    assert frontier()["completedSourceReads"] == [expected]
     if not reinspect:
-        _compact(gateway, project, binding)
-        assert "unfinishedSourceReads" not in frontier()
         return
+    steps = []
+    resumed = _turn(gateway, "rescan", binding, steps)
     newer = inspect_outfit_package(project / "outfit.zip", max_entries=1, archive_index=reader)
     assert newer["sourceRead"]["status"] == "partial"
+    if reinspect == "unknown":
+        newer["sourceRead"] = {"status": "unknown", "remainingCount": None}
     _replay(resumed, steps, {"kind": "skill", "tool": "vrcforge_inspect_outfit_package", "actionId": "new-inspection",
                             "status": "executed", "result": newer, "outcome": {"status": "ok"}},
             arguments={"packagePath": str(project / "outfit.zip"), "maxEntries": 1})
+    assert "completedSourceReads" not in frontier()
+    if reinspect == "partial":
+        assert frontier()["unfinishedSourceReads"][0]["nextRequest"] == newer["sourceRead"]["nextRequest"]
     _compact(gateway, project, binding)
+    assert "completedSourceReads" not in frontier()
+    if reinspect == "unknown":
+        assert "unfinishedSourceReads" not in frontier()
+        return
     refreshed, = frontier()["unfinishedSourceReads"]
     assert refreshed["sourceCallId"] == "new-inspection"
     assert refreshed["nextRequest"] == newer["sourceRead"]["nextRequest"]
     assert original_cursor not in json.dumps(refreshed)
+
+
+@pytest.mark.parametrize("stage", ["after-compaction", "after-cold-start"])
+def test_only_latest_inspected_package_reaches_first_model_request(tmp_path, stage):
+    import zipfile
+
+    project = tmp_path / "Project"
+    project.mkdir()
+    gateway = _gateway(tmp_path)
+    binding = project_native_binding(str(project))
+    steps = []
+    turn = _turn(gateway, "inspect", binding, steps)
+    reader = ArchiveInspectionIndex(tmp_path / "archive-index.sqlite", SESSION)
+    for name in ("previous.zip", "current.zip"):
+        package = project / name
+        with zipfile.ZipFile(package, "w") as zipped:
+            zipped.writestr("texture.png", b"")
+        result = inspect_outfit_package(package, archive_index=reader)
+        coverage = result["sourceRead"]
+        assert coverage["status"] == "complete"
+        _replay(turn, steps, {"kind": "skill", "tool": "vrcforge_inspect_outfit_package", "actionId": name,
+                              "status": "executed", "result": result, "outcome": {"status": "ok"}},
+                arguments={"packagePath": str(package)})
+    messages = _request_after_handoff(gateway, project, binding, stage)
+    facts = [fact for message in messages if "Current handoff graph (data): " in message
+             for fact in json.loads(message.split("Current handoff graph (data): ")[1]).get("completedSourceReads", [])]
+    assert facts == [{"sourceCallId": "current.zip", "sourceTool": "vrcforge_inspect_outfit_package",
+                      "packagePath": str(project / "current.zip"), **coverage}]
+
+
+def test_unresolved_source_selector_cannot_publish_a_completed_inventory():
+    from backend.agent.handoff_reads import handoff_read_facts
+
+    task = {"callId": "scan", "tool": "vrcforge_inspect_outfit_package", "scopeId": "source",
+            "outcomeStatus": "ok", "selectors": {"packagePath": "{{path:alias}}"},
+            "sourceRead": {"status": "complete", "processedCount": 1, "totalCount": 1, "remainingCount": 0}}
+    graph = {"nodes": {"inventory": {"toolTask": task}}}
+    assert "completedSourceReads" not in handoff_read_facts(graph, {}, [], {}, lambda: [])
 
 
 def test_newer_file_read_supersedes_the_corrected_value_across_compactions(tmp_path):

@@ -26,6 +26,19 @@ _OBSERVATIONS = _CAPTURES | {
 
 def _data(row):
     data = ensure_dict(row.get("result"))
+    bridge = ensure_dict(data.get("result"))
+    payload = ensure_dict(bridge.get("payload"))
+    if row.get("tool") == SHAPES and "structuredContent" in payload:
+        structured = ensure_dict(payload["structuredContent"])
+        edit = ensure_dict(structured.get("data"))
+        if (data.get("ok") is not True or bridge.get("exitCode") != 0 or structured.get("success") is not True
+                or edit.get("readbackVerified") is not True or data.get("skippedAdjustments") or any(
+                    part.get("ok") is False or part.get("success") is False or part.get("isError") is True
+                    or part.get("preview") is True or part.get("resultType") in ("partial", "failed", "error")
+                    or part.get("pending") is True or part.get("status") in ("partial", "failed")
+                    for part in (data, bridge, payload, structured, edit))):
+            return {}
+        return {**edit, "editReceipt": edit}
     for key in ("result", "payload", "structuredContent", "data"):
         if data.get("ok") is False or data.get("isError") is True or data.get("preview") is True:
             return {}
@@ -74,16 +87,25 @@ def _probe(row):
                    for path in named_paths(slot, "rendererPath")}
     elif row["tool"] == SHAPES:
         applied = list(rows(ensure_dict(data.get("editReceipt")), "applied"))
+        if not applied and "applied" in data:
+            return None
+        before = {(edit.get("rendererPath"), edit.get("blendshapeName")): edit.get("weight")
+                  for edit in rows(ensure_dict(data.get("editReceipt")), "before")}
+        originals = [{"renderer_path": edit.get("rendererPath"), "blendshape_name": edit.get("blendshapeName"),
+                      "target_weight": before.get((edit.get("rendererPath"), edit.get("blendshapeName")),
+                                                  edit.get("previousWeight"))} for edit in applied]
+        if originals and all(type(original["target_weight"]) in (int, float)
+                             and original["target_weight"] == edit.get("currentWeight")
+                             for original, edit in zip(originals, applied)):
+            return None
         targets = {path for edit in (*applied, *rows(data, "appliedAdjustments"))
                    for path in named_paths(edit, "rendererPath")}
-        if applied and data.get("avatarPath") and all(
-                edit.get("rendererPath") and edit.get("blendshapeName")
-                and type(edit.get("previousWeight")) in (int, float) and 0 <= edit["previousWeight"] <= 100
-                for edit in applied):
+        if data.get("avatarPath"):
             trial["avatarPath"] = data["avatarPath"]
-            trial["originalAdjustments"] = [
-                {"renderer_path": edit["rendererPath"], "blendshape_name": edit["blendshapeName"],
-                 "target_weight": edit["previousWeight"]} for edit in applied]
+            if originals and all(original["renderer_path"] and original["blendshape_name"]
+                                 and type(original["target_weight"]) in (int, float)
+                                 and 0 <= original["target_weight"] <= 100 for original in originals):
+                trial["originalAdjustments"] = originals
     else:
         root = data.get("animatorRootPath") or ensure_dict(row.get("harnessArguments")).get("animatorRootPath")
         targets = {f"{root}/{path}" for path in named_paths(data, "bindingPath") if root}

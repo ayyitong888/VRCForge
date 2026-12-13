@@ -313,3 +313,60 @@ def test_missing_curve_checkpoint_exposes_a_real_exit_without_fabricating_a_rest
     assert "effective" in blocked["summary"] and "reviewedActionIds" in blocked["summary"]
     _record(domain, _photo("confirm", second=3), verdict="effective")
     assert not _blocked(domain)
+
+
+def _wrapped_shapes(action, checkpoint, changes):
+    applied = [{"rendererPath": LAYER, "blendshapeName": name, "previousWeight": old,
+                "currentWeight": new, "targetWeight": new} for name, old, new in changes]
+    core = {"avatarPath": "Avatar", "readbackVerified": True, "pending": False,
+            "appliedCount": len(applied), "applied": applied, "sceneSaved": False,
+            "before": [{"rendererPath": LAYER, "blendshapeName": name, "weight": old} for name, old, _ in changes],
+            "after": [{"rendererPath": LAYER, "blendshapeName": name, "weight": new} for name, _, new in changes]}
+    bridge = {"exitCode": 0, "payload": {"isError": False, "resultType": "complete",
+                                         "structuredContent": {"success": True, "data": core}}}
+    return {**_write(action, SHAPES, checkpoint=checkpoint),
+            "result": {"ok": True, "executionMode": "live-unity", "result": bridge, "skippedAdjustments": [],
+                       "appliedAdjustments": [{"rendererPath": LAYER, "blendshapeName": name, "targetWeight": new}
+                                              for name, _, new in changes],
+                       "verifiedChanges": [{"rendererPath": LAYER, "blendshapeName": name, "verified": True,
+                                            "actualWeight": new, "targetWeight": new, "previousWeight": old}
+                                           for name, old, new in changes]}}
+
+
+@pytest.mark.parametrize("change", [
+    "error", "failed", "partial", "partial_payload", "skipped", "preview", "unverified", "no_effect",
+])
+def test_unconfirmed_wrapped_shape_write_does_not_create_a_trial(change):
+    from backend.tasks.asset_trials import _probe
+
+    write = _wrapped_shapes("adjust", "cp", [("Shape", 12, 12 if change == "no_effect" else 42)])
+    payload = write["result"]["result"]["payload"]
+    core = payload["structuredContent"]["data"]
+    if change == "error":
+        payload["isError"] = True
+    elif change == "failed":
+        payload["structuredContent"]["success"] = False
+    elif change == "partial":
+        core["status"] = "partial"
+    elif change == "partial_payload":
+        payload["resultType"] = "partial"
+    elif change == "skipped":
+        write["result"]["skippedAdjustments"] = [{"rendererPath": LAYER, "blendshapeName": "Other"}]
+    elif change == "preview":
+        core["preview"] = True
+    elif change == "unverified":
+        core["readbackVerified"] = False
+    assert _probe(write) is None
+
+
+def test_missing_original_shape_weight_preserves_committed_write_and_checkpoint():
+    from backend.tasks.asset_trials import _probe
+
+    write = _wrapped_shapes("adjust", "cp", [("Shape", 12, 42)])
+    core = write["result"]["result"]["payload"]["structuredContent"]["data"]
+    del core["applied"][0]["previousWeight"]
+    core["before"][0]["rendererPath"] = "Avatar/AnotherRenderer"
+    trial = _probe(write)
+    assert (trial["actionId"], trial["checkpointId"], trial["avatarPath"], trial["targets"]) == (
+        "adjust", "cp", "Avatar", [LAYER])
+    assert "originalAdjustments" not in trial

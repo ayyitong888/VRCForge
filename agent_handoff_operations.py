@@ -501,7 +501,7 @@ def lookup_native_handoff_receipt(snapshot, execution_id):
             aliases[call_id] = {**observation, "id": identity, "kind": kind, "callId": call_id}
     result = exact if exact is not None else next(iter(aliases.values())) if len(aliases) == 1 else None
     if result is not None:
-        saved = _package_selector_receipt(snapshot, result["callId"])
+        saved = archived_package_selector_receipt(snapshot, result["callId"])
         selector = (saved.get("sourceSelector") if saved and _package_selector_tool(saved.get("runtimeTool"))
                     == _package_selector_tool(result.get("runtimeTool")) and _object(result.get("outcome")).get("status") == "ok"
                     else None) or _package_source_selector(messages, result)
@@ -510,7 +510,7 @@ def lookup_native_handoff_receipt(snapshot, execution_id):
         receipt = _receipt_fields(result)
         return {**({"sourceSelector": selector} if selector else {}), **result,
                 **({"handoffReceipt": receipt} if receipt else {})}
-    if saved := _package_selector_receipt(snapshot, execution_id):
+    if saved := archived_package_selector_receipt(snapshot, execution_id):
         return saved
     # Historical transactions with damaged path escaping still have a paired
     # call ID and a bounded, readable package inventory record.
@@ -527,7 +527,7 @@ def _package_selector_archive_id(call_id):
     return f"package-selector:{call_id}"
 
 
-def _package_selector_receipt(snapshot, call_id):
+def archived_package_selector_receipt(snapshot, call_id):
     if not isinstance(call_id, str) or not call_id:
         return None
     record = _object(snapshot.get("handoffArchive", {}).get(_package_selector_archive_id(call_id)))
@@ -569,7 +569,7 @@ def native_handoff_package_inputs(snapshot, graph):
         if (node.get("status") != "done" or proof.get("ready") is not True
                 or {"type": "receipt", "id": receipt_id} not in node.get("evidence", ())):
             continue
-        receipt = _package_selector_receipt(snapshot, receipt_id)
+        receipt = archived_package_selector_receipt(snapshot, receipt_id)
         if not receipt or _package_selector_tool(receipt["runtimeTool"]) != "plan_outfit_import":
             continue
         selector = receipt["sourceSelector"]

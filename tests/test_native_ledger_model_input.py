@@ -736,6 +736,52 @@ def test_all_ledger_facts_once_after_two_compactions_and_cold_start(tmp_path):
     assert not failures, "\n".join(failures)
 
 
+
+def test_wrapped_shape_trials_keep_both_writes_after_handoff(stage, tmp_path):
+    from agent_progress_evidence import accepted_receipt
+    from backend.agent.todo_gate_hooks import after_tool_result
+    from tests.test_outfit_trial_safety import LAYER, _wrapped_shapes
+
+    project = tmp_path / "Project"
+    project.mkdir()
+    gateway = _gateway(tmp_path)
+    binding = project_native_binding(str(project))
+    scope = {"sessionId": SESSION, "projectRoot": str(project)}
+    gateway.progress_writes.replace({**scope, "items": [{"id": "fit", "title": "Fit layer", "status": "in_progress"}]})
+    changes = [[("A", 0, 100)], [("A", 100, 0), ("B", 0, 100)]]
+    for index, values in enumerate(changes, start=1):
+        write = _wrapped_shapes(f"shape-{index}", f"checkpoint-{index}", values)
+        write["harnessObservedAt"] = f"2026-01-01T10:00:0{index}+00:00"
+        steps = []
+        turn = NativeRuntimeTurn(gateway.runtime_sessions, gateway.turns.runtime_planner.projection.observe_result,
+                                 SESSION, f"turn-{index}", binding, "Adjust the fit.", steps, None, None, None,
+                                 project_context_active=True)
+        args = {"avatar": "Avatar", "adjustments": [
+            {"renderer_path": LAYER, "blendshape_name": name, "target_weight": weight} for name, _, weight in values]}
+        receipt = accepted_receipt(write["tool"], "write", write["actionId"], args, write["result"],
+                                   write["outcome"], status=write["status"])
+        after_tool_result(gateway.progress, turn, SESSION, str(project), write, receipt, args,
+                          write["harnessObservedAt"], [], requested_arguments=args, steps=steps)
+        _replay(turn, steps, write, arguments=args)
+        token = gateway.progress.turn.set(ProgressTurn(SESSION, str(project), binding, None, tuple(steps)))
+        try:
+            todo = gateway.progress_writes.update("fit", {**scope, "investigation": {
+                "currentQuestion": "Assess layer fit", "lastAttempt": {"actionRef": write["actionId"],
+                "disposition": "combining" if index == 1 else "ineffective"}}})["progress"]
+        finally:
+            gateway.progress.turn.reset(token)
+        assert todo["pendingTrial"]["originalAdjustments"] == [
+            {"renderer_path": LAYER, "blendshape_name": name, "target_weight": old} for name, old, _ in values]
+
+    messages = _request_after_handoff(gateway, project, binding, stage)
+    [trial] = [row["pendingTrial"] for row in _slots(SimpleNamespace(messages=messages), "activeTodo")
+               if row.get("progressId") == "fit" and row.get("pendingTrial")]
+    assert trial["failed"] and trial["observationRef"] == "shape-2"
+    assert [(row["actionId"], row["checkpointId"], row["targets"], row["avatarPath"])
+            for row in [*trial["earlierWrites"], trial]] == [
+                ("shape-1", "checkpoint-1", [LAYER], "Avatar"), ("shape-2", "checkpoint-2", [LAYER], "Avatar")]
+
+
 if __name__ == "__main__":
     fixture_project = Path(sys.argv[1])
     restored = _gateway(fixture_project.parent)
