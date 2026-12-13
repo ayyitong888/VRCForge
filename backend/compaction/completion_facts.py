@@ -72,16 +72,20 @@ def compact_facts(facts):
             for fact in facts if fact.get("kind") == "completion"]
 
 
+def _confirmed_milestone(row):
+    if not isinstance(row, Mapping) or row.get("source") not in (RUNTIME_READ, "authenticated_question_answer"):
+        return None
+    return completion(row.get("target"), row.get("capability"), row.get("status"),
+                      row.get("observedAt"), row.get("receiptId"), row["source"])
+
+
 def confirmed_milestones(todos):
     """Only the scoped journal can attach milestones. Prose and TODO status convey no proof."""
     for todo in todos or ():
         if not isinstance(todo, Mapping):
             continue
         for row in todo.get("milestones") or ():
-            if not isinstance(row, Mapping) or row.get("source") not in (RUNTIME_READ, "authenticated_question_answer"):
-                continue
-            if fact := completion(row.get("target"), row.get("capability"), row.get("status"),
-                                  row.get("observedAt"), row.get("receiptId"), row["source"]):
+            if fact := _confirmed_milestone(row):
                 yield fact
 
 
@@ -206,41 +210,46 @@ def pinned_section(facts):
     return _HEADER + json.dumps(rows, ensure_ascii=False, separators=(",", ":")) + "\n\n"
 
 
-def omit_delivered_milestones(messages, handoff_payloads, newest_contexts, current_todos):
-    """Only omit a pinned receipt if the provider copy already has its current TODO readback."""
-    delivered = None
-    for index, payload in enumerate(handoff_payloads):
-        if payload is None:
+def omit_delivered_milestones(messages, handoff_payloads, newest_contexts, _current_todos):
+    """A compacted TODO snapshot can precede its handoff in the same provider input."""
+    pinned = []
+    for payload in handoff_payloads:
+        if not payload:
             continue
-        suggestions, narrative = split_handoff_next_actions(payload)
+        _, narrative = split_handoff_next_actions(payload)
         if not narrative.startswith(_HEADER):
             continue
-        line, separator, remaining = narrative.partition("\n\n")
-        if not separator:
-            continue
-        if delivered is None:
-            todos = next((ctx["activeTodo"] for ctx in newest_contexts if "activeTodo" in ctx), ())
-            delivered = compact_facts(merge_receipts((), confirmed_milestones(todos)))
-            if current_todos is not None:
-                current = compact_facts(merge_receipts((), confirmed_milestones(current_todos)))
-                delivered = [row for row in delivered if row in current]
-        if not delivered:
-            return
         try:
-            rows = json.loads(line[len(_HEADER):])
+            rows = json.loads(narrative[len(_HEADER):].partition("\n")[0])
         except ValueError:
             continue
-        if not isinstance(rows, list):
-            continue
-        retained = [row for row in rows if row not in delivered]
-        if len(retained) == len(rows):
-            continue
-        message = messages[index]
-        prefix, found, suffix = message["content"].partition(payload)
-        if found:
-            actions = suggestions + "\n\n" if suggestions else ""
-            pinned = _HEADER + _json(retained) + separator if retained else ""
-            messages[index] = {**message, "content": prefix + actions + pinned + remaining + suffix}
+        if isinstance(rows, list):
+            pinned.extend(rows)
+    if not pinned:
+        return
+
+    for offset, context in enumerate(newest_contexts, 1):
+        changed = False
+        for todo in context.get("activeTodo") or ():
+            if not isinstance(todo, dict) or not isinstance(todo.get("milestones"), list):
+                continue
+            remaining, refs = [], []
+            for row in todo["milestones"]:
+                if (fact := _confirmed_milestone(row)) and compact_facts([fact])[0] in pinned:
+                    refs.append(fact["receiptId"])
+                else:
+                    remaining.append(row)
+            if refs:
+                changed = True
+                todo["confirmedReceiptRefs"] = list(dict.fromkeys(refs))
+                if remaining:
+                    todo["milestones"] = remaining
+                else:
+                    del todo["milestones"]
+        if changed:
+            message = messages[-offset]
+            prefix = message["content"].partition("{")[0]
+            messages[-offset] = {**message, "content": prefix + _json(context)}
 
 
 def without_pinned_section(narrative):

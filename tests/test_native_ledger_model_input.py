@@ -19,7 +19,7 @@ from agent_tool_result_contract import normalize_agent_tool_result
 from backend.agent.contracts import PlannerTurnMetadata
 from backend.agent.planner import RuntimePlannerService
 from backend.common.values import McpResult
-from backend.compaction.completion_facts import RUNTIME_READ
+from backend.compaction.completion_facts import RUNTIME_READ, completion, pinned_section
 from backend.host import composition
 from backend.host.gateway import AgentGateway
 from backend.providers.configuration_service import ProviderApiConfig
@@ -476,10 +476,42 @@ def test_investigation_focus(evidence):
 
 def test_runtime_milestone(evidence):
     source = _runtime_readback()
-    facts = [fact for row in _slots(evidence, "activeTodo") for fact in row.get("milestones", [])]
+    facts = _rows(evidence.messages, "Confirmed capability state (data, supersedes older blockers for the same avatar and capability only): ")
     assert any(fact["target"] == FACE["target"] and fact["capability"] == "face_tracking"
                and fact["status"] == "completed" and fact["receiptId"] == source["actionId"]
                and fact["observedAt"] == source["harnessObservedAt"] and fact["source"] == RUNTIME_READ for fact in facts)
+    mixed = [row for row in _slots(evidence, "activeTodo") if row["progressId"] == "mixed"][-1]
+    assert mixed["confirmedReceiptRefs"] == [source["actionId"]]
+    assert not any(row["receiptId"] == source["actionId"] for row in mixed.get("milestones", []))
+
+
+def test_milestone_delivery_and_clear_only_append_to_the_handoff():
+    from agent_receipt_facts import extract_receipt_facts
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
+    from backend.context.instructions import project_provider_history
+    from context_compaction import MODEL_HANDOFF_PREFIX
+
+    [done] = extract_receipt_facts([_runtime_readback()])
+    changed = completion("Avatar", "face_tracking", "invalidated", "2026-12-11T11:00:00+00:00",
+                         done["receiptId"], RUNTIME_READ)
+    [other] = extract_receipt_facts([_runtime_readback("Avatar/Spare")])
+    meta = SimpleNamespace(provider="chatgpt", provider_route="", thinking_level="high")
+    history = [{"role": "assistant", "content": MODEL_HANDOFF_PREFIX + pinned_section([done]) + "Original narrative."}]
+    prior = project_provider_history(meta, history, todo_items=[])
+    updated = [{"milestones": [changed]}]
+    for todos, expected in (
+        ([{"milestones": [done, other]}], [{"confirmedReceiptRefs": [done["receiptId"]], "milestones": [other]}]),
+        (updated, updated),
+        ([], []),
+    ):
+        snapshot = NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"activeTodo": todos})
+        history.append(native_runtime_observation(snapshot))
+        projected = project_provider_history(meta, history, todo_items=todos)
+        assert projected[:len(prior)] == prior
+        assert history[-1]["content"] == snapshot
+        current = json.loads(projected[-1]["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])["activeTodo"]
+        assert current == expected
+        prior = projected
 
 
 def test_verified_package_install(evidence):
