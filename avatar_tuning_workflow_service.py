@@ -12,7 +12,7 @@ from typing import Any, Callable, MutableMapping, Protocol
 
 from backend.tools.avatar_arguments import consistent_avatar_path_argument
 from backend.unity.blendshape_diagnostics import build_co_active_diagnostics_from_targets
-from backend.unity.blendshape_repair import prepare_repair, repair_requested, run_repair
+from backend.unity.blendshape_repair import prepare_repair, run_repair
 from prepared_blendshape_writes import (
     require_exact_evidence as require_exact_blendshape_evidence,
 )
@@ -935,7 +935,9 @@ class AvatarTuningPreparedService:
                 "No valid Blendshape adjustments remain after target/lock validation.",
                 409,
             )
-        repair = prepare_repair(self._ports.invoke_unity, context, adjustments) if repair_requested(arguments) else None
+        repair = None
+        if arguments.get("verifyInPlayMode") is True:
+            repair = prepare_repair(self._ports.invoke_unity, context, adjustments)
         prepared = install_prepared_calls(
             arguments,
             [

@@ -25,11 +25,17 @@ def _transport(payload):
     return SimpleNamespace(payload={"structuredContent": {"success": True, "data": payload}})
 
 
-def test_repair_switch_restores_ordinary_write(monkeypatch):
-    assert not repair.repair_requested({})
-    assert repair.repair_requested({"verifyInPlayMode": True})
-    monkeypatch.setenv("VRCFORGE_BLENDSHAPE_REPAIR_TRANSACTION", "0")
-    assert not repair.repair_requested({"verifyInPlayMode": True})
+def test_explicit_play_verification_prepares_one_bound_repair(tmp_path):
+    from prepared_unity_execution import prepared_call, prepared_evidence
+    from test_prepared_blendshape_writes import _arguments, _prepared_service
+
+    service, _, _, live = _prepared_service(tmp_path)
+    live["unity_result"] = _transport({"verified": True, "token": "scope_test"})
+    prepared, _ = service.prepare_manual_apply({**_arguments(), "verifyInPlayMode": True}, None)
+    tool, arguments = prepared_call(prepared)
+    assert [call[1] for call in live["unity_calls"]] == ["vrc_capture_scan_scope"]
+    assert tool == WRITE and arguments["repair"] == prepared_evidence(prepared)["repair"]
+    assert arguments["repair"]["scopeToken"] == "scope_test" and arguments["repair"]["jobId"]
 
 
 def test_captured_scope_is_required_to_prepare_play_verification():
@@ -103,9 +109,7 @@ def test_matching_current_weights_without_a_receipt_remain_unknown(monkeypatch):
     assert result["nextAction"]["arguments"]["jobId"] == "test-job"
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_timeout_keeps_original_edit_proof_separate_from_play(monkeypatch, enabled):
-    monkeypatch.setenv("VRCFORGE_BLENDSHAPE_TIMEOUT_RECEIPT", "1" if enabled else "0")
+def test_timeout_keeps_original_edit_proof_separate_from_play(monkeypatch):
     monkeypatch.setattr(repair, "_STATUS_TIMEOUT_SECONDS", 0)
     calls = []
 
@@ -118,13 +122,9 @@ def test_timeout_keeps_original_edit_proof_separate_from_play(monkeypatch, enabl
     assert result["committed"] is True and result["commitState"] == "complete"
     assert result["editReceipt"]["after"] == [{"weight": 0}]
     assert not result["ok"] and not result["readbackVerified"]
-    if enabled:
-        assert result["status"] == "partial" and result["editMessage"] == "超时但已确认写入"
-        assert result["errorCode"] == "blendshape_repair_timeout_edit_confirmed"
-        assert result["playMessage"] == "播放验证尚无最终回执"
-    else:
-        assert result["status"] == "unknown" and "editOutcome" not in result
-        assert result["errorCode"] == "blendshape_repair_receipt_timeout"
+    assert result["status"] == "partial" and result["editMessage"] == "超时但已确认写入"
+    assert result["errorCode"] == "blendshape_repair_timeout_edit_confirmed"
+    assert result["playMessage"] == "播放验证尚无最终回执"
 
 
 def test_timeout_then_original_terminal_receipt_reports_write_and_overwrite_separately():
