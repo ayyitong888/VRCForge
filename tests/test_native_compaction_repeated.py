@@ -1,4 +1,4 @@
-from tests.test_native_context_compaction import Compactor, fixture, plan
+from tests.test_native_context_compaction import Compactor, compaction_limit_with_headroom, fixture, plan
 from tests.test_native_model_handoff import _pair
 
 
@@ -40,13 +40,18 @@ def test_failed_compaction_is_not_retried_against_unchanged_history():
 
 def test_failed_compaction_can_retry_after_new_settled_history_in_same_turn():
     compactor = Compactor(summary="")
-    # Trigger compaction while still allowing sampling when the summary fails.
-    state, planner, model, turn = fixture(compactor, limit=22_000)
-    original = turn.snapshot()
-    original["messages"][1]["content"] = "old context " * 4300
-    state._native_conversations["s"] = original
+    old_context_repeats = 3600
+    state, planner, model, turn = fixture(
+        compactor, limit=compaction_limit_with_headroom(13_000), old_context_repeats=old_context_repeats,
+    )
     assert plan(planner, turn)["nextStep"] == "done"
     assert len(compactor.calls) == 1
+    first = turn.compaction
+    assert first["triggerTokens"] <= first["beforeTokens"] < first["hardLimitTokens"]
+    assert first["failureClass"] == "schema_privacy"
+    assert first["applied"] is False
+    [uncompressed] = model.requests
+    assert any(row.get("content") == "old context " * old_context_repeats for row in uncompressed["messages"])
 
     compactor.summary = "Earlier task: inspected fixture; no writes approved."
     state.append_native_assistant("s", binding="b", message={
@@ -56,3 +61,4 @@ def test_failed_compaction_can_retry_after_new_settled_history_in_same_turn():
     assert len(compactor.calls) == 2
     assert len(model.requests) == 2
     assert turn.compaction["applied"] is True
+    assert any(row.get("content") == "NEW_SETTLED_RESULT" for row in model.requests[-1]["messages"])
