@@ -50,9 +50,6 @@ from project_instruction_context import load_project_instructions
 class _RequestRouteChanged(Exception):
     """The prepared request must be measured and encoded for a new route."""
 
-    def __init__(self, retries: int):
-        self.retries = retries
-
 
 class _RequestInputOverflow(Exception):
     """Retry the same native planning step with a smaller request."""
@@ -168,6 +165,7 @@ class RuntimePlannerService:
                 params.get("projectRoot") or params.get("projectPath")
             )
             retry_attempts = legacy_overflow_retry[1] if legacy_overflow_retry else 0
+            retries = ProviderRetries(retry_attempts, provider_retry_callback, provider_retry_wait)
             input_overflow = None
             while True:
                 try:
@@ -192,18 +190,16 @@ class RuntimePlannerService:
                         sent_knowledge=sent_knowledge,
                         on_context_usage_changed=on_context_usage_changed,
                         on_context_compaction=on_context_compaction,
-                        provider_retry_callback=provider_retry_callback,
-                        provider_retry_wait=provider_retry_wait,
-                        retry_attempts=retry_attempts,
+                        retries=retries,
                         input_overflow=input_overflow,
                         legacy_rejected_tokens=legacy_overflow_retry[0] if legacy_overflow_retry else None,
                     )
                     break
-                except _RequestRouteChanged as changed:
-                    retry_attempts = changed.retries
+                except _RequestRouteChanged:
+                    continue
                 except _RequestInputOverflow as rejected:
                     input_overflow = rejected
-                    retry_attempts = rejected.retries
+                    retries.attempts = rejected.retries
             if llm_plan is not None:
                 return llm_plan
             return planner_failures.planner_failure_plan(
@@ -256,9 +252,7 @@ class RuntimePlannerService:
             sent_knowledge: dict | None = None,
             on_context_usage_changed: Callable[[], None] | None = None,
             on_context_compaction: Callable[[str], None] | None = None,
-            provider_retry_callback: Callable[[dict[str, object]], None] | None = None,
-            provider_retry_wait: Callable[[float], bool] | None = None,
-            retry_attempts: int = 0,
+            retries: ProviderRetries | None = None,
             input_overflow: _RequestInputOverflow | None = None,
             legacy_rejected_tokens: int | None = None,
         ) -> dict[str, object] | None:
@@ -275,7 +269,7 @@ class RuntimePlannerService:
                 else "initial"
             )
             format_correction: dict[str, object] = {}
-            retries = ProviderRetries(retry_attempts, provider_retry_callback, provider_retry_wait)
+            retries = retries or ProviderRetries(0, None, None)
             actual_model = ""
             native_call_ids: list[str] = []
             legacy_overflow_retry: tuple[int, int] | None = None
@@ -432,7 +426,7 @@ class RuntimePlannerService:
                             and last_compaction.get("contextLimit") == metadata.verified_context_limit):
                         cancelled = native_turn.cancelled()
                         if not cancelled and self.turn_scope.refresh_request() != metadata:
-                            raise _RequestRouteChanged(retries.attempts)
+                            raise _RequestRouteChanged()
                         if pause_for_pressure and not cancelled and not (native_guard or {}).get("blocked") and not last_compaction.get("blocked"):
                             return compaction_budget.context_pressure_pause_plan()
                         return planner_failures.blocked_compaction_plan(last_compaction or native_guard, phase=phase,
@@ -473,7 +467,7 @@ class RuntimePlannerService:
                             if queued_receipt is None:
                                 selected = self.turn_scope.refresh_request()
                                 if native and selected != metadata:
-                                    raise _RequestRouteChanged(retries.attempts)
+                                    raise _RequestRouteChanged()
                                 metadata = selected
                                 if not native and context_usage is not None:
                                     compaction_budget.update_context_usage_scope(self.turn_scope.last_usage_route, self.work_context_budget, context_usage, metadata, metadata.verified_context_limit)

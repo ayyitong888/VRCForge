@@ -247,7 +247,8 @@ const backend = createHttpServer(async (req, res) => {
     const parent = url.searchParams.get("parentChatId");
     const rows = parent ? tasks.filter((task) => task.parentChatId === parent) : tasks.slice(0, 50);
     snapshots.push({ parent, revisions: rows.map((row) => row.revision) });
-    const body = { ok: true, schema: "fixture", tasks: rows, count: rows.length, roles: [] };
+    const summaries = rows.map(({ result, ...row }) => ({ ...row, reportedModel: result?.rawResult?.model }));
+    const body = { ok: true, schema: "fixture", tasks: summaries, count: rows.length, roles: [] };
     if (holdNextList || (holdNextParent && holdNextParent === parent)) {
       holdNextList = false;
       holdNextParent = "";
@@ -975,13 +976,22 @@ try {
   }
 
   if (issue === "all" || issue === "race") {
+    const orphan = { ...taskA, id: "orphan", parentChatId: "missing", parentSessionId: "missing-session",
+      status: "paused", parentContinuationStatus: "interrupted", handoffStatus: "handoff_pending" };
+    tasks = [taskA, orphan];
     const page = await open();
     const panel = await openThread(page);
     await panel.getByText("Running", { exact: true }).waitFor();
+    const beforeHold = snapshots.length;
     holdNextList = true;
-    await waitFor(() => pending.length === 1, "first list request should be pending");
-    tasks = [done];
+    await waitFor(() => pending.length === 1 && snapshots.length >= beforeHold + 2, "the global and scoped reads must start");
+    const inFlight = snapshots.length;
+    await page.waitForTimeout(1700);
+    assert.equal(snapshots.length, inFlight, "a slow list read must not stack more polls");
+    tasks = [done, orphan];
     detail = done;
+    await page.locator("[data-vrcforge-subagent-back]").click();
+    await openThread(page);
     await panel.getByText("Completed", { exact: true }).waitFor();
     const lateReply = page.waitForResponse(async (response) => response.url().includes("/api/app/sub-agents")
       && (await response.json()).tasks?.some((task) => task.revision === 2));
@@ -991,6 +1001,9 @@ try {
     assert.equal(await panel.getByText("Completed", { exact: true }).count(), 1, "late running reply regressed detail");
     await page.locator("[data-vrcforge-subagent-back]").click();
     assert.equal(await page.locator(`[data-vrcforge-subagent-thread-row="${taskA.id}"]`).getByText("Completed", { exact: true }).count(), 1);
+    const settled = snapshots.length;
+    await page.waitForTimeout(1700);
+    assert.equal(snapshots.length, settled, "an interrupted handoff without its parent must not keep polling the list");
     await page.close();
   }
 

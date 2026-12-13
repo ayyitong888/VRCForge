@@ -24,6 +24,9 @@ const tasks = [
     events: [{ event: "fixture-completed" }], createdAt: "2026-10-28T10:04:00Z",
     startedAt: "2026-10-28T10:04:01Z", stoppedAt: "2026-10-28T10:04:04Z" },
 ];
+const fixedDetail = tasks[4];
+const { result: fixedResult, ...fixedRow } = fixedDetail;
+tasks[4] = { ...fixedRow, resultAvailable: Boolean(fixedResult) };
 const realSidecarPath = process.env.VRCFORGE_SUBAGENT_INSPECTION_SIDECAR;
 const realReplayPath = process.env.VRCFORGE_SUBAGENT_INSPECTION_REPLAY;
 const realSidecar = realSidecarPath
@@ -147,6 +150,9 @@ const server = createServer(async (req, res) => {
     if (delayedTimeline) await delayedTimeline;
     res.writeHead(404); res.end(); return;
   }
+  if (req.method === "GET" && url.pathname === "/api/app/sub-agents/fixed") {
+    res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify({ok:true,task:fixedDetail}));return;
+  }
   if (req.method === "GET" && url.pathname === "/api/app/sub-agents/first") {
     res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify({ok:true,task:firstDetails}));return;
   }
@@ -247,6 +253,7 @@ try {
   assert.equal(await surface.getByRole("button", {name: "Retry as new task", exact: true}).count(), 0);
   assert.equal(await surface.getByRole("button", {name: "Use as input", exact: true}).count(), 0);
   assert.equal(requests.some(request => request.turn === "fixed"), false);
+  assert.equal(requests.filter(request => request.path === "/api/app/sub-agents/fixed").length, 1);
   await surface.locator('[data-vrcforge-subagent-back]').click();
   if (recordedInspection) {
     const { id, task, startedAt, stoppedAt, result: { inspection } } = recordedInspection;

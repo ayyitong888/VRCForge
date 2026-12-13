@@ -1,4 +1,5 @@
 import i18n from "../i18n";
+import { subAgentReportedModel } from "./subagent-state";
 import type { SubAgentRole, SubAgentTask } from "./api/sub-agents";
 import { subAgentLifecycleItems } from "./chat-timeline-presentation";
 import { chatModelName } from "./chat-model-name";
@@ -122,11 +123,7 @@ export function subAgentModelDisplay(task: SubAgentTask, fallbackReportedModel?:
   const assignedProvider = (task.providerRoute?.provider || task.provider || "").trim();
   const assignedModel = (task.providerRoute?.model || task.model || "").trim();
   const assignedThinkingLevel = (task.providerRoute?.thinkingLevel || task.thinkingLevel || "").trim();
-  const rawResult = task.result && typeof task.result === "object"
-    ? (task.result as { rawResult?: { model?: unknown } }).rawResult
-    : undefined;
-  const rawReported = typeof rawResult?.model === "string" ? rawResult.model.trim() : "";
-  const reportedModel = rawReported || (fallbackReportedModel?.trim() || "");
+  const reportedModel = subAgentReportedModel(task) || fallbackReportedModel?.trim() || "";
   const assignedLabel = formatSubAgentRouteLabel(assignedProvider, assignedModel, assignedThinkingLevel);
   const hasExplicitRoute = Boolean(
     task.providerRoute?.provider?.trim()

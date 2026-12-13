@@ -114,8 +114,13 @@ def test_existing_budget_failure_is_projected_as_paused_without_redelivery(tmp_p
     assert old["status"] == "failed"
     old_files = {p: p.read_bytes() for p in Path(tmp_path).rglob("*.jsonl")}
 
-    restored = SubAgentTaskRegistry(tmp_path, [role], {role.id: lambda *_: result},
-                                    task_finished=delivered.append).get_task(task["id"])["task"]
+    reopened = SubAgentTaskRegistry(tmp_path, [role], {role.id: lambda *_: result},
+                                    task_finished=delivered.append)
+    restored = reopened.get_task(task["id"])["task"]
+    preview, = reopened.list_tasks(desktop=True)["tasks"]
+    assert "result" not in preview
+    for key in ("status", "canResume", "summary", "error", "reason", "parentContinuationStatus"):
+        assert preview[key] == restored[key]
     assert restored["status"] == "paused" and restored["canResume"]
     assert restored["error"] == ""
     assert restored["reason"] == "model_turn_budget_exhausted"

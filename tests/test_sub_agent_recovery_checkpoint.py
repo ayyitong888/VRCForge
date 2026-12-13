@@ -49,6 +49,45 @@ def _write_legacy(registry, task_id, event):
         })
 
 
+def test_desktop_list_keeps_lifecycle_without_reloading_worker_results(tmp_path, monkeypatch):
+    from backend.transport.http import subagents
+    from sub_agent_collaboration_service import SubAgentCollaborationService
+
+    result = {"rawResult": {"model": "reported-child", "steps": [{"result": "full-worker-detail"}]}}
+    _write_task(_registry(tmp_path), "child", "completed", result=result)
+    registry = _registry(tmp_path)
+    service = SubAgentCollaborationService.from_registry_for_testing(registry)
+    monkeypatch.setattr(subagents, "queries", service, raising=False)
+    reads = []
+    load = registry._load_result_sidecar_locked
+
+    def tracked_load(task_id):
+        reads.append(task_id)
+        return load(task_id)
+
+    monkeypatch.setattr(registry, "_load_result_sidecar_locked", tracked_load)
+    page = subagents.app_list_sub_agents(includeEvents=True)
+    row, = page["tasks"]
+    assert "result" not in row and "full-worker-detail" not in json.dumps(page)
+    assert row["reportedModel"] == "reported-child" and row["resultAvailable"]
+    assert row["events"][0]["event"] == "completed" and "task" not in row["events"][0]
+    assert page["roles"] == registry.list_roles()
+    assert subagents.app_list_sub_agents(includeEvents=True, parentChatId="chat-owner") == page
+    assert subagents.app_list_sub_agents(parentChatId="other")["tasks"] == []
+    assert reads == ["child"]
+    assert registry._tasks["child"].result is None
+    detail = subagents.app_get_sub_agent("child")["task"]
+    assert detail["result"] == result == service.list_tasks()["tasks"][0]["result"]
+    for key in ("id", "revision", "status", "taskSource", "summary", "parentChatId", "canResume", "resumedBy"):
+        assert row[key] == detail[key]
+    registry._result_path("child").unlink()
+    missing, = subagents.app_list_sub_agents()["tasks"]
+    assert missing["resultUnavailable"] and not missing["resultAvailable"]
+    registry._write_result_sidecar_locked("child", {"rawResult": {"model": "recovered"}}, "")
+    recovered, = subagents.app_list_sub_agents()["tasks"]
+    assert recovered["reportedModel"] == "recovered" and recovered["resultAvailable"]
+
+
 def test_lifecycle_list_reads_event_log_once_until_it_changes(tmp_path, monkeypatch):
     registry = _registry(tmp_path)
     _write_task(registry, "first", "running")

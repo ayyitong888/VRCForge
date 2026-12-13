@@ -1,5 +1,5 @@
 import type { ChatToolDetailRef, AgentContextUsage, AgentMode, AgentRuntimeResponse, AgentShellResult, CompactionRecoveryEntry, RuntimeProviderDetail, RuntimeToolPagination, RuntimeTurnLineage, SubAgentRoute, SubAgentTask } from "./api";
-import type { AgentRuntimePhase } from "./chat-streaming";
+import type { AgentProviderRetryState, AgentRuntimePhase } from "./chat-streaming";
 
 export const SELECTED_TEXT_ATTACHMENT_NAME = "Selected text";
 
@@ -196,7 +196,7 @@ export type ConversationItem = { forkInherited?: boolean } & (
   | GoalTriggerItem
   | SystemTriggerItem & { source: "subagent" }
   | { id: string; type: "question_answer"; questionId: string; originClientTurnId?: string; originTurnId?: string; askedAt?: string; header?: string; question?: string; selectedOptionId?: string; text: string; revision?: number; updatedAt?: string; attachments?: ChatAttachment[] }
-  | RuntimeTurnLineage & { id: string; type: "streaming"; clientTurnId: string; sessionId?: string; turnId?: string; text: string; phase?: AgentRuntimePhase; phaseStartedAt?: string; stopRequested?: boolean; timeline?: ChatTimelineEvent[]; providerRequestIndex?: number; providerLastActivityAt?: string; providerResponding?: boolean; providerRetry?: { attempt: number; max: number; reason?: "connection" | "timeout" | "rate_limit" | "capacity"; statusCode?: number; terminal?: "NO_MORE_RETRY" }; contextUsage?: AgentContextUsage; providerLabel?: string; model?: string; createdAt?: string }
+  | RuntimeTurnLineage & { id: string; type: "streaming"; clientTurnId: string; sessionId?: string; turnId?: string; text: string; phase?: AgentRuntimePhase; phaseStartedAt?: string; stopRequested?: boolean; timeline?: ChatTimelineEvent[]; providerRequestIndex?: number; providerLastActivityAt?: string; providerResponding?: boolean; providerRetry?: AgentProviderRetryState; contextUsage?: AgentContextUsage; providerLabel?: string; model?: string; createdAt?: string }
   | { id: string; type: "agent"; response: AgentRuntimeResponse; timeline?: ChatTimelineEvent[]; compactionRecovery?: CompactionRecoveryEntry[]; elapsedSeconds?: number; providerLabel?: string; model?: string; createdAt?: string; completedAt?: string }
   | { id: string; type: "result"; detailRef?: ChatToolDetailRef; approvalId: string; result?: AgentShellResult; error?: string; createdAt?: string }
   | { id: string; type: "timeline_event"; event: ChatTimelineEvent; createdAt?: string }

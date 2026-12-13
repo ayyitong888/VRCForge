@@ -24,7 +24,7 @@ export type AgentRuntimeDeltaEvent = RuntimeTurnLineage & {
 export type AgentProviderRetryState = {
   attempt: number;
   max: number;
-  reason?: "connection" | "timeout" | "rate_limit" | "capacity";
+  reason?: "connection" | "timeout" | "rate_limit" | "capacity" | "empty_response";
   statusCode?: number;
   terminal?: "NO_MORE_RETRY";
 };

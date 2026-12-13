@@ -147,6 +147,74 @@ def empty_responses_provider_receipt(_request):
         raise ProviderResponseError(str(exc), raw) from exc
 
 
+@pytest.mark.parametrize("events,output,headers", [
+    ([{"type": "response.output_text.delta", "delta": "Already visible"}], [], {}),
+    ([{"type": "response.function_call_arguments.delta", "delta": "{"}], [], {}),
+    ([], [dict(message("r", "", "final_answer"), content=[{"type": "refusal", "refusal": ""}])], {}),
+    ([], [], {"x-no-more-retry": "true"}),
+])
+def test_empty_terminal_does_not_replay_started_output_or_denied_retry(events, output, headers):
+    from types import SimpleNamespace
+    from backend.agent.retry import ProviderRetries
+    from tests.test_chatgpt_responses_adapter import completed, make_adapter
+    from chatgpt_integration.adapter import ChatGPTResponseError
+
+    class Stream(list):
+        response = SimpleNamespace(headers=headers)
+
+    adapter, client, _ = make_adapter([])
+    client.responses.create = lambda **kwargs: Stream([*events, completed(output)])
+    with pytest.raises(ChatGPTResponseError) as exc:
+        adapter.send_native_request(model="fixture", messages=[], tools=[])
+    assert not ProviderRetries(0, None, None).retry_reason(exc.value, queued=False, cancelled=None)
+
+
+def test_empty_retry_obeys_cancellation_and_shared_budget():
+    from backend.agent.retry import ProviderRetries
+
+    with pytest.raises(ProviderResponseError) as exc:
+        empty_responses_provider_receipt({})
+    assert not ProviderRetries(5, None, None).retry_reason(exc.value, queued=False, cancelled=None)
+    retries = ProviderRetries(0, None, lambda _: False)
+    assert not retries.retry_reason(exc.value, queued=False, cancelled=lambda: True)
+    reason = retries.retry_reason(exc.value, queued=False, cancelled=None)
+    assert reason == "empty_response"
+    with pytest.raises(RuntimeError, match="cancelled"):
+        retries.backoff(exc.value, reason)
+    assert retries.decision == "CANCELLED"
+
+
+def test_retry_empty_completed_message_after_tool_once(tmp_path):
+    from tests.test_chatgpt_responses_adapter import completed, make_adapter
+    from chatgpt_integration.adapter import ChatGPTResponseError
+
+    def empty_message(request):
+        adapter, _, _ = make_adapter([
+            {"type": "response.reasoning_summary_text.delta", "delta": "thinking"},
+            completed([message("empty", "", "final_answer")], usage={
+                "input_tokens": 184465, "output_tokens": 107,
+                "output_tokens_details": {"reasoning_tokens": 101},
+            }),
+        ])
+        try:
+            adapter.send_native_request(model="fixture", messages=request["messages"], tools=request["tools"])
+        except ChatGPTResponseError as exc:
+            exc.provider_usage = {"inputTokens": exc.usage["input_tokens"],
+                                  "outputTokens": exc.usage["output_tokens"], "exact": True}
+            raise
+
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        call("read", "vrcforge_read_text_file", {"path": "1.txt"}),
+        empty_message, receipt([message("final", "Checked.", "final_answer")]),
+    ])
+    result = run(gateway, tmp_path)
+    assert len(invoked) == 1 and len(model.requests) == 3
+    assert model.requests[1]["messages"] == model.requests[2]["messages"]
+    assert result["plan"]["reply"] == "Checked."
+    assert result["contextUsage"]["requestCount"] == 3
+    assert result["contextUsage"]["cumulativeOutputTokens"] == 107
+
+
 @pytest.mark.parametrize("response", [
     pytest.param(empty_responses_provider_receipt, id="empty-responses-output"),
     pytest.param(receipt([message("blank", "  ", "final_answer")]), id="blank-final"),
@@ -154,9 +222,10 @@ def empty_responses_provider_receipt(_request):
         "action": "reply", "summary": "Internal summary without an answer."}), id="control-summary"),
 ])
 def test_stopping_without_a_final_has_an_error_instead_of_an_answer(tmp_path, response):
-    gateway, model, invoked = setup_gateway(tmp_path, [response])
+    attempts = 2 if response is empty_responses_provider_receipt else 1
+    gateway, model, invoked = setup_gateway(tmp_path, [response] * attempts)
     result = run(gateway, tmp_path)
-    assert len(model.requests) == 1 and not invoked
+    assert len(model.requests) == attempts and not invoked
     assert result["turnStatus"]["status"] == "failed"
     assert result["plan"]["reason"] == "native_final_answer_missing"
     assert result["plan"]["reply"] == ""

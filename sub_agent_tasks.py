@@ -110,6 +110,7 @@ class SubAgentTask:
     parent_model: str = ""
     parent_call_id: str = ""
     parent_batch_call_ids: tuple[str, ...] = ()
+    _desktop_result: tuple[tuple[int, ...], dict[str, Any]] | None = field(default=None, repr=False, compare=False)
 
     @property
     def task_source(self) -> str:
@@ -1500,12 +1501,44 @@ class SubAgentTaskRegistry(SubAgentTaskReads):
             "tools": list(role.tools) if role.tools is not None else None,
         }
 
-    def _serialize_task(self, task: SubAgentTask, include_events: bool = False) -> dict[str, Any]:
-        task = self._task_with_result_locked(task)
+    def _desktop_result_fields(self, task: SubAgentTask) -> dict[str, Any]:
+        # Older sidecars carry the reported model and budget pause only in rawResult.
+        # Keep just their display fields across polls, never the restored worker result.
+        state = None
+        if task.result is None and task.result_available:
+            try:
+                state = _log_state(self._result_path(task.id).stat())
+            except (OSError, ValueError):
+                return {"resultAvailable": False, "resultUnavailable": True}
+            if task._desktop_result and task._desktop_result[0] == state:
+                return task._desktop_result[1]
+        restored = self._task_with_result_locked(task)
+        fields: dict[str, Any] = {}
+        if restored.result_unavailable:
+            return {"resultAvailable": False, "resultUnavailable": True}
+        if restored is not task and restored.status == "paused":
+            fields.update(status=restored.status, reason=restored.reason, summary=restored.summary,
+                          error=restored.error, errorCode=restored.error_code)
+        raw = (restored.result or {}).get("rawResult")
+        if isinstance(raw, dict) and isinstance(raw.get("model"), str) and raw["model"].strip():
+            fields["reportedModel"] = raw["model"].strip()
+        if state is not None:
+            task._desktop_result = (state, fields)
+        return fields
+
+    def _serialize_task(self, task: SubAgentTask, include_events: bool = False, *, desktop: bool = False) -> dict[str, Any]:
+        if not desktop:
+            task = self._task_with_result_locked(task)
         payload = self._task_snapshot(task, params={})
         payload["schema"] = SUB_AGENT_SCHEMA
         payload["taskSource"] = task.task_source
-        payload["result"] = copy.deepcopy(task.result)
+        if desktop:
+            for key in ("systemPrompt", "tools", "maxSteps", "runtimeError", "timeoutSeconds"):
+                payload.pop(key)
+            payload.update(self._desktop_result_fields(task))
+        else:
+            payload["result"] = copy.deepcopy(task.result)
+            payload["paramsSummary"] = summarize_params(public_runtime_payload(task.params))
         call_ids = task.parent_batch_call_ids
         if len(call_ids) > 1 and task.parent_call_id in call_ids:
             # Keep provider call IDs private and give a restored batch the same display identity.
@@ -1514,7 +1547,6 @@ class SubAgentTaskRegistry(SubAgentTaskReads):
             payload.pop("parentModel")
         payload.pop("parentCallId")
         payload.pop("parentBatchCallIds")
-        payload["paramsSummary"] = summarize_params(public_runtime_payload(task.params))
         payload.pop("params", None)
         payload.pop("generalReadRoots", None)
         payload["canResume"] = self._can_resume(task)

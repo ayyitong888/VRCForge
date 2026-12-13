@@ -121,6 +121,13 @@ class SubAgentCollaborationService:
     ) -> dict[str, Any]:
         return self._registry.list_tasks(include_events=include_events, limit=limit, parent_chat_id=parent_chat_id)
 
+    def list_desktop_tasks(
+        self, *, include_events: bool = False, limit: int = 50, parent_chat_id: str | None = None
+    ) -> dict[str, Any]:
+        return self._registry.list_tasks(
+            include_events=include_events, limit=limit, parent_chat_id=parent_chat_id, desktop=True,
+        )
+
     def active_parent_task_ids(
         self, parent_session_id: str, *, parent_turn_id: str = "", parent_client_turn_id: str = "",
     ) -> list[str]:

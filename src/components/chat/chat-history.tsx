@@ -182,7 +182,7 @@ export function ChatHistory({
     }
   }
   const historyInteraction = readOnlyHistory ? { inert: "" } : undefined;
-  const expandProcess = useCallback((key: string) => setExpandedProcesses(current => ({ ...current, [key]: true })), []);
+  const expandProcess = useCallback((key: string, open = true) => setExpandedProcesses(current => ({ ...current, [key]: open })), []);
   const indexedNavigation = useMemo(() => chatNavigationTurns?.(), [chatNavigationTurns]);
   const { navigationMarkers, steeringAnchorsByOwner, steeringReveal } = useChatTurnMarkers(
     conversationItems, conversationRenderScope, indexedNavigation, steeringProjection, processRounds, expandProcess,
@@ -222,11 +222,10 @@ export function ChatHistory({
       let shared = sharedRounds.get(round);
       if (!shared || shared.header.open !== open || shared.header.live !== live
         || shared.header.waiting !== waiting || shared.header.managedByContainer !== managedByContainer) {
-        const key = round.key;
         const header: SharedTurnProcess = {
           first: true, last: false, live, open, waiting, failures: round.failures, elapsedSeconds: round.elapsedSeconds,
           liveStartedAt: live ? round.liveStartedAt : undefined, managedByContainer,
-          onOpenChange: nextOpen => setExpandedProcesses(current => ({ ...current, [key]: nextOpen })),
+          onOpenChange: expandProcess.bind(null, round.key),
         };
         shared = {header, segments: round.members.map((item, segmentIndex) => ({
           ...header, first: item === round.first, last: item === round.last, segmentIndex, segmentCount: round.members.length,

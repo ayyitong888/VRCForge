@@ -1,4 +1,12 @@
 {
+  "rendererRecovery": {
+    "crash": "The interface crashed and reloaded automatically.",
+    "checking": "Restoring chats from the background run history.",
+    "live": "Progress restored. Work is still running in the background.",
+    "restored": "Restored the missing turns found in the run history.",
+    "partial": "Some chat history could not be restored. Messages may be missing.",
+    "unknown": "No missing turns could be identified in recent runs. Chat history may be incomplete."
+  },
   "startupSplash": {
     "workspaceUnavailable": "VRCForge could not continue",
     "workspaceRecovery": "Try again. If the workspace still won’t open, quit VRCForge from the system tray, then start it again.",
@@ -934,6 +942,8 @@
       "compactingContext": "Organizing context. The conversation will continue when ready.",
       "thinking": "Thinking",
       "reconnecting": "Reconnecting {{attempt}}/{{max}}",
+      "emptyResponse": "The model returned an empty response.",
+      "retryEmptyResponse": "The model returned an empty response. Retrying once.",
       "reconnectingDetail": "Still waiting for a reply.",
       "reconnectingRetry": "The connection didn’t recover. Check your internet connection before sending another message.",
       "waitingForModelProgress": "Still waiting for a model response",

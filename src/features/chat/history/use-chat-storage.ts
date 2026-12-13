@@ -237,6 +237,16 @@ export function useChatStorage({
     const projected = filterPersistableChats([chat])[0];
     if (!projected) return;
     const liveTurnIds = new Set(chat.items.flatMap(item => item.type === "streaming" ? [item.clientTurnId] : []));
+    // The next observed run can belong to an unanswered input or to a parked
+    // parent whose continuation has its own CID and no user row.
+    for (let index = projected.items.length - 1; index >= 0; index--) {
+      const item = projected.items[index];
+      if (item.type === "agent") {
+        if (item.response.status === "parked" || item.response.timelineTruncated) keep.add(item.id);
+        break;
+      }
+      if (item.type === "user" && item.clientTurnId) keep.add(item.id);
+    }
     for (const item of projected.items) {
       if (!chatStorageValuesEqual(item, submitted.get(item.id)) || ownsRuntimeWork(item)
         || item.type === "user" && item.clientTurnId && liveTurnIds.has(item.clientTurnId)) keep.add(item.id);

@@ -39,6 +39,8 @@ const bundle = await build({
 import React, { useCallback, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useRuntimeTurnActivity } from './src/hooks/use-runtime-turn-activity';
+import { useRendererRecovery } from './src/hooks/use-renderer-recovery';
+import { filterPersistableChats } from './src/lib/chat-thread';
 import { useRuntimeTurnContinuationDelivery } from './src/hooks/use-runtime-turn-continuation';
 import { buildTimelinePresentation, mergeConversationTimelineItems } from './src/lib/chat-timeline-presentation';
 import { capturePreviewsForQuestion } from './src/features/chat/questions/capture-previews';
@@ -46,12 +48,30 @@ window.questionCaptures = question => capturePreviewsForQuestion(question, windo
 window.projectedTimeline = item => buildTimelinePresentation(mergeConversationTimelineItems([item])[0].response.timeline).entries;
 window.projectedActions = item => window.projectedTimeline(item)
   .flatMap(entry => entry.type === 'batch' ? entry.invocations.map(invocation => invocation.actionId).filter(Boolean) : []);
-const identity = ${JSON.stringify(run)};
-const initial = { id: 'owner', sessionId: identity.sessionId, projectPath: '', title: 'Visible chat', items: [{ id: 'user', type: 'user', text: 'Continue', clientTurnId: identity.clientTurnId }] };
+const identity = location.search ? {
+  sessionId: "restored-session", clientTurnId: "origin:subagent:resume", turnId: "resume",
+  parentTurnId: "parked", parentClientTurnId: "origin", continuationSource: "sub_agent_finished",
+  status: "running", projectRoot: "A",
+} : ${JSON.stringify(run)};
+window.isTauri = true;
+window.markers = 0;
+window.__TAURI_INTERNALS__ = { invoke: async command => {
+  if (command !== 'take_renderer_recovery') throw new Error(command);
+  window.markers++;
+  return location.search === '?crashed' && window.markers === 1;
+} };
+window.scans = 0;
+window.snapshot = () => filterPersistableChats(window.visibleChats);
+const initial = { id: 'owner', sessionId: identity.sessionId, projectPath: identity.projectRoot || '', title: 'Visible chat',
+  items: location.search ? [
+    { id: 'user', type: 'user', text: 'Continue', clientTurnId: identity.parentClientTurnId },
+    { id: 'parent', type: 'agent', response: { sessionId: identity.sessionId, turnId: identity.parentTurnId,
+      clientTurnId: identity.parentClientTurnId, status: 'parked', plan: { nextStep: 'waiting_for_tool' } } },
+  ] : [{ id: 'user', type: 'user', text: 'Continue', clientTurnId: identity.clientTurnId }] };
 function Harness() {
   const [chats, setChats] = useState([initial]);
   const current = useRef(chats);
-  const [runs, setRuns] = useState([{ ...identity, status: 'running' }]);
+  const [runs, setRuns] = useState(location.search ? [] : [{ ...identity, status: 'running' }]);
   const [endpoint, setEndpoint] = useState('http://fixture-a');
   const updateChat = useCallback((id, updater) => {
     let changed = false;
@@ -63,14 +83,17 @@ function Harness() {
   current.current = chats;
   const appendToChat = useCallback((id, item) => updateChat(id, chat => ({ ...chat, items: [...chat.items, item] })), [updateChat]);
   const deliver = useRuntimeTurnContinuationDelivery({ chats, appendToChat, updateChat });
-  const delta = useRuntimeTurnActivity({ endpoint, runtimeConnected: true, chats, runs, updateChat, deliver });
+  const recovery = useRendererRecovery({ endpoint, ready: true, catalog: chats, runs,
+    loadChat: async id => current.current.find(chat => chat.id === id) });
+  const delta = useRuntimeTurnActivity({ endpoint, runtimeConnected: true, chats, runs: recovery.runs, updateChat, deliver,
+    recovery: recovery.recovery, historyOwnsBackfill: Boolean(location.search) });
   window.delta = delta;
   window.deliver = deliver;
   window.replaceRuns = setRuns;
   window.setEndpoint = setEndpoint;
   window.resetChats = next => { current.current = next; window.visibleChats = next; setChats(next); };
   window.visibleChats = chats;
-  return <div id='mounted' data-session={chats.at(-1)?.sessionId} />;
+  return <div id='mounted' data-session={chats.at(-1)?.sessionId}>{recovery.notice}</div>;
 }
 window.requests = [];
 window.pendingPages = [];
@@ -82,9 +105,14 @@ window.root.render(<Harness />);
 ` },
   bundle: true, write: false, platform: "browser", format: "iife", jsx: "automatic",
   plugins: [{ name: "timeline-transport-fixture", setup(builder) {
-    builder.onResolve({ filter: /^\.\.\/lib\/api\/agent-runtime$/ }, args => args.importer.endsWith("use-runtime-turn-activity.ts")
+    builder.onResolve({ filter: /^\.\.\/lib\/api\/agent-runtime$/ }, args => /use-(runtime-turn-activity|renderer-recovery)\.tsx?$/.test(args.importer)
       ? { path: "timeline-api", namespace: "fixture" } : undefined);
     builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ loader: "js", contents: `
+export const fetchAgentRuns = async () => {
+  window.scans++;
+  return { ok: true, runs: [{ ...window.identity, projectRoot: 'other', turnId: 'wrong-project' },
+    { ...window.identity, status: 'running' }] };
+};
 export const fetchAgentRunTimeline = (endpoint, sessionId, clientTurnId, afterSequence, signal) => new Promise((resolve, reject) => {
   const request = { endpoint, sessionId, clientTurnId, afterSequence, aborted: signal.aborted };
   window.requests.push(request); window.pendingPages.push(resolve);
@@ -108,6 +136,7 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.waitForFunction(() => window.pendingPages.length === 1);
+  assert.deepEqual(await page.evaluate(() => [window.markers, window.scans, document.querySelector('[role=status]')]), [1, 0, null]);
   assert.equal(await page.evaluate(() => window.visibleChats[0].items.filter(i => i.type === "streaming").length), 1,
     "an externally admitted turn is discovered without the local send map");
   const overlap = events[pageSize];
@@ -290,6 +319,32 @@ try {
     assert.ok(receipts[0].timeline.some(e => e.id === newEvent.id));
     assert.ok(!receipts[0].timeline.some(e => e.id === oldEvent.id), "the replacement receipt only owns the latest generation's history");
   }
+  // The renderer disappeared after 72 events. Only the user row survived on disk.
+  for (const status of ["completed", "failed"]) {
+    const origin = { sessionId: "restored-" + status, clientTurnId: "input-" + status, turnId: "turn-" + status, status };
+    const history = Array.from({ length: 73 }, (_, sequence) => ({
+      id: "tool-" + sequence, sequence, timestamp: new Date(1792972800000 + sequence * 1000).toISOString(),
+      kind: "tool_result", payload: { actionId: "action-" + sequence, summary: "Read" },
+    }));
+    await page.evaluate(run => {
+      window.resetChats([{ id: "restored", sessionId: run.sessionId, items: [
+        { type: "user", id: "origin", clientTurnId: run.clientTurnId, text: "Continue" },
+        { type: "user", id: "later", clientTurnId: "later", text: "Later message" },
+      ] }]);
+      window.finalState = { ...run, ok: true, response: { ...run, ok: run.status === "completed",
+        plan: { reply: "Recovered " + run.status, nextStep: "needs_user_action" }, timeline: [] } };
+      window.replaceRuns([run]);
+    }, origin);
+    await page.waitForFunction(() => window.pendingPages.length === 1);
+    await page.evaluate(({ run, events }) => window.pendingPages.shift()({ ok: true, run, events,
+      nextSequence: events.length, hasMore: false }), { run: origin, events: history });
+    await page.waitForFunction(() => window.visibleChats[0].items.some(item => item.type === "agent"));
+    const rows = await page.evaluate(() => window.visibleChats[0].items);
+    const receipt = rows.find(item => item.type === "agent");
+    assert.deepEqual(receipt.timeline.map(event => event.id), history.map(event => event.id));
+    assert.equal(receipt.response.plan.reply, "Recovered " + status);
+    assert.deepEqual(rows.map(item => item.id), ["origin", receipt.id, "later"]);
+  }
   // A reused session with two chats cannot be guessed; an exact CID owns one.
   await page.evaluate(() => {
     window.resetChats([{ id: 'wrong', sessionId: 'other-session', items: [] }, { id: 'owner', sessionId: window.identity.sessionId, items: [] }]);
@@ -304,6 +359,40 @@ try {
   await page.evaluate(() => window.setEndpoint('http://fixture-b'));
   await page.waitForFunction(() => window.requests.find(r => r.clientTurnId === 'second-cid').aborted);
   await page.evaluate(() => window.root.unmount());
+  await page.goto(`http://127.0.0.1:${server.address().port}/?crashed`);
+  await page.waitForFunction(() => window.pendingPages.length === 1 && document.body.textContent.includes("rendererRecovery.crash"), null, { timeout: 4000 });
+  assert.deepEqual(await page.evaluate(() => [window.markers, window.scans, window.requests.length]), [1, 1, 1]);
+  const crashEvents = Array.from({ length: 73 }, (_, sequence) => ({
+    id: "ledger-" + sequence, sequence, timestamp: new Date(1792972800000 + sequence * 1000).toISOString(),
+    kind: sequence === 26 ? "assistant" : (sequence - Number(sequence > 26)) % 2 ? "tool_result" : "tool_call",
+    payload: sequence === 26 ? { phase: "commentary", summary: "Working" } : { actionId: "action-" + sequence, summary: "Read" },
+  }));
+  await page.evaluate(events => window.pendingPages.shift()({ ok: true, run: { ...window.identity, status: "running" },
+    events, nextSequence: 72, hasMore: false }), crashEvents.slice(0, 72));
+  await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.includes('rendererRecovery.live'), null, { timeout: 4000 });
+  await page.evaluate(() => window.replaceRuns([{ ...window.identity, status: "completed" }]));
+  await page.waitForFunction(() => window.pendingPages.length === 1);
+  await page.evaluate(() => window.pendingPages.shift()({ ok: false }));
+  await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.includes('rendererRecovery.partial'), null, { timeout: 4000 });
+  await page.evaluate(() => {
+    window.finalState = { ...window.identity, ok: true, status: "completed", response: {
+      ...window.identity, status: "completed", plan: { reply: "Recovered", nextStep: "done" },
+    } };
+    window.replaceRuns([{ ...window.identity, status: "completed", updatedAt: "2026-10-23T12:02:00Z" }]);
+  });
+  await page.waitForFunction(() => window.pendingPages.length === 1);
+  await page.evaluate(events => window.pendingPages.shift()({ ok: true, run: { ...window.identity, status: "completed" },
+    events, nextSequence: 73, hasMore: false }), crashEvents.slice(72));
+  await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.includes('rendererRecovery.restored'), null, { timeout: 4000 });
+  const saved = await page.evaluate(() => window.snapshot()[0].items);
+  assert.deepEqual(saved.map(item => item.type), ["user", "agent", "agent"]);
+  assert.equal(saved[1].response.status, "parked");
+  assert.equal(saved[2].response.plan.reply, "Recovered");
+  assert.equal(saved[2].response.parentTurnId, "parked");
+  assert.deepEqual(saved[2].timeline.map(event => event.id), crashEvents.map(event => event.id));
+  await page.locator('[role=status] button').click();
+  assert.equal(await page.locator('[role=status]').count(), 0);
+  console.log("Renderer recovery: ordinary boot silent, crash marker consumed once, live/partial/restored notice, 73 persisted events");
   assert.deepEqual(errors, []);
   console.log(`runtime activity browser replay: passed (${events.length} ${replay ? "original ledger" : "fixture"} events; pagination/live/terminal overlap, no duplicate stream, exact ownership, abort)`);
   console.log(`question continuation: restored both late screenshots from ${questionCase.events.length} ${questionReplay ? "original ledger" : "fixture"} events`);

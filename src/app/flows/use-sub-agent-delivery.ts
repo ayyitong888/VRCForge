@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { acknowledgeSubAgentHandoff, type SubAgentTask } from "../../lib/api";
+import { acknowledgeSubAgentHandoff, fetchSubAgent, type SubAgentTask } from "../../lib/api";
 import { subAgentLifecycleItems } from "../../lib/chat-timeline-presentation";
 import { chatStorageValuesEqual } from "../../lib/chat-storage-reconcile";
 import type { ConversationItem } from "../../lib/chat-types";
@@ -15,20 +15,42 @@ export function useSubAgentDelivery(endpoint: string, isCurrentEndpoint: (endpoi
 }: ParentHistory) {
   const { t } = useTranslation();
   const busy = useRef(new Set<string>());
+  const unsaved = useRef(new Set<string>());
 
   return async function reconcileSubAgentHandoffs(tasks: SubAgentTask[], onAcknowledged: (task: SubAgentTask) => void) {
+    let retry: "owner" | "delivery" | undefined;
     for (const task of tasks) {
-      if (!task.parentChatId || busy.current.has(task.id)) continue;
+      if (!task.parentChatId) continue;
+      if (busy.current.has(task.id)) {
+        if (task.handoffStatus === "handoff_pending" || isMergedAdopted(task)) retry = "delivery";
+        continue;
+      }
       busy.current.add(task.id);
       try {
         const pending = task.handoffStatus === "handoff_pending";
         const parentChat = pending ? await loadChatOwner(task.parentChatId) : getChatById(task.parentChatId);
-        if (!parentChat || !isCurrentEndpoint(endpoint)) continue;
+        if (!isCurrentEndpoint(endpoint)) return;
+        if (!parentChat) {
+          if (pending) retry ??= "owner";
+          continue;
+        }
         const eventItems = subAgentLifecycleItems(task, t("agent.subagentTask"));
         const handoffId = `subagent-${task.id}`;
-        const adoptedItem = subAgentAdoptedHistoryItem(task);
         const released = await readReleasedChatItems(parentChat.id, [...eventItems.map(item => item.id), handoffId]);
         if (!isCurrentEndpoint(endpoint) || !getChatById(parentChat.id)) continue;
+        let adoptedItem = subAgentAdoptedHistoryItem(task);
+        const existing = adoptedItem && (getChatById(parentChat.id)?.items.find(item => item.id === handoffId)
+          ?? released.find(item => item.id === handoffId));
+        if (adoptedItem && !task.result && !(existing?.type === "subagent" && isMergedAdopted(existing.task) && existing.task.result)) {
+          const { task: detail } = await fetchSubAgent(endpoint, task.id);
+          if (!isCurrentEndpoint(endpoint) || !getChatById(parentChat.id)) continue;
+          if (detail.id !== task.id || detail.parentChatId !== parentChat.id || !isMergedAdopted(detail)
+            || (task.resultAvailable && !detail.result && !detail.resultUnavailable)) {
+            retry = "delivery";
+            continue;
+          }
+          adoptedItem = subAgentAdoptedHistoryItem(detail);
+        }
         const changed = updateChat(parentChat.id, (chat) => {
           const current = new Map([...released, ...chat.items].map(item => [item.id, item]));
           const updates: ConversationItem[] = [];
@@ -47,7 +69,8 @@ export function useSubAgentDelivery(endpoint: string, isCurrentEndpoint: (endpoi
           }
           const handoff = current.get(handoffId);
           const handoffChanged = adoptedItem
-            ? handoff?.type !== "subagent" || !isMergedAdopted(handoff.task) : chat.items.some(item => item.id === handoffId);
+            ? handoff?.type !== "subagent" || !isMergedAdopted(handoff.task) || (!handoff.task.result && Boolean(adoptedItem.task.result))
+            : chat.items.some(item => item.id === handoffId);
           if (handoffChanged && adoptedItem) updates.push(adoptedItem);
           if (!updates.length && !handoffChanged) return chat;
           const replacements = new Map(updates.map(item => [item.id, item]));
@@ -72,16 +95,21 @@ export function useSubAgentDelivery(endpoint: string, isCurrentEndpoint: (endpoi
           const next = { ...chat, items };
           return structureChanged || handoffChanged ? touchChat(next, task.updatedAt || chat.updatedAt) : next;
         });
-        if (changed || pending) await persistChatsNow(parentChat.id);
+        if (changed) unsaved.current.add(task.id);
+        if (pending || unsaved.current.has(task.id)) {
+          await persistChatsNow(parentChat.id);
+          unsaved.current.delete(task.id);
+        }
         if (pending && isCurrentEndpoint(endpoint) && getChatById(parentChat.id)) {
           const acknowledged = await acknowledgeSubAgentHandoff(endpoint, task.id, task.revision);
           if (isCurrentEndpoint(endpoint)) onAcknowledged(acknowledged.task);
         }
       } catch {
-        // Leave pending deliveries to the existing list poll when history or ACK fails.
+        retry = "delivery";
       } finally {
         busy.current.delete(task.id);
       }
     }
+    return retry;
   };
 }

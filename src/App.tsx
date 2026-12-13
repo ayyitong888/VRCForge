@@ -112,6 +112,7 @@ import { useRuntimeWorkspace } from "./hooks/use-runtime-workspace";
 import { useScopedUnityReadiness } from "./hooks/use-scoped-unity-readiness";
 import { activeRuntimeTodoIds } from "./lib/runtime-todo-activity";
 import { useQuestionContinuationActivity, useRuntimeTurnContinuationDelivery } from "./hooks/use-runtime-turn-continuation";
+import { useRendererRecovery } from "./hooks/use-renderer-recovery";
 import { useQuestionContinuationSettlement } from "./features/chat/turns/question-continuation-settlement";
 import { useSettingsNavigation } from "./hooks/use-settings-navigation";
 import { useSettingsWorkspaceController } from "./hooks/use-settings-workspace-controller";
@@ -975,9 +976,12 @@ export default function App() {
     updateChat,
     settledContinuationKeys: questionContinuationSettlement.settledKeys,
   });
+  const rendererRecovery = useRendererRecovery({
+    endpoint, ready: runtimeConnected && chatStorageReady, catalog: sidebarChats, loadChat: loadChatOwner, runs: runtimeRuns,
+  });
   const applyExternalRuntimeDelta = useRuntimeTurnActivity({
     getChatById,
-    endpoint, runtimeConnected, chats, runs: runtimeRuns, updateChat,
+    endpoint, runtimeConnected, chats, runs: rendererRecovery.runs, updateChat, recovery: rendererRecovery.recovery,
     deliver: deliverRuntimeTurnContinuation, recoverySignal: bootstrap, historyOwnsBackfill: true,
   });
   const pendingParentWorkSessionIds = useQueueResumption({
@@ -2359,7 +2363,7 @@ export default function App() {
             chatStorageRetrying={retryingChatStorage}
             chatStorageRetryUnavailable={chatStorageRetryUnavailable}
             chatStorageNeedsDoctor={chatStorageError?.kind === "blocked" || chatStorageError?.kind === "conflict"}
-            persistentNotice={recoveryNotice}
+            persistentNotice={<>{rendererRecovery.notice}{recoveryNotice}</>}
             onToggleTheme={toggleTheme}
             onOpenDoctor={openDoctor}
             onRetryStartupOrHealth={() => void retryStartupOrHealth()}

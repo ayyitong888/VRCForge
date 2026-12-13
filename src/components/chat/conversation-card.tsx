@@ -705,8 +705,8 @@ function ConversationCardView({
     interleavedUsersExpanded,
     onInterleavedUsersExpandedChange: setInterleavedUsersExpanded,
     renderInterleavedUserMessage: renderSteeringMessage,
-    onOpenChatById,
-    onOpenSubAgent,
+    onOpenChatById: onOpenChatById ? openChat : undefined,
+    onOpenSubAgent: onOpenSubAgent ? openChild : undefined,
     renderQuestionActions,
   })
     : undefined;
@@ -967,8 +967,9 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
   }
   if (suppressed || runtimeActive === false) return null;
   const reconnectAttempt = modelWaiting ? item.providerRetry?.attempt : undefined;
-  const reconnecting = reconnectAttempt !== undefined;
-  const waitingWindow = !reconnecting && modelWaiting
+  const emptyResponse = reconnectAttempt !== undefined && item.providerRetry?.reason === "empty_response";
+  const reconnecting = reconnectAttempt !== undefined && !emptyResponse;
+  const waitingWindow = reconnectAttempt === undefined && modelWaiting
     ? providerWaitingWindow(item.providerLastActivityAt, nowMs ?? activityNow)
     : undefined;
   const phaseElapsed = timedPhase ? elapsedSecondsSince(item.phaseStartedAt, nowMs ?? activityNow) : undefined;
@@ -978,13 +979,15 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
         : t("format.seconds", { n: phaseElapsed })}
     </span>
   );
-  const phaseLabel = reconnecting
-    ? t("chat.runtimePhase.reconnecting", { attempt: reconnectAttempt, max: item.providerRetry?.max || 5 })
-    : waitingWindow
-      ? t("chat.runtimePhase.waitingForModelProgress")
-      : item.phase === "waiting_for_model" && item.providerResponding
-        ? t("chat.runtimePhase.thinking")
-        : streamingPhaseLabel(item.phase, t);
+  const phaseLabel = emptyResponse
+    ? t(item.providerRetry?.terminal ? "chat.runtimePhase.emptyResponse" : "chat.runtimePhase.retryEmptyResponse")
+    : reconnecting
+      ? t("chat.runtimePhase.reconnecting", { attempt: reconnectAttempt, max: item.providerRetry?.max || 5 })
+      : waitingWindow
+        ? t("chat.runtimePhase.waitingForModelProgress")
+        : item.phase === "waiting_for_model" && item.providerResponding
+          ? t("chat.runtimePhase.thinking")
+          : streamingPhaseLabel(item.phase, t);
   const activeOperation = item.phase === "running_tool" ? currentStreamingOperation(item.timeline || []) : undefined;
   const operationNameKey = activeOperation && runtimeToolDisplayNameKey(activeOperation);
   const label = operationNameKey ? t(operationNameKey)
@@ -997,7 +1000,7 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
         ? t("chat.runtimePhase.waitingForModelTimeout")
         : t("chat.runtimePhase.waitingForModelDetail")
       : t("chat.runtimePhase.reconnectingDetail");
-  const active = !waiting && !reconnecting && item.phase !== "waiting_for_approval";
+  const active = !waiting && reconnectAttempt === undefined && item.phase !== "waiting_for_approval";
   const content = <span className="chat-current-activity__label" data-active={active || undefined} role="status">{label}</span>;
   return (
     <div className="chat-current-activity mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase={item.phase || "unknown"}>
