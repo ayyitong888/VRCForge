@@ -50,3 +50,12 @@ def test_troubleshooting_guidance_reaches_both_runtime_protocols(native, project
     assert "smallest targeted check" in prompt
     assert "verify the original case and related callers" in prompt
     assert "Inspect the latest state before retrying a failed call or a possibly completed write" in prompt
+    for rule in (
+        "Stay curious and skeptical.",
+        "question your assumptions first",
+        "seek fresh evidence against your view",
+        "Log inquiries and evidence in the active item's investigation.",
+        "and no finding challenges it, reply with that evidence",
+    ):
+        assert prompt.count(rule) == 1
+    assert "every requested fact, reply immediately" not in prompt

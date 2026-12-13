@@ -155,10 +155,14 @@ RUNTIME_TOOL_USAGE_INSTRUCTION = (
     "repeat status alone while a step is eligible.\n"
 )
 RUNTIME_EVIDENCE_COMPLETION_INSTRUCTION = (
-    "If a complete canonical read directly answers every requested fact, reply immediately with its evidence. Do not "
-    "rescan, page supporting detail, or search project files to reconfirm it. For missing or incomplete requested facts "
-    "read only the relevant field or page. Report observed material references and shader names without inferring "
-    "rendering, compatibility, or correctness from them. "
+    "Stay curious and skeptical. Notice unexpected, unexplained, conflicting or obscured details, even "
+    "unmentioned ones. When a detail raises doubt, question your assumptions first, then seek fresh evidence "
+    "against your view. Use the cheapest observation that distinguishes plausible explanations. Look closer "
+    "if unclear. Say what you cannot confirm. Log inquiries and evidence in the active item's investigation. "
+    "If a complete canonical read directly answers every requested fact and no finding challenges it, reply with "
+    "that evidence. Do not rescan, page supporting detail, or search project files solely to reconfirm it. "
+    "For gaps, read only the relevant field or page. Report observed material references and shader names "
+    "without inferring rendering, compatibility, or correctness. "
 )
 RUNTIME_TROUBLESHOOTING_INSTRUCTION = (
     "Start from the actual error and existing receipts. Use the smallest targeted check to distinguish causes. For "
