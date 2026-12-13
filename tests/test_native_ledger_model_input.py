@@ -593,6 +593,149 @@ def test_compaction_with_both_milestone_and_next_action(stage, tmp_path):
     _assert_suggestion(messages, project, job)
 
 
+def _message_records(message):
+    """Read individual wire records, including structured sections embedded in handoff prose."""
+    if message.startswith("[User message ") and "\n" in message:
+        # The header carries the authenticated answer ID and the body carries its value.
+        yield message
+        return
+    for line in message.splitlines():
+        for start in re.finditer(r"[\[{]", line):
+            try:
+                value, end = json.JSONDecoder().raw_decode(line[start.start():])
+            except ValueError:
+                continue
+            if not line[start.start() + end:].strip() and isinstance(value, (list, dict)):
+                yield value
+                break
+        else:
+            yield line
+
+
+def _matching_fact_locations(value, matches, path):
+    """Count sibling records separately without counting an enclosing serialization again."""
+    if isinstance(value, list):
+        return [hit for index, item in enumerate(value)
+                for hit in _matching_fact_locations(item, matches, f"{path}[{index}]")]
+    if isinstance(value, dict):
+        hits = []
+        remaining = {}
+        for key, item in value.items():
+            child_path = f"{path}.{key}"
+            child_hits = []
+            if isinstance(item, (dict, list)):
+                child_hits = _matching_fact_locations(item, matches, child_path)
+            elif isinstance(item, str) and "\n" in item:
+                for index, record in enumerate(_message_records(item)):
+                    child_hits.extend(_matching_fact_locations(record, matches, f"{child_path}[{index}]"))
+            hits.extend(child_hits)
+            if not child_hits:
+                remaining[key] = item
+        # Check the owner's own statement after removing already-counted children, so a
+        # second independent rendering on that same owner cannot disappear behind a child.
+        if any(isinstance(item, (str, int, bool)) for item in remaining.values()):
+            if matches(json.dumps(remaining, ensure_ascii=False, separators=(",", ":"))):
+                hits.append(path)
+        return hits
+    return [path] if isinstance(value, str) and matches(value) else []
+
+
+def _fact_expectations(evidence, observation_job):
+    # Each original check still verifies the details and their source. These identities count
+    # statements of the same fact wherever they occur in model input, including other owners' sections.
+    def includes(*parts):
+        return lambda record: all(part in record for part in parts)
+
+    def confirms(check):
+        def matches(record):
+            try:
+                check(SimpleNamespace(**{**vars(evidence), "messages": [record]}))
+            except AssertionError:
+                return False
+            return True
+        return matches
+
+    def capability(target, state):
+        def matches(record):
+            if record.startswith("{"):
+                row = json.loads(record)
+                return (row.get("target"), row.get("capability"), row.get("status")) == (target, "face_tracking", state)
+            return (re.search(rf"(?<![\w/]){re.escape(target)}(?![\w/])", record) is not None
+                    and includes("face_tracking", state)(record))
+        return matches
+
+    return [
+        (test_current_progress, includes("heel-fit", "Measure buckle clearance", "in_progress")),
+        (test_open_compound_blocker, includes("mixed", "blocked", WARDROBE["capability"])),
+        (test_pointer_requires_fresh_read, includes("pointer-read-source", '"pointerStale":true', "check-read-source")),
+        (_assert_suggestion, includes("dial-observation", OBSERVE_TOOL, "vrcforge_get_runtime_observation",
+                                      "Avatar/Dial", observation_job)),
+        (test_outstanding_job, includes(JOB_ID, "build-call", BUILD_TEST, "unconfirmed", BUILD_READER)),
+        (test_investigation_focus, includes(FOCUS["currentQuestion"], FOCUS["desired"], FOCUS["observed"])),
+        (test_runtime_milestone, capability(FACE["target"], "completed")),
+        (test_verified_package_install, confirms(test_verified_package_install)),
+        (test_disabled_object, confirms(test_disabled_object)),
+        (test_scene_edit_not_saved, confirms(test_scene_edit_not_saved)),
+        (test_unrestored_trial, confirms(test_unrestored_trial)),
+        (test_interrupted_operation, includes("recovery-buckle-clip", "applying", "Assets/Buckle.anim")),
+        (test_pending_approval, includes(evidence.approval, "vrcforge_set_material_shader", "awaiting_user_decision")),
+        (test_pending_user_decision, confirms(test_pending_user_decision)),
+        (test_accepted_user_constraint, confirms(test_accepted_user_constraint)),
+        (test_latest_runtime_invalidation, capability("Avatar/Spare", "invalidated")),
+        (test_last_observed_job_phase, confirms(test_last_observed_job_phase)),
+        (test_corrected_attempt_result, includes("bad-buckle-read", "correct-buckle-read",
+                                                 "Measured buckle clearance is 1.8 mm.")),
+        (test_unfinished_archive_page, confirms(test_unfinished_archive_page)),
+        (test_outstanding_goal_requirement, confirms(test_outstanding_goal_requirement)),
+    ]
+
+
+def test_all_ledger_facts_once_after_two_compactions_and_cold_start(tmp_path):
+    project = tmp_path / "Project"
+    project.mkdir()
+    gateway = _gateway(tmp_path)
+    binding = project_native_binding(str(project))
+    expected = _seed(gateway, str(project), binding)
+    observation_job = _add_suggestion(gateway, project, binding)
+    state = gateway.runtime_sessions
+    calls = [row["tool_call_id"] for row in state.native_conversation(SESSION, binding=binding)["messages"]
+             if row.get("role") == "tool"]
+
+    _compact(gateway, project, binding)
+    assert state.native_conversation(SESSION, binding=binding)["compactionEpoch"] == 1
+    for index in range(3):
+        state.begin_native_turn(SESSION, binding=binding, turn_id=f"between-{index}", message="Continue.")
+        state.append_native_assistant(SESSION, binding=binding, message={
+            "role": "assistant", "content": "Routine observation completed. " * 150,
+        })
+    messages = _request_after_handoff(gateway, project, binding, "after-cold-start", expected)
+    snapshot = NativeHistoryStore(tmp_path / "audit" / "native-history").load(SESSION, binding)["native"]
+    assert snapshot["compactionEpoch"] == 2
+    recoveries = state.native_recoveries(SESSION, binding=binding)
+    assert calls and all(lookup_native_handoff_receipt({"messages": [], "compactionRecovery": recoveries}, call_id)
+                         for call_id in calls), calls
+
+    evidence = SimpleNamespace(messages=messages, project=str(project), **expected)
+    records = [(f"input[{index}] record[{offset}]", row) for index, message in enumerate(messages)
+               for offset, row in enumerate(_message_records(message))]
+    failures = []
+    for check, matches in _fact_expectations(evidence, observation_job):
+        name = "next_action_and_source" if check is _assert_suggestion else check.__name__.removeprefix("test_")
+        try:
+            if check is _assert_suggestion:
+                check(messages, project, observation_job)
+            else:
+                check(evidence)
+        except (AssertionError, IndexError, KeyError, ValueError) as error:
+            detail = str(error).splitlines()[0][:200] if str(error) else "no match"
+            failures.append(f"{name}: incomplete evidence ({detail})")
+        locations = [hit for path, value in records for hit in _matching_fact_locations(value, matches, path)]
+        print(f"{name}: {len(locations)} occurrence(s) {locations}")
+        if len(locations) != 1:
+            failures.append(f"{name}: expected once, found {len(locations)} at {locations}")
+    assert not failures, "\n".join(failures)
+
+
 if __name__ == "__main__":
     fixture_project = Path(sys.argv[1])
     restored = _gateway(fixture_project.parent)

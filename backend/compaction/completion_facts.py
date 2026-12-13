@@ -206,6 +206,43 @@ def pinned_section(facts):
     return _HEADER + json.dumps(rows, ensure_ascii=False, separators=(",", ":")) + "\n\n"
 
 
+def omit_delivered_milestones(messages, handoff_payloads, newest_contexts, current_todos):
+    """Only omit a pinned receipt if the provider copy already has its current TODO readback."""
+    delivered = None
+    for index, payload in enumerate(handoff_payloads):
+        if payload is None:
+            continue
+        suggestions, narrative = split_handoff_next_actions(payload)
+        if not narrative.startswith(_HEADER):
+            continue
+        line, separator, remaining = narrative.partition("\n\n")
+        if not separator:
+            continue
+        if delivered is None:
+            todos = next((ctx["activeTodo"] for ctx in newest_contexts if "activeTodo" in ctx), ())
+            delivered = compact_facts(merge_receipts((), confirmed_milestones(todos)))
+            if current_todos is not None:
+                current = compact_facts(merge_receipts((), confirmed_milestones(current_todos)))
+                delivered = [row for row in delivered if row in current]
+        if not delivered:
+            return
+        try:
+            rows = json.loads(line[len(_HEADER):])
+        except ValueError:
+            continue
+        if not isinstance(rows, list):
+            continue
+        retained = [row for row in rows if row not in delivered]
+        if len(retained) == len(rows):
+            continue
+        message = messages[index]
+        prefix, found, suffix = message["content"].partition(payload)
+        if found:
+            actions = suggestions + "\n\n" if suggestions else ""
+            pinned = _HEADER + _json(retained) + separator if retained else ""
+            messages[index] = {**message, "content": prefix + actions + pinned + remaining + suffix}
+
+
 def without_pinned_section(narrative):
     # The graph, never a previous summary or the model's copy, owns this section.
     if _HEADER not in narrative:

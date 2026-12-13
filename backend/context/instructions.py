@@ -13,6 +13,7 @@ from agent_runtime_session_state import (
 )
 from backend.common import redaction, values
 from backend.common.values import ensure_dict
+from backend.compaction.completion_facts import omit_delivered_milestones
 from backend.context import observations
 from backend.tasks.question_guidance import QUESTION_TECHNICAL_DELEGATION_INSTRUCTION
 from backend.tools import contracts as tool_contracts
@@ -707,6 +708,7 @@ def project_provider_history(
         if view is not ctx["relatedContext"]:
             projected[i] = {**projected[i], "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
                 {**ctx, "relatedContext": view}, ensure_ascii=False, separators=(",", ":"))}
+    omit_delivered_milestones(projected, map(model_handoff_payload, projected), map(_owned_runtime_context, reversed(projected)), todo_items)
     return _project_handoff_guidance(projected)
 
 
