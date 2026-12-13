@@ -73,7 +73,7 @@ def native_context_guard(
     *,
     context_usage: Mapping[str, object] | None = None,
     handoff_snapshot: dict[str, Any] | None = None,
-    resume_read_projection: Callable[[list[dict[str, Any]]], None] | None = None,
+    resume_read_projection: Callable[..., dict[str, Any]] | None = None,
     related_context: Mapping[str, Any] | None = None,
     messages_projected: bool = False,
     session_id: str | None = None,

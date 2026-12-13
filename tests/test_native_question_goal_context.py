@@ -17,7 +17,7 @@ def live_facts(messages):
     return facts
 
 
-def test_native_request_drops_answered_question_and_satisfied_goal_check(tmp_path):
+def test_native_request_clears_answered_question_and_satisfied_goal_check_by_appending(tmp_path):
     path = tmp_path / "report.txt"
     path.write_text("clearance measured", encoding="utf-8")
     scope = {"sessionId": "native-session", "chatId": "chat", "projectRoot": str(tmp_path)}
@@ -52,9 +52,13 @@ def test_native_request_drops_answered_question_and_satisfied_goal_check(tmp_pat
         {"goalId": goal_id, "checkIndex": 0, "kind": "readback", "tool": reader,
          "arguments": check["arguments"], "expectedResult": check["result"]}]
     assert gateway.goal.project_goals()[goal_id]["acceptanceReceipts"] == {"0": "read-report"}
-    assert live_facts(after_read["messages"]) == []
+    assert after_read["messages"][:len(first["messages"])] == first["messages"]
+    previous, cleared = live_facts(after_read["messages"])
+    assert previous == current
+    assert cleared["pendingQuestions"] is None and cleared["outstandingGoalChecks"] is None
+    assert "Foreign choice?" not in json.dumps(after_read["messages"])
     stored = gateway.runtime_sessions.native_conversation(scope["sessionId"], binding=project_native_binding(str(tmp_path)))
-    assert live_facts(stored["messages"]) == []
+    assert live_facts(stored["messages"]) == [current, cleared]
 
 
 def test_bounded_live_questions_and_goal_check_selectors(tmp_path):

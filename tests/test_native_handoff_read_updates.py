@@ -11,7 +11,7 @@ from agent_tool_result_contract import normalize_agent_tool_result
 from general_agent_tools import read_text_file
 from outfit_package_inspector import ArchiveInspectionIndex, inspect_outfit_package
 from tests.test_native_ledger_model_input import (
-    SESSION, _compact, _correct_failed_read, _gateway, _reading, _replay, _request_after_handoff,
+    SESSION, _compact, _correct_failed_read, _gateway, _reading, _replay, _request_after_handoff, _send_resume,
 )
 from tests.test_native_runtime_gateway import call
 
@@ -25,6 +25,40 @@ def _frontier(snapshot):
 def _turn(gateway, identity, binding, steps):
     return NativeRuntimeTurn(gateway.runtime_sessions, gateway.turns.runtime_planner.projection.observe_result,
                              SESSION, identity, binding, "Inspect the project.", steps, None, None, None)
+
+
+def test_finishing_a_package_appends_progress_and_cold_restart_keeps_the_same_prefix(tmp_path):
+    project = tmp_path / "Project"
+    project.mkdir()
+    gateway = _gateway(tmp_path)
+    binding = project_native_binding(str(project))
+    steps = []
+    coverage = _reading(_turn(gateway, "open", binding, steps), steps, str(project))
+    _compact(gateway, project, binding)
+
+    def request(owner, turn_id):
+        _send_resume(owner, project, turn_id=turn_id)
+        return json.loads((tmp_path / "responses-input.json").read_text(encoding="utf-8"))
+
+    first = request(gateway, "partial")
+    assert "unfinishedSourceReads" in json.dumps(first)
+    cursor = coverage["nextRequest"]["arguments"]["archiveCursor"]
+    result = inspect_outfit_package(None, archive_index=ArchiveInspectionIndex(tmp_path / "archive-index.sqlite", SESSION),
+                                    archive_cursor=cursor)
+    assert result["sourceRead"]["status"] == "complete"
+    _replay(_turn(gateway, "read-more", binding, steps), steps, {
+        "kind": "skill", "tool": "vrcforge_inspect_outfit_package", "actionId": "last-page",
+        "status": "executed", "result": result, "outcome": {"status": "ok"},
+    }, arguments={"archiveCursor": cursor})
+    second = request(gateway, "finished")
+    assert second[:len(first)] == first
+    update, = [json.loads(item["content"].split(": ", 1)[1]) for item in second[len(first):]
+               if "completedSourceReads" in str(item)]
+    assert update["unfinishedSourceReads"] is None
+    assert update["completedSourceReads"][0]["sourceCallId"] == "last-page"
+    third = request(_gateway(tmp_path), "reopened")
+    assert third[:len(second)] == second
+    assert "completedSourceReads" not in json.dumps(third[len(second):])
 
 
 @pytest.mark.parametrize("reinspect", [None, "partial", "unknown"])

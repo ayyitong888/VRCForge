@@ -73,6 +73,19 @@ def _source_fact(task, archive):
                if k in task["sourceRead"]}}
 
 
+def read_tail_operations(messages, handoff_payload):
+    """Only receipts after the last handoff can advance its read positions."""
+    from agent_handoff_operations import native_handoff_operations
+
+    has_receipt = False
+    for i in reversed(range(len(messages))):
+        if messages[i].get("role") == "tool":
+            has_receipt = True
+        elif handoff_payload(messages[i]) is not None:
+            return native_handoff_operations({"messages": messages[i + 1:]}) if has_receipt else ()
+    return ()
+
+
 def handoff_read_facts(graph, view, recent, archive, read_tail_operations):
     nodes = graph["nodes"]
     reads = {key: nodes[key]["toolTask"] for key in view.get("resumeReads", {})}

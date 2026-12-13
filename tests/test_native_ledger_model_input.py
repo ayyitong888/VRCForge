@@ -359,7 +359,7 @@ def _request_after_handoff(gateway, project, binding, stage, expected=None):
     return _visible_messages(wire_input)
 
 
-def _send_resume(gateway, project):
+def _send_resume(gateway, project, *, turn_id="resume"):
     wire = []
     def send(_client, http_request, **_options):
         wire.append(json.loads(http_request.content)["input"])
@@ -367,7 +367,7 @@ def _send_resume(gateway, project):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(httpx.Client, "send", send)
-        result = run(gateway, project, sessionId=SESSION, chatId=SESSION, clientTurnId="resume", message="Continue.", maxAgenticTurns=1)
+        result = run(gateway, project, sessionId=SESSION, chatId=SESSION, clientTurnId=turn_id, message="Continue.", maxAgenticTurns=1)
     assert len(wire) == 1, (len(wire), result["plan"])
     (project.parent / "responses-input.json").write_text(json.dumps(wire[0], ensure_ascii=False, indent=2), encoding="utf-8")
 

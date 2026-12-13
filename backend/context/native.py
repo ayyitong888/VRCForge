@@ -69,26 +69,26 @@ def loaded_native_tool_definitions(selected: Iterable[tool_contracts.PlannerTool
 
 
 def project_native_resume_reads(messages, read_catalog: Callable[[], tool_contracts.PlannerCatalogSnapshot],
-                                selected: list[tool_contracts.PlannerTool], *, task_context=None) -> None:
-    """Project live task facts and bind archived reads on the provider copy."""
-    if task_context:
-        position = -1 if messages and native_runtime_state_content(messages[-1]) else len(messages)
-        messages.insert(position, native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
-            task_context, ensure_ascii=False, separators=(",", ":"))))
+                                selected: list[tool_contracts.PlannerTool], *, task_context=None, current=None) -> dict:
+    """Resolve available readers without changing the handoff that introduced them."""
+    result = dict(task_context or {})
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         content = message.get("content")
         if message.get("role") == "assistant" and isinstance(content, str) and content.startswith(MODEL_HANDOFF_PREFIX):
-            try:
-                graph = json.loads(content[len(MODEL_HANDOFF_PREFIX):])
-            except ValueError:
-                return
+            if current is not None and "resumeReads" in current:
+                graph = current
+            else:
+                try:
+                    graph = json.loads(content[len(MODEL_HANDOFF_PREFIX):])
+                except ValueError:
+                    return result
             break
     else:
-        return
+        return result
     resume_reads = ensure_dict(ensure_dict(graph).get("resumeReads"))
     if not resume_reads:
-        return
+        return result
     from agent_handoff_operations import native_archive_read_successors
 
     successors = native_archive_read_successors(messages[index + 1:])
@@ -120,8 +120,8 @@ def project_native_resume_reads(messages, read_catalog: Callable[[], tool_contra
                                 "skill_params": {"block": tool.block, "tools": [tool.name]}}
         calls[task_id] = call
     if calls:
-        message["content"] = MODEL_HANDOFF_PREFIX + json.dumps(
-            {**graph, "resumeReadCalls": calls}, ensure_ascii=False, separators=(",", ":"))
+        result["resumeReadCalls"] = calls
+    return result
 
 
 def _ranges(view):

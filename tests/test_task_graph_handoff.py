@@ -34,13 +34,12 @@ def test_native_resume_reads_use_catalog_alias_and_existing_owner():
 
     for visible in ([], [read]):
         messages = [{"role": "assistant", "content": content}]
-        project_native_resume_reads(messages, lambda: catalog, visible)
-        output = json.loads(messages[0]["content"].removeprefix(MODEL_HANDOFF_PREFIX))
+        output = project_native_resume_reads(messages, lambda: catalog, visible)
         expected = {"tool": read.name, "arguments": args}
         if not visible:
             expected["loadCall"] = {"skill_tool": "load_internal_tool_block",
                                     "skill_params": {"block": read.block, "tools": [read.name]}}
-        assert output["resumeReads"] == source_reads
+        assert messages[0]["content"] == content
         assert output["resumeReadCalls"] == {"partial": expected}
 
     next_args = {"archiveCursor": "archive_abcdef0123456789abcdef0123456789_2"}
@@ -59,11 +58,11 @@ def test_native_resume_reads_use_catalog_alias_and_existing_owner():
     partial = page("partial", args, {"status": "partial", "nextRequest": {"tool": read.runtime_name, "arguments": next_args}})
     complete = {"status": "complete", "processedCount": 121, "totalCount": 121, "remainingCount": 0}
     messages = [{"role": "assistant", "content": content}, *partial, *page("failed", next_args, complete, "error")]
-    project_native_resume_reads(messages, lambda: catalog, [read])
-    output = json.loads(messages[0]["content"].removeprefix(MODEL_HANDOFF_PREFIX))
+    output = project_native_resume_reads(messages, lambda: catalog, [read])
+    assert messages[0]["content"] == content
     assert output["resumeReadCalls"] == {"partial": {"tool": read.name, "arguments": next_args}}
     messages = [{"role": "assistant", "content": content}, *partial, *page("completed", next_args, complete)]
-    project_native_resume_reads(messages, lambda: catalog, [read])
+    assert not project_native_resume_reads(messages, lambda: catalog, [read])
     assert messages[0]["content"] == content
 
 

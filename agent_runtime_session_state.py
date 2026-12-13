@@ -59,6 +59,13 @@ def latest_handoff_graph(rows):
 
 
 def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, handoff_snapshot=None) -> str | None:
+    if parts := model_handoff_fields(entry, todo_items=todo_items, handoff_snapshot=handoff_snapshot):
+        prefix, fields = parts
+        return prefix + json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+    return None
+
+
+def model_handoff_fields(entry: Mapping[str, object], *, todo_items=None, handoff_snapshot=None):
     payload = model_handoff_payload(entry)
     if payload is None:
         return None
@@ -87,20 +94,9 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
     recent = {"recentSettledOperations": list(settled_operation_rows(index))}
     if index.get("settledPage"):
         recent["olderOperationsMessageId"] = index["settledPage"]
-    from backend.agent.handoff_reads import handoff_read_facts
-    from agent_handoff_operations import native_handoff_operations
-
-    def read_tail_operations():
-        messages = (handoff_snapshot or {}).get("messages", ())
-        has_receipt = False
-        for i in reversed(range(len(messages))):
-            if messages[i].get("role") == "tool":
-                has_receipt = True
-            elif model_handoff_payload(messages[i]) is not None:
-                return native_handoff_operations({"messages": messages[i + 1:]}) if has_receipt else ()
-        return ()
-
-    recent.update(handoff_read_facts(authoritative, view, recent["recentSettledOperations"], archive, read_tail_operations))
+    from backend.agent.handoff_reads import handoff_read_facts, read_tail_operations
+    recent.update(handoff_read_facts(authoritative, view, recent["recentSettledOperations"], archive,
+                                     lambda: read_tail_operations((handoff_snapshot or {}).get("messages", ()), model_handoff_payload)))
     if narrative:
         nodes = authoritative["nodes"]
         frontier = {}
@@ -143,8 +139,7 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
         if overflow:
             frontier["fullGraphMessageId"] = next(node["archivedWorkingSet"] for node in graph["nodes"].values()
                                                   if node.get("archivedWorkingSet"))
-        return (MODEL_HANDOFF_PREFIX + payload + "\n\nCurrent handoff graph (data): "
-                + json.dumps(frontier, ensure_ascii=False, separators=(",", ":")))
+        return MODEL_HANDOFF_PREFIX + payload + "\n\nCurrent handoff graph (data): ", frontier
     projection = {**task_narrative(graph), **view, **recent}
     recover = {key: execution_id for key in view.get("recoverTaskIds", ())
                if isinstance(operation := graph["nodes"][key].get("operationRef"), dict)
@@ -156,7 +151,7 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
 
         if package_inputs := native_handoff_package_inputs(handoff_snapshot, graph):
             projection["packageInputsByPreflightNode"] = package_inputs
-    return MODEL_HANDOFF_PREFIX + json.dumps(projection, ensure_ascii=False, separators=(",", ":"))
+    return MODEL_HANDOFF_PREFIX, projection
 
 
 def _native_handoff_revision(snapshot: Mapping[str, Any]) -> int:
@@ -427,7 +422,7 @@ def project_native_runtime_state_history(messages: list[dict[str, Any]], *, user
 
 
 def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=None, provider_route: str = "",
-                         todo_items=None) -> list[dict[str, Any]]:
+                         todo_items=None, render_handoff=model_handoff_continuation) -> list[dict[str, Any]]:
     """Translate saved authorship at the shared provider boundary, including older hidden host notes."""
     compacted = any(model_handoff_payload(item) is not None for item in messages)
     narrative = NATIVE_MACHINE_HANDOFF_ID in (handoff_snapshot or {}).get("handoffArchive", {})
@@ -479,7 +474,7 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
                 record["content"] = prefix + content
             elif isinstance(content, list):
                 record["content"] = [{"type": "text", "text": prefix}, *content]
-        if handoff := model_handoff_continuation(record, todo_items=todos, handoff_snapshot=handoff_snapshot):
+        if compacted and (handoff := render_handoff(record, todo_items=todos, handoff_snapshot=handoff_snapshot)):
             record["content"] = handoff
         if record.get("role") == "user":
             if item.get("hidden") is True or item.get("handoffOmittedCallId") or is_legacy_host_note(item):

@@ -244,10 +244,19 @@ def test_compaction_exports_a_concrete_missing_step_with_exact_reader():
             _settle(state, "vrcforge_read_tool_result", f"recovered-{result['textOffset']}", args,
                     planner.projection.observe_result({"tool": "vrcforge_read_tool_result", "status": "executed", "result": result}))
             plan(planner, turn)
-            context = next(row["content"] for row in _messages(model.requests[-1]) if "archivedGuidanceReads" in str(row.get("content")))
-            pending = json.loads(context[context.index("{"):]).get("guidanceRecovery")
+            previous, messages = messages, _messages(model.requests[-1])
+            assert messages[:len(previous)] == previous
+            updates = [json.loads(row["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+                       for row in messages[len(previous):] if row.get("role") == "system"
+                       and "guidanceRecovery" in str(row.get("content"))]
+            update, = updates
+            pending = update["guidanceRecovery"]
             args = result.get("nextRequest", {}).get("arguments")
             assert (pending["reader"]["arguments"] if pending else None) == args
+        plan(planner, turn)
+        repeated = _messages(model.requests[-1])
+        assert repeated[:len(messages)] == messages
+        assert not any("guidanceRecovery" in str(row) for row in repeated[len(messages):])
 
 
 def test_native_provider_history_suppresses_legacy_reread_only_in_generated_blocks():

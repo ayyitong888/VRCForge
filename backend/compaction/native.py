@@ -98,7 +98,7 @@ class NativeBudget:
         *, available: bool, context_usage: dict[str, object] | None = None, preserve_pending: bool = False, has_todo: bool = False,
         force: bool = False, phase: str = "mid_turn", provider_receipt: Callable[[Mapping[str, object]], None] | None = None,
         expected_snapshot: dict[str, object] | None = None,
-        resume_read_projection: Callable[[list[dict[str, Any]]], None] | None = None,
+        resume_read_projection: Callable[..., dict[str, Any]] | None = None,
         selected_tools: Sequence[tool_contracts.PlannerTool] = (),
         related_context: Mapping[str, Any] | None = None,
         rejected_input_tokens: int | None = None,

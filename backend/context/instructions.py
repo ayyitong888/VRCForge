@@ -13,6 +13,7 @@ from backend.common import redaction, values
 from backend.common.values import ensure_dict
 from backend.compaction.completion_facts import omit_delivered_milestones
 from backend.context import observations
+from backend.context.handoff import HandoffProjection
 from backend.tasks.question_guidance import QUESTION_TECHNICAL_DELEGATION_INSTRUCTION
 from backend.tools import contracts as tool_contracts
 from provider_runtime_adapters import REPLY_FORMAT_DESCRIPTION
@@ -551,14 +552,14 @@ def _without_legacy_memory_slots(messages: list[dict[str, Any]]) -> list[dict[st
 
 
 def _project_handoff_guidance(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    from agent_handoff_guidance import guidance_continuation, project_legacy_guidance_prose
+    from agent_handoff_guidance import project_legacy_guidance_prose
 
     projected = []
     handoff_index = None
     for index, message in enumerate(messages):
         if model_handoff_payload(message) is not None:
             handoff_index = index
-        elif message.get("runtimeObservation") is True and "archivedGuidanceReads" in str(message.get("content")):
+        elif message.get("runtimeObservation") is True and "guidanceReadStatus" in str(message.get("content")):
             payload = _owned_runtime_context(message)
             locators = payload.get("archivedGuidanceReads")
             if isinstance(locators, list):
@@ -573,15 +574,6 @@ def _project_handoff_guidance(messages: list[dict[str, Any]]) -> list[dict[str, 
                             "quotes": notes,
                         }
                 handoff_index = None
-                recovery = ensure_dict(payload.pop("guidanceRecovery", None))
-                source = ensure_dict(recovery.get("source"))
-                need = {**source, "textOffset": ensure_dict(source.get("page")).get("textOffset"),
-                        "detail": recovery.get("detail"), "neededFor": recovery.get("neededFor")} if source else None
-                refreshed = guidance_continuation(locators, (), messages, {}, need=need)
-                # Keep historical locators unchanged when the request changes no visibility.
-                if recovery or any(source.get("bodyVisible") or source.get("visiblePages")
-                                   for source in [*locators, *refreshed["archivedGuidanceReads"]]):
-                    payload.update(refreshed)
                 message = {**message, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
                     payload, ensure_ascii=False, separators=(",", ":"),
                 )}
@@ -611,14 +603,17 @@ def _read_only_runtime_constraint(observe: Mapping[str, object]) -> str:
 
 def project_provider_history(
     metadata, messages: list[dict[str, Any]], *, handoff_snapshot=None, resume_read_projection=None, related_context=None, todo_items=None,
+    following_observations=None,
 ) -> list[dict[str, Any]]:
+    handoff = HandoffProjection()
     projected = native_model_history(messages, handoff_snapshot=handoff_snapshot,
-                                     provider_route=metadata.provider_route, todo_items=todo_items)
+                                     provider_route=metadata.provider_route, todo_items=todo_items, render_handoff=handoff.render)
     projected = _without_legacy_memory_slots(projected)
     from backend.context.knowledge import knowledge_changes, scope_skill_receipts
     visible = {}
     for i, message in enumerate(projected):
         payload = _owned_runtime_context(message)
+        handoff.observe(payload)
         if related := payload.get("relatedContext"):
             view = knowledge_changes(related, visible)
             if view != related:
@@ -626,7 +621,11 @@ def project_provider_history(
                     {**payload, "relatedContext": view}, ensure_ascii=False, separators=(",", ":"))}
     scope_skill_receipts(projected)
     if resume_read_projection:
-        resume_read_projection(projected)
+        handoff.current.update(resume_read_projection(projected, current=handoff.current))
+    if update := handoff.update(projected):
+        projected.append(update)
+        if following_observations is not None:
+            following_observations.append(update)
     if metadata.provider == "deepseek" and metadata.thinking_level != "none":
         projected = quote_tool_history_without_reasoning(projected)
     omit_delivered_milestones(projected, map(model_handoff_payload, projected), map(_owned_runtime_context, reversed(projected)), todo_items)
