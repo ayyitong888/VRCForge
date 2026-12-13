@@ -15,6 +15,10 @@ OBJECT = "Avatar/Accessories/BrassClasp"
 def _transaction(receipt_id, tool, result, *, project=PROJECT, status="done"):
     request = {"tool": tool, "arguments": {"projectPath": project}}
     observation = {"status": status, "runtimeTool": tool, "structuredEvidence": {"data": result}}
+    return _native_entry(receipt_id, request, observation)
+
+
+def _native_entry(receipt_id, request, observation):
     return {"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps([
         {"role": "assistant", "tool_calls": [{"id": receipt_id, "function": {
             "name": "call_tool", "arguments": json.dumps(request)}}]},
@@ -35,6 +39,50 @@ def _toggle():
     return {"ok": True, "newActive": False, "sceneSaved": False, "readbackVerified": True,
             "readback": {"persisted": False, "inMemory": True, "verified": True,
                          "data": {"objectPath": OBJECT, "active": False, "scenePath": SCENE}}}
+
+
+def _registered_save_entry(actual_path, actual_guid, *, action="save", saved=True, partial=False, project=PROJECT):
+    from agent_tool_result_contract import normalize_agent_tool_result
+    from backend.unity.approved_writes import _scene_save_receipt
+    from tests.test_runtime_planner_service import service
+
+    # SavePayload identifies the source in scenePath and the saved file in readback.
+    core = {"schema": "vrcforge.scene_save.v1", "operation": "scene_save_" + action, "ok": not partial,
+            "verified": not partial, "preview": False, "changed": saved, "mutationStarted": saved,
+            "commitState": "committed" if saved else "no_change", "projectPath": project,
+            "scenePath": SCENE, "destinationScenePath": actual_path if action == "save_as" else "",
+            "sceneSaved": saved, "sceneVerified": True, "remainingDirtyAssets": [],
+            "readback": {"path": actual_path, "guid": actual_guid,
+                         "scene": {"path": actual_path, "loaded": True, "active": True, "dirty": False}}}
+    if partial:
+        core.update(status="partial", why="Asset readback failed",
+                    assetSaveErrors=[{"path": "Assets/Other.mat", "error": "Asset readback failed"}])
+    result = _scene_save_receipt({"toolName": "vrc_scene_save"}, core)
+    tool = "vrcforge_scene_save"
+    receipt_id = "save-clasp-scene"
+    step = {"actionId": receipt_id, "kind": "write", "tool": tool, "status": "executed",
+            "result": result, "outcome": normalize_agent_tool_result(result, write=True)}
+    observation = service().projection.observe_result(step)
+    request = {"tool": tool, "arguments": {"projectPath": project, "action": action, "scenePath": SCENE}}
+    if action == "save_as":
+        request["arguments"]["destinationScenePath"] = actual_path
+    return _native_entry(receipt_id, request, observation)
+
+
+def test_registered_scene_save_uses_the_verified_written_path_and_guid():
+    guid = "8b" * 16
+    toggle = _toggle()
+    toggle["readback"]["data"]["sceneGuid"] = guid
+    first = _compress([_transaction("hide", "vrcforge_toggle_scene_object", toggle)])
+    for entry in (_registered_save_entry("Assets/Copy.unity", "1a" * 16, action="save_as"),
+                  _registered_save_entry(SCENE, "1a" * 16), _registered_save_entry(SCENE, guid, saved=False),
+                  _registered_save_entry(SCENE, guid, saved=False, partial=True),
+                  _registered_save_entry(SCENE, guid, project="D:/OtherProject")):
+        assert "scene edit not saved" in _compress([entry], first)["summary"]
+    for partial in (False, True):
+        updated = _compress([_registered_save_entry(SCENE, guid, partial=partial)], first)
+        assert "At receipt hide: Verified inactive" in updated["summary"]
+        assert "scene edit not saved" not in updated["summary"]
 
 
 def test_newer_readback_replaces_only_the_same_project_scene_and_object():

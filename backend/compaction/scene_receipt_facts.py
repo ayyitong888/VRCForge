@@ -9,9 +9,10 @@ from backend.sessions.history_format import _normalized_handoff_path
 
 
 _OBJECT_READ = "vrcforge_get_gameobject"
-_SCENE_SAVE = "vrcforge_save_current_scene"
+_SCENE_SAVE = "vrcforge_scene_save"
+_SCENE_SAVES = {_SCENE_SAVE, "vrcforge_save_current_scene"}
 _ACTIVE_WRITES = {"vrcforge_toggle_scene_object", "vrcforge_set_gameobject_active"}
-_SCOPED_TOOLS = _ACTIVE_WRITES | {_OBJECT_READ, _SCENE_SAVE, "vrcforge_import_outfit_package"}
+_SCOPED_TOOLS = _ACTIVE_WRITES | _SCENE_SAVES | {_OBJECT_READ, "vrcforge_import_outfit_package"}
 
 
 def matches_project(tool, request, data, project_root):
@@ -76,22 +77,42 @@ def _active_fact(step, data):
     return fact
 
 
+def _saved_scene(step, data):
+    if step["tool"] == _SCENE_SAVE:
+        result = _mapping(step.get("result"))
+        readback = _mapping(step.get("readback") or result.get("readback"))
+        if not data:
+            # Finish may report a separately failed asset after it verified the saved scene.
+            if not (_mapping(step.get("outcome")).get("status") == "partial" and result.get("preview") is False
+                    and readback.get("assetSaveErrors")):
+                return "", None
+            data = readback
+        path, guid = readback.get("path"), readback.get("guid")
+        if not _label(guid):
+            return "", None
+    else:
+        path, guid = data.get("scenePath"), data.get("sceneGuid")
+    if data.get("sceneSaved") is True and data.get("sceneVerified") is True:
+        return normalized_receipt_path(path), guid
+    return "", None
+
+
 def current_receipt_facts(prior, new, steps):
     """Fold readbacks in transaction order, including scene saves after an earlier compaction."""
     latest = {(fact["target"], fact["property"]): fact for fact in merge_receipts(prior, new)}
     for step in steps:
         tool = step.get("tool")
-        if tool not in _ACTIVE_WRITES and tool not in (_SCENE_SAVE, _OBJECT_READ):
+        if tool not in _ACTIVE_WRITES and tool not in _SCENE_SAVES and tool != _OBJECT_READ:
             continue
         _, data = _settled(step, tool)
-        if tool == _SCENE_SAVE:
-            if data.get("sceneSaved") is not True or data.get("sceneVerified") is not True:
+        if tool in _SCENE_SAVES:
+            scene, guid = _saved_scene(step, data)
+            if not scene:
                 continue
-            scene = normalized_receipt_path(data.get("scenePath"))
             for key, fact in latest.items():
                 if (fact.get("kind") == "scene_object" and fact.get("sceneSaved") is False
                         and normalized_receipt_path(fact["scenePath"]) == scene
-                        and (not fact.get("sceneGuid") or fact["sceneGuid"].lower() == str(data.get("sceneGuid")).lower())):
+                        and (not fact.get("sceneGuid") or fact["sceneGuid"].lower() == str(guid).lower())):
                     # The save verifies the scene file, without reading this object's value back from disk.
                     revised = {k: v for k, v in fact.items() if k not in ("sceneSaved", "unsavedReceiptId")}
                     latest[key] = {**revised, "text": _object_text(revised)}
