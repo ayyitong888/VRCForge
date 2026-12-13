@@ -1,31 +1,61 @@
-"""Receipt-backed milestone and nextAction on the first main-model request after compaction."""
+"""Facts available on the first main-model request following a native handoff."""
 import json
 import os
+import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+
 import httpx
 import pytest
+
+from agent_handoff_operations import lookup_native_handoff_receipt
 from agent_native_history_store import NativeHistoryStore, project_native_binding
 from agent_runtime_native_turn import NativeRuntimeTurn
+from agent_task_loop import AgentTaskLoop
 from agent_tool_result_contract import normalize_agent_tool_result
 from backend.agent.contracts import PlannerTurnMetadata
 from backend.agent.planner import RuntimePlannerService
 from backend.common.values import McpResult
+from backend.compaction.completion_facts import RUNTIME_READ
+from backend.host import composition
 from backend.host.gateway import AgentGateway
 from backend.providers.configuration_service import ProviderApiConfig
+from backend.tasks.progress import ProgressEvidence, ProgressTurn
 from backend.unity import observation
+from backend.unity.job_status import AsyncJobWriter
+from general_agent_tools import read_text_file
+from outfit_package_inspector import ArchiveInspectionIndex, inspect_outfit_package
 from runtime_observation import prepare_request
 from tests.compaction_fixture import make_compactor
 from tests.runtime_model_fixture import make_runtime_model
+from tests.test_agent_receipt_facts import _RECEIPTS
 from tests.test_context_compaction_native_facts import _runtime_readback
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 from tests.test_native_context_guard import _Turn
-from tests.test_native_runtime_gateway import call, run
+from tests.test_native_runtime_gateway import NativeModel, call, run
+from tests.test_outfit_package_inspector import make_unitypackage
+from tests.test_outfit_trial_safety import _photo, _write
+from tests.test_pending_job_write_lifecycle import BUILD_TEST, JOB_ID, _startup
 from tests.test_runtime_observation import args as observation_args, pending_receipt
+from tests.test_todo_compound_blockers import CARD, FACE, WARDROBE
+from tests.test_todo_lean_and_readonly import _check, _harness
 
 SESSION = "ledger-owner"
+FOCUS = {
+    "currentQuestion": "Does the heel intersect the brass buckle?",
+    "desired": "Two millimetres of buckle clearance",
+    "observed": "Buckle intersects the heel in frame two",
+    "deliveryRefs": ["turn:frame-2"],
+    "lastAttempt": {"actionRef": "photo-heel", "expected": "The material probe clears the overlap",
+                    "effect": "The outline still crosses the buckle", "disposition": "ineffective"},
+}
+HIDDEN = "Avatar/Accessories/BrassClasp"
+CHECKPOINT = "checkpoint-heel-material"
+DECISION = "Keep the cobalt buttons or restore the ivory buttons?"
+BUILD_READER = "vrcforge_get_build_test_status"
 OBSERVE_TOOL = "vrcforge_start_runtime_observation"
 SUMMARY = "The earlier exchange has been summarized."
 
@@ -44,7 +74,39 @@ def _gateway(root):
         global_instructions=lambda: "",
     )
     gateway.bind_runtime_planner(planner)
+    service = gateway.approval_transactions
+    reader = composition.AGENT_GATEWAY.turns.tool_for_name(BUILD_READER)
+    gateway._tools[BUILD_READER] = reader
+    service.register_write_handler(BUILD_TEST, "Local build", "medium",
+                                   AsyncJobWriter(lambda _: _startup("build_test")[2], reader),
+                                   pre_write_checkpoint_required=False)
+    service.register_write_handler("vrcforge_set_material_shader", "Change material", "medium",
+                                   lambda _: pytest.fail("The pending proposal must never execute"))
     return gateway
+
+
+def _proposal(gateway, project, tool, args, **identity):
+    task = AgentTaskLoop("Continue the inspection.", session_id=SESSION, project_root=project)
+    seed = task.approval_seed(requested_kind="write", requested_tool=tool, requested_arguments=args)
+    proposal = gateway.approval_transactions.create_apply_request(
+        {"target_tool": tool, "arguments": args}, task_context={**seed, **identity},
+    )
+    assert proposal["status"] == "pending", proposal
+    return proposal["approval"]["id"]
+
+
+def _seed_build(gateway, project, binding):
+    state = gateway.runtime_sessions
+    args = {"projectPath": project, "avatarPath": "Avatar"}
+    state.begin_native_turn(SESSION, binding=binding, turn_id="starter", message="Begin the inspection.")
+    state.append_native_assistant(SESSION, binding=binding, message=call("build-call", BUILD_TEST, args))
+    approval = _proposal(gateway, project, BUILD_TEST, args, turnId="starter", _nativeCallId="build-call",
+                         _nativeConversation=state.native_conversation(SESSION, binding=binding))
+    gateway.approval_transactions.approve(approval)
+    applied = gateway.approval_transactions.apply_approved({"approval_id": approval})
+    assert applied["status"] == "pending" and applied["result"]["jobId"] == JOB_ID, applied
+    assert applied["result"]["status"] == "initializing_sdk"
+    assert state.normalize_native_pending(SESSION, binding=binding) == 1
 
 
 def _write_receipt(tool, action, raw):
@@ -52,9 +114,9 @@ def _write_receipt(tool, action, raw):
             "outcome": normalize_agent_tool_result(raw, fallback_summary=tool, write=True)}
 
 
-def _replay(turn, steps, receipt, *, arguments=None):
+def _replay(turn, steps, receipt, *, arguments=None, assistant=None):
     # This is the executor-result boundary. The application projects and persists the receipt.
-    turn.admit(call(receipt["actionId"], receipt["tool"], arguments or {}))
+    turn.admit(assistant or call(receipt["actionId"], receipt["tool"], arguments or {}))
     turn.next_receipt()
     steps.append(receipt)
     turn.settle()
@@ -72,6 +134,144 @@ def _suggestion(turn, steps, project):
         raw = observation.runtime_observation_start_sync({**args, **prepared})
     _replay(turn, steps, _write_receipt(OBSERVE_TOOL, "dial-observation", raw), arguments=args)
     return prepared["jobId"]
+
+
+def _reading(turn, steps, project):
+    package = Path(project) / "outfit.unitypackage"
+    make_unitypackage(package)
+    archive = package.with_suffix(".zip")
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.write(package, package.name)
+    index = ArchiveInspectionIndex(Path(project).parent / "archive-index.sqlite", SESSION)
+    result = inspect_outfit_package(archive, max_entries=1, archive_index=index)
+    coverage = result["sourceRead"]
+    assert coverage["status"] == "partial" and coverage["processedCount"] == 2
+    _replay(turn, steps, {"kind": "skill", "tool": "vrcforge_inspect_outfit_package",
+                          "actionId": "inspect-buckle-package", "status": "executed",
+                          "result": result, "outcome": {"status": "ok"}},
+            arguments={"packagePath": str(archive), "maxEntries": 1})
+    return coverage
+
+
+def _correct_failed_read(turn, steps, project):
+    tool = "vrcforge_read_text_file"
+    report = Path(project) / "buckle-readback.txt"
+    report.write_text("Measured buckle clearance is 1.8 mm.", encoding="utf-8")
+    task = AgentTaskLoop("Inspect the report", session_id=SESSION, project_root=project)
+    for action_id, path in [("bad-buckle-read", report.parent), ("correct-buckle-read", report)]:
+        args = {"path": str(path)}
+        try:
+            raw = read_text_file(path, allowed_roots=[project])
+        except IsADirectoryError as exc:
+            raw = {"ok": False, "error": str(exc)}
+        correction = "bad-buckle-read" if path == report else ""
+        outcome = normalize_agent_tool_result(raw, fallback_summary=tool, write=False)
+        action = task.record_action(kind="skill", tool=tool, arguments=args, raw_result=raw,
+                                    outcome=outcome, action_id=action_id, correction_for_action_id=correction)
+        assistant = None
+        if correction:
+            assert action["correctedActionId"] == correction and raw["text"] == "Measured buckle clearance is 1.8 mm."
+            assistant = call(action_id, "vrcforge_runtime_action", {"action": "correct", "tool": tool,
+                             "correction_for_action_id": correction, "arguments": args})
+        _replay(turn, steps, {"kind": "skill", "tool": tool, "actionId": action_id, "status": action["status"],
+                              "result": raw, "outcome": outcome}, arguments=args, assistant=assistant)
+
+
+def _questions(gateway, project):
+    asked = []
+    tool = "vrcforge_ask_user"
+    def ask(params):
+        result = gateway.continuations.create_runtime_question(params)
+        row = result["question"]
+        asked.append(row["questionId"])
+        if len(asked) == 2:
+            gateway.questions.answer(row["questionId"], {"sessionId": SESSION, "answer": "Keep the original ivory enamel."})
+        return result
+    gateway.register_tool(tool, "When to use: ask. When NOT to use: execute.", "plan/preview", ask, effect="session")
+    replies = [
+        call("ask-buttons", tool, {"question": DECISION, "blocking": False, "options": ["Keep cobalt", "Restore ivory"]}),
+        call("ask-enamel", tool, {"question": "May the ivory clasp be repainted?", "blocking": False}),
+        {"role": "assistant", "content": "Understood."},
+    ]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(gateway.turns.runtime_planner, "_model", NativeModel(replies))
+        run(gateway, Path(project), sessionId=SESSION, chatId=SESSION, clientTurnId="choices",
+            message="Review the choices.", maxAgenticTurns=3)
+    pending, answered = asked
+    return pending, answered
+
+
+def _seed(gateway, project, binding):
+    scope = {"sessionId": SESSION, "projectRoot": project}
+    pending, answered = _questions(gateway, project)
+    _seed_build(gateway, project, binding)
+    ledger = gateway.progress_writes
+    ledger.replace({**scope, "items": [
+        {"progressId": "heel-fit", "title": "Measure buckle clearance", "status": "pending"}, CARD,
+    ]})
+    ledger.update("heel-fit", {**scope, "status": "in_progress"})
+    probe, photo = _write("probe-heel-material", checkpoint=CHECKPOINT), _photo("photo-heel")
+    face = _runtime_readback()
+    installed = _RECEIPTS["package_import"]
+    earlier = _runtime_readback("Avatar/Spare")
+    earlier["actionId"] = "spare-ft-active"
+    latest = _runtime_readback("Avatar/Spare")
+    latest.update(actionId="spare-ft-removed", harnessObservedAt="2026-12-11T11:00:00+00:00")
+    latest["result"]["managers"][0].update(runtimeParameters=[], returnedRuntimeParameterCount=0)
+    hidden = _write_receipt("vrcforge_toggle_scene_object", "toggle-clasp", {
+        "schema": "vrcforge.scene_object_active.v1", "ok": True, "objectPath": HIDDEN, "gameObjectPath": HIDDEN,
+        "oldActive": True, "newActive": False, "before": True, "after": False, "active": False,
+        "saved": False, "sceneSaved": False, "inMemoryReadback": True, "persistedReadback": False,
+        "readbackVerified": True, "verified": True, "pending": False, "persistenceState": "in_memory",
+        "readback": {"persisted": False, "inMemory": True, "verified": True, "data": {
+            "objectPath": HIDDEN, "active": False, "scenePath": "Assets/Buckle.unity",
+            "sceneGuid": "8b" * 16, "sceneHandle": 2}},
+    })
+    receipts = [
+        ({**installed, "kind": "write", "actionId": installed["receiptId"]},
+         {"projectPath": project, "packagePath": installed["result"]["unityImports"][0]["path"]}),
+        (hidden, {"projectPath": project, "objectPath": HIDDEN, "active": False, "saveAssets": False}),
+        (face, {"projectPath": project, "avatarPath": FACE["target"]}),
+        (earlier, {"projectPath": project, "avatarPath": "Avatar/Spare"}),
+        (latest, {"projectPath": project, "avatarPath": "Avatar/Spare"}),
+        (probe, {"projectPath": project, "materialAssetPath": probe["result"]["materialAssetPath"],
+                 "renderQueue": 1999, "propertyChanges": probe["result"]["propertyChanges"]}),
+        (photo, {"projectPath": project, "targetPath": photo["result"]["cameraEvidence"]["targetPath"]}),
+    ]
+    state = gateway.runtime_sessions
+    steps = []
+    turn = NativeRuntimeTurn(state, gateway.turns.runtime_planner.projection.observe_result,
+                             SESSION, "receipt-turn", binding, "Inspect the current project.", steps,
+                             None, None, None, project_context_active=True)
+    for receipt, args in receipts:
+        _replay(turn, steps, receipt, arguments=args)
+    coverage = _reading(turn, steps, project)
+    _correct_failed_read(turn, steps, project)
+    gateway.runtime_runs.append({**scope, "event": "runtime_turn_completed", "turnId": "receipt-turn",
+                                 "clientTurnId": "receipt-client", "status": "completed", "steps": steps})
+    token = gateway.progress.turn.set(ProgressTurn(SESSION, project, binding, None, tuple(steps)))
+    try:
+        ledger.update("heel-fit", {**scope, "investigation": FOCUS})
+        mixed = ledger.update("mixed", {**scope, "investigation": {"deliveryRefs": [face["actionId"]]}})["progress"]
+        assert mixed["milestones"][0]["receiptId"] == face["actionId"] and mixed["completionEvidence"]
+    finally:
+        gateway.progress.turn.reset(token)
+    gateway.progress.update("heel-fit", scope, ProgressEvidence(), harness=_harness(_check(), epoch=0))
+    approval = _proposal(gateway, project, "vrcforge_set_material_shader",
+                         {"projectPath": project, "materialAssetPath": "Assets/Clasp.mat"})
+    goal = gateway.goal.create_agent_goal({
+        **scope, "chatId": SESSION, "title": "Finish the buckle report", "sourceMessageId": "receipt-client",
+        "acceptanceChecks": [{"kind": "readback", "tool": "vrcforge_read_text_file",
+                              "arguments": {"path": "delivery/buckle-final.md"},
+                              "result": {"text": "Final buckle clearance is approved"}}],
+    })["goal"]
+    assert goal["status"] == "active" and not goal.get("acceptanceReceipts")
+    gateway.checkpoint_recovery._append_apply_recovery_entry({
+        **scope, "id": "recovery-buckle-clip", "status": "applying",
+        "targetTool": "vrcforge_write_animation_curve", "unverifiedTargets": ["Assets/Buckle.anim"],
+    })
+    return {"approval": approval, "question": pending, "answered": answered,
+            "goal": goal["goalId"], "coverage": coverage}
 
 
 def _finish_history(state, binding):
@@ -103,12 +303,40 @@ def _compact(gateway, project, binding):
     assert compact.get("nativeApplied") and SUMMARY in compact["summary"], json.dumps(compact)
 
 
-def _request_after_handoff(gateway, project, binding, stage):
+def _check_stored_sources(gateway, project, binding, expected):
+    # These preconditions use the scoped stores. Only the separate SDK capture can pass a visibility test.
+    scope = {"sessionId": SESSION, "projectRoot": str(project)}
+    todo = gateway.progress.find("heel-fit", scope)
+    assert todo["investigation"] == FOCUS
+    assert todo["pendingTrial"]["checkpointId"] == CHECKPOINT and todo["pendingTrial"]["failed"]
+    question = gateway.questions.get_scoped(expected["question"], session_id=SESSION, project_root=str(project))
+    answer = gateway.questions.get_scoped(expected["answered"], session_id=SESSION, project_root=str(project))
+    assert question["status"] == "pending" and question["question"] == DECISION
+    assert answer["status"] == "answered" and answer["answer"] == "Keep the original ivory enamel."
+    goal = gateway.goal.project_goals()[expected["goal"]]
+    assert not goal.get("acceptanceReceipts") and goal["acceptanceChecks"][0]["arguments"]["path"] == "delivery/buckle-final.md"
+    snapshot = gateway.runtime_sessions.native_conversation(SESSION, binding=binding)
+    snapshot = {**snapshot, "compactionRecovery": gateway.runtime_sessions.native_recoveries(SESSION, binding=binding)}
+    read = lookup_native_handoff_receipt(snapshot, "inspect-buckle-package")["handoffReceipt"]["sourceRead"]
+    assert read["nextRequest"] == expected["coverage"]["nextRequest"] and read["processedCount"] == 2
+    runs = gateway.runtime_runs.list_runs(limit=15, session_id=SESSION, project_root=str(project))["runs"]
+    receipts = {step.get("actionId"): step for row in runs for step in row.get("steps", [])}
+    hidden = receipts["toggle-clasp"]["result"]
+    assert hidden["readback"]["data"]["objectPath"] == HIDDEN and hidden["newActive"] is False and not hidden["saved"]
+    imported = receipts["receipt-package-import"]["result"]
+    assert imported["committed"] and imported["readbackVerified"] and imported["unityImports"][0]["ok"]
+    assert receipts["correct-buckle-read"]["result"]["text"] == "Measured buckle clearance is 1.8 mm."
+
+
+def _request_after_handoff(gateway, project, binding, stage, expected=None):
     root = project.parent
     _compact(gateway, project, binding)
     persisted = NativeHistoryStore(root / "audit" / "native-history").load(SESSION, binding)["native"]
     assert persisted["compactionEpoch"] > 0, persisted.keys()
     assert not any(m.get("role") == "tool" for m in persisted["messages"])
+    if expected:
+        _check_stored_sources(_gateway(root) if stage == "after-cold-start" else gateway, project, binding, expected)
+
     if stage == "after-cold-start":
         # The child inherits the test user and isolated profile, with only the fixture project as input.
         # run() waits for exit and kills the child on timeout. The capture stays in this case directory.
@@ -163,9 +391,65 @@ def _visible_messages(wire_input):
     return messages
 
 
+@pytest.fixture(scope="module", params=["after-compaction", "after-cold-start"])
+def stage(request):
+    return request.param
+
+
+@pytest.fixture(scope="module")
+def evidence(stage, tmp_path_factory):
+    project = tmp_path_factory.mktemp(stage) / "Project"
+    project.mkdir()
+    gateway = _gateway(project.parent)
+    binding = project_native_binding(str(project))
+    expected = _seed(gateway, str(project), binding)
+    messages = _request_after_handoff(gateway, project, binding, stage, expected)
+    return SimpleNamespace(messages=messages, project=str(project), **expected)
+
+
+def _add_suggestion(gateway, project, binding):
+    steps = []
+    turn = NativeRuntimeTurn(gateway.runtime_sessions, gateway.turns.runtime_planner.projection.observe_result,
+                             SESSION, "suggestion-turn", binding, "Continue.", steps, None, None, None)
+    return _suggestion(turn, steps, str(project))
+
+
 def _rows(messages, heading):
     return [row for text in messages if heading in text
             for row in json.loads(text.split(heading, 1)[1].splitlines()[0])]
+
+
+def _slots(evidence, key):
+    snapshots = [json.loads(text.split(": ", 1)[1]) for text in evidence.messages
+                 if text.startswith(("Runtime context snapshot (data", "Current runtime state (data): "))]
+    return [slot for snapshot in snapshots for slot in snapshot.get(key, [])]
+
+
+def test_current_progress(evidence):
+    row = [row for row in _slots(evidence, "activeTodo") if row["progressId"] == "heel-fit"][-1]
+    assert (row["title"], row["status"]) == ("Measure buckle clearance", "in_progress")
+
+
+def test_open_compound_blocker(evidence):
+    row = [row for row in _slots(evidence, "activeTodo") if row["progressId"] == "mixed"][-1]
+    assert row["status"] == "blocked" and row["completionChecks"] == [WARDROBE]
+
+
+def test_pointer_requires_fresh_read(evidence):
+    row = [row for row in _slots(evidence, "activeTodo") if row["progressId"] == "heel-fit"][-1]
+    assert row.get("pointerId") == "pointer-read-source" and row.get("pointerStale") is True
+    assert any(check["checkId"] == "check-read-source" and check["status"] == "open"
+               for check in row["harnessChecks"])
+
+
+def test_next_action_and_source(stage, tmp_path):
+    project = tmp_path / "Project"
+    project.mkdir()
+    gateway = _gateway(tmp_path)
+    binding = project_native_binding(str(project))
+    job = _add_suggestion(gateway, project, binding)
+    messages = _request_after_handoff(gateway, project, binding, stage)
+    _assert_suggestion(messages, project, job)
 
 
 def _assert_suggestion(messages, project, job):
@@ -175,7 +459,60 @@ def _assert_suggestion(messages, project, job):
                    "projectPath": str(project), "avatarPath": "Avatar/Dial", "jobId": job}} for row in rows)
 
 
-@pytest.mark.parametrize("stage", ["after-compaction", "after-cold-start"])
+def test_outstanding_job(evidence):
+    jobs = _rows(evidence.messages, "Host async job receipts (status data):\n")
+    job, = [row for row in jobs if row["jobId"] == JOB_ID]
+    assert (job["sourceCallId"], job["producer"], job["status"]) == ("build-call", BUILD_TEST, "unconfirmed")
+    assert job["query"] == {"tool": BUILD_READER, "arguments": {"projectPath": evidence.project, "jobId": JOB_ID}}
+
+
+def test_investigation_focus(evidence):
+    required = [FOCUS[key] for key in ("currentQuestion", "desired", "observed")]
+    required.extend(FOCUS["deliveryRefs"])
+    required.extend(FOCUS["lastAttempt"][k] for k in ("actionRef", "expected", "effect"))
+    missing = [fact for fact in required if not any(fact in text for text in evidence.messages)]
+    assert not missing, f"Missing investigation evidence: {missing}"
+
+
+def test_runtime_milestone(evidence):
+    source = _runtime_readback()
+    facts = [fact for row in _slots(evidence, "activeTodo") for fact in row.get("milestones", [])]
+    assert any(fact["target"] == FACE["target"] and fact["capability"] == "face_tracking"
+               and fact["status"] == "completed" and fact["receiptId"] == source["actionId"]
+               and fact["observedAt"] == source["harnessObservedAt"] and fact["source"] == RUNTIME_READ for fact in facts)
+
+
+def test_unrestored_trial(evidence):
+    assert any(CHECKPOINT in line and "probe-heel-material" in line and "Assets/Layer.mat" in line
+               and ('"failed":true' in line or "trial_rollback_required" in line)
+               for text in evidence.messages for line in text.replace(": ", ":").splitlines()), CHECKPOINT
+
+
+def test_interrupted_operation(evidence):
+    assert any(row["id"] == "recovery-buckle-clip" and row["status"] == "applying"
+               and row["targetTool"] == "vrcforge_write_animation_curve" and row["sameSession"]
+               and "Assets/Buckle.anim" in row.get("unverifiedTargets", [])
+               for row in _slots(evidence, "projectRecoveries"))
+
+
+def test_pending_approval(evidence):
+    assert any(row["approvalId"] == evidence.approval and row["tool"] == "vrcforge_set_material_shader"
+               and row["status"] == "awaiting_user_decision" for row in _slots(evidence, "pendingApprovals"))
+
+
+def test_accepted_user_constraint(evidence):
+    assert any(evidence.answered in text and "Keep the original ivory enamel." in text for text in evidence.messages)
+
+
+def test_latest_runtime_invalidation(evidence):
+    lines = [line for text in evidence.messages for line in text.splitlines()
+             if line.startswith("Confirmed capability state (data")]
+    rows = [row for line in lines for row in json.loads(line.split(": ", 1)[1]) if row["target"] == "Avatar/Spare"]
+    assert [(row["receiptId"], row["status"], row["capability"]) for row in rows] == [
+        ("spare-ft-removed", "invalidated", "face_tracking"),
+    ]
+
+
 def test_compaction_with_both_milestone_and_next_action(stage, tmp_path):
     project = tmp_path / "Project"
     project.mkdir()

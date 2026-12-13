@@ -1,4 +1,5 @@
 from backend.context.knowledge import todo_knowledge_focus
+from backend.tasks.todo_gates import project_lean_active_todo
 from tests.test_native_runtime_gateway import setup_gateway
 
 
@@ -94,3 +95,73 @@ def test_investigation_history_resolves_artifact_from_attempt_delivery(tmp_path)
                            lookup_tool=lambda _: None, is_write_tool=lambda _: False)
     receipt, = records[0]["evidence"]["attempts"]
     assert receipt["evidenceRef"] == "returned" and receipt["deliveryRefs"] == [artifact]
+
+
+def test_lean_todo_observations_follow_scoped_write_and_restore_receipts(tmp_path):
+    from tests.test_outfit_trial_safety import SHAPES, _fit, _photo, _record, _restore, _write
+    from tests.test_todo_lean_and_readonly import SCOPE, _domain
+
+    domain = _fit(_domain(tmp_path))
+    _record(domain, _write("material"), _write("shape", SHAPES, checkpoint="cp2"), _photo("failed-photo"))
+
+    def current(session=SCOPE["sessionId"], project=SCOPE["projectRoot"]):
+        return project_lean_active_todo(_domain(tmp_path).scoped_todos(session, project))
+
+    assert current(session="other-session") == current(project="other-project") == []
+    trial = current()[0]["pendingTrial"]
+    assert (trial["actionId"], trial["checkpointId"], trial["failed"]) == ("shape", "cp2", True)
+    assert (trial["observationRef"], trial["observationReceipt"]) == ("failed-photo", "turn:frame-2")
+    earlier, = trial["earlierWrites"]
+    assert (earlier["actionId"], earlier["materialAssetPath"], earlier["checkpointId"]) == (
+        "material", "Assets/Layer.mat", "cp1",
+    )
+    _restore(domain, "unrelated-checkpoint")
+    assert current()[0]["pendingTrial"] == trial
+    _restore(domain, "cp2")
+    remaining = current()[0]["pendingTrial"]
+    assert remaining["actionId"] == "material" and "earlierWrites" not in remaining
+    _restore(domain, "cp1")
+    assert "pendingTrial" not in current()[0]
+
+
+def test_pending_trial_points_back_to_earlier_writes_beyond_the_request_limit(tmp_path):
+    from tests.test_outfit_trial_safety import _fit, _photo, _record, _write
+    from tests.test_todo_lean_and_readonly import SCOPE, _domain
+
+    domain = _fit(_domain(tmp_path))
+    writes = [_write(f"material-{index}", checkpoint=f"cp-{index}") for index in range(6)]
+    _record(domain, *writes, _photo("last-photo"))
+    stored = domain.find("fit", SCOPE)
+    view, = project_lean_active_todo([stored])
+    trial = view["pendingTrial"]
+    assert trial["actionId"] == "material-5"
+    assert [write["actionId"] for write in trial["earlierWrites"]] == ["material-2", "material-3", "material-4"]
+    assert trial["earlierWriteCount"] == len(stored["pendingTrial"]["earlierWrites"]) == 5
+
+
+def test_active_investigation_bounds_text_and_keeps_scoped_ledger_for_detail(tmp_path):
+    from backend.tasks.progress import ProgressEvidence
+    from tests.test_outfit_trial_safety import _fit
+    from tests.test_todo_lean_and_readonly import SCOPE, _domain
+
+    domain = _fit(_domain(tmp_path))
+    refs = ["frame-" + str(i) for i in range(8)]
+    observed = "The surface intersects the heel. " * 30
+    oversized = "capture-" + "a" * 400
+    data = {"observed": observed, "currentQuestion": "Check clearance", "deliveryRefs": refs,
+            "lastAttempt": {"actionRef": oversized, "deliveryRefs": [*refs, oversized]}}
+    domain.update("fit", {**SCOPE, "investigation": data}, ProgressEvidence())
+    row, = _domain(tmp_path).scoped_todos(SCOPE["sessionId"], SCOPE["projectRoot"])
+    view, = project_lean_active_todo([row])
+    focus = view["investigation"]
+    assert view["progressId"] == "fit" and row["investigation"] == data
+    assert focus["observed"] == observed[:199] + "…"
+    assert focus["deliveryRefs"] == [refs[0], *refs[-3:]] and focus["refTotals"]["deliveryRefs"] == len(refs)
+    assert focus["lastAttempt"] == {"actionRef": oversized[:199] + "…", "deliveryRefs": refs[:4],
+                                     "deliveryRefTotal": len(refs) + 1}
+
+    domain.update("fit", {**SCOPE, "investigation": {"observed": "New readback"}}, ProgressEvidence())
+    updated = domain.find("fit", SCOPE)
+    assert project_lean_active_todo([updated])[0]["investigation"] == {"observed": "New readback"}
+    domain.update("fit", {**SCOPE, "status": "completed"}, ProgressEvidence())
+    assert "investigation" not in project_lean_active_todo([domain.find("fit", SCOPE)])[0]

@@ -9,7 +9,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from agent_progress_evidence import accepted_receipt, step_refs
 from backend.common.values import ensure_dict
-from backend.tasks.asset_trials import require_retained
+from backend.tasks.asset_trials import investigation_observations, require_retained
 from backend.context.engram_graph import IMPACT_TOOL
 from backend.tasks.todo_milestones import latest_facts, open_subtasks
 from backend.tasks.todo_regional_geometry import (
@@ -266,6 +266,8 @@ def project_lean_active_todo(
     for item in items:
         view = {key: item[key] for key in ("progressId", "title", "status") if key in item}
         status = item.get("status")
+        if status in UNCHECKED_TODO_STATUSES:
+            view.update(investigation_observations(item, active=status in ACTIVE_STATUSES))
         checks = _checks(item)
         pointer = item.get("pointerId")
         if pointer and status in (*ACTIVE_STATUSES, "pending", "blocked"):

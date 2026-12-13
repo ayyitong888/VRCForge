@@ -483,7 +483,7 @@ def todo_knowledge_focus(latest_feedback, active_todo, steps, human_input):
             ]
         if view:
             current_questions.append(view)
-            # The SDK already receives the full investigation on this exact activeTodo snapshot.
+            # The activeTodo slot carries the comparison for this work item.
             context.setdefault("workItemRefs", []).append(
                 {key: row[key] for key in ("progressId", "instanceId", "updatedAt") if row.get(key)}
             )

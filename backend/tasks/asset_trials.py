@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import ntpath
 
+from agent_investigation_context import investigation_focus
 from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime
 from backend.tasks.todo_wardrobe_evidence import has_verified_capture, named_paths, rows
 from backend.tools.contracts import AgentGatewayError
+from credential_redaction import redact_credential_text
 
 
 MATERIAL = "vrcforge_set_material_shader"
@@ -93,6 +95,40 @@ def _probe(row):
 
 def _members(trial):
     return [*trial.get("earlierWrites", []), trial]
+
+
+def _trial_write_view(write):
+    # The owning progressId resolves the full write and any omitted target paths.
+    def excerpt(text):
+        text = redact_credential_text(text)
+        return text if len(text) <= 200 else text[:199] + "…"
+
+    view = {key: excerpt(write[key]) for key in (
+        "actionId", "tool", "checkpointId", "materialAssetPath", "clipPath", "avatarPath",
+        "observedAt", "observationReceipt", "observationRef",
+    ) if isinstance(write.get(key), str) and write[key]}
+    if isinstance(write.get("failed"), bool):
+        view["failed"] = write["failed"]
+    if targets := ensure_list(write.get("targets")):
+        view["targets"] = [excerpt(path) for path in targets[:4] if isinstance(path, str)]
+        if len(targets) > 4:
+            view["targetCount"] = len(targets)
+    return view
+
+
+def investigation_observations(item, *, active):
+    """Read the current comparison and outstanding writes from their scoped TODO."""
+    view = {}
+    if active and (focus := investigation_focus(item.get("investigation"), bound_references=True)):
+        view["investigation"] = focus
+    if trial := ensure_dict(item.get("pendingTrial")):
+        current = _trial_write_view(trial)
+        if earlier := ensure_list(trial.get("earlierWrites")):
+            current["earlierWrites"] = [_trial_write_view(write) for write in earlier[-3:]]
+            if len(earlier) > 3:
+                current["earlierWriteCount"] = len(earlier)
+        view["pendingTrial"] = current
+    return view
 
 
 def _camera_views(data):

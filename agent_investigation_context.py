@@ -37,30 +37,35 @@ def todo_investigation(value: Mapping[str, Any]) -> dict[str, Any] | None:
     return summary or None
 
 
-def compact_investigation(value):
+def compact_investigation(value, *, bound_references=False):
     """Keep the current difference and attempt alongside exact owner references."""
     if not isinstance(value, dict):
         return {}
 
     def excerpt(text):
+        if bound_references:
+            text = redact_credential_text(text)
         return text if len(text) <= 200 else text[:199] + "…"
 
+    reference = excerpt if bound_references else str
     view = {key: excerpt(value[key]) for key in INVESTIGATION_TEXT_FIELDS if value.get(key)}
     for key in ("targetRefs", "feedbackRefs", "deliveryRefs"):
         if refs := value.get(key):
             # Retain the original anchor and the latest references. activeTodo owns the full list.
-            view[key] = refs if len(refs) <= 4 else [refs[0], *refs[-3:]]
+            view[key] = [reference(ref) for ref in (refs if len(refs) <= 4 else [refs[0], *refs[-3:]])]
             if len(refs) > len(view[key]):
                 view.setdefault("refTotals", {})[key] = len(refs)
     if remaining := value.get("remaining"):
         view["remaining"] = [excerpt(item) for item in remaining[:3]]
     if attempt := value.get("lastAttempt"):
         view["lastAttempt"] = {
-            key: attempt[key] if key == "actionRef" else excerpt(attempt[key])
+            key: reference(attempt[key]) if key == "actionRef" else excerpt(attempt[key])
             for key in ATTEMPT_FIELDS if attempt.get(key)
         }
         if refs := attempt.get("deliveryRefs"):
-            view["lastAttempt"]["deliveryRefs"] = refs[:4]
+            view["lastAttempt"]["deliveryRefs"] = [reference(ref) for ref in refs[:4]]
+            if bound_references and len(refs) > 4:
+                view["lastAttempt"]["deliveryRefTotal"] = len(refs)
     return view
 
 
@@ -72,9 +77,9 @@ def feedback_source(text: str, **source_ids: str) -> dict:
     return {**source_ids, "text": quote[:600], **({"truncated": True} if len(quote) > 600 else {})}
 
 
-def investigation_focus(summary):
+def investigation_focus(summary, *, bound_references=False):
     """Bound the current comparison and keep the references behind its reported effect."""
-    compact = compact_investigation(summary)
+    compact = compact_investigation(summary, bound_references=bound_references)
     return {key: compact[key] for key in ("targetRefs", "avatarPath", "currentQuestion", "desired", "observed",
                                            "lastAttempt", "feedbackRefs", "deliveryRefs", "refTotals") if key in compact}
 
