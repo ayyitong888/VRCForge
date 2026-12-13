@@ -277,6 +277,11 @@ def prepare_capture_screenshot_request(arguments: dict[str, Any], preview: Any) 
     output_path = _vision_capture_output_path("vision_capture.png")
     call = _scene_view_capture_call(request, output_path, angle=angle)
     prepared_base = _prepared_capture_base(request)
+    if call.get("setRotation") is False and call["avatarPath"].strip().strip("/\\"):
+        # Freeze the resolved framing in the approval so execution recomputes
+        # the same call and older approvals retain their original view.
+        prepared_base["framing"] = call["captureScope"]
+        call["setRotation"] = True
     if execution_target is not None:
         prepared_base["executionTarget"] = execution_target
     if request.camera_mode != "free":

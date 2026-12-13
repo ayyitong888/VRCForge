@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from approved_unity_execution import current_approved_unity_execution
 from backend.application.capture import request_supervised_vision_capture
 from backend.transport.http.vision import build_vision_http_router
 from backend.unity import capture, shaders
@@ -100,8 +101,49 @@ def test_app_capture_original_local_request_replay(app_capture_client):
     assert Path(replay_path).read_bytes() == raw
 
 
+@pytest.mark.parametrize("options, size, mode", [
+    ({}, (960, 960), "auto"),
+    ({"cameraMode": "framed", "captureMode": "game_view", "width": 1280, "height": 720},
+     (1280, 720), "game_view"),
+])
+def test_app_default_avatar_capture_uses_the_approved_target_framing(
+    app_capture_client, tmp_path, monkeypatch, options, size, mode,
+):
+    client, gateway = app_capture_client
+    project = tmp_path / "Project"
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (project / folder).mkdir(parents=True)
+    target = "Nested/Fixture Character"
+    dispatched = []
+
+    def core_peer(settings, tool, arguments, *, preserve_tool_error):
+        assert settings.unity_project_path == str(project)
+        current_approved_unity_execution().claim(tool, arguments, str(project)).complete()
+        dispatched.append((tool, arguments))
+        return backend_values.McpResult(exit_code=1, stdout="", stderr="", payload={"data": {
+            "ok": False, "status": "failed", "error": "offline fixture", "mutationStarted": False, "committed": False,
+        }})
+
+    monkeypatch.setattr(capture, "load_dashboard_settings",
+                        lambda request: SimpleNamespace(unity_project_path=request.project_path))
+    monkeypatch.setattr(capture, "invoke_unity_mcp", core_peer)
+    prepared = _capture_approval(client, gateway, {"projectPath": str(project), "avatarPath": target, **options})
+    assert not dispatched
+    approval_id, = gateway._approvals
+    gateway.approval_transactions.approve(approval_id, expected_project_root=str(project))
+    result = gateway.approval_transactions.apply_approved({"approval_id": approval_id, "expected_project_root": str(project)})
+    assert dispatched == [prepared_call(prepared)], result
+    tool, arguments = dispatched[0]
+    assert tool == "vrc_capture_scene_view"
+    assert arguments["cameraMode"] == "framed" and arguments["captureMode"] == mode
+    assert arguments["avatarPath"] == target and arguments["captureScope"] == "avatar"
+    assert arguments["setRotation"] is True and arguments["restoreView"] is True
+    assert (arguments["width"], arguments["height"]) == size
+
+
 @pytest.mark.parametrize("payload, expected", [
-    ({}, {"captureScope": "avatar", "cameraMode": "framed"}),
+    ({}, {"captureScope": "avatar", "cameraMode": "framed", "setRotation": False}),
+    ({"avatarPath": "  "}, {"captureScope": "avatar", "setRotation": False}),
     ({"captureScope": "face", "pitch": -12, "yaw": 4, "roll": 3},
      {"captureScope": "face", "pitch": -12, "yaw": 4, "roll": 3}),
     ({"cameraMode": "free", "cameraPosition": {"x": 1, "y": 2, "z": 3},
