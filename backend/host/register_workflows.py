@@ -92,6 +92,7 @@ def register_avatar_workflows(
     registry.register_tool(
         "vrcforge_scan_blendshape_drivers",
         "When to use: record nonzero weights in Edit Mode and repeat the same avatar and filters in Play Mode for actual weights and live clip bindings. "
+        "Follow nextFxClipOffset as fxClipOffset with unchanged filters until null. Only continuous readable pages from zero complete a scan. "
         "Reports FX, Merge Animator, MA Shape Changer and Sync, and Avatar Optimizer mesh removal as separate authored facts. "
         "When NOT to use: do not assume authored drivers are evaluating live, switch wardrobe settings, or edit assets. "
         "Negative example: an inactive Shape Changer's authored Delete is not a live deletion.",
@@ -326,7 +327,7 @@ def register_avatar_workflows(
     registry.register_tool("vrcforge_capture_status", "Read current Play Mode / Gesture Manager capture status.", "read/debug", lambda params: shader_vision_protection.read_vision_capture_status(VisionCaptureStatusRequest(**params)), write=False)
     registry.register_tool(
         "vrcforge_gesture_manager_status",
-        "When to use: read the connected Gesture Manager Play Mode avatar, its bounded recursive menu tree, expression-parameter asset identity, and selected runtime parameters; use parameterNames or parameterPrefix before includeParameters to keep context focused. When NOT to use: do not call it outside a Unity project, to persist Animator/menu/assets, or request every parameter when a narrow selection answers the question. Negative example: do not use it to guess whether an unopened Gesture Manager package is installed.",
+        "When to use: inspect Gesture Manager in Edit or Play Mode. sceneManagerCount and enabledManagerCount cover the scene, while detected and managerCount are filtered by avatarPath. bindingState and targetManagerCount show whether the requested avatar is connected. Generic Play does not establish this binding. Read the connected avatar, its bounded recursive menu tree, expression-parameter asset identity, and selected runtime parameters; use parameterNames or parameterPrefix before includeParameters to keep context focused. When NOT to use: do not call it outside a Unity project, to persist Animator/menu/assets, or request every parameter when a narrow selection answers the question. Negative example: do not use it to guess whether an unopened Gesture Manager package is installed.",
         "read/debug",
         gesture_manager_status_sync,
         write=False,

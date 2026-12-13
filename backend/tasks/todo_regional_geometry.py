@@ -79,5 +79,6 @@ def covered_limb_fit_readback(result):
 def deformation_allows_completion(receipt):
     result = receipt["result"]
     requested = receipt["arguments"].get("boneRegion")
-    return (regional_measurement_count(result) > 0
-            and (requested is None or requested == result["boneRegion"]))
+    return requested is None or (
+        requested == result.get("boneRegion") and regional_measurement_count(result) > 0
+    )

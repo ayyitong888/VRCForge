@@ -15,16 +15,17 @@ from backend.compaction.completion_facts import RUNTIME_READ, confirmed_mileston
 from backend.tasks import asset_trials, questions as question_tasks
 from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
 from backend.tasks.todo_gates import (
-    ACTIVE_STATUSES, UNCHECKED_TODO_STATUSES, is_evidence_observation, receipt_avatar_path,
+    ACTIVE_STATUSES, UNCHECKED_TODO_STATUSES, is_evidence_observation,
 )
-from backend.tasks.todo_pointer import WARDROBE_POINTER_ID, WARDROBE_SCAN_TOOL, pointer_stale, todo_pointer_read_call
-from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, wardrobe_effect_groups
+from backend.tasks.todo_pointer import (
+    WARDROBE_POINTER_ID, WARDROBE_SCAN_TOOL, todo_avatar_path, todo_pointer_read_call,
+)
+from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, receipt_avatar_path
 from backend.tools.avatar_arguments import AVATAR_ARGUMENTS, AVATAR_PATH, avatar_path_argument
 from backend.tools.contracts import resolve_catalog_tool
 from credential_redaction import redact_credential_text
 
 
-_CODE = "todo_pointer_read_required"
 _RECEIPT_ARGUMENTS = (
     "rendererPath", "gameObjectPath", "game_object_path",
     "objectPath", "targetPath", "outfitPath", "outfit_path", "animatorRootPath",
@@ -42,85 +43,17 @@ def _shape_changer(value):
     return "shapechanger" in "".join(value.lower().replace("_", " ").split())
 
 
-def _observed_wardrobes(steps, avatar):
-    for step in reversed(steps):
-        if step.get("tool") != "vrcforge_scan_wardrobe" or step.get("status") != "executed":
-            continue
-        result = ensure_dict(step.get("result"))
-        if result.get("ok") is not False and receipt_avatar_path({"arguments": ensure_dict(step.get("harnessArguments")), "result": result}) == avatar:
-            return [row for row in map(ensure_dict, ensure_list(result.get("wardrobes")))
-                    if len(ensure_list(row.get("outfits"))) > 1]
-    return []
-
-
-def _bound_wardrobes(progress, session_id, project_root, avatar):
-    items = progress.scoped_todos(session_id, project_root)
-    bound = {}
-    for item in items:
-        if item.get("status") in {"completed", "cancelled", "deleted"}:
-            continue
-        for check in ensure_list(item.get("harnessChecks")):
-            if (check.get("requiredEvidenceKind") == "wardrobe_roundtrip_readback"
-                    and (check.get("avatarPath") or "").strip("/") == avatar):
-                parameter = check.get("wardrobeParameter", "")
-                bound[parameter] = {"parameterName": parameter, "parameterDefault": check.get("wardrobeDefault")}
-    return list(bound.values())
-
-
-def _wardrobe_check(check, source):
-    parameter = source.get("parameterName")
-    if not isinstance(parameter, str) or not parameter:
-        return check
-    default = source.get("wardrobeDefaultValue", source.get("parameterDefault"))
-    return {**check, "checkId": f"{check['checkId']}:{parameter}", "wardrobeParameter": parameter,
-            **({"wardrobeDefault": default} if type(default) in (int, float) else {})}
-
-
-def attach_write_checks(progress, session_id, project_root, receipt, steps=()):
+def _bind_wardrobe_target(progress, session_id, project_root, receipt, native_turn):
     if not (session_id and project_root and receipt and receipt["kind"] == "write"):
         return
-    tool, arguments, result = receipt["tool"], receipt["arguments"], receipt["result"]
-    if result.get("ok") is False or result.get("error"):
+    if receipt["tool"] != "vrcforge_add_wardrobe_outfit" and not (
+        receipt["tool"] == "vrcforge_add_outfit" and receipt["arguments"].get("manageWardrobe") is True
+    ):
         return
     avatar = receipt_avatar_path(receipt)
-    wardrobe = tool == "vrcforge_add_wardrobe_outfit" or tool == "vrcforge_add_outfit" and arguments.get("manageWardrobe") is True
-    driver = str(result.get("componentType") or arguments.get("componentType") or "")
-    if tool not in _WARDROBE_RELEVANT_WRITES and not (tool == _MA_COMPONENT_WRITE and _shape_changer(driver)):
+    if not avatar or receipt["result"].get("ok") is False or receipt["result"].get("error"):
         return
-    wardrobes = [result] if wardrobe else _observed_wardrobes(steps, avatar) if avatar else []
-    direct = tool in (asset_trials.CURVE, asset_trials.SHAPES)
-    if direct and avatar and not wardrobes:
-        wardrobes = _bound_wardrobes(progress, session_id, project_root, avatar)
-    checks = []
-    if tool == asset_trials.SHAPES:
-        paths = dict.fromkeys(row["rendererPath"] for row in map(ensure_dict, ensure_list(result.get("appliedAdjustments")))
-                              if isinstance(row.get("rendererPath"), str) and row["rendererPath"])
-        for path in paths:
-            checks.append({"checkId": f"post_write_readback@{path}", "origin": "harness", "category": "readback",
-                           "requiredEvidenceKind": "post_write_readback", "status": "open", "rendererPath": path,
-                           **({"avatarPath": avatar} if avatar else {}), "writeRef": receipt["id"],
-                           "summaryOneLine": f"独立读回 {path} 的形态键，核对写入结果。"})
-    if avatar and wardrobes:
-        template = {"checkId": f"wardrobe_roundtrip_readback@{avatar}", "origin": "harness", "category": "visual_review",
-                    "requiredEvidenceKind": "wardrobe_roundtrip_readback", "status": "open", "avatarPath": avatar,
-                    "summaryOneLine": "多衣柜往返隔离核对：切回 Original 与邻套再切回并读回或观察，确认素体无残留全局 Shrink"}
-        groups = list(wardrobe_effect_groups(receipt, avatar)) if direct else []
-        for row in wardrobes:
-            base = _wardrobe_check(template, row)
-            if not direct:
-                checks.append(base)
-                continue
-            clips = {item.get("clipPath") for item in row.get("outfits", ()) if item.get("clipPath")}
-            for clip, effects in groups:
-                if not effects or clip and clips and clip not in clips:
-                    continue
-                check = {**base, "wardrobeEffects": [{"key": list(k), "value": v} for k, v in effects.items()]}
-                if clip:
-                    check.update(wardrobeClipPath=clip, checkId=f"{base['checkId']}:{clip}")
-                check["summaryOneLine"] += " 写后重扫衣柜，默认→目标→切走→切回，核对显隐和目标键值。"
-                checks.append(check)
-    if checks and progress.attach_harness_checks(session_id, project_root, checks):
-        progress.publish(session_id, project_root)
+    progress.note_wardrobe_target(session_id, project_root, avatar, native_turn.compaction_epoch() if native_turn else 0)
 
 
 def _settle_trial(progress, session_id, project_root, step, receipt):
@@ -135,10 +68,10 @@ def _settle_trial(progress, session_id, project_root, step, receipt):
                                                             asset_trials.receipt_warning(facts)]}
 
 
-def attach_resumed_write_checks(progress, session_id, project_root, step, arguments, steps):
+def after_resumed_write(progress, session_id, project_root, step, arguments):
     receipt = accepted_receipt(step["tool"], "write", step["actionId"], arguments,
                                step["result"], step["outcome"], status="applied")
-    attach_write_checks(progress, session_id, project_root, receipt, steps)
+    _bind_wardrobe_target(progress, session_id, project_root, receipt, None)
     _settle_trial(progress, session_id, project_root, step, receipt)
 
 
@@ -228,44 +161,33 @@ def check_pre_write_pointer_gate(
 ):
     if not session_id or not (kind == "write" or definition and definition.write):
         return None
-    active = progress.active_harness_pointer(session_id, project_root)
-    if not active:
+    args = arguments or {}
+    if tool not in _WARDROBE_RELEVANT_WRITES and tool != "vrcforge_gesture_manager_set_parameter" and not (
+        tool == _MA_COMPONENT_WRITE and _shape_changer(str(args.get("componentType") or ""))
+    ):
         return None
-    call = todo_pointer_read_call(active)
-    mismatch = {}
-    if active["pointerId"] == WARDROBE_POINTER_ID:
-        args = arguments or {}
-        if tool not in _WARDROBE_RELEVANT_WRITES and tool != "vrcforge_gesture_manager_set_parameter" and not (
-            tool == _MA_COMPONENT_WRITE and _shape_changer(str(args.get("componentType") or ""))
-        ):
-            return None
-        # For saved presets avatar_path still binds context, not the override.
-        target = avatar_path_argument(
-            {key: value for key, value in args.items() if key != "avatar_path"}
-            if tool == "vrcforge_apply_tuning_preset" else args
-        )
-        todo_avatar = call["arguments"][AVATAR_PATH] if call else ""
-        if target and todo_avatar and target != todo_avatar:
-            mismatch = {"writeAvatarPath": target, "todoAvatarPath": todo_avatar}
-    if mismatch:
-        code = "todo_avatar_target_mismatch"
-        summary = (
-            f"Write targets Avatar {mismatch['writeAvatarPath']}; "
-            f"the current TODO checks Avatar {mismatch['todoAvatarPath']}."
-        )
-        if full_permission:
-            return {"warning": {"code": code, "summary": summary, "progressId": active["progressId"], **mismatch}}
-    elif not pointer_stale(active, native_turn.compaction_epoch()):
+    # For saved presets avatar_path binds context, not the override.
+    target = avatar_path_argument(
+        {key: value for key, value in args.items() if key != "avatar_path"}
+        if tool == "vrcforge_apply_tuning_preset" else args
+    )
+    if not target:
         return None
-    elif call:
-        code = _CODE
-        command = f"{call['tool']}({json.dumps(call['arguments'], ensure_ascii=False, separators=(',', ':'))})"
-        summary = f"Read the TODO pointer before writing: {command}"
-    else:
-        code = _CODE
-        summary = f"TODO pointer {active['pointerId']} has no read call. Update its harness binding."
+    active_items = [item for item in progress.scoped_todos(session_id, project_root)
+                    if item.get("status") in ACTIVE_STATUSES]
+    if len(active_items) != 1 or active_items[0].get("pointerId") != WARDROBE_POINTER_ID:
+        return None
+    active = active_items[0]
+    todo_avatar = todo_avatar_path(active)
+    if not todo_avatar or target == todo_avatar:
+        return None
+    mismatch = {"writeAvatarPath": target, "todoAvatarPath": todo_avatar}
+    code = "todo_avatar_target_mismatch"
+    summary = f"Write targets Avatar {target}; the current TODO checks Avatar {todo_avatar}."
+    if full_permission:
+        return {"warning": {"code": code, "summary": summary, "progressId": active["progressId"], **mismatch}}
     result = {"code": code, "summary": summary, "progressId": active["progressId"], **mismatch,
-              "pointerId": active["pointerId"], "pointerReadCall": call,
+              "pointerId": active["pointerId"], "pointerReadCall": todo_pointer_read_call(active),
               "mutationStarted": False, "toolRoutingStarted": False}
     outcome = {"status": "not_executed", "summary": summary, "reason": code,
                "error": {"code": code, "message": summary, "retryable": True},
@@ -339,7 +261,7 @@ def attach_install_history(step_payload, loop_step, progress, native_turn, sessi
         step_payload["outcome"] = loop_step["outcome"] = outcome
 
 
-def pre_write_pointer_decision(*args, steps=(), **kwargs):
+def pre_write_pointer_decision(*args, **kwargs):
     decision = check_pre_write_pointer_gate(*args, **kwargs)
     if decision and (warning := decision.get("warning")):
         return None, warning
@@ -373,12 +295,12 @@ def retain_evidence_step(step, arguments, observed_at):
 
 
 def after_tool_result(progress, native_turn, session_id, project_root, step, receipt, arguments, observed_at, todo_items,
-                      *, requested_arguments, steps=()):
+                      *, requested_arguments):
     retain_evidence_step(step, arguments, observed_at)
     if receipt and receipt["tool"] == RUNTIME_READ:
         receipt["milestones"] = extract_receipt_facts([{**step, "receiptId": receipt["id"]}])
     _settle_trial(progress, session_id, project_root, step, receipt)
-    attach_write_checks(progress, session_id, project_root, receipt, steps)
+    _bind_wardrobe_target(progress, session_id, project_root, receipt, native_turn)
     if not (session_id and receipt and receipt["kind"] in {"read", "skill"}
             and receipt["result"].get("ok") is not False
             and receipt["outcome"].get("status") in {"ok", "done"}):

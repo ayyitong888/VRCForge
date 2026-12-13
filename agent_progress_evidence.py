@@ -3,6 +3,9 @@
 from collections.abc import Mapping
 from typing import Any
 
+from agent_tool_result_contract import paged_observation_status
+from backend.tasks.driver_scan_evidence import DRIVER_SCAN, record_driver_page
+
 
 def investigation_refs(investigation):
     attempt = investigation.get("lastAttempt") or {}
@@ -93,7 +96,10 @@ def accepted_receipt(
             return None
     elif kind in {"read", "skill"}:
         outcome_status = str(outcome.get("status") or "").strip().casefold()
-        if outcome_status not in {"", "done", "ok", "partial"}:
+        if outcome_status == "truncated":
+            if not (result := paged_observation_status(arguments, result)):
+                return None
+        elif outcome_status not in {"", "done", "ok", "partial"}:
             return None
     else:
         return None
@@ -105,15 +111,32 @@ def accepted_receipt(
     return receipt
 
 
-def scoped_completion_receipts(receipts, progress_id):
-    return [receipt for receipt in receipts
-            if not receipt.get("reviewedTodoIds") or progress_id in receipt["reviewedTodoIds"]]
+def _matches_selector(check, receipt):
+    if receipt.get("outcome", {}).get("status") == "truncated" and "status" not in check["result"]:
+        return False
+    return (check["tool"] in receipt.get("completionTools", (receipt["tool"],))
+            and _contains(receipt["arguments"], check["arguments"])
+            and _contains(receipt["result"], check["result"]))
+
+
+def selects_receipt(check, receipt):
+    if "subtaskId" in check:
+        return any(fact.get("receiptId") == receipt["id"] and fact.get("target") == check["target"]
+                   and fact.get("capability") == check["capability"] for fact in receipt.get("milestones", ()))
+    if receipt["tool"] == DRIVER_SCAN:
+        # A continuation cannot satisfy the aggregate result until all pages have been joined.
+        return (check["tool"] in receipt.get("completionTools", (DRIVER_SCAN,))
+                and _contains(receipt["arguments"], {k: v for k, v in check["arguments"].items() if k != "fxClipOffset"})
+                and _contains(receipt["result"], {k: v for k, v in check["result"].items()
+                                                  if k in ("avatarPath", "scenePath", "observationMode", "clipPaths", "blendshapeNames")}))
+    return _matches_selector(check, receipt)
 
 
 def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],
                    receipts: list[dict[str, Any]], *, page_coverage: dict | None = None,
                    rechecked_questions: tuple[dict[str, str], ...] = ()) -> dict[str, str]:
-    del page_coverage
+    if page_coverage is None:
+        page_coverage = {}
     matched = dict(evidence)
     for index, check in enumerate(checks):
         key = str(index)
@@ -125,9 +148,13 @@ def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],
                     (check["arguments"].keys() | check["result"].keys())):
                 # An unlinked card cannot satisfy an unrelated TODO's bare pass selector.
                 continue
-            if (check["tool"] in receipt.get("completionTools", (receipt["tool"],))
-                    and _contains(receipt["arguments"], check["arguments"])
-                    and _contains(receipt["result"], check["result"])):
+            if receipt["tool"] == DRIVER_SCAN:
+                if (check["tool"] in receipt.get("completionTools", (DRIVER_SCAN,))
+                        and record_driver_page(receipt, check, page_coverage, key, _contains)):
+                    matched[key] = receipt["id"]
+                    break
+                continue
+            if _matches_selector(check, receipt):
                 matched[key] = receipt["id"]
                 break
             if (receipt.get("visualAcceptance") and rechecked_questions
@@ -193,6 +220,8 @@ def goal_acceptance_receipt(check: Mapping[str, Any], receipt: Mapping[str, Any]
     if kind == "subjective":
         return receipt.get("source") == "authenticated_question_answer" and result.get("resolution") == "pass"
     if kind == "readback":
+        if tool == DRIVER_SCAN:
+            return True
         if receipt.get("kind") == "write":
             return outcome.get("status") == "done" or result.get("status") == "done"
         return (tool.startswith(("vrcforge_get_", "vrcforge_read_"))

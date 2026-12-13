@@ -1,3 +1,4 @@
+use chrono::{TimeDelta, Utc};
 use serde_json::json;
 use std::{
     collections::HashSet,
@@ -15,6 +16,26 @@ use windows_capture::{
     },
     window::Window,
 };
+use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+
+// SystemRelativeTime is the compositor's QPC time in 100 ns units.
+fn frame_utc(frame: &Frame) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let rendered = frame.timestamp()?.Duration;
+    let mut frequency = 0;
+    let mut counter = 0;
+    // SAFETY: both calls write a single i64 into a live local.
+    unsafe {
+        if QueryPerformanceFrequency(&mut frequency) == 0
+            || QueryPerformanceCounter(&mut counter) == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    let now = Utc::now();
+    let ticks = i128::from(counter) * 10_000_000 / i128::from(frequency);
+    let age_ns = i64::try_from((ticks - i128::from(rendered)) * 100)?;
+    Ok((now - TimeDelta::nanoseconds(age_ns)).to_rfc3339())
+}
 
 #[derive(Clone)]
 struct CaptureFlags {
@@ -48,6 +69,7 @@ impl GraphicsCaptureApiHandler for OneShotCapture {
         if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 80_000_000 {
             return Err("captured frame dimensions are invalid or exceed the limit".into());
         }
+        let captured_at = frame_utc(frame)?;
         let mut frame_buffer = frame.buffer()?;
         let mut compact = Vec::new();
         let sample_color_count = {
@@ -65,6 +87,7 @@ impl GraphicsCaptureApiHandler for OneShotCapture {
             &self.flags.status,
             json!({
                 "ok": true,
+                "capturedAt": captured_at,
                 "captureBackend": "windows_graphics_capture",
                 "occlusionSafe": true,
                 "width": width,

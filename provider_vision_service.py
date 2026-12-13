@@ -14,7 +14,6 @@ from backend.providers.gateway import Gateway, gateway_args, anthropic_auth, goo
 
 import base64
 import binascii
-import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol, Sequence
 
@@ -23,38 +22,6 @@ from provider_endpoint_policy import custom_gemini_http_options, endpoint_for_pr
 from provider_protocol_runtime import execute_provider_protocol_negotiation
 
 
-VISION_CAPABLE_MODEL_MARKERS = (
-    "gpt-4o",
-    "gpt-4.1",
-    "gpt-4-turbo",
-    "gpt-5",
-    "chatgpt-4o",
-    "omni",
-    "vision",
-    "llava",
-    "gemini",
-    "claude",
-    "pixtral",
-    "internvl",
-    "minicpm-v",
-    "moondream",
-    "glm-4v",
-    "glm-4.5v",
-    "gemma-3",
-    "qwen-vl",
-    "qwen2-vl",
-    "qwen2.5-vl",
-    "qwen3-vl",
-    "kimi-vl",
-    "step-1v",
-    "yi-vision",
-    "phi-3-vision",
-    "phi-3.5-vision",
-    "llama-3.2-11b",
-    "llama-3.2-90b",
-    "llama-4",
-)
-VISION_CAPABLE_MODEL_RE = re.compile(r"(^|[-_/.])(o[134])([-_.]|$)|(^|[-_/.])vl([-_.]|$)")
 VISION_OUTPUT_BUDGET = 4096
 VISION_IMAGE_MAX_ITEMS = MAX_MESSAGE_FILE_ATTACHMENTS
 VISION_IMAGE_MAX_BYTES = 10 * 1024 * 1024
@@ -95,7 +62,6 @@ class ProviderVisionStatePorts:
 class ProviderVisionPolicyPorts:
     """Existing provider policy required by routing and SDK request shaping."""
 
-    normalize_provider_name: Callable[[str], str]
     provider_requires_api_key: Callable[[str], bool]
     provider_display_name: Callable[[str], str]
     validate_provider_api_key: Callable[[str], None]
@@ -165,10 +131,7 @@ class ProviderVisionService:
 
         main = self._state.main_config()
         if main.provider and main.model:
-            # Model-name capability hints are informational only.  The selected
-            # provider owns the authoritative answer: always send the image
-            # through its multimodal request channel and return any provider
-            # rejection as the bounded visual-action failure.
+            # The provider decides whether the selected model accepts images.
             if self._policy.provider_requires_api_key(main.provider) and main.gateway.mode != "none" and not main.api_key.strip():
                 return (
                     None,
@@ -243,21 +206,6 @@ class ProviderVisionService:
                 **route,
             }
         return {"status": "analyzed", "text": text, **route, "usage": usage}
-
-    def model_supports_vision(self, provider: str, model: str) -> bool:
-        """Return an informational name hint; routing never rejects unknown models."""
-
-        provider = self._policy.normalize_provider_name(provider)
-        model_id = str(model or "").strip().lower()
-        if provider in {"gemini", "vertexai"}:
-            return True
-        if provider == "anthropic":
-            return True
-        if provider == "deepseek":
-            return False
-        return any(marker in model_id for marker in VISION_CAPABLE_MODEL_MARKERS) or bool(
-            VISION_CAPABLE_MODEL_RE.search(model_id)
-        )
 
 
 def bounded_provider_error_text(exc: Exception, limit: int = 500) -> str:

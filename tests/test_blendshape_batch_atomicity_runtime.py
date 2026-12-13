@@ -21,7 +21,7 @@ def run_core(tmp_path, request, main):
     if revision:
         old = subprocess.check_output(['git', 'show', revision + ':Assets/VRCForge/Editor/BlendshapeApplier.cs'], cwd=ROOT, text=True, encoding='utf-8')
         source = source.replace('s=(ROOT/"Assets/VRCForge/Editor/BlendshapeApplier.cs").read_text(encoding="utf-8")', 's=' + repr(old))
-    source = source.replace('public int GetBlendShapeIndex(string s)=>0;', 'public int GetBlendShapeIndex(string s)=>s=="Missing"?-1:0;')
+    source = source.replace('public int GetBlendShapeIndex(string s)=>0;', 'public int GetBlendShapeIndex(string s)=>s=="Missing"?-1:s=="Blink"?1:0;')
     start = source.index('static int Main(){')
     end = source.index('\n"""', start)
     literal = json.dumps(request).replace('"', '""')
@@ -55,7 +55,12 @@ def test_public_stale_export_prevalidates_entire_core_batch(tmp_path, monkeypatc
     assert len(request['adjustments']) == 2
     run_core(tmp_path, request, '''var result=(VRCForgeToolResult)HandleCommand(request);
 if(result.ok || Target.weight!=100 || Target.gameObject.scene.isDirty)
- throw new Exception("late invalid row left partial mutation");''')
+ throw new Exception("late invalid row left partial mutation");
+var data=JObject.FromObject(result.payload);
+if((string)data["commitState"]!="not_started" ||
+   (string)data["adjustmentResults"][0]["verificationStatus"]!="not_attempted" ||
+   (string)data["adjustmentResults"][1]["verificationStatus"]!="failed")
+ throw new Exception(data.ToString());''')
 
 
 @pytest.mark.parametrize('fault', ['write', 'recovery', 'memory'])
@@ -112,3 +117,19 @@ Resources.items=new[]{first,new SkinnedMeshRenderer()};bool rejected=false;
 try{ResolveRenderer("Avatar","Avatar/Face");}catch(InvalidOperationException e){rejected=e.Message.Contains("found 2");}
 if(!rejected)throw new Exception("ambiguous renderer silently selected");return 0;}}
 ''')
+
+def test_batch_rechecks_earlier_key_after_last_write_and_reports_rollback(tmp_path):
+    # The fake renderer shares storage across two indices to model a later
+    # write changing an earlier value before the batch finishes.
+    run_core(tmp_path, {"adjustments": [
+        {"rendererPath": "Avatar/Face", "blendshapeName": "Smile", "targetWeight": 55},
+        {"rendererPath": "Avatar/Face", "blendshapeName": "Blink", "targetWeight": 70}]}, """
+var result=(VRCForgeToolResult)HandleCommand(request);
+if(result.ok)throw new Exception("stale first-key success");
+var data=JObject.FromObject(result.payload);
+var rows=(JArray)data["adjustmentResults"];
+if((string)data["commitState"]!="rolled_back" || rows.Count!=2 ||
+   (string)rows[0]["verificationStatus"]!="mismatch" || (string)rows[1]["verificationStatus"]!="verified" ||
+   (float)rows[0]["actualWeight"]!=70 || (float)rows[1]["actualWeight"]!=70 ||
+   rows.Any(row=>(float)row["currentWeight"]!=100))
+ throw new Exception(data.ToString());""")

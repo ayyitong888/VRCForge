@@ -957,6 +957,7 @@ namespace VRCForge.Editor
                     {
                         ["slotIndex"] = slot,
                         ["material"] = ReadAssetReference(material),
+                        ["renderMode"] = material == null ? null : ShaderMaterialScanner.RenderMode(material),
                         ["shader"] = ReadAssetReference(material != null ? material.shader : null),
                     });
                 }

@@ -235,7 +235,7 @@ def scan_shader_materials_sync(request: ShaderMaterialScanRequest) -> dict[str, 
                         full_index = None
                         break
                     full_index.append({key: material[key] for key in (
-                        "material_id", "material_name", "renderer_path", "shader_name",
+                        "material_id", "material_name", "renderer_path", "shader_name", "render_mode",
                         "material_id_ambiguous", "renderer_id_ambiguous",
                     ) if key in material})
                 material_capture_status = capture_material_scan_result({
@@ -247,7 +247,7 @@ def scan_shader_materials_sync(request: ShaderMaterialScanRequest) -> dict[str, 
                 index = []
                 for material in rows:
                     row = {key: material[key] for key in (
-                        "material_id", "material_name", "renderer_path", "shader_name",
+                        "material_id", "material_name", "renderer_path", "shader_name", "render_mode",
                         "material_id_ambiguous", "renderer_id_ambiguous",
                     ) if key in material}
                     # Keep the actual index inside the existing compact-result inline budget.

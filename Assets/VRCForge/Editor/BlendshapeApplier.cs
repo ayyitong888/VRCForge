@@ -38,44 +38,48 @@ namespace VRCForge.Editor
             var originals = new Dictionary<Tuple<SkinnedMeshRenderer, int>, float>();
             var sceneDirty = new Dictionary<UnityEngine.SceneManagement.Scene, bool>();
             var mutationStarted = false;
+            var adjustments = @params?["adjustments"] as JArray;
+            if (adjustments == null || adjustments.Count == 0)
+                return VRCForgeToolResult.Failed("Missing required parameter: adjustments");
+            var rows = adjustments.Select(entry => new BlendshapeChangeReceipt
+            {
+                rendererPath = ((entry as JObject)?["rendererPath"]?.ToString() ?? "").Trim(),
+                blendshapeName = ((entry as JObject)?["blendshapeName"]?.ToString() ?? "").Trim()
+            }).ToList();
+            var planned = new List<Tuple<SkinnedMeshRenderer, int>>();
+            var last = new Dictionary<Tuple<SkinnedMeshRenderer, int>, int>();
+            BlendshapeChangeReceipt active = null;
             try
             {
                 var avatarPath = (@params?["avatarPath"]?.ToString() ?? string.Empty).Trim();
-                var saveAssets = @params?["saveAssets"]?.Value<bool?>() ?? false;
-                var adjustments = @params?["adjustments"] as JArray;
-                if (adjustments == null || adjustments.Count == 0)
-                {
-                    return VRCForgeToolResult.Failed("Missing required parameter: adjustments");
-                }
-
-                var applied = new List<BlendshapeChangeReceipt>();
                 var touchedScenes = new HashSet<UnityEngine.SceneManagement.Scene>();
-                var planned = new List<Tuple<SkinnedMeshRenderer, int, string, string, float>>();
-                foreach (var entry in adjustments)
+                for (int i = 0; i < rows.Count; i++)
                 {
-                    var token = entry as JObject;
+                    active = rows[i];
+                    var token = adjustments[i] as JObject;
                     if (token == null)
                         throw new InvalidOperationException("Each adjustment must be an object.");
-                    var rendererPath = (token["rendererPath"]?.ToString() ?? string.Empty).Trim();
-                    var blendshapeName = (token["blendshapeName"]?.ToString() ?? string.Empty).Trim();
+                    var rendererPath = active.rendererPath;
+                    var blendshapeName = active.blendshapeName;
                     var targetWeight = token["targetWeight"]?.Value<float?>() ?? float.NaN;
                     if (string.IsNullOrWhiteSpace(rendererPath) || string.IsNullOrWhiteSpace(blendshapeName)
                         || float.IsNaN(targetWeight) || float.IsInfinity(targetWeight))
                     {
-                        return VRCForgeToolResult.Failed("Each adjustment requires rendererPath, blendshapeName, and targetWeight.");
+                        throw new InvalidOperationException("Each adjustment requires rendererPath, blendshapeName, and targetWeight.");
                     }
 
+                    active.targetWeight = Mathf.Clamp(targetWeight, 0f, 100f);
                     var renderer = ResolveRenderer(avatarPath, rendererPath);
                     var mesh = renderer.sharedMesh;
                     if (mesh == null)
                     {
-                        return VRCForgeToolResult.Failed($"Renderer '{rendererPath}' has no shared mesh.");
+                        throw new InvalidOperationException($"Renderer '{rendererPath}' has no shared mesh.");
                     }
 
                     var blendshapeIndex = mesh.GetBlendShapeIndex(blendshapeName);
                     if (blendshapeIndex < 0)
                     {
-                        return VRCForgeToolResult.Failed($"Blendshape '{blendshapeName}' was not found on renderer '{rendererPath}'.");
+                        throw new InvalidOperationException($"Blendshape '{blendshapeName}' was not found on renderer '{rendererPath}'.");
                     }
 
                     var scene = renderer.gameObject.scene;
@@ -86,47 +90,51 @@ namespace VRCForge.Editor
                     var key = Tuple.Create(renderer, blendshapeIndex);
                     if (!originals.ContainsKey(key))
                         originals.Add(key, renderer.GetBlendShapeWeight(blendshapeIndex));
-                    planned.Add(Tuple.Create(renderer, blendshapeIndex, rendererPath, blendshapeName,
-                        Mathf.Clamp(targetWeight, 0f, 100f)));
+                    last[key] = i;
+                    planned.Add(key);
                 }
 
+                active = null;
                 recovery.Begin();
-                var journalChanges = new List<SceneMutationJournal.BlendshapeWeightChange>();
-                foreach (var change in planned)
+                for (int i = 0; i < planned.Count; i++)
                 {
-                    var renderer = change.Item1;
-                    var blendshapeIndex = change.Item2;
-                    var rendererPath = change.Item3;
-                    var blendshapeName = change.Item4;
-                    var clampedWeight = change.Item5;
-                    var previousWeight = renderer.GetBlendShapeWeight(blendshapeIndex);
+                    active = rows[i];
+                    var key = planned[i];
+                    var renderer = key.Item1;
+                    active.previousWeight = renderer.GetBlendShapeWeight(key.Item2);
                     Undo.RecordObject(renderer, "Apply VRCForge blendshape weight");
                     mutationStarted = true;
-                    renderer.SetBlendShapeWeight(blendshapeIndex, clampedWeight);
-                    var currentWeight = renderer.GetBlendShapeWeight(blendshapeIndex);
-                    if (currentWeight != clampedWeight)
-                        throw new InvalidOperationException("Blendshape weight readback did not match the requested value.");
+                    renderer.SetBlendShapeWeight(key.Item2, (float)active.targetWeight);
+                    active.verificationStatus = "written";
                     ComponentCrudCore.RecordPropertyPrefabOverride(renderer);
                     EditorUtility.SetDirty(renderer);
                     EditorUtility.SetDirty(renderer.gameObject);
                     EditorSceneManager.MarkSceneDirty(renderer.gameObject.scene);
+                }
+
+                active = null;
+                var journalChanges = new List<SceneMutationJournal.BlendshapeWeightChange>();
+                for (int i = 0; i < planned.Count; i++)
+                {
+                    var key = planned[i];
+                    var row = rows[i];
+                    if (last[key] != i)
+                    {
+                        row.verificationStatus = "superseded";
+                        continue;
+                    }
+                    row.ReadBack(key.Item1, key.Item2);
                     journalChanges.Add(new SceneMutationJournal.BlendshapeWeightChange
                     {
-                        Renderer = renderer,
-                        BlendshapeIndex = blendshapeIndex,
-                        BlendshapeName = blendshapeName,
-                        BeforeWeight = previousWeight,
-                        AgentWrittenWeight = currentWeight
-                    });
-                    applied.Add(new BlendshapeChangeReceipt
-                    {
-                        rendererPath = rendererPath,
-                        blendshapeName = blendshapeName,
-                        previousWeight = previousWeight,
-                        targetWeight = clampedWeight,
-                        currentWeight = currentWeight
+                        Renderer = key.Item1,
+                        BlendshapeIndex = key.Item2,
+                        BlendshapeName = row.blendshapeName,
+                        BeforeWeight = originals[key],
+                        AgentWrittenWeight = (float)row.targetWeight
                     });
                 }
+                if (rows.Any(row => row.verificationStatus == "mismatch" || row.verificationStatus == "unreadable"))
+                    throw new InvalidOperationException("Blendshape batch readback failed. See adjustmentResults.");
 
                 recovery.Complete();
                 var primaryScene = touchedScenes.Count > 0 ? touchedScenes.First() : UnityEngine.SceneManagement.SceneManager.GetActiveScene();
@@ -136,12 +144,12 @@ namespace VRCForge.Editor
                     primaryScene,
                     journalChanges);
                 return VRCForgeToolResult.Completed(
-                    $"Applied {applied.Count} blendshape adjustment(s) in memory（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
+                    $"Applied {rows.Count} blendshape adjustment(s) in memory（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
                     new
                     {
                         avatarPath,
-                        appliedCount = applied.Count,
-                        applied,
+                        appliedCount = rows.Count,
+                        applied = rows,
                         sceneMutationJournalId = journalEntryId,
                         coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                         saved = false,
@@ -150,13 +158,13 @@ namespace VRCForge.Editor
                         readbackVerified = true,
                         persistedReadback = false,
                         persistenceState = "in_memory",
-                        before = applied.Select(item => new
+                        before = rows.Select(item => new
                         {
                             item.rendererPath,
                             item.blendshapeName,
                             weight = item.previousWeight
                         }).ToArray(),
-                        after = applied.Select(item => new
+                        after = rows.Select(item => new
                         {
                             item.rendererPath,
                             item.blendshapeName,
@@ -169,9 +177,22 @@ namespace VRCForge.Editor
             }
             catch (Exception ex)
             {
+                if (active != null)
+                {
+                    active.error = ex.Message;
+                    active.verificationStatus = "failed";
+                }
                 var restored = false;
                 if (mutationStarted)
                 {
+                    // A setter can throw before the verification pass. Preserve
+                    // observations of completed writes before Undo changes them.
+                    for (int i = 0; i < planned.Count; i++)
+                    {
+                        var row = rows[i];
+                        if (row.verificationStatus == "written")
+                            row.ReadBack(planned[i].Item1, planned[i].Item2);
+                    }
                     // Finalize same-call RecordObject snapshots before reverting.
                     try { Undo.FlushUndoRecordObjects(); }
                     catch { /* Restore still runs and its loaded-state checks decide the outcome. */ }
@@ -180,12 +201,16 @@ namespace VRCForge.Editor
                     // group. A scene import may invalidate references; verify the
                     // loaded objects and dirty baseline separately before claiming
                     // compensation. Never save a scene during this recovery path.
-                    foreach (var original in originals)
+                    for (int i = 0; i < planned.Count; i++)
                     {
+                        var key = planned[i];
+                        var row = rows[i];
+                        row.currentWeight = null;
                         try
                         {
-                            restored &= original.Key.Item1 != null
-                                && original.Key.Item1.GetBlendShapeWeight(original.Key.Item2) == original.Value;
+                            if (key.Item1 != null)
+                                row.currentWeight = key.Item1.GetBlendShapeWeight(key.Item2);
+                            restored &= row.currentWeight == originals[key];
                         }
                         catch { restored = false; }
                     }
@@ -196,6 +221,7 @@ namespace VRCForge.Editor
                     ex,
                     new
                 {
+                    adjustmentResults = rows,
                     mutationStarted,
                     committed = !mutationStarted || restored ? (bool?)false : null,
                     commitState = !mutationStarted ? "not_started" : restored ? "rolled_back" : "unknown",
@@ -211,9 +237,26 @@ namespace VRCForge.Editor
         {
             public string rendererPath;
             public string blendshapeName;
-            public float previousWeight;
-            public float targetWeight;
-            public float currentWeight;
+            public float? previousWeight;
+            public float? targetWeight;
+            public float? actualWeight;
+            public float? currentWeight;
+            public string verificationStatus = "not_attempted";
+            public string error;
+
+            public void ReadBack(SkinnedMeshRenderer renderer, int index)
+            {
+                try
+                {
+                    actualWeight = currentWeight = renderer.GetBlendShapeWeight(index);
+                    verificationStatus = actualWeight == (float)targetWeight ? "verified" : "mismatch";
+                }
+                catch (Exception ex)
+                {
+                    verificationStatus = "unreadable";
+                    error = ex.Message;
+                }
+            }
         }
 
         internal static SkinnedMeshRenderer ResolveRenderer(string avatarPath, string rendererPath)

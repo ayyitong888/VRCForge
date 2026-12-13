@@ -194,6 +194,7 @@ def test_mid_turn_compaction_keeps_only_a_coordinate_ready_window_anchor(input_r
         "tool": "vrcforge_agent_desktop_action", "status": "executed",
         "result": {"ok": True, "result": {"operation": "window_state", "screenshot": {
             "operation": "screenshot", "windowHandle": 314, "id": "current.png", "inputReady": input_ready,
+            "capturedAt": "2026-12-13T14:37:56+00:00",
         }}},
     })
     turn.admit({"role": "assistant", "content": None, "tool_calls": [{
@@ -204,7 +205,7 @@ def test_mid_turn_compaction_keeps_only_a_coordinate_ready_window_anchor(input_r
     plan(planner, turn)
     assert turn.compaction["applied"] is True
     anchors = runtime_contexts(model.requests[-1], "desktopWindowObservation")
-    expected = [{"windowHandle": 314, "screenshotId": "current.png"}] if input_ready else []
+    expected = [{"windowHandle": 314, "screenshotId": "current.png", "capturedAt": "2026-12-13T14:37:56+00:00"}] if input_ready else []
     assert anchors == expected
     assert runtime_contexts(turn.snapshot(), "desktopWindowObservation") == expected
 

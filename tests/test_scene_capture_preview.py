@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+from unittest.mock import patch
 
 import pytest
 from PIL import Image
@@ -203,10 +204,12 @@ def test_capture_already_within_budget_keeps_existing_png_encoding(tmp_path):
     expected = io.BytesIO()
     image.save(expected, format="PNG")
     registry = McpResourceRegistry(tmp_path / "registry")
-    published = publish_scene_capture_preview(
-        registry, image_path, str(project),
-        {"sessionId": "session-fixture", "approvalId": "approval-fixture"},
-        "resource-context-fixture",
-    )
+    with patch.object(hashlib, "sha256", wraps=hashlib.sha256) as digest:
+        published = publish_scene_capture_preview(
+            registry, image_path, str(project),
+            {"sessionId": "session-fixture", "approvalId": "approval-fixture"},
+            "resource-context-fixture",
+        )
     png = base64.b64decode(registry.read(published["resourceUri"])["contents"][0]["blob"])
     assert png == expected.getvalue()
+    assert sum(call.args == (png,) for call in digest.call_args_list) == 1

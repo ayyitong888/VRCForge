@@ -873,18 +873,15 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             observation["skillActivationSource"] = {**{key: source[key] for key in ("name", "file", "version") if key in source},
                                                    "paged": page.get("hasMore") is True}
     if step.get("tool") == "vrcforge_agent_desktop_action":
+        from desktop_capture import coordinate_anchor
         from desktop_computer_use_service import DesktopComputerUseService
 
         desktop = DesktopComputerUseService.desktop_action_result_payload(result)
         if desktop.get("operation") == "sequence" and (steps := values.ensure_list(desktop.get("steps"))):
             desktop = ensure_dict(ensure_dict(steps[-1]).get("result"))
-        if desktop.get("operation") == "window_state":
-            desktop = ensure_dict(desktop.get("screenshot"))
-        if desktop.get("operation") == "screenshot" and desktop.get("inputReady") is True:
-            handle, screenshot = desktop.get("windowHandle"), desktop.get("id")
-            if (type(handle) is int and handle > 0 and isinstance(screenshot, str) and screenshot
-                    and result.get("ok") is not False and outcome.get("status") not in {"failed", "partial", "unknown", "denied"}):
-                observation["desktopWindowObservation"] = {"windowHandle": handle, "screenshotId": screenshot}
+        if result.get("ok") is not False and outcome.get("status") not in {"failed", "partial", "unknown", "denied"}:
+            if anchor := coordinate_anchor(desktop):
+                observation["desktopWindowObservation"] = anchor
     if recovery_receipt := native_handoff_receipt_fields(step):
         observation["handoffReceipt"] = recovery_receipt
     if step.get("tool") == "vrcforge_gesture_manager_status":

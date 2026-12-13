@@ -492,8 +492,8 @@ def run_turn_body(
             completed_step["result"] = approved_result
             completed_step["outcome"] = continuation_completion.get("outcome")
             todo_gate_hooks.retain_evidence_step(completed_step, ensure_dict(continuation_context.get("requestedArguments")), str(ensure_dict(approved_execution.get("approval")).get("appliedAt") or started["createdAt"]))
-            todo_gate_hooks.attach_resumed_write_checks(self.progress, session_id, project_root, completed_step,
-                ensure_dict(continuation_context.get("requestedArguments")), steps)
+            todo_gate_hooks.after_resumed_write(self.progress, session_id, project_root, completed_step,
+                ensure_dict(continuation_context.get("requestedArguments")))
             if visual_review_observations([completed_step]):
                 completed_step["visualObservedAt"] = str(ensure_dict(approved_execution.get("approval")).get("appliedAt")
                                                          or started["createdAt"])
@@ -1669,8 +1669,9 @@ def run_turn_body(
             native_incomplete_reply_continuations=native_incomplete_reply_continuations,
             native_incomplete_reply_limit=native_incomplete_reply_limit,
             active_todo=planner_observe.get("activeTodo"),
-            zero_progress=final_candidate and not substantive_progress,
-            conflicting_writes=conflicting_writes, todo_advisory_only=full_permission,
+            missing_goal_receipt=any(check["goalId"] == acceptance_goal_id for check in
+                                     planner_observe.get("outstandingGoalChecks", {}).get("items", ())),
+            visual_feedback=visual_feedback, conflicting_writes=conflicting_writes,
         )
         incomplete_reply_reason = todo_gate_hooks.final_reply_advice(
             incomplete_reply_reason, conflicting_writes, plan, terminal_assessment, planner_observe.get("activeTodo"),
@@ -1953,6 +1954,7 @@ def run_turn_body(
                     "Do not repeat their writes. If blocked, report the partial results and what remains "
                     "unverified for the current objective with satisfied=false."
                 ))
+            if ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")).get("satisfied") is not False:
                 # A budget boundary can settle this plan before another sample.
                 # Keep the rejected tool call paired in native history only.
                 plan.update(reply="", summary="", publicMessages=[], completionClaim={"satisfied": False})
@@ -2649,7 +2651,7 @@ def run_turn_body(
         )
         todo_gate_hooks.after_tool_result(self.progress, native_turn, session_id, project_root, steps[-1], receipt, action_arguments,
             utc_now_iso(), None if queued_native_action else planner_observe.get("activeTodo", ()),
-            requested_arguments=planned_arguments, steps=steps)
+            requested_arguments=planned_arguments)
         if receipt:
             if visual_id:
                 steps[-1]["receiptId"] = visual_id
@@ -2870,7 +2872,6 @@ def run_turn_body(
         # different proposal must still pass the existing authority checks.
         replan_after_rejection = (
             replan_after_restore
-            or error_code == "todo_pointer_read_required"
             or error_code == "visual_evidence_inconclusive"
             or (step_tool in _EXTERNAL_GENERAL_READ_TOOLS and error_code == "authorization_scope_denied")
             or (action_kind == "shell" and error_code in SHELL_PREFLIGHT_REJECTION_CODES)

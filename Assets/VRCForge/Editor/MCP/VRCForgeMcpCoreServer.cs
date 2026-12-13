@@ -51,6 +51,13 @@ namespace VRCForge.Editor
             }
 
             var metadata = parameters["_meta"] as JObject;
+            // Pre-204 Apps expect preview digests and cannot bind a GUID-only copy.
+            if (toolName == SceneAssetDuplicateTool.ToolName
+                && (!int.TryParse(metadata?["io.vrcforge/toolContractVersion"]?.ToString(), out var revision) || revision < 204))
+            {
+                return ToolError("unity_app_upgrade_required",
+                    "场景复制契约 204 是破坏性升级。请更新 VRCForge App，并同步更新配套的 Unity 插件 VRCForge.unitypackage。", modern, true);
+            }
             var executionContext = metadata == null ? null : metadata[ApprovedExecutionMetaKey] as JObject;
             if (executionContext == null)
             {

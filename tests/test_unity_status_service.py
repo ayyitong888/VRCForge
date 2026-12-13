@@ -543,7 +543,7 @@ def test_old_tool_contract_offers_existing_project_upgrade_without_listing_tools
     assert not tools["ok"] and tools["inspectionSkipped"]
     for receipt in (status, tools):
         assert receipt["causeCode"] == CORE_UPDATE_REQUIRED_CAUSE
-        assert receipt["error"] == "Unity 里的 VRCForge Core 版本旧了，需要更新"
+        assert receipt["error"] == "这是破坏性升级。请同步更新 Unity 插件，导入与当前 App 配套的 VRCForge.unitypackage。"
         assert receipt["nextAction"] == action
         assert receipt["missingRequiredVrcForgeTools"] == []
 

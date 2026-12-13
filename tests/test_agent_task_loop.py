@@ -68,13 +68,29 @@ def test_reported_incomplete_write_leaves_parent_work_in_control(remaining):
     assert assessed["task"]["actions"][0]["outcome"]["status"] == "unknown"
     if remaining == "in_progress":
         reason = native_incomplete_reply_reason(plan, assessed, active_todo=[{"status": remaining}],
-            zero_progress=False, native_binding=True, child_read_only=False, task_loop=loop,
+            native_binding=True, child_read_only=False, task_loop=loop,
             native_incomplete_reply_continuations=0, native_incomplete_reply_limit=2)
-        assert reason == "completion_claim_false"
+        assert not reason and assessed["nextStep"] == "paused"
+        assert assessed["completionGate"]["reason"] == "unresolved_write"
     else:
         assert assessed["nextStep"] == ("waiting_for_tool" if remaining == "running" else "tool_failed")
         assert assessed["completionGate"]["status"] == remaining
 
+
+
+def test_declared_action_needs_a_matching_receipt_before_native_success():
+    from backend.agent.action_policy import native_incomplete_reply_reason
+
+    loop = AgentTaskLoop("Read the requested file")
+    loop.require_action(kind="skill", tool="read_file", arguments={"path": "required.txt"})
+    plan = {"nextStep": "done", "completionClaim": {"satisfied": True}}
+    for path in ("other.txt", "required.txt"):
+        loop.record_action(kind="skill", tool="read_file", arguments={"path": path},
+                           raw_result={"ok": True}, outcome={"status": "ok"})
+        reason = native_incomplete_reply_reason(plan, loop.gate_terminal(plan), active_todo=[],
+            native_binding=True, child_read_only=False, task_loop=loop,
+            native_incomplete_reply_continuations=0, native_incomplete_reply_limit=2)
+        assert bool(reason) == (path == "other.txt")
 
 
 def test_tool_call_telemetry_is_preserved_past_legacy_256_boundary() -> None:

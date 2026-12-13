@@ -579,7 +579,6 @@ PROVIDER_TESTS = ProviderTestIntegrationService(
     PROVIDER_TEXT_PROBE,
 )
 PROVIDER_VISION_POLICY = ProviderVisionPolicyPorts(
-    normalize_provider_name=normalize_provider_name,
     provider_requires_api_key=provider_requires_api_key,
     provider_display_name=provider_display_name,
     validate_provider_api_key=validate_provider_api_key,

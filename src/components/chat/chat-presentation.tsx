@@ -1,3 +1,4 @@
+import { approvalIdFromResponse } from "../../lib/runtime-parsing";
 import { HelpCircle } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -19,6 +20,7 @@ import { runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
 import { useQuestionDockPresentation } from "../../lib/chat-question-dock";
 import type { ReactNode } from "react";
 
+const NO_APPROVALS: AgentApproval[] = [];
 const NO_QUESTIONS: AgentQuestion[] = [];
 
 function useChatPresentation({
@@ -26,6 +28,7 @@ function useChatPresentation({
   sessionHandoffSourceChatId,
   runtimeRuns,
   agentQuestions,
+  scopedPendingApprovals = NO_APPROVALS, approvalReveal,
   resourceImageEndpoint,
   resourceChatId,
   resourceProjectPath,
@@ -46,6 +49,8 @@ function useChatPresentation({
   sessionHandoffSourceChatId: string;
   runtimeRuns: AgentRuntimeRun[];
   agentQuestions: AgentQuestion[];
+  scopedPendingApprovals?: AgentApproval[];
+  approvalReveal?: { approvalId: string } | null;
   resourceImageEndpoint?: string;
   resourceChatId?: string;
   resourceProjectPath?: string;
@@ -104,7 +109,10 @@ function useChatPresentation({
     return question !== item.question || selectedOptionId !== item.selectedOptionId
       ? { ...item, question, selectedOptionId }
       : item;
-  }), runtimeSessionId), [steeringProjection, agentQuestions, runtimeSessionId]);
+  }), runtimeSessionId, new Set([
+    ...agentQuestions.flatMap(question => [question.originClientTurnId || "", question.originTurnId || ""]),
+    ...scopedPendingApprovals.flatMap(approval => [approval.taskContext?.clientTurnId || "", approval.taskContext?.turnId || "", approval.id]),
+  ])), [steeringProjection, agentQuestions, runtimeSessionId, scopedPendingApprovals]);
   const turnOrigins = new Map<string, Extract<ConversationItem, { type: "agent" | "streaming" }>>();
   for (const item of conversationItems) {
     if (item.type === "agent") {
@@ -135,11 +143,15 @@ function useChatPresentation({
   const liveQuestions = pendingQuestionPrompts.filter(question => isLiveTurn(questionOrigin(question)));
   const pendingQuestionsByOrigin = new Map<ConversationItem, AgentQuestion[]>();
   const inlineActionQuestionIds = new Set<string>();
+  const blockingQuestionIds = new Set<string>();
   for (const question of pendingQuestionPrompts) {
     const origin = questionOrigin(question);
-    if (!origin || origin.forkInherited) continue;
+    if (!origin || origin.forkInherited || readOnlyHistory) continue;
     const response = origin.type === "agent" ? origin.response : undefined;
     const isPendingReceipt = response && runtimePendingQuestionId(response) === question.questionId;
+    if (question.blocking === true || (question.blocking !== false && (question.needsUserAction || isPendingReceipt))) {
+      blockingQuestionIds.add(question.questionId);
+    }
     if (isManualActionQuestion(question) && (question.needsUserAction === true || isPendingReceipt)) {
       inlineActionQuestionIds.add(question.questionId);
     }
@@ -148,13 +160,29 @@ function useChatPresentation({
     questions.push(receiptSummary && !question.userActionSummary ? { ...question, userActionSummary: receiptSummary } : question);
     pendingQuestionsByOrigin.set(origin, questions);
   }
-  const dockQuestions = pendingQuestionPrompts.filter((question) => !inlineActionQuestionIds.has(question.questionId)
+  const approvalsByOrigin = new Map<ConversationItem, AgentApproval[]>();
+  const attachedApprovalIds = new Set<string>();
+  if (!readOnlyHistory && !pendingReplyQuestion) {
+    for (const approval of scopedPendingApprovals) {
+      if (approval.status !== "pending") continue;
+      const owner = approval.taskContext;
+      const origin = conversationItems.find(item => item.type === "agent" && approvalIdFromResponse(item.response) === approval.id)
+        || turnOrigins.get(owner?.clientTurnId || "") || turnOrigins.get(owner?.turnId || "");
+      if (!origin || origin.forkInherited || !processRounds.has(origin)) continue;
+      approvalsByOrigin.set(origin, [...(approvalsByOrigin.get(origin) || []), approval]);
+      attachedApprovalIds.add(approval.id);
+    }
+  }
+  const dockQuestions = pendingQuestionPrompts.filter((question) => !blockingQuestionIds.has(question.questionId) && !inlineActionQuestionIds.has(question.questionId)
     && !dismissedQuestionIds?.has(question.questionId));
-  const renderQuestionEntry = (question: AgentQuestion, showPrompt: boolean) => inlineActionQuestionIds.has(question.questionId) ? (
-    <AgentQuestionCard key={question.questionId} inlineAction questions={[question]}
-      reveal={questionReveal} onAnswerQuestion={onAnswerQuestion} onDismissQuestion={onDismissQuestion}
-      onReplyInChat={onReplyInChat} capturePreviewsForQuestion={questionCapturePreviews}
-      resourceImageContextForQuestion={questionResourceImageContext} />
+  const renderQuestionEntry = (question: AgentQuestion, showPrompt: boolean) => (
+    inlineActionQuestionIds.has(question.questionId)
+    || (blockingQuestionIds.has(question.questionId) && !dismissedQuestionIds?.has(question.questionId) && !pendingReplyQuestion)
+  ) ? (
+    <AgentQuestionCard key={question.questionId} inlineAction={inlineActionQuestionIds.has(question.questionId)}
+      questions={[question]} reveal={questionReveal} onAnswerQuestion={onAnswerQuestion}
+      onDismissQuestion={onDismissQuestion} onReplyInChat={onReplyInChat}
+      capturePreviewsForQuestion={questionCapturePreviews} resourceImageContextForQuestion={questionResourceImageContext} />
   ) : (
     <div key={question.questionId} className="mt-2 space-y-2 text-sm" data-chat-question-prompt={question.questionId}>
       {question.question && showPrompt ? (
@@ -212,10 +240,10 @@ function useChatPresentation({
     runtimeRuns, runtimeSessionId, subAgentTasks, editingItemId, activeSubAgentEvents,
     conversationItems, processRounds, steeringProjection, projectedAgentQuestions, retiredLoopPauses,
     turnOrigins, isLiveTurn, pendingQuestionPrompts, questionOwnership, pendingQuestionsByOrigin,
-    inlineActionQuestionIds, renderQuestionEntry,
+    inlineActionQuestionIds, blockingQuestionIds, renderQuestionEntry, approvalsByOrigin, approvalReveal,
   };
   const dock = {
-    hasHistory, pendingReplyQuestion, questionDock, questionCardVisible, activeQuestionContinuation,
+    hasHistory, pendingReplyQuestion, attachedApprovalIds, questionDock, questionCardVisible, activeQuestionContinuation,
     isLiveApproval: (approval: AgentApproval) => {
       const owner = approval.taskContext;
       return isLiveTurn(turnOrigins.get(owner?.clientTurnId || "") || turnOrigins.get(owner?.turnId || ""));

@@ -17,6 +17,7 @@ namespace UnityEngine {
  public class Object { }
  public class Scene {public string path="Assets/Main.unity";public bool isLoaded=true;public bool IsValid()=>true;}
  public class GameObject:Object {public Scene scene;public Transform transform;public Component component;}
+ public class Material:Object {}
  public class Component:Object {public GameObject gameObject;}
  public class Transform:Component {public string path;public bool IsChildOf(Transform t)=>path.StartsWith(t.path+"/");}
  public class Renderer:Component {public static int materialReads;public Object material {get{materialReads++;return new Object();}}}
@@ -124,6 +125,7 @@ def toolchain():
 def compile_probe(tmp_path, extra_source, references=(), executable=True):
     base, compiler, refs, newtonsoft = toolchain()
     cs = tmp_path / "Probe.cs"
+    extra_source += '\nnamespace VRCForge.Editor {static class ShaderMaterialScanner { public static Newtonsoft.Json.Linq.JObject DescribeMaterialReference(UnityEngine.Material m,object value)=>null; }}'
     extra_source += '\nnamespace VRCForge.Editor {static class CheckpointPrepareTool {internal static string ProjectRoot()=>"D:/Fixture";}}'
     if "class ToolFailureGuidance" not in extra_source:
         from test_curve_fx_authoring_runtime_contract import method

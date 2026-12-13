@@ -40,6 +40,12 @@ def checkpoint_failure_result(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
     result = dict(source if isinstance(source, Mapping) else checkpoint)
     result.update(ok=False, status="not_executed")
     result.setdefault("code", "unity_checkpoint_prepare_failed")
+    if isinstance(result.get("failureCause"), Mapping):
+        result.setdefault("rootCause", result["failureCause"].get("rootCause") or result["failureCause"])
+    if "isPlayingOrWillChangePlaymode" in result:
+        result.setdefault("observed", {
+            key: result[key] for key in ("isPlayMode", "isPlayingOrWillChangePlaymode", "saved") if key in result
+        })
     result.setdefault("mutationStarted", False)
     result.setdefault("committed", False)
     result.setdefault("commitState", "not_started")

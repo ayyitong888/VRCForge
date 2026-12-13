@@ -19,6 +19,30 @@ def _node(kind, text, status=None, **fields):
     return {"kind": kind, "text": text, **({"status": status} if status else {}), **fields}
 
 
+@pytest.mark.parametrize("narrative", [True, False])
+def test_live_handoff_points_to_receipts_and_executions_separately_from_archives(narrative):
+    from agent_native_handoff_blocks import NATIVE_MACHINE_HANDOFF_ID
+    from agent_runtime_session_state import model_handoff_fields
+
+    graph = json.dumps({"schema": HANDOFF_GRAPH_SCHEMA, "nodes": {
+        "live": _node("task", "Pending response", "in_progress",
+                      operationRef={"id": "call-A", "kind": "receipt", "callId": "call-A"}),
+        "retry": _node("task", "Resolve correction", "pending", hostCorrection=True,
+                       correctionOriginCallId="call-B", correctionReceiptId="call-C"),
+        "write": _node("task", "Pending write", "in_progress",
+                       operationRef={"id": "exec-D", "kind": "execution", "callId": "call-D"}),
+        "plain": _node("task", "Inspect", "pending"),
+        "index": _node("task", "Settled operations\nold done operation:old:2", "done", settledOperationIndex=True),
+    }, "edges": []})
+    entry = {"role": "assistant", "content": MODEL_HANDOFF_PREFIX + ("Resume work" if narrative else graph)}
+    _, fields = model_handoff_fields(entry, handoff_snapshot={
+        "handoffArchive": {NATIVE_MACHINE_HANDOFF_ID: {"text": graph}},
+    })
+    assert fields["recoverReceipts"] == {"live": "call-A", "retry": "call-C"}
+    assert fields["recoverOperations"] == {"write": "exec-D"}
+    assert fields["recentSettledOperations"] == [{"id": "old", "status": "done", "messageId": "operation:old:2"}]
+
+
 def _with_source(prompt, payload):
     source = json.loads(prompt.split("\nREDACTED_ENTRIES=", 1)[1])[0]["sourceRef"]
     for node in payload["nodes"].values():

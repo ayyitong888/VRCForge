@@ -48,7 +48,7 @@
     "title": "App and Unity Core versions do not match",
     "versions": "App: {{app}}; Unity Core: {{core}}",
     "unavailable": "Unknown",
-    "coreOlder": "Unity Core is older. Download VRCForge.unitypackage from the same release as App {{version}}, import it into this Unity project, then refresh the connection after compilation.",
+    "coreOlder": "This is a breaking upgrade. Update the Unity plugin to match the App. Unity Core is older. Download VRCForge.unitypackage from the same release as App {{version}}, import it into this Unity project, then refresh the connection after compilation.",
     "appOlder": "The App is older. Update the App to the same version as Unity Core, restart the App, then refresh the connection.",
     "unknown": "The versions cannot be compared reliably. Connection is blocked. Install App and Unity Core from the same release and retry after compilation."
   },
@@ -954,6 +954,7 @@
       "toolInBackground": "Continued in the background",
       "callingTool": "Calling {{tool}}",
       "waitingForApproval": "Waiting for approval",
+      "waitingForUser": "Waiting for your answer",
       "verifying": "Verifying result"
     },
     "providerNotConfigured": "Connect a model or an external agent in Settings, then send your message.",

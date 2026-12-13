@@ -12,6 +12,7 @@ import sys
 import time
 import unittest
 from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -340,24 +341,34 @@ class DesktopExecutorTests(unittest.TestCase):
 
     def test_pixel_click_through_owned_popup_uses_its_observed_frame_without_reactivating_owner(self) -> None:
         controller = self._pixel_controller(hit_handle=43)
-        controller._click({"windowHandle": 43, "screenshotId": "frame.png", "x": 10, "y": 20}, {}, lambda: False)
+        params = {"windowHandle": 43, "screenshotId": "frame.png", "x": 10, "y": 20}
+        receipt = controller._click(params, {}, lambda: False)
+        service = object.__new__(DesktopComputerUseService)
+        service._ports = SimpleNamespace(summarize_text=summarize_text)
+        self.assertIn("consumedScreenshotId=frame.png", service.desktop_action_observation(receipt))
+        with self.assertRaises(DesktopExecutorError):
+            controller._click(params, {}, lambda: False)
         self.assertEqual(controller.user32.moves, [(112, 222)])
         self.assertEqual(controller.sent_mouse, [controller.MOUSEEVENTF_LEFTDOWN, controller.MOUSEEVENTF_LEFTUP])
 
     def test_pixel_click_rejects_a_foreign_window_at_the_observed_coordinate(self) -> None:
         controller = self._pixel_controller(hit_handle=81)
-        with self.assertRaisesRegex(DesktopExecutorError, "different window"):
+        with self.assertRaisesRegex(DesktopExecutorError, "different window") as failure:
             controller._click({"windowHandle": 43, "screenshotId": "frame.png", "x": 10, "y": 20}, {}, lambda: False)
+        self.assertIn("consumedScreenshotId=frame.png", str(failure.exception))
+        self.assertNotIn("frame.png", controller._screenshot_snapshots)
         self.assertEqual(controller.sent_mouse, [])
 
     def test_absolute_coordinate_cannot_escape_observed_screenshot(self) -> None:
         controller = self._pixel_controller(hit_handle=43)
-        with self.assertRaisesRegex(DesktopExecutorError, "outside the observed screenshot"):
+        with self.assertRaisesRegex(DesktopExecutorError, "outside the observed screenshot") as failure:
             controller._click(
                 {"windowHandle": 43, "screenshotId": "frame.png", "relativeToWindow": False, "x": 99, "y": 220},
                 {},
                 lambda: False,
             )
+        self.assertNotIn("consumedScreenshotId", str(failure.exception))
+        self.assertIn("frame.png", controller._screenshot_snapshots)
         self.assertEqual(controller.sent_mouse, [])
 
     def test_pixel_click_rejects_screenshot_after_window_moves(self) -> None:
@@ -501,6 +512,22 @@ class DesktopExecutorTests(unittest.TestCase):
             controller._require_interactive_desktop()
         self.assertEqual(closed, [10])
 
+    def test_window_state_and_region_report_the_frame_time(self):
+        controller = self._pixel_controller(hit_handle=43)
+        controller._resolve_read_window = lambda _: controller.popup
+        controller._observe_owned_menus = lambda *args, **kwargs: None
+        controller._capture_bounds = lambda hwnd, rect, width, height: rect
+        captured_at = "2026-12-13T14:37:56.123456+00:00"
+        controller.capture = SimpleNamespace(capture_window=lambda *_: {"capturedAt": captured_at})
+        with tempfile.TemporaryDirectory() as root:
+            controller.capture_dir = Path(root)
+            state = controller._window_state({"windowHandle": 43}, {}, lambda: False)
+            self.assertEqual(state["screenshot"]["capturedAt"], captured_at)
+            self.assertEqual(state["screenshots"][0]["capturedAt"], captured_at)
+            controller._capture_bitmap = lambda *args, **kwargs: bytes(62)
+            shot = controller._screenshot({"region": {"width": 2, "height": 1}}, {}, lambda: False)
+            self.assertIsNotNone(datetime.fromisoformat(shot["capturedAt"]).tzinfo)
+
     def test_minimized_window_requests_restore_before_any_capture(self) -> None:
         controller = object.__new__(WindowsDesktopController)
         controller._resolve_read_window = lambda _params: {"windowHandle": 42, "minimized": True}
@@ -637,6 +664,7 @@ class DesktopExecutorTests(unittest.TestCase):
 
         self.assertEqual(captured, [], "a contradictory light-read request must not capture an image")
         self.assertIsNone(result["screenshot"])
+        self.assertFalse(result["includeScreenshot"])
         self.assertEqual(
             result["ocrUnavailableReason"],
             "includeScreenshot=false; OCR was not run and no screenshot was captured.",
@@ -878,7 +906,7 @@ class DesktopExecutorTests(unittest.TestCase):
             window_state = {"status": "completed", "result": {
                 "operation": "window_state",
                 "screenshot": {"operation": "screenshot", "artifactPath": str(png_path), "id": "main.png",
-                               "windowHandle": 42, "width": 2, "height": 2},
+                               "windowHandle": 42, "width": 2, "height": 2, "capturedAt": "2026-12-13T14:37:56Z"},
                 "screenshots": [{"operation": "screenshot", "artifactPath": str(png_path), "width": 2, "height": 2}],
                 "menus": [{"facts": {"windowHandle": 43, "screenshot": {
                     "operation": "screenshot", "artifactPath": str(popup_path), "id": "popup.png",
@@ -899,6 +927,8 @@ class DesktopExecutorTests(unittest.TestCase):
             self.assertIn("Inspect settings\n", prompt)
             self.assertIn("windowHandle=42", prompt)
             self.assertIn("screenshotId=main.png", prompt)
+            self.assertIn("2026-12-13T14:37:56Z", prompt)
+            self.assertIn("2026-12-13T14:37:56Z", gateway.desktop.desktop_action_observation(window_state))
             self.assertIn("1-3 lines", prompt)
             self.assertIn("visible facts, blockers", prompt)
             self.assertIn("Coordinates use image pixels", prompt)
@@ -951,7 +981,6 @@ class DesktopExecutorTests(unittest.TestCase):
                         "windowHandle": 42, "width": 2, "height": 2,
                     }},
                     {"operation": "inspect_window", "result": popup_inspection["result"]},
-                    {"operation": "screenshot", "result": {"operation": "screenshot"}},
                 ],
                 "metadata": {"unrelatedImage": {
                     "operation": "screenshot", "artifactPath": str(metadata_path), "id": "metadata.png",
@@ -962,10 +991,22 @@ class DesktopExecutorTests(unittest.TestCase):
             self.assertEqual(len(prompts), 5)
             self.assertEqual(seen[-1]["id"], popup_attachment["id"], "sequence uses its last valid, identity-bound image")
 
+            steps = sequence_review["result"]["steps"]
+            for last in ({"operation": "screenshot"}, {"operation": "window_state", "screenshot": None},
+                         {"operation": "window_state", "includeScreenshot": True, "screenshot": None}):
+                steps.append({"operation": last["operation"], "result": last})
+                missing = gateway.desktop.desktop_action_vision_analysis("Review", sequence_review)
+                self.assertEqual(missing["status"], "error")
+                self.assertEqual(len(prompts), 5)
+                steps.pop()
+
             light_read = {"status": "completed", "result": {
-                "operation": "window_state", "screenshot": None, "accessibility": {"documentText": ""},
+                "operation": "window_state", "includeScreenshot": False, "screenshot": None,
+                "accessibility": {"documentText": ""},
             }}
             self.assertIsNone(gateway.desktop.desktop_action_vision_analysis("read controls", light_read))
+            steps.append({"operation": "window_state", "result": light_read["result"]})
+            self.assertIsNone(gateway.desktop.desktop_action_vision_analysis("read controls", sequence_review))
             unavailable = gateway.desktop.desktop_action_vision_analysis("inspect settings", {
                 "status": "completed", "result": {
                     "operation": "screenshot", "artifactPath": str(root / "outside.png"),

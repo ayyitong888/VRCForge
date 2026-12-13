@@ -63,6 +63,7 @@ def make_encryption_inventory() -> dict:
                 "mesh_name": "BodyMesh",
                 "slot_index": 0,
                 "material_name": "Body_lilToon",
+                "render_mode": "Transparent",
                 "shader_name": "lilToon",
                 "shader_family": "lilToon",
             },
@@ -122,6 +123,7 @@ def test_avatar_encryption_scan_prioritizes_liltoon_then_poiyomi_and_blocks_othe
     targets = payload["targets"]
     assert [item["shaderFamilyId"] for item in targets[:2]] == ["liltoon", "poiyomi"]
     assert targets[0]["supportLevel"] == "first_class"
+    assert targets[0]["renderMode"] == "Transparent"
     assert targets[1]["supportLevel"] == "first_class"
     blocked = {item["materialId"]: item for item in targets if item["supportLevel"] == "compatibility_only"}
     assert blocked["mat_generic_hat"]["status"] == "blocked"

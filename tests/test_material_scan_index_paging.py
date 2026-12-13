@@ -7,7 +7,7 @@ from external_mcp_result_projection import project_result
 @pytest.fixture
 def scan(monkeypatch):
     from backend.host import composition as d
-    rows=[{'material_id':f'Avatar/Dress{i}::slot0','material_name':f'Dress{i}','renderer_path':f'Avatar/Dress{i}','shader_name':'lilToon','shader_family':'lilToon','properties':{'large':'x'*15000}} for i in range(316)]
+    rows=[{'material_id':f'Avatar/Dress{i}::slot0','material_name':f'Dress{i}','renderer_path':f'Avatar/Dress{i}','shader_name':'lilToon','render_mode':('Opaque','Cutout','Transparent')[i%3],'shader_family':'lilToon','properties':{'large':'x'*15000}} for i in range(316)]
     monkeypatch.setattr(unity_shaders,'load_dashboard_settings',lambda _:None)
     monkeypatch.setattr(unity_shaders,'emit_log',lambda *a,**kw:None)
     def direct(_settings,_avatar,material_ids=None,**kw):
@@ -23,6 +23,7 @@ def test_index_pages_survive_compact_and_cover_all_real_ids(scan):
         result=call({'avatarPath':'Avatar','indexOnly':True,'offset':offset,'limit':100})
         compact=project_result({'ok':True,'operationResource':'vrcforge://operation/test/receipt','result':result},mode='compact',resource_readable=True)['result']
         assert compact['paging']['total']==316
+        assert [r['render_mode'] for r in compact['index']]==[r['render_mode'] for r in rows[offset:offset+len(compact['index'])]]
         ids.extend(r['material_id'] for r in compact['index'])
         assert 'inventory' not in result and 'materials' not in result
         next_offset=compact['paging']['nextOffset']

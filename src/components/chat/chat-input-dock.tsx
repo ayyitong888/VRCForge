@@ -85,7 +85,7 @@ export function ChatInputDock({
         {attention}
         {questionDock}
         {queue?.(composerSending)}
-        {!pendingReplyQuestion && <ChatApproval approvalBlocks={approvalBlocks} approvalActions={approvalActions}
+        {!pendingReplyQuestion && <ChatApproval approvalBlocks={approvalBlocks.filter(approval => !view.attachedApprovalIds.has(approval.id))} approvalActions={approvalActions}
           hasLiveApproval={approvalBlocks.some(isLiveApproval)} approvalReveal={approvalReveal} approvalDisabled={sending}
           onApprove={onApprove} onReject={onReject} onModifyApproval={onModifyApproval} />}
         <DraftComposer {...props} input={input} draftStore={draftStore} draftScope={draftScope} prediction={prediction}

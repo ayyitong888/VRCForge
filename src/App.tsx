@@ -2500,6 +2500,8 @@ export default function App() {
               subAgentTasks={activeSubAgentTasks}
               editingItemId={editingMessage?.chatId === activeChatId ? editingMessage.itemId : ""}
               agentQuestions={scopedAgentQuestions}
+              scopedPendingApprovals={pendingApprovalItems}
+              approvalReveal={approvalReveal?.chatId === displayChat?.id ? approvalReveal : null}
               dismissedQuestionIds={dismissedQuestionIds}
               pendingReplyQuestionId={pendingReplyQuestionId}
               reviewQuestionReveal={reviewQuestionReveal?.chatId === displayChat?.id ? reviewQuestionReveal : null}

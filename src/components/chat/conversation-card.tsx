@@ -26,7 +26,7 @@ import { isSelectedTextAttachment } from "../../lib/chat-types";
 import { elapsedSecondsSince, providerWaitingWindow, type AgentRuntimePhase } from "../../lib/chat-streaming";
 import { copyableAgentDialogueText, formatPayload, includesQuestionText } from "../../lib/conversation-utils";
 import { projectVisionFailureNotice } from "../../lib/vision-failure-notice";
-import { isActiveRuntimeRunStatus, isInterruptedRuntimeTurn } from "../../lib/runtime-run-status";
+import { hasEndedTurn, isActiveRuntimeRunStatus, isInterruptedRuntimeTurn } from "../../lib/runtime-run-status";
 import type { PathToSkillOperationSummary } from "../../lib/path-to-skill-context";
 import { cn, formatCount } from "../../lib/utils";
 import { assistantReplyTimestamp, formatLocalMessageTime, formatMessageDateSeparator, parseMessageTimestamp } from "../../lib/message-time";
@@ -53,7 +53,6 @@ const UNFINISHED_TURN_STATES = new Set([
   "parked", "paused", "blocked", "waiting_user", "needs_user_action", "pending_approval", "awaiting_approval",
   "pending_verification", "context_compaction_required", "output_length_limit",
 ]);
-const ENDED_TURN_STATES = new Set(["done", "completed", "final", "failed", "cancelled", "canceled", "interrupted"]);
 
 type AgentRowOptions = Parameters<typeof buildAgentTimelineRows>[0];
 const SettledTimelineRows = memo(function SettledTimelineRows(options: AgentRowOptions) {
@@ -158,6 +157,8 @@ function ConversationCardView({
   questionAlreadyShown,
   suppressedQuestionNoticeIds,
   streamingStatus,
+  deferPendingQuestionCards = false,
+  waitingForUser = false,
   hidePendingApproval = false,
   pendingQuestions = [],
   inlineActionQuestionIds,
@@ -215,7 +216,9 @@ function ConversationCardView({
   onSaveOperationAsSkill?: (summary: PathToSkillOperationSummary) => void;
   questionAlreadyShown?: boolean;
   suppressedQuestionNoticeIds?: ReadonlySet<string>;
-  streamingStatus?: { nowMs?: number; preparing?: boolean; suppressed?: boolean };
+  streamingStatus?: { nowMs?: number; preparing?: boolean; suppressed?: boolean; waitingForUser?: boolean };
+  deferPendingQuestionCards?: boolean;
+  waitingForUser?: boolean;
   pendingQuestions?: AgentQuestion[];
   inlineActionQuestionIds?: ReadonlySet<string>;
   renderQuestionEntry?: (question: AgentQuestion, showPrompt: boolean) => ReactNode;
@@ -258,7 +261,9 @@ function ConversationCardView({
   const processSupplement = useMemo(() => historyTimelinePage ? (
     <>{agentProcessSupplement}<TimelineContinuation page={historyTimelinePage} /></>
   ) : agentProcessSupplement, [historyTimelinePage, pageVersion, agentProcessSupplement]);
-  const questionRows = useMemo(() => timelineQuestions?.map(({ kind, answer, timestamp }) => {
+  const questionRows = useMemo(() => timelineQuestions?.filter(message =>
+    message.kind !== "ask" || message.answer.questionId !== pendingQuestionId
+  ).map(({ kind, answer, timestamp }) => {
     if (kind === "ask") {
       const prompt = answer.question || "";
       const businessStatus = item.type === "agent" ? item.response.plan.businessStatus : undefined;
@@ -280,7 +285,7 @@ function ConversationCardView({
         <ConversationCard item={answer} attachmentPayloads={attachmentPayloads} questionAlreadyShown />
       </div>,
     };
-  }), [timelineQuestions, item, attachmentPayloads]);
+  }), [timelineQuestions, item, pendingQuestionId, attachmentPayloads]);
   const rowActions = useRef({ onOpenSubAgent, onOpenChatById, onModifyApproval, onCopyItem });
   rowActions.current = { onOpenSubAgent, onOpenChatById, onModifyApproval, onCopyItem };
   const openChild = useCallback((id: string) => rowActions.current.onOpenSubAgent?.(id), []);
@@ -300,7 +305,7 @@ function ConversationCardView({
     />
   ), [attachmentPayloads, steeringNavAnchorKeys, steeringOpenChat, steeringCopy]);
   const unplacedQuestions = new Set(pendingQuestions);
-  const renderQuestionActions = pendingQuestions.length && renderQuestionEntry ? (reply: string) => {
+  const renderQuestionActions = !deferPendingQuestionCards && pendingQuestions.length && renderQuestionEntry ? (reply: string) => {
     const entries = [...unplacedQuestions].filter((question) => !inlineActionQuestionIds?.has(question.questionId)
       && includesQuestionText(reply, question.question || ""));
     for (const question of entries) unplacedQuestions.delete(question);
@@ -509,6 +514,23 @@ function ConversationCardView({
     }
     const images = attachments.filter((attachment) => attachment.dataUrl && attachment.type.startsWith("image/"));
     const otherAttachments = attachments.filter((attachment) => !attachment.dataUrl || !attachment.type.startsWith("image/"));
+    if (questionAlreadyShown) {
+      const answerText = item.text || item.header?.trim() || t("questionCard.title");
+      return (
+        <details className="min-w-0 max-w-full text-xs" data-question-answer={item.questionId} data-question-continuation-input data-question-answer-compact>
+          <summary className="flex min-h-7 cursor-pointer list-none items-center gap-2 overflow-hidden rounded-lg border-l border-border bg-muted/30 px-2 py-1 text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+            <span className="max-w-[45%] truncate" data-question-answer-anchor={item.questionId}>{item.header?.trim() || t("questionCard.title")}</span>
+            <span className="min-w-0 flex-1 truncate text-foreground" data-question-answer-text data-question-answer-value title={answerText}>{answerText}</span>
+          </summary>
+          <div className="mt-1.5 space-y-2 pl-2">
+            {item.question ? <div data-chat-question-prompt={item.questionId}><ChatMarkdown text={item.question} /></div> : null}
+            {item.text ? <div data-chat-quote-content><ChatMarkdown text={item.text} /></div> : null}
+            {images.length ? <div className="flex gap-2 overflow-x-auto">{images.map(attachment => <UserImageAttachments key={attachment.id} messageId={item.id} attachments={[attachment]} />)}</div> : null}
+            {otherAttachments.length ? <AttachmentStrip attachments={otherAttachments} compact /> : null}
+          </div>
+        </details>
+      );
+    }
     return (
       <div className="min-w-0 space-y-3" data-question-answer={item.questionId} data-question-continuation-input>
         {item.question && !questionAlreadyShown ? (
@@ -678,7 +700,7 @@ function ConversationCardView({
     : false;
   const providerLine = !response || compactAgentReply || approvalWaitWithoutReply ? "" : chatModelName(response.model);
   const replySource = providerLine;
-  const showReplyActions = !sharedProcess || sharedProcess.last;
+  const showReplyActions = !sharedProcess || (sharedProcess.last && !sharedProcess.live && !sharedProcess.waitingForUser && !sharedProcess.waitingForApproval);
   const awaitingApproval = Boolean(response && !hidePendingApproval && response.shell?.status === "pending_approval");
   const completedAtMs = response
     ? Date.parse((item.type === "agent" ? item.completedAt : undefined) || response.completedAt || "")
@@ -688,7 +710,7 @@ function ConversationCardView({
     : [];
   const forkableReply = response && onForkItem && showReplyActions && runtimeActive !== true
     && !turnStates.some(status => UNFINISHED_TURN_STATES.has(status) || isActiveRuntimeRunStatus(status))
-    && (Number.isFinite(completedAtMs) || turnStates.some(status => ENDED_TURN_STATES.has(status)))
+    && (Number.isFinite(completedAtMs) || hasEndedTurn(response))
     && publicFinalDialogue(response);
 
   const streamingRows = isStreaming ? buildDurableTimelineRows(item.timeline, undefined, [], {
@@ -786,9 +808,13 @@ function ConversationCardView({
               nowMs={streamingStatus.nowMs}
               runtimeActive={runtimeActive}
               suppressed={streamingStatus.suppressed}
+              waitingForUser={streamingStatus.waitingForUser}
             />
           ) : null}
-          {[...unplacedQuestions].map((question) => renderQuestionEntry?.(question, true))}
+          {!deferPendingQuestionCards ? [...unplacedQuestions].map((question) => renderQuestionEntry?.(question, true)) : null}
+          {waitingForUser && !isStreaming && !deferPendingQuestionCards ? (
+            <div className="px-1 text-chat-detail text-muted-foreground" data-chat-awaiting-user role="status">{t("chat.runtimePhase.waitingForUser")}</div>
+          ) : null}
           {visionFailure ? (
             <p className="flex items-start gap-1.5 text-xs text-muted-foreground" data-chat-vision-error>
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -949,11 +975,12 @@ function LiveReply({ item, lastAssistantText }: { item: Extract<ConversationItem
     ? <div className="text-chat-body" data-chat-quote-content><ChatMarkdown text={text} /></div> : null;
 }
 
-export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing, suppressed }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs?: number; runtimeActive?: boolean; preparing?: boolean; suppressed?: boolean }) {
+export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing, suppressed, waitingForUser }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs?: number; runtimeActive?: boolean; preparing?: boolean; suppressed?: boolean; waitingForUser?: boolean }) {
   const stream = useRuntimeTurnValue(source, current => current);
   const item = preparing && !stream.phase ? { ...stream, phase: "preparing" as const } : stream;
   const modelWaiting = item.phase === "waiting_for_model";
-  const timedPhase = modelWaiting || item.phase === "compacting_context";
+  const awaitingUser = waitingForUser || item.phase === "waiting_for_approval";
+  const timedPhase = !awaitingUser && (modelWaiting || item.phase === "compacting_context");
   const [activityNow, setActivityNow] = useState(() => Date.now());
   useEffect(() => {
     if (nowMs !== undefined || runtimeActive === false || suppressed || !timedPhase || item.stopRequested) return;
@@ -965,7 +992,13 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
   if (item.stopRequested) {
     return <div className="mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase="stopping" role="status">{t("chat.stopping")}</div>;
   }
-  if (suppressed || runtimeActive === false) return null;
+  if (suppressed || (runtimeActive === false && !awaitingUser)) return null;
+  if (awaitingUser) {
+    const label = t("chat.runtimePhase.waitingForUser");
+    return <div className="chat-current-activity mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase={item.phase === "waiting_for_approval" ? item.phase : "waiting_for_user"} role="status">
+      <span className="chat-current-activity__label">{label}</span>
+    </div>;
+  }
   const reconnectAttempt = modelWaiting ? item.providerRetry?.attempt : undefined;
   const emptyResponse = reconnectAttempt !== undefined && item.providerRetry?.reason === "empty_response";
   const reconnecting = reconnectAttempt !== undefined && !emptyResponse;
@@ -1090,7 +1123,7 @@ function streamingPhaseLabel(phase: AgentRuntimePhase | undefined, t: typeof i18
     case "running_tool":
       return t("chat.runtimePhase.runningTool");
     case "waiting_for_approval":
-      return t("chat.runtimePhase.waitingForApproval");
+      return t("chat.runtimePhase.waitingForUser");
     case "verifying":
       return t("chat.runtimePhase.verifying");
     default:

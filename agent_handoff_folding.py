@@ -14,8 +14,8 @@ _FAILED_WINDOW = 8
 _TERMINAL_STATES = {"done", "abandoned", "success", "failure", "closed", "interrupted"}
 _COMPLETED_STATES = {"done", "success", "closed"}
 _SETTLED_INDEX_HEADER = (
-    'Settled operations (ID, final status, optional exact record). Read the original with '
-    'vrcforge_read_tool_result(messageId="operation:<ID>").'
+    "Settled operations (node ID, final status, optional versioned messageId). "
+    "Exact messageIds are in recentSettledOperations."
 )
 _OPERATION_FIELDS = {"toolTask", "toolAttempt", "operationRef", "attemptReceiptId", "attemptActionId",
                      "correctionOriginCallId", "correctionReceiptId", "correctionResult", "requestedSelector",

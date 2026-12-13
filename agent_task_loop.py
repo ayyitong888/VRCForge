@@ -27,6 +27,7 @@ from agent_tool_result_contract import (
     observed_import_job_status,
     pending_execution_receipt,
     runtime_observation_receipt,
+    verified_observation_completion,
 )
 from agent_tool_result_reader import PAGE_SCHEMA as RETAINED_RESULT_PAGE_SCHEMA
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL
@@ -2238,8 +2239,7 @@ class AgentTaskLoop:
             record["_runtimeObservation"] = identity
             # The Core receipt describes the job. The read envelope can be
             # truncated because it describes how much frame detail was returned.
-            verified_completion = (observation.get("status") == "completed"
-                and observation.get("verified") is True and isinstance(observation.get("readback"), Mapping))
+            verified_completion = verified_observation_completion(observation)
             failed_completion = outcome_status in {"failed", "partial", "unknown", "not_executed", "rollback_failed"} and observation.get("status") in {"partial", "failed", "unknown", "timeout"}
             if tool == "vrcforge_get_runtime_observation" and (verified_completion or failed_completion):
                 for prior in self._actions.values():

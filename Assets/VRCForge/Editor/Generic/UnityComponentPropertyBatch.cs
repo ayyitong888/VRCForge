@@ -84,7 +84,10 @@ namespace VRCForge.Editor
                             var raw = ComponentCrudCore.GetReadOnlyMemberValue(component, member);
                             if (!IsSimple(raw)) throw new InvalidOperationException("Batch reads support simple values and object references; use a bounded scalar read for collections.");
                             value["valueType"] = ComponentCrudCore.GetMemberType(member).FullName;
-                            value["propertyValue"] = raw == null ? JValue.CreateNull() : JToken.FromObject(ComponentCrudCore.DescribeValue(raw));
+                            var described = ComponentCrudCore.DescribeValue(raw);
+                            value["propertyValue"] = raw is Material material && material != null
+                                ? ShaderMaterialScanner.DescribeMaterialReference(material, described)
+                                : described == null ? JValue.CreateNull() : JToken.FromObject(described);
                             value["ok"] = true;
                             successCount++;
                         }

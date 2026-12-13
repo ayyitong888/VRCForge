@@ -3336,7 +3336,7 @@ class AgentCheckpointRecoveryService:
                 "archivePath": str(archive_path),
                 "pathspecs": [PROJECT_CHAT_CHECKPOINT_MEMBER],
                 "sourceExisted": source_existed,
-                "sourceDigest": hashlib.sha256(source_bytes).hexdigest() if source_existed else "",
+                "sourceDigest": current_digest,
                 "fileCount": int(source_existed),
                 "uncompressedBytes": len(source_bytes),
             }

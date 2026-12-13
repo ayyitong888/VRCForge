@@ -44,10 +44,10 @@ INPUT_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
-        "messageId": {"type": "string", "minLength": 1, "description": "Retrieve the original content of this session's handoff pointer. Use textOffset to continue."},
-        "executionId": {"type": "string", "minLength": 1, "description": "Read the original execution receipt by the exact ID in the handoff. Follow it with the corresponding readback."},
+        "messageId": {"type": "string", "minLength": 1, "description": "Copy the exact archived messageId including any version suffix. Never construct it from a task node ID. Use textOffset to continue."},
+        "executionId": {"type": "string", "minLength": 1, "description": "Read an execution receipt by its exact executionId or recoverOperations value."},
         "receiptId": {"type": "string", "pattern": RECEIPT_ID_PATTERN,
-                      "description": "Read the exact historical tool receipt ID from a history match or a handoff fact. Use textOffset to continue."},
+                      "description": "Read a tool receipt by a recoverReceipts value, a receipt evidence ID or a history match's receiptId. Use textOffset to continue."},
         "historyQuery": {"type": "string", "minLength": 1, "maxLength": 128,
                          "description": "Find literal keyword substrings in this conversation's archives and retained tool receipts. All whitespace-separated keywords must match the same record in any order. Review the excerpts, then open a receiptId for full text only if needed. Follow the page-level nextRequest for more matches."},
         "archiveId": {"type": "string", "pattern": "^[0-9a-f]{64}:(0|[1-9][0-9]{0,9})$",

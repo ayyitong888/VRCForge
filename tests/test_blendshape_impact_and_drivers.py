@@ -6,14 +6,14 @@ import jsonschema
 import pytest
 
 from agent_progress_evidence import accepted_receipt
-from backend.agent.todo_gate_hooks import attach_write_checks
+from tests.test_engram_graph_and_suspicion_loop import _record
 from backend.host import composition as server
 from backend.tools.contracts import AgentGatewayError
 from backend.unity import inspection
 from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS
 from internal_tool_blocks import canonical_tool_owner
 from provider_tool_phases import PHASE_BY_TOOL
-from tests.test_todo_dual_gates_and_epoch import AVATAR, CHANGE, RENDERER, apply, attach, attempt, step
+from tests.test_todo_dual_gates_and_epoch import AVATAR, CHANGE, RENDERER, step
 from tests.test_todo_dual_gates_and_epoch import progress as progress
 from tests.test_todo_lean_and_readonly import SCOPE
 from tests.test_unity_mcp_core_client import (
@@ -132,11 +132,15 @@ def driver_scan(**changes):
 
 
 @pytest.mark.parametrize("tool,result", [(DRIVERS, driver_scan()), (IMPACT, impact())])
-def test_diagnostic_scan_cannot_replace_exact_write_readback(progress, tool, result):
+def test_diagnostic_scan_cannot_replace_a_registered_shape_read(progress, tool, result):
+    from backend.tasks.progress import ProgressEvidence
+
     domain, owner, _ = progress
-    attach(domain, "post_write_readback")
-    with pytest.raises(AgentGatewayError, match="post_write_readback"):
-        attempt(domain, owner, [apply(), step(tool, "scoped-diagnosis", result)])
+    rule = {"tool": "vrcforge_scan_blendshapes", "arguments": {"avatarPath": AVATAR}}
+    domain.update("a", {**SCOPE, "completionChecks": [rule]}, ProgressEvidence())
+    domain.advance(*SCOPE.values(), [{"id": "diagnosis", "tool": tool, "arguments": rule["arguments"], "result": result}])
+    with pytest.raises(AgentGatewayError, match="unverified completionChecks"):
+        owner.update("a", {**SCOPE, "status": "completed"})
 
 
 @pytest.mark.parametrize("invalid", [
@@ -156,12 +160,84 @@ def test_registered_driver_scan_requires_complete_evidence(progress, invalid):
 def test_measured_shape_region_and_name_do_not_generate_checks(progress):
     domain, _, _ = progress
     change = {**CHANGE, "blendshapeName": "ChestFit"}
-    write = accepted_receipt("vrcforge_apply_blendshapes", "write", "write", {},
-                             {"avatarPath": AVATAR, "appliedAdjustments": [change]}, {"status": "done"}, status="applied")
-    matching = step(IMPACT, "observed", impact(shape="ChestFit"))
-    unrelated = step(IMPACT, "other", impact(shape="ChestFit", region="chest"))
-    unrelated["result"]["avatarPath"] = "DifferentAvatar"
-    attach_write_checks(domain, SCOPE["sessionId"], SCOPE["projectRoot"], write, [matching, unrelated])
-    checks = domain.find("a", SCOPE)["harnessChecks"]
-    assert [check["requiredEvidenceKind"] for check in checks] == ["post_write_readback"]
-    assert "region" not in checks[0] and checks[0]["rendererPath"] == RENDERER
+    _record(domain, step(IMPACT, "observed", impact(shape="ChestFit")))
+    _record(domain, step("vrcforge_apply_blendshapes", "write", {
+        "appliedAdjustments": [change], "readbackVerified": True}, write=True))
+    assert not domain.find("a", SCOPE).get("harnessChecks")
+
+
+def driver_page(ref, offset, count, more, *, kind="read", **fields):
+    result = driver_scan(
+        observationMode="edit", scenePath="Assets/Test.unity", fxClipOffset=offset,
+        fxClipDrivers=[{"rendererPath": RENDERER, "blendshapeName": f"Fit{i}"} for i in range(offset, offset + count)],
+        fxClipDriversTruncated=more, nextFxClipOffset=offset + count if more else None,
+        driverScanComplete=not offset and not more,
+    )
+    args = {"avatarPath": AVATAR, "fxClipOffset": offset}
+    return accepted_receipt(DRIVERS, kind, ref, args, {**result, **fields}, {"status": "ok"}, status="executed")
+
+
+def test_driver_scan_advances_across_reloaded_todo_pages(progress):
+    from backend.tasks.progress import ProgressEvidence
+    from tests.test_todo_lean_and_readonly import _domain
+    domain, _, _ = progress
+    check = {"tool": DRIVERS, "arguments": {"avatarPath": AVATAR},
+             "result": {"driverScanComplete": True, "fxClipDriverCount": 4007}}
+    domain.update("a", {**SCOPE, "completionChecks": [check]}, ProgressEvidence())
+    first = driver_page("first", 0, 2000, True)
+    second = driver_page("second", 2000, 2000, True)
+    last = driver_page("last", 4000, 7, False)
+    for page in (first, first, last, second, second, {**first, "id": "repeat"}):
+        domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [page])
+        domain = _domain(domain.log_path.parent)
+        assert domain.find("a", SCOPE)["completionEvidence"] == {}
+    domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [last])
+    item = domain.find("a", SCOPE)
+    assert item["status"] == "completed" and item["completionEvidence"] == {"0": "last"}
+    chain, = item["completionPages"]["0"]
+    assert chain["receiptIds"] == ["first", "second", "last"]
+    assert chain["driverScanComplete"] and chain["fxClipDriverCount"] == 4007
+
+
+@pytest.mark.parametrize("changes", [
+    {"unreadableDriverSources": [{"source": "FX"}]}, {"observationMode": "play"},
+    {"scenePath": "Assets/Other.unity"}, {"avatarPath": "Other"}, {"clipPaths": ["Assets/Other.anim"]},
+    {"blendshapeNames": ["Other"]}, {"fxClipDrivers": [{"rendererPath": "Other/mesh"}]},
+    {"fxClipOffset": 3}, {"nextFxClipOffset": 4}, {"fxClipDrivers": []}, {"fxClipDriversTruncated": 0},
+    {"renderers": [{"rendererPath": RENDERER, "totalBlendshapeCount": 9}]},
+])
+def test_driver_page_requires_continuous_same_query(changes):
+    from agent_progress_evidence import matched_checks
+    check = {"tool": DRIVERS, "arguments": {}, "result": {"avatarPath": AVATAR}}
+    first = driver_page("first", 0, 2, True)
+    last = driver_page("last", 2, 1, False, **changes)
+    for key in ("clipPaths", "blendshapeNames"):
+        if key in changes:
+            last["arguments"][key] = changes[key]
+    assert not matched_checks([check], {}, [first, last])
+
+
+@pytest.mark.parametrize("kind", ["read", "skill"])
+def test_driver_scan_goal_and_registration_use_actual_row_count(progress, kind):
+    from agent_progress_evidence import goal_acceptance_receipt
+    from backend.tasks.progress import ProgressEvidence, ProgressTurn
+    domain, _, _ = progress
+    check = {"tool": DRIVERS, "arguments": {"avatarPath": AVATAR}, "result": {"driverScanComplete": True}}
+    first = driver_page("first", 0, 3, True, kind=kind)
+    last = driver_page("last", 3, 1, False, kind=kind)
+    pages = {}
+    goal = {**check, "kind": "readback"}
+    assert not goal_acceptance_receipt(goal, last, page_coverage=pages)
+    assert not goal_acceptance_receipt(goal, {**first, "result": {**first["result"], "nextFxClipOffset": 4}},
+                                       page_coverage=pages)
+    assert not goal_acceptance_receipt(goal, first, page_coverage=pages)
+    assert not goal_acceptance_receipt(goal, {**last, "id": "first"}, page_coverage=pages)
+    assert goal_acceptance_receipt(goal, last, page_coverage=pages)
+    turn = ProgressTurn(SCOPE["sessionId"], SCOPE["projectRoot"], "", None, (), completion_receipts=(first,))
+    token = domain.turn.set(turn)
+    try:
+        domain.update("a", {**SCOPE, "completionChecks": [check]}, ProgressEvidence())
+    finally:
+        domain.turn.reset(token)
+    domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [last])
+    assert domain.find("a", SCOPE)["completionEvidence"] == {"0": "last"}

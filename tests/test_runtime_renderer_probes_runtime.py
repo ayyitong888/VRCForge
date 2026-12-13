@@ -96,8 +96,10 @@ def test_probe_methods_compile_against_unity_2022_3_api(tmp_path):
     compiler = sorted((base / "sdk").glob("*/Roslyn/bincore/csc.dll"))[-1]
     refs = sorted((base / "packs/Microsoft.NETCore.App.Ref").glob("*/ref/net8.0"))[-1]
     newtonsoft = compiler.parents[2] / "Newtonsoft.Json.dll"
+    scanner = (ROOT / "Assets/VRCForge/Editor/ShaderMaterialScanner.cs").read_text(encoding="utf-8")
+    render_mode = method(scanner, "internal static string RenderMode")
     cs = tmp_path / "UnityApiProbe.cs"
-    cs.write_text("using System;using System.Linq;using System.Collections.Generic;using Newtonsoft.Json.Linq;using UnityEngine;using UnityEditor;class Probe {" + actual + "}", encoding="utf-8")
+    cs.write_text("using System;using System.Linq;using System.Collections.Generic;using Newtonsoft.Json.Linq;using UnityEngine;using UnityEditor;using UnityEngine.Rendering;static class ShaderMaterialScanner {" + render_mode + "} class Probe {" + actual + "}", encoding="utf-8")
     assemblies = [managed / "UnityEngine" / name for name in ("UnityEngine.CoreModule.dll", "UnityEditor.CoreModule.dll")]
     command = [str(base / "dotnet.exe"), str(compiler), "/nologo", "/target:library", f"/out:{tmp_path / 'UnityApiProbe.dll'}", *[f"/r:{p}" for p in refs.glob("*.dll")], *[f"/r:{p}" for p in assemblies], f"/r:{newtonsoft}", str(cs)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)

@@ -222,6 +222,13 @@ def deferred_review_plan(question_id: str) -> dict[str, Any]:
     }
 
 
+def _missing_todo_receipt(item):
+    evidence = ensure_dict(item.get("completionEvidence"))
+    return item.get("status") in {"pending", "in_progress", "running"} and any(
+        not evidence.get(str(index)) for index, _ in enumerate(item.get("completionChecks") or ())
+    )
+
+
 def waiting_for_deferred_review(question_id, visual_feedback, active_todo, task_loop, assessment) -> bool:
     review = next((issue for issue in visual_feedback
                    if issue["questionId"] == question_id and issue.get("resolution") == "later"), None)
@@ -235,7 +242,7 @@ def waiting_for_deferred_review(question_id, visual_feedback, active_todo, task_
         return False
     return all(
         question_id in item.get("pendingVisualReviewIds", []) or item.get("progressId") in review.get("reviewedTodoIds", [])
-        for item in active_todo if item.get("status") in {"pending", "in_progress", "running", "blocked"}
+        for item in active_todo if _missing_todo_receipt(item)
     )
 
 
@@ -255,8 +262,9 @@ def conflicting_write_receipts(plan: Mapping[str, Any], assessment: Mapping[str,
 
 def native_incomplete_reply_reason(
     plan: Mapping[str, Any], assessment: Mapping[str, Any],
-    *, active_todo: object, zero_progress: bool, native_binding, child_read_only, task_loop,
-    native_incomplete_reply_continuations, native_incomplete_reply_limit, conflicting_writes=(), todo_advisory_only=False,
+    *, active_todo, native_binding, child_read_only, task_loop,
+    native_incomplete_reply_continuations, native_incomplete_reply_limit, conflicting_writes=(),
+    missing_goal_receipt=False, visual_feedback=(),
 ) -> str:
     """Return a bounded continuation reason for a premature native final."""
     if not native_binding or plan.get("outputTruncation"):
@@ -266,7 +274,8 @@ def native_incomplete_reply_reason(
     if plan.get("plannerFailed") or plan.get("scopeDenied"):
         return ""
     next_step = str(plan.get("nextStep") or assessment.get("nextStep") or "").strip()
-    if next_step in {"cancelled", "context_compaction_required", "loop_suppressed", "paused", "planner_failed"}:
+    if next_step in {"await_user_instruction", "cancelled", "context_compaction_required", "loop_suppressed",
+                     "needs_user_action", "paused", "plan_mode_blocked", "planner_failed", "waiting_for_tool"}:
         return ""
     gate = ensure_dict(assessment.get("completionGate") or plan.get("completionGate"))
     status = str(gate.get("status") or "").strip().casefold()
@@ -282,13 +291,12 @@ def native_incomplete_reply_reason(
     explicit_incomplete = claim.get("satisfied") is False
     task_snapshot = ensure_dict(assessment.get("task") or plan.get("task"))
     task_status = str(task_snapshot.get("status") or "").strip().casefold()
-    todo_pending = any(isinstance(item, Mapping) and item.get("status") in {"pending", "in_progress"}
-                       for item in active_todo) if isinstance(active_todo, list) else False
+    missing_check = missing_goal_receipt or any(_missing_todo_receipt(item) for item in active_todo or ())
     if conflicting_writes:
         return ("native_incomplete_reply_limit" if native_incomplete_reply_continuations >= native_incomplete_reply_limit
                 else "unresolved_write")
     if reason == "unresolved_write":
-        if not todo_pending:
+        if not missing_check:
             return ""
     elif reason in blocker_reasons or status in {"needs_user_action", "awaiting_user", "pending", "unknown", "running"}:
         return ""
@@ -301,13 +309,16 @@ def native_incomplete_reply_reason(
         failures = [action for action in task_snapshot.get("actions", [])
                     if action.get("status") in {"failed", "unknown", "partial", "rollback_failed"}
                     and task_loop.action_blocks_completion(action["actionId"])]
-        if not (explicit_incomplete and todo_pending and failures and
+        if not (explicit_incomplete and missing_check and failures and
                 all(reportable_pre_mutation_write_failure(action["outcome"]) for action in failures)):
             return ""
     if task_status in {"needs_user_action", "running"} or (task_status == "failed" and not explicit_incomplete):
         return ""
-    if not explicit_incomplete and not (zero_progress and todo_pending and not todo_advisory_only):
-        return ""
+    if not missing_check and not (explicit_incomplete and visual_feedback):
+        # A blocker report is not a success claim. A claimed result must
+        # still cover explicitly required actions, even after unrelated work.
+        if explicit_incomplete or not task_snapshot.get("requirements") or not task_loop.pending_obligations():
+            return ""
     if native_incomplete_reply_continuations >= native_incomplete_reply_limit:
         return "native_incomplete_reply_limit"
-    return "completion_claim_false" if explicit_incomplete else "active_todo_without_progress"
+    return "completion_claim_false" if explicit_incomplete else "missing_acceptance_receipt"

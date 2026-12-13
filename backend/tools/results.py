@@ -37,7 +37,7 @@ class ToolResults:
         rows = payload.get("index")
         if not isinstance(rows, list) or payload["totalItems"] != len(rows):
             return False
-        allowed = {"material_id", "material_name", "renderer_path", "shader_name",
+        allowed = {"material_id", "material_name", "renderer_path", "shader_name", "render_mode",
                    "material_id_ambiguous", "renderer_id_ambiguous"}
         copied_rows: list[dict[str, Any]] = []
         for row in rows:

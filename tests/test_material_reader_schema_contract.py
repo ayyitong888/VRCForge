@@ -38,6 +38,21 @@ def test_material_reader_does_not_advertise_ignored_write_options(field, value):
     assert field not in {item.alias or name for name, item in ShaderMaterialScanRequest.model_fields.items()}
 
 
+def test_material_render_mode_survives_compact_mcp_read(monkeypatch):
+    from test_external_mcp_result_projection import protocol, URI
+
+    facts = {"renderMode": "Cutout", "properties": [{"name": f"_Property{i}"} for i in range(500)]}
+    monkeypatch.setattr(unity_editor, "load_dashboard_settings", lambda _: object())
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result)
+    monkeypatch.setattr(unity_editor, "invoke_unity_mcp", lambda *_: facts)
+    handler = server.AGENT_GATEWAY._tools["vrcforge_inspect_material_properties"].handler
+    result = handler({"materialAssetPath": "Assets/Fixture.mat"})
+    assert result == facts
+    for transport in ("2026", "standard"):
+        request, _ = protocol(transport, {"ok": True, "operationResource": URI, "result": result})
+        assert request()["result"]["structuredContent"]["result"]["renderMode"] == "Cutout"
+
+
 @pytest.mark.parametrize("override,effective", [(-1, 2450), (2470, 2470)])
 def test_material_inspection_preserves_queue_facts_through_shared_handler_and_mcp(monkeypatch, override, effective):
     from external_mcp_result_projection import project_result

@@ -1213,6 +1213,7 @@ class WindowsDesktopController:
         result = {
             "operation": "window_state",
             "window": window,
+            "includeScreenshot": include_screenshot,
             "screenshot": screenshot,
             "screenshots": screenshots,
             "accessibility": accessibility,
@@ -1760,11 +1761,17 @@ class WindowsDesktopController:
         button = str(params.get("button") or "left").strip().lower()
         clicks = max(1, min(int(params.get("clicks") or 1), 3))
         interval = max(0, min(int(params.get("intervalMs") or 80), 1000)) / 1000
-        if params.get("screenshotId"):
-            self._screenshot_snapshots.pop(str(params["screenshotId"]), None)
-        self._send_pointer_click(window, x, y, button, clicks, interval, cancel_check)
+        screenshot_id = str(params.get("screenshotId") or "").strip()
+        consumed = screenshot_id and self._screenshot_snapshots.pop(screenshot_id, None) is not None
+        try:
+            self._send_pointer_click(window, x, y, button, clicks, interval, cancel_check)
+        except DesktopExecutorError as exc:
+            if consumed:
+                exc.args = (f"{exc} consumedScreenshotId={screenshot_id}; no longer valid for input.",)
+            raise
         return {
             "operation": "click",
+            **({"consumedScreenshotId": screenshot_id} if consumed else {}),
             "x": x,
             "y": y,
             "button": button,
@@ -2273,8 +2280,7 @@ class WindowsDesktopController:
         action_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(action.get("actionId") or "desktop")).strip("_") or "desktop"
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         self.capture_dir.mkdir(parents=True, exist_ok=True)
-        capture_backend = "gdi_virtual_desktop"
-        occlusion_safe = False
+        metadata = None
         click_bounds = None
         if hwnd:
             filename = f"{timestamp}_{action_id}.png"
@@ -2288,25 +2294,8 @@ class WindowsDesktopController:
                     and window.get("className") not in self.NATIVE_DROPDOWN_CLASSES
                 ):
                     raise DesktopExecutorError(str(exc)) from exc
-                bitmap = self._capture_bitmap(left, top, width, height, hwnd=hwnd)
-                filename = f"{timestamp}_{action_id}.bmp"
-                path = self.capture_dir / filename
-                path.write_bytes(bitmap)
-                pixels = bitmap[54:]
-                stride = max(4, (len(pixels) // 4096 // 4) * 4)
-                sampled_colors = {
-                    pixels[index : index + 3]
-                    for index in range(0, len(pixels) - 3, stride)
-                }
-                metadata = {
-                    "format": "bmp",
-                    "width": width,
-                    "height": height,
-                    "captureBackend": "print_window_compatibility",
-                    "occlusionSafe": False,
-                    "sampleColorCount": len(sampled_colors),
-                    "frameWarning": "uniform_frame" if len(sampled_colors) <= 1 else "legacy_capture_requested",
-                }
+        if metadata is not None:
+            captured_at = metadata["capturedAt"]
             capture_backend = str(metadata.get("captureBackend") or "windows_graphics_capture")
             occlusion_safe = bool(metadata.get("occlusionSafe"))
             width = int(metadata.get("width") or width)
@@ -2314,18 +2303,10 @@ class WindowsDesktopController:
             sample_color_count = int(metadata.get("sampleColorCount") or 0)
             frame_warning = str(metadata.get("frameWarning") or "")
             image_format = str(metadata.get("format") or path.suffix.lstrip("."))
-            if capture_backend == "windows_graphics_capture":
-                click_bounds = self._capture_bounds(hwnd, rect, width, height)
-            else:
-                click_bounds = rect
-            if click_bounds is None:
-                frame_warning = "capture_geometry_unverified"
-            else:
-                left, top = click_bounds["left"], click_bounds["top"]
-                if frame_warning == "uniform_frame":
-                    click_bounds = None
+            click_bounds = self._capture_bounds(hwnd, rect, width, height)
         else:
-            bitmap = self._capture_bitmap(left, top, width, height)
+            captured_at = datetime.now(timezone.utc).isoformat()
+            bitmap = self._capture_bitmap(left, top, width, height, hwnd=hwnd)
             filename = f"{timestamp}_{action_id}.bmp"
             path = self.capture_dir / filename
             path.write_bytes(bitmap)
@@ -2338,6 +2319,18 @@ class WindowsDesktopController:
             sample_color_count = len(sampled_colors)
             frame_warning = "uniform_frame" if sample_color_count <= 1 else ""
             image_format = "bmp"
+            capture_backend = "print_window_compatibility" if hwnd else "gdi_virtual_desktop"
+            occlusion_safe = False
+            if hwnd:
+                click_bounds = rect
+                frame_warning = frame_warning or "legacy_capture_requested"
+        if hwnd:
+            if click_bounds is None:
+                frame_warning = "capture_geometry_unverified"
+            else:
+                left, top = click_bounds["left"], click_bounds["top"]
+                if frame_warning == "uniform_frame":
+                    click_bounds = None
         try:
             self._raise_if_cancelled(cancel_check)
         except DesktopActionCancelled:
@@ -2351,6 +2344,7 @@ class WindowsDesktopController:
         return {
             "operation": "screenshot",
             "format": image_format,
+            "capturedAt": captured_at,
             "artifactPath": str(path),
             "artifactRelativePath": f"desktop-captures/{filename}",
             "id": screenshot_id,

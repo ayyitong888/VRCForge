@@ -1,4 +1,4 @@
-"""Receipt-backed TODO milestones, separate from the single active execution claim."""
+"""Receipt-backed TODO milestones."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from agent_progress_evidence import investigation_refs
+from backend.tasks import todo_pointer
 
 
 def cited_refs(values: Mapping[str, Any]) -> set[str]:
@@ -157,6 +158,8 @@ def invalidate_visual_reviews(previous: Any, question_id: str, item: Mapping[str
 
 
 def target_for_todo(item: Mapping[str, Any]) -> str:
+    if item.get("pointerId") == todo_pointer.WARDROBE_POINTER_ID and (target := todo_pointer.todo_avatar_path(item)):
+        return target
     investigation = item.get("investigation")
     if isinstance(investigation, Mapping):
         for key in ("avatarPath", "targetAvatar"):

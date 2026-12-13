@@ -148,8 +148,12 @@ namespace VRCForge.Editor
                 ValidateLimits(duration, count, width, height);
                 var path = args.Value<string>("avatarPath") ?? "";
                 if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("An exact Avatar path is required.");
-                var matches = GestureManagerRuntimeBridge.Discover(path).Where(item => item.Module != null && item.Behaviour && item.Behaviour.isActiveAndEnabled).ToArray();
-                if (matches.Length != 1) throw new InvalidOperationException("Exactly one active connected GM module must match the Avatar.");
+                var facts = new GestureManagerRuntimeBridge.BindingFacts();
+                GestureManagerRuntimeBridge.ReadBindings(path, facts, out var matches);
+                if (facts.targetManagerCount != 1)
+                    return VRCForgeToolResult.RejectedBeforeMutation("runtime_observation_rejected",
+                        $"Expected one active GM binding for '{path}', found {facts.targetManagerCount} ({facts.bindingState}).",
+                        "runtime_observation", "preflight", details: facts);
                 var manager = matches[0];
                 var avatar = PublicMember(manager.Module, "Avatar") as GameObject;
                 var animator = PublicMember(manager.Module, "AvatarAnimator") as Animator;
@@ -371,7 +375,8 @@ namespace VRCForge.Editor
             shaderInfo["messageCount"] = messages.Length;
             var result = new JObject { ["rendererPath"] = probe.Path, ["rendererComponentIndex"] = probe.ComponentIndex, ["rendererInstanceId"] = renderer.GetInstanceID(),
                 ["rendererEnabled"] = renderer.enabled, ["activeInHierarchy"] = renderer.gameObject.activeInHierarchy, ["materialIndex"] = probe.MaterialIndex,
-                ["sharedMaterial"] = ProbeObject(material), ["shader"] = shaderInfo, ["keywords"] = new JArray(keywords),
+                ["sharedMaterial"] = ProbeObject(material), ["renderMode"] = ShaderMaterialScanner.RenderMode(material),
+                ["shader"] = shaderInfo, ["keywords"] = new JArray(keywords),
                 ["keywordCount"] = keywords.Length,
                 ["passes"] = passes, ["passCount"] = material.passCount,
                 ["rendererBlockEmpty"] = probe.RendererBlock.isEmpty, ["materialBlockEmpty"] = probe.IndexedBlock.isEmpty,

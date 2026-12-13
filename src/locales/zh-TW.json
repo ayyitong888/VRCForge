@@ -48,7 +48,7 @@
     "title": "App 與 Unity Core 版本不一致",
     "versions": "App：{{app}}；Unity Core：{{core}}",
     "unavailable": "無法辨識",
-    "coreOlder": "Unity Core 較舊。請從 App {{version}} 的同一發布版本下載 VRCForge.unitypackage，在目前 Unity 專案匯入，編譯完成後重新整理連線。",
+    "coreOlder": "這是破壞性升級，請同步更新 Unity 外掛。Unity Core 較舊。請從 App {{version}} 的同一發布版本下載 VRCForge.unitypackage，在目前 Unity 專案匯入，編譯完成後重新整理連線。",
     "appOlder": "App 較舊。請更新 App 至與 Unity Core 相同的版本，重新啟動 App 後重新整理連線。",
     "unknown": "無法可靠比較版本，已阻止連線。請安裝同一發布版本的 App 與 Unity Core，編譯完成後重試。"
   },
@@ -952,6 +952,7 @@
       "toolInBackground": "已轉入背景處理",
       "callingTool": "正在呼叫 {{tool}}",
       "waitingForApproval": "正在等待審批",
+      "waitingForUser": "等你回答",
       "verifying": "正在驗證結果"
     },
     "providerNotConfigured": "請在設定中連接模型或外部代理程式，再傳訊息。",

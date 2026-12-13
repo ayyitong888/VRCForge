@@ -13,10 +13,11 @@ def test_exact_renderer_material_slots_include_nulls_and_reuse_shader_read(monke
     })
     read = Mock(return_value={
         "ok": True,
-        "propertyValue": [{"name": "Face", "assetPath": "Assets/Face.mat"}, None],
-        "valueItemCount": 2,
+        "propertyValue": [{"name": "Face", "assetPath": "Assets/Face.mat"}, None,
+                          {"name": "Embedded", "assetPath": "Assets/Body.fbx", "renderMode": "Transparent"}],
+        "valueItemCount": 3,
     })
-    shader = Mock(return_value={"shaderName": "Hidden/lilToonOutline"})
+    shader = Mock(return_value={"shaderName": "Hidden/lilToonOutline", "renderMode": "Cutout"})
     monkeypatch.setattr(unity_editor, "read_component_property_sync", read)
     monkeypatch.setattr(unity_editor, "inspect_material_properties_sync", shader)
 
@@ -24,10 +25,12 @@ def test_exact_renderer_material_slots_include_nulls_and_reuse_shader_read(monke
         projectPath="project", avatarPath="Avatar", rendererPaths=["Avatar/Face", "Avatar/Body"]))
     assert result["ok"]
     assert result["nullSlotCount"] == 2
-    assert result["slotsRead"] == 4
+    assert result["slotsRead"] == 6
     assert result["renderers"][0]["slots"] == [
-        {"slotIndex": 0, "materialName": "Face", "materialAssetPath": "Assets/Face.mat", "shaderName": "Hidden/lilToonOutline"},
+        {"slotIndex": 0, "materialName": "Face", "materialAssetPath": "Assets/Face.mat", "shaderName": "Hidden/lilToonOutline", "renderMode": "Cutout"},
         {"slotIndex": 1, "materialName": None},
+        {"slotIndex": 2, "materialName": "Embedded", "materialAssetPath": "Assets/Body.fbx",
+         "renderMode": "Transparent", "shaderReadStatus": "unsupported_asset"},
     ]
     assert read.call_count == 2
     assert all(call.args[0]["propertyPath"] == "sharedMaterials" for call in read.call_args_list)

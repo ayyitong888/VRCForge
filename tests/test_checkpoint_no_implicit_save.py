@@ -8,6 +8,32 @@ import pytest
 from backend.tools.contracts import AgentGatewayError
 from backend.host import composition as server
 from backend.host.gateway import AgentGateway
+from backend.approval.checkpoints import checkpoint_failure_result
+from backend.approval.transactions import _write_failure_facts
+from backend.common.values import McpResult
+from backend.unity.approved_writes import normalize_unity_checkpoint_result
+
+
+@pytest.mark.parametrize("playing", [False, True])
+def test_play_checkpoint_rejection_survives_gateway_wrapper(tmp_path, playing):
+    observed = {"isPlayMode": playing, "isPlayingOrWillChangePlaymode": True, "saved": False}
+    wire = McpResult(1, "", "", {"isError": True, "structuredContent": {
+        "success": False, "code": "checkpoint_play_mode", "error": "Retry in Edit Mode.",
+        "data": {**observed, "blocking": True, "mutationStarted": False, "committed": False,
+                 "commitState": "not_started", "safeToRetry": True, "retryable": True},
+    }})
+    prepared = normalize_unity_checkpoint_result(wire, tmp_path)
+    checkpoint = {"ok": False, "unityPrepare": prepared}
+    result = checkpoint_failure_result(checkpoint)
+    failure = _write_failure_facts(
+        result, failure_layer="checkpoint", verification_baseline={}, checkpoint=checkpoint,
+        recovery={}, no_write_conflict=False, exception=AgentGatewayError(result["error"]),
+    )
+    assert failure["errorCode"] == failure["rootCause"]["code"] == "checkpoint_play_mode"
+    assert failure["observed"] == observed
+    assert failure["status"] == "not_executed"
+    assert failure["toolRoutingStarted"] is failure["mutationStarted"] is failure["committed"] is False
+    assert failure["retryable"] is failure["safeToRetry"] is True
 
 
 PLAY_TOOLS = (

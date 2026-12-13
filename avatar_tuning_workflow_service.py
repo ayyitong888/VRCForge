@@ -778,7 +778,7 @@ def _unity_result_failure(result: Any, serialized: Any) -> dict[str, Any] | None
     for key in (
         "schema", "operation", "failureLayer", "failurePhase", "mutationStarted",
         "committed", "commitState", "requestMayHaveCommitted",
-        "checkpointRecoveryRequired",
+        "checkpointRecoveryRequired", "adjustmentResults", "restored", "commitStateKnown",
     ):
         value = data.get(key, structured.get(key, direct_failure.get(key)))
         if value is not None:
@@ -1046,19 +1046,16 @@ class AvatarTuningPreparedService:
                 "selectedAvatar": selected_avatar,
                 "executionMode": "live-unity",
                 "result": serialized_result,
+                "skippedAdjustments": list(evidence.get("skippedAdjustments") or []),
                 **failure,
             }
+        # Repeated rows execute in order. Only the final target for a key can
+        # be compared with the independent post-batch export.
+        final_targets = {(row["rendererPath"], row["blendshapeName"]): row
+                         for row in tool_arguments["adjustments"]}
         change_preview = [
-            {
-                "rendererPath": item["rendererPath"],
-                "blendshapeName": item["blendshapeName"],
-                "previousWeight": item["currentWeight"],
-                "targetWeight": adjustment["targetWeight"],
-            }
-            for adjustment in tool_arguments["adjustments"]
-            for item in target_facts
-            if item["rendererPath"] == adjustment["rendererPath"]
-            and item["blendshapeName"] == adjustment["blendshapeName"]
+            {**row, "previousWeight": allowed_targets[key]["currentWeight"]}
+            for key, row in final_targets.items()
         ]
         # The approved Unity execution capability is one-use and remains bound
         # until this handler returns.  Verification is a separate read-only
@@ -1077,8 +1074,15 @@ class AvatarTuningPreparedService:
             raise RuntimeError("Prepared Blendshape undo evidence is invalid.")
         undo_depth = self._undo.push(context.avatar_path, undo_items)
         self._ports.remember_avatar(context.avatar_name, context.avatar_path)
+        verified = len(verified_changes) == len(change_preview) and all(
+            row.get("verified") is True for row in verified_changes
+        )
         return {
-            "ok": True,
+            "ok": verified,
+            **({} if verified else {
+                "error": "Unity applied the batch but live readback did not verify every key. See verifiedChanges.",
+                "committed": True, "commitState": "committed", "readbackVerified": False,
+            }),
             "selectedAvatar": selected_avatar,
             "executionMode": (
                 "mock" if context.using_mock_execute else "live-unity"

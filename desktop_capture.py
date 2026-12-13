@@ -17,6 +17,27 @@ DESKTOP_VISION_MAX_WIDTH = 1280
 DESKTOP_VISION_MAX_HEIGHT = 720
 
 
+def screenshot_identity(frame: dict[str, Any]) -> dict[str, Any]:
+    """Share the frame identity between vision and coordinate continuation."""
+    identity = {}
+    handle = frame.get("windowHandle")
+    if type(handle) is int and handle > 0:
+        identity["windowHandle"] = handle
+    if isinstance(key := frame.get("id"), str) and key.strip():
+        identity["screenshotId"] = key
+    if isinstance(stamp := frame.get("capturedAt"), str) and stamp:
+        identity["capturedAt"] = stamp
+    return identity
+
+
+def coordinate_anchor(result: dict[str, Any]) -> dict[str, Any] | None:
+    frame = result.get("screenshot") if result.get("operation") == "window_state" else result
+    if not isinstance(frame, dict) or frame.get("operation") != "screenshot" or frame.get("inputReady") is not True:
+        return None
+    identity = screenshot_identity(frame)
+    return identity if "windowHandle" in identity and "screenshotId" in identity else None
+
+
 def desktop_vision_size(width: int, height: int) -> tuple[int, int]:
     """Deterministic vision-attachment size shared by capture snapshots and the gateway."""
     scale = min(1.0, DESKTOP_VISION_MAX_WIDTH / width, DESKTOP_VISION_MAX_HEIGHT / height)
@@ -94,9 +115,12 @@ class WindowsGraphicsCapture:
             width, height = self._validate_png(partial_path)
             if int(status.get("width") or 0) != width or int(status.get("height") or 0) != height:
                 raise DesktopCaptureError("Windows.Graphics.Capture metadata does not match the PNG dimensions.")
+            if not status.get("capturedAt"):
+                raise DesktopCaptureError("Windows.Graphics.Capture did not report the current frame time.")
             os.replace(partial_path, final_path)
             return {
                 "format": "png",
+                "capturedAt": status["capturedAt"],
                 "width": width,
                 "height": height,
                 "captureBackend": "windows_graphics_capture",

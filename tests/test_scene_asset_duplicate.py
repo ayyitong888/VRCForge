@@ -396,3 +396,47 @@ class Probe {
     }
 }
 '''.replace("ROLLBACK", rollback))
+
+
+def test_old_app_gets_upgrade_before_scene_copy_authorization(tmp_path):
+    from test_component_property_checkpoint_runtime import run
+    from test_curve_fx_authoring_runtime_contract import method
+
+    source = (Path(__file__).resolve().parents[1] / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8")
+    # Exercise the actual pre-authorization dispatch and error envelope, stopping at the authorization boundary.
+    dispatch = method(source, "private static JObject InvokeTool(")
+    dispatch = dispatch[:dispatch.index("var executionContext =")] + "return null; }"
+    run(tmp_path, r'''
+using System;
+using System.Collections.Generic;
+using System.Net.Sockets;
+using Newtonsoft.Json.Linq;
+class Probe {
+    class VRCForgeMcpProtocolException : Exception {}
+    class VRCForgeMcpConnectionSession {}
+    class VRCForgeToolDescriptor {}
+    class SceneAssetDuplicateTool { public const string ToolName = "vrc_duplicate_scene_asset"; }
+    enum InvocationLane { DirectRead }
+    static VRCForgeToolDescriptor FindTool(string name) => new VRCForgeToolDescriptor();
+    static bool IsRegisteredRead(VRCForgeToolDescriptor descriptor, JObject args) => false;
+    static JObject QueueInvocation(params object[] args) => throw new Exception("Unexpected dispatch");
+    DISPATCH
+    TOOL_ERROR
+    static void Main() {
+        var meta = new JObject();
+        var request = new JObject { ["name"] = SceneAssetDuplicateTool.ToolName, ["_meta"] = meta };
+        foreach (var version in new[] { null, "203", "204" }) {
+            if (version != null) meta["io.vrcforge/toolContractVersion"] = version;
+            var result = InvokeTool(request, null, null, true);
+            if (version == "204") {
+                if (result != null) throw new Exception("Paired App rejected");
+                continue;
+            }
+            var error = result["structuredContent"];
+            if ((string)error["code"] != "unity_app_upgrade_required" || !error["error"].ToString().Contains("破坏性升级")
+                || (bool)error["toolRoutingStarted"] || (bool)error["mutationStarted"])
+                throw new Exception("Old App was not told to upgrade before routing");
+        }
+    }
+}
+'''.replace("DISPATCH", dispatch).replace("TOOL_ERROR", method(source, "private static JObject ToolError(")))

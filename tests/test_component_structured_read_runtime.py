@@ -76,6 +76,8 @@ using System; using System.Collections; using System.Collections.Generic; using 
 namespace UnityEngine {
  [AttributeUsage(AttributeTargets.Field)] public sealed class SerializeField : Attribute {}
  public class Object { public string name=""; public int GetInstanceID()=>7; }
+ public class Material:Object {}
+ static class ShaderMaterialScanner { public static object DescribeMaterialReference(Material m,object value)=>value; }
  public class Component:Object { public GameObject gameObject; }
  public class GameObject:Object { public Scene scene=new Scene(); public Transform transform=new Transform(); }
  public class Transform:Component { }

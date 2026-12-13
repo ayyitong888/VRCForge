@@ -134,3 +134,52 @@ def test_undo_owner_keeps_stack_on_fake_unity_failure_then_consumes(tmp_path: Pa
     result = service.execute_manual_undo(undo_prepared)
     assert result["undoDepth"] == 0
     assert undo.depth("Avatar/Path") == 0
+
+
+@pytest.mark.parametrize("mode", ["verified", "mismatch", "rolled_back"])
+def test_manual_batch_one_call_reports_each_key_and_recovery(tmp_path, mode):
+    service, _, _, live = _prepared_service(tmp_path)
+    args = _arguments()
+    args["adjustments"].extend([
+        {"renderer_path": "Face", "blendshape_name": "Blink", "target_weight": 65},
+        {"renderer_path": "Face", "blendshape_name": "Missing", "target_weight": 25},
+    ])
+    prepared, _ = service.prepare_manual_apply(args, None)
+    tool, request = prepared_call(prepared)
+    rows = request["adjustments"]
+    assert [row["blendshapeName"] for row in rows] == ["Smile", "Blink"]
+    reads = []
+
+    def verify(context, changes):
+        reads.append(changes)
+        return [{**row, "verified": mode == "verified" or i == 0,
+                 "actualWeight": row["targetWeight"] if mode == "verified" or i == 0 else 42}
+                for i, row in enumerate(changes)]
+
+    service._ports = replace(service._ports, verify_live_changes=verify)
+    if mode == "rolled_back":
+        data = {"commitState": "rolled_back", "committed": False, "restored": True,
+                "adjustmentResults": [
+                    {**rows[0], "actualWeight": 50, "currentWeight": 10, "verificationStatus": "verified"},
+                    {**rows[1], "actualWeight": 42, "currentWeight": 20, "verificationStatus": "mismatch"}]}
+        live["unity_result"] = {"payload": {"isError": True, "structuredContent": {"success": False, "data": data}}}
+    result = service.execute_manual_apply(prepared)
+    assert [(name, call) for _, name, call in live["unity_calls"]] == [(tool, request)]
+    from backend.host.composition import AGENT_GATEWAY
+    external = AGENT_GATEWAY._external_mcp_write_result("vrcforge_apply_blendshapes", {
+        "status": "done" if mode == "verified" else "rolled_back" if mode == "rolled_back" else "partial",
+        "result": result,
+    })
+    field = "adjustmentResults" if mode == "rolled_back" else "verifiedChanges"
+    assert external["result"][field] == result[field]
+    assert external["result"]["skippedAdjustments"] == result["skippedAdjustments"]
+    assert result["ok"] is (mode == "verified")
+    assert [r["blendshapeName"] for r in result["skippedAdjustments"]] == ["Missing"]
+    if mode == "rolled_back":
+        assert not reads and result["committed"] is False and result["restored"] is True
+        assert result["adjustmentResults"] == data["adjustmentResults"]
+    else:
+        assert len(reads) == 1
+        assert [r["verified"] for r in result["verifiedChanges"]] == [True, mode == "verified"]
+        if mode == "mismatch":
+            assert result["committed"] is True and result["readbackVerified"] is False

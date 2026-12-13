@@ -23,7 +23,7 @@ from backend.compaction.completion_facts import RUNTIME_READ, completion, pinned
 from backend.host import composition
 from backend.host.gateway import AgentGateway
 from backend.providers.configuration_service import ProviderApiConfig
-from backend.tasks.progress import ProgressEvidence, ProgressTurn
+from backend.tasks.progress import ProgressTurn
 from backend.unity import observation
 from backend.unity.job_status import AsyncJobWriter
 from general_agent_tools import read_text_file
@@ -41,7 +41,7 @@ from tests.test_outfit_trial_safety import _photo, _write
 from tests.test_pending_job_write_lifecycle import BUILD_TEST, JOB_ID, _startup
 from tests.test_runtime_observation import args as observation_args, pending_receipt
 from tests.test_todo_compound_blockers import CARD, FACE, WARDROBE
-from tests.test_todo_lean_and_readonly import _check, _harness
+from tests.test_todo_lean_and_readonly import _harness, _restore_pointer
 
 SESSION = "ledger-owner"
 FOCUS = {
@@ -256,7 +256,7 @@ def _seed(gateway, project, binding):
         assert mixed["milestones"][0]["receiptId"] == face["actionId"] and mixed["completionEvidence"]
     finally:
         gateway.progress.turn.reset(token)
-    gateway.progress.update("heel-fit", scope, ProgressEvidence(), harness=_harness(_check(), epoch=0))
+    _restore_pointer(gateway.progress, scope, "heel-fit", _harness(epoch=0))
     approval = _proposal(gateway, project, "vrcforge_set_material_shader",
                          {"projectPath": project, "materialAssetPath": "Assets/Clasp.mat"})
     goal = gateway.goal.create_agent_goal({
@@ -435,11 +435,10 @@ def test_open_compound_blocker(evidence):
     assert row["status"] == "blocked" and row["completionChecks"] == [WARDROBE]
 
 
-def test_pointer_requires_fresh_read(evidence):
+def test_pointer_staleness_is_advisory(evidence):
     row = [row for row in _slots(evidence, "activeTodo") if row["progressId"] == "heel-fit"][-1]
     assert row.get("pointerId") == "pointer-read-source" and row.get("pointerStale") is True
-    assert any(check["checkId"] == "check-read-source" and check["status"] == "open"
-               for check in row["harnessChecks"])
+    assert not row.get("harnessChecks")
 
 
 def test_next_action_and_source(stage, tmp_path):
@@ -699,7 +698,7 @@ def _fact_expectations(evidence, observation_job):
     return [
         (test_current_progress, includes("heel-fit", "Measure buckle clearance", "in_progress")),
         (test_open_compound_blocker, includes("mixed", "blocked", WARDROBE["capability"])),
-        (test_pointer_requires_fresh_read, includes("pointer-read-source", '"pointerStale":true', "check-read-source")),
+        (test_pointer_staleness_is_advisory, includes("pointer-read-source", '"pointerStale":true')),
         (_assert_suggestion, includes("dial-observation", OBSERVE_TOOL, "vrcforge_get_runtime_observation",
                                       "Avatar/Dial", observation_job)),
         (test_outstanding_job, includes(JOB_ID, "build-call", BUILD_TEST, "unconfirmed", BUILD_READER)),
@@ -793,7 +792,7 @@ def test_wrapped_shape_trials_keep_both_writes_after_handoff(stage, tmp_path):
         receipt = accepted_receipt(write["tool"], "write", write["actionId"], args, write["result"],
                                    write["outcome"], status=write["status"])
         after_tool_result(gateway.progress, turn, SESSION, str(project), write, receipt, args,
-                          write["harnessObservedAt"], [], requested_arguments=args, steps=steps)
+                          write["harnessObservedAt"], [], requested_arguments=args)
         _replay(turn, steps, write, arguments=args)
         token = gateway.progress.turn.set(ProgressTurn(SESSION, str(project), binding, None, tuple(steps)))
         try:
@@ -835,7 +834,7 @@ def test_closed_trial_receipts_survive_two_compactions_and_cold_start(tmp_path):
         args = {"materialAssetPath": write["result"]["materialAssetPath"]}
         receipt = accepted_receipt(write["tool"], "write", action, args, write["result"], write["outcome"], status="done")
         after_tool_result(gateway.progress, turn, SESSION, str(project), write, receipt, args,
-                          write["harnessObservedAt"], [], requested_arguments=args, steps=steps)
+                          write["harnessObservedAt"], [], requested_arguments=args)
         _replay(turn, steps, write, arguments=args)
         token = gateway.progress.turn.set(ProgressTurn(SESSION, str(project), binding, None, tuple(steps)))
         try:

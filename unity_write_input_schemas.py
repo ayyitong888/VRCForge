@@ -127,7 +127,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "avatar_path": {"type": ["string", "null"], "description": "Legacy alias of avatarPath."},
             "adjustments": {
                 "type": "array", "minItems": 1,
-                "description": "Public manual-editor inputs use snake_case fields; previous_weight is optional metadata, while undo captures the actual current weight.",
+                "description": "Pass one or more exact renderer_path and blendshape_name pairs in one approved batch. Check verifiedChanges and skippedAdjustments per key. On failure adjustmentResults separates actualWeight before recovery from currentWeight after recovery. previous_weight is optional metadata. Undo captures the actual current weight.",
                 "items": {
                     "type": "object", "additionalProperties": True,
                     "required": ["renderer_path", "blendshape_name", "target_weight"],

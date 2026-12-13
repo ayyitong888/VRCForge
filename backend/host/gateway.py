@@ -304,7 +304,6 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
             self.progress, self._lock, self._runtime_run_ledger._exact_run_events,
             self.memory.store.list_diagnostic_records, self.questions.get_scoped,
             self.runtime_sessions.prepare_project_history, self.runtime_sessions.native_handoff_graph, progress_config,
-            self._runtime_session_state.native_compaction_epoch,
         )
         # In-progress approved writes, keyed by approval id. This is a global,
         # deliberately conservative lane: even writes for different projects
@@ -757,7 +756,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
 
         self.register_tool(
             RESULT_READER_TOOL,
-            "When to use: page retained data by resultRef and jsonPointer, look up an exact member with matchNameOrPath, recover a compacted message by messageId or a receipt by receiptId or executionId, or search this conversation by historyQuery and follow the match's nextRequest. Honor scope and freshness. Owned expired references return needs_rescan. When NOT to use: do not read another session/project, files, credentials, or rerun a mutation. Negative example: guessing an ID cannot grant access. Legacy Unity result references remain current_turn only.",
+            "When to use: page retained data by resultRef and jsonPointer, look up an exact member with matchNameOrPath, read an exact archived messageId or a receipt by receiptId or executionId, or search this conversation by historyQuery and follow the match's nextRequest. Honor scope and freshness. Owned expired references return needs_rescan. When NOT to use: do not read another session/project, files, credentials, or rerun a mutation. Negative example: do not construct a messageId from a live task ID. Legacy Unity result references remain current_turn only.",
             "read/debug",
             lambda params: read_tool_result(params, sanitize=planner_observations.sanitize_planner_observation_text),
             write=False,

@@ -118,7 +118,7 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
                 if isinstance(message.get("content"), str) and '"activeTodo"' in message["content"]]
     assert request.get("_diagnosticOrigin")["handoffTodoItems"] == todo
     assert contexts[-1]["activeTodo"] == [
-        {"title": todo[0]["title"], "status": "in_progress", "pointerStale": False, "harnessChecks": []},
+        {"title": todo[0]["title"], "status": "in_progress", "pointerStale": False},
         {"title": todo[1]["title"], "status": "pending", "openChecksCount": 0},
     ]
     assert saved["compactionEpoch"] == 1

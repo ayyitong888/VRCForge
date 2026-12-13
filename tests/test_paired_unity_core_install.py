@@ -572,7 +572,7 @@ def test_core_upgrade_status_offers_install_only_when_old_contract_is_still_inst
     assert result["ok"] and not result["ready"]
     if installed_revision == "198":
         assert result["status"] == CORE_UPDATE_REQUIRED_CAUSE
-        assert result["reason"] == "Unity 里的 VRCForge Core 版本旧了，需要更新"
+        assert result["reason"] == "这是破坏性升级。请同步更新 Unity 插件，导入与当前 App 配套的 VRCForge.unitypackage。"
         assert result["nextAction"] == {"tool": "unity_install_unity_core", "arguments": {"projectPath": result["projectPath"]}}
     else:
         assert result["status"] == "waiting_for_domain_reload"

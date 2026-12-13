@@ -9,11 +9,10 @@ from backend.application.progress import ProgressWrites
 from backend.common.values import utc_now_iso
 from backend.tasks.progress import ProgressEvidence, ProgressTurn
 from backend.tasks.todo_gates import project_lean_active_todo
-from backend.tools.contracts import AgentGatewayError
 from tests.test_native_context_compaction import Compactor, fixture, runtime_contexts
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 from tests.test_native_runtime_gateway import call, run
-from tests.test_todo_lean_and_readonly import SCOPE, _domain, _seed
+from tests.test_todo_lean_and_readonly import SCOPE, _domain, _restore_pointer, _seed
 
 
 POINTER = {"pointerId": "wardrobe:shrink_isolation",
@@ -32,10 +31,6 @@ def step(tool, ref, result, *, write=False):
     return {"tool": tool, "kind": "write" if write else "skill", "actionId": ref, "status": "done",
             "harnessObservedAt": utc_now_iso(), "outcome": {"status": "done" if write else "ok"},
             "result": {"ok": True, "avatarPath": AVATAR, **result}}
-
-
-def apply(ref="write"):
-    return step("vrcforge_apply_blendshapes", ref, {"appliedAdjustments": [CHANGE]}, write=True)
 
 
 @pytest.mark.parametrize("bad_read", [
@@ -74,43 +69,18 @@ def test_regional_readback_states_how_many_points_were_checked(monkeypatch):
     assert receipt["regionMeasurementSummary"] == "forearm_left 实测 23 个点"
 
 
-def read(ref="scan", **result):
-    return step("vrcforge_scan_blendshapes", ref, {
-        "blendshapes": [{**CHANGE, "currentWeight": CHANGE["targetWeight"]}], **result,
-    })
-
-
-def capture(ref="capture", scope="avatar", **result):
-    return step("vrcforge_capture_screenshot", ref, {
-        "captureId": ref, "captureScope": scope, "readbackVerified": True, **result,
-    }, write=True)
-
-
-def test_native_dispatch_denies_write_before_approval_and_matches_exact_read(tmp_path):
+def test_stale_pointer_allows_dispatch_but_does_not_bypass_approval(tmp_path):
     write_args = {"projectRoot": str(tmp_path / "UnityProject"), "value": "x"}
-    gateway, model, invoked = _write_gateway_for_mode(tmp_path, [
-        call("explore", "vrcforge_read_text_file", {"path": "other.txt"}),
-        call("other-slice", "vrcforge_read_text_file", {"path": "guide.txt", "offset": 32}),
-        call("premature", "fixture_write", write_args),
-        call("pointer", "vrcforge_read_text_file", {"path": "guide.txt"}),
-        call("admitted", "fixture_write", write_args),
-    ])
-    gateway.register_tool("vrcforge_read_text_file", "When to use: read the fixture. When NOT to use: write.",
-                          "plan/preview", lambda params: {"ok": True, "text": params["path"]}, write=False)
+    gateway, model, invoked = _write_gateway_for_mode(tmp_path, [call("write", "fixture_write", write_args)])
     _set_mode(gateway, "approval")
     scope = {"sessionId": "native-session", "projectRoot": str(tmp_path / "UnityProject")}
     gateway.progress_writes.replace({**scope, "items": [{"id": "a", "title": "Apply fit", "status": "in_progress"}]})
-    gateway.progress.update("a", scope, ProgressEvidence(), harness=POINTER)
+    _restore_pointer(gateway.progress, scope, "a", POINTER)
     result = run(gateway, tmp_path, projectRoot=scope["projectRoot"], message="Write the fixture", maxAgenticTurns=7)
 
-    denied, admitted = [item for item in result["steps"] if item["tool"] == "fixture_write"]
-    assert denied["result"]["toolRoutingStarted"] is False
-    assert denied["outcome"]["mutationStarted"] is False
-    assert not any(item.get("approvalId") for item in [denied["result"], denied["outcome"]])
-    assert denied["outcome"]["summary"].splitlines()[0].endswith('vrcforge_read_text_file({"path":"guide.txt"})')
-    assert "todo_pointer_read_required" in str(model.requests[3]["messages"])
-    assert [item["tool"] for item in result["steps"] if item["status"] == "executed"].count("vrcforge_read_text_file") == 3
-    assert gateway.progress.find("a", scope)["readEpoch"] == 0
+    [admitted] = [item for item in result["steps"] if item["tool"] == "fixture_write"]
+    assert not any(item["tool"] == "vrcforge_read_text_file" for item in result["steps"])
+    assert len(model.requests) == 1
     assert admitted["outcome"]["status"] == "awaiting_approval"
     assert len(gateway.approval_transactions.list_approvals()) == 1
     assert not invoked
@@ -126,10 +96,6 @@ def progress(tmp_path):
     return domain, owner, stored
 
 
-def attach(domain, *kinds):
-    domain.update("a", SCOPE, ProgressEvidence(), harness={"harnessChecks": [check(kind) for kind in kinds]})
-
-
 def attempt(domain, owner, steps, *, replace=False, epoch=0):
     token = domain.turn.set(ProgressTurn(SCOPE["sessionId"], SCOPE["projectRoot"], "", None, tuple(steps), epoch))
     try:
@@ -141,164 +107,24 @@ def attempt(domain, owner, steps, *, replace=False, epoch=0):
 
 
 @pytest.mark.parametrize("replace", [False, True])
-def test_only_independent_exact_post_write_readback_is_required(progress, replace):
+@pytest.mark.parametrize("kind", ["post_write_readback", "wardrobe_roundtrip_readback"])
+def test_archived_automatic_checks_do_not_reopen_after_reload(progress, kind, replace):
     domain, owner, _ = progress
-    attach(domain, "post_write_readback")
-    write = apply()
-    prior = read()
-    prior["harnessObservedAt"] = write["harnessObservedAt"]
-    for steps in ([write], [prior, write], [write, read(avatarPath="Other")],
-                  [write, read(blendshapes=[{**CHANGE, "currentWeight": 0}])],
-                  [write, read(blendshapes=[{**CHANGE, "rendererPath": "Avatar/Other", "currentWeight": 37.5}])]):
-        with pytest.raises(AgentGatewayError, match="post_write_readback"):
-            attempt(domain, owner, steps, replace=replace)
-    completed = attempt(domain, owner, [write, read()], replace=replace, epoch=2)
-    assert [(r["evidenceRef"], r["verifiedAtEpoch"]) for r in completed["harnessChecks"]] == [("scan", 2)]
+    domain.journal.append(domain.log_path, "vrcforge.agent_progress.v1", {
+        **SCOPE, "event": "progress_updated", "progressId": "a", "harnessChecks": [check(kind)]})
+    assert not domain.find("a", SCOPE).get("harnessChecks")
+    assert attempt(domain, owner, [], replace=replace)["status"] == "completed"
 
 
-def test_failed_mutation_prevents_reusing_previous_readback(progress):
-    domain, owner, _ = progress
-    attach(domain, "post_write_readback")
-    write, scan = apply(), read()
-    failed = apply("partial")
-    failed["outcome"] = {"status": "failed", "mutationStarted": True}
-    with pytest.raises(AgentGatewayError, match="post_write_readback"):
-        attempt(domain, owner, [write, scan, failed])
-
-
-def test_user_veto_reopens_verified_readback(progress):
-    domain, owner, _ = progress
-    attach(domain, "post_write_readback")
-    write, scan = apply(), read()
-    assert attempt(domain, owner, [write, scan])["status"] == "completed"
-    assert domain.reopen_visual_feedback({**SCOPE, "questionId": "review", "resolution": "fail",
-                                         "reviewedVisualReceiptIds": ["scan"]})
-    assert domain.find("a", SCOPE)["harnessChecks"] == [check("post_write_readback")]
-    with pytest.raises(AgentGatewayError, match="post_write_readback"):
-        attempt(domain, owner, [write, scan])
-
-
-def test_wardrobe_requires_observed_switch_and_return(progress):
-    domain, owner, _ = progress
-    attach(domain, "wardrobe_roundtrip_readback")
-    write = apply()
-
-    def change(ref, before, after):
-        return step("vrcforge_gesture_manager_set_parameter", ref, {
-            "parameterName": "Outfit", "managerPath": "manager", "beforeValue": before,
-            "afterValue": after, "readbackVerified": True,
-        }, write=True)
-
-    switched, away, returned, back = change("switch", 2, 3), capture("away"), change("return", 3, 2), capture("back")
-    with pytest.raises(AgentGatewayError, match="wardrobe_roundtrip_readback"):
-        attempt(domain, owner, [write, switched, returned, back])
-    assert attempt(domain, owner, [write, switched, away, returned, back])["harnessChecks"][0]["evidenceRef"] == "back"
-
-
-@pytest.mark.parametrize("effect,reads", [
-    (("active", f"{AVATAR}/Stocking", "activeSelf"),
-     [[("vrcforge_get_gameobject", {"gameObjectPath": f"{AVATAR}/Stocking", "activeSelf": True})],
-      [("vrcforge_get_gameobject", {"gameObjectPath": f"{AVATAR}/Stocking", "activeSelf": False})],
-      [("vrcforge_get_gameobject", {"gameObjectPath": f"{AVATAR}/Stocking", "activeSelf": True})]]),
-    (("blendshape", RENDERER, "Foot_heel"),
-     [[("vrcforge_scan_blendshapes", {"selectedAvatar": AVATAR, "blendshapes": [{"rendererPath": RENDERER, "name": "Foot_heel", "currentWeight": 100}]}),
-       ("vrcforge_get_gameobject", {"gameObjectPath": RENDERER, "activeSelf": True})],
-      [("vrcforge_scan_blendshapes", {"selectedAvatar": AVATAR, "blendshapes": [{"rendererPath": RENDERER, "name": "Foot_heel", "currentWeight": 100}]}),
-       ("vrcforge_get_gameobject", {"gameObjectPath": RENDERER, "activeSelf": False})],
-      [("vrcforge_scan_blendshapes", {"selectedAvatar": AVATAR, "blendshapes": [{"rendererPath": RENDERER, "name": "Foot_heel", "currentWeight": 100}]}),
-       ("vrcforge_get_gameobject", {"gameObjectPath": RENDERER, "activeSelf": True})]]),
-])
-def test_wardrobe_effect_roundtrip_requires_live_target_away_and_return_reads(progress, effect, reads):
-    domain, owner, _ = progress
-    item = check("wardrobe_roundtrip_readback")
-    item.pop("rendererPath", None)
-    item.update(wardrobeParameter="Clothes", wardrobeDefault=0,
-                wardrobeEffects=[{"key": list(effect), "value": True if effect[0] == "active" else 100}])
-    domain.update("a", SCOPE, ProgressEvidence(), harness={"harnessChecks": [item]})
-
-    def change(ref, before, after):
-        return step("vrcforge_gesture_manager_set_parameter", ref, {
-            "parameterName": "Clothes", "managerPath": "manager", "beforeValue": before,
-            "afterValue": after, "readbackVerified": True,
-        }, write=True)
-
-    if effect[0] == "active":
-        write = step("vrcforge_write_animation_curve", "fx-write", {
-            "verified": True, "persistedReadback": True, "bindingPath": "Stocking",
-            "componentType": "GameObject", "propertyName": "m_IsActive",
-        }, write=True)
-        write["result"].pop("avatarPath", None)
-        write["arguments"] = {"animatorRootPath": AVATAR, "bindingPath": "Stocking"}
-    else:
-        write = step("vrcforge_apply_blendshapes", "shape-write", {
-            "appliedAdjustments": [{"rendererPath": RENDERER, "blendshapeName": "Foot_heel", "targetWeight": 100}]
-        }, write=True)
-    transitions = [change("enter", 0, 3), change("leave", 3, 1), change("return", 1, 3)]
-    evidence = []
-    for index, group in enumerate(reads):
-        evidence.append([step(tool, f"effect-{index}-{row}", result) for row, (tool, result) in enumerate(group)])
-    relative = effect[1].removeprefix(AVATAR + "/")
-    scan = step("vrcforge_scan_wardrobe", "wardrobe", {"wardrobes": [{
-        "parameterName": "Clothes", "parameterDefault": 0,
-        "outfits": [{"value": 3, "onObjects": [relative]}, {"value": 1, "offObjects": [relative]}],
-    }]})
-    sequence = [write, scan, transitions[0], *evidence[0], transitions[1], *evidence[1], transitions[2], *evidence[2]]
-    # The journal orders observations by capture time, including across turn boundaries.
-    from datetime import datetime, timedelta, timezone
-    from copy import deepcopy
-    start = datetime.now(timezone.utc)
-    for i, record in enumerate(sequence):
-        record["harnessObservedAt"] = (start + timedelta(milliseconds=i)).isoformat()
-        if record["tool"] == "vrcforge_get_gameobject":
-            record["result"].pop("avatarPath")
-            record["result"]["activeInHierarchy"] = record["result"]["activeSelf"]
-        if record["tool"] == "vrcforge_scan_blendshapes":
-            record["result"].pop("avatarPath")
-            record["result"]["selectedAvatar"] = {"avatarPath": AVATAR}
-    wrong = deepcopy(sequence)
-    wrong[-1]["result"]["activeInHierarchy"] = False
-    wrong_target = deepcopy(sequence)
-    wrong_target[1]["result"]["wardrobes"][0]["outfits"][0]["value"] = 2
-    for incomplete in (sequence[:-len(evidence[2])], [write, *sequence[2:]], wrong, wrong_target):
-        with pytest.raises(AgentGatewayError, match="wardrobe_roundtrip_readback"):
-            attempt(domain, owner, incomplete)
-    assert attempt(domain, owner, sequence)["harnessChecks"][0]["evidenceRef"] == evidence[2][-1]["actionId"]
-
-
-@pytest.mark.parametrize("arguments", [
-    {"projectPath": "D:/Project", "animatorRootPath": AVATAR, "clipPath": "Assets/Clothes.anim", "action": "set_curve",
-     "curves": [{"bindingPath": "Stocking", "componentType": "GameObject", "propertyName": "m_IsActive",
-                 "constantFloat": 1}]},
-    {"projectPath": "D:/Project", "animatorRootPath": AVATAR, "action": "set_curve",
-     "curveSets": [[{"bindingPaths": ["Stocking"], "componentType": "GameObject",
-                      "properties": [{"propertyName": "m_IsActive", "constantFloat": 1}]}]],
-     "clips": [{"clipPath": "Assets/Clothes.anim", "curveSet": 0}]},
-])
-def test_attach_write_checks_adds_wardrobe_effects_for_direct_fx_curves(progress, arguments):
-    from backend.agent.todo_gate_hooks import attach_write_checks
-
+def test_whole_mesh_measurement_can_satisfy_a_whole_mesh_check(progress):
     domain, _, _ = progress
-    steps = [{"tool": "vrcforge_scan_wardrobe", "status": "executed", "harnessArguments": {"avatarPath": AVATAR},
-              "result": {"ok": True, "avatarPath": AVATAR, "parameterName": "Clothes", "wardrobeDefaultValue": 0,
-                         "wardrobes": [{"parameterName": "Clothes", "outfits": [{"value": 0}, {"value": 3}]}]}}]
-    if "curveSets" in arguments:
-        readback = {"clips": [{"clipPath": "Assets/Clothes.anim", "curves": [{
-            "bindingPath": "Stocking", "componentType": "GameObject", "propertyName": "m_IsActive",
-            "curve": {"keys": [{"time": 0, "value": 1}]},
-        }]}]}
-        result = {"ok": True, "verified": True, "persistedReadback": True, "readback": readback}
-    else:
-        result = {"ok": True, "verified": True, "persistedReadback": True, "bindingPath": "Stocking",
-                  "componentType": "GameObject", "propertyName": "m_IsActive",
-                  "readback": {"curve": {"keys": [{"time": 0, "value": 1}]}}}
-    receipt = {"kind": "write", "tool": "vrcforge_write_animation_curve", "arguments": arguments, "result": result}
-    attach_write_checks(domain, SCOPE["sessionId"], SCOPE["projectRoot"], receipt, steps)
-    checks = domain.find("a", SCOPE)["harnessChecks"]
-    wardrobe_checks = [row for row in checks if row["requiredEvidenceKind"] == "wardrobe_roundtrip_readback"]
-    assert len(wardrobe_checks) == 1
-    assert wardrobe_checks[0]["wardrobeEffects"] == [
-        {"key": ["active", f"{AVATAR}/Stocking", "activeSelf"], "value": True}
-    ]
+    tool = "vrcforge_inspect_skinned_mesh_deformation"
+    args = {"gameObjectPath": RENDERER}
+    domain.update("a", {**SCOPE, "completionChecks": [{"tool": tool, "arguments": args}]}, ProgressEvidence())
+    counts = {"vertexCount": 720, "finiteVertexCount": 720}
+    domain.advance(*SCOPE.values(), [{"id": "mesh", "tool": tool, "arguments": args,
+                                     "result": {"ok": True, "rest": counts, "play": counts}}])
+    assert domain.find("a", SCOPE)["completionEvidence"] == {"0": "mesh"}
 
 
 def test_native_compaction_ticks_only_after_atomic_replace_and_preserves_completed_evidence(tmp_path):
@@ -312,7 +138,7 @@ def test_native_compaction_ticks_only_after_atomic_replace_and_preserves_complet
     assert turn.compaction_epoch() == 0
     domain = _domain(tmp_path)
     _seed(domain, [{"id": "active", "title": "Next", "status": "in_progress"}])
-    domain.update("active", SCOPE, ProgressEvidence(), harness={**POINTER, "readEpoch": 0})
+    _restore_pointer(domain, SCOPE, "active", {**POINTER, "readEpoch": 0})
     scope = SCOPE["sessionId"], SCOPE["projectRoot"]
     assert check_pre_write_pointer_gate(domain, turn, *scope, "write", None) is None
     before = project_lean_active_todo(todo)
@@ -323,7 +149,7 @@ def test_native_compaction_ticks_only_after_atomic_replace_and_preserves_complet
         assert turn.compaction.get("applied"), turn.compaction
         assert turn.compaction_epoch() == 1
         assert runtime_contexts(updated, "activeTodo")[-1] == [before[0], {**before[1], "pointerStale": True}]
-        assert check_pre_write_pointer_gate(domain, turn, *scope, "write", None)["result"]["pointerReadCall"] == POINTER["pointerReadCall"]
+        assert check_pre_write_pointer_gate(domain, turn, *scope, "write", None) is None
         read_tool = POINTER["pointerReadCall"]["tool"]
         args = POINTER["pointerReadCall"]["arguments"]
         pointer_read = step(read_tool, "read-pointer", {"text": "Guidance"})

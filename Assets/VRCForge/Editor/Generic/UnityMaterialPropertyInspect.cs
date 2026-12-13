@@ -50,6 +50,7 @@ namespace VRCForge.Editor.Generic
                     ["schema"] = "vrcforge.material_property_inspection.v1",
                     ["materialAssetPath"] = path,
                     ["materialName"] = material.name,
+                    ["renderMode"] = ShaderMaterialScanner.RenderMode(material),
                     ["dirty"] = EditorUtility.IsDirty(material),
                     ["isVariant"] = material.isVariant || material.parent != null,
                     ["parentMaterialPath"] = material.parent == null ? string.Empty : AssetDatabase.GetAssetPath(material.parent),

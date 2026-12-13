@@ -12,6 +12,13 @@ export function isActiveRuntimeRunStatus(status?: string): boolean {
   return ACTIVE_RUNTIME_RUN_STATUSES.has(String(status || "").trim().toLowerCase());
 }
 
+const ENDED_TURN_STATES = new Set(["done", "completed", "final", "failed", "cancelled", "canceled", "interrupted"]);
+
+export function hasEndedTurn(response: AgentRuntimeResponse) {
+  return [response.status, response.turnStatus?.status, response.plan.nextStep]
+    .some(status => ENDED_TURN_STATES.has(status?.trim().toLowerCase() || ""));
+}
+
 /** Older restart receipts share a source for interrupted work and pending decisions. */
 export function isInterruptedRuntimeTurn(response: {
   continuationSource?: string; status?: string; plan?: { taskCompletion?: Record<string, unknown> };

@@ -11,6 +11,7 @@ from scene_object_copy import (
     DUPLICATE_TOOL_NAME as DUPLICATE_SCENE_OBJECT_TOOL,
     RESULT_SCHEMA as SCENE_OBJECT_COPY_RESULT_SCHEMA,
 )
+from unity_mcp_tool_contract import CORE_UPDATE_REQUIRED_CAUSE
 from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
 
 load_dashboard_settings: Callable[[Any], Settings]
@@ -22,13 +23,18 @@ def _invoke_authoritative_unity_preview(
     preview_arguments: dict[str, Any],
 ) -> Any:
     settings = load_dashboard_settings(build_agent_connection_request(params))
-    result = invoke_unity_mcp(
-        settings,
-        tool_name,
-        preview_arguments,
-        execution_context={"lane": "app_preview"},
-        preserve_tool_error=True,
-    )
+    try:
+        result = invoke_unity_mcp(
+            settings,
+            tool_name,
+            preview_arguments,
+            execution_context={"lane": "app_preview"},
+            preserve_tool_error=True,
+        )
+    except UnityMcpError as exc:
+        if exc.cause_code != CORE_UPDATE_REQUIRED_CAUSE:
+            raise
+        return {"ok": False, "code": exc.cause_code, "error": str(exc)}
     envelope = result.payload if isinstance(result.payload, dict) else {}
     structured = (
         envelope.get("structuredContent")

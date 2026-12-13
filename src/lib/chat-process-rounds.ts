@@ -1,3 +1,4 @@
+import { approvalIdFromResponse } from "./runtime-parsing";
 import type { ConversationItem } from "./chat-types";
 
 type Segment = Extract<ConversationItem, { type: "agent" | "streaming" }>;
@@ -54,7 +55,7 @@ export function conversationItemStart(item: ConversationItem): number {
 }
 
 /** Relate dispatches without losing their tool targets or moving intervening user messages. */
-export function projectProcessRounds(items: ConversationItem[], sessionId = "") {
+export function projectProcessRounds(items: ConversationItem[], sessionId = "", actionTurns?: ReadonlySet<string>) {
   const orderedItems = [...items];
   const dated = items.map((item, index) => ({ item, index, time: conversationItemStart(item) }))
     .filter(entry => Number.isFinite(entry.time));
@@ -120,6 +121,16 @@ export function projectProcessRounds(items: ConversationItem[], sessionId = "") 
     }
   }
 
+  // Keep the first segment in the same keyed container when its continuation arrives.
+  for (const item of segments) {
+    if (roots.has(item) || item.forkInherited) continue;
+    const reason = item.type === "agent" && item.response.plan?.completionGate?.reason;
+    const turnId = runOf(item).turnId;
+    const approvalId = item.type === "agent" && approvalIdFromResponse(item.response);
+    if (reason === "question_pending" || reason === "approval_pending" || actionTurns?.has(processRoundStableKey(item))
+      || (turnId && actionTurns?.has(turnId)) || (approvalId && actionTurns?.has(approvalId))
+      || (item.type === "streaming" && item.phase === "waiting_for_approval")) membersByRoot.set(item, new Set([item]));
+  }
   const rounds = new Map<ConversationItem, ChatProcessRound>();
   const positions = new Map(orderedItems.map((item, i) => [item, i]));
   for (const [first, members] of membersByRoot) {
@@ -178,7 +189,13 @@ export function projectConversationLayoutBlocks(
     const item = items[index];
     const round = rounds.get(item);
     const span = round ? spanByRound.get(round) : undefined;
-    if (round && span && span.start === index && span.end > span.start) {
+    if (round && span && span.start === index) {
+      // The answer may arrive one render before the next dispatch.
+      const answer = items[span.end + 1];
+      const owner = runOf(round.last);
+      if (answer?.type === "question_answer" && (answer.originClientTurnId
+        ? answer.originClientTurnId === owner.clientTurnId
+        : answer.originTurnId && answer.originTurnId === owner.turnId)) span.end++;
       let cleanSpan = true;
       for (let cursor = span.start + 1; cursor <= span.end; cursor += 1) {
         const candidate = items[cursor];

@@ -59,7 +59,6 @@ class _ProviderHttpError(RuntimeError):
 
 def _policy(*, requires_key: bool = True) -> ProviderVisionPolicyPorts:
     return ProviderVisionPolicyPorts(
-        normalize_provider_name=lambda value: value.strip().lower(),
         provider_requires_api_key=lambda _provider: requires_key,
         provider_display_name=lambda provider: {"openai": "OpenAI", "gemini": "Google AI Studio"}.get(
             provider, provider
@@ -399,19 +398,18 @@ def test_provider_vision_service_returns_honest_unconfigured_status(
     assert runner.calls == []
 
 
-def test_provider_vision_service_retains_informational_model_capability_hint() -> None:
-    service = _service(
-        VisionModelConfig("openai", "key", "", "gpt-4o"),
-        VisionProfileConfig("", "", "", "", False),
-        _Runner(),
-    )
+@pytest.mark.parametrize(("provider", "model"), [
+    ("gemini", "anything"), ("anthropic", "anything"), ("deepseek", "deepseek-vl"),
+    ("openai", "gpt-4o"), ("custom", "qwen3-vl-32b"), ("custom", "text-only"),
+])
+def test_vision_route_does_not_guess_image_support_from_names(provider, model) -> None:
+    main = VisionModelConfig(provider, "key", "", model)
+    runner = _Runner()
+    service = _service(main, VisionProfileConfig("", "", "", "", False), runner)
 
-    assert service.model_supports_vision("gemini", "anything") is True
-    assert service.model_supports_vision("anthropic", "anything") is True
-    assert service.model_supports_vision("deepseek", "deepseek-vl") is False
-    assert service.model_supports_vision("openai", "gpt-4o") is True
-    assert service.model_supports_vision("custom", "qwen3-vl-32b") is True
-    assert service.model_supports_vision("custom", "text-only") is False
+    assert service.capability()["available"] is True
+    assert service.analyze("look", [{"name": "image"}])["status"] == "analyzed"
+    assert runner.calls[0][0] is main
 
 
 def test_provider_vision_service_returns_typed_empty_provider_result() -> None:

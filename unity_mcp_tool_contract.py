@@ -6,10 +6,10 @@ from typing import Any
 
 CORE_IDENTITY = "vrcforge.unity-core"
 HANDSHAKE_PROTOCOL = "vrcforge.core-handshake.v1"
-PRODUCT_VERSION = "1.12.0-next.6"
-TOOL_CONTRACT_VERSION = "203"
+PRODUCT_VERSION = "1.12.0-next.8"
+TOOL_CONTRACT_VERSION = "204"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
-CORE_UPDATE_REQUIRED_MESSAGE = "Unity 里的 VRCForge Core 版本旧了，需要更新"
+CORE_UPDATE_REQUIRED_MESSAGE = "这是破坏性升级。请同步更新 Unity 插件，导入与当前 App 配套的 VRCForge.unitypackage。"
 CORE_UPDATE_REQUIRED_CAUSE = "unity_core_upgrade_required"
 CORE_CONTRACT_UNKNOWN_CAUSE = "unity_core_contract_unknown"
 CORE_CONTRACT_UNKNOWN_MESSAGE = "无法确认 Unity Core 的工具合同版本，请检查或升级 Core。"
@@ -51,6 +51,7 @@ EXPECTED_TOOL_COUNT = len(EXPECTED_TOOL_NAMES)
 # read-only Unity Editor UI Toolkit inspection. Revision 199 requires both
 # BlendShape impact and driver reads. Revision 200 carries UnityPackage preview metadata.
 # Revision 203 adds event-based Build & Test completion, invocation Console receipts and pose evidence.
+# Revision 204 binds scene duplication to the source GUID without preview digests.
 # Older revisions remain identifiable for upgrades.
 PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {"vrc_scan_avatar_reference_diagnostics", "vrc_move_asset", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_inspect_editor_ui"}

@@ -7,7 +7,7 @@ import re
 from collections import defaultdict, deque
 from typing import Any
 
-from agent_progress_evidence import completion_checks, matched_checks, scoped_completion_receipts
+from agent_progress_evidence import completion_checks, investigation_refs, matched_checks, selects_receipt
 from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_list
 from backend.tasks import todo_gates, todo_milestones
@@ -130,18 +130,41 @@ def _bind_sources(entry, previous, slots, values, turn, graph):
         entry["completionCheckSources"] = sources
 
 
-def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any],
-                    facts, turn) -> dict[str, str] | None:
-    receipts = turn.completion_receipts if turn else ()
-    defer_save = values.get("deferSceneSave")
-    if defer_save is not None and not isinstance(defer_save, bool):
-        raise AgentGatewayError("deferSceneSave must be a boolean.", status_code=400)
-    if defer_save is None:
-        defer_save = (previous.get("deferSceneSave") is True
-                      and previous.get("status") not in {"completed", "cancelled", "deleted"})
-    if "deferSceneSave" in values or previous.get("deferSceneSave"):
-        entry["deferSceneSave"] = defer_save
-    pending_reviews = ensure_list(previous.get("pendingVisualReviewIds"))
+def scoped_completion_receipts(receipts, items, settles_question=""):
+    """Route to named owners or an unambiguous registered check, independent of card order."""
+    routed = {item["progressId"]: [] for item in items}
+    if not receipts:
+        return routed
+    owners = {}
+    for item in items:
+        refs = investigation_refs(item.get("investigation") or {})
+        refs.update((item.get("completionEvidence") or {}).values())
+        for ref in refs:
+            owners.setdefault(ref, set()).add(item["progressId"])
+    for receipt in receipts:
+        targets = receipt.get("reviewedTodoIds") or owners.get(receipt["id"])
+        if not targets and settles_question:
+            targets = {item["progressId"] for item in items if settles_question in item.get("pendingVisualReviewIds", ())}
+        if not targets:
+            matches, registered = set(), set()
+            for item in items:
+                if item.get("status") in {"completed", "deleted", "cancelled"}:
+                    continue
+                for index, check in enumerate(item.get("completionChecks", ())):
+                    if selects_receipt(check, receipt):
+                        matches.add(item["progressId"])
+                        if str(index) in item.get("completionCheckSources", {}):
+                            registered.add(item["progressId"])
+            # Each user-sourced check is independently binding. Do not guess among
+            # otherwise indistinguishable cards from the order of the list.
+            targets = registered or (matches if len(matches) == 1 else ())
+        for target in targets:
+            if target in routed:
+                routed[target].append(receipt)
+    return routed
+
+
+def bind_checks(entry, values, previous, turn, graph):
     checks = previous.get("completionChecks")
     if "completionChecks" in values:
         try:
@@ -152,28 +175,48 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
             checks = [] if raw == [] else completion_checks(raw, allow_milestones=True)
         except ValueError as exc:
             raise AgentGatewayError(str(exc), status_code=400) from exc
+    if checks is not None:
+        prior = previous.get("completionChecks") or []
+        slots = _retained_check_slots(prior, checks)
+        _bind_sources(entry, previous, slots, values, turn, graph)
+        old_evidence = previous.get("completionEvidence") or {}
+        evidence = {str(new): old_evidence[str(old)] for new, old in slots.items() if str(old) in old_evidence}
+        old_pages = previous.get("completionPages") or {}
+        pages = {str(new): old_pages[str(old)] for new, old in slots.items() if str(old) in old_pages}
+        entry.update(completionChecks=checks, completionEvidence=evidence)
+        if old_pages or pages:
+            entry["completionPages"] = pages
+
+
+def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any],
+                    facts, receipts) -> dict[str, str] | None:
+    defer_save = values.get("deferSceneSave")
+    if defer_save is not None and not isinstance(defer_save, bool):
+        raise AgentGatewayError("deferSceneSave must be a boolean.", status_code=400)
+    if defer_save is None:
+        defer_save = (previous.get("deferSceneSave") is True
+                      and previous.get("status") not in {"completed", "cancelled", "deleted"})
+    if "deferSceneSave" in values or previous.get("deferSceneSave"):
+        entry["deferSceneSave"] = defer_save
+    pending_reviews = ensure_list(previous.get("pendingVisualReviewIds"))
+    checks = entry.get("completionChecks")
     entry["milestones"] = todo_milestones.merge(
         previous.get("milestones"), facts.receipt_facts,
         todo_milestones.cited_refs({"investigation": entry.get("investigation") or previous.get("investigation") or {}}),
         entry.get("harnessChecks"), checks or (),
     )
     if checks is not None:
-        prior = previous.get("completionChecks") or []
-        slots = _retained_check_slots(prior, checks)
-        _bind_sources(entry, previous, slots, values, turn, facts.graph)
         old_evidence = previous.get("completionEvidence") or {}
-        evidence = {str(new): old_evidence[str(old)] for new, old in slots.items() if str(old) in old_evidence}
-        old_pages = previous.get("completionPages") or {}
-        pages = {str(new): old_pages[str(old)] for new, old in slots.items() if str(old) in old_pages}
+        evidence = entry["completionEvidence"]
+        pages = entry.get("completionPages", {})
         if receipts and "completionChecks" in values and entry["status"] not in {"cancelled", "deleted"}:
-            scoped = scoped_completion_receipts(receipts, entry["progressId"])
             eligible = todo_gates.eligible_completion_receipts(
-                scoped, set(ensure_list(previous.get("rejectedVisualActionIds"))), pending_reviews,
+                receipts, set(ensure_list(previous.get("rejectedVisualActionIds"))), pending_reviews,
             )
-            evidence = matched_checks(checks, evidence, eligible)
+            evidence = matched_checks(checks, evidence, eligible, page_coverage=pages)
         todo_milestones.settle_checks(checks, evidence, entry.get("milestones"))
-        entry.update(completionChecks=checks, completionEvidence=evidence)
-        if old_pages or pages:
+        entry["completionEvidence"] = evidence
+        if pages:
             entry["completionPages"] = pages
         if (previous.get("status") == "blocked" and entry["status"] in (*todo_gates.ACTIVE_STATUSES, "completed")
                 and set(evidence.values()) - set(old_evidence.values())
@@ -182,7 +225,6 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
             return {"progressId": entry["progressId"],
                     "reason": "Unresolved subtasks: " + ", ".join(check["subtaskId"] for check in remaining)}
         if (checks and not pending_reviews and entry["status"] not in {"cancelled", "deleted"}
-                and not todo_gates.has_open_checks(entry)
                 and all(evidence.get(str(index)) for index in range(len(checks)))):
             entry["status"] = "completed"
             return None

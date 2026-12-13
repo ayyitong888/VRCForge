@@ -1,3 +1,4 @@
+import { approvalIdFromResponse } from "../../lib/runtime-parsing";
 import { Loader2 } from "lucide-react";
 import { useCallback, useMemo, useState, type ComponentProps, type Ref, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
@@ -7,7 +8,7 @@ import { questionContinuationDisplay } from "../../hooks/use-runtime-turn-contin
 import { BackgroundGoalCatchUpCard } from "./background-goal-catch-up-card";
 import { ChatPackageProgress } from "./chat-package-progress";
 import { ConversationCard, MessageDateSeparator } from "./conversation-card";
-import { SharedTurnProcessHeader, type SharedTurnProcess } from "./conversation-timeline";
+import { approvalReceiptStatus, SharedTurnProcessHeader, type SharedTurnProcess } from "./conversation-timeline";
 import { SessionHandoffCard } from "./session-handoff-card";
 import { ChatForkBoundary } from "./chat-fork-boundary";
 import { matchPathToSkillRuntimeOperation, type PathToSkillOperationSummary } from "../../lib/path-to-skill-context";
@@ -21,9 +22,9 @@ import type { TranscriptViewportHandle } from "./chat-transcript-viewport";
 import { ChatHistoryViewport } from "./chat-history-viewport";
 import { useChatTurnMarkers } from "./use-chat-turn-markers";
 import { isExternalRuntimeStream } from "../../lib/runtime-stream-owner";
-import { automaticTurnWaitStage, isActiveRuntimeRunStatus, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
+import { automaticTurnWaitStage, hasEndedTurn, isActiveRuntimeRunStatus, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
 import type { ReactNode } from "react";
-import type { ApprovalDecisions } from "./chat-approval";
+import { ChatApproval, type ApprovalDecisions } from "./chat-approval";
 import type { HistoryView } from "./chat-presentation";
 import type { useMessageEdit } from "../../hooks/use-message-edit";
 import type { useBackgroundGoalRuns } from "../../features/attention/use-background-goal-runs";
@@ -164,12 +165,13 @@ export function ChatHistory({
     conversationRenderScope, hasHistory, readOnlyHistory, resourceImageEndpoint, resourceChatId, resourceProjectPath,
     runtimeRuns, runtimeSessionId, subAgentTasks, editingItemId, activeSubAgentEvents,
     conversationItems, processRounds, steeringProjection, projectedAgentQuestions, retiredLoopPauses,
-    turnOrigins, isLiveTurn, pendingQuestionPrompts, questionOwnership, pendingQuestionsByOrigin,
-    inlineActionQuestionIds, renderQuestionEntry,
+    turnOrigins, isLiveTurn, questionOwnership, pendingQuestionsByOrigin,
+    inlineActionQuestionIds, blockingQuestionIds, renderQuestionEntry, approvalsByOrigin, approvalReveal,
   } = view;
   const sharedRounds = useMemo(() => new WeakMap<ChatProcessRound, {
     header: SharedTurnProcess; segments: SharedTurnProcess[];
   }>(), [conversationRenderScope]);
+  const [answerSpace, setAnswerSpace] = useState<{ key: string; height: number }>();
   const [expandedProcesses, setExpandedProcesses] = useState<Record<string, boolean>>({});
   const packageTurns = new Set<string>();
   if (!readOnlyHistory && runtimeSessionId) {
@@ -214,16 +216,35 @@ export function ChatHistory({
         />
       </div>
     );
+    const latest = [...conversationItems].reverse().find(item =>
+      item.type === "agent" || item.type === "streaming" || item.type === "user" || item.type === "error");
+    const reserveAnswerSpace = (key: string, actions: HTMLElement) => {
+      // Keep the viewport bottom in range while a shorter receipt replaces the card.
+      const section = actions.parentElement;
+      if (section?.closest("[data-chat-history-scroll]")?.scrollTop) {
+        setAnswerSpace({ key, height: section.offsetHeight });
+      }
+    };
     const buildRoundSharedProcess = (round: ChatProcessRound, managedByContainer: boolean) => {
-      const live = round.last.type === "streaming" && runtimeTurnActivityStatus(runtimeRuns,
-        round.last.sessionId || runtimeSessionId, round.last.clientTurnId) !== false;
-      const open = live || Boolean(expandedProcesses[round.key]);
-      const waiting = round.last.type === "agent" && Boolean(automaticTurnWaitStage(round.last.response, subAgentTasks || [], runtimeRuns));
+      const last = round.last;
+      const response = last.type === "agent" ? last.response : undefined;
+      const waiting = Boolean(response && automaticTurnWaitStage(response, subAgentTasks || [], runtimeRuns));
+      const waitingForUser = round.members.some(member => pendingQuestionsByOrigin.get(member)?.some(q => blockingQuestionIds.has(q.questionId)));
+      const waitingForApproval = round.members.some(member => approvalsByOrigin.has(member))
+        || (last.type === "streaming" && last.phase === "waiting_for_approval");
+      const reason = response?.plan.completionGate?.reason;
+      const ended = response && (response.plan.hardError || hasEndedTurn(response));
+      const continuing = !readOnlyHistory && last === latest
+        && (reason === "question_pending" || reason === "approval_pending");
+      const live = !ended && (isLiveTurn(last) || waiting || continuing);
+      const open = live || waitingForUser || waitingForApproval || Boolean(expandedProcesses[round.key]);
       let shared = sharedRounds.get(round);
       if (!shared || shared.header.open !== open || shared.header.live !== live
-        || shared.header.waiting !== waiting || shared.header.managedByContainer !== managedByContainer) {
+        || shared.header.waiting !== waiting || shared.header.waitingForUser !== waitingForUser
+        || shared.header.waitingForApproval !== waitingForApproval || shared.header.managedByContainer !== managedByContainer) {
         const header: SharedTurnProcess = {
           first: true, last: false, live, open, waiting, failures: round.failures, elapsedSeconds: round.elapsedSeconds,
+          waitingForUser, waitingForApproval,
           liveStartedAt: live ? round.liveStartedAt : undefined, managedByContainer,
           onOpenChange: expandProcess.bind(null, round.key),
         };
@@ -241,6 +262,7 @@ export function ChatHistory({
         roundSharedProcess?: SharedTurnProcess;
         suppressInitialUser?: boolean;
         suppressTopBoundaries?: boolean;
+        deferPendingQuestionCards?: boolean;
       },
     ) => {
       const questionAlreadyShown = item.type === "question_answer" && Boolean(item.question)
@@ -289,7 +311,8 @@ export function ChatHistory({
         );
       }
       const liveAgent = !item.forkInherited && item.type === "agent" && isLiveTurn(item);
-      const approval = !readOnlyHistory && liveAgent ? pendingApprovalForResponse(item.response) : null;
+      const approval = !readOnlyHistory && liveAgent && !approvalsByOrigin.has(item)
+        ? pendingApprovalForResponse(item.response) : null;
       const turnId = item.type === "agent" ? item.response.clientTurnId : item.type === "streaming" ? item.clientTurnId : "";
       const turnSessionId = runtimeSessionId || (item.type === "agent" ? item.response.sessionId || item.response.session_id : "");
       const runtimeActive = turnId && turnSessionId ? runtimeTurnActivityStatus(runtimeRuns, turnSessionId, turnId) : undefined;
@@ -317,12 +340,10 @@ export function ChatHistory({
         ? matchPathToSkillRuntimeOperation(item.response, runtimeRuns)
         : null;
       const forkOwnerTurnId = item.type === "agent" ? turnId || item.response.turnId || item.response.turn_id : undefined;
-      const turnPendingQuestionId = item.type === "streaming"
-        ? pendingQuestionPrompts.find((question) => (
-          (question.originClientTurnId && question.originClientTurnId === item.clientTurnId)
-          || (question.originTurnId && item.turnId && question.originTurnId === item.turnId)
-        ))?.questionId
-        : undefined;
+      const approvalId = item.type === "agent" && item.response.plan.completionGate?.reason === "approval_pending"
+        ? approvalIdFromResponse(item.response) : "";
+      const decision = approvalId && !approvalsByOrigin.has(item) ? approvalReceiptStatus(runtimeRuns, approvalId) : undefined;
+      const paused = Boolean(sharedProcess?.waitingForUser || sharedProcess?.waitingForApproval);
       return (
         <div key={renderKey} data-chat-viewport-mounted
           data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
@@ -352,9 +373,12 @@ export function ChatHistory({
             suppressedQuestionNoticeIds={questionOwnership.suppressedNoticeQuestionIds}
             streamingStatus={item.type === "streaming" ? {
               preparing: Boolean(questionPreparing),
-              suppressed: questionOwnership.shouldSuppressStreamingHeartbeat(turnPendingQuestionId),
+              suppressed: paused && sharedProcess?.managedByContainer,
+              waitingForUser: paused,
             } : undefined}
             pendingQuestions={item.forkInherited ? undefined : pendingQuestionsByOrigin.get(item)}
+            deferPendingQuestionCards={options?.deferPendingQuestionCards}
+            waitingForUser={Boolean(sharedProcess?.last && sharedProcess.waitingForUser && !options?.deferPendingQuestionCards)}
             inlineActionQuestionIds={inlineActionQuestionIds}
             renderQuestionEntry={renderQuestionEntry}
             onOpenChatById={onOpenChatById}
@@ -370,7 +394,7 @@ export function ChatHistory({
             } : undefined}
             attachmentPayloads={attachmentPayloads}
             approval={approval}
-            hidePendingApproval={!liveAgent}
+            hidePendingApproval={!liveAgent || approvalsByOrigin.has(item)}
             approvalAction={approval ? approvalActions[approval.id] : undefined}
             approvalRuns={runtimeRuns}
             {...messageActions(item)}
@@ -383,6 +407,9 @@ export function ChatHistory({
             saveOperationTool={capturedOperation?.tool}
             onSaveOperationAsSkill={onSaveOperationAsSkill}
           />
+          {decision ? <div className="mt-3 truncate rounded-lg bg-muted/30 px-2 py-1 text-xs text-muted-foreground" data-chat-approval-decision={approvalId}>
+            {t("approval.requestTitle")} · {t(decision)}
+          </div> : null}
           {runtimeSessionId && turnId && packageTurns.has(turnId) && turnOrigins.get(turnId) === item && (
             <ChatPackageProgress key={JSON.stringify([conversationRenderScope, runtimeSessionId, turnId])}
               sessionId={runtimeSessionId} clientTurnId={turnId} soleTurn={packageTurns.size === 1} />
@@ -398,6 +425,9 @@ export function ChatHistory({
       const firstRoundStartedAt = roundDateSeparators.get(firstEntry.item);
       const shared = buildRoundSharedProcess(block.round, true);
       const roundHeaderProcess = shared.header;
+      const roundPendingQuestions = [...new Map(block.round.members.flatMap(member => pendingQuestionsByOrigin.get(member) || [])
+        .map(question => [question.questionId, question])).values()];
+      const roundApprovals = block.round.members.flatMap(member => approvalsByOrigin.get(member) || []);
       const firstTurnId = block.round.first.type === "agent"
         ? block.round.first.response.clientTurnId
         : block.round.first.clientTurnId;
@@ -408,6 +438,8 @@ export function ChatHistory({
           data-chat-process-round={block.round.key}
           data-chat-process-round-open={roundHeaderProcess.open || undefined}
           className="space-y-3"
+          style={roundHeaderProcess.live && block.round.last === latest && answerSpace?.key === block.round.key
+            ? { minHeight: answerSpace.height } : undefined}
         >
           {firstEntry.index === firstOwnItem ? forkBoundary : null}
           {firstRoundStartedAt !== undefined ? <MessageDateSeparator timestamp={firstRoundStartedAt} /> : null}
@@ -417,10 +449,27 @@ export function ChatHistory({
             {block.entries.map((entry, entryPos) => renderConversationEntry(entry.item, entry.index, {
               roundSharedProcess: entry.segmentIndex !== undefined
                 ? shared.segments[entry.segmentIndex] : undefined,
+              deferPendingQuestionCards: entry.segmentIndex !== undefined && roundPendingQuestions.length > 0,
               suppressInitialUser: entryPos === 0,
               suppressTopBoundaries: entryPos === 0,
             }))}
           </div>
+          {roundPendingQuestions.length || roundApprovals.length || roundHeaderProcess.waitingForApproval ? (
+            <div className="space-y-1" data-chat-round-pending-actions
+              onClickCapture={event => reserveAnswerSpace(block.round.key, event.currentTarget)}
+              onSubmitCapture={event => reserveAnswerSpace(block.round.key, event.currentTarget)}>
+              {roundPendingQuestions.map(question => renderQuestionEntry(question, true))}
+              <ChatApproval approvalBlocks={roundApprovals} approvalActions={approvalActions}
+                hasLiveApproval approvalReveal={approvalReveal} approvalDisabled={sending}
+                onApprove={onApprove} onReject={onReject} onModifyApproval={onModifyApproval} />
+              {roundHeaderProcess.waitingForUser || roundHeaderProcess.waitingForApproval ? (
+                <div className="px-1 text-chat-detail text-muted-foreground" data-chat-awaiting-user data-chat-current-activity
+                  data-vrcforge-streaming-phase={roundHeaderProcess.waitingForApproval ? "waiting_for_approval" : "waiting_for_user"} role="status">
+                  <span className="chat-current-activity__label">{t("chat.runtimePhase.waitingForUser")}</span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </section>
       );
     });

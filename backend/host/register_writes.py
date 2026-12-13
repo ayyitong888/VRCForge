@@ -384,7 +384,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_start_runtime_observation",
-        "When to use: trigger one existing GM parameter once and observe actual parameter, playable state and frame artifacts over 0.1–10 seconds on the exact connected Avatar. When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
+        "When to use: trigger one existing GM parameter once and observe actual parameter, playable state and frame artifacts over 0.1–10 seconds on the exact connected Avatar. Requires one active binding to avatarPath. The dedicated Gesture Manager Play Mode entry can establish it. Generic Play alone does not confirm a binding. When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
         "medium", unity_observation.runtime_observation_start_sync,
         request_preparer=unity_observation.prepare_runtime_observation_request,
         requires_approved_execution_context=True,
@@ -394,7 +394,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_gesture_manager_enter_play_mode",
-        "When to use: with exactly one active Gesture Manager, enter Play Mode through Gesture Manager 3.9.9's public editor/runtime path and return the connected manager/avatar identity. Project Play callbacks may save or generate assets; this transition does not claim asset rollback. When NOT to use: do not use generic Play Mode as a substitute, do not create another manager, and do not use this to change runtime parameters. Negative example: do not call it when two active Gesture Managers are present and guess which one should control the avatar.",
+        "When to use: bind one active Gesture Manager to the exact avatarPath in Play Mode, entering Play Mode if needed. The result reports the connected manager and avatar after readback. Project Play callbacks may save or generate assets; this transition does not claim asset rollback. When NOT to use: do not use generic Play Mode as a substitute, do not create another manager, and do not use this to change runtime parameters. Negative example: do not call it when two active Gesture Managers are present and guess which one should control the avatar.",
         "low",
         unity_observation.gesture_manager_enter_play_mode_sync,
         request_preparer=lambda args, preview: unity_observation.prepare_play_mode_transition_request(
@@ -429,7 +429,7 @@ def register_writes(
         "When to use: request one explicit Unity Play Mode state. Set isPlaying=false to exit Play Mode and "
         "return to Edit Mode, including when Gesture Manager started the session. "
         "退出 Play Mode（包括 Gesture Manager 启动的会话）时，设置 isPlaying=false。 "
-        "Poll capture/status until the requested state is observed. Project Play callbacks may save or generate assets; "
+        "The result includes Editor state readback. Generic Play does not bind Gesture Manager to an avatar. The dedicated Gesture Manager Play Mode entry binds the exact avatarPath. Project Play callbacks may save or generate assets; "
         "the inverse transition does not undo those writes. When NOT to use: do not treat transition_scheduled as final "
         "verification and do not use it while Unity is compiling or updating. Negative example: do not repeatedly "
         "toggle Play Mode when one pending transition has not completed.",
@@ -599,7 +599,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_apply_blendshapes",
-        "When to use: apply a previewed Blendshape weight change to the exact mesh and renderer after requesting approval. Use vrcforge_preview_blendshape_apply to read the current and proposed weight first. When NOT to use: do not change animation curves, guess the mesh, or treat a preview as a write. Negative example: a request to inspect weights does not authorize applying them.",
+        "When to use: apply one or more previewed Blendshape weights in one approved adjustments array. Each renderer_path and blendshape_name pair is read back after the batch. Inspect verifiedChanges, skippedAdjustments and, on Core failure, adjustmentResults (actualWeight before recovery, currentWeight after recovery). Use vrcforge_preview_blendshape_apply to read the current and proposed weight first. When NOT to use: do not change animation curves, guess the mesh, or treat a preview as a write. Negative example: a request to inspect weights does not authorize applying them.",
         "medium",
         avatar_tuning_approved_writes.execute_manual_apply,
         request_preparer=avatar_tuning_approved_writes.prepare_manual_apply,

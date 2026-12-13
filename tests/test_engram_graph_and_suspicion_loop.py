@@ -8,14 +8,13 @@ from backend.tasks.todo_pointer import todo_pointer_read_call
 from backend.agent.turns import TurnEngine
 from backend.context.knowledge import KnowledgeContext, fresh_knowledge_steps
 from backend.tasks.todo_gates import project_lean_active_todo
-from backend.tools.contracts import AgentGatewayError
 from backend.unity.blendshape_diagnostics import build_filtered_scan_diagnostics
 from tests.test_native_context_compaction import Compactor, fixture, plan, runtime_contexts
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 from tests.test_native_runtime_state_prefix import wire
 
-from tests.test_todo_dual_gates_and_epoch import AVATAR, attempt, capture, progress, step
+from tests.test_todo_dual_gates_and_epoch import AVATAR, attempt, progress, step
 from tests.test_todo_lean_and_readonly import SCOPE, _seed
 
 
@@ -71,13 +70,13 @@ def test_live_native_tail_keeps_clues_and_unsplit_receipts_without_suggesting_ch
     assert "mechanismWarnings" not in delivered
 
 
-def _record(domain, issued, *, turn=None, arguments=None, steps=()):
+def _record(domain, issued, *, turn=None, arguments=None):
     args = arguments or {}
     scope = SCOPE["sessionId"], SCOPE["projectRoot"]
     receipt = accepted_receipt(issued["tool"], issued["kind"], issued["actionId"], args,
                                issued["result"], issued["outcome"], status=issued["status"])
     after_tool_result(domain, turn, *scope, issued, receipt, args, issued["harnessObservedAt"],
-                      domain.scoped_todos(*scope), requested_arguments=args, steps=steps)
+                      domain.scoped_todos(*scope), requested_arguments=args)
 
 
 def test_repeated_user_objection_never_mounts_guessed_checks(tmp_path):
@@ -164,81 +163,39 @@ def test_scoped_todo_survives_native_compaction_without_keyword_guidance(progres
     assert not runtime_contexts(model.requests[-1], "relatedContext")
     [item] = runtime_contexts(model.requests[-1], "activeTodo")[-1]
     assert item["progressId"] == "a"
-    assert item["harnessChecks"] == []
+    assert not item.get("harnessChecks")
     plan(planner, turn)
     assert not any("mechanismWarnings" in view for view in runtime_contexts(model.requests[-1], "relatedContext"))
 
 
-def test_wardrobe_automatic_pointer_survives_compaction_and_requires_re_read(progress, monkeypatch):
+def test_wardrobe_pointer_only_warns_about_compaction_and_guards_the_target(progress):
+    from types import SimpleNamespace
+
     domain, owner, _ = progress
-    skeleton = step("vrcforge_create_wardrobe", "create-wardrobe", {}, write=True)
-    _record(domain, skeleton)
-    assert not domain.find("a", SCOPE).get("pointerReadCall")
-    wardrobe = step("vrcforge_add_wardrobe_outfit", "bind-outfit", {
-        "parameterName": "Outfit", "wardrobeDefaultValue": 2,
-    }, write=True)
-    _record(domain, wardrobe)
     scope = SCOPE["sessionId"], SCOPE["projectRoot"]
+    wardrobe = step("vrcforge_add_wardrobe_outfit", "outfit", {"parameterName": "Outfit"}, write=True)
+    _record(domain, wardrobe)
+    turn = SimpleNamespace(compaction_epoch=lambda: 1)
     item = domain.find("a", SCOPE)
-    assert "pointerReadCall" not in item
     call = todo_pointer_read_call(item)
     assert call == {"tool": "vrcforge_scan_wardrobe", "arguments": {"avatarPath": AVATAR}}
-    assert "mechanismWarnings" not in _knowledge("", [wardrobe])
-    with pytest.raises(AgentGatewayError, match="omits TODOs with open harnessChecks"):
-        owner.replace({**SCOPE, "items": [{"id": "unrelated", "title": "Other work"}]})
+    assert project_lean_active_todo([item], compaction_epoch=1)[0]["pointerStale"]
+    assert not item.get("harnessChecks")
+    def decision(target):
+        return check_pre_write_pointer_gate(domain, turn, *scope, "write", None,
+            tool="vrcforge_apply_blendshapes", arguments={"avatarPath": target})
+    assert decision(AVATAR) is None
+    assert decision("Other")["outcome"]["reason"] == "todo_avatar_target_mismatch"
+    _record(domain, step(call["tool"], "optional-read", {"wardrobes": []}), turn=turn, arguments=call["arguments"])
+    assert not project_lean_active_todo(domain.scoped_todos(*scope), compaction_epoch=1)[0]["pointerStale"]
+    assert attempt(domain, owner, [wardrobe])["status"] == "completed"
 
-    def change(ref, before, after, parameter="Outfit"):
-        return step("vrcforge_gesture_manager_set_parameter", ref, {
-            "parameterName": parameter, "managerPath": "manager", "beforeValue": before,
-            "afterValue": after, "readbackVerified": True,
-        }, write=True)
 
-    away, switched = change("change", 2, 4), capture("switched")
-    returned, restored = change("return", 4, 2), capture("restored")
-    with pytest.raises(AgentGatewayError, match="wardrobe_roundtrip_readback"):
-        attempt(domain, owner, [wardrobe, away, returned, restored])
-    with pytest.raises(AgentGatewayError, match="wardrobe_roundtrip_readback"):
-        attempt(domain, owner, [wardrobe, change("other-change", 2, 4, "Other"), switched,
-                                change("other-return", 4, 2, "Other"), restored])
-    with pytest.raises(AgentGatewayError, match="wardrobe_roundtrip_readback"):
-        attempt(domain, owner, [wardrobe, change("skip-default", 4, 5), switched,
-                                change("restore-other", 5, 4), restored])
-    complete = attempt(domain, owner, [wardrobe, away, switched, returned, restored])
-    owner.replace({**SCOPE, "items": [
-        {"id": "a", "title": "Verify fit", "status": "completed"},
-        {"id": "next", "title": "Configure another outfit", "status": "in_progress"},
-    ]})
-    observed = {"wardrobes": [{"parameterName": "Outfit", "parameterDefault": 2,
-                               "outfits": [{"value": 2}, {"value": 4}]}]}
-    scan = {**step(call["tool"], "observe-multiple-outfits", observed), "status": "executed"}
-    second = step("vrcforge_apply_blendshapes", "shrink", {"appliedAdjustments": [{
-        "rendererPath": AVATAR + "/Body", "blendshapeName": "Shrink_Waist", "targetWeight": 23.5,
-    }]}, write=True)
-    _record(domain, second, steps=[scan, second])
-    _, planner, model, turn = fixture(Compactor(), limit=500_000)
-
-    def gate(avatar):
-        return check_pre_write_pointer_gate(domain, turn, *scope, "write", None, tool=second["tool"],
-                                            arguments={"avatarPath": avatar})
-
-    _record(domain, step(call["tool"], "read-before", observed), turn=turn, arguments=call["arguments"])
-    assert gate(AVATAR) is None
-    with planner.turn_scope.bind({}):
-        planner.plan_agent_turn("Continue checking", {}, {"activeTodo": domain.scoped_todos(*scope)}, native_turn=turn)
-        compacted, _ = planner.native_compaction.compact(model.requests[-1], turn, force=True)
-    assert turn.compaction_epoch() == 1
-    done, active = runtime_contexts(compacted, "activeTodo")[-1]
-    assert done == project_lean_active_todo([complete])[0]
-    assert active["pointerStale"] is True
-    mismatch = gate("OtherAvatar")
-    assert mismatch["result"]["code"] == "todo_avatar_target_mismatch"
-    assert mismatch["result"]["writeAvatarPath"] == "OtherAvatar"
-    assert mismatch["result"]["todoAvatarPath"] == AVATAR
-    denied = gate(AVATAR)
-    assert denied["result"]["pointerReadCall"] == call
-    assert denied["outcome"]["mutationStarted"] is False
-    _record(domain, step(call["tool"], "read-after", observed), turn=turn, arguments=call["arguments"])
-    assert gate(AVATAR) is None
+def test_wardrobe_write_does_not_bind_an_arbitrary_active_todo(progress):
+    domain, _, _ = progress
+    _seed(domain, [{"id": key, "title": key, "status": "in_progress"} for key in ("a", "b")])
+    _record(domain, step("vrcforge_add_wardrobe_outfit", "outfit", {"parameterName": "Outfit"}, write=True))
+    assert all(not item.get("pointerId") for item in domain.scoped_todos(*SCOPE.values()))
 
 
 def test_wardrobe_pointer_follows_replacement_verified_on_the_same_todo(progress, monkeypatch):
@@ -277,7 +234,7 @@ def test_wardrobe_pointer_follows_replacement_verified_on_the_same_todo(progress
     current = domain.find("a", SCOPE)
     assert current["readEpoch"] == 1
     assert current["investigation"]["avatarPath"] == replacement
-    assert "pointerReadCall" not in current
+    assert todo_pointer_read_call(current)["arguments"]["avatarPath"] == replacement
     assert len(domain.scoped_todos(*scope)) == 1
     domain.update("a", {**SCOPE, "investigation": {"observed": "Correct Avatar readback."}}, ProgressEvidence())
     assert domain.find("a", SCOPE)["investigation"]["avatarPath"] == replacement
@@ -289,10 +246,10 @@ def test_wardrobe_pointer_follows_replacement_verified_on_the_same_todo(progress
     assert todo_pointer_read_call(domain.find("a", SCOPE))["arguments"] == {"avatarPath": replacement}
     domain.update("a", {**SCOPE, "investigation": {"avatarPath": AVATAR}}, ProgressEvidence())
     assert check_pre_write_pointer_gate(domain, turn, *scope, "write", None,
-        tool="vrcforge_apply_blendshapes", arguments={"avatarPath": AVATAR})["status"] == "not_executed"
+        tool="vrcforge_apply_blendshapes", arguments={"avatarPath": AVATAR}) is None
 
 
-def test_readback_attaches_to_active_write_target_regardless_of_todo_title(progress):
+def test_write_facts_survive_without_creating_a_second_scan_obligation(progress):
     domain, owner, _ = progress
     _seed(domain, [{"id": "a", "title": "Adjust fit", "status": "in_progress"},
                    {"id": "verify", "title": "验证成品", "status": "pending"}])
@@ -302,20 +259,14 @@ def test_readback_attaches_to_active_write_target_regardless_of_todo_title(progr
     _record(domain, {**write, "outcome": {"status": "awaiting_approval"}})
     assert not domain.find("a", SCOPE).get("harnessChecks")
     _record(domain, write)
-    [bound] = domain.find("a", SCOPE)["harnessChecks"]
-    assert (bound["requiredEvidenceKind"], bound["rendererPath"], bound["writeRef"]) == (
-        "post_write_readback", AVATAR + "/Bodice", "write")
-    assert "region" not in bound and not domain.find("verify", SCOPE).get("harnessChecks")
+    assert not domain.find("a", SCOPE).get("harnessChecks")
+    assert not domain.find("verify", SCOPE).get("harnessChecks")
     view = _knowledge("", [write])
     assert "mechanismWarnings" not in view
     resumed = {**write, "historical": True}
     assert "objects" not in _knowledge("", [resumed])
     assert _knowledge("", fresh_knowledge_steps([resumed], "write")) == view
-    scan = step("vrcforge_scan_blendshapes", "scan", {"blendshapes": [
-        {"rendererPath": AVATAR + "/Bodice", "name": "Bust_Broad", "currentWeight": 33.5}]})
-    with pytest.raises(AgentGatewayError, match="post_write_readback"):
-        attempt(domain, owner, [{**write, "actionId": "unrelated"}, scan])
-    assert attempt(domain, owner, [write, scan])["harnessChecks"][0]["evidenceRef"] == "scan"
+    assert attempt(domain, owner, [write])["status"] == "completed"
 
 
 def test_filtered_scan_still_reports_other_active_shapes():

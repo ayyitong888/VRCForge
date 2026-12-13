@@ -1290,6 +1290,7 @@ class UnityMcpCoreClient:
         if session_token:
             metadata["io.vrcforge/sessionToken"] = session_token
         if execution_context is not None:
+            metadata["io.vrcforge/toolContractVersion"] = TOOL_CONTRACT_VERSION
             approved_execution = _json_object_copy(execution_context)
             approved_execution["clientProcessId"] = os.getpid()
             approved_execution.setdefault("projectId", self._connection.project_id)

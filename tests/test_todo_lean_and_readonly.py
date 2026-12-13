@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from copy import deepcopy
 from pathlib import Path
 from threading import RLock
 
@@ -37,13 +36,17 @@ def _check(*, status: str = "open", evidence_ref: str | None = None) -> dict:
     return row
 
 
-def _harness(*checks: dict, epoch: int = 1) -> dict:
+def _harness(*, epoch: int = 1) -> dict:
     return {
-        "harnessChecks": list(checks),
         "pointerId": "pointer-read-source",
         "pointerReadCall": {"tool": "vrcforge_read_text_file", "arguments": {"path": "fixture.txt"}},
         "readEpoch": epoch,
     }
+
+
+def _restore_pointer(domain, scope, key, pointer):
+    domain.journal.append(domain.log_path, "vrcforge.agent_progress.v1", {
+        **scope, "event": "progress_updated", "progressId": key, **pointer})
 
 
 def _seed(domain: AgentProgressDomain, items: list[dict]) -> None:
@@ -54,10 +57,8 @@ def test_trusted_harness_attachment_persists_and_model_fields_preserve_it(tmp_pa
     domain = _domain(tmp_path)
     _seed(domain, [{"id": "todo-read", "title": "Read the source"}])
 
-    attached = domain.update("todo-read", {**SCOPE, "summary": "Model note"}, ProgressEvidence(),
-                             harness=_harness(_check()))
-    row = attached["progress"]
-    assert row["harnessChecks"][0]["origin"] == "harness"
+    _restore_pointer(domain, SCOPE, "todo-read", _harness())
+    row = domain.find("todo-read", SCOPE)
     assert row["pointerId"] == "pointer-read-source"
     assert row["pointerReadCall"] == {"tool": "vrcforge_read_text_file", "arguments": {"path": "fixture.txt"}}
     assert row["readEpoch"] == 1
@@ -65,9 +66,9 @@ def test_trusted_harness_attachment_persists_and_model_fields_preserve_it(tmp_pa
     # Ordinary model replacement/update cannot remove or rewrite the trusted fields.
     replaced = domain.replace({**SCOPE, "items": [{"id": "todo-read", "title": "Read the source", "summary": "new"}]},
                               ProgressEvidence())
-    assert replaced["items"][0]["harnessChecks"] == [_check()]
+    assert replaced["items"][0]["pointerReadCall"] == row["pointerReadCall"]
     updated = domain.update("todo-read", {**SCOPE, "title": "Read the source carefully"}, ProgressEvidence())
-    assert updated["progress"]["harnessChecks"] == [_check()]
+    assert updated["progress"]["pointerReadCall"] == row["pointerReadCall"]
 
 
 @pytest.mark.parametrize("params", [
@@ -94,20 +95,21 @@ def test_model_cannot_forge_harness_origin_or_verified_status(tmp_path):
     assert domain.update("todo-read", {**SCOPE, "completionChecks": [check]}, ProgressEvidence())["ok"]
 
 
-def test_only_one_active_todo_running_counts_as_in_progress_and_release_allows_claim(tmp_path):
+def test_multiple_todos_can_run_across_create_update_and_replace(tmp_path):
     domain = _domain(tmp_path)
     _seed(domain, [
         {"id": "todo-one", "title": "First", "status": "running"},
         {"id": "todo-two", "title": "Second", "status": "pending"},
     ])
-    with pytest.raises(AgentGatewayError, match="todo-one") as conflict:
-        domain.update("todo-two", {**SCOPE, "status": "in_progress"}, ProgressEvidence())
-    assert "保留原状态" in str(conflict.value) and "completed" in str(conflict.value)
-    with pytest.raises(AgentGatewayError, match="todo-one"):
-        domain.create({**SCOPE, "title": "Third", "status": "in_progress"}, ProgressEvidence())
-    assert domain.create({**SCOPE, "title": "Unrelated"}, ProgressEvidence())["ok"]
-    domain.update("todo-one", {**SCOPE, "status": "blocked"}, ProgressEvidence())
-    assert domain.update("todo-two", {**SCOPE, "status": "in_progress"}, ProgressEvidence())["progress"]["status"] == "in_progress"
+    domain.update("todo-two", {**SCOPE, "status": "in_progress"}, ProgressEvidence())
+    created = domain.create({**SCOPE, "title": "Third", "status": "in_progress"}, ProgressEvidence())
+    assert created["readbackVerified"]
+    rows = domain.scoped_todos(SCOPE["sessionId"], SCOPE["projectRoot"])
+    assert sorted(row["status"] for row in rows) == ["in_progress", "in_progress", "running"]
+    result = domain.replace({**SCOPE, "items": [
+        {"id": row["progressId"], "title": row["title"], "status": row["status"]} for row in reversed(rows)
+    ]}, ProgressEvidence())
+    assert result["readbackVerified"] and len(result["items"]) == 3
 
 
 def _face_tracking_fact(status="completed"):
@@ -218,63 +220,22 @@ def test_rejected_visual_review_appends_only_its_invalidation(tmp_path):
                                                 "observedAt": "2026-12-12T10:00:00+00:00"}]
 
 
-def test_protected_open_check_cannot_be_dropped_deleted_or_status_only_completed(tmp_path):
+def test_bulk_completion_of_pending_items_keeps_each_registered_check(tmp_path):
     domain = _domain(tmp_path)
-    _seed(domain, [{"id": "todo-protected", "title": "Protected", "status": "pending"}])
-    domain.update("todo-protected", {**SCOPE}, ProgressEvidence(), harness=_harness(_check()))
-    for params in (
-        {**SCOPE, "status": "deleted"},
-        {**SCOPE, "status": "completed"},
-    ):
-        with pytest.raises(AgentGatewayError):
-            domain.update("todo-protected", params, ProgressEvidence())
-    with pytest.raises(AgentGatewayError):
-        domain.replace({**SCOPE, "items": []}, ProgressEvidence())
-
-
-def test_harness_can_settle_a_check_and_completion_keeps_evidence(tmp_path):
-    domain = _domain(tmp_path)
-    _seed(domain, [{"id": "todo-protected", "title": "Protected", "status": "in_progress"}])
-    domain.update("todo-protected", {**SCOPE}, ProgressEvidence(), harness=_harness(_check()))
-    verified = _check(status="verified", evidence_ref="readback-1")
-    result = domain.update("todo-protected", {**SCOPE, "status": "completed"}, ProgressEvidence(),
-                           harness=_harness(verified, epoch=2))
-    assert result["progress"]["status"] == "completed"
-    assert result["progress"]["harnessChecks"][0]["evidenceRef"] == "readback-1"
-
-
-def test_matching_model_defined_checks_do_not_close_an_open_harness_check(tmp_path):
-    domain = _domain(tmp_path)
-    _seed(domain, [{"id": "todo-protected", "title": "Protected", "status": "in_progress"}])
-    domain.update("todo-protected", {
-        **SCOPE, "completionChecks": [{"tool": "read_source", "result": {"readback": True}}],
-    }, ProgressEvidence(), harness=_harness(_check()))
-    domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [
-        {"id": "read-receipt", "tool": "read_source", "arguments": {}, "result": {"readback": True}},
-    ])
-    assert domain.find("todo-protected", SCOPE)["completionEvidence"] == {"0": "read-receipt"}
-    result = domain.update("todo-protected", {**SCOPE, "summary": "Receipt recorded"}, ProgressEvidence())
-    assert result["progress"]["status"] == "in_progress"
-
-
-def test_bulk_completion_of_unclaimed_pending_items_is_rejected(tmp_path):
-    domain = _domain(tmp_path)
-    _seed(domain, [
-        {"id": "todo-a", "title": "A", "status": "pending"},
-        {"id": "todo-b", "title": "B", "status": "pending"},
-    ])
-    with pytest.raises(AgentGatewayError):
-        domain.replace({**SCOPE, "items": [
-            {"id": "todo-a", "title": "A", "status": "completed"},
-            {"id": "todo-b", "title": "B", "status": "completed"},
-        ]}, ProgressEvidence())
-    domain.update("todo-a", {**SCOPE, "status": "in_progress"}, ProgressEvidence())
-    domain.update("todo-a", {**SCOPE, "status": "pending"}, ProgressEvidence())
-    result = domain.replace({**SCOPE, "items": [
-        {"id": "todo-a", "title": "A", "status": "completed"},
-        {"id": "todo-b", "title": "B", "status": "completed"},
+    items = [{"id": key, "title": key, "status": "completed"} for key in ("a", "b", "c")]
+    _seed(domain, [{"id": row["id"], "title": row["title"]} for row in items])
+    domain.update("c", {**SCOPE, "completionChecks": [
+        {"tool": "read_source", "arguments": {"path": "c.prefab"}},
     ]}, ProgressEvidence())
-    assert [item["status"] for item in result["items"]] == ["completed", "completed"]
+    with pytest.raises(AgentGatewayError, match="unverified completionChecks"):
+        domain.replace({**SCOPE, "items": items}, ProgressEvidence())
+    assert domain.find("a", SCOPE)["status"] == "pending"
+    domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [
+        {"id": "verified-c", "tool": "read_source", "arguments": {"path": "c.prefab"}, "result": {}},
+    ])
+    result = domain.replace({**SCOPE, "items": items}, ProgressEvidence())
+    assert [item["status"] for item in result["items"]] == ["completed"] * 3
+    assert domain.find("c", SCOPE)["completionEvidence"] == {"0": "verified-c"}
 
 
 def test_lean_projection_shapes_and_full_detail_boundary():
@@ -294,9 +255,9 @@ def test_lean_projection_shapes_and_full_detail_boundary():
                               "evidence": ["receipt-done", "receipt-extra"]}
     assert by_id["active"]["pointerId"] == "pointer-active"
     assert by_id["active"]["pointerStale"] is False
-    assert len(by_id["active"]["harnessChecks"]) == 1
+    assert not by_id["active"].get("harnessChecks")
     assert by_id["pending"] == {"progressId": "pending", "title": "Pending", "status": "pending",
-                                 "pointerId": "pointer-pending", "openChecksCount": 1}
+                                 "pointerId": "pointer-pending", "openChecksCount": 0}
     assert "summary" not in by_id["done"] and "investigation" not in by_id["done"]
 
 
@@ -318,4 +279,4 @@ def test_native_request_keeps_instruction_prefix_and_history_while_todo_tail_cha
     tail_message = next(message for message in reversed(second["messages"]) if "activeTodo" in message.get("content", ""))
     tail = json.loads(tail_message["content"].split(": ", 1)[1])
     assert tail["activeTodo"] == [{"progressId": "active", "title": "Active", "status": "in_progress",
-                                    "pointerStale": False, "harnessChecks": []}]
+                                    "pointerStale": False}]

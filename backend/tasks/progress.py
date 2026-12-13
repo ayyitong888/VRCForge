@@ -12,7 +12,7 @@ from typing import Any
 
 import agent_command_safety as command_safety
 from agent_investigation_context import todo_investigation
-from agent_progress_evidence import matched_checks, scoped_completion_receipts, step_refs as _step_refs
+from agent_progress_evidence import matched_checks, step_refs as _step_refs
 from atomic_file_replace import iter_jsonl_generations
 from backend.common.records import EventJournal
 from backend.common.redaction import redact_sensitive
@@ -51,7 +51,6 @@ class ProgressEvidence:
     steps: list[dict[str, Any]] = field(default_factory=list)
     questions: dict[str, dict[str, Any]] = field(default_factory=dict)
     experiences: set[str] = field(default_factory=set)
-    harness: Callable[[], tuple[list[dict[str, Any]], int]] | None = None
     receipt_facts: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -176,7 +175,7 @@ class AgentProgressDomain:
         session_id = str(params.get("sessionId") or params.get("session_id") or "").strip()
         existing = {item["progressId"]: item for item in self._write_scope(session_id, project_root)}
         normalized_items: list[dict[str, Any]] = []
-        progress_ids: set[str] = set()
+        inputs: dict[str, dict] = {}
         completion_pending: list[dict[str, str]] = []
         requested_requirements: dict[str, set[str]] = {}
         turn = self._completion_turn(session_id, project_root)
@@ -202,21 +201,29 @@ class AgentProgressDomain:
                 "order": int(item.get("order") if isinstance(item.get("order"), int) else index),
                 "owner": summarize_text(str(item.get("owner") or "agent"), 80),
             }
-            if progress_id in progress_ids:
+            if progress_id in inputs:
                 raise AgentGatewayError(f"Progress replacement contains duplicate progressId: {progress_id}.", status_code=400)
-            progress_ids.add(progress_id)
-            todo_gates.bind_harness_state(entry, previous)
-            todo_gates.verify_harness_checks_evidence(entry, previous, evidence.harness)
+            inputs[progress_id] = item
+            todo_gates.retain_progress_state(entry, previous)
             self._bind_todo_investigation(entry, item, evidence, previous, scope=(session_id, project_root))
-            if pending := todo_progress_state.bind_completion(entry, item, previous, evidence, turn):
-                completion_pending.append(pending)
+            todo_progress_state.bind_checks(entry, item, previous, turn, evidence.graph)
             if links := todo_progress_state.bind_requirements(entry, item, previous):
                 requested_requirements[entry["progressId"]] = links
             normalized_items.append(entry)
         if raw_items and not normalized_items:
             raise AgentGatewayError("Nonempty progress replacement must contain at least one titled item; use [] to clear explicitly.", status_code=400)
+        routed = todo_progress_state.scoped_completion_receipts(turn.completion_receipts, [
+            {**existing.get(row["progressId"], {}), **row, "status": existing.get(row["progressId"], {}).get("status")}
+            for row in normalized_items
+        ]) if turn and turn.completion_receipts else {}
+        for entry in normalized_items:
+            key = entry["progressId"]
+            if pending := todo_progress_state.bind_completion(
+                entry, inputs[key], existing.get(key, {}), evidence, routed.get(key, ()),
+            ):
+                completion_pending.append(pending)
+            todo_gates.require_no_open_terminal(entry)
         todo_progress_state.validate_requirements(requested_requirements, session_id, evidence.graph)
-        todo_gates.require_valid_replacement(normalized_items, existing)
         changes = todo_progress_state.require_retained_completion_checks(existing.values(), normalized_items, params, turn)
         event = {
             "event": "progress_replaced",
@@ -269,20 +276,18 @@ class AgentProgressDomain:
         }
         self._bind_todo_investigation(event, params, evidence, {})
         turn = self._completion_turn(event["sessionId"], event["projectRoot"])
-        pending = todo_progress_state.bind_completion(event, params, {}, evidence, turn)
+        pending = self._bind_completion(event, params, {}, evidence, turn)
         requested_requirements = todo_progress_state.bind_requirements(event, params, {})
         if requested_requirements:
             todo_progress_state.validate_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
         todo_gates.require_no_open_terminal(event)
-        self._require_available_claim(event)
         self.journal.append(self.log_path, "vrcforge.agent_progress.v1", event)
         progress = self.find(progress_id, event)
         return {"ok": True, "progress": progress,
                 "readbackVerified": all(progress.get(key) == value for key, value in event.items()),
                 **({"completionPending": [pending]} if pending else {})}
 
-    def update(self, progress_id: str, params: dict[str, Any] | None, evidence: ProgressEvidence, *,
-               harness: todo_gates.HarnessTodoState | None = None) -> dict[str, Any]:
+    def update(self, progress_id: str, params: dict[str, Any] | None, evidence: ProgressEvidence) -> dict[str, Any]:
         params = params or {}
         todo_gates.require_model_editable(params)
         progress_id = str(progress_id or "").strip()
@@ -306,19 +311,16 @@ class AgentProgressDomain:
             "owner": summarize_text(str(params.get("owner") or existing.get("owner") or "agent"), 80),
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else int(existing.get("order") or 0),
         }
-        todo_gates.bind_harness_state(event, existing, harness)
-        todo_gates.verify_harness_checks_evidence(event, existing, evidence.harness)
+        todo_gates.retain_progress_state(event, existing)
         self._bind_todo_investigation(event, params, evidence, existing)
         turn = self._completion_turn(event["sessionId"], event["projectRoot"])
-        pending = todo_progress_state.bind_completion(event, params, existing, evidence, turn)
+        pending = self._bind_completion(event, params, existing, evidence, turn)
         requested_requirements = todo_progress_state.bind_requirements(event, params, existing)
         if requested_requirements:
             todo_progress_state.validate_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
         todo_gates.require_no_open_terminal(event)
         before = [existing] if was_listed else []
         changes = todo_progress_state.require_retained_completion_checks(before, [event], params, turn, progress_id)
-        if existing.get("status") not in todo_gates.ACTIVE_STATUSES:
-            self._require_available_claim(event)
         self.journal.append(self.log_path, "vrcforge.agent_progress.v1", event)
         progress = self.find(progress_id, event)
         return {"ok": True, "progress": progress,
@@ -329,9 +331,15 @@ class AgentProgressDomain:
     def _write_scope(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
         return self.scoped_todos(session_id, project_root, projected=list(self.project(include_retained=True).values()))
 
-    def _require_available_claim(self, entry: dict[str, Any]) -> None:
-        if entry["status"] in todo_gates.ACTIVE_STATUSES:
-            todo_gates.require_single_claim(entry, self._write_scope(entry["sessionId"], entry["projectRoot"]))
+    def _bind_completion(self, entry, values, previous, evidence, turn):
+        todo_progress_state.bind_checks(entry, values, previous, turn, evidence.graph)
+        receipts = ()
+        if turn and turn.completion_receipts and "completionChecks" in values:
+            items = {row["progressId"]: row for row in self.scoped_todos(entry["sessionId"], entry["projectRoot"])}
+            key = entry["progressId"]
+            items[key] = {**previous, **entry, "status": previous.get("status")}
+            receipts = todo_progress_state.scoped_completion_receipts(turn.completion_receipts, items.values())[key]
+        return todo_progress_state.bind_completion(entry, values, previous, evidence, receipts)
 
     def _bind_todo_investigation(self, entry: dict[str, Any], values: dict[str, Any], evidence: ProgressEvidence,
                                  previous, scope=None) -> None:
@@ -369,19 +377,23 @@ class AgentProgressDomain:
             for check in item.get("completionChecks", [])
         }
 
-    def active_harness_pointer(self, session_id: str, project_root: str) -> dict[str, Any] | None:
-        return next((item for item in self.scoped_todos(session_id, project_root)
-                     if item["status"] in todo_gates.ACTIVE_STATUSES and item.get("pointerId")), None)
-
-    def attach_harness_checks(self, session_id, project_root, checks, preferred=()):
+    def note_wardrobe_target(self, session_id: str, project_root: str, avatar: str, epoch: int) -> None:
         with self._lock:
-            if attachment := todo_gates.check_attachment(self._write_scope(session_id, project_root), checks, preferred):
-                return self.update(attachment[0], {"sessionId": session_id, "projectRoot": project_root}, ProgressEvidence(), harness=attachment[1])["ok"]
+            binding = todo_gates.wardrobe_pointer_binding(self.scoped_todos(session_id, project_root), avatar, epoch)
+            if not binding:
+                return
+            self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
+                "event": "progress_updated", "sessionId": session_id, "projectRoot": project_root, **binding,
+            })
+        self.publish(session_id, project_root)
 
     def note_harness_pointer_read(self, session_id: str, project_root: str, epoch, consumed, *, observed_avatar="") -> None:
         with self._lock:
-            item = self.active_harness_pointer(session_id, project_root)
-            if item and (update := todo_pointer.read_pointer_update(item, epoch, consumed, observed_avatar)):
+            for item in self.scoped_todos(session_id, project_root):
+                if item["status"] not in todo_gates.ACTIVE_STATUSES or not item.get("pointerId"):
+                    continue
+                if not (update := todo_pointer.read_pointer_update(item, epoch, consumed, observed_avatar)):
+                    continue
                 self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated", "progressId": item["progressId"],
                     "sessionId": session_id, "projectRoot": item["projectRoot"], **update,
@@ -395,8 +407,10 @@ class AgentProgressDomain:
         if not session_id:
             return
         with self._lock:
-            for item in self.scoped_todos(session_id, project_root):
-                scoped_receipts = scoped_completion_receipts(receipts, item["progressId"])
+            items = self.scoped_todos(session_id, project_root)
+            routed = todo_progress_state.scoped_completion_receipts(receipts, items, settles_visual_question_id)
+            for item in items:
+                scoped_receipts = routed[item["progressId"]]
                 if not scoped_receipts:
                     continue
                 checks = item.get("completionChecks") or []
@@ -423,8 +437,7 @@ class AgentProgressDomain:
                 todo_milestones.settle_checks(checks, evidence, added_milestones)
                 if evidence == previous and pages == previous_pages and not review_settled and not milestones_changed:
                     continue
-                complete = (checks and len(evidence) == len(checks) and not remaining_reviews
-                            and not todo_gates.has_open_checks(item))
+                complete = checks and len(evidence) == len(checks) and not remaining_reviews
                 self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated",
                     "progressId": item["progressId"],
@@ -474,7 +487,6 @@ class AgentProgressDomain:
         publish = False
         with self._lock:
             items = self.scoped_todos(session_id, project_root)
-            claimed = {item["progressId"] for item in items if item.get("status") in todo_gates.ACTIVE_STATUSES}
             for item in items:
                 if item.get("status") in {"cancelled", "deleted"} or (review_todos and item["progressId"] not in review_todos):
                     continue
@@ -507,12 +519,7 @@ class AgentProgressDomain:
                 if not unassessed:
                     stale.update(visual_refs if item.get("harnessChecks") else visual_actions)
                     stale.update(action for slot, action in evidence.items() if slot in revoked)
-                status = item["status"]
-                if not unassessed:
-                    claimed.discard(item["progressId"])
-                    status = "blocked" if claimed else "in_progress"
-                    if status == "in_progress":
-                        claimed.add(item["progressId"])
+                status = item["status"] if unassessed else "in_progress"
                 self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated", "progressId": item["progressId"],
                     "instanceId": item.get("instanceId"),
@@ -655,7 +662,6 @@ class AgentProgressDomain:
                         "createdAt": previous.get("createdAt") or event.get("createdAt"),
                         "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
                     }
-                    todo_gates.record_claim(progress[item_key])
                     if omitted_trials is not None and item.get("status") == "deleted" and item.get("pendingTrial"):
                         omitted_trials[item_key, item.get("instanceId")] = progress[item_key]
                 if omitted_trials is not None:
@@ -689,7 +695,6 @@ class AgentProgressDomain:
                 "createdAt": previous.get("createdAt") or event.get("createdAt"),
                 "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
             }
-            todo_gates.record_claim(progress[item_key])
             if omitted_trials is not None and item_key in deleted and progress[item_key].get("pendingTrial"):
                 omitted_trials[item_key, progress[item_key].get("instanceId")] = progress[item_key]
         for key, item in progress.items():

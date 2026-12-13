@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterator
 
 from backend.desktop.browser import execute_browser_turn
 from backend.desktop.browser_service import BrowserService
+from desktop_capture import screenshot_identity
 from desktop_executor import DesktopActionCancelled, DesktopController, DesktopExecutorError
 from desktop_overlay import DesktopOverlayError, WindowsDesktopActivityOverlay
 from desktop_overlay_visuals import load_managed_theme_appearance
@@ -433,11 +434,13 @@ class DesktopComputerUseService:
         result = self.desktop_action_result_payload(value)
         def screenshot_for(candidate: dict[str, Any]) -> dict[str, Any] | None:
             operation = canonical_desktop_operation(candidate.get("operation"))
-            if operation == "screenshot" and candidate.get("artifactPath"):
+            if operation == "screenshot":
                 return candidate
             if operation == "window_state":
                 screenshot = _ensure_dict(candidate.get("screenshot"))
-                return screenshot if screenshot.get("operation") == "screenshot" and screenshot.get("artifactPath") else None
+                if candidate.get("includeScreenshot") is False:
+                    return None
+                return screenshot if screenshot.get("operation") == "screenshot" else {}
             if operation == "inspect_window":
                 for menu in _ensure_list(candidate.get("menus")):
                     facts = _ensure_dict(_ensure_dict(menu).get("facts"))
@@ -453,19 +456,25 @@ class DesktopComputerUseService:
                         return screenshot
                 return None
             if operation == "sequence":
-                selected = None
-                for step in _ensure_list(candidate.get("steps"))[:32]:
-                    if isinstance(step, dict):
-                        nested = self.desktop_action_result_payload(step.get("result"))
-                        image = screenshot_for(nested) if nested else None
-                        if image is not None:
-                            selected = image
-                return selected
+                for step in reversed(_ensure_list(candidate.get("steps"))[:32]):
+                    step = _ensure_dict(step)
+                    nested = self.desktop_action_result_payload(step.get("result"))
+                    image = screenshot_for(nested)
+                    if image is not None or nested.get("operation") == "window_state":
+                        return image
+                    if step.get("operation") in {"screenshot", "window_state"}:
+                        return {}
             return None
 
         screenshot = screenshot_for(result)
         if screenshot is None:
             return None
+        if not screenshot.get("artifactPath"):
+            return {
+                "schema": "vrcforge.vision_analysis.v1", "status": "error",
+                "reason": "desktop_screenshot_unavailable", "imageCount": 0,
+                "error": "The latest desktop capture did not return an image.",
+            }
         try:
             attachment = self._ports.build_screenshot_attachment(
                 Path(str(screenshot.get("artifactPath"))),
@@ -484,15 +493,9 @@ class DesktopComputerUseService:
             attachment.get("width"), attachment.get("height")
         ):
             image_note += f" from {attachment.get('originalWidth')}x{attachment.get('originalHeight')}px capture"
-        image_identity = []
-        window_handle = screenshot.get("windowHandle")
-        screenshot_id = str(screenshot.get("id") or "").strip()
-        if type(window_handle) is int and window_handle > 0:
-            image_identity.append(f"windowHandle={window_handle}")
-        if screenshot_id:
-            image_identity.append(f"screenshotId={self._text(screenshot_id, 160)}")
-        if image_identity:
-            image_note += "; " + ", ".join(image_identity)
+        identity = screenshot_identity(screenshot)
+        if identity:
+            image_note += "; " + ", ".join(f"{key}={self._text(value, 160)}" for key, value in identity.items())
         return self._ports.run_vision_analysis(
             f"{self._text(message, 1200)}\nImage: {image_note}. "
             "Usually 1-3 lines: visible facts, blockers, uncertainty. Transcribe only relevant text. "
@@ -551,7 +554,7 @@ class DesktopComputerUseService:
         notices: list[str] = []
         for key in (
             "operation", "status", "summary", "count", "stepCount", "width", "height",
-            "visionWidth", "visionHeight",
+            "visionWidth", "visionHeight", "capturedAt", "consumedScreenshotId",
             "ocrEngine", "ocrUnavailableReason", "language",
             "windowHandle", "x", "y", "left", "top", "durationMs", "snapshotId",
             "frameWarning", "inputReady", "ownerWindowHandle", "rootOwnerWindowHandle", "minimized", "foreground",
@@ -737,7 +740,7 @@ class DesktopComputerUseService:
                     f"{int(step.get('index') or index)}:{step.get('operation') or ''}({nested})"
                 )
             parts.append("steps=" + " | ".join(step_summaries))
-        for nested_key in ("accessibility", "screenshot", "ocr"):
+        for nested_key in ("screenshot", "accessibility", "ocr"):
             nested = _ensure_dict(result.get(nested_key))
             if nested:
                 parts.append(f"{nested_key}=({self.desktop_action_observation(nested)})")

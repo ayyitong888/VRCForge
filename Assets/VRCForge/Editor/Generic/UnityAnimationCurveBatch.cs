@@ -181,7 +181,9 @@ namespace VRCForge.Editor
                     }
                 }
                 if (preview)
-                    return VRCForgeToolResult.Completed("Preview: existing multi-clip curve batch.", new { ok = true, preview = true, batch = true,
+                    return VRCForgeToolResult.Completed("Preview: existing multi-clip curve batch.", new { ok = true, preview = true,
+                        isPlayMode = EditorApplication.isPlaying, checkpointBlockedByPlayMode = CheckpointPrepareTool.BlockedByPlayMode,
+                        batch = true,
                         bindingTargetValidated = bindingRoot != null,
                         clipFiles = new JArray(prepared.Select(e => e.PreviewFile)),
                         clips = prepared.Select(e => new { clipPath = e.Path, assetGuid = e.Before.Guid, fileDigest = e.Before.File.Digest, curveCount = e.Edits.Length }).ToArray() });
@@ -299,7 +301,9 @@ namespace VRCForge.Editor
                 // No asset, folder or Undo mutation occurred before the last row passed.
                 if (preview)
                     return VRCForgeToolResult.Completed("Preview: would write one clip curve batch.", new {
-                        ok = true, preview = true, action = "set_curve", clipPath = path, batch = true, bindingTargetValidated = bindingRoot != null,
+                        ok = true, preview = true,
+                        isPlayMode = EditorApplication.isPlaying, checkpointBlockedByPlayMode = CheckpointPrepareTool.BlockedByPlayMode,
+                        action = "set_curve", clipPath = path, batch = true, bindingTargetValidated = bindingRoot != null,
                         curveCount = edits.Count, clipFiles = new JArray(clipFile), plan = edits.Select(edit => Describe(edit.binding, edit.curve)).ToArray() });
                 recovery.Capture(path, clipFile);
                 recovery.Begin();

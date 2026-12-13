@@ -41,12 +41,10 @@ def publish_scene_capture_preview(registry, image_path, project_path, binding, c
     image, mime, preview_width, preview_height = make_image_content(raw, MAX_PREVIEW_EDGE)
     if mime != "image/png":
         raise ValueError("Approved scene capture requires PNG image data.")
-    png = base64.b64decode(image["data"])
 
     capture_id = str(uuid.uuid4())
     project_root = os.path.abspath(project_path)
     source_hash = hashlib.sha256(raw).hexdigest()
-    png_hash = hashlib.sha256(png).hexdigest()
     identity = {
         "projectRoot": project_root,
         "captureId": capture_id,
@@ -56,14 +54,14 @@ def publish_scene_capture_preview(registry, image_path, project_path, binding, c
     data = {
         "schema": SCHEMA,
         "sourceSha256": source_hash,
-        "sha256": png_hash,
+        "sha256": image["sha256"],
         "width": preview_width,
         "height": preview_height,
         "mimeType": "image/png",
         "captureId": capture_id,
         "sourceWidth": image["sourceWidth"], "sourceHeight": image["sourceHeight"],
         "downscaled": image["downscaled"], "truncated": image["downscaled"],
-        "pngBase64": base64.b64encode(png).decode("ascii"),
+        "pngBase64": image["data"],
     }
     record = registry.publish(
         base_uri=f"vrcforge://scene-capture-preview/{capture_id}",

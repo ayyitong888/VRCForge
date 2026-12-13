@@ -22,6 +22,9 @@ def todo_avatar_path(item: Mapping[str, Any]) -> str:
     investigation = ensure_dict(item.get("investigation"))
     if selected := avatar_path_argument(investigation):
         return selected
+    call = ensure_dict(item.get("pointerReadCall"))
+    if call.get("tool") == WARDROBE_SCAN_TOOL and (target := avatar_path_argument(ensure_dict(call.get("arguments")))):
+        return target
     checks = [check for check in item.get("harnessChecks") or () if check.get("origin") == "harness"]
     candidates = {check["avatarPath"] for check in checks if check.get("avatarPath")}
     matched = {avatar for avatar in candidates if todo_refers_to_avatar(item, avatar)}
@@ -46,15 +49,17 @@ def pointer_stale(item: Mapping[str, Any], compaction_epoch: int) -> bool:
 
 
 def invalidate_changed_wardrobe_read(entry: dict[str, Any], previous: Mapping[str, Any]) -> None:
-    if (entry.get("pointerId") == WARDROBE_POINTER_ID
-            and todo_pointer_read_call(previous) != todo_pointer_read_call({**previous, **entry})):
-        entry["readEpoch"] = -1
+    if entry.get("pointerId") == WARDROBE_POINTER_ID:
+        call = todo_pointer_read_call({**previous, **entry})
+        if call != todo_pointer_read_call(previous):
+            entry.update(pointerReadCall=call, readEpoch=-1)
 
 
 def discard_legacy_wardrobe_pointer(item: dict[str, Any]) -> None:
     if item.get("pointerId") == WARDROBE_POINTER_ID:
-        legacy_call = item.pop("pointerReadCall", None)
-        if legacy_call and legacy_call != todo_pointer_read_call(item):
+        call = item.get("pointerReadCall")
+        if call and call != todo_pointer_read_call(item):
+            item.pop("pointerReadCall")
             item["readEpoch"] = -1
 
 
@@ -79,6 +84,6 @@ def read_pointer_update(item: Mapping[str, Any], epoch, consumed, observed_avata
     current = epoch()
     if not update and not pointer_stale(item, current):
         return {}
-    if wardrobe:
-        update["pointerReadCall"] = None  # Clear the superseded journal field.
+    if wardrobe and update:
+        update["pointerReadCall"] = call
     return {**update, "readEpoch": current}

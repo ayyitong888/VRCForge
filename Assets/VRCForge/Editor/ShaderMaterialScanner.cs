@@ -8,6 +8,7 @@ using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Profiling;
+using UnityEngine.Rendering;
 using VRCForge.Core.MCP;
 
 namespace VRCForge.Editor
@@ -180,6 +181,7 @@ namespace VRCForge.Editor
                             material_asset_guid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(material) ?? ""),
                             shader_name = shaderName,
                             shader_family = shaderFamily,
+                            render_mode = RenderMode(material),
                             dissolve_properties_present = dissolveReadiness.propertiesPresent,
                             dissolve_rendering_mode = dissolveReadiness.renderingMode,
                             dissolve_feature_status = dissolveReadiness.featureStatus,
@@ -469,6 +471,25 @@ namespace VRCForge.Editor
                 ? null : renderer.GetComponent<MeshFilter>();
         }
 
+        internal static JObject DescribeMaterialReference(Material material, object reference)
+        {
+            var row = JObject.FromObject(reference);
+            row["renderMode"] = RenderMode(material);
+            return row;
+        }
+
+        internal static string RenderMode(Material material)
+        {
+            if (material.HasFloat("_DstBlend") && material.GetFloat("_DstBlend") != (float)BlendMode.Zero ||
+                material.HasFloat("_SrcBlend") && material.GetFloat("_SrcBlend") != (float)BlendMode.One)
+                return "Transparent";
+            if (material.IsKeywordEnabled("_ALPHATEST_ON") || material.GetTag("RenderType", false) == "TransparentCutout")
+                return "Cutout";
+            var queue = material.renderQueue;
+            if (queue > (int)RenderQueue.GeometryLast) return "Transparent";
+            return queue >= (int)RenderQueue.AlphaTest ? "Cutout" : "Opaque";
+        }
+
         private static DissolveReadiness GetDissolveReadiness(Material material, string shaderFamily, string shaderName)
         {
             var propertiesPresent = material != null
@@ -637,6 +658,7 @@ namespace VRCForge.Editor
         public string material_asset_guid;
         public string shader_name;
         public string shader_family;
+        public string render_mode;
         public bool dissolve_properties_present;
         public string dissolve_rendering_mode;
         public string dissolve_feature_status;

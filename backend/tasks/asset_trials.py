@@ -382,12 +382,15 @@ def settle_scoped(progress, session_id, project_root, receipt, question):
                                                   for write in _members(item["pendingTrial"])) > 1:
             receipt = {}
     new_write = _probe(receipt or {})
+    # A subsequent write is attributable by target alone only for a unique active trial.
+    candidates = [item for item in current if item.get("pendingTrial") and item.get("investigation")
+                  and item.get("status") in ("in_progress", "running")
+                  and any(_same_trial_target(w, new_write) for w in _members(item["pendingTrial"]))] if new_write else []
     for item in owners:
         trial = item["pendingTrial"]
         updated, changes = settle(item, trial, receipt, question, ambiguous_actions)
-        if (new_write and not changes and item in current and item.get("status") in ("in_progress", "running")
-                and item.get("investigation") and not any(_same_write(w, new_write) for w in _members(trial))
-                and any(_same_trial_target(w, new_write) for w in _members(trial))):
+        if (len(candidates) == 1 and item is candidates[0] and not changes
+                and not any(_same_write(w, new_write) for w in _members(trial))):
             updated = {**new_write, "failed": False, "earlierWrites": _members(trial)}
             changes = [_trial_write_view(new_write)]
         if changes:

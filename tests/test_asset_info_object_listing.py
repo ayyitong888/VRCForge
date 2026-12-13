@@ -111,7 +111,7 @@ namespace UnityEngine {
 
  [Flags] public enum HideFlags {None=0,HideInHierarchy=1}
      public class Object {public string name="material"; public HideFlags hideFlags; public int id;public bool persistent=true;public string path=""; public int GetInstanceID()=>id;}
-     public class Shader:Object {} public class Material:Object {public Shader shader;}
+     public class Shader:Object {} public class Material:Object {public Shader shader; public string mode;}
      public class TextAsset:Object {public string text="";}
  public class Mesh:Object {} public class MeshFilter:Component {public Mesh sharedMesh;}
  public class Renderer:Component {public Material[] sharedMaterials=new Material[0];}
@@ -180,6 +180,7 @@ namespace VRCForge.Core.MCP {
  public static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message); public static object Completed(string message,object data)=>JObject.FromObject(data);public static object FailedWithCode(string code,string message,object payload)=>JObject.FromObject(payload);public static object Failed(string message)=>new JObject{["ok"]=false,["error"]=message};}
 }
 namespace VRCForge.Editor {
+ static class ShaderMaterialScanner { public static string RenderMode(Material m) => m.mode; }
  public static class CheckpointPrepareTool { public static string ProjectRoot()=>Environment.CurrentDirectory; }
  public static class UnityPackageImporterTool { public static string ImportAbsolutePath(string path)=>Path.GetFullPath(path); }
  public static class ComponentCrudCore {public static string GetHierarchyPath(Transform t)=>t.parent==null?t.name:GetHierarchyPath(t.parent)+"/"+t.name;}
@@ -272,7 +273,7 @@ namespace VRCForge.Editor {
    q=new JObject{["assetPath"]="Assets/a.prefab",["includeRendererMaterials"]=true,["rendererLimit"]=2};
    Check(Run(q)["ok"]?.Value<bool>()==false&&GameObject.Enumerations==0,"non-prefab rejects renderer inspection");
    var root=new GameObject{name="Root"};var a=new GameObject{name="Shoes"};var b=new GameObject{name="Shoes"};a.transform.parent=root.transform;b.transform.parent=root.transform;b.transform.siblingIndex=1;
-   var skin=new SkinnedMeshRenderer{gameObject=a,sharedMesh=new Mesh{name="skin"},sharedMaterials=new Material[]{new Material{name="shoe",shader=new Shader{name="lilToon"}},null}};
+   var skin=new SkinnedMeshRenderer{gameObject=a,sharedMesh=new Mesh{name="skin"},sharedMaterials=new Material[]{new Material{name="shoe",mode="Cutout",shader=new Shader{name="lilToon"}},null}};
    var second=new SkinnedMeshRenderer{gameObject=a};var mesh=new MeshRenderer{gameObject=b};var filter=new MeshFilter{gameObject=b,sharedMesh=new Mesh{name="static"}};
    a.components.Add(skin);a.components.Add(new MeshRenderer{gameObject=a});a.components.Add(second);b.components.Add(mesh);b.components.Add(filter);root.renderers=new Renderer[]{skin,second,mesh};AssetDatabase.Main=root;
    var beforeEnumeration=GameObject.Enumerations;Run(new JObject{["assetPath"]="Assets/a.prefab"});Check(GameObject.Enumerations==beforeEnumeration,"default prefab read does not enumerate renderers");
@@ -280,7 +281,7 @@ namespace VRCForge.Editor {
    var rows=page["renderers"];Check(page["total"].Value<int>()==3&&page["count"].Value<int>()==2&&page["nextOffset"].Value<int>()==2&&page["truncated"].Value<bool>(),"renderer page bound and continuation");
    Check(rows[0]["relativePath"].Value<string>()=="Shoes"&&rows[0]["siblingIndexPath"].Value<string>()=="0"&&rows[0]["rendererComponentIndex"].Value<int>()==0&&rows[1]["rendererComponentIndex"].Value<int>()==1&&rows[0]["rendererComponentType"].Value<string>()=="UnityEngine.SkinnedMeshRenderer","exact relative hierarchy and duplicate component index");
    Check(rows[0]["mesh"]["name"].Value<string>()=="skin"&&rows[0]["mesh"]["guid"].Value<string>()=="guid"&&rows[0]["mesh"]["localFileId"].Value<string>()=="9007199254740993","mesh persistent identity");
-   var slots=rows[0]["materials"];Check(slots.Count()==2&&slots[0]["slotIndex"].Value<int>()==0&&slots[0]["material"]["name"].Value<string>()=="shoe"&&slots[0]["material"]["assetPath"].Value<string>()=="Assets/a.mat"&&slots[0]["material"]["guid"].Value<string>()=="guid"&&slots[0]["shader"]["name"].Value<string>()=="lilToon"&&slots[1]["material"].Type==JTokenType.Null,"exact slots retain shader identity and null assignment");
+   var slots=rows[0]["materials"];Check(slots.Count()==2&&slots[0]["slotIndex"].Value<int>()==0&&slots[0]["material"]["name"].Value<string>()=="shoe"&&slots[0]["renderMode"].Value<string>()=="Cutout"&&slots[0]["material"]["assetPath"].Value<string>()=="Assets/a.mat"&&slots[0]["material"]["guid"].Value<string>()=="guid"&&slots[0]["shader"]["name"].Value<string>()=="lilToon"&&slots[1]["material"].Type==JTokenType.Null,"exact slots retain shader identity and null assignment");
    q["rendererOffset"]=2;page=Run(q)["rendererMaterialListing"] as JObject;Check(page["count"].Value<int>()==1&&!page["truncated"].Value<bool>()&&page["nextOffset"].Type==JTokenType.Null&&page["renderers"][0]["siblingIndexPath"].Value<string>()=="1"&&page["renderers"][0]["mesh"]["name"].Value<string>()=="static","duplicate sibling path and MeshFilter mesh on final page");
    q["rendererOffset"]=3;page=Run(q)["rendererMaterialListing"] as JObject;Check(page["count"].Value<int>()==0&&!page["truncated"].Value<bool>(),"past-end page explicitly empty");
    beforeEnumeration=GameObject.Enumerations;q["rendererLimit"]=129;Check(Run(q)["ok"]?.Value<bool>()==false&&GameObject.Enumerations==beforeEnumeration,"renderer limit rejects before enumeration");

@@ -59,6 +59,8 @@ def _read_page(call_id: str, offset: int):
 
 def test_material_index_pages_from_one_private_result_reference(tmp_path, monkeypatch):
     rows = _material_rows(76)
+    for i, row in enumerate(rows):
+        row["render_mode"] = ("Opaque", "Cutout", "Transparent")[i % 3]
     business_scans = []
     editor_session = str(uuid.uuid4())
     proof = {
@@ -133,6 +135,7 @@ def test_material_index_pages_from_one_private_result_reference(tmp_path, monkey
         assert page["totalItems"] == 76
         observed.extend(item["value"] for item in page["items"])
     assert [row["material_id"] for row in observed] == [row["material_id"] for row in rows]
+    assert [row["render_mode"] for row in observed] == [row["render_mode"] for row in rows]
     assert len({row["material_id"] for row in observed}) == 76
 
     tool_message = next(message for message in model.requests[1]["messages"] if message.get("role") == "tool")

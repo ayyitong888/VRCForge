@@ -48,7 +48,7 @@
     "title": "App と Unity Core のバージョンが一致しません",
     "versions": "App：{{app}}、Unity Core：{{core}}",
     "unavailable": "不明",
-    "coreOlder": "Unity Core が古いバージョンです。App {{version}} と同じリリースの VRCForge.unitypackage をこの Unity プロジェクトにインポートし、コンパイル後に接続を更新してください。",
+    "coreOlder": "互換性のない更新です。Unity プラグインも同時に更新してください。Unity Core が古いバージョンです。App {{version}} と同じリリースの VRCForge.unitypackage をこの Unity プロジェクトにインポートし、コンパイル後に接続を更新してください。",
     "appOlder": "App が古いバージョンです。Unity Core と同じバージョンに App を更新し、再起動して接続を更新してください。",
     "unknown": "バージョンを正確に比較できないため接続を停止しました。同じリリースの App と Unity Core をインストールし、コンパイル後に再試行してください。"
   },
@@ -952,6 +952,7 @@
       "toolInBackground": "バックグラウンド処理に移行",
       "callingTool": "{{tool}} を呼び出し中",
       "waitingForApproval": "承認を待機中",
+      "waitingForUser": "回答をお待ちしています",
       "verifying": "結果を検証中"
     },
     "providerNotConfigured": "設定でモデルか外部エージェントを接続してから、メッセージを送ってください。",

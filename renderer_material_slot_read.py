@@ -41,10 +41,14 @@ def read_renderer_material_slots(project_path, avatar_path, renderer_paths, *,
                 if material is not None:
                     asset = material.get("assetPath") or ""
                     row["materialAssetPath"] = asset
+                    if "renderMode" in material:
+                        row["renderMode"] = material["renderMode"]
                     if asset.startswith("Assets/") and asset.lower().endswith(".mat"):
                         if asset not in shaders:
                             shaders[asset] = inspect_material({**project, "materialAssetPath": asset, "limit": 1})
                         shader = shaders[asset]
+                        if "renderMode" in shader:
+                            row.setdefault("renderMode", shader["renderMode"])
                         if "shaderName" in shader:
                             row["shaderName"] = shader["shaderName"]
                         else:

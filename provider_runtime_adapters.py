@@ -13,7 +13,7 @@ from backend.providers.gateway import Gateway, openai_client
 import json
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from model_provider_adapters import validate_provider_api_key
 from provider_protocol_negotiation import DEEPSEEK_FLASH_MODELS, DEEPSEEK_PRO_MODEL
@@ -58,18 +58,6 @@ class ProviderNativeToolRejection(ProviderResponseError):
     def __init__(self, response: Any, receipt: Mapping[str, Any]) -> None:
         super().__init__("Responses returned a tool that was not requested.", response)
         self.rejected_native_receipt = dict(receipt)
-
-
-class ModelProviderAdapter(Protocol):
-    """Narrow provider runtime contract; callers retain planning authority."""
-
-    def get_models(self) -> list[dict[str, Any]]: ...
-
-    def send_request(self, request: "ProviderRuntimeRequest") -> "ProviderRuntimeResponse": ...
-
-    def parse_response(self, response: Any) -> "ProviderRuntimeResponse": ...
-
-    def parse_tool_call(self, item: Any) -> str: ...
 
 
 @dataclass(frozen=True)

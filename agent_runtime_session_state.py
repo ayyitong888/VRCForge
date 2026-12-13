@@ -139,19 +139,24 @@ def model_handoff_fields(entry: Mapping[str, object], *, todo_items=None, handof
         if overflow:
             frontier["fullGraphMessageId"] = next(node["archivedWorkingSet"] for node in graph["nodes"].values()
                                                   if node.get("archivedWorkingSet"))
-        return MODEL_HANDOFF_PREFIX + payload + "\n\nCurrent handoff graph (data): ", frontier
-    projection = {**task_narrative(graph), **view, **recent}
-    recover = {key: execution_id for key in view.get("recoverTaskIds", ())
-               if isinstance(operation := graph["nodes"][key].get("operationRef"), dict)
-               and isinstance(execution_id := operation.get("id"), str)}
-    if recover:
-        projection["recoverOperations"] = recover
-    if handoff_snapshot and handoff_snapshot.get("handoffArchive"):
+        prefix, projection = MODEL_HANDOFF_PREFIX + payload + "\n\nCurrent handoff graph (data): ", frontier
+    else:
+        prefix, projection = MODEL_HANDOFF_PREFIX, {**task_narrative(graph), **view, **recent}
+    recovering = set(view.get("recoverTaskIds", ()))
+    for key in projection["readyTaskIds"]:
+        node = authoritative["nodes"][key]
+        operation = node.get("operationRef") or {}
+        if key in recovering and isinstance(identity := operation.get("id"), str):
+            field = "recoverReceipts" if operation.get("kind") == "receipt" else "recoverOperations"
+            projection.setdefault(field, {})[key] = identity
+        elif node.get("correctionReceiptId"):
+            projection.setdefault("recoverReceipts", {})[key] = node["correctionReceiptId"]
+    if not narrative and handoff_snapshot and handoff_snapshot.get("handoffArchive"):
         from agent_handoff_operations import native_handoff_package_inputs
 
         if package_inputs := native_handoff_package_inputs(handoff_snapshot, graph):
             projection["packageInputsByPreflightNode"] = package_inputs
-    return MODEL_HANDOFF_PREFIX, projection
+    return prefix, projection
 
 
 def _native_handoff_revision(snapshot: Mapping[str, Any]) -> int:
@@ -493,7 +498,7 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
             "partialPackageInspections": inventories,
             "nextAction": "These source archives were already found and opened. Use their exact filenames in the supplied "
                           "directory to continue inspection. A project lookup or a partial inventory cannot prove a "
-                          "source file is missing. To read a historical receipt use read_tool_result with executionId=callId. "
+                          "source file is missing. To read a historical receipt use read_tool_result with receiptId=callId. "
                           "A historicalResultRef is not a current-turn cursor. An inspection does not attest installation.",
         }
         projected = inject_native_handoff_context(projected, [{"role": "system", "content":

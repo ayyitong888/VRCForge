@@ -34,6 +34,7 @@ import { ChatInputDock } from "./src/components/chat/chat-input-dock";
     import { PendingApprovalsStrip } from "./src/components/approvals/pending-approvals-strip";
     import { RightRuntimeSidebar } from "./src/features/runtime/runtime-sidebar";
     import { useApprovalExecution } from "./src/features/approvals/use-approval-execution";
+    import { questionAnswerItem } from "./src/lib/question-answer";
     import { pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, runtimeProgressOwner } from "./src/lib/runtime-scope";
     import { initializeI18n, setLocale } from "./src/i18n";
     const chat = ${JSON.stringify(chat)};
@@ -53,6 +54,12 @@ import { ChatInputDock } from "./src/components/chat/chat-input-dock";
       const [questions, setQuestions] = useState([]);
       const [reviewQuestionReveal, setReviewQuestionReveal] = useState(null);
       const [pendingReplyQuestionId, setPendingReplyQuestionId] = useState("");
+      window.showDecision = (items, questions, approvals) => {
+        setHistory(items);
+        setQuestions(questions);
+        setApprovals(approvals);
+      };
+      window.resume = item => setHistory(items => [...items, item]);
       window.showTestQuestion = (live) => {
         setReviewQuestionReveal(null);
         setQuestions([{ questionId: "question", status: "pending", sessionId: chat.sessionId,
@@ -79,11 +86,19 @@ import { ChatInputDock } from "./src/components/chat/chat-input-dock";
       });
       return <div className="flex min-h-0 flex-1"><ChatPresentation
         conversation={history} runtimeRuns={[]} agentQuestions={questions} runtimeSessionId={chat.sessionId}
+        scopedPendingApprovals={approvals}
         reviewQuestionReveal={reviewQuestionReveal}
         onReopenQuestion={(questionId) => setReviewQuestionReveal({questionId})}
         pendingReplyQuestionId={pendingReplyQuestionId} onReplyInChat={setPendingReplyQuestionId}
         onDismissQuestion={() => setReviewQuestionReveal(null)}
-        onAnswerQuestion={(id, option) => { window.answeredOption = option; setQuestions([]); }}
+        onAnswerQuestion={(id, option, value) => {
+          window.answeredOption = option;
+          const question = questions.find(q => q.questionId === id);
+          if (question.blocking) setHistory(items => [...items, questionAnswerItem({
+            ...question, answeredAt: new Date().toISOString(), selectedOptionId: option,
+          }, value)]);
+          setQuestions([]);
+        }}
         sessionHandoffSourceChatId={chat.id}
       >
         {({ history, dock, attention }) => (
@@ -321,6 +336,62 @@ try {
       await questionCard.getByRole("button", { name: /Front/ }).click();
       await questionCard.waitFor({ state: "detached" });
       assert.equal(await page.evaluate(() => window.answeredOption), "front");
+
+      await page.clock.install();
+      const time = await page.evaluate(() => Date.now());
+      const at = offset => new Date(time + offset).toISOString();
+      const origin = { clientTurnId: "origin", turnId: "first", sessionId: chat.sessionId };
+      const timeline = [{ id: "progress", kind: "assistant", timestamp: at(-6000),
+        payload: { phase: "commentary", summary: "Checking the available views. ".repeat(30) } }];
+      const question = { questionId: "view", originClientTurnId: origin.clientTurnId, sessionId: chat.sessionId,
+        status: "pending", blocking: true, createdAt: at(-1000), question: "Choose a view",
+        options: [{ id: "side", label: "Side view", value: "Side view" }] };
+      const wait = { type: "agent", id: "wait", timeline, elapsedSeconds: 6, response: { ...origin,
+        plan: { nextStep: "needs_user_action", completionGate: { reason: "question_pending", questionId: question.questionId } } } };
+      await page.evaluate(([item, q]) => window.showDecision([item], [q], []), [wait, question]);
+      const round = page.locator("[data-chat-process-round]");
+      const tail = round.locator("[data-chat-round-pending-actions]");
+      const header = round.locator("[data-agent-turn-process-title]");
+      const expanded = async () => assert.equal(await header.evaluate(el => el.closest("button").ariaExpanded), "true");
+      const choice = tail.getByRole("button", { name: /Side view/ });
+      await choice.waitFor({ timeout: 3000 });
+      await expanded();
+      assert.ok(await tail.evaluate(el => !el.nextElementSibling));
+      const scroller = page.locator("[data-chat-history-scroll]");
+      await scroller.evaluate(el => el.scrollTop = el.scrollHeight);
+      const top = await scroller.evaluate(el => el.scrollTop);
+      assert.ok(top > 0);
+      const y = (await tail.boundingBox()).y;
+      await choice.click();
+      const receipt = round.locator("[data-question-answer-compact]");
+      await receipt.waitFor();
+      await expanded();
+      assert.equal(await scroller.evaluate(el => el.scrollTop), top);
+      assert.ok(Math.abs((await receipt.boundingBox()).y - y) <= 1);
+      assert.equal(await receipt.evaluate(el => el.open), false);
+      assert.match(await receipt.innerText(), /Side view/);
+      const next = { id: "next", type: "streaming", sessionId: chat.sessionId, clientTurnId: "next",
+        parentTurnId: origin.turnId, createdAt: at(1000), phase: "waiting_for_model", text: "Reviewing the selected view." };
+      await page.evaluate(item => window.resume(item), next);
+      await round.getByText(next.text).waitFor();
+      await expanded();
+      assert.ok(Math.abs((await receipt.boundingBox()).y - y) <= 1);
+
+      const pending = { ...approval, taskContext: { clientTurnId: next.clientTurnId } };
+      await page.evaluate(([items, request]) => window.showDecision(items, [], [request]),
+        [[wait, { ...next, phase: "waiting_for_approval" }], pending]);
+      await tail.getByRole("button", { name: "Allow once", exact: true }).waitFor();
+      assert.equal(await composerDock.locator("[data-scoped-pending-approval]").count(), 0);
+      await expanded();
+      assert.equal(await round.locator(".animate-spin, .chat-current-activity__label[data-active]").count(), 0);
+      const frozen = await header.innerText();
+      await page.clock.fastForward(12000);
+      assert.equal(await header.innerText(), frozen);
+      await page.evaluate(items => window.showDecision(items, [], []), [wait, next]);
+      await tail.waitFor({ state: "detached" });
+      assert.equal(await header.innerText(), frozen, "resuming excludes time spent waiting");
+      await page.clock.fastForward(3000);
+      assert.notEqual(await header.innerText(), frozen);
     }
     assert.deepEqual(errors, []);
     await page.close();

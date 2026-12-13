@@ -172,10 +172,10 @@ def _photo(ref, path=LAYER, second=2, region="foot"):
             "outcome": {"status": "done"}}
 
 
-def _record(domain, *steps, verdict="ineffective", question="Check the heel fit"):
+def _record(domain, *steps, verdict="ineffective", question="Check the heel fit", todo="fit"):
     token = domain.turn.set(ProgressTurn(SCOPE["sessionId"], SCOPE["projectRoot"], "", None, steps))
     try:
-        return domain.update("fit", {**SCOPE, "investigation": {"currentQuestion": question,
+        return domain.update(todo, {**SCOPE, "investigation": {"currentQuestion": question,
             "lastAttempt": {"actionRef": steps[-1]["actionId"], "disposition": verdict}}}, ProgressEvidence())["progress"]
     finally:
         domain.turn.reset(token)
@@ -432,3 +432,18 @@ def test_verified_new_weight_is_another_write_even_without_request_arguments(tmp
     assert pending["actionId"] == "different-weight" and pending["checkpointId"] == "cp-second"
     assert [(w["actionId"], w["checkpointId"], w["failed"]) for w in pending["earlierWrites"]] == [
         ("initial", "cp-initial", True)]
+
+
+def test_parallel_trials_on_same_key_do_not_both_claim_the_next_write(tmp_path):
+    domain = _domain(tmp_path)
+    _seed(domain, [{"id": key, "title": key, "status": "in_progress"} for key in ("a", "b")])
+
+    for key in ("a", "b"):
+        _record(domain, _wrapped_shapes("write-" + key, "cp-" + key, [("Heel", 12, 100)]), todo=key)
+    follow_up = _wrapped_shapes("adjust", "cp-adjust", [("Heel", 100, 10)])
+    follow_up["harnessObservedAt"] = "2026-01-01T10:00:03+00:00"
+    domain.settle_trial(*SCOPE.values(), follow_up)
+    assert [domain.find(key, SCOPE)["pendingTrial"]["checkpointId"] for key in ("a", "b")] == ["cp-a", "cp-b"]
+    _record(domain, follow_up, todo="b")
+    assert domain.find("a", SCOPE)["pendingTrial"]["checkpointId"] == "cp-a"
+    assert domain.find("b", SCOPE)["pendingTrial"]["checkpointId"] == "cp-adjust"

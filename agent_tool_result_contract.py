@@ -137,6 +137,20 @@ def runtime_observation_receipt(value: Any) -> Mapping[str, Any] | None:
         and isinstance(view.get("coreIdentity"), str) and view["coreIdentity"]), None)
 
 
+def verified_observation_completion(observation: Mapping[str, Any]) -> bool:
+    return (observation.get("status") == "completed" and observation.get("verified") is True
+            and isinstance(observation.get("readback"), Mapping))
+
+
+def paged_observation_status(arguments, result):
+    """A page can prove the poll finished, without claiming it contains all frames."""
+    observation = runtime_observation_receipt(result)
+    if (not observation or observation.get("ok") is False or not verified_observation_completion(observation)
+            or observation["jobId"] != arguments.get("jobId") or observation["avatarPath"] != arguments.get("avatarPath")):
+        return None
+    return {key: observation[key] for key in ("jobId", "avatarPath", "status", "verified")}
+
+
 def job_receipt(value: Any) -> Mapping[str, Any] | None:
     """Find an existing job handle, without guessing its owning tool."""
     return next((view for view in _views(value)

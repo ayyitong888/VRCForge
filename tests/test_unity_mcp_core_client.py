@@ -844,6 +844,51 @@ def test_pairing_uses_descriptor_binding_and_protocol_instead_of_release(core_fi
     )
 
 
+@pytest.mark.parametrize("entry", ["preview", "write_preparation"])
+def test_scene_copy_203_reports_breaking_upgrade_before_dispatch(core_files, monkeypatch, entry):
+    from backend.host import composition
+    from backend.unity import asset_previews, write_previews
+    from test_scene_asset_duplicate import wrapper
+    import vrchat_blendshape_agent as agent
+
+    project, descriptor_path, descriptor = core_files
+    (project / "Assets").mkdir()
+    descriptor["toolContractVersion"] = "203"
+    settings = Mock(unity_project_path=str(project), unity_mcp_retries=1, unity_mcp_timeout_seconds=3)
+    monkeypatch.setattr(asset_previews, "load_dashboard_settings", lambda _: settings)
+    monkeypatch.setattr(agent, "probe_unity_reload_dialog", lambda _: {})
+
+    def handler(connection, seen):
+        discover = _read_line(connection)
+        seen.append(discover["message"]["method"])
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
+            "jsonrpc": "2.0", "id": discover["message"]["id"],
+            "result": _discovery_result(discover, tool_contract_version="203"),
+        }})
+        try:
+            seen.append(_read_line(connection)["message"]["method"])
+        except RuntimeError as exc:
+            assert "connection closed" in str(exc)
+
+    server = FakeCore(handler)
+    _write_descriptor(descriptor_path, descriptor, server.port)
+    request = dict(wrapper(), projectPath=str(project))
+    try:
+        if entry == "preview":
+            receipt = composition.AGENT_GATEWAY._tools["vrcforge_preview_scene_asset_duplicate"].handler(request)
+        else:
+            write = composition.AGENT_GATEWAY._write_handlers["vrcforge_duplicate_scene_asset"]
+            with pytest.raises(write_previews.AgentGatewayError) as rejected:
+                write.request_preparer(request, None)
+            receipt = rejected.value.details
+    finally:
+        server.close()
+    assert server.seen == ["server/discover"]
+    assert receipt["errorCode"] == CORE_UPDATE_REQUIRED_CAUSE
+    assert "破坏性升级" in receipt["error"] and "同步更新" in receipt["error"]
+    assert receipt["mutationStarted"] is False and receipt["commitState"] == "not_started"
+
+
 def test_previous_core_contract_exposes_compiled_identity_but_does_not_execute(core_files):
     project, descriptor_path, descriptor = core_files
     descriptor["toolCount"] = PREVIOUS_CORE_TOOL_COUNT
@@ -987,6 +1032,7 @@ def test_modern_call_omits_execution_target_meta_envelope(core_files, lane):
     finally:
         server.close()
     metadata = server.seen[1]["message"]["params"]["_meta"]
+    assert metadata["io.vrcforge/toolContractVersion"] == TOOL_CONTRACT_VERSION
     assert metadata["io.vrcforge/approvedExecution"]["executionTarget"] == target
     assert "executionTargetDigest" not in metadata["io.vrcforge/approvedExecution"]
     assert metadata["io.vrcforge/operationId"] == "fixture-operation"

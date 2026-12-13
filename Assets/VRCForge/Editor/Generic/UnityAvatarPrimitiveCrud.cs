@@ -1221,7 +1221,9 @@ namespace VRCForge.Editor
                 }
                 if (preview)
                 {
-                    return VRCForgeToolResult.Completed($"Preview: would {action} on AnimationClip '{clipPath}'.", new { ok = true, preview = true, plan, clipFiles = new JArray(clipFile),
+                    return VRCForgeToolResult.Completed($"Preview: would {action} on AnimationClip '{clipPath}'.", new { ok = true, preview = true,
+                        isPlayMode = EditorApplication.isPlaying, checkpointBlockedByPlayMode = CheckpointPrepareTool.BlockedByPlayMode,
+                        plan, clipFiles = new JArray(clipFile),
                         bindingTargetValidated = action != "delete_curve" && bindingRoot != null });
                 }
 

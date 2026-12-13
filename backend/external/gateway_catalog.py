@@ -158,7 +158,7 @@ class ExternalMcpGatewayCatalog(ToolCatalog):
             "integrations": "Installed Unity plugin adapters; expand this branch before loading a family.",
             "integrations/modular-avatar": "Modular Avatar inspection, Setup Outfit, and atomic component authoring.",
             "integrations/vrcfury": "VRCFury inspection and public-API-backed Toggle or Armature Link authoring.",
-            "integrations/gesture-manager": "Gesture Manager Play Mode status, menu identity, and atomic runtime parameters.",
+            "integrations/gesture-manager": "Gesture Manager scene status, Play Mode entry and avatar binding, menu identity, and runtime parameters.",
             "behavior/interaction_generated_systems": "Generated interaction systems runtime observation and state.",
             "skills": "Installed user Skills and package operations; expand this branch before loading one family.",
             "skills/installed": "Discover, read, and safely create enabled user Skills in the shared registry.",

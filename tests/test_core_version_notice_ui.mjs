@@ -84,7 +84,7 @@ for (const locale of ["zh-CN", "zh-TW", "en-US", "ja-JP"]) {
   } });
   assert.ok(olderContract.includes("1.12.0-next.2 (198)") && olderContract.includes("1.12.0-next.2 (199)"));
   if (locale === "zh-CN") {
-    assert.ok(olderContract.includes("Unity 里的 VRCForge Core 版本旧了，需要更新"));
+    assert.ok(olderContract.includes("破坏性升级，请同步更新 Unity 插件"));
     assert.ok(olderContract.includes("Assets → Import Package → Custom Package"));
   }
 }

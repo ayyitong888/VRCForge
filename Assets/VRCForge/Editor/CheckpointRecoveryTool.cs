@@ -93,7 +93,16 @@ namespace VRCForge.Editor
             try
             {
                 ValidateProject(@params);
-                EnsureEditorReady();
+                if (BlockedByPlayMode)
+                    return VRCForgeToolResult.FailedWithCode("checkpoint_play_mode",
+                        "Checkpoint preparation requires Edit Mode. Unity is entering or running Play Mode. Nothing was changed or saved.",
+                        new
+                        {
+                            ok = false, blocking = true, isPlayMode = EditorApplication.isPlaying,
+                            isPlayingOrWillChangePlaymode = true, mutationStarted = false, saved = false,
+                            committed = false, commitState = "not_started", snapshotIncludesUnsavedState = false,
+                            retryable = true, safeToRetry = true
+                        });
                 if (@params?["persistOpenScenes"] != null || @params?["sceneNameStem"] != null)
                 {
                     if (@params["projectPath"]?.Type != JTokenType.String
@@ -300,9 +309,11 @@ namespace VRCForge.Editor
                 && string.Equals(scene.path, expectedPath, StringComparison.Ordinal);
         }
 
+        internal static bool BlockedByPlayMode => EditorApplication.isPlayingOrWillChangePlaymode;
+
         internal static void EnsureEditorReady()
         {
-            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            if (BlockedByPlayMode)
             {
                 throw new InvalidOperationException("Checkpoint operations are unavailable while entering or running Play Mode.");
             }

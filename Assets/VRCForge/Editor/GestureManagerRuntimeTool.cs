@@ -23,20 +23,24 @@ namespace VRCForge.Editor
         private const int MaxMenuDepth = 8;
         private const int MaxMenuControlsPerNode = 8;
 
-        internal sealed class Status
+        internal class BindingFacts
         {
             public bool isPlayMode;
-            public bool packageDetected;
-            public string packageVersion = string.Empty;
-            public string prefabAssetPath = string.Empty;
-            public bool detected;
-            public int managerCount;
             public int sceneManagerCount;
             public int enabledManagerCount;
             public int boundManagerCount;
             public int targetManagerCount;
             public string targetAvatarPath = string.Empty;
             public string bindingState = string.Empty;
+        }
+
+        internal sealed class Status : BindingFacts
+        {
+            public bool packageDetected;
+            public string packageVersion = string.Empty;
+            public string prefabAssetPath = string.Empty;
+            public bool detected;
+            public int managerCount;
             public object[] managers = Array.Empty<object>();
             public bool enterPlayModePending;
             public string enterPlayModeErrorCode = string.Empty;
@@ -55,6 +59,30 @@ namespace VRCForge.Editor
             public string AvatarPath;
         }
 
+        internal static IReadOnlyList<ManagerBinding> ReadBindings(
+            string requestedAvatarPath, BindingFacts facts, out ManagerBinding[] connected)
+        {
+            var allBindings = Discover();
+            var requested = NormalizePath(requestedAvatarPath);
+            bool Matches(ManagerBinding binding) =>
+                string.Equals(NormalizePath(binding.AvatarPath), requested, StringComparison.Ordinal);
+            facts.isPlayMode = EditorApplication.isPlaying;
+            facts.targetAvatarPath = requestedAvatarPath ?? string.Empty;
+            facts.sceneManagerCount = allBindings.Count;
+            facts.enabledManagerCount = allBindings.Count(binding =>
+                binding.Behaviour && binding.Behaviour.isActiveAndEnabled);
+            var bound = facts.isPlayMode
+                ? allBindings.Where(binding => binding.Behaviour && binding.Behaviour.isActiveAndEnabled
+                    && binding.Module != null && binding.Avatar).ToArray()
+                : Array.Empty<ManagerBinding>();
+            facts.boundManagerCount = bound.Length;
+            connected = string.IsNullOrEmpty(requested) ? Array.Empty<ManagerBinding>() : bound.Where(Matches).ToArray();
+            facts.targetManagerCount = connected.Length;
+            facts.bindingState = ClassifyBindingState(facts.isPlayMode, facts.sceneManagerCount,
+                facts.enabledManagerCount, facts.boundManagerCount, facts.targetManagerCount, !string.IsNullOrEmpty(requested));
+            return string.IsNullOrEmpty(requested) ? allBindings : allBindings.Where(Matches).ToArray();
+        }
+
         internal static Status ReadStatus(
             string requestedAvatarPath = "",
             bool includeAllParameters = true,
@@ -65,28 +93,11 @@ namespace VRCForge.Editor
             var packageInfo = string.IsNullOrEmpty(prefabAssetPath)
                 ? null
                 : UnityEditor.PackageManager.PackageInfo.FindForAssetPath(prefabAssetPath);
-            var allBindings = Discover(string.Empty);
-            var requested = NormalizePath(requestedAvatarPath);
-            IReadOnlyList<ManagerBinding> bindings = string.IsNullOrEmpty(requested)
-                ? allBindings
-                : allBindings.Where(binding => string.Equals(
-                    NormalizePath(binding.AvatarPath), requested, StringComparison.Ordinal)).ToArray();
-            var enabledManagerCount = allBindings.Count(binding =>
-                binding.Behaviour && binding.Behaviour.isActiveAndEnabled);
-            var boundBindings = EditorApplication.isPlaying
-                ? allBindings.Where(binding => binding.Behaviour && binding.Behaviour.isActiveAndEnabled
-                    && binding.Module != null && binding.Avatar).ToArray()
-                : Array.Empty<ManagerBinding>();
-            var targetManagerCount = string.IsNullOrEmpty(requested)
-                ? 0
-                : boundBindings.Count(binding => string.Equals(
-                    NormalizePath(binding.AvatarPath), requested, StringComparison.Ordinal));
             var loadedScenes = CheckpointPrepareTool.LoadedScenes()
                 .Where(scene => !CheckpointPrepareTool.IsKnownTransientPreviewScene(scene)).ToArray();
             var loadedScenePaths = new HashSet<string>(loadedScenes.Select(scene => scene.path), StringComparer.Ordinal);
-            return new Status
+            var status = new Status
             {
-                isPlayMode = EditorApplication.isPlaying,
                 dirtyScenePaths = loadedScenes
                     .Where(scene => scene.isDirty).Select(scene => scene.path)
                     .Distinct(StringComparer.Ordinal).OrderBy(path => path, StringComparer.Ordinal).ToArray(),
@@ -98,30 +109,17 @@ namespace VRCForge.Editor
                 packageDetected = !string.IsNullOrEmpty(prefabAssetPath),
                 packageVersion = packageInfo?.version ?? string.Empty,
                 prefabAssetPath = prefabAssetPath,
-                detected = bindings.Count > 0,
-                managerCount = bindings.Count,
-                sceneManagerCount = allBindings.Count,
-                enabledManagerCount = enabledManagerCount,
-                boundManagerCount = boundBindings.Length,
-                targetManagerCount = targetManagerCount,
-                targetAvatarPath = requestedAvatarPath ?? string.Empty,
-                bindingState = ClassifyBindingState(
-                    EditorApplication.isPlaying,
-                    allBindings.Count,
-                    enabledManagerCount,
-                    boundBindings.Length,
-                    targetManagerCount,
-                    !string.IsNullOrEmpty(requested)),
                 enterPlayModePending = GestureManagerPlayModeCoordinator.Pending,
                 enterPlayModeErrorCode = GestureManagerPlayModeCoordinator.LastErrorCode,
-                enterPlayModeError = GestureManagerPlayModeCoordinator.LastError,
-                playModeTransition = GestureManagerPlayModeCoordinator.ReadTransition(bindings),
-                managers = bindings.Select(binding => Describe(
-                    binding,
-                    includeAllParameters,
-                    requestedParameterNames,
-                    parameterPrefix)).ToArray()
+                enterPlayModeError = GestureManagerPlayModeCoordinator.LastError
             };
+            var bindings = ReadBindings(requestedAvatarPath, status, out _);
+            status.detected = bindings.Count > 0;
+            status.managerCount = bindings.Count;
+            status.playModeTransition = GestureManagerPlayModeCoordinator.ReadTransition(bindings);
+            status.managers = bindings.Select(binding => Describe(
+                binding, includeAllParameters, requestedParameterNames, parameterPrefix)).ToArray();
+            return status;
         }
 
         internal static string ClassifyBindingState(
@@ -147,12 +145,11 @@ namespace VRCForge.Editor
 
         internal static bool IsRunning()
         {
-            return EditorApplication.isPlaying && Discover(string.Empty).Count > 0;
+            return EditorApplication.isPlaying && Discover().Count > 0;
         }
 
-        internal static IReadOnlyList<ManagerBinding> Discover(string requestedAvatarPath)
+        private static IReadOnlyList<ManagerBinding> Discover()
         {
-            var requested = NormalizePath(requestedAvatarPath);
             var bindings = new List<ManagerBinding>();
             foreach (var behaviour in Resources.FindObjectsOfTypeAll<MonoBehaviour>())
             {
@@ -170,12 +167,6 @@ namespace VRCForge.Editor
                 var module = ReadMember(behaviour, "Module");
                 var avatar = ReadMember(module, "Avatar") as GameObject;
                 var avatarPath = avatar ? HierarchyPath(avatar.transform) : string.Empty;
-                if (!string.IsNullOrEmpty(requested)
-                    && !string.Equals(NormalizePath(avatarPath), requested, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
                 bindings.Add(new ManagerBinding
                 {
                     Behaviour = behaviour,
@@ -1121,7 +1112,8 @@ namespace VRCForge.Editor
                     new { mutationStarted = false, committed = false, commitState = "not_started" });
             }
 
-            var managers = GestureManagerRuntimeBridge.Discover(avatarPath);
+            var facts = new GestureManagerRuntimeBridge.BindingFacts();
+            var managers = GestureManagerRuntimeBridge.ReadBindings(avatarPath, facts, out _);
             if (managers.Count == 0)
             {
                 return VRCForgeToolResult.FailedWithCode(
@@ -1132,6 +1124,7 @@ namespace VRCForge.Editor
                     new
                     {
                         avatarPath,
+                        details = facts,
                         managerCount = 0,
                         mutationStarted = false,
                         committed = false,
@@ -1146,6 +1139,7 @@ namespace VRCForge.Editor
                     new
                     {
                         avatarPath,
+                        details = facts,
                         managerCount = managers.Count,
                         candidates = managers.Select(item => item.AvatarPath).ToArray(),
                         mutationStarted = false,

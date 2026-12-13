@@ -2,7 +2,7 @@ import pytest
 
 from backend.agent.todo_gate_hooks import check_pre_write_pointer_gate
 from backend.tasks.todo_gates import mark_pointer_stale_on_compaction, project_lean_active_todo
-from tests.test_todo_dual_gates_and_epoch import AVATAR, RENDERER, SCOPE, apply, attempt, check, progress, read
+from tests.test_todo_dual_gates_and_epoch import AVATAR, RENDERER, SCOPE, attempt, check, progress
 
 
 @pytest.mark.parametrize("term", ["胸", "バスト", "おっぱい"])
@@ -43,7 +43,7 @@ def test_old_pending_checks_can_be_omitted_in_batch_replacement(progress):
     assert item["progressId"] == "other"
 
 
-def test_legacy_guessed_regions_on_exact_readback_keep_one_open_renderer_obligation(progress):
+def test_legacy_readback_keeps_verified_evidence_without_requiring_new_scans(progress):
     domain, owner, _ = progress
     legacy = [{**check("post_write_readback"), "region": region, "checkId": f"post_write_readback:[{region}]@{RENDERER}",
                **({"status": "verified", "evidenceRef": "prior"} if region == "chest" else {})}
@@ -51,6 +51,17 @@ def test_legacy_guessed_regions_on_exact_readback_keep_one_open_renderer_obligat
     domain.journal.append(domain.log_path, "vrcforge.agent_progress.v1", {
         **SCOPE, "event": "progress_updated", "progressId": "a", "harnessChecks": [*legacy, check("region_closeup_capture")]})
     [bound] = domain.find("a", SCOPE)["harnessChecks"]
-    assert bound["status"] == "open" and bound["rendererPath"] == RENDERER and "region" not in bound
-    completed = attempt(domain, owner, [apply(), read()])
-    assert project_lean_active_todo([completed])[0]["evidence"] == ["scan"]
+    assert bound["status"] == "verified" and bound["evidenceRef"] == "prior"
+    completed = attempt(domain, owner, [])
+    assert project_lean_active_todo([completed])[0]["evidence"] == ["prior"]
+
+
+def test_archived_wardrobe_remembers_its_avatar_after_the_check_is_removed(progress):
+    domain, _, _ = progress
+    domain.journal.append(domain.log_path, "vrcforge.agent_progress.v1", {
+        **SCOPE, "event": "progress_updated", "progressId": "a", "pointerId": "wardrobe:scan",
+        "harnessChecks": [check("wardrobe_roundtrip_readback")]})
+    assert not domain.find("a", SCOPE)["harnessChecks"]
+    mismatch = check_pre_write_pointer_gate(domain, None, *SCOPE.values(), "write", None,
+        tool="vrcforge_apply_blendshapes", arguments={"avatarPath": "Other"})
+    assert mismatch["result"]["todoAvatarPath"] == AVATAR

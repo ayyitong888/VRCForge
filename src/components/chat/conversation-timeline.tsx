@@ -1,6 +1,6 @@
 import { chatModelName } from "../../lib/chat-model-name";
 import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, CircleStop, Clock, Eye, Hand, ListChecks, Pencil, TerminalSquare, Wrench } from "lucide-react";
-import { createContext, Fragment, ReactNode, useContext, useEffect, useState } from "react";
+import { createContext, Fragment, ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../../i18n";
 import { presentApproval } from "../../lib/approval-presentation";
@@ -57,6 +57,8 @@ export type SharedTurnProcess = {
   last: boolean;
   live: boolean;
   waiting?: boolean;
+  waitingForUser?: boolean;
+  waitingForApproval?: boolean;
   open: boolean;
   failures: number;
   elapsedSeconds?: number;
@@ -870,28 +872,33 @@ function renderDirectTimelineInvocation(
   );
 }
 
+export function approvalReceiptStatus(runs: readonly AgentRuntimeRun[] | undefined, approvalId: string) {
+  const matchingRuns = runs?.filter(run => run.approvalId === approvalId);
+  const applied = matchingRuns?.find(run => run.event === "approval_applied");
+  const failed = matchingRuns?.some(run => run.event === "approval_failed");
+  const rejected = matchingRuns?.some(run => run.status === "denied" || run.status === "rejected");
+  const approved = matchingRuns?.some(run => run.event === "approval_approved");
+  return failed ? "skillStatus.failed"
+    : rejected ? "agent.rejected"
+    : (applied?.completionStatus === "ok" || applied?.completionStatus === "done") ? "approval.receiptApplied"
+    : approved ? "approval.receiptApproved"
+    : undefined;
+}
+
 function TimelineApprovalReceipt({invocation, detail, pendingApproval, activeApprovalId, approvalRuns, onOpenChatById}: {
   invocation: TimelineInvocation; detail: unknown; pendingApproval: AgentApproval; activeApprovalId?: string;
   approvalRuns?: readonly AgentRuntimeRun[]; onOpenChatById?: (id: string) => void;
 }) {
   const contextRuns = useContext(TimelineApprovalRuns);
   const presentation = presentApproval(pendingApproval, i18n.t);
-  const matchingRuns = (approvalRuns ?? contextRuns)?.filter(run => run.approvalId === pendingApproval.id);
-  const applied = matchingRuns?.find(run => run.event === "approval_applied");
-  const failed = matchingRuns?.some(run => run.event === "approval_failed");
-  const rejected = matchingRuns?.some(run => run.status === "denied" || run.status === "rejected");
-  const approved = matchingRuns?.some(run => run.event === "approval_approved");
-  const pending = !applied && !failed && !rejected && !approved && activeApprovalId === pendingApproval.id;
-  const statusKey = failed ? "skillStatus.failed"
-    : rejected ? "agent.rejected"
-    : (applied?.completionStatus === "ok" || applied?.completionStatus === "done") ? "approval.receiptApplied"
-    : approved ? "approval.receiptApproved"
-    : pending ? "approval.needsApproval" : "approval.requestTitle";
+  const decision = approvalReceiptStatus(approvalRuns ?? contextRuns, pendingApproval.id);
+  const pending = !decision && activeApprovalId === pendingApproval.id;
+  const statusKey = decision || (pending ? "approval.needsApproval" : "approval.requestTitle");
   return (
     <RunRow
       icon={workBatchIcon(invocation.kind)}
       title={presentation.title}
-      statusTone={failed ? "danger" : statusKey === "approval.receiptApplied" ? "ok" : pending ? "warn" : "muted"}
+      statusTone={decision === "skillStatus.failed" ? "danger" : statusKey === "approval.receiptApplied" ? "ok" : pending ? "warn" : "muted"}
       statusLabel={i18n.t(statusKey)}
       showCompactStatus
       detailCard
@@ -972,18 +979,30 @@ function renderTurnElapsed(elapsedSeconds: number) {
 }
 
 export function SharedTurnProcessHeader({ process }: { process: SharedTurnProcess }) {
-  const [now, setNow] = useState(() => Date.now());
+  const paused = process.waitingForUser || process.waitingForApproval;
+  const start = process.liveStartedAt;
+  const clock = useRef({ start, excluded: 0, pausedAt: 0 });
+  const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
-    if (!process.liveStartedAt) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    if (!start) return;
+    if (clock.current.start !== start) clock.current = { start, excluded: 0, pausedAt: 0 };
+    const current = clock.current;
+    if (paused) current.pausedAt = Date.now();
+    else if (current.pausedAt) {
+      current.excluded += Date.now() - current.pausedAt;
+      current.pausedAt = 0;
+    }
+    const update = () => setElapsed(Math.max(0, (Date.now() - start - current.excluded) / 1000));
+    update();
+    if (paused) return;
+    const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
-  }, [process.liveStartedAt]);
-  const seconds = process.liveStartedAt ? (process.elapsedSeconds ?? 0) + Math.max(0, (now - process.liveStartedAt) / 1000) : process.elapsedSeconds;
+  }, [start, paused]);
+  const seconds = start ? (process.elapsedSeconds ?? 0) + elapsed : process.elapsedSeconds;
   return <div data-agent-turn-process-group>
     <WorkSegmentRow kind="process" title={turnProcessDisplayTitle(seconds, i18n.t)}
       statusLabel={i18n.t("agent.timeline.failureRecords", {count: process.failures})} showStatus={process.failures > 0}
-      statusTone="muted" processHeader forceOpen={process.live}
+      statusTone="muted" processHeader forceOpen={process.live || process.waitingForUser || process.waitingForApproval}
       controlledOpen={process.open} onOpenChange={process.onOpenChange} />
   </div>;
 }

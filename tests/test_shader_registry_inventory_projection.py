@@ -53,6 +53,7 @@ def test_material_dissolve_proof_is_not_family_support(mode,readiness,feature,al
 
 
 def test_identified_embedded_material_is_not_mistaken_for_texture():
-    rows=[{"material_id":"embedded","material_name":"ImportedMaterial","material_asset_path":"Assets/Model.fbx","shader_name":"Standard","slot_index":0}]
+    rows=[{"material_id":"embedded","render_mode":"Opaque","material_name":"ImportedMaterial","material_asset_path":"Assets/Model.fbx","shader_name":"Standard","slot_index":0}]
     result=build_shader_adapter_registry({},validation(rows))
     assert result["materialCoverage"][0]["materialId"]=="embedded"
+    assert result["materialCoverage"][0]["renderMode"]=="Opaque"

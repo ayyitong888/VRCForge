@@ -1240,6 +1240,25 @@ def test_native_prose_done_on_modification_goal_mints_no_verified_completion(tmp
     assert followup["plan"]["reply"] == "还没改,现在开始。"
 
 
+def test_native_blocker_report_without_an_outstanding_check_is_not_retried(tmp_path):
+    reply = "I lack permission to inspect this directory."
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        call("blocked", "vrcforge_runtime_action", {
+            "action": "reply", "reply": reply, "completion_claim": {"satisfied": False},
+        }),
+        {"role": "assistant", "content": "Incorrect success."},
+    ])
+    gateway.progress_writes.replace({
+        "sessionId": "native-session", "projectRoot": str(tmp_path),
+        "items": [{"id": "todo", "title": "Read private file", "status": "blocked"}],
+    })
+    result = run(gateway, tmp_path)
+    assert len(model.requests) == 1 and not invoked
+    assert result["plan"]["reply"] == reply
+    assert result["plan"]["completionClaim"]["satisfied"] is False
+    assert result["plan"]["task"]["status"] != "completed"
+
+
 def test_native_incomplete_reply_continues_and_drops_rejected_candidate(tmp_path):
     candidate = call("bad-final", "vrcforge_runtime_action", {
         "action": "reply", "reply": "Premature summary",
@@ -1250,6 +1269,11 @@ def test_native_incomplete_reply_continues_and_drops_rejected_candidate(tmp_path
         call("read", "vrcforge_read_text_file", {"path": "a.txt"}),
         {"role": "assistant", "content": "Different verified summary."},
     ])
+    gateway.progress_writes.replace({
+        "sessionId": "native-session", "projectRoot": str(tmp_path),
+        "items": [{"id": "read", "title": "Read the file", "status": "in_progress",
+                   "completionChecks": [{"tool": "vrcforge_read_text_file", "arguments": {"path": "a.txt"}}]}],
+    })
     result = run(gateway, tmp_path, maxAgenticTurns=5)
     assert len(model.requests) == 3 and len(invoked) == 1
     assert result["plan"]["reply"] == "Different verified summary."
@@ -1301,30 +1325,50 @@ def test_successful_prerequisite_cannot_close_partial_write(tmp_path, report_blo
 
 
 @pytest.mark.parametrize("update_first", [False, True])
-def test_native_pure_text_with_active_todo_gets_bounded_continuation(tmp_path, update_first):
+def test_native_plain_reply_does_not_need_progress_on_unchecked_todo(tmp_path, update_first):
     pending = {"items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}]}
     bookkeeping = [call("todo-start", "vrcforge_progress_replace", pending)] if update_first else []
+    text = "I can explain the file format."
     gateway, model, invoked = setup_gateway(tmp_path, [*bookkeeping,
-        {"role": "assistant", "content": "Premature plain-text final."},
-        call("read", "vrcforge_read_text_file", {"path": "a.txt"}),
-        call("todo-done", "vrcforge_progress_replace", {
-            "items": [{"id": "todo", "title": "Finish the read", "status": "completed"}],
-        }),
-        {"role": "assistant", "content": "The read is complete."},
+        {"role": "assistant", "content": text},
+        call("unrequested", "vrcforge_read_text_file", {"path": "a.txt"}),
+        {"role": "assistant", "content": "Unrequested follow-up."},
     ])
     gateway.register_tool(
         "vrcforge_progress_replace", "When to use: update TODO. When NOT to use: perform writes.",
         "plan/preview", gateway.progress_writes.replace, effect="session",
     )
-    gateway.progress_writes.replace({
-        "sessionId": "native-session", "projectRoot": str(tmp_path),
-        "items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}],
-    })
-    result = run(gateway, tmp_path, maxAgenticTurns=6)
-    assert len(model.requests) == 4 + len(bookkeeping) and len(invoked) == 1
-    assert result["plan"]["reply"] == "The read is complete."
-    assert "Premature plain-text final." not in json.dumps(result["plan"])
-    assert all("Premature plain-text final." not in event["payload"].get("summary", "")
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    gateway.progress_writes.replace({**scope, **pending})
+    result = run(gateway, tmp_path, message="Explain the file format.")
+    assert len(model.requests) == 1 + len(bookkeeping) and not invoked
+    assert result["plan"]["reply"] == text
+    assert gateway.progress.find("todo", scope)["status"] == "in_progress"
+
+
+@pytest.mark.parametrize("owner", ["todo", "goal"])
+def test_native_registered_check_needs_its_own_receipt_even_after_other_work(tmp_path, owner):
+    reader = "vrcforge_read_text_file"
+    check = {"tool": reader, "arguments": {"path": "a.txt"}, "result": {"text": "fixture-body"}}
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        call("unrelated", reader, {"path": "other.txt"}),
+        call("premature", "vrcforge_runtime_action", {
+            "action": "reply", "reply": "Premature success.", "completion_claim": {"satisfied": True}}),
+        call("required", reader, {"path": "a.txt"}),
+        {"role": "assistant", "content": "Read complete."},
+    ])
+    if owner == "todo":
+        gateway.progress_writes.replace({**scope, "items": [
+            {"id": "read", "title": "Read a.txt", "status": "in_progress", "completionChecks": [check]}]})
+    else:
+        gateway.goal.create_agent_goal({**scope, "chatId": "chat", "title": "Read a.txt",
+            "sourceMessageId": "owner", "acceptanceChecks": [{"kind": "readback", **check}]})
+    result = run(gateway, tmp_path, chatId="chat")
+    assert [row["path"] for row in invoked] == ["other.txt", "a.txt"]
+    assert len(model.requests) == 4 and result["plan"]["reply"] == "Read complete."
+    assert "Premature success." not in json.dumps(result["plan"])
+    assert all(event.get("payload", {}).get("summary") != "Premature success."
                for event in result["timeline"] if event.get("kind") == "assistant")
 
 
@@ -1339,7 +1383,8 @@ def test_native_incomplete_reply_cap_stays_explicitly_incomplete(tmp_path):
     gateway, model, _ = setup_gateway(tmp_path, candidates)
     gateway.progress_writes.replace({
         "sessionId": "native-session", "projectRoot": str(tmp_path),
-        "items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}],
+        "items": [{"id": "todo", "title": "Finish the read", "status": "in_progress",
+                   "completionChecks": [{"tool": "vrcforge_read_text_file", "arguments": {"path": "a.txt"}}]}],
     })
     result = run(gateway, tmp_path, maxAgenticTurns=5)
 

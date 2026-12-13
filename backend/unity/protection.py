@@ -485,6 +485,7 @@ def build_avatar_encryption_target(material: dict[str, Any]) -> dict[str, Any]:
         "slotIndex": material.get("slot_index", 0),
         "meshName": str(material.get("mesh_name") or ""),
         "shaderName": str(material.get("shader_name") or ""),
+        **({"renderMode": material["render_mode"]} if "render_mode" in material else {}),
         "shaderFamily": avatar_encryption_shader_family_label(family_id),
         "shaderFamilyId": family_id,
         "priority": 1 if family_id == "liltoon" else 2 if family_id == "poiyomi" else 50,

@@ -7,7 +7,6 @@ import ntpath
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from functools import cache
 from threading import RLock
 from typing import Any
 
@@ -33,7 +32,6 @@ class ProgressWrites:
     prepare_history: Callable
     read_graph: Callable
     active_config: Callable[[], ProviderApiConfig] | None
-    read_epoch: Callable[..., int] | None = None
 
     def requirement_graph(self, session_id: str, project_root: str) -> dict[str, Any] | None:
         if not session_id:
@@ -74,23 +72,6 @@ class ProgressWrites:
                 pass  # Cited receipts can be unavailable while the work item itself remains editable.
         return steps
 
-    def _harness_receipts(self, session, project):
-        turn = self.progress.turn.get()
-        exact = turn and turn.session_id == session and project_root_key(turn.project_root) == project_root_key(project)
-        steps = []
-        if session:
-            for row in self.read_run_events(session, "", contains='"harnessObservedAt"', translate_io_error=False):
-                if project_root_key(row.get("projectRoot") or "") == project_root_key(project):
-                    steps.extend(step for step in row.get("steps", ()) if step.get("harnessObservedAt"))
-        if exact:
-            steps.extend(step for step in turn.steps if step.get("harnessObservedAt"))
-        epoch = turn.compaction_epoch if exact else (
-            self.read_epoch(session, binding=project_native_binding(project)) if session and self.read_epoch else 0
-        )
-        # A resumed step can be retained in more than one run boundary.
-        ordered = {(step["harnessObservedAt"], step.get("receiptId"), step.get("actionId")): step for step in steps}
-        return sorted(ordered.values(), key=lambda step: step["harnessObservedAt"]), epoch
-
     @contextmanager
     def _transaction(self, params, progress_id=""):
         params = params or {}
@@ -118,8 +99,6 @@ class ProgressWrites:
                 refs.update(check["evidenceRef"] for check in previous.get("harnessChecks", ())
                             if check.get("status") == "verified" and isinstance(check.get("evidenceRef"), str))
         evidence = ProgressEvidence()
-        if settling:
-            evidence.harness = cache(lambda: self._harness_receipts(*self._scope(params, progress_id)))
         if refs:
             evidence.steps = self._cited_steps(refs, *self._scope(params, progress_id))
             evidence.receipt_facts = extract_receipt_facts(evidence.steps)

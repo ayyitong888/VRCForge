@@ -951,6 +951,8 @@ namespace VRCForge.Editor
                     ["value"] = Convert.ChangeType(enumValue, Enum.GetUnderlyingType(enumValue.GetType()))
                 };
             }
+            if (value is Material material && material != null)
+                return ShaderMaterialScanner.DescribeMaterialReference(material, DescribeUnityObject(material));
             if (value == null || value is string || value is bool || value is Enum
                 || value.GetType().IsPrimitive || value is Vector2 || value is Vector3
                 || value is Vector4 || value is Quaternion || value is Color

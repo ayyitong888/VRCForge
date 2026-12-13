@@ -17,6 +17,7 @@ namespace VRCForge.Editor
     public static class BlendshapeDriverScanner
     {
         public const string ToolName = "vrc_scan_blendshape_drivers";
+        private const int FxClipPageSize = 2000;
         private const string DefaultPoseKey = "VRCForge.BlendshapeDriverScanner.DefaultPose";
 
         public class Parameters
@@ -42,6 +43,7 @@ namespace VRCForge.Editor
         {
             public bool ok = true;
             public string avatarPath;
+            public string scenePath;
             public string[] blendshapeNames;
             public RendererResult[] renderers;
             public object[] staticNonZero;
@@ -110,6 +112,7 @@ namespace VRCForge.Editor
                 var result = new ScanResult
                 {
                     avatarPath = avatarPath,
+                    scenePath = root.gameObject.scene.path,
                     blendshapeNames = shapeFilter.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
                     renderers = renderers.Select(item => new RendererResult
                     {
@@ -135,10 +138,12 @@ namespace VRCForge.Editor
                     aaoMeshRemovers = ScanComponents(root, "RemoveMesh", shapeFilter, renderers, unreadable)
                 };
                 result.unreadableDriverSources = unreadable.ToArray();
+                // This receipt alone can only prove a whole scan from zero. The host joins paged receipts.
                 result.driverScanComplete = fxClipOffset == 0 && !clipsTruncated && unreadable.Count == 0;
-                return VRCForgeToolResult.Completed(result.driverScanComplete
-                    ? "Scanned blendshape drivers without modifying assets."
-                    : "Returned a partial blendshape driver scan. See the FX page and unreadable sources.", result);
+                var message = unreadable.Count > 0 ? "Some driver sources could not be read."
+                    : clipsTruncated ? "Continue with nextFxClipOffset and the same filters."
+                    : "Reached the end of the FX drivers. Full coverage requires all pages from offset zero.";
+                return VRCForgeToolResult.Completed(message, result);
             }
             catch (Exception exception)
             {
@@ -335,7 +340,7 @@ namespace VRCForge.Editor
                         }
                         if (curve.length == 0) continue;
                         if (matched++ < offset) continue;
-                        if (output.Count == 2000) { truncated = true; return output.ToArray(); }
+                        if (output.Count == FxClipPageSize) { truncated = true; return output.ToArray(); }
                         var values = SampleCurve(curve);
                         output.Add(new { layerName = layer.name, stateName = state.name, motionTimeParameter = TimeParameter(state),
                             clipPath, clipName = effectiveClip.name, rendererPath, blendshapeName = name,

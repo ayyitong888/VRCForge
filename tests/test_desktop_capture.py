@@ -31,6 +31,7 @@ class DesktopCaptureTests(unittest.TestCase):
                     json.dumps(
                         {
                             "ok": True,
+                            "capturedAt": "2026-12-13T14:37:56.123456+00:00",
                             "width": 4,
                             "height": 3,
                             "sampleColorCount": 2,
@@ -46,6 +47,7 @@ class DesktopCaptureTests(unittest.TestCase):
                 result = capture.capture_window(42, final_path)
 
             self.assertTrue(final_path.is_file())
+            self.assertEqual(result["capturedAt"], "2026-12-13T14:37:56.123456+00:00")
             self.assertEqual(result["captureBackend"], "windows_graphics_capture")
             self.assertTrue(result["occlusionSafe"])
             self.assertEqual((result["width"], result["height"]), (4, 3))
