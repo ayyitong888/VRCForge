@@ -282,18 +282,3 @@ def wardrobe_roundtrip(receipts, avatar, rejected, check, *, avatar_path, compat
                         away_observed = True
                         saw_default |= away == default
     return None
-
-
-def _default_fx_clips(result):
-    clips = set()
-    for layer in rows(result, "layers"):
-        roots = [row for row in rows(layer, "state_machines") if row.get("state_machine_path") == ""]
-        if len(roots) != 1 or not (default_path := roots[0].get("default_state_path")):
-            continue
-        states = [state for state in rows(layer, "states") if state.get("state_path") == default_path]
-        if len(states) != 1 or states[0].get("motion_type") != "AnimationClip":
-            continue
-        paths, name = ensure_list(states[0].get("clip_paths")), states[0].get("motion_name")
-        if len(paths) == 1 and isinstance(paths[0], str) and paths[0] and isinstance(name, str) and name:
-            clips.add((paths[0], name))
-    return clips

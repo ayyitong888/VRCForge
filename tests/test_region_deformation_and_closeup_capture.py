@@ -64,3 +64,53 @@ def test_approved_focus_is_frozen_and_requires_core_readback(tmp_path, monkeypat
     response = unity_capture.capture_avatar_screenshot_approved_sync(prepared)
     assert response["readbackVerified"] is True
     assert {key: response[key] for key in payload} == payload
+
+
+@pytest.mark.parametrize("extra", [
+    {},
+    {"focusRegion": "chest", "captureScope": "avatar"},
+], ids=["ordinary", "closeup"])
+def test_single_capture_runs_only_its_prepared_core_call(tmp_path, monkeypatch, extra):
+    calls = []
+    monkeypatch.setattr(results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    monkeypatch.setattr(unity_capture, "load_dashboard_settings", lambda request: SimpleNamespace())
+
+    def core(_settings, name, arguments, *, preserve_tool_error):
+        calls.append((name, arguments))
+        output = Path(arguments["outputPath"])
+        output.parent.mkdir(exist_ok=True)
+        output.write_bytes(b"test capture")
+        payload = {"imagePath": str(output)}
+        if "focusRegion" in arguments:
+            payload.update(framingKind="region_closeup", focusRegion=arguments["focusRegion"],
+                           cameraEvidence={**source_derived_evidence(), "targetPath": AVATAR,
+                                           "targetSceneValid": True, "targetSceneName": "Scene"})
+        return McpResult(exit_code=0, stdout="", stderr="", payload={"data": payload})
+
+    monkeypatch.setattr(unity_capture, "invoke_unity_mcp", core)
+    prepared, preview = unity_capture.prepare_capture_screenshot_request({"avatarPath": AVATAR, **extra}, None)
+    call, = preview["calls"]
+    retired = {"wardrobeChest": {"orderedLayerRendererPaths": [f"{AVATAR}/Body", f"{AVATAR}/Garment"],
+                                 "blendshapeNames": ["Contour x"]}}
+    with pytest.raises(ValueError, match="wardrobeChest"):
+        unity_capture.prepare_capture_screenshot_request({"avatarPath": AVATAR, **extra, **retired}, None)
+    with pytest.raises(ValueError, match="wardrobeChest"):
+        unity_capture.capture_avatar_screenshot_approved_sync({**prepared, **retired})
+    assert calls == []
+    assert "wardrobeChest" not in prepared and "wardrobeChest" not in call
+    with pytest.raises(RuntimeError, match="drifted after approval"):
+        unity_capture.capture_avatar_screenshot_approved_sync({**prepared, "width": prepared["width"] + 1})
+    assert calls == []
+    receipt = unity_capture.capture_avatar_screenshot_approved_sync(prepared)
+    assert calls == [("vrc_capture_scene_view", call)]
+    assert receipt["readbackVerified"] and "wardrobeChestEvidence" not in receipt
+
+
+@pytest.mark.parametrize("focus", [
+    {"focusRegion": "chest", "captureScope": "face"},
+    {"focusRendererPath": "Bodice", "framing": "face"},
+    {"focusRendererPath": " / "},
+])
+def test_invalid_focus_cannot_prepare_a_capture(focus):
+    with pytest.raises(ValueError, match="Automatic focus requires|must identify a Renderer"):
+        unity_capture.prepare_capture_screenshot_request({"avatarPath": AVATAR, **focus}, None)

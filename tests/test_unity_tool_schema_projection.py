@@ -121,11 +121,11 @@ def test_unitypackage_import_status_exposes_exact_readonly_poll_contract() -> No
     assert schema["properties"]["jobId"]["pattern"] == "^[0-9a-fA-F]{32}$"
 
 
-def test_wardrobe_capture_requires_exact_shape_names_when_geometry_is_turned_off(monkeypatch):
-    tool = "vrcforge_capture_screenshot"
-    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "0")
-    disabled = projection.canonical_unity_write_tool_input_schema(tool)
-    assert disabled["properties"]["wardrobeChest"]["required"] == ["orderedLayerRendererPaths", "blendshapeNames"]
-    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "1")
-    enabled = projection.canonical_unity_write_tool_input_schema(tool)
-    assert enabled["properties"]["wardrobeChest"]["required"] == ["orderedLayerRendererPaths"]
+def test_public_single_capture_rejects_retired_measurement_arguments():
+    from jsonschema import Draft202012Validator
+
+    schema = projection.canonical_unity_write_tool_input_schema("vrcforge_capture_screenshot")
+    validator = Draft202012Validator(schema)
+    closeup = {"projectPath": "project", "avatarPath": "Avatar", "focusRegion": "chest"}
+    validator.validate(closeup)
+    assert not validator.is_valid({**closeup, "wardrobeChest": {"orderedLayerRendererPaths": ["Avatar/Body"]}})

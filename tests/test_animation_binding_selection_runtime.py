@@ -209,3 +209,28 @@ def test_public_animation_continuations_validate_without_internal_handler_fields
     for view in (normalized, _bounded_outcome(normalized)):
         assert view["nextRequest"]["arguments"]["clipPaths"] == paths
         assert view["nextRequest"]["arguments"]["bindingSelectors"] == selectors
+
+
+def test_public_author_curve_read_preserves_an_absent_key_and_an_explicit_zero(monkeypatch):
+    from backend.unity import inspection
+
+    clip = "Assets/Avatar/Default.anim"
+    selectors = [{"path": "Mesh/Body", "componentType": "UnityEngine.SkinnedMeshRenderer",
+                  "propertyName": f"blendShape.Chest {suffix}"} for suffix in ("A", "B")]
+    binding = {"clip_path": clip, "clip_local_id": 7, "path": "Mesh/Body", "type_name": "SkinnedMeshRenderer",
+               "property_name": "blendShape.Chest B", "binding_kind": "float_curve", "keyframe_count": 2,
+               "keyOffset": 0, "keys": [{"time": 0.0, "value": 0.0}, {"time": 0.0166666675, "value": 83.0}]}
+    calls = []
+
+    def scan(params, command, category, arguments, label, *, payload_transform):
+        calls.append((command, arguments["clipPaths"], arguments["bindingSelectors"]))
+        return payload_transform({"ok": True, "bindings": [binding],
+                                  "clips": [{"asset_path": clip, "local_id": 7, "name": "Default"}],
+                                  "paging": {"allSelectedDetailsReturned": True}})
+
+    monkeypatch.setattr(inspection, "run_unity_artifact_scan_sync", scan)
+    receipt = inspection.scan_animation_bindings_sync({"clipPaths": [clip], "bindingView": "details",
+                                                       "bindingSelectors": selectors})
+    assert calls == [("vrc_scan_animation_bindings", [clip], selectors)]
+    assert receipt["bindings"] == [binding]
+    assert receipt["clips"] == [{"asset_path": clip, "local_id": 7, "name": "Default"}]
