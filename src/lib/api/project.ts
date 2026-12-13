@@ -14,7 +14,7 @@ export type UnityProjectTemplate = {
   source: "vccBundled" | "vccLocal" | "alcom" | "local";
 };
 
-export type UnityProjectCreateRequest = { name: string; parentPath: string; templatePath: string };
+export type UnityProjectCreateRequest = { name: string; parentPath: string; templatePath: string; requestId?: string };
 
 export type ProjectManagerRegistration = {
   catalog: "unityHub" | "vcc" | "alcom";

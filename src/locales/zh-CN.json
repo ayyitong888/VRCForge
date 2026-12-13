@@ -1416,6 +1416,17 @@
     "runtimeRequired": "保存项目偏好前请先连接 VRCForge 运行时。",
     "editPath": "编辑记录的路径",
     "selectProjectTitle": "选择项目",
+    "packageProgress": {
+      "resolving": "正在解析依赖",
+      "downloading": "正在下载依赖",
+      "cached": "正在使用缓存依赖",
+      "extracting": "正在解压依赖",
+      "verifying": "正在验证依赖",
+      "done": "依赖已就绪",
+      "failed": "依赖处理失败",
+      "count": "{{completed}} / {{total}} 个包",
+      "bytes": "已下载 {{size}}"
+    },
     "creation": {
       "open": "创建 Unity 工程",
       "back": "返回项目列表",

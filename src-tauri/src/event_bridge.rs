@@ -156,6 +156,10 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
         return None;
     }
     let mut event = serde_json::json!({ "type": event_type });
+    if event_type == "packageProgress" {
+        event["payload"] = package_progress_payload(payload.get("payload")?)?;
+        return Some(event);
+    }
     if let Some(timestamp) = payload.get("timestamp") {
         if event_type != "agentMemoryReview" {
             event["timestamp"] = timestamp.clone();
@@ -325,6 +329,57 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
         }
     }
     Some(event)
+}
+
+fn package_progress_payload(value: &serde_json::Value) -> Option<serde_json::Value> {
+    let scope = value.get("scope")?.as_str()?;
+    let phase = value.get("phase")?.as_str()?;
+    if !matches!(scope, "create" | "agent")
+        || !matches!(phase, "resolving" | "downloading" | "cached" | "extracting" | "verifying" | "done" | "failed")
+    {
+        return None;
+    }
+    let owner_id = |key: &str, limit: usize| {
+        value.get(key)?.as_str().filter(|id| {
+            !id.is_empty() && id.len() <= limit
+                && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))
+        })
+    };
+    let mut projected = serde_json::json!({
+        "scope": scope, "requestId": owner_id("requestId", 240)?, "phase": phase,
+    });
+    for (key, limit) in [("sessionId", 180), ("clientTurnId", 240)] {
+        if value.get(key).is_some() {
+            if scope != "agent" {
+                return None;
+            }
+            projected[key] = owner_id(key, limit)?.into();
+        }
+    }
+    let packages: Vec<_> = value.get("packages")?.as_array()?.iter().take(256)
+        .filter_map(|item| item.as_str())
+        .filter(|spec| display_package_spec(spec))
+        .collect();
+    projected["packages"] = serde_json::json!(packages);
+    for key in ["completed", "total", "downloadedBytes"] {
+        if let Some(number) = value.get(key).and_then(|v| v.as_u64()) {
+            projected[key] = number.into();
+        }
+    }
+    Some(projected)
+}
+
+fn display_package_spec(spec: &str) -> bool {
+    let mut parts = spec.splitn(2, '@');
+    let id = parts.next().unwrap_or_default();
+    (2..=101).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-'))
+        && parts.next().is_none_or(|version| {
+            !version.is_empty() && version.len() <= 128
+                && version.as_bytes()[0].is_ascii_alphanumeric()
+                && version.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'+' | b'-'))
+        })
 }
 
 fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_json::Value> {
@@ -1036,6 +1091,7 @@ pub(crate) fn desktop_backend_event_allowed(event_type: &str) -> bool {
             | "agentMemory"
             | "agentMemoryReview"
             | "agentProgress"
+            | "packageProgress"
             | "agentQuestions"
             | "agentPermission"
             | "agentRecoveries"
@@ -1056,6 +1112,42 @@ pub(crate) fn desktop_backend_event_allowed(event_type: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{desktop_backend_event_allowed, sanitize_backend_event};
+
+    #[test]
+    fn package_progress_projects_only_display_fields_and_preserves_ownership() {
+        let expected = serde_json::json!({
+            "scope":"agent","requestId":"operation-1","sessionId":"session-2","clientTurnId":"turn-3",
+            "phase":"downloading","packages":["com.example.pkg@1.2.0-beta+4","com.example.other"],
+            "completed":0,"total":2,"downloadedBytes":4096
+        });
+        let mut payload = expected.clone();
+        payload["stderr"] = "private output".into();
+        for invalid in ["https://example.invalid/pkg", "C:\\private\\file", "com.example@file:private"] {
+            payload["packages"].as_array_mut().unwrap().push(invalid.into());
+        }
+        let projected = sanitize_backend_event(serde_json::json!({
+            "type":"packageProgress","timestamp":{"unrelated":"discard"},"payload":payload
+        }));
+        assert_eq!(projected, Some(serde_json::json!({"type":"packageProgress","payload":expected})));
+    }
+
+    #[test]
+    fn package_progress_rejects_invalid_ownership_and_supports_unknown_counts() {
+        let base = serde_json::json!({"scope":"create","requestId":"create-1","phase":"resolving","packages":[]});
+        let project = |payload| sanitize_backend_event(serde_json::json!({"type":"packageProgress","payload":payload}));
+        assert_eq!(project(base.clone()).unwrap()["payload"], base);
+        for (key, invalid) in [("scope","unknown"), ("requestId",""), ("requestId","file:private"),
+                               ("phase","unexpected"), ("sessionId","other-session"), ("clientTurnId","other-turn")] {
+            let mut payload = base.clone();
+            payload[key] = invalid.into();
+            assert!(project(payload).is_none());
+        }
+        let mut agent = base;
+        agent["scope"] = "agent".into();
+        assert!(project(agent.clone()).is_some());
+        agent["clientTurnId"] = "x".repeat(241).into();
+        assert!(project(agent).is_none());
+    }
 
     #[test]
     fn agent_connection_forwards_the_existing_status_component() {

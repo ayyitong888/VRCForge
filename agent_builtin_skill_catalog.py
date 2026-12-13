@@ -246,7 +246,7 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
     "vrcforge_package_manager_status": {
         "title": "VPM Package Manager Status",
         "inputs": ["Optional Unity project path."],
-        "outputs": ["Detected vrc-get/ALCOM/vpm CLIs and addon package install state."],
+        "outputs": ["Detected vrc-get/ALCOM/vpm CLIs, installed packages and active packageProgress when available."],
         "sideEffects": "none",
         "tags": ["package", "vpm", "addon"],
     },

@@ -1416,6 +1416,17 @@
     "runtimeRequired": "プロジェクト設定を保存する前に VRCForge ランタイムへ接続してください。",
     "editPath": "記録済みパスを編集",
     "selectProjectTitle": "プロジェクトを選択",
+    "packageProgress": {
+      "resolving": "依存パッケージを解決中",
+      "downloading": "依存パッケージをダウンロード中",
+      "cached": "キャッシュ済みのパッケージを使用中",
+      "extracting": "依存パッケージを展開中",
+      "verifying": "依存パッケージを検証中",
+      "done": "依存パッケージの準備完了",
+      "failed": "依存パッケージの処理に失敗",
+      "count": "{{completed}} / {{total}} パッケージ",
+      "bytes": "{{size}} ダウンロード済み"
+    },
     "creation": {
       "open": "Unity プロジェクトを作成",
       "back": "プロジェクト一覧に戻る",

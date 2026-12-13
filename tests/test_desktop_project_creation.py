@@ -44,6 +44,52 @@ def project_selection(tmp_path, monkeypatch):
 
 def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monkeypatch, project_selection):
     template = _avatar_template(tmp_path / "templates")
+    packages = ("com.example.avatars", "com.example.base")
+    (template / "Packages/vpm-manifest.json").write_text(json.dumps({
+        "dependencies": {name: {"version": "~3.10.x"} for name in packages},
+    }))
+    updates = []
+
+    def capture_progress(kind, row):
+        if kind == "packageProgress":
+            updates.append((kind, row))
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(server.EVENT_BUS, "broadcast_from_sync", capture_progress)
+    monkeypatch.setattr(managers, "_vrc_get_executable", lambda _: tmp_path / "vrc-get.exe")
+
+    def resolve(argv, **kwargs):
+        from bounded_process import BoundedProcessResult
+
+        project = Path(argv[-1])
+        assert not (tmp_path / "Avatar demo").exists()
+        assert updates and updates[-1][1]["phase"] == "resolving"
+        emit = kwargs["on_line"]
+        assert "package_installer=debug" in kwargs["env"]["RUST_LOG"]
+        prefix = "[2026-01-01T00:00:00Z DEBUG vrc_get_vpm::environment::package_installer] "
+        urls = {name: f"https://example.test/{name}-3.10.7.zip?secret=hidden" for name in packages}
+        for package in packages:
+            cache = tmp_path / "VRChatCreatorCompanion/Repos" / package
+            cache.mkdir(parents=True)
+            (cache / f"vrc-get-{package}-3.10.7.zip").write_bytes(b"abc")
+            emit("stderr", prefix + "Download started for " + urls[package])
+        kwargs["on_tick"]()
+        assert updates[-1][1]["phase"] == "downloading"
+        assert updates[-1][1]["downloadedBytes"] == 6
+        assert updates[-1][1]["packages"] == [f"{name}@3.10.7" for name in packages]
+        for package in packages:
+            emit("stderr", prefix + "finished downloading " + urls[package])
+            emit("stderr", prefix + f"Extracting zip file for {package}@3.10.7")
+            path = project / "Packages" / package
+            path.mkdir()
+            (path / "package.json").write_text("{}")
+            emit("stderr", prefix + f"Extracted zip file for {package}@3.10.7")
+            if package == packages[0]:
+                assert updates[-1][1]["completed"] == 1
+                assert updates[-1][1]["packages"] == [f"{packages[1]}@3.10.7"]
+        return BoundedProcessResult(0, "", "", False, False)
+
+    monkeypatch.setattr(managers, "run_bounded_process", resolve)
     prefs = tmp_path / "prefs.json"
     monkeypatch.setattr(workspace_projects, "PROJECT_LIFECYCLES", ProjectLifecycleService(
         prefs_path=prefs, receipts_dir=tmp_path / "receipts", template_roots=[template.parent],
@@ -78,7 +124,7 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
     choices = client.get(options, headers=desktop_headers("GET", options)).json()["templates"]
     assert choices[0]["unityVersion"] == "2022.3.22f1"
     assert choices[0]["source"] == "local"
-    body = {"name": "Avatar demo", "parentPath": str(tmp_path), "templatePath": choices[0]["path"]}
+    body = {"requestId": "create-1", "name": "Avatar demo", "parentPath": str(tmp_path), "templatePath": choices[0]["path"]}
     project = tmp_path / "Avatar demo"
     other = _avatar_template(tmp_path / "other").rename(tmp_path / "other" / project.name)
     old_path = project.as_posix().upper()
@@ -100,6 +146,11 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
     response = client.post(create, headers=headers, json=body)
     assert response.status_code == 200, response.text
     result = response.json()
+    assert all(kind == "packageProgress" and row["requestId"] == "create-1" and row["scope"] == "create"
+               for kind, row in updates)
+    assert "secret" not in str(updates)
+    assert [row["phase"] for _, row in updates[-2:]] == ["verifying", "done"]
+    assert updates[-1][1]["completed"] == updates[-1][1]["total"] == 2
     assert Path(result["projectPath"]) == project
     assert result["catalogs"] == [{"catalog": "alcom", "status": "manual_required"}]
     assert result["registeredInVRCForge"] and result["readbackVerified"]

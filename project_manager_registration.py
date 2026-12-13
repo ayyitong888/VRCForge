@@ -9,8 +9,9 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
+from backend.workspace.package_progress import PackageProgress
 from bounded_process import BoundedProcessResult, run_bounded_process
 from project_lifecycle_service import ProjectLifecycleError
 
@@ -28,11 +29,15 @@ def _which(name: str) -> str | None:
     return shutil.which(name + ".exe" if os.name == "nt" else name)
 
 
-def _run(executable: Path, *args: str, timeout_seconds: int = 10) -> BoundedProcessResult:
+def _run(
+    executable: Path, *args: str, timeout_seconds: int = 10, progress: PackageProgress | None = None,
+) -> BoundedProcessResult:
+    env = dict(os.environ)
     return run_bounded_process(
         [str(executable), *args],
         cwd=str(executable.parent),
-        env=os.environ,
+        env=env,
+        **(progress.observe(env) if progress else {}),
         timeout_seconds=timeout_seconds,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         fallback_encoding=locale.getencoding() if os.name == "nt" else "",
@@ -89,22 +94,32 @@ def _missing_vpm_packages(project: Path) -> list[str]:
     return sorted(name for name in package_names if not (project / "Packages" / name / "package.json").is_file())
 
 
-def resolve_template_packages(project: Path, package_managers: Iterable[Mapping[str, Any]]) -> bool:
+def resolve_template_packages(
+    project: Path, package_managers: Iterable[Mapping[str, Any]], *, progress: Callable[[dict], None] | None = None,
+) -> bool:
     """Restore the template's SDK packages before exposing the new project."""
-    if not _missing_vpm_packages(project):
+    missing = _missing_vpm_packages(project)
+    if not missing:
         return False
     vrc_get = _vrc_get_executable(package_managers)
     vpm = None if vrc_get else _vpm_executable()
     if not vrc_get and not vpm:
         raise ProjectLifecycleError("Install the official VPM CLI or vrc-get to restore this template's VRChat packages.")
+    observer = PackageProgress() if progress else None
+    if observer:
+        observer.start(missing, progress)
     try:
         result = (
-            _run(vrc_get, "resolve", "--project", str(project), timeout_seconds=120)
+            _run(vrc_get, "resolve", "--project", str(project), timeout_seconds=120, progress=observer)
             if vrc_get else _run(vpm, "resolve", "project", str(project), timeout_seconds=120)
         )
     except subprocess.TimeoutExpired as exc:
         raise ProjectLifecycleError("VRChat package restoration timed out.") from exc
+    if observer:
+        observer.verifying()
     missing = _missing_vpm_packages(project)
+    if observer:
+        observer.finish(not result.returncode and not missing)
     if result.returncode or missing:
         detail = f" Missing packages: {', '.join(missing)}." if missing else ""
         raise ProjectLifecycleError(f"The package manager could not restore the VRChat template.{detail}")

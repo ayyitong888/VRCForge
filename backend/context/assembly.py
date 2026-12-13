@@ -40,6 +40,31 @@ class ContextInputs:
         )
 
 
+def _package_progress(step):
+    tool = step.get("tool")
+    result = ensure_dict(step.get("result"))
+    if tool == "vrcforge_package_install_request":
+        result = ensure_dict(result.get("result"))
+    elif tool not in {"vrcforge_package_manager_status", "vrcforge_install_vpm_package"}:
+        return None
+    progress = ensure_dict(result.get("packageProgress"))
+    phases = ("resolving", "downloading", "cached", "extracting", "verifying", "done", "failed")
+    if progress.get("phase") not in phases:
+        return None
+    shown = {"phase": progress["phase"]}
+    for key in ("packages", "cached", "downloaded"):
+        labels = progress.get(key)
+        if isinstance(labels, list):
+            shown[key] = [observations.sanitize_planner_observation_text(label, 192) for label in labels[:12]
+                          if isinstance(label, str)]
+    for key in ("completed", "total", "downloadedBytes"):
+        if type(progress.get(key)) is int:
+            shown[key] = progress[key]
+    if progress.get("lastPhase") in phases:
+        shown["lastPhase"] = progress["lastPhase"]
+    return shown
+
+
 def complete_model_information(
     inputs,
     step: dict[str, object],
@@ -52,6 +77,8 @@ def complete_model_information(
         step = observations.planner_result_read_step(inputs, step)
     result = step.get("result")
     fields: list[str] = []
+    if progress := _package_progress(step):
+        fields.append("packageProgress=" + json.dumps(progress, ensure_ascii=False, separators=(",", ":")))
     if native_fields is None and (receipt := observations.tool_diagnostic_receipt(result)):
         fields.append("toolReceipt=" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":")))
     for view in _views(result):

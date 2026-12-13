@@ -1419,6 +1419,17 @@
     "runtimeRequired": "Connect VRCForge runtime before saving project preferences.",
     "editPath": "Edit recorded path",
     "selectProjectTitle": "Select Project",
+    "packageProgress": {
+      "resolving": "Resolving dependencies",
+      "downloading": "Downloading dependencies",
+      "cached": "Using cached dependencies",
+      "extracting": "Extracting dependencies",
+      "verifying": "Verifying dependencies",
+      "done": "Dependencies ready",
+      "failed": "Dependency operation failed",
+      "count": "{{completed}} / {{total}} packages",
+      "bytes": "{{size}} downloaded"
+    },
     "creation": {
       "open": "Create Unity Project",
       "back": "Back to project list",

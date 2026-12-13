@@ -234,11 +234,12 @@ def desktop_create_project_options() -> dict[str, Any]:
 
 async def desktop_create_unity_project(
     name: str, parent_path: str, template_path: str, locate_managers: ManagerLocator, logs: DashboardLogs,
+    *, progress: Callable[[dict], None] | None = None,
 ) -> dict[str, Any]:
     try:
         result = await asyncio.to_thread(
             PROJECT_LIFECYCLES.create_installed_project, name, parent_path, template_path,
-            resolve_packages=lambda project: resolve_template_packages(project, locate_managers()),
+            resolve_packages=lambda project: resolve_template_packages(project, locate_managers(), progress=progress),
         )
     except (ProjectLifecycleError, OSError, ValueError) as exc:
         raise DesktopProjectRequestError(exc) from exc

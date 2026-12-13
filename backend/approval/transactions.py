@@ -90,6 +90,7 @@ from agent_approval_policy import (
     resolve_write_risk,
 )
 from checkpoint_user_policy import bind_approved_write, bind_external_checkpoint_skip, checkpoint_skip_matches
+from backend.workspace.package_progress import progress_scope
 from operation_context import bind_operation_context
 from unity_mcp_core_client import bind_runtime_core_write_settlement
 from mcp_tool_descriptor import identity_scope
@@ -3990,7 +3991,7 @@ class AgentApprovalTransactionService:
         handler_arguments = dict(arguments)
         handler_arguments.pop("_vrcforge_approved_execution", None)
         if not write_handler.requires_approved_execution_context:
-            with self._scan_mutation(
+            with progress_scope(target_tool, approval_id, approval, task_context), self._scan_mutation(
                 extract_project_root(handler_arguments), target_tool, recovery
             ) as mutation:
                 result = write_handler.handler(handler_arguments)

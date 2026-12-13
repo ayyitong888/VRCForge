@@ -13524,6 +13524,7 @@
       "chatStorageChanged",
       "config",
       "log",
+      "packageProgress",
       "projects",
       "state",
       "subAgentTasks",

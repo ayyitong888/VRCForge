@@ -1416,6 +1416,17 @@
     "runtimeRequired": "儲存專案偏好前，請先連線 VRCForge 執行環境。",
     "editPath": "編輯記錄的路徑",
     "selectProjectTitle": "選擇專案",
+    "packageProgress": {
+      "resolving": "正在解析相依套件",
+      "downloading": "正在下載相依套件",
+      "cached": "正在使用快取套件",
+      "extracting": "正在解壓縮相依套件",
+      "verifying": "正在驗證相依套件",
+      "done": "相依套件已就緒",
+      "failed": "相依套件處理失敗",
+      "count": "{{completed}} / {{total}} 個套件",
+      "bytes": "已下載 {{size}}"
+    },
     "creation": {
       "open": "建立 Unity 專案",
       "back": "返回專案清單",

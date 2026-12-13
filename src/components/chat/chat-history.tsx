@@ -5,6 +5,7 @@ import type { AgentApproval, AgentRuntimeResponse } from "../../lib/api";
 import type { ConversationItem } from "../../lib/chat-types";
 import { questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { BackgroundGoalCatchUpCard } from "./background-goal-catch-up-card";
+import { ChatPackageProgress } from "./chat-package-progress";
 import { ConversationCard, MessageDateSeparator } from "./conversation-card";
 import { SharedTurnProcessHeader, type SharedTurnProcess } from "./conversation-timeline";
 import { SessionHandoffCard } from "./session-handoff-card";
@@ -170,6 +171,16 @@ export function ChatHistory({
     header: SharedTurnProcess; segments: SharedTurnProcess[];
   }>(), [conversationRenderScope]);
   const [expandedProcesses, setExpandedProcesses] = useState<Record<string, boolean>>({});
+  const packageTurns = new Set<string>();
+  if (!readOnlyHistory && runtimeSessionId) {
+    for (const item of conversationItems) {
+      if (item.forkInherited || (item.type !== "agent" && item.type !== "streaming")) continue;
+      const owner = item.type === "streaming" ? item.sessionId : item.response.sessionId || item.response.session_id;
+      const turn = item.type === "streaming" ? item.clientTurnId : item.response.clientTurnId;
+      if (turn && (!owner || owner === runtimeSessionId) && turnOrigins.get(turn) === item && isLiveTurn(item)
+          && (item.type !== "streaming" || !item.stopRequested)) packageTurns.add(turn);
+    }
+  }
   const historyInteraction = readOnlyHistory ? { inert: "" } : undefined;
   const expandProcess = useCallback((key: string) => setExpandedProcesses(current => ({ ...current, [key]: true })), []);
   const indexedNavigation = useMemo(() => chatNavigationTurns?.(), [chatNavigationTurns]);
@@ -373,6 +384,10 @@ export function ChatHistory({
             saveOperationTool={capturedOperation?.tool}
             onSaveOperationAsSkill={onSaveOperationAsSkill}
           />
+          {runtimeSessionId && turnId && packageTurns.has(turnId) && turnOrigins.get(turnId) === item && (
+            <ChatPackageProgress key={JSON.stringify([conversationRenderScope, runtimeSessionId, turnId])}
+              sessionId={runtimeSessionId} clientTurnId={turnId} soleTurn={packageTurns.size === 1} />
+          )}
         </div>
       );
     };

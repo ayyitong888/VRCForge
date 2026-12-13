@@ -21,16 +21,36 @@ const fixture = await build({
       import i18n from "i18next";
       import { initReactI18next } from "react-i18next";
       import en from "./src/locales/en-US.json";
+      import zh from "./src/locales/zh-CN.json";
       import { ProjectPickerModal } from "./src/components/project/project-picker-modal";
       import { createUnityProject } from "./src/lib/api/project";
 
-      await i18n.use(initReactI18next).init({ lng: "en-US", resources: { "en-US": { translation: en } } });
+      await i18n.use(initReactI18next).init({ lng: "en-US", interpolation: { escapeValue: false }, resources: { "en-US": { translation: en }, "zh-CN": { translation: zh } } });
+      window.changeLanguage = (lng) => i18n.changeLanguage(lng);
       window.projectParentPath = "D:/fixture/projects";
+      const listeners = new Map();
+      const callbacks = new Map();
+      let nextId = 0;
+      window.packageEvent = (data) => {
+        for (const [id, event] of listeners) {
+          if (event === "vrcforge-backend-event") callbacks.get(id)?.({ event, id, payload: { type: "packageProgress", payload: data } });
+        }
+      };
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+        unregisterListener(_event, id) { listeners.delete(id); callbacks.delete(id); },
+      };
       window.__TAURI_INTERNALS__ = {
-        async invoke(command) {
+        transformCallback(fn) { callbacks.set(++nextId, fn); return nextId; },
+        async invoke(command, args) {
+          if (command === "plugin:event|listen") {
+            if (window.rejectListen) throw new Error("Fixture event bridge disconnected");
+            listeners.set(args.handler, args.event);
+            return args.handler;
+          }
+          if (command === "plugin:event|unlisten") return;
           if (command === "select_folder") return window.projectParentPath;
           if (command === "create_unity_project") {
-            return new Promise((resolve, reject) => { window.creationResponse = { resolve, reject }; });
+            return new Promise((resolve, reject) => { window.creationResponse = { requestId: args.request.requestId, resolve, reject }; });
           }
           throw new Error(command);
         },
@@ -134,11 +154,24 @@ try {
   const create = page.getByRole("button", { name: "Create Project", exact: true });
   await create.click();
   await page.waitForFunction(() => window.creationResponse);
+  const firstId = await page.evaluate(() => window.creationResponse.requestId);
+  assert.ok(firstId);
+  const emit = (requestId, phase, extras = {}) => page.evaluate((data) => window.packageEvent(data),
+    { scope: "create", requestId, phase, packages: ["com.example.avatar@1.0"], ...extras });
+  await emit(firstId, "downloading");
+  const bar = page.getByRole("progressbar");
+  await page.getByRole("progressbar", { name: "Downloading dependencies" }).waitFor();
+  const activityAnimation = () => bar.evaluate(el => getComputedStyle(el.nextElementSibling).animationName);
+  assert.equal(await bar.getAttribute("value"), null, "unknown totals stay indeterminate");
+  assert.notEqual(await activityAnimation(), "none");
   await page.evaluate(() => window.creationResponse.reject({
     errorType: "backendJsonError", status: 409, code: "project_path_exists", detail: "[redacted]",
   }));
   const conflict = page.getByRole("alert");
   await conflict.getByText(/This folder already exists.*go back and select it.*choose a different folder or name/).waitFor();
+  await bar.waitFor({ state: "hidden" });
+  await emit(firstId, "done");
+  assert.equal(await bar.count(), 0);
   assert.equal(await page.getByLabel("Selected project").textContent(), "", "a conflict cannot select the occupied path");
 
   await page.evaluate(() => { window.projectParentPath = null; });
@@ -150,6 +183,39 @@ try {
 
   await create.click();
   await page.getByRole("button", { name: "Creating project…" }).waitFor();
+  const currentId = await page.evaluate(() => window.creationResponse.requestId);
+  assert.notEqual(currentId, firstId);
+  await emit(firstId, "downloading");
+  await emit(currentId, "downloading", { scope: "agent" });
+  assert.equal(await bar.count(), 0, "previous attempts and agent operations cannot claim the dialog");
+  await emit(currentId, "downloading", { completed: 0, total: 3, downloadedBytes: 8192 });
+  await page.getByRole("progressbar", { name: "Downloading dependencies" }).waitFor();
+  assert.equal(await bar.getAttribute("max"), "3");
+  assert.equal(await bar.getAttribute("value"), null);
+  assert.notEqual(await activityAnimation(), "none");
+  await page.getByText("0 / 3 packages").waitFor();
+  await page.getByText("8.2 kB downloaded").waitFor();
+  await emit(currentId, "downloading", { completed: 0, total: 3, downloadedBytes: 15346594 });
+  await page.getByText("15.3 MB downloaded").waitFor();
+  assert.equal(await bar.getAttribute("value"), null, "bytes cannot advance the package count");
+  await page.getByText("com.example.avatar@1.0", { exact: true }).waitFor();
+  if (process.env.VRCFORGE_PROGRESS_SCREENSHOT) {
+    await page.evaluate(() => window.changeLanguage("zh-CN"));
+    await page.getByRole("progressbar", { name: "\u6b63\u5728\u4e0b\u8f7d\u4f9d\u8d56" }).waitFor();
+    await page.screenshot({ path: process.env.VRCFORGE_PROGRESS_SCREENSHOT });
+    await page.evaluate(() => window.changeLanguage("en-US"));
+  }
+  await emit(currentId, "downloading", { completed: 1, total: 3, downloadedBytes: 90 });
+  await page.getByText("90 bytes downloaded").waitFor();
+  await page.getByText("1 / 3 packages").waitFor();
+  assert.equal(await bar.getAttribute("value"), "1");
+  assert.equal(await bar.evaluate(el => el.nextElementSibling === null), true);
+  await emit(currentId, "cached", { packages: ["com.example.shader"], completed: 2, total: 3 });
+  await page.getByRole("progressbar", { name: "Using cached dependencies" }).waitFor();
+  await page.getByText("com.example.shader", { exact: true }).waitFor();
+  assert.equal(await page.getByText(/downloaded$/).count(), 0);
+  await emit(currentId, "done", { packages: [], completed: 3, total: 3 });
+  await page.getByRole("progressbar", { name: "Dependencies ready" }).waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("dialog:modal").count(), 2, "busy creation cannot be dismissed");
   await page.evaluate((path) => window.creationResponse.resolve({
@@ -159,8 +225,20 @@ try {
     ],
   }), projectPath);
   await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await emit(currentId, "failed");
+  assert.equal(await bar.count(), 0);
   assert.equal(await page.getByLabel("Selected project").textContent(), projectPath);
   assert.ok(await launcher.evaluate(el => el === document.activeElement), "creation restores the original picker opener");
+  await page.evaluate(() => { window.rejectListen = true; window.creationResponse = null; });
+  await launcher.click();
+  await createUnity.click();
+  await page.getByRole("textbox", { name: "Project name" }).fill("Offline progress");
+  await page.getByRole("button", { name: "Choose Folder" }).click();
+  await create.click();
+  await page.waitForFunction(() => window.creationResponse);
+  await page.evaluate(() => window.creationResponse.resolve({ ok: true, projectPath: "D:/fixture/Offline progress" }));
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  assert.equal(await page.getByLabel("Selected project").textContent(), "D:/fixture/Offline progress");
 } finally {
   await browser.close();
   server.close();

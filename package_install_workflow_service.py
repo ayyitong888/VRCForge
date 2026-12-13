@@ -12,6 +12,7 @@ from threading import Event
 from typing import Any, Callable, Mapping, Protocol
 
 from backend.tools.contracts import AgentGatewayError
+from backend.workspace.package_progress import PackageProgress, installer_diagnostics, progress_owner
 from bounded_process import BoundedProcessResult
 from prepared_file_imports import (
     capture_directory,
@@ -66,6 +67,8 @@ class RunBoundedProcessPort(Protocol):
         max_output_bytes: int,
         creationflags: int,
         started: Event | None = None,
+        on_line: Callable[[str, str], None] | None = None,
+        on_tick: Callable[[], None] | None = None,
     ) -> BoundedProcessResult: ...
 
 
@@ -97,6 +100,7 @@ class VpmPackageInstallPreparationPorts:
     process_environment: Callable[[], Mapping[str, str]]
     run_probe_process: RunBoundedProcessPort
     creationflags: int = 0
+    turn_context: Callable[[], Mapping] = dict
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +111,7 @@ class VpmPackageInstallExecutionPorts:
     process_environment: Callable[[], Mapping[str, str]]
     run_install_process: RunBoundedProcessPort
     creationflags: int = 0
+    progress_for: Callable[[Path], Callable[[dict], None]] | None = None
 
 
 def _normalize_manager_path(path: str) -> str:
@@ -449,6 +454,7 @@ class PackageInstallWorkflowPorts:
     redact_support: Callable[[Any], Any]
     create_apply_request: CreateApplyRequestPort
     sdk_package_ids: tuple[str, ...] | list[str] = ()
+    active_transfers: Callable[[Path], dict | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -619,9 +625,11 @@ class PackageInstallWorkflowService:
             [manager for manager in managers if manager.get("supportsUiHandoff")],
             key=lambda item: {"vcc": 0, "alcom": 1}.get(str(item.get("name") or ""), 9),
         )
+        progress = self._ports.active_transfers(project_path) if self._ports.active_transfers and project_path else None
         return {
             "ok": True,
             "projectPath": project_value,
+            **({"packageProgress": progress} if progress else {}),
             "managers": managers,
             "preferredCli": usable[0] if usable else None,
             "preferredCommandInstaller": usable[0] if usable else None,
@@ -1223,13 +1231,16 @@ def _run_vpm_process(
     cwd: str,
     timeout_seconds: int,
     started: Event | None = None,
+    progress: PackageProgress | None = None,
 ) -> BoundedProcessResult:
     """Run one explicitly owned child with fixed handles, limits and auth scope."""
 
+    env = _vpm_process_env(Path(argv[0]), process_environment())
     return runner(
         argv,
         cwd=cwd,
-        env=_vpm_process_env(Path(argv[0]), process_environment()),
+        env=env,
+        **(progress.observe(env) if progress else {}),
         timeout_seconds=timeout_seconds,
         max_output_bytes=_VPM_PROCESS_MAX_OUTPUT_BYTES,
         creationflags=creationflags,
@@ -1636,6 +1647,9 @@ class VpmPackageInstallPreparer:
                 "authentication": "CLI existing local user configuration only",
             },
         }
+        owner = progress_owner(self._ports.turn_context())
+        if owner.get("sessionId"):
+            prepared_preview["packageProgressOwner"] = owner
         return prepared, prepared_preview
 
 
@@ -1646,6 +1660,16 @@ class VpmPackageInstallExecutor:
         self._ports = ports
 
     def execute(self, params: dict[str, Any]) -> dict[str, Any]:
+        progress = PackageProgress()
+        result = {}
+        try:
+            result = self._execute(params, progress)
+        finally:
+            if progress.active:
+                result["packageProgress"] = progress.finish(result.get("ok") is True)
+        return result
+
+    def _execute(self, params: dict[str, Any], progress: PackageProgress) -> dict[str, Any]:
         child_started = Event()
         preservation = None
         result: dict[str, Any] = {"schema": "vrcforge.vpm_package_install.v1"}
@@ -1742,6 +1766,8 @@ class VpmPackageInstallExecutor:
             before = _read_vpm_install_readback(
                 project_path, package_id, package_version, project_evidence["packages"],
             )
+            if self._ports.progress_for:
+                progress.start([f"{package_id}@{package_version}"], self._ports.progress_for(project_path))
             proc = _run_vpm_process(
                 self._ports.run_install_process,
                 self._ports.process_environment,
@@ -1750,12 +1776,14 @@ class VpmPackageInstallExecutor:
                 cwd=str(project_path),
                 timeout_seconds=_VPM_INSTALL_TIMEOUT_SECONDS,
                 started=child_started,
+                progress=progress if progress.active else None,
             )
             child_started.set()  # An exit status also proves that the runner spawned the child.
             result.update({
                 "exitCode": proc.returncode,
                 "stdoutSummary": (proc.stdout or "")[-1500:],
-                "stderrSummary": (proc.stderr or "")[-1500:],
+                "stderrSummary": (installer_diagnostics(proc.stderr or "", proc.stderr_truncated) if progress.active
+                                  else (proc.stderr or "")[-1500:]),
                 "stdoutTruncated": proc.stdout_truncated,
                 "stderrTruncated": proc.stderr_truncated,
             })
@@ -1768,6 +1796,8 @@ class VpmPackageInstallExecutor:
         changed = []
         satisfied = None
         if process_started:
+            if progress.active:
+                progress.verifying()
             after = _read_vpm_install_readback(
                 project_path, package_id, package_version, project_evidence["packages"],
             )

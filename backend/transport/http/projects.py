@@ -115,7 +115,13 @@ def build_projects_router(
     async def desktop_create_unity_project(request: Request, body: DesktopCreateProjectRequest) -> dict[str, Any]:
         require_desktop_project_session(request, auth)
         try:
-            return await projects.desktop_create_unity_project(body.name, body.parentPath, body.templatePath, locate_managers, logs)
+            def progress(state: dict) -> None:
+                events.broadcast_from_sync("packageProgress", {**state, "scope": "create", "requestId": body.requestId})
+
+            return await projects.desktop_create_unity_project(
+                body.name, body.parentPath, body.templatePath, locate_managers, logs,
+                progress=progress if body.requestId else None,
+            )
         except projects.DesktopProjectRequestError as exc:
             cause = exc.cause
             if isinstance(cause, ProjectPathExistsError):

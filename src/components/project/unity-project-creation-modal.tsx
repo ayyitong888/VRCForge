@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeft, Folder, FolderPlus, Loader2, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { UnityProjectCreateRequest, UnityProjectCreateResult, UnityProjectTemplate } from "../../lib/api";
 import { ApiError } from "../../lib/api/http";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ModalShell } from "../ui/modal-shell";
+import { listenPackageProgress, PackageProgressBar, type PackageProgress } from "./package-progress";
 import { defaultUnityProjectTemplate, UnityProjectTemplatePicker } from "./unity-project-template-picker";
 
 export type UnityProjectCreation = {
@@ -29,6 +30,23 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
   const [pickingFolder, setPickingFolder] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [progress, setProgress] = useState<PackageProgress | null>(null);
+  const activeRequest = useRef<string | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listenPackageProgress((event) => {
+      if (!disposed && event.scope === "create" && event.requestId === activeRequest.current) setProgress(event);
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else stop = unlisten;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      activeRequest.current = null;
+      stop?.();
+    };
+  }, []);
   const nameRef = useRef<HTMLInputElement>(null);
   const selectedTemplate = templates.find((template) => template.path === templatePath)
     ?? defaultUnityProjectTemplate(templates);
@@ -51,16 +69,21 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
 
   async function save() {
     if (submitting || pickingFolder || loading || !destination || !selectedTemplate) return;
+    const requestId = crypto.randomUUID();
+    activeRequest.current = requestId;
+    setProgress(null);
     setSubmitting(true);
     setError("");
     try {
-      const { projectPath } = await creation.create({ name: name.trim(), parentPath, templatePath: selectedTemplate.path });
-      creation.select(projectPath);
+      const { projectPath } = await creation.create({ name: name.trim(), parentPath, templatePath: selectedTemplate.path, requestId });
+      if (activeRequest.current === requestId) creation.select(projectPath);
     } catch (cause) {
       setError(cause instanceof ApiError && cause.code === "project_path_exists"
         ? t("project.creation.pathExists")
         : cause instanceof Error ? cause.message : String(cause));
     } finally {
+      activeRequest.current = null;
+      setProgress(null);
       setSubmitting(false);
     }
   }
@@ -122,6 +145,7 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
               </Button>
               {destination && <p className="select-text break-all text-xs text-muted-foreground">{t("project.creation.destination", { path: destination })}</p>}
             </div>
+            {progress && <PackageProgressBar progress={progress} />}
             {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
             <div className="flex justify-end">
               <Button type="submit" disabled={submitting || pickingFolder || loading || !destination || !selectedTemplate}>

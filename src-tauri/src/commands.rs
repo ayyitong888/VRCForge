@@ -538,12 +538,15 @@ pub(crate) struct DesktopRecycleProjectRequest {
     unregister_only: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DesktopCreateUnityProjectRequest {
     name: String,
     parent_path: String,
     template_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+    #[serde(skip_serializing)]
     timeout_ms: Option<u64>,
 }
 
@@ -2289,11 +2292,7 @@ pub async fn create_unity_project(
         backend_json_request_with_error_envelope(
             "POST",
             "/api/projects/create".to_string(),
-            Some(serde_json::json!({
-                "name": request.name,
-                "parentPath": request.parent_path,
-                "templatePath": request.template_path,
-            })),
+            Some(serde_json::json!(request)),
             request.timeout_ms.or(Some(300_000)),
         )
         .map(sanitize_webview_response)
@@ -2357,6 +2356,22 @@ pub async fn scan_project_index(
 #[cfg(test)]
 mod project_index_transport_tests {
     use super::{project_index_scan_body, DesktopProjectIndexScanRequest};
+
+    #[test]
+    fn package_progress_create_forwards_optional_request_id_without_transport_timeout() {
+        let base = serde_json::json!({"name":"Demo","parentPath":"parent","templatePath":"template"});
+        for id in [None, Some("create-123")] {
+            let mut expected = base.clone();
+            if let Some(id) = id {
+                expected["requestId"] = id.into();
+            }
+            let mut input = expected.clone();
+            input["timeoutMs"] = 5000.into();
+            let request: super::DesktopCreateUnityProjectRequest = serde_json::from_value(input).unwrap();
+            assert_eq!(request.timeout_ms, Some(5000));
+            assert_eq!(serde_json::json!(request), expected);
+        }
+    }
 
     #[test]
     fn omitted_max_files_stays_omitted_for_the_backend_default() {

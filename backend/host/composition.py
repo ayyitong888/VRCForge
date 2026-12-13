@@ -249,6 +249,7 @@ from avatar_tuning_workflow_service import (
     AvatarTuningWorkflowPorts,
     AvatarTuningWorkflowService,
 )
+from backend.workspace.package_progress import PackageTransfers
 from package_install_workflow_service import (
     PackageDetectionPorts,
     PackageDetectionService,
@@ -2167,6 +2168,7 @@ ADDON_INSPECTION = unity_inspection.AddonInspection(
     detect_package=PACKAGE_DETECTION.detect,
     emit_log=DASHBOARD_LOGS.emit_log,
 )
+PACKAGE_TRANSFERS = PackageTransfers(EVENT_BUS.broadcast_from_sync)
 PACKAGE_INSTALL_WORKFLOWS = PackageInstallWorkflowService(
     PackageInstallWorkflowPorts(
         selected_project_path=lambda: (
@@ -2181,6 +2183,7 @@ PACKAGE_INSTALL_WORKFLOWS = PackageInstallWorkflowService(
         redact_support=redaction.redact_sensitive,
         create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
         sdk_package_ids=VRCHAT_SDK_PACKAGE_IDS,
+        active_transfers=PACKAGE_TRANSFERS.read,
     )
 )
 VPM_PACKAGE_INSTALL_PREPARER = VpmPackageInstallPreparer(
@@ -2194,6 +2197,7 @@ VPM_PACKAGE_INSTALL_PREPARER = VpmPackageInstallPreparer(
         detect_package=PACKAGE_DETECTION.detect,
         process_environment=lambda: os.environ,
         run_probe_process=run_bounded_process,
+        turn_context=AGENT_GATEWAY.runtime_sessions.stream_context,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 )
@@ -2202,6 +2206,7 @@ VPM_PACKAGE_INSTALL_EXECUTOR = VpmPackageInstallExecutor(
         detect_package=PACKAGE_DETECTION.detect,
         process_environment=lambda: os.environ,
         run_install_process=run_bounded_process,
+        progress_for=PACKAGE_TRANSFERS.publisher,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 )

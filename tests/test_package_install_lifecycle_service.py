@@ -11,7 +11,8 @@ from typing import Any
 import pytest
 
 
-from backend.tools.contracts import AgentGatewayError
+from backend.tools.contracts import AgentGatewayError, AgentWriteHandler
+from backend.workspace.package_progress import PackageProgress, PackageTransfers, installer_diagnostics
 from bounded_process import BoundedProcessResult, run_bounded_process
 from package_install_workflow_service import (
     PackageDetectionPorts,
@@ -118,6 +119,7 @@ def _workflow(
     project: Path,
     manager: dict[str, Any],
     detection: PackageDetectionService,
+    **overrides,
 ) -> PackageInstallWorkflowService:
     return PackageInstallWorkflowService(
         PackageInstallWorkflowPorts(
@@ -130,6 +132,7 @@ def _workflow(
             read_compile_errors=lambda _params: {"ok": True, "errors": []},
             redact_support=lambda value: value,
             create_apply_request=lambda params, **_kwargs: params,
+            **overrides,
         )
     )
 
@@ -141,6 +144,7 @@ def _preparer(
     probe_calls: list[tuple[list[str], dict[str, Any]]],
     *,
     versions: list[Any] | None = None,
+    turn_context=dict,
 ) -> VpmPackageInstallPreparer:
     manager = {
         "name": "vrc-get",
@@ -180,6 +184,7 @@ def _preparer(
                 "UNRELATED_SECRET": "must-not-be-inherited",
             },
             run_probe_process=run_probe,
+            turn_context=turn_context,
             creationflags=64,
         )
     )
@@ -649,14 +654,29 @@ def test_approved_executor_owns_one_child_and_requires_exact_readback(
     cli = tmp_path / "vrc-get.exe"
     cli.write_bytes(b"fixed-cli")
     detection = _detection()
-    preparer = _preparer(project, cli, detection, [])
-    prepared, _preview = preparer.prepare(
+    owner = {"sessionId": "session-1", "clientTurnId": "turn-1", "private": "not-for-rendering"}
+    preparer = _preparer(project, cli, detection, [], turn_context=lambda: owner)
+    prepared, preview = preparer.prepare(
         {"projectPath": str(project), "packageId": "com.example.package"},
         None,
     )
+    assert preview["packageProgressOwner"] == {"sessionId": "session-1", "clientTurnId": "turn-1"}
+    owner.clear()  # The approval can be applied later, outside the originating turn.
+    events = []
+    transfers = PackageTransfers(lambda kind, state: events.append(state))
+    workflow = _workflow(project, {}, detection, active_transfers=transfers.read)
     install_calls: list[tuple[list[str], dict[str, Any]]] = []
 
     def run_install(argv: list[str], **kwargs: Any) -> BoundedProcessResult:
+        emit = kwargs["on_line"]
+        prefix = "[DEBUG vrc_get_vpm::environment::package_installer] "
+        emit("stderr", prefix + "using cache for com.example.package@1.2.3")
+        status = workflow.package_manager_status()["packageProgress"]
+        assert status["phase"] == "cached"
+        assert status["packages"] == ["com.example.package@1.2.3"]
+        assert "packageProgress" not in workflow.package_manager_status(project_path=str(tmp_path))
+        emit("stderr", prefix + "Extracting zip file for com.example.package@1.2.3")
+        emit("stderr", prefix + "Extracted zip file for com.example.package@1.2.3")
         install_calls.append((list(argv), dict(kwargs)))
         (project / "Packages" / "vpm-manifest.json").write_text(
             json.dumps(
@@ -678,6 +698,7 @@ def test_approved_executor_owns_one_child_and_requires_exact_readback(
             process_environment=lambda: {"TEMP": "C:/Temp", "SECRET": "no"},
             run_install_process=run_install,
             creationflags=128,
+            progress_for=transfers.publisher,
         )
     )
     handlers = PackageInstallApprovedWriteHandler(
@@ -685,9 +706,22 @@ def test_approved_executor_owns_one_child_and_requires_exact_readback(
         execute=executor.execute,
     )
 
-    result = handlers.execute(prepared)
+    from backend.host.gateway import AgentGateway
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    tool = "vrcforge_install_vpm_package"
+    result = gateway.approval_transactions._call_write_handler(
+        AgentWriteHandler(tool, "install", "medium", handlers.execute), tool, "approval-1",
+        None, prepared, "", {}, {}, {}, approval={"preview": preview},
+    )
 
     assert result["ok"] is True
+    assert result["packageProgress"]["phase"] == "done"
+    assert result["packageProgress"]["cached"] == ["com.example.package@1.2.3"]
+    assert "packageProgress" not in workflow.package_manager_status()
+    assert all(r["scope"] == "agent" and r["requestId"] == "approval-1" and r["sessionId"] == "session-1"
+               and r["clientTurnId"] == "turn-1" and "private" not in r for r in events)
+    assert [r["phase"] for r in events] == ["resolving", "cached", "extracting", "verifying", "done"]
     assert result["stdoutSummary"] == "installed"
     assert result["stderrSummary"] == "warning"
     assert len(install_calls) == 1
@@ -857,6 +891,8 @@ def test_timeout_after_child_start_is_unknown_and_recoverable(tmp_path: Path) ->
         None,
     )
 
+    transfers = PackageTransfers(lambda *_: None)
+
     def timeout(_argv: list[str], **kwargs: Any) -> BoundedProcessResult:
         kwargs["timeout_seconds"] = 0.2
         return run_bounded_process([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
@@ -866,6 +902,7 @@ def test_timeout_after_child_start_is_unknown_and_recoverable(tmp_path: Path) ->
             detect_package=detection.detect,
             process_environment=dict,
             run_install_process=timeout,
+            progress_for=transfers.publisher,
         )
     )
 
@@ -873,6 +910,8 @@ def test_timeout_after_child_start_is_unknown_and_recoverable(tmp_path: Path) ->
 
     assert result["ok"] is False
     assert "timed out" in result["error"]
+    assert result["packageProgress"]["phase"] == "failed"
+    assert transfers.read(project) is None
     assert result["processStarted"] is True
     assert result["mutationStarted"] is result["mutationApplied"] is None
     assert result["recovery"] == {
@@ -957,3 +996,36 @@ def test_semver_selection_matches_stable_and_exact_prerelease_policy() -> None:
     )
     with pytest.raises(RuntimeError, match="unavailable"):
         select_sealed_vpm_version(info, "1.9.0-beta.2", False)
+
+
+def test_package_progress_observes_only_install_plan_and_never_forwards_download_urls(tmp_path):
+    events = []
+    progress = PackageProgress()
+    progress.start(["com.example.fixture@1.0.0"], events.append)
+    progress.observe({"LOCALAPPDATA": str(tmp_path)})
+    for line in (
+        "You're installing the following packages:", "- com.example.fixture version 1.0.0",
+        "- com.example.dependency version 2.0.0", "You're adding to dependencies:",
+        "- com.example.other version 3.0.0",
+    ):
+        progress.on_line("stdout", line)
+    message = "[DEBUG vrc_get_vpm::environment::package_installer] Download started for https://example.test/opaque?token=private"
+    progress.on_line("stderr", message)
+    assert events[-1] == {"phase": "downloading", "packages": [], "completed": 0, "total": 2}
+    # A repository may use opaque URLs. Only a fresh, exact archive can identify the transfer.
+    cache = tmp_path / "VRChatCreatorCompanion/Repos/com.example.dependency"
+    cache.mkdir(parents=True)
+    (cache / "vrc-get-com.example.dependency-2.0.0.zip").write_bytes(b"download")
+    progress.on_tick()
+    assert events[-1]["packages"] == ["com.example.dependency@2.0.0"]
+    assert events[-1]["downloadedBytes"] == 8
+    progress.on_line("stderr", message.replace("Download started for", "finished downloading"))
+    prefix = "[DEBUG vrc_get_vpm::environment::package_installer] "
+    for package in ("com.example.dependency@2.0.0", "com.example.fixture@1.0.0"):
+        progress.on_line("stderr", prefix + "Extracting zip file for " + package)
+    progress.on_line("stderr", prefix + "Extracted zip file for com.example.fixture@1.0.0")
+    assert events[-1]["phase"] == "extracting" and events[-1]["completed"] == 1
+    assert events[-1]["packages"] == ["com.example.dependency@2.0.0"]
+    assert "private" not in str(events)
+    assert installer_diagnostics(message + "\nwarning", False) == "warning"
+    assert installer_diagnostics("private\nwarning", True) == "warning"

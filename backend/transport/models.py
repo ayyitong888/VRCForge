@@ -9,6 +9,7 @@ class DesktopCreateProjectRequest(BaseModel):
     name: str
     parentPath: str
     templatePath: str
+    requestId: str | None = Field(default=None, max_length=120, pattern=r"^[A-Za-z0-9._-]+$")
 
 
 class DesktopRegisterProjectManagersRequest(BaseModel):
