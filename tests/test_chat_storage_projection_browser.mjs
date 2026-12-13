@@ -12,14 +12,30 @@ const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: 'tsx', 
 import React from 'react';import {createRoot} from 'react-dom/client';
 import i18n from 'i18next';import {initReactI18next} from 'react-i18next';
 import {useChatSessions} from './src/hooks/use-chat-sessions';
+import {useRendererRecovery} from './src/hooks/use-renderer-recovery';
+import {useRuntimeTurnActivity} from './src/hooks/use-runtime-turn-activity';
+import {useRuntimeTurnContinuationDelivery} from './src/hooks/use-runtime-turn-continuation';
 await i18n.use(initReactI18next).init({lng:'en',resources:{en:{translation:{}}}});
 const noop=()=>{};const paths=[];const initial={chats:[],activeChatId:'chat'};
 function Fixture(){const s=useChatSessions({endpoint:location.origin,activeView:'chat',runtimeConnected:true,
 projectPrefsReady:true,projectPaths:paths,customProjectPaths:paths,activeProjectPath:'',setActiveProjectPath:noop,
 setActiveView:noop,setError:noop,expandProjectGroup:noop,initialChatState:initial});
-window.sessions=s;return <pre>{JSON.stringify({chats:s.chats,blocked:s.chatPersistenceBlocked})}</pre>}
+const recovery=useRendererRecovery({endpoint:location.origin,ready:s.chatStorageReady,catalog:s.sidebarChats,loadChat:s.loadChatOwner,runs:paths});
+const deliver=useRuntimeTurnContinuationDelivery({endpoint:location.origin,chats:s.chats,catalogChats:s.sidebarChats,
+  appendToChat:s.appendToChat,updateChat:s.updateChat,loadChat:s.loadChatOwner,chatStorageReady:s.chatStorageReady});
+useRuntimeTurnActivity({endpoint:location.origin,runtimeConnected:true,chats:s.chats,runs:recovery.runs,
+  updateChat:s.updateChat,deliver,recovery:recovery.recovery,historyOwnsBackfill:true});
+window.deliver=deliver;window.sessions=s;return <>{recovery.notice}<pre>{JSON.stringify({chats:s.chats,blocked:s.chatPersistenceBlocked})}</pre></>}
 createRoot(document.getElementById('root')).render(<Fixture/>);
-` }, bundle: true, write: false, format: 'esm', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"test"' } });
+ ` }, bundle: true, write: false, format: 'esm', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"test"' },
+ plugins: [{name:'recovery-marker',setup(builder){
+   builder.onResolve({filter:/^@tauri-apps\/api\/core$/},args=>args.importer.endsWith('use-renderer-recovery.tsx')
+     ? {path:'marker',namespace:'recovery'}:undefined);
+   builder.onLoad({filter:/.*/,namespace:'recovery'},()=>({contents:`
+     export const isTauri=()=>true;
+     export const invoke=async command=>command==='take_renderer_recovery' && location.search==='?recover';
+   `}));
+ }}] });
 let chats = [{id:'chat',sessionId:'session',title:'initial',projectPath:'',projectType:'general',revision:0,
 createdAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z',opaqueExtension:{keep:'raw'},items:[{id:'u1',type:'user',text:'initial'},
 {id:'a0',type:'agent',response:{plan:{reply:'restored'},contextUsage:{exact:true,inputTokens:5,totalTokens:10}}}]}];
@@ -155,5 +171,106 @@ try{
   assert.match(missingShapeAck,/omitted chat metadata shape/,'a digest ACK without persisted shape must not be accepted');
   assert.equal(await page3.evaluate(()=>window.sessions.getChatById('chat').title),'missing-shape-ack');
   await page3.close();
+  const run={sessionId:'background',clientTurnId:'foreground:subagent:resume',turnId:'accepted',status:'completed',projectRoot:'A',
+    parentClientTurnId:'foreground',parentTurnId:'parked-turn',continuationSource:'sub_agent_finished'};
+  const prior=[
+    {id:'first',type:'user',text:'Begin'},
+    {id:'first-reply',type:'agent',response:{plan:{reply:'Ready',nextStep:'done'}}},
+    {id:'input',type:'user',clientTurnId:run.parentClientTurnId,text:'Continue'},
+    {id:'notice-1',type:'timeline_event',event:{id:'one',kind:'subagent',sequence:0,payload:{}}},
+    {id:'notice-2',type:'timeline_event',event:{id:'two',kind:'subagent',sequence:1,payload:{}}},
+    {id:'parked',type:'agent',response:{sessionId:run.sessionId,turnId:run.parentTurnId,
+      clientTurnId:run.parentClientTurnId,status:'parked',plan:{reply:'Waiting',nextStep:'waiting_for_tool'}}},
+    {id:'notice-3',type:'timeline_event',event:{id:'three',kind:'subagent',sequence:2,payload:{}}},
+  ];
+  chats.push({id:'background-chat',sessionId:run.sessionId,projectPath:'A',projectType:'unity',title:'Background',
+    items:prior,revision:0});
+  const recovered=await browser.newPage();
+  const events=Array.from({length:73},(_,sequence)=>({id:'read-'+sequence,sequence,
+    timestamp:new Date(1792972800000+sequence*1000).toISOString(),
+    kind:sequence===26?'assistant':(sequence-(sequence>26?1:0))%2?'tool_result':'tool_call',
+    payload:sequence===26?{phase:'commentary',summary:'Working'}:{actionId:'read-'+sequence}}));
+  await recovered.route('**/api/app/agent/**',route=>{
+    const url=new URL(route.request().url());
+    assert.equal(route.request().method(),'GET');
+    if(url.pathname.endsWith('/runs'))return route.fulfill({json:{ok:true,runs:[run]}});
+    assert.equal(url.searchParams.get('clientTurnId'),run.clientTurnId);
+    if(url.pathname.endsWith('/timeline'))return route.fulfill({json:{ok:true,run,events,nextSequence:73,hasMore:false}});
+    assert.ok(url.pathname.endsWith('/session/background'));
+    return route.fulfill({json:{ok:true,...run,response:{...run,ok:true,plan:{reply:'Recovered',nextStep:'done'}}}});
+  });
+  const savedResponse=recovered.waitForResponse(response=>response.request().method()==='POST'
+    && response.url().includes('/api/app/chats') && response.request().postDataJSON()?.chatId==='background-chat',{timeout:5000});
+  await recovered.goto(origin+'/?recover');
+  await recovered.waitForFunction(()=>document.querySelector('[role=status]')?.textContent.includes('rendererRecovery.restored'),null,{timeout:5000});
+  assert.ok((await savedResponse).ok());
+  const saved=chats.find(chat=>chat.id==='background-chat').items;
+  assert.deepEqual(saved.slice(0,-1),prior);
+  assert.equal(saved.at(-1).response.plan.reply,'Recovered');
+  assert.equal(saved.at(-1).response.clientTurnId,run.clientTurnId);
+  assert.equal(saved.at(-1).response.parentTurnId,run.parentTurnId);
+  assert.deepEqual(saved.at(-1).timeline.map(event=>event.id),events.map(event=>event.id));
+  assert.equal(receivedPatches.at(-1).chatId,'background-chat');
+  await recovered.close();
+  console.log('PASS renderer recovery: seven prior rows, parked parent, independent continuation saved via normal patch with 73 events and final reply');
+  const blocked={...run,status:'blocked',nextStep:'planner_failed'};
+  const ledger=Array.from({length:126},(_,sequence)=>({
+    id:'event-'+sequence,sequence,timestamp:new Date(1792972800000+sequence*1000).toISOString(),
+    kind:[26,110,119].includes(sequence)?'assistant':sequence%2?'tool_call':'tool_result',
+    payload:[26,110,119].includes(sequence)?{phase:'commentary',summary:'Working'}:{actionId:'action-'+sequence},
+  }));
+  const tail={schema:'vrcforge.runtime_turn_event.v1',displayTurn:true,timelineTruncated:true,
+    sessionId:run.sessionId,turnId:run.turnId,clientTurnId:run.clientTurnId,parentTurnId:run.parentTurnId,
+    parentClientTurnId:run.parentClientTurnId,continuationSource:run.continuationSource,
+    plan:{reply:'',nextStep:'planner_failed'},timeline:ledger.slice(-24)};
+  for(const mode of ['late','stored','silent']){
+    const owner=chats.find(chat=>chat.id==='background-chat');
+    owner.items=structuredClone(prior);
+    if(mode==='stored'){
+      const {timeline,...response}=tail;
+      owner.items.push({id:'stored-tail',type:'agent',response,timeline});
+    }
+    const tab=await browser.newPage();
+    await tab.clock.install();
+    const cursors=[];
+    await tab.route('**/api/app/agent/**',async route=>{
+      const url=new URL(route.request().url());
+      assert.equal(route.request().method(),'GET');
+      if(url.pathname.endsWith('/runs')){
+        const others=Array.from({length:15},(_,i)=>({...run,projectRoot:'other',sessionId:'other-'+i}));
+        const runs=[...others,mode==='silent'?{...run,status:'running'}:blocked];
+        return route.fulfill({json:{ok:true,runs:runs.slice(0,Number(url.searchParams.get('limit')))}});
+      }
+      assert.equal(url.searchParams.get('clientTurnId'),run.clientTurnId);
+      if(url.pathname.endsWith('/timeline')){
+        const start=Number(url.searchParams.get('afterSequence'));
+        cursors.push(start);
+        const live=mode==='silent'&&start===0;
+        const nextSequence=live?72:126;
+        return route.fulfill({json:{ok:true,run:live?{...run,status:'running'}:blocked,
+          events:ledger.slice(start,nextSequence),nextSequence,hasMore:false}});
+      }
+      if(mode==='late')await tab.evaluate(event=>{window.deliver(event);window.deliver(event)},tail);
+      return route.fulfill({json:{...run,ok:true,response:tail}});
+    });
+    await tab.goto(origin+'/?recover');
+    if(mode==='silent'){
+      await tab.getByRole('status').filter({hasText:'rendererRecovery.live'}).waitFor({timeout:4000});
+      await tab.clock.fastForward(15000);
+    }
+    await tab.getByRole('status').filter({hasText:'rendererRecovery.restored'}).waitFor({timeout:4000});
+    await tab.evaluate(()=>window.sessions.persistChatsNow('background-chat'));
+    const items=chats.find(chat=>chat.id==='background-chat').items;
+    assert.deepEqual(items.slice(0,-1),prior);
+    const last=items.at(-1);
+    assert.deepEqual(last.timeline.map(event=>event.id),ledger.map(event=>event.id));
+    assert.equal(last.response.status,'blocked');
+    assert.equal(last.response.plan.nextStep,'planner_failed');
+    assert.equal(last.response.plan.reply,'');
+    assert.notEqual(last.response.timelineTruncated,true);
+    assert.deepEqual(cursors,mode==='silent'?[0,72]:[0]);
+    await tab.close();
+  }
+  console.log('PASS renderer recovery: late duplicate, stored tail and silent background completion all retain 126 events and blocked status');
   console.log('PASS versioned storage projection: own echo, completed reply save, no loop, hidden remote conflict');
 }finally{await browser?.close();server.closeAllConnections();await new Promise(done=>server.close(done));}

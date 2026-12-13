@@ -1,4 +1,12 @@
 {
+  "rendererRecovery": {
+    "crash": "剛才介面當機，已自動重新載入。",
+    "checking": "正在從背景執行記錄補回聊天。",
+    "live": "已補回目前進度，背景工作仍在執行。",
+    "restored": "已補回找到的回合記錄。",
+    "partial": "部分聊天記錄無法補回，訊息可能不完整。",
+    "unknown": "近期執行記錄中沒有可確認的缺失回合，聊天可能不完整。"
+  },
   "startupSplash": {
     "workspaceUnavailable": "VRCForge 無法顯示工作區",
     "workspaceRecovery": "請重試。若仍無法開啟，請從系統匣結束 VRCForge 後重新啟動。",

@@ -1,7 +1,11 @@
-use tauri::WebviewWindow;
+use crate::renderer_recovery::RendererRecovery;
+use std::{sync::Mutex, time::Instant};
+use tauri::{Manager, WebviewWindow};
+use webview2_com::ProcessFailedEventHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Settings3,
     ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2Settings6, COREWEBVIEW2_COLOR,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
 };
 use windows_core::Interface;
 use windows_sys::Win32::{
@@ -32,10 +36,32 @@ pub fn configure(window: &WebviewWindow, background: (u8, u8, u8)) -> tauri::Res
             unsafe { drop(Box::from_raw(state)) };
         }
     }
+    let app = window.app_handle().clone();
     window.with_webview(move |webview| {
         let result = (|| unsafe {
             let controller = webview.controller();
-            let settings = controller.CoreWebView2()?.Settings()?;
+            let core = controller.CoreWebView2()?;
+            // The main controller owns this subscription until Wry closes it.
+            // Never capture the COM sender in its own handler.
+            let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
+                let (Some(sender), Some(args)) = (sender, args) else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    return Ok(());
+                }
+                let automatic = app.state::<Mutex<RendererRecovery>>()
+                    .lock().unwrap_or_else(|e| e.into_inner()).record_exit(Instant::now());
+                if !automatic || sender.Reload().is_err() {
+                    prompt_renderer_retry(app.clone());
+                }
+                Ok(())
+            }));
+            let mut token = 0;
+            if let Err(error) = core.add_ProcessFailed(&handler, &mut token) {
+                eprintln!("Could not register WebView2 renderer recovery: {error}");
+            }
+            let settings = core.Settings()?;
             settings.SetIsBuiltInErrorPageEnabled(false)?;
             update_background_color(&controller, background.0, background.1, background.2)?;
             settings.SetIsStatusBarEnabled(false)?;
@@ -64,6 +90,24 @@ pub fn configure(window: &WebviewWindow, background: (u8, u8, u8)) -> tauri::Res
             eprintln!("Could not configure WebView2 browser controls: {error}");
         }
     })
+}
+
+fn prompt_renderer_retry(app: tauri::AppHandle) {
+    // Avoid a nested modal message loop inside the WebView2 callback.
+    tauri::async_runtime::spawn_blocking(move || {
+        let retry = rfd::MessageDialog::new()
+            .set_title("VRCForge")
+            .set_description("界面崩溃，自动恢复已暂停。要重新加载界面吗？后台任务将继续运行。")
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show();
+        if retry == rfd::MessageDialogResult::Yes {
+            if let Some(window) = app.get_webview_window("main") {
+                if let Err(error) = window.reload() {
+                    eprintln!("Could not reload the main WebView: {error}");
+                }
+            }
+        }
+    });
 }
 
 pub fn set_default_background_color(

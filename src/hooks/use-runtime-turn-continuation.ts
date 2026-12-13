@@ -727,7 +727,9 @@ export function useRuntimeTurnContinuationDelivery({
       const elapsedSeconds = elapsedSecondsFromTimeline(response.timeline);
       const completedAt = event.completedAt;
       const externalStream = ownerChat.items.find((item) => continuationMatchesStream(event, item));
-      if (externalStream && updateChatRef.current) {
+      const earlierInput = event.clientTurnId && ownerChat.items.some((item, index) =>
+        index < ownerChat.items.length - 1 && item.type === "user" && item.clientTurnId === event.clientTurnId);
+      if ((externalStream || earlierInput) && updateChatRef.current) {
         updateChatRef.current(ownerChat.id, (chat) => {
           chat = coalesceRuntimeTurnStreams(chat, event.clientTurnId!);
           const stream = chat.items.find((item) => continuationMatchesStream(event, item));
@@ -738,7 +740,12 @@ export function useRuntimeTurnContinuationDelivery({
             ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
             ...(completedAt ? { completedAt } : {}),
           };
-          return { ...chat, items: stream ? chat.items.map(item => item === stream ? receipt : item) : [...chat.items, receipt] };
+          if (stream) return { ...chat, items: chat.items.map(item => item === stream ? receipt : item) };
+          const input = chat.items.findIndex(item => item.type === "user" && item.clientTurnId === event.clientTurnId);
+          if (input < 0) return chat;
+          const items = chat.items.slice();
+          items.splice(input + 1, 0, receipt);
+          return { ...chat, items };
         });
         return finish();
       }

@@ -1,4 +1,5 @@
 import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/live-chat-turn";
+import { normalizeProjectPathKey } from "../lib/project-path";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { AgentRuntimeResponse, AgentRuntimeRun, AgentTurnResponseRecovery, RuntimeTurnLineage } from "../lib/api/types";
 import { runtimeParentOwner, runtimeTurnLineage } from "../lib/runtime-turn-lineage";
@@ -12,11 +13,12 @@ import { type RuntimeTurnEvent } from "./use-runtime-turn-continuation";
 import { coalesceRuntimeTurnStreams, isExternalRuntimeStream, markRuntimeStreamStopping, RUNTIME_ACTIVITY_STREAM_PREFIX } from "../lib/runtime-stream-owner";
 import { isActiveRuntimeRunStatus, isInterruptedRuntimeTurn, isWaitingForSubAgent, matchesParentTurn } from "../lib/runtime-run-status";
 
-type Identity = RuntimeTurnLineage & { sessionId: string; clientTurnId: string; turnId?: string };
+type Identity = RuntimeTurnLineage & { sessionId: string; clientTurnId: string; turnId?: string; projectRoot?: string };
 type UpdateChat = (chatId: string, updater: (chat: ChatThread) => ChatThread) => boolean;
 type Activity = Identity & {
   chatId: string; nextSequence: number; stamp: string; controller: AbortController; reading: boolean;
   caughtUp: boolean; timelineBackfill?: boolean; receiptRecovered?: boolean; timer?: number;
+  pendingTimeline?: ChatTimelineEvent[];
 };
 
 function identityKey(identity: Identity): string {
@@ -24,10 +26,10 @@ function identityKey(identity: Identity): string {
 }
 
 function runIdentity(run: AgentRuntimeRun): Identity {
-  return { ...runtimeTurnLineage(run), sessionId: (run.sessionId || "").trim(), clientTurnId: (run.clientTurnId || "").trim(), turnId: run.turnId?.trim() || undefined };
+  return { ...runtimeTurnLineage(run), projectRoot: run.projectRoot, sessionId: (run.sessionId || "").trim(), clientTurnId: (run.clientTurnId || "").trim(), turnId: run.turnId?.trim() || undefined };
 }
 
-function newestRunsByClientTurn(runs: AgentRuntimeRun[]): Map<string, AgentRuntimeRun> {
+export function newestRunsByClientTurn(runs: AgentRuntimeRun[]): Map<string, AgentRuntimeRun> {
   const latest = new Map<string, AgentRuntimeRun>();
   for (const run of runs) {
     const identity = runIdentity(run);
@@ -65,7 +67,8 @@ function responseMatchesIdentity(response: AgentRuntimeResponse, identity: Ident
 /** A duplicated session is ambiguous unless the exact CID identifies one owner. */
 export function runtimeActivityOwner(chats: ChatThread[], identity: Identity): ChatThread | undefined {
   if (!identity.sessionId || !identity.clientTurnId) return undefined;
-  const candidates = chats.filter((chat) => chat.sessionId === identity.sessionId);
+  const candidates = chats.filter((chat) => chat.sessionId === identity.sessionId
+    && (!identity.projectRoot || normalizeProjectPathKey(chat.projectPath) === normalizeProjectPathKey(identity.projectRoot)));
   if (candidates.length === 1) return candidates[0];
   const exact = candidates.filter((chat) => chat.items.some((item) =>
     ((item.type === "user" || item.type === "streaming") && (item.clientTurnId === identity.clientTurnId
@@ -304,6 +307,10 @@ type Params = {
   deliver: (event: unknown) => boolean;
   recoverySignal?: unknown;
   historyOwnsBackfill?: boolean;
+  recovery?: {
+    includes: (run: AgentRuntimeRun) => boolean;
+    report: (run: AgentRuntimeRun, result: "live" | "restored" | "partial") => void;
+  };
 };
 
 /** Attach to app-owned runs started elsewhere, then fetch only missing public events. */
@@ -328,15 +335,33 @@ export function useRuntimeTurnActivity(params: Params) {
     try {
       // Yield after a bounded page batch; a long run never blocks the UI thread.
       for (let pageIndex = 0; pageIndex < 8 && valid(); pageIndex += 1) {
-        const page: AgentRunTimelinePage = await fetchAgentRunTimeline(endpoint, activity.sessionId, activity.clientTurnId, activity.nextSequence, activity.controller.signal);
-        if (!valid() || !page.ok || !page.run || page.run.sessionId !== activity.sessionId
-          || page.run.clientTurnId !== activity.clientTurnId || (activity.turnId && page.run.turnId !== activity.turnId)) return;
+        const page: AgentRunTimelinePage = await fetchAgentRunTimeline(endpoint, activity.sessionId, activity.clientTurnId,
+          activity.nextSequence, activity.controller.signal, undefined, activity.turnId);
+        if (!valid()) return;
+        if (!page.ok || !page.run || page.run.sessionId !== activity.sessionId
+          || page.run.clientTurnId !== activity.clientTurnId || (activity.turnId && page.run.turnId !== activity.turnId)
+          || (page.run.projectRoot && runtimeActivityOwner(latest.current.chats, runIdentity(page.run))?.id !== activity.chatId)) {
+          latest.current.recovery?.report(activity, "partial");
+          return;
+        }
         if (!Number.isInteger(page.nextSequence) || page.nextSequence < activity.nextSequence
-          || (page.hasMore && page.nextSequence === activity.nextSequence)) return;
+          || (page.hasMore && page.nextSequence === activity.nextSequence)) {
+          latest.current.recovery?.report(activity, "partial");
+          return;
+        }
         activity.turnId = page.run.turnId;
         activity.nextSequence = page.nextSequence;
         const terminal = !isActiveRuntimeRunStatus(page.run.status);
-        latest.current.updateChat(activity.chatId, chat => applyRuntimeActivityPage(chat, activity, page.events, terminal && !page.hasMore));
+        // A renderer reload can leave only the user row. Hold these pages until
+        // the exact receipt arrives, without displaying a finished run as live.
+        const current = latest.current.getChatById?.(activity.chatId) || runtimeActivityOwner(latest.current.chats, activity);
+        if (terminal && current && !activeTurn(current.items, activity.clientTurnId) && !hasReply(current, activity)) {
+          (activity.pendingTimeline ??= []).push(...page.events);
+        } else {
+          const events = activity.pendingTimeline ? [...activity.pendingTimeline, ...page.events] : page.events;
+          latest.current.updateChat(activity.chatId, chat => applyRuntimeActivityPage(chat, activity, events, terminal && !page.hasMore));
+          activity.pendingTimeline = undefined;
+        }
         if (!page.hasMore) {
           activity.caughtUp = true;
           const owner = runtimeActivityOwner(latest.current.chats, activity);
@@ -346,11 +371,30 @@ export function useRuntimeTurnActivity(params: Params) {
             const event = runtimeEventFromExactResponse(state, activity);
             if (event && latest.current.deliver(event)) activity.receiptRecovered = true;
           }
+          const settled = activity.receiptRecovered || (owner && hasAuthoritativeReply(owner, activity));
+          if (settled && terminal) {
+            // A continuation can win delivery while the HTTP receipt is in
+            // flight. Merge into the actual stored winner, even for duplicate delivery.
+            const status = page.run.status;
+            const pending = activity.pendingTimeline || [];
+            latest.current.updateChat(activity.chatId, chat => {
+              if (chat.sessionId !== activity.sessionId) return chat;
+              const receipt = chat.items.find(item => item.type === "agent" && responseMatchesIdentity(item.response, activity));
+              if (receipt?.type !== "agent" || (!pending.length && !receipt.response.timelineTruncated
+                && (receipt.response.status || !status))) return chat;
+              const merged = mergeTruncatedRuntimeTimeline(receipt, pending, true);
+              if (!merged.response.status && status) merged.response.status = status;
+              return { ...chat, items: chat.items.map(item => item === receipt ? merged : item) };
+            });
+            activity.pendingTimeline = undefined;
+          }
+          latest.current.recovery?.report(activity, settled ? "restored" : terminal ? "partial" : "live");
           return;
         }
       }
       if (valid()) activity.timer = window.setTimeout(() => { activity.timer = undefined; void read(activity); }, 0);
     } catch {
+      if (valid()) latest.current.recovery?.report(activity, "partial");
       // The next runtime snapshot or explicit reconnect retries from this cursor.
     } finally {
       activity.reading = false;
@@ -369,9 +413,12 @@ export function useRuntimeTurnActivity(params: Params) {
     if (stream && !isExternalRuntimeStream(stream)) return;
     const key = identityKey(identity);
     const generation = generationKey(identity);
-    if (finished.current.has(generation)) return;
     const truncatedTimeline = Boolean(truncatedTimelineReceipt(owner, identity));
-    const incompleteTimeline = truncatedTimeline && !latest.current.historyOwnsBackfill;
+    const incompleteTimeline = truncatedTimeline && (!latest.current.historyOwnsBackfill || latest.current.recovery?.includes(identity));
+    if (finished.current.has(generation) && !incompleteTimeline) {
+      latest.current.recovery?.report(identity, "restored");
+      return;
+    }
     const questionTimeline = !truncatedTimeline && needsQuestionTimelineReadback(owner, identity);
     let activity = activities.current.get(key);
     if (!activity) {
@@ -379,6 +426,7 @@ export function useRuntimeTurnActivity(params: Params) {
       // reload. Existing in-flight history readers still finish their catch-up.
       if (hasAuthoritativeReply(owner, identity) && !incompleteTimeline && !questionTimeline) {
         finished.current.add(generation);
+        latest.current.recovery?.report(identity, "restored");
         return;
       }
       const knownTurn = owner.items.some((item) => item.type === "user"
@@ -418,11 +466,16 @@ export function useRuntimeTurnActivity(params: Params) {
       const settled = owner && (activity.receiptRecovered || hasAuthoritativeReply(owner, activity));
       if (superseded || !owner || owner.id !== activity.chatId
         || (settled && activity.caughtUp && !activity.reading
-          && (params.historyOwnsBackfill || !truncatedTimelineReceipt(owner, activity)))) {
+          && ((params.historyOwnsBackfill && !params.recovery?.includes(activity)) || !truncatedTimelineReceipt(owner, activity)))) {
         activity.controller.abort();
         if (activity.timer !== undefined) window.clearTimeout(activity.timer);
         activities.current.delete(key);
-        if (settled) finished.current.add(generationKey(activity));
+        if (settled && !superseded && owner.id === activity.chatId) {
+          const pending = activity.pendingTimeline;
+          if (pending?.length) params.updateChat(owner.id, chat => applyRuntimeActivityPage(chat, activity, pending, true));
+          finished.current.add(generationKey(activity));
+          latest.current.recovery?.report(activity, "restored");
+        }
         if (superseded) params.updateChat(activity.chatId, (chat) => {
           if (chat.sessionId !== activity.sessionId) return chat;
           const items = chat.items.filter((item) => item.type !== "streaming"
@@ -448,6 +501,19 @@ export function useRuntimeTurnActivity(params: Params) {
       }
     }
   }, [params.chats, newestRuns, params.runtimeConnected, params.endpoint, params.updateChat, params.historyOwnsBackfill, observe]);
+
+  const recovering = Boolean(params.recovery);
+  useEffect(() => {
+    if (!params.runtimeConnected || !recovering) return;
+    // Workspace snapshots follow the selected chat. An unopened recovered
+    // turn must still catch up when its terminal notification never arrives.
+    const timer = window.setInterval(() => {
+      for (const activity of activities.current.values()) {
+        if (latest.current.recovery?.includes(activity)) void read(activity);
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [params.runtimeConnected, recovering, read]);
 
   useEffect(() => {
     if (params.runtimeConnected) for (const activity of activities.current.values()) void read(activity);

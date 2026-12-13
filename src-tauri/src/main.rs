@@ -34,6 +34,7 @@ mod chatgpt_oauth;
 mod commands;
 mod event_bridge;
 mod focused_webview_edit;
+mod renderer_recovery;
 #[cfg(windows)]
 mod restart_manager_windows;
 mod sanitize;
@@ -107,6 +108,11 @@ fn take_pending_vsk_paths(state: State<'_, PendingVskPaths>) -> Vec<String> {
     state.take()
 }
 
+#[tauri::command]
+fn take_renderer_recovery(state: State<'_, Mutex<renderer_recovery::RendererRecovery>>) -> bool {
+    state.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 fn allow_main_webview_navigation(url: &tauri::Url) -> bool {
     match (url.scheme(), url.host_str(), url.port()) {
         ("http" | "https", Some("tauri.localhost"), None) | ("tauri", Some("localhost"), None) => true,
@@ -147,6 +153,7 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .manage(backend_state)
+        .manage(Mutex::new(renderer_recovery::RendererRecovery::default()))
         .manage(vsk_paths)
         .manage(ChatStorageLog::default())
         .setup(|app| {
@@ -238,6 +245,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             focused_webview_edit::edit_focused_webview,
             take_pending_vsk_paths,
+            take_renderer_recovery,
             acknowledge_sub_agent_handoff,
             acknowledge_agent_goal_background_state,
             abort_chat_attachment_upload,
