@@ -523,24 +523,24 @@ def quote_tool_history_without_reasoning(messages: list[dict[str, Any]]) -> list
             projected.append({"role": "system", "content": NATIVE_RUNTIME_CONTEXT_PREFIX
                               + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))})
             events.clear()
+            call_ids.clear()
 
     for item in messages:
-        calls = item.get("tool_calls") or []
-        if item["role"] == "assistant" and calls:
+        if item["role"] == "tool" and item.get("tool_call_id") in call_ids:
+            call_ids.remove(item["tool_call_id"])
+            events.append(item)
+            continue
+        flush()
+        if item["role"] == "assistant" and (calls := item.get("tool_calls")):
             has_reasoning = (
                 bool(item.get("reasoning_content"))
                 or any(part.get("type") == "reasoning" and part.get("content") for part in item.get("responses_output", []))
                 or any(part.get("type") in {"thinking", "redacted_thinking"} for part in item.get("anthropic_content", []))
             )
             if not has_reasoning:
-                call_ids.update(call["id"] for call in calls)
+                call_ids = {call["id"] for call in calls}
                 events.append({key: item[key] for key in ("role", "content", "tool_calls") if key in item})
                 continue
-        if item["role"] == "tool" and item.get("tool_call_id") in call_ids:
-            call_ids.remove(item["tool_call_id"])
-            events.append(item)
-            continue
-        flush()
         projected.append(item)
     flush()
     return projected

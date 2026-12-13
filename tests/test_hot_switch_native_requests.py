@@ -3,6 +3,7 @@ from backend.providers.turn_model import RuntimePlannerProviderTurnBinding
 from backend.context import instructions as context_instructions
 from dataclasses import replace
 import json
+import pytest
 
 from backend.host import composition as host
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_model_history
@@ -137,6 +138,48 @@ def test_deepseek_thinking_receives_unsigned_calls_as_quoted_history_but_replays
     assert "private foreign" not in str(quoted_foreign) and "owned trace" in str(own)
     planner.turn_scope._metadata.set(replace(metadata, thinking_level="none"))
     assert context_instructions.project_provider_history(planner.turn_scope.metadata, history) == native_model_history(history, provider_route="dest")
+
+
+@pytest.mark.parametrize("source", ["switched", "missing", "native"])
+def test_deepseek_quoted_history_appends_one_record_per_assistant_batch(source):
+    from backend.agent.contracts import PlannerTurnMetadata
+    from tests.test_deepseek_native_transport import MESSAGE, TOOLS, encoded, make_adapter
+
+    metadata = PlannerTurnMetadata(provider="deepseek", provider_route="dest", thinking_level="high")
+    adapter, payloads, _ = make_adapter([[MESSAGE] for _ in range(4)])
+    history = [{"role": "user", "content": "Inspect the entries."}]
+
+    def send():
+        projected = context_instructions.project_provider_history(metadata, history)
+        adapter.send_native_request(model="deepseek-flash", messages=projected, tools=TOOLS, reasoning_effort="high")
+        return payloads[-1]["input"]
+
+    previous = send()
+    for ids in (("a",), ("b", "c"), ("d",)):
+        calls = [{"id": key, "type": "function", "function": {"name": "call_tool", "arguments": "{}"}} for key in ids]
+        assistant = {"role": "assistant", "content": "", "tool_calls": calls}
+        saved = {**assistant, "providerRoute": "other" if source == "switched" else "dest"}
+        if source != "missing":
+            saved["responses_output"] = [
+                {"type": "reasoning", "id": "rs_" + ids[0], "summary": [],
+                 "content": [{"type": "reasoning_text", "text": "private trace " + ids[0]}]},
+                *({"type": "function_call", "call_id": c["id"], **c["function"]} for c in calls),
+            ]
+        # Parallel calls may complete in a different order. Keep each receipt bound to its ID.
+        results = [{"role": "tool", "tool_call_id": key, "content": f"result {key}"} for key in reversed(ids)]
+        history.extend([saved, *results])
+        wire = send()
+        assert encoded(wire[:len(previous)]) == encoded(previous)
+        added = wire[len(previous):]
+        if source == "native":
+            assert added[:1 + len(ids)] == saved["responses_output"]
+            assert [row["call_id"] for row in added[1 + len(ids):]] == list(reversed(ids))
+        else:
+            quoted, = added
+            assert "private trace" not in str(wire)
+            payload = json.loads(quoted["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX))
+            assert payload["priorToolEvents"] == [assistant, *results]
+        previous = wire
 
 
 def test_three_physical_requests_switch_protocols_between_two_tool_receipts(tmp_path, monkeypatch):
