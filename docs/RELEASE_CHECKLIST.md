@@ -47,6 +47,9 @@ Before publishing a release package:
       filesystem-interception or adversarial-bypass scope expansion.
 * [ ] Run `python scripts/release_gate.py --targeted --base-ref <release-base>`
       to check backend growth limits, import boundaries and packaging registration.
+* [ ] For the first strict build after the next release push, omit `-LegacyChatSnapshot`
+      and supply no private chat snapshot. Confirm the packaged backend passes the chat
+      save replay with the repository's self-contained fixture and the strict build succeeds.
 * [ ] Confirm the user slash list contains only the approved Agent-generic
       commands (`/compact`, `/goal`, `/memory`, `/delegate`, `/handoff`, plus
       Developer-only `/desktop` when enabled); domain skills remain Agent-owned.
