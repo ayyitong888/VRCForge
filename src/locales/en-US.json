@@ -942,6 +942,8 @@
       "compactingContext": "Organizing context. The conversation will continue when ready.",
       "thinking": "Thinking",
       "reconnecting": "Reconnecting {{attempt}}/{{max}}",
+      "emptyResponse": "The model returned an empty response.",
+      "retryEmptyResponse": "The model returned an empty response. Retrying once.",
       "reconnectingDetail": "Still waiting for a reply.",
       "reconnectingRetry": "The connection didn’t recover. Check your internet connection before sending another message.",
       "waitingForModelProgress": "Still waiting for a model response",

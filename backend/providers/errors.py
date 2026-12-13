@@ -110,17 +110,23 @@ def credit_exhausted(exc: Exception) -> bool:
     return False
 
 
+def select_retry_headers(headers: object) -> dict[str, str]:
+    if not isinstance(headers, Mapping):
+        return {}
+    names = {"x-retry-metadata", "x-no-more-retry", "x-should-retry", "retry-after"}
+    return {name.lower(): str(value).strip() for name, value in headers.items()
+            if isinstance(name, str) and name.lower() in names}
+
+
 def retry_headers(exc: Exception) -> dict[str, str]:
     source = transport_error(exc)
     body = response_body(exc)
     result = {}
-    for headers in (error_fields(body).get("headers"),
+    for headers in (getattr(exc.__cause__, "retry_headers", None), getattr(exc, "retry_headers", None),
+                    error_fields(body).get("headers"),
                     body.get("headers") if isinstance(body, Mapping) else None,
                     getattr(source, "headers", None), getattr(getattr(source, "response", None), "headers", None)):
-        if isinstance(headers, Mapping):
-            for name, value in headers.items():
-                if isinstance(name, str) and name.lower() in {"x-retry-metadata", "x-no-more-retry", "x-should-retry", "retry-after"}:
-                    result[name.lower()] = str(value).strip()
+        result.update(select_retry_headers(headers))
     return result
 
 

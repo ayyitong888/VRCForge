@@ -8,6 +8,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
+from backend.providers.errors import select_retry_headers
+
 __all__ = [
     "NativeResponse",
     "build_responses_input",
@@ -42,6 +44,8 @@ class NativeToolRejection(RuntimeError):
 
 class NativeFinalAnswerMissing(RuntimeError):
     """Responses completed without producing public output or a tool call."""
+
+    retry_empty = False
 
 
 def build_responses_input(
@@ -259,7 +263,15 @@ def parse_native_response(
 
     text = "".join(text_parts)
     if not text and not calls and not truncated and not allow_empty_final:
-        raise NativeFinalAnswerMissing("Responses completed without a message or tool call.")
+        missing = NativeFinalAnswerMissing("Responses completed without a message or tool call.")
+        missing.retry_headers = _value(response, "_retryHeaders")
+        missing.retry_empty = (
+            status == "completed" and not incomplete_details and not _value(response, "error")
+            and not _value(response, "_streamOutputSeen")
+            and not any(_value(part, "type") == "refusal" for item in output
+                        for part in _value(item, "content") or [])
+        )
+        raise missing
     assistant_message: dict[str, Any] = {
         "role": "assistant",
         "content": text or None,
@@ -361,6 +373,7 @@ def stream_response(
     request_succeeded = False
     request_failure = ""
     stream_started = False
+    stream_output_seen = False
     if cancel_event is not None:
         def close_on_cancel() -> None:
             while not watcher_stop.is_set():
@@ -387,6 +400,9 @@ def stream_response(
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError(f"{provider_label} request cancelled.")
             event_type = str(_value(event, "type") or "")
+            if (event_type.startswith(("response.refusal.", "response.function_call_arguments."))
+                    or (event_type == "response.output_text.done" and _value(event, "text"))):
+                stream_output_seen = True
             if event_type in {"response.completed", "response.failed", "response.incomplete"}:
                 terminal_response = _value(event, "response")
             if "reasoning" in event_type or "summary" in event_type:
@@ -404,6 +420,7 @@ def stream_response(
                 delta = str(_value(event, "delta") or "")
                 if delta:
                     stream_started = True
+                    stream_output_seen = True
                     if stream_callback is not None:
                         stream_callback(delta)
             elif event_type in {"response.output_item.added", "response.output_item.done"}:
@@ -422,6 +439,8 @@ def stream_response(
                     if str(_value(item, "type") or "") == "function_call":
                         completed_call_indexes.add(index)
                 item_type = str(_value(item, "type") or "")
+                if item_type == "function_call" or (item_type == "message" and _message_text(item)):
+                    stream_output_seen = True
                 if item_type in {"function_call", "reasoning"} or (item_type == "message" and _value(item, "content")):
                     stream_started = True
                 if item_type == "function_call" and activity_callback is not None:
@@ -513,6 +532,11 @@ def stream_response(
                         result["_truncation"] = {"discardedToolCalls": discarded}
                 # Execution and telemetry must consume the same reconciled
                 # receipt when the terminal event omits streamed output items.
+                retry_headers = select_retry_headers(getattr(getattr(stream, "response", None), "headers", None))
+                if retry_headers:
+                    result["_retryHeaders"] = retry_headers
+                if stream_output_seen:
+                    result["_streamOutputSeen"] = True
                 terminal_response = result
                 request_succeeded = True
                 return result

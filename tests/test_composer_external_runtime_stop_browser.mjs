@@ -126,6 +126,12 @@ try {
   assert.match(await status.locator("p").innerText(), /reply hasn.t arrived/i);
   await page.evaluate(() => window.setModelActivity({ providerRetry: { attempt: 2, max: 5, reason: "capacity", statusCode: 503 } }));
   await status.getByText("Reconnecting 2/5", { exact: true }).waitFor();
+  await page.evaluate(() => window.setModelActivity({ providerRetry: { attempt: 1, max: 5, reason: "empty_response" } }));
+  await status.getByText("The model returned an empty response. Retrying once.", { exact: true }).waitFor({ timeout: 2000 });
+  assert.doesNotMatch(await status.textContent(), /reconnecting|1\/5|network/i);
+  await page.evaluate(() => window.setModelActivity({ providerRetry: { attempt: 0, max: 5, reason: "empty_response", terminal: "NO_MORE_RETRY" } }));
+  await status.getByText("The model returned an empty response.", { exact: true }).waitFor({ timeout: 2000 });
+  assert.doesNotMatch(await status.textContent(), /retrying|network/i);
   await page.evaluate(() => window.setModelActivity({ phase: undefined }));
   await status.getByText("Working on it", { exact: true }).waitFor({ timeout: 2500 });
   assert.match(await elapsed.innerText(), /16s/, "a known active run with no provider phase still shows elapsed time");
@@ -155,7 +161,10 @@ try {
   assert.equal(await page.locator("[data-composer-stop]").count(), 0, "a terminal blocked run is not shown as active");
   assert.equal(await page.locator("[data-chat-current-activity]").count(), 0, "the terminal external stream no longer claims it is verifying");
   assert.equal(await page.locator("[data-testid=sidebar-activity]").textContent(), "none", "the terminal external stream no longer lights the sidebar as running");
-  assert.ok((await page.locator("[data-vrcforge-live-runtime-timeline]").textContent()).includes("Accepted progress remains visible"), "the accepted stream timeline remains visible after terminal projection");
+  const history = page.locator("[data-vrcforge-live-runtime-timeline]");
+  const collapsed = history.locator('[data-activity-toggle][aria-expanded="false"]').first();
+  if (await collapsed.count()) await collapsed.click();
+  await history.getByText("Accepted progress remains visible", { exact: true }).waitFor();
   assert.equal(await page.locator("[data-testid=user-transcript]").textContent(), "Keep this accepted user message");
   assert.equal(await page.locator("[data-testid=agent-replies]").textContent(), "0", "no reply is fabricated from the ledger status");
 

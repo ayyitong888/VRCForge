@@ -26,6 +26,7 @@ class ProviderRetries:
     notify: Callable[[dict[str, object]], None] | None
     wait: Callable[[float], bool] | None
     decision: str = ""
+    empty_retried: bool = False
 
     def _publish(self, event: dict[str, object]) -> None:
         if self.notify is not None:
@@ -38,6 +39,8 @@ class ProviderRetries:
         self, error: Exception, *, queued: bool, cancelled: Callable[[], bool] | None,
     ) -> str:
         reason = failures.provider_retry_reason(error)
+        if reason == "empty_response" and self.empty_retried:
+            return ""
         exhausted = failures.provider_no_more_retry(error) or self.attempts >= 5
         if not reason:
             return ""
@@ -51,6 +54,8 @@ class ProviderRetries:
 
     def backoff(self, error: Exception, reason: str) -> None:
         self.attempts += 1
+        if reason == "empty_response":
+            self.empty_retried = True
         event = {"attempt": self.attempts, "max": 5, "reason": reason}
         details = failures.planner_provider_error_details(error)
         if isinstance(details.get("statusCode"), int):

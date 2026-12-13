@@ -940,6 +940,8 @@
       "compactingContext": "コンテキストを整理しています。完了後に続行します。",
       "thinking": "思考中",
       "reconnecting": "再接続中 {{attempt}}/{{max}}",
+      "emptyResponse": "モデルの応答が空でした。",
+      "retryEmptyResponse": "モデルの応答が空だったため、1 回だけ再試行します。",
       "reconnectingDetail": "まだ返信を待っています。",
       "reconnectingRetry": "接続が戻りませんでした。ネットワークを確認してからメッセージを送ってください。",
       "waitingForModelProgress": "モデルからの新しい応答を待っています",

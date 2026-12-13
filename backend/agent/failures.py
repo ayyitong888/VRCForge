@@ -395,7 +395,10 @@ def planner_failure_code(exc: Exception) -> str:
 
 
 def provider_retry_reason(exc: Exception) -> str:
-    """Return a retry reason only before provider output has started."""
+    """A completed empty Responses receipt can include reasoning activity."""
+    missing = exc if isinstance(exc, NativeFinalAnswerMissing) else exc.__cause__
+    if isinstance(missing, NativeFinalAnswerMissing) and missing.retry_empty:
+        return "empty_response"
     if getattr(exc, "stream_started", None) is not False:
         return ""
     code = planner_failure_code(exc)

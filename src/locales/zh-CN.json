@@ -940,6 +940,8 @@
       "compactingContext": "正在整理上下文，完成后继续",
       "thinking": "思考中",
       "reconnecting": "正在重连 {{attempt}}/{{max}}",
+      "emptyResponse": "模型返回了空回复。",
+      "retryEmptyResponse": "模型返回了空回复，正在重试一次。",
       "reconnectingDetail": "还在等回复。",
       "reconnectingRetry": "连接没有恢复。请检查网络，然后再发消息。",
       "waitingForModelProgress": "暂未收到模型的新响应",
