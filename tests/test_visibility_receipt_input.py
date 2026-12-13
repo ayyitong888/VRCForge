@@ -166,3 +166,88 @@ def test_ambiguous_batch_and_active_request_are_target_scoped():
                                dict(raw, scenePath=SCENE))
     current = _compress([ambiguous], current)["summary"]
     assert "Active state unknown" in current and "At receipt object:" not in current
+
+def test_visibility_notice_on_first_model_request_after_write(tmp_path):
+    import json
+    from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
+    from tests.test_native_runtime_gateway import call, run
+
+    project = tmp_path / "UnityProject"
+    args = dict(projectPath=str(project), gameObjectPath=OBJECT, componentType="MeshRenderer",
+                propertyPath="enabled", value=False)
+    gateway, model, _ = _write_gateway_for_mode(tmp_path, [
+        call("disable-renderer", PROPERTY, args), {"role": "assistant", "content": "Renderer disabled."}])
+    _set_mode(gateway, "roslyn_full_auto")
+    gateway.register_tool(PROPERTY, "Set the requested component property.", "write/fixture",
+                          lambda _: renderer(False), write=True)
+    gateway.approval_transactions.register_write_handler(PROPERTY, "Set the requested component property.",
+                                                         "medium", lambda _: renderer(False))
+    run(gateway, project, message="Disable the mesh renderer on the brass clasp.")
+    assert len(model.requests) >= 2
+    message, = [m for m in model.requests[1]["messages"] if m.get("tool_call_id") == "disable-renderer"]
+    (tmp_path / "first-model-tool-receipt.json").write_text(message["content"], encoding="utf-8")
+    observation, = json.loads(message["content"])["observations"]
+    notice = observation["handoffReceipt"]["visibilityNotice"]
+    assert OBJECT in notice and "disabled" in notice and "scene edit not saved" in notice
+    assert "Changed by this write." in notice
+    assert observation["handoffReceipt"]["checkpointId"]
+
+
+def test_immediate_notice_distinguishes_existing_preview_animation_and_unknown():
+    from tests.test_runtime_planner_service import service
+
+    observe = service().projection.observe_result
+    cases = [
+        (PROPERTY, renderer(False, changed=False), {}, "already disabled"),
+        (CURVE, animation("single"), {}, "disabling key read back. Current scene visibility unknown."),
+        (CURVE, animation("multi"), {}, "disabling key read back"),
+        (PROPERTY, dict(renderer(False), preview=True), {}, None),
+        (PROPERTY, dict(renderer(False), componentType="UnityEngine.Animator"), {}, None),
+        (PROPERTY, dict(ok=False, scenePath=SCENE, mutationStarted=True, commitState="unknown"),
+         dict(gameObjectPath=OBJECT, componentType="MeshRenderer", propertyPath="enabled"), "state unknown"),
+    ]
+    for tool, raw, args, expected in cases:
+        step = {**_write_receipt(tool, "visibility", raw), "arguments": args}
+        notice = observe(step).get("handoffReceipt", {}).get("visibilityNotice")
+        if expected is None:
+            assert notice is None
+        else:
+            assert expected in notice
+            assert "Changed by this write." not in notice
+        if raw.get("batch"):
+            assert CLIP in notice and OTHER in notice
+
+
+def test_batch_notice_in_first_model_request_prioritizes_disabled_bindings(tmp_path):
+    import json
+    from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
+    from tests.test_native_runtime_gateway import call, run
+
+    project = tmp_path / "UnityProject"
+    rows = [binding(1, "EnabledFirst"), *(binding(0, f"Hide{i}") for i in range(5))]
+    result = animation("batch")
+    result["readback"]["curves"] = rows
+    result["curveCount"] = len(rows)
+    args = dict(projectPath=str(project), action="set_curve", clipPath=CLIP, animatorRootPath="Avatar",
+                curves=[dict(bindingPath=row["bindingPath"], componentType="GameObject", propertyName="m_IsActive",
+                             constantFloat=row["curve"]["keys"][0]["value"]) for row in rows])
+    gateway, model, _ = _write_gateway_for_mode(tmp_path, [
+        call("write-clasp-clip", CURVE, args), {"role": "assistant", "content": "Updated clip."}])
+    _set_mode(gateway, "roslyn_full_auto")
+    gateway.register_tool(CURVE, "Write the requested clip bindings.", "write/fixture", lambda _: result, write=True)
+    gateway.approval_transactions.register_write_handler(CURVE, "Write the requested clip bindings.", "medium",
+                                                         lambda _: result)
+    run(gateway, project, message="Write the six visibility bindings in the buckle clip.")
+    message, = [m for m in model.requests[1]["messages"] if m.get("tool_call_id") == "write-clasp-clip"]
+    (tmp_path / "first-model-batch-receipt.json").write_text(message["content"], encoding="utf-8")
+    observation, = json.loads(message["content"])["observations"]
+    notice = observation["handoffReceipt"]["visibilityNotice"]
+    assert all(f"Hide{i}" in notice for i in range(4))
+    assert "EnabledFirst" not in notice and "Hide4" not in notice and "2 more" in notice
+    assert notice.count("Current scene visibility unknown") == 1
+
+    step = _write_receipt(CURVE, "uncertain-clip", dict(ok=False, commitState="unknown", mutationStarted=True))
+    uncertain = gateway.turns.runtime_planner.projection.observe_result({**step, "arguments": args})
+    notice = uncertain["handoffReceipt"]["visibilityNotice"]
+    assert "EnabledFirst" in notice and "Hide0" in notice and "2 more" in notice
+    assert "curve state unknown" in notice and "disabling key read back" not in notice

@@ -226,6 +226,68 @@ def _uncertain_writes(step, raw):
         yield {**fact, "text": _object_text(fact)}
 
 
+def _may_have_changed(step, raw):
+    status = _mapping(step.get("outcome")).get("status") or step.get("status")
+    uncertain = (raw.get("mutationStarted") is True or raw.get("requestMayHaveCommitted") is True
+                 or (raw.get("commitState") == "unknown" and raw.get("mutationStarted") is not False
+                     and status in ("failed", "partial")))
+    return (uncertain and status != "not_executed" and raw.get("preview") is not True
+            and _mapping(step.get("request")).get("preview") is not True
+            and raw.get("commitState") not in ("rolled_back", "no_change", "not_started")
+            and not (raw.get("restored") is True and raw.get("cleanupVerified") is True))
+
+
+def _curve_notice(facts):
+    # Count the observed bindings in one pass. Keep at most four candidates per priority.
+    groups = ([], [], [])
+    count = 0
+    for fact in facts:
+        count += 1
+        priority = {"disabling key read back": 0, "curve state unknown": 1}.get(fact["value"], 2)
+        if len(groups[priority]) < 4:
+            groups[priority].append(fact["text"].removesuffix(" Current scene visibility unknown."))
+    if not count:
+        return None
+    lines = []
+    available = 1100
+    for group in groups:
+        for text in group:
+            if len(lines) < 4 and len(text) <= available:
+                lines.append(text)
+                available -= len(text) + 1
+    omitted = count - len(lines)
+    if omitted:
+        lines.append(f"{omitted} more visibility binding(s) omitted.")
+    lines.append("Current scene visibility unknown.")
+    return " ".join(lines)
+
+
+def visibility_notice(step):
+    """Describe observed visibility within the immediate native tool reply budget."""
+    tool = step.get("tool")
+    if tool not in _ACTIVE_WRITES and tool not in (_PROPERTY, _CURVE):
+        return None
+    step = {**step, "receiptId": step.get("actionId"), "request": step.get("arguments")}
+    _, data = _settled(step, tool)
+    if not data:
+        raw = _mapping(step.get("result"))
+        if _may_have_changed(step, raw):
+            facts = _uncertain_writes(step, raw)
+            if tool == _CURVE:
+                return _curve_notice(facts)
+            fact = next(facts, None)
+            return fact["text"] if fact else None
+        return None
+    if tool == _CURVE:
+        return _curve_notice(_curve_facts(step, data, True))
+    fact = _renderer_fact(step, data, True) if tool == _PROPERTY else _active_fact(step, data)
+    if not fact:
+        return None
+    changed = data.get("changed") is True or (type(data.get("oldActive")) is bool
+                                              and data["oldActive"] is not fact["value"])
+    return _object_text(fact) + (" Changed by this write." if changed and fact["value"] is not None else "")
+
+
 def _saved_scene(step, data):
     if step["tool"] == _SCENE_SAVE:
         result = _mapping(step.get("result"))
@@ -257,13 +319,7 @@ def current_receipt_facts(prior, new, steps):
         if tool in _ACTIVE_WRITES or tool in (_CURVE, _PROPERTY):
             raw = _mapping(step.get("result"))
             if not data:
-                status = _mapping(step.get("outcome")).get("status") or step.get("status")
-                uncertain = (raw.get("mutationStarted") is True or raw.get("requestMayHaveCommitted") is True
-                             or (raw.get("commitState") == "unknown" and raw.get("mutationStarted") is not False
-                                 and status in ("failed", "partial")))
-                if (uncertain and status != "not_executed" and raw.get("preview") is not True and _mapping(step.get("request")).get("preview") is not True
-                        and raw.get("commitState") not in ("rolled_back", "no_change", "not_started")
-                        and not (raw.get("restored") is True and raw.get("cleanupVerified") is True)):
+                if _may_have_changed(step, raw):
                     for fact in _uncertain_writes(step, raw):
                         latest[fact["target"], fact["property"]] = fact
                 continue

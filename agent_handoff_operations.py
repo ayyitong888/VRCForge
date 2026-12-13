@@ -14,6 +14,7 @@ from agent_tool_result_reader import INPUT_SCHEMA, PAGE_SCHEMA, TOOL_NAME
 from credential_redaction import redact_credential_text
 from outfit_package_inspector import ARCHIVE_CURSOR_PATTERN, INSPECTION_SCHEMA
 from agent_handoff_legacy_receipt import legacy_write_receipt_fields
+from backend.compaction.scene_receipt_facts import visibility_notice
 from backend.agent.handoff_reads import corrective_readback, retire_corrected_readbacks
 from agent_handoff_sources import retire_historical_next_actions
 from backend.unity.job_status import collect_job_readback, job_status_identity
@@ -159,6 +160,7 @@ def native_handoff_receipt_fields(step):
         or recovery.get("status") in {"interrupted", "cancelled", "canceled"}
     )
     fields = {
+        "visibilityNotice": visibility_notice(step),
         "checkpointId": outcome.get("checkpointId") or step.get("checkpointId")
         or result.get("checkpointId") or trace.get("checkpointId") or detail.get("checkpointId")
         or recovery.get("checkpointId"),

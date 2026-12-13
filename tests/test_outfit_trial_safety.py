@@ -20,43 +20,44 @@ QUEUE = {"materialAssetPath": "Assets/Layer.mat", "renderQueue": 2465,
          "propertyChanges": [{"propertyName": "_Threshold", "value": 0.5}]}
 
 
-def test_direct_hide_needs_specific_confirmation_in_both_full_permission_paths(tmp_path):
-    service = _full_auto_gateway(tmp_path).approval_transactions
-    service.register_write_handler(CURVE, "Edit an existing clip.", "medium",
-                                   lambda args: {"ok": True, "preview": True})
-    request = service.create_apply_request({"target_tool": CURVE, "arguments": HIDE})
-    assert request["status"] == "pending"
-    approval = request["approval"]
-    assert approval["requiresExplicitApproval"] and approval["autoApprovalBlocked"]
-    assert "Look/Layer" in approval["explicitApprovalReason"]
-    preview = service.prepare_external_mcp_write(CURVE, HIDE)
-    assert preview["requiresUserConfirmation"] and "Look/Layer" in preview["confirmationReason"]
-
-
+@pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
 @pytest.mark.parametrize("tool,args", [
-    (CURVE, {"projectPath": "D:/Project", "animatorRootPath": "Avatar", "curveSets": [[{
-        "bindingPath": "Look/Layer", "componentType": "GameObject", "propertyName": "m_IsActive",
-        "constantFloat": 0}]], "clips": [{"clipPath": "Assets/Look.anim", "curveSet": 0}]}),
-    (CURVE, {"clips": [{"clipPath": HIDE["clipPath"], "curves": [
-        {"componentType": "UnityEngine.SkinnedMeshRenderer", "bindingPath": "Look/Layer",
-         "propertyName": "m_Enabled", "keys": [{"time": 0, "value": 1}, {"time": 1, "curveValue": 0}]}]}]}),
-    ("vrcforge_set_property", {"componentType": "MeshRenderer", "serializedPropertyPath": "m_Enabled",
-                              "gameObjectPath": "Look/Layer", "value": False}),
+    (CURVE, HIDE),
+    ("vrcforge_set_property", {"gameObjectPath": "Look/Layer", "componentType": "MeshRenderer",
+                              "serializedPropertyPath": "m_Enabled", "value": False}),
     ("vrcforge_toggle_scene_object", {"objectPath": "Look/Layer", "active": False}),
-    ("vrcforge_set_gameobject_active", {"gameObjectPath": "Look/Layer", "isActive": False}),
+    ("vrcforge_set_gameobject_active", {"gameObjectPath": "Look/Layer", "active": False}),
 ])
-def test_object_renderer_and_batch_disable_share_the_same_boundary(tool, args):
-    for full in (False, True):
-        reason, auto = mandatory_write_confirmation(tool, full, "", arguments=args)
-        assert "Look/Layer" in reason and not auto
+def test_visibility_write_follows_normal_internal_and_external_approval(tmp_path, mode, tool, args):
+    from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
+
+    gateway, _, _ = _write_gateway_for_mode(tmp_path, [])
+    _set_mode(gateway, mode)
+    service = gateway.approval_transactions
+    calls = []
+    service.register_write_handler(tool, "Write a fixture value.", "medium",
+                                   lambda values: calls.append(values) or {"ok": True, "committed": True})
+    arguments = {**args, "projectPath": str(tmp_path / "UnityProject")}
+    external = service.prepare_external_mcp_write(tool, arguments)
+    assert external["requiresUserConfirmation"] is (mode == "approval")
+    assert "hide or disable" not in external["confirmationReason"]
+    requested = service.create_apply_request({"target_tool": tool, "arguments": arguments})
+    if mode == "approval":
+        assert requested["status"] == "pending" and not calls
+        approval = requested["approval"]
+        assert "hide or disable" not in approval.get("explicitApprovalReason", "")
+        service.approve(approval["id"])
+        applied = service.apply_approved({"approval_id": approval["id"]})
+    else:
+        applied = requested
+    assert len(calls) == 1 and applied["result"]["committed"] is True
+    assert applied.get("checkpointId") or applied["outcome"].get("checkpointId") or applied.get("checkpoint")
 
 
-def test_enable_delete_or_shape_adjustment_does_not_hide_a_layer():
-    for args in [{**HIDE, "constantFloat": 1}, {**HIDE, "action": "delete_curve"},
-                 {**HIDE, "propertyName": "blendShape.Adjust", "componentType": "SkinnedMeshRenderer"}]:
-        assert mandatory_write_confirmation(CURVE, True, "", arguments=args) == ("", False)
-    assert mandatory_write_confirmation("vrcforge_set_property", True, "", arguments={
-        "componentType": "Animator", "propertyPath": "enabled", "value": False}) == ("", False)
+@pytest.mark.parametrize("full", [False, True])
+def test_undeclared_effect_still_requires_confirmation_for_visibility_write(full):
+    reason, auto = mandatory_write_confirmation(CURVE, full, "", effect_declared=False)
+    assert "has not declared its effects" in reason and not auto
 
 
 def _experiment(tmp_path, disposition="ineffective", tool=MATERIAL):
