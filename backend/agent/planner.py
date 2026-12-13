@@ -367,6 +367,7 @@ class RuntimePlannerService:
                         native_context.project_native_resume_reads,
                         read_catalog=partial(self.catalog_view.read, exposure_layer, project_context_active=project_context_active),
                         selected=native_tools,
+                        task_context={key: observe[key] for key in ("pendingQuestions", "outstandingGoalChecks") if observe.get(key)},
                     )
 
                     native_request, native_guard = self.native_compaction.compact(

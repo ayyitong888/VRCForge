@@ -526,6 +526,11 @@ def test_pending_approval(evidence):
                and row["status"] == "awaiting_user_decision" for row in _slots(evidence, "pendingApprovals"))
 
 
+def test_pending_user_decision(evidence):
+    assert any(evidence.question in text and DECISION in text and "pending" in text
+               for text in evidence.messages), DECISION
+
+
 def test_accepted_user_constraint(evidence):
     assert any(evidence.answered in text and "Keep the original ivory enamel." in text for text in evidence.messages)
 
@@ -560,6 +565,12 @@ def test_unfinished_archive_page(evidence):
     assert any(cursor in text and action["tool"] in text and
                '"processedCount":2' in text.replace(": ", ":") and
                '"remainingAtLeast":1' in text.replace(": ", ":") for text in evidence.messages), cursor
+
+
+def test_outstanding_goal_requirement(evidence):
+    assert any((evidence.goal in text or "Finish the buckle report" in text) and "delivery/buckle-final.md" in text
+               and "Final buckle clearance is approved" in text and "vrcforge_read_text_file" in text
+               for text in evidence.messages), evidence.goal
 
 
 def test_compaction_with_both_milestone_and_next_action(stage, tmp_path):

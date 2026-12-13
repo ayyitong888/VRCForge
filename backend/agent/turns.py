@@ -697,13 +697,14 @@ class TurnEngine:
             result.setdefault("diagnostics", []).append({"stage": "lookup", "status": "failed", "message": type(exc).__name__})
         return result, blocker or previous_blocker
 
-    def runtime_observe(self, session_id: str | None = None, project_root: str = "") -> dict[str, Any]:
+    def runtime_observe(self, session_id: str | None = None, project_root: str = "", *, goal_rows=None) -> dict[str, Any]:
         config = self.external_config.ensure_config()
         user_constraints = self.instructions.read()
         session_summary = self._runtime_session_state.session_summary(session_id or "")
         project_root = str(project_root or "").strip()
         approvals = self.approval_transactions.list_approvals(include_expired=False, project_root=project_root)
-        goals = self.goal.list_agent_goals(limit=8, session_id=session_id or "", project_root=project_root)
+        if goal_rows is None:
+            goal_rows = self.goal.list_agent_goals(limit=8, session_id=session_id or "", project_root=project_root)["goals"]
         memory_preferences = self.memory_access.preferences()
         automatic_memory = runtime_observation.automatic_memory_overview(self.audit.data_path(), project_root, memory_preferences)
         memories = (
@@ -727,7 +728,7 @@ class TurnEngine:
         )
         return runtime_observation.runtime_overview(
             session_id=session_id, project_root=project_root, config=config, user_constraints=user_constraints,
-            session_summary=session_summary, approvals=approvals, goal_rows=goals.get("goals", []),
+            session_summary=session_summary, approvals=approvals, goal_rows=goal_rows,
             automatic_memory=automatic_memory, memories=memories, workspace_root=self.shell.default_workspace_root,
             visible_tool_count=visible_tool_count, skills=self.skills.build_skill_registry(),
         )

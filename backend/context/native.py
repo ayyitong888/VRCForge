@@ -68,8 +68,13 @@ def loaded_native_tool_definitions(selected: Iterable[tool_contracts.PlannerTool
                                           "vrcforge_unload_internal_tool_block"}]
 
 
-def project_native_resume_reads(messages, read_catalog: Callable[[], tool_contracts.PlannerCatalogSnapshot], selected: list[tool_contracts.PlannerTool]) -> None:
-    """Bind the latest graph's source cursors to the current read-only tool exposure."""
+def project_native_resume_reads(messages, read_catalog: Callable[[], tool_contracts.PlannerCatalogSnapshot],
+                                selected: list[tool_contracts.PlannerTool], *, task_context=None) -> None:
+    """Project live task facts and bind archived reads on the provider copy."""
+    if task_context:
+        position = -1 if messages and native_runtime_state_content(messages[-1]) else len(messages)
+        messages.insert(position, native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+            task_context, ensure_ascii=False, separators=(",", ":"))))
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         content = message.get("content")

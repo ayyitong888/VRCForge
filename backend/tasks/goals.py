@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from agent_goal_store import AgentGoalStore, AgentGoalStoreError
+from backend.tasks.goal_context import outstanding_goal_checks
 from backend.tasks.progress import ProgressTurn
 
 
@@ -147,6 +149,24 @@ class AgentGoalService:
 
     def handoff_goal_bindings(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
         return self._store.handoff_goal_bindings(session_id=session_id, project_root=project_root)
+
+    def turn_goal_snapshot(self, session_id: str, project_root: str, chat_id: str):
+        # Reuse the overview read throughout this turn until the durable journal changes.
+        @lru_cache(maxsize=1)
+        def read(_revision):
+            recent = self.list_agent_goals(limit=9, session_id=session_id, project_root=project_root)["goals"]
+            rows = reversed(self.project_goals().values()) if len(recent) > 8 else recent
+            checks = outstanding_goal_checks(rows, session_id, project_root, chat_id, self._store_ports.normalize_path)
+            return recent[:8], checks
+
+        def snapshot():
+            try:
+                stat = self.log_path.stat()
+            except OSError:
+                return read(None)
+            return read((stat.st_ino, stat.st_size, stat.st_mtime_ns))
+
+        return snapshot
 
     def active_acceptance_goal_id(self, *, chat_id: str, session_id: str, project_root: str) -> str:
         if not chat_id or not session_id:

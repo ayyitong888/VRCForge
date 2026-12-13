@@ -2,10 +2,40 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from agent_question_service import AgentQuestionService, AgentQuestionServiceError
 from backend.common.values import ensure_dict
+from credential_redaction import redact_credential_text
+
+
+def pending_question_context(questions: AgentQuestionService, session_id: str, project_root: str) -> dict:
+    if not session_id:
+        return {}
+    # An empty project is a wildcard for list(), so filter its owned rows before limiting.
+    pending = questions.list(session_id=session_id, project_root=project_root, limit=3,
+                             keep_active=not project_root)["questions"]
+    owned = [row for row in pending if row.get("status") == "pending"
+             and bool(row.get("projectRoot")) == bool(project_root)]
+    items = []
+    for row in owned[:2]:
+        question = redact_credential_text(row["question"])
+        item = {"questionId": row["questionId"], "status": "pending",
+                "question": question[:480]}
+        if len(question) > 480:
+            item["questionTruncated"] = True
+        options = row.get("options") or []
+        if options:
+            item["options"] = [redact_credential_text(option["label"]) for option in options[:2]]
+            if len(options) > 2:
+                item["omittedOptionCount"] = len(options) - 2
+        if len(json.dumps([*items, item], ensure_ascii=False)) > 1400:
+            item = {"questionId": row["questionId"], "status": "pending", "detailsOmitted": "length_limit"}
+            if len(json.dumps([*items, item], ensure_ascii=False)) > 1400:
+                break
+        items.append(item)
+    return {"items": items, **({"hasMore": True} if len(owned) > len(items) else {})} if items else {}
 
 
 def find_current_pending_question(

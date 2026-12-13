@@ -354,7 +354,8 @@ def run_turn_body(
             except Exception as exc:
                 if handoff_terminal is None:
                     handoff_terminal = settlement.user_adjustment_wait_plan("The handoff could not be freshly verified: " + str(exc))
-    observe = {} if handoff_terminal else self.runtime_observe(session_id=session_id, project_root=project_root)
+    turn_goals = self.goal.turn_goal_snapshot(session_id, project_root, chat_id)
+    observe = {} if handoff_terminal else self.runtime_observe(session_id=session_id, project_root=project_root, goal_rows=turn_goals()[0])
     take_session_handoff = params.pop("_takeSessionHandoff", None)
     session_handoff = (
         take_session_handoff() if callable(take_session_handoff) and handoff_terminal is None
@@ -1396,6 +1397,9 @@ def run_turn_body(
             planner_observe["skippedNativeQuestions"] = self.questions.skipped_native_questions(
                 session_id=session_id, project_root=project_root, binding=native_binding,
             )
+            if not child_read_only:
+                planner_observe["pendingQuestions"] = question_tasks.pending_question_context(self.questions, session_id, project_root)
+                planner_observe["outstandingGoalChecks"] = turn_goals()[1]
         if session_id and not queued_native_action:
             objections.attach(self.progress, session_id, project_root, visual_feedback)
             planner_observe["activeTodo"] = self.progress.list(
