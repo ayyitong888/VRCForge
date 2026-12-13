@@ -105,6 +105,7 @@ namespace VRCForge.Editor
                             var failure = new JObject
                             {
                                 ["code"] = identityError == null ? "property_read_failed" : "component_identity_mismatch",
+                                ["what"] = $"Query {index} could not read '{name}' on '{query["gameObjectPath"]}' ({query["componentType"]}).",
                                 ["message"] = error.GetBaseException().Message,
                                 ["why"] = error.GetBaseException().Message,
                                 ["next"] = ToolFailureGuidance.Call(identityError == null ? "vrcforge_get_property" : "vrcforge_get_gameobject", arguments),
@@ -144,6 +145,7 @@ namespace VRCForge.Editor
                 var summary = $"Component property batch completed: {successCount} succeeded, {failureCount} failed.";
                 if (firstFailure == null) return VRCForgeToolResult.Completed(summary, payload);
                 var incomplete = JObject.FromObject(payload);
+                incomplete["what"] = summary;
                 incomplete["why"] = firstFailure["why"].DeepClone();
                 incomplete["next"] = firstFailure["next"].DeepClone();
                 return VRCForgeToolResult.FailedWithCode("component_property_batch_incomplete", summary, incomplete);

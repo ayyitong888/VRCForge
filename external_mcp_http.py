@@ -180,12 +180,6 @@ def create_asgi_app(
     active_request_count = 0
     first_active_request_at: int | None = None
 
-    def header_error(message: str, request_id: Any = None) -> JSONResponse:
-        return JSONResponse(
-            _error(request_id if type(request_id) in {str, int} else None, HEADER_MISMATCH, message),
-            status_code=400,
-        )
-
     def mcp_connection_status() -> dict[str, Any]:
         timestamps = list(bridge_connections.values())
         if first_active_request_at is not None:
@@ -238,6 +232,15 @@ def create_asgi_app(
 
     async def endpoint(request: Request):
         nonlocal active_request_count, first_active_request_at
+
+        def reject(message: str, request_id: Any = None, *, code=HEADER_MISMATCH, status=400, headers=None):
+            # Only locally authored validation messages. Never log the supplied header, id or body.
+            request.state.mcp_error = f"MCP {code} {message}"
+            return JSONResponse(
+                _error(request_id if type(request_id) in {str, int} else None, code, message),
+                status_code=status, headers=headers,
+            )
+
         try:
             host = _single_header(request, "Host")
             origin = _single_header(request, "Origin", required=False)
@@ -245,51 +248,50 @@ def create_asgi_app(
             content_type = _single_header(request, "Content-Type")
             method_header = _single_header(request, "Mcp-Method")
         except Mcp2026Error as exc:
-            return header_error(exc.message)
+            return reject(exc.message)
         if not _host_is_loopback(str(host)):
-            return JSONResponse(_error(None, -32600, "MCP endpoint host must be loopback"), status_code=403)
+            return reject("MCP endpoint host must be loopback", code=-32600, status=403)
         if origin and not _origin_is_loopback(origin):
-            return JSONResponse(_error(None, -32600, "Origin must be a loopback origin"), status_code=403)
+            return reject("Origin must be a loopback origin", code=-32600, status=403)
         token = ""
         if bearer_validator is not None:
             token = _bearer_token(request)
             if not token or not await _resolve(bearer_validator(token)):
-                return JSONResponse(
-                    _error(None, -32000, "Bearer authentication failed"),
-                    status_code=401,
+                return reject(
+                    "Bearer authentication failed", code=-32000, status=401,
                     headers={"WWW-Authenticate": "Bearer"},
                 )
         accept = ",".join(_request_header_values(request, "Accept"))
         if not (_header_has_media_type(accept, "application/json") and _header_has_media_type(accept, "text/event-stream")):
-            return header_error("Accept must include application/json and text/event-stream")
+            return reject("Accept must include application/json and text/event-stream")
         if str(content_type).split(";", 1)[0].strip().lower() != "application/json":
-            return header_error("Content-Type must be application/json")
+            return reject("Content-Type must be application/json")
 
         body = bytearray()
         try:
             async for chunk in request.stream():
                 if len(body) + len(chunk) > max_body_bytes:
-                    return header_error("MCP request body exceeds the configured limit")
+                    return reject("MCP request body exceeds the configured limit")
                 body.extend(chunk)
         except ClientDisconnect:
             return _abandoned_response
         try:
             message = _strict_json_loads(body.decode("utf-8"))
         except (ValueError, RecursionError):
-            return JSONResponse(_error(None, -32700, "Invalid JSON"), status_code=400)
+            return reject("Invalid JSON", code=-32700)
         if isinstance(message, list):
-            return JSONResponse(_error(None, -32600, "JSON-RPC batch requests are not supported"), status_code=400)
+            return reject("JSON-RPC batch requests are not supported", code=-32600)
         if not isinstance(message, Mapping):
-            return JSONResponse(_error(None, -32600, "JSON-RPC request must be an object"), status_code=400)
+            return reject("JSON-RPC request must be an object", code=-32600)
 
         request_id = message.get("id")
         method = message.get("method")
         params = message.get("params")
         meta = params.get("_meta") if isinstance(params, Mapping) else None
         if isinstance(meta, Mapping) and PROTOCOL_VERSION_META_KEY in meta and protocol_version != meta[PROTOCOL_VERSION_META_KEY]:
-            return header_error("MCP-Protocol-Version must match params._meta protocolVersion", request_id)
+            return reject("MCP-Protocol-Version must match params._meta protocolVersion", request_id)
         if method_header != method:
-            return header_error("Mcp-Method must match JSON-RPC method", request_id)
+            return reject("Mcp-Method must match JSON-RPC method", request_id)
         name_field = MCP_NAME_FIELDS.get(method_header)
         if name_field is not None:
             name_values = _request_header_values(request, "Mcp-Name")
@@ -299,7 +301,7 @@ def create_asgi_app(
             except ValueError:
                 decoded_name = None
             if not decoded_name or decoded_name != body_name:
-                return header_error(f"Mcp-Name must appear exactly once and match {method} params.{name_field}", request_id)
+                return reject(f"Mcp-Name must appear exactly once and match {method} params.{name_field}", request_id)
 
         if active_request_count == 0:
             first_active_request_at = int(time.time() * 1000)
@@ -316,6 +318,22 @@ def create_asgi_app(
         if response is None:
             return _abandoned_response
         payload, status = response
+        # Capture machine fields before serialization. Router messages and exception text can echo inputs.
+        if "error" in payload:
+            error = payload["error"]
+            data = error["data"]
+            code = error["code"]
+            label = f"MCP JSON-RPC {code}" if type(code) is int else "MCP JSON-RPC error"
+        elif payload.get("result", {}).get("isError") is True:
+            data = payload["result"]["structuredContent"]["outcome"]
+            label = "MCP tool error"
+        else:
+            data = None
+        if data is not None:
+            fields = [data.get("failurePhase"), data.get("errorCode")]
+            request.state.mcp_error = " ".join([
+                label, *(s for s in fields if isinstance(s, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", s)),
+            ])
         delivery = None
         if on_knowledge_delivery and method in {"tools/call", "prompts/get"}:
             from backend.context.resources import delivered_ranges

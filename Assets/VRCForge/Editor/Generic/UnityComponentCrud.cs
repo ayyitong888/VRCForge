@@ -1782,12 +1782,16 @@ namespace VRCForge.Editor
             }
             catch (Exception ex)
             {
+                var reason = ComponentCrudCore.SafeExceptionMessage(ex);
+                var path = string.IsNullOrWhiteSpace(p.propertyPath) ? p.serializedPropertyPath : p.propertyPath;
                 return VRCForgeToolResult.FailedWithException(
                     "component_property_read_failed",
-                    $"Get property failed: {ComponentCrudCore.SafeExceptionMessage(ex)}",
+                    $"Get property failed: {reason}",
                     ex,
                     new
                     {
+                        what = $"Could not read '{path}' on '{p.gameObjectPath}' ({p.componentType}).",
+                        why = reason,
                         failureLayer = "unity_editor_tool",
                         failurePhase = p.includeCheckpointScope == true ? "checkpoint_scope" : "property_read",
                         gameObjectPath = p.gameObjectPath,

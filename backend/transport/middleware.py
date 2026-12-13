@@ -99,7 +99,8 @@ def install_request_middleware(
                 if error is not None:
                     return JSONResponse({"ok": False, "error": error}, status_code=503)
         # MCP authentication reads the Gateway config under the recovery lock.
-        if not is_preflight and (path == "/mcp" or path.startswith("/mcp/")):
+        is_mcp = path == "/mcp" or path.startswith("/mcp/")
+        if not is_preflight and is_mcp:
             try:
                 authenticate_agent_request(request, allow_disabled=False)
             except HTTPException as exc:
@@ -109,10 +110,10 @@ def install_request_middleware(
                         "kind": "http",
                         "direction": "inbound",
                         "method": request.method,
-                        "path": path,
+                        "path": "/mcp",
                         "status": status_code,
                         "durationMs": round((time.perf_counter() - started_at) * 1000, 2),
-                        "error": str(exc.detail),
+                        "error": "MCP authentication failed",
                         "client": request.client.host if request.client else "",
                     },
                     component=transport_component,
@@ -121,19 +122,23 @@ def install_request_middleware(
         try:
             response = await call_next(request)
             status_code = response.status_code
+            if is_mcp:
+                error_message = getattr(request.state, "mcp_error", "")
+                if status_code >= 400 and not error_message:
+                    error_message = f"MCP HTTP {status_code}"
             return response
         except Exception as exc:  # noqa: BLE001
-            error_message = str(exc)
+            error_message = f"MCP transport {type(exc).__name__}" if is_mcp else str(exc)
             raise
         finally:
-            if request.url.path.startswith("/api/") or request.url.path == "/mcp" or request.url.path.startswith("/mcp/"):
+            if path.startswith("/api/") or is_mcp:
                 record_interaction(
                     {
                         "kind": "http",
                         "direction": "inbound",
                         "method": request.method,
-                        "path": request.url.path,
-                        "query": dict(request.query_params),
+                        "path": "/mcp" if is_mcp else path,
+                        "query": {} if is_mcp else dict(request.query_params),
                         "status": status_code,
                         "durationMs": round((time.perf_counter() - started_at) * 1000, 2),
                         "error": error_message,

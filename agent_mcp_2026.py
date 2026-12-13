@@ -843,7 +843,7 @@ class Mcp2026Router:
         except Mcp2026Error as exc:
             return _error(
                 request_id, exc.code, exc.message, exc.data, surface=self._surface,
-                failure_phase=failure_phase if tool_dispatched else "protocol_request_validation",
+                failure_phase=failure_phase if tool_dispatched or exc.http_status >= 500 else "protocol_request_validation",
                 tool_routing_started=None if tool_dispatched else False,
                 mutation_started=None if tool_dispatched and is_write else False,
                 committed=None if tool_dispatched and is_write else False,
