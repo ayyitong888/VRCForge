@@ -33,6 +33,7 @@ class ProgressTurn:
     steps: tuple[dict[str, Any], ...]
     compaction_epoch: int = 0
     completion_receipts: tuple[dict[str, Any], ...] = ()
+    user_inputs: tuple[tuple[str, str], ...] = ()
 
     def binding_for(self, session_id: str, project_root: str) -> str:
         if bool(project_root) != bool(self.project_root):
@@ -155,12 +156,13 @@ class AgentProgressDomain:
             for item in self.scoped_todos(session_id, project_root)
         ))
 
-    def _completion_receipts(self, session_id, project_root):
+    def _completion_turn(self, session_id, project_root):
         turn = self.turn.get()
-        if (session_id and turn and turn.completion_receipts and turn.session_id == session_id
-                and project_root_key(turn.project_root) == project_root_key(project_root)):
-            return turn.completion_receipts
-        return ()
+        if not session_id or not turn or turn.session_id != session_id:
+            return None
+        if not project_root or not turn.project_root:
+            return turn if not (project_root or turn.project_root) else None
+        return turn if project_root_key(turn.project_root) == project_root_key(project_root) else None
 
     def replace(self, params: dict[str, Any] | None, evidence: ProgressEvidence) -> dict[str, Any]:
         params = params or {}
@@ -177,7 +179,7 @@ class AgentProgressDomain:
         progress_ids: set[str] = set()
         completion_pending: list[dict[str, str]] = []
         requested_requirements: dict[str, set[str]] = {}
-        receipts = self._completion_receipts(session_id, project_root)
+        turn = self._completion_turn(session_id, project_root)
         for index, item in enumerate(raw_items):
             if not isinstance(item, dict):
                 continue
@@ -206,7 +208,7 @@ class AgentProgressDomain:
             todo_gates.bind_harness_state(entry, previous)
             todo_gates.verify_harness_checks_evidence(entry, previous, evidence.harness)
             self._bind_todo_investigation(entry, item, evidence, previous, scope=(session_id, project_root))
-            if pending := todo_progress_state.bind_completion(entry, item, previous, evidence.receipt_facts, receipts):
+            if pending := todo_progress_state.bind_completion(entry, item, previous, evidence, turn):
                 completion_pending.append(pending)
             if links := todo_progress_state.bind_requirements(entry, item, previous):
                 requested_requirements[entry["progressId"]] = links
@@ -215,7 +217,7 @@ class AgentProgressDomain:
             raise AgentGatewayError("Nonempty progress replacement must contain at least one titled item; use [] to clear explicitly.", status_code=400)
         todo_progress_state.validate_requirements(requested_requirements, session_id, evidence.graph)
         todo_gates.require_valid_replacement(normalized_items, existing)
-        todo_progress_state.require_retained_completion_checks(existing.values(), normalized_items)
+        changes = todo_progress_state.require_retained_completion_checks(existing.values(), normalized_items, params, turn)
         event = {
             "event": "progress_replaced",
             "projectRoot": project_root,
@@ -227,7 +229,7 @@ class AgentProgressDomain:
         active = [row for row in scoped if row.get("status") != "deleted"]
         snapshot = self._agent_progress_page(active, limit=50, project_root=project_root, session_id=session_id)
         asset_trials.report_detached(snapshot, scoped, omitted)
-        snapshot.update(todo_progress_state.removed_completion_checks(existing.values(), active))
+        snapshot.update(todo_progress_state.removed_completion_checks(existing.values(), active, changes))
         expected = {row["progressId"]: redact_sensitive(row) for row in normalized_items}
         observed = {
             row["progressId"]: redact_sensitive(row)
@@ -266,8 +268,8 @@ class AgentProgressDomain:
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else 0,
         }
         self._bind_todo_investigation(event, params, evidence, {})
-        receipts = self._completion_receipts(event["sessionId"], event["projectRoot"])
-        pending = todo_progress_state.bind_completion(event, params, {}, evidence.receipt_facts, receipts)
+        turn = self._completion_turn(event["sessionId"], event["projectRoot"])
+        pending = todo_progress_state.bind_completion(event, params, {}, evidence, turn)
         requested_requirements = todo_progress_state.bind_requirements(event, params, {})
         if requested_requirements:
             todo_progress_state.validate_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
@@ -307,14 +309,14 @@ class AgentProgressDomain:
         todo_gates.bind_harness_state(event, existing, harness)
         todo_gates.verify_harness_checks_evidence(event, existing, evidence.harness)
         self._bind_todo_investigation(event, params, evidence, existing)
-        receipts = self._completion_receipts(event["sessionId"], event["projectRoot"])
-        pending = todo_progress_state.bind_completion(event, params, existing, evidence.receipt_facts, receipts)
+        turn = self._completion_turn(event["sessionId"], event["projectRoot"])
+        pending = todo_progress_state.bind_completion(event, params, existing, evidence, turn)
         requested_requirements = todo_progress_state.bind_requirements(event, params, existing)
         if requested_requirements:
             todo_progress_state.validate_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
         todo_gates.require_no_open_terminal(event)
-        if was_listed:
-            todo_progress_state.require_retained_completion_checks([existing], [event])
+        before = [existing] if was_listed else []
+        changes = todo_progress_state.require_retained_completion_checks(before, [event], params, turn, progress_id)
         if existing.get("status") not in todo_gates.ACTIVE_STATUSES:
             self._require_available_claim(event)
         self.journal.append(self.log_path, "vrcforge.agent_progress.v1", event)
@@ -322,7 +324,7 @@ class AgentProgressDomain:
         return {"ok": True, "progress": progress,
                 "readbackVerified": all(progress.get(key) == value for key, value in event.items()),
                 **({"completionPending": [pending]} if pending else {}),
-                **todo_progress_state.removed_completion_checks([existing] if was_listed else (), [progress])}
+                **todo_progress_state.removed_completion_checks(before, [progress], changes)}
 
     def _write_scope(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
         return self.scoped_todos(session_id, project_root, projected=list(self.project(include_retained=True).values()))

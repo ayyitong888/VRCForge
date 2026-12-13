@@ -58,7 +58,6 @@ from backend.desktop import shell as desktop_shell
 from backend.tasks import questions as question_tasks
 from agent_question_service import AgentQuestionServiceError
 from agent_runtime_session_state import latest_handoff_graph, model_handoff_payload
-from agent_investigation_context import feedback_source
 from agent_runtime_input import (
     RuntimeInputSource,
     canonical_history_role,
@@ -938,15 +937,16 @@ def run_turn_body(
         ensure_dict(continuation.get("authenticatedQuestionAnswer")).get("answer") or ""
     )
     latest_feedback = {}
+    user_inputs: list[tuple[str, str]] = []
     knowledge_focus = None
     knowledge_step_count = 0
     related_knowledge = {}
     sent_knowledge = {}
     knowledge_blocker = None
     if native_question_answer:
-        latest_feedback = feedback_source(native_question_answer["text"], questionId=native_question_answer["id"])
+        latest_feedback = todo_gate_hooks.feedback_source(user_inputs, native_question_answer["text"], questionId=native_question_answer["id"])
     elif authenticated_app_input and input_source.is_human:
-        latest_feedback = feedback_source(str(user_source.get("message") or message), clientTurnId=client_turn_id)
+        latest_feedback = todo_gate_hooks.feedback_source(user_inputs, str(user_source.get("message") or message), clientTurnId=client_turn_id)
     memory_user_texts = [
         *([memory_request_text] if memory_request_text else []),
         *(str(item.get("text") or item.get("message") or "") for item in history if item.get("role") == "user"),
@@ -975,7 +975,7 @@ def run_turn_body(
                 source_ids = {"inputId": input_id, "clientTurnId": client_turn_id}
                 if answer and input_id.startswith("question-answer:"):
                     source_ids["questionId"] = input_id.removeprefix("question-answer:")
-                latest_feedback = feedback_source(str(answer or item.get("message") or ""), **source_ids)
+                latest_feedback = todo_gate_hooks.feedback_source(user_inputs, str(answer or item.get("message") or ""), **source_ids)
             steer_attachments = ensure_list(item.get("attachments"))
             if not steer_attachments:
                 continue
@@ -2392,7 +2392,7 @@ def run_turn_body(
                     legacy_progress_graph=legacy_progress_graph, progress_binding=native_binding,
                     progress_steps=todo_gate_hooks.progress_scope_steps(step_tool, step_params, task_loop, steps),
                     progress_epoch=native_turn.compaction_epoch() if step_tool in {"vrcforge_progress_update", "vrcforge_progress_replace"} else 0,
-                ), todo_gate_hooks.bind_completion_receipts(self.progress, step_tool, todo_receipts), (
+                ), todo_gate_hooks.bind_completion_receipts(self.progress, step_tool, todo_receipts, user_inputs), (
                     bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()
                 ), (
                     bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],

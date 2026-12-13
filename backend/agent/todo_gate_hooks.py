@@ -21,6 +21,7 @@ from backend.tasks.todo_pointer import WARDROBE_POINTER_ID, WARDROBE_SCAN_TOOL, 
 from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, wardrobe_effect_groups
 from backend.tools.avatar_arguments import AVATAR_ARGUMENTS, AVATAR_PATH, avatar_path_argument
 from backend.tools.contracts import resolve_catalog_tool
+from credential_redaction import redact_credential_text
 
 
 _CODE = "todo_pointer_read_required"
@@ -186,12 +187,22 @@ def progress_scope_steps(tool, params, task_loop, steps):
     return tuple(steps)
 
 
+def feedback_source(inputs: list[tuple[str, str]], text: str, **source_ids: str) -> dict:
+    """Keep the full input in this turn for verbatim checks. Only expose a bounded preview."""
+    if not text:
+        return {}
+    inputs.append((source_ids.get("questionId") or source_ids.get("inputId") or source_ids["clientTurnId"], text))
+    quote = redact_credential_text(text)
+    return {**source_ids, "text": quote[:600], **({"truncated": True} if len(quote) > 600 else {})}
+
+
 @contextmanager
-def bind_completion_receipts(progress, tool, receipts):
-    if not receipts or not tool.startswith("vrcforge_progress_"):
+def bind_completion_receipts(progress, tool, receipts, user_inputs=()):
+    if not tool.startswith("vrcforge_progress_") or not (receipts or user_inputs):
         yield
         return
-    token = progress.turn.set(replace(progress.turn.get(), completion_receipts=tuple(receipts)))
+    token = progress.turn.set(replace(progress.turn.get(), completion_receipts=tuple(receipts),
+                                      user_inputs=tuple(user_inputs)))
     try:
         yield
     finally:

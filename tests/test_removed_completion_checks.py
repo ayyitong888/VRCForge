@@ -1,9 +1,21 @@
 """Report removed registered checks from scoped journal readbacks."""
 import pytest
 
-from backend.tasks.progress import ProgressEvidence
+from backend.tasks.progress import ProgressEvidence, ProgressTurn
 from backend.tools.contracts import AgentGatewayError
-from tests.test_todo_lean_and_readonly import SCOPE, _domain, _seed
+from tests.test_todo_lean_and_readonly import SCOPE, _domain
+
+
+def _seed(domain, cards):
+    quote = "Require the listed checks."
+    turn = ProgressTurn(*SCOPE.values(), "", None, (), user_inputs=(("user-request", quote),))
+    token = domain.turn.set(turn)
+    try:
+        items = [{**card, "completionChecks": [{**check, "userQuote": quote} for check in card["completionChecks"]]}
+                 for card in cards]
+        domain.replace({**SCOPE, "items": items}, ProgressEvidence())
+    finally:
+        domain.turn.reset(token)
 
 
 def tool_check(value):
@@ -69,8 +81,10 @@ def test_same_card_reorder_duplicates_types_redaction_and_deletion(tmp_path, met
     assert "removedCompletionChecks" not in change(title="Rename")
     assert "removedCompletionChecks" not in change(completionChecks=[hidden, first, first, tool_check(1), MILESTONE])
     with pytest.raises(AgentGatewayError) as bad:
-        change(completionChecks=[])
+        change(completionChecks=None)
     assert bad.value.status_code == 400
+    with pytest.raises(AgentGatewayError, match="unverified completionChecks"):
+        change(completionChecks=[])
     with pytest.raises(AgentGatewayError) as unverified:
         change(status="completed")
     assert unverified.value.status_code == 409

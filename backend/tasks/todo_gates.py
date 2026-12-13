@@ -50,7 +50,7 @@ ACTIVE_STATUSES = frozenset({"in_progress", "running"})
 UNCHECKED_TODO_STATUSES = ACTIVE_STATUSES | {"pending", "blocked"}
 _TERMINAL_STATUSES = frozenset({"completed", "cancelled", "deleted"})
 _HARNESS_FIELDS = frozenset(HarnessTodoState.__annotations__)
-_SYSTEM_OWNED_FIELDS = _HARNESS_FIELDS | {"milestones", "pendingTrial"}
+_SYSTEM_OWNED_FIELDS = _HARNESS_FIELDS | {"milestones", "pendingTrial", "completionCheckSources"}
 _CHECK_REQUIRED = frozenset({"checkId", "category", "summaryOneLine", "requiredEvidenceKind"})
 _CHECK_FIELDS = frozenset(HarnessCheck.__annotations__)
 _COMPACT_CHECK_FIELDS = (
@@ -144,7 +144,7 @@ def require_model_editable(values: Mapping[str, Any]) -> None:
     )
     if (_SYSTEM_OWNED_FIELDS.intersection(values) or "hasBeenInProgress" in values
             or values.get("origin") == "harness" or claims_harness):
-        raise AgentGatewayError("harnessChecks, pointer state, claim history, and milestones are system-owned and read-only.", status_code=400)
+        raise AgentGatewayError("harnessChecks, pointer state, claim history, milestones and completionCheckSources are system-owned and read-only.", status_code=400)
 
 
 def bind_harness_state(
