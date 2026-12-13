@@ -12,7 +12,7 @@ from typing import Any
 
 import agent_command_safety as command_safety
 from agent_investigation_context import todo_investigation
-from agent_progress_evidence import matched_checks, project_legacy_visual_feedback, scoped_completion_receipts, step_refs as _step_refs
+from agent_progress_evidence import matched_checks, scoped_completion_receipts, step_refs as _step_refs
 from atomic_file_replace import iter_jsonl_generations
 from backend.common.records import EventJournal
 from backend.common.redaction import redact_sensitive
@@ -215,6 +215,7 @@ class AgentProgressDomain:
             raise AgentGatewayError("Nonempty progress replacement must contain at least one titled item; use [] to clear explicitly.", status_code=400)
         todo_progress_state.validate_requirements(requested_requirements, session_id, evidence.graph)
         todo_gates.require_valid_replacement(normalized_items, existing)
+        todo_progress_state.require_retained_completion_checks(existing.values(), normalized_items)
         event = {
             "event": "progress_replaced",
             "projectRoot": project_root,
@@ -312,6 +313,8 @@ class AgentProgressDomain:
         if requested_requirements:
             todo_progress_state.validate_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
         todo_gates.require_no_open_terminal(event)
+        if was_listed:
+            todo_progress_state.require_retained_completion_checks([existing], [event])
         if existing.get("status") not in todo_gates.ACTIVE_STATUSES:
             self._require_available_claim(event)
         self.journal.append(self.log_path, "vrcforge.agent_progress.v1", event)
@@ -695,7 +698,7 @@ class AgentProgressDomain:
             if item.get("investigation") is None:
                 item.pop("investigation", None)
             if "visualFeedbackHistory" in item:
-                project_legacy_visual_feedback(item)
+                todo_progress_state.project_legacy_visual_feedback(item)
         if include_deleted:
             return progress
         return {

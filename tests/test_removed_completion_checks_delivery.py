@@ -26,8 +26,10 @@ def _seed(gateway, project):
     owner = gateway.progress_writes.replace({**scope, "items": [{"id": "old", "title": "Check fit",
                                       "completionChecks": checks}]})["items"][0]
     gateway.progress.advance(ledger.SESSION, str(project), [
-        {"id": "verified-one", "tool": "fixture_read", "arguments": {"label": "A"}, "result": {"value": "one"}}])
-    return owner["instanceId"]
+        {"id": "verified-one", "tool": "fixture_read", "arguments": {"label": "A"}, "result": {"value": "one"}},
+        *({"id": f"verified-{i}", "tool": "fixture_read", "arguments": {}, "result": check["result"]}
+          for i, check in enumerate(checks[2:], 2))])
+    return owner["instanceId"], checks[1]
 
 
 def _tool_message(request, identity):
@@ -41,7 +43,7 @@ def removal_turn(tmp_path, monkeypatch):
     gateway = ledger._gateway(tmp_path)
     gateway.register_tool("vrcforge_progress_replace", "When to use: replace TODOs. When NOT to use: write assets.",
                           "plan/preview", gateway.progress_writes.replace, effect="session")
-    owner = _seed(gateway, project)
+    owner, pending = _seed(gateway, project)
     def lookup(request):
         obs = _tool_message(request, "removed-fit")["observations"][0]
         summary = projected_object(obs["observation"], "removalReceipt")
@@ -57,7 +59,8 @@ def removal_turn(tmp_path, monkeypatch):
         assert page["jsonPointer"] == "/removedCompletionChecks"
         return call("read-sixth", "vrcforge_read_tool_result", {**page, "jsonPointer": page["jsonPointer"] + "/5/check/result/value"})
 
-    model = NativeModel([call("removed-fit", "vrcforge_progress_replace", {"items": []}), lookup,
+    model = NativeModel([call("removed-fit", "vrcforge_progress_replace", {"items": [
+        {"id": "next", "title": "Finish visual review", "completionChecks": [pending]}]}), lookup,
                          {"role": "assistant", "content": "Finished."}])
     with monkeypatch.context() as patch:
         patch.setattr(gateway.turns.runtime_planner, "_model", model)

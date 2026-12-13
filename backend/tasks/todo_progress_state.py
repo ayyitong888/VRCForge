@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from typing import Any
 
 from agent_progress_evidence import completion_checks, matched_checks, scoped_completion_receipts
@@ -49,6 +49,50 @@ def validate_requirements(requested: dict[str, set[str]], session_id: str, graph
         raise AgentGatewayError("Link requirements to a concrete TODO item, not a group of tasks.", status_code=400)
 
 
+def _completion_check_key(check):
+    return json.dumps(check, sort_keys=True)
+
+
+def _retained_check_slots(prior, checks):
+    """Pair identical occurrences once, preserving the old positional evidence."""
+    available = defaultdict(deque)
+    for index, check in enumerate(prior):
+        available[_completion_check_key(check)].append(index)
+    matched = {}
+    for index, check in enumerate(checks):
+        if candidates := available.get(_completion_check_key(check)):
+            matched[index] = candidates.popleft()
+    return matched
+
+
+def project_legacy_visual_feedback(item: dict[str, Any]) -> None:
+    """Recover uncontested slots on TODOs reopened by the old all-or-nothing veto."""
+    history = item.pop("visualFeedbackHistory", ())
+    if not history or not item.get("pendingVisualReviewIds") or "rejectedVisualActionIds" in item:
+        return
+    checks = item.get("completionChecks", [])
+    evidence = dict(item.get("completionEvidence", {}))
+    rejected = set()
+    for review in history:
+        old_checks = review.get("previousCompletionChecks", [])
+        reviewed = set(review.get("reviewedActionIds", ()))
+        for index, prior in _retained_check_slots(old_checks, checks).items():
+            slot = str(index)
+            old = old_checks[prior]
+            action = review.get("previousCompletionEvidence", {}).get(str(prior))
+            if not action or "subtaskId" in old:
+                continue
+            if action in reviewed or any(
+                selector.get("question") == review.get("question") or selector.get("questionId") == review["questionId"]
+                for selector in (old["arguments"], old["result"])
+            ):
+                rejected.add(action)
+            else:
+                evidence.setdefault(slot, action)
+    item["completionEvidence"] = {k: v for k, v in evidence.items() if v not in rejected}
+    item["rejectedVisualActionIds"] = sorted(rejected)
+
+
 def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any],
                     receipt_facts: list[dict[str, Any]], receipts=()) -> dict[str, str] | None:
     defer_save = values.get("deferSceneSave")
@@ -73,13 +117,11 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
     )
     if checks:
         prior = previous.get("completionChecks") or []
-        unchanged = checks == prior
+        slots = _retained_check_slots(prior, checks)
         old_evidence = previous.get("completionEvidence") or {}
-        evidence = dict(old_evidence) if unchanged else {}
-        if not unchanged and any("subtaskId" in check for check in checks):
-            for index, check in enumerate(checks):
-                if "tool" in check and check in prior and (ref := old_evidence.get(str(prior.index(check)))):
-                    evidence[str(index)] = ref
+        evidence = {str(new): old_evidence[str(old)] for new, old in slots.items() if str(old) in old_evidence}
+        old_pages = previous.get("completionPages") or {}
+        pages = {str(new): old_pages[str(old)] for new, old in slots.items() if str(old) in old_pages}
         if receipts and "completionChecks" in values and entry["status"] not in {"cancelled", "deleted"}:
             scoped = scoped_completion_receipts(receipts, entry["progressId"])
             eligible = todo_gates.eligible_completion_receipts(
@@ -88,15 +130,15 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
             evidence = matched_checks(checks, evidence, eligible)
         todo_milestones.settle_checks(checks, evidence, entry.get("milestones"))
         entry.update(completionChecks=checks, completionEvidence=evidence)
-        if previous.get("completionPages"):
-            entry["completionPages"] = previous["completionPages"] if unchanged else {}
+        if old_pages or pages:
+            entry["completionPages"] = pages
         if (previous.get("status") == "blocked" and entry["status"] in (*todo_gates.ACTIVE_STATUSES, "completed")
                 and set(evidence.values()) - set(old_evidence.values())
                 and (remaining := todo_milestones.open_subtasks(checks, evidence))):
             entry["status"] = "blocked"
             return {"progressId": entry["progressId"],
                     "reason": "Unresolved subtasks: " + ", ".join(check["subtaskId"] for check in remaining)}
-        if (not pending_reviews and entry["status"] != "deleted"
+        if (not pending_reviews and entry["status"] not in {"cancelled", "deleted"}
                 and not todo_gates.has_open_checks(entry)
                 and all(evidence.get(str(index)) for index in range(len(checks)))):
             entry["status"] = "completed"
@@ -108,23 +150,41 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
     return None
 
 
-def removed_completion_checks(previous_items, current_items):
-    """Compare scoped journal snapshots before applying receipt redaction."""
-    current = {(item["progressId"], item.get("instanceId")): item for item in current_items
-               if item.get("status") != "deleted"}
+def _check_changes(previous_items, current_items):
+    previous = {(row["progressId"], row.get("instanceId")): row for row in previous_items}
+    current = {(row["progressId"], row.get("instanceId")): row for row in current_items}
     removed = []
-    for old in previous_items:
-        if old.get("status") == "deleted" or not old.get("completionChecks"):
-            continue
-        remaining = current.get((old["progressId"], old.get("instanceId")), {}).get("completionChecks") or ()
-        counts = Counter(json.dumps(check, sort_keys=True) for check in remaining)
+    destinations = Counter()
+    for identity in dict.fromkeys((*previous, *current)):
+        old, new = previous.get(identity, {}), current.get(identity, {})
+        prior = () if old.get("status") in {"deleted", "cancelled"} else old.get("completionChecks") or ()
+        checks = () if new.get("status") in {"deleted", "cancelled"} else new.get("completionChecks") or ()
+        slots = _retained_check_slots(prior, checks)
         evidence = old.get("completionEvidence") or {}
-        for index, check in enumerate(old["completionChecks"]):
-            key = json.dumps(check, sort_keys=True)
-            if counts[key]:
-                counts[key] -= 1
-            else:
+        for index, check in enumerate(prior):
+            if index not in slots.values():
                 removed.append({"progressId": old["progressId"], "instanceId": old.get("instanceId"),
                                 "title": old["title"], "checkIndex": index, "check": check,
                                 "evidenceRef": evidence.get(str(index))})
+        if new.get("status") in todo_gates.UNCHECKED_TODO_STATUSES and old.get("status") != "completed":
+            destinations.update(_completion_check_key(check) for index, check in enumerate(checks)
+                                if index not in slots and not (new.get("completionEvidence") or {}).get(str(index)))
+    return removed, destinations
+
+
+def require_retained_completion_checks(previous_items, proposed_items):
+    removed, destinations = _check_changes(previous_items, proposed_items)
+    for row in removed:
+        if row["evidenceRef"]:
+            continue
+        key = _completion_check_key(row["check"])
+        if not destinations[key]:
+            raise AgentGatewayError(
+                f"TODO {row['progressId']} has an unverified completionChecks[{row['checkIndex']}]. "
+                "Keep this check on the card or move it to an open TODO in the same replacement.", status_code=409)
+        destinations[key] -= 1
+
+
+def removed_completion_checks(previous_items, current_items):
+    removed, _ = _check_changes(previous_items, current_items)
     return {"removedCompletionChecks": redact_sensitive(removed)} if removed else {}

@@ -147,33 +147,6 @@ def _matches_rechecked_question(original, check, receipt) -> bool:
             and _contains({**receipt["result"], **identity}, check["result"]))
 
 
-def project_legacy_visual_feedback(item: dict[str, Any]) -> None:
-    """Recover uncontested slots on TODOs reopened by the old all-or-nothing veto."""
-    history = item.pop("visualFeedbackHistory", ())
-    if not history or not item.get("pendingVisualReviewIds") or "rejectedVisualActionIds" in item:
-        return
-    checks = item.get("completionChecks", [])
-    evidence = dict(item.get("completionEvidence", {}))
-    rejected = set()
-    for review in history:
-        old_checks = review.get("previousCompletionChecks", [])
-        reviewed = set(review.get("reviewedActionIds", ()))
-        for index, (old, current) in enumerate(zip(old_checks, checks)):
-            slot = str(index)
-            action = review.get("previousCompletionEvidence", {}).get(slot)
-            if not action or old != current or "subtaskId" in old:
-                continue
-            if action in reviewed or any(
-                selector.get("question") == review.get("question") or selector.get("questionId") == review["questionId"]
-                for selector in (old["arguments"], old["result"])
-            ):
-                rejected.add(action)
-            else:
-                evidence.setdefault(slot, action)
-    item["completionEvidence"] = {k: v for k, v in evidence.items() if v not in rejected}
-    item["rejectedVisualActionIds"] = sorted(rejected)
-
-
 def goal_acceptance_checks(value: Any) -> list[dict[str, Any]]:
     """Validate the structured criteria the goal owner registered before execution."""
     checks = completion_checks(value)
