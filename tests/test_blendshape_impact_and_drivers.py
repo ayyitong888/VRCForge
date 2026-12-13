@@ -30,7 +30,6 @@ from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 DRIVERS = "vrcforge_scan_blendshape_drivers"
 IMPACT = "vrcforge_inspect_blendshape_impact"
-KIND = "sibling_and_driver_check"
 
 
 @pytest.mark.parametrize("exposure_layer", ["planning", "execution"])
@@ -131,60 +130,30 @@ def driver_scan(**changes):
             "unreadableDriverSources": [], **changes}
 
 
-@pytest.mark.parametrize("tool,result", [
-    (DRIVERS, driver_scan()),
-    (IMPACT, impact()),
-])
-def test_new_readers_satisfy_the_exact_post_write_diagnosis(progress, tool, result):
+
+@pytest.mark.parametrize("tool,result", [(DRIVERS, driver_scan()), (IMPACT, impact())])
+def test_diagnostic_scan_cannot_replace_exact_write_readback(progress, tool, result):
     domain, owner, _ = progress
-    attach(domain, KIND)
-    scan = step(tool, "scoped-diagnosis", result)
-    with pytest.raises(AgentGatewayError, match=KIND):
-        attempt(domain, owner, [scan, apply()])
-    done = attempt(domain, owner, [apply(), step(tool, "scoped-diagnosis", result)])
-    assert done["harnessChecks"][0]["evidenceRef"] == "scoped-diagnosis"
-
-
-@pytest.mark.parametrize("tool,result", [
-    (DRIVERS, driver_scan(blendshapeNames=["Fit"])),
-    (DRIVERS, driver_scan(fxClipOffset=2000)),
-    (IMPACT, impact(renderer="Avatar/OtherMesh")),
-    (IMPACT, impact(shape="Sibling")),
-    (IMPACT, impact(complete=False)),
-])
-def test_selective_or_wrong_mesh_receipt_does_not_complete_diagnosis(progress, tool, result):
-    domain, owner, _ = progress
-    attach(domain, KIND)
-    with pytest.raises(AgentGatewayError, match=KIND):
-        attempt(domain, owner, [apply(), step(tool, "insufficient", result)])
-
-
-@pytest.mark.parametrize("field", ["fxClipDrivers", "maShapeChangers", "maBlendshapeSyncs", "aaoMeshRemovers",
-                                   "fxClipOffset", "fxClipDriversTruncated", "nextFxClipOffset", "driverScanComplete"])
-def test_missing_driver_evidence_keeps_harness_check_open(progress, field):
-    domain, owner, _ = progress
-    attach(domain, KIND)
-    receipt = driver_scan()
-    del receipt[field]
-    with pytest.raises(AgentGatewayError, match=KIND):
-        attempt(domain, owner, [apply(), step(DRIVERS, "missing-evidence", receipt)])
+    attach(domain, "post_write_readback")
+    with pytest.raises(AgentGatewayError, match="post_write_readback"):
+        attempt(domain, owner, [apply(), step(tool, "scoped-diagnosis", result)])
 
 
 @pytest.mark.parametrize("invalid", [
-    {"renderers": [{"rendererPath": RENDERER, "totalBlendshapeCount": "4"}]},
-    {"fxClipDrivers": [{}]},
-    {"fxClipOffset": False},
-    {"fxClipDriversTruncated": True, "nextFxClipOffset": 2000},
-    {"driverScanComplete": False, "unreadableDriverSources": [{"source": "MA", "field": "Value"}]},
+    {"fxClipDrivers": [{}]}, {"fxClipDriversTruncated": True, "nextFxClipOffset": 2000},
+    {"fxClipOffset": False}, {"driverScanComplete": False}, {"renderers": [{}]},
 ])
-def test_invalid_or_partial_driver_evidence_keeps_harness_check_open(progress, invalid):
-    domain, owner, _ = progress
-    attach(domain, KIND)
-    with pytest.raises(AgentGatewayError, match=KIND):
-        attempt(domain, owner, [apply(), step(DRIVERS, "partial-evidence", driver_scan(**invalid))])
+def test_registered_driver_scan_requires_complete_evidence(progress, invalid):
+    from backend.tasks.progress import ProgressEvidence
+    domain, _, _ = progress
+    domain.update("a", {**SCOPE, "completionChecks": [{"tool": DRIVERS, "result": {"avatarPath": AVATAR}}]}, ProgressEvidence())
+    for ref, result in (("partial", driver_scan(**invalid)), ("complete", driver_scan())):
+        domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [
+            {"id": ref, "tool": DRIVERS, "arguments": {}, "result": result}])
+        assert domain.find("a", SCOPE)["completionEvidence"] == ({} if ref == "partial" else {"0": ref})
 
 
-def test_measured_shape_region_overrides_name_when_attaching_checks(progress):
+def test_measured_shape_region_and_name_do_not_generate_checks(progress):
     domain, _, _ = progress
     change = {**CHANGE, "blendshapeName": "ChestFit"}
     write = accepted_receipt("vrcforge_apply_blendshapes", "write", "write", {},
@@ -194,4 +163,5 @@ def test_measured_shape_region_overrides_name_when_attaching_checks(progress):
     unrelated["result"]["avatarPath"] = "DifferentAvatar"
     attach_write_checks(domain, SCOPE["sessionId"], SCOPE["projectRoot"], write, [matching, unrelated])
     checks = domain.find("a", SCOPE)["harnessChecks"]
-    assert {check["region"] for check in checks} == {"forearm_left"}
+    assert [check["requiredEvidenceKind"] for check in checks] == ["post_write_readback"]
+    assert "region" not in checks[0] and checks[0]["rendererPath"] == RENDERER

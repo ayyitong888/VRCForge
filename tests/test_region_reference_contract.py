@@ -5,6 +5,7 @@ import pytest
 
 from backend.common.values import McpResult
 from backend.host import composition
+from backend.tasks.todo_regional_geometry import covered_limb_fit_readback, deformation_allows_completion
 from backend.tools.argument_validation import tool_argument_validator
 from backend.unity import skinning
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
@@ -44,7 +45,7 @@ def test_regional_reference_inputs_and_findings_reach_the_agent(monkeypatch):
 
     monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
     response = composition.AGENT_GATEWAY._tools[tool].handler(params)
-    assert response == {"ok": True, **expected}
+    assert response == {"ok": True, **expected, "regionMeasurementSummary": "foot_left 实测 16 个点"}
     observation = composition.RUNTIME_PLANNER.projection.observe_result({
         "kind": "read", "status": "executed", "tool": tool, "result": response,
     })
@@ -121,10 +122,38 @@ def test_limb_coverage_inputs_and_results_cross_the_registered_reader(monkeypatc
         assert "coveredLimbFit" not in response
         return
     fit, = response["coveredLimbFit"]
-    assert fit["status"] == "indeterminate"
-    assert fit["visibility"] == "看不清"
-    assert fit["extremeDepthLimitMm"] == 15
-    assert fit["message"] == "确认穿出 9 点，最深 8.00 mm，62.0% 的点看不清。"
+    assert fit == {
+        "innerPath": "Avatar/Body", "outerPath": paths[0], "candidateVertexCount": 100,
+        "confirmedClearCount": 29, "confirmedProtrudingCount": 9, "indeterminateCount": 62,
+        "maximumConfirmedDepthMm": 8, "indeterminateRatio": 0.62,
+    }
+
+
+def test_partial_layer_samples_preserve_missing_and_reported_values():
+    body, sleeve, lining = "Avatar/Body", "Avatar/Sleeve", "Avatar/Lining"
+    result = {
+        "boneRegion": "forearm_left", "avatarPath": "Avatar", "gameObjectPath": body,
+        "limbCoveringRendererPaths": [sleeve, lining],
+        "layerFit": {
+            "declaredLayers": [{"path": path, "active": True} for path in (body, sleeve, lining)],
+            "activeLayerPairs": [{"innerPath": body, "outerPath": sleeve, "confirmedProtrudingCount": 9,
+                                  "maximumConfirmedDepthMm": None}],
+        },
+    }
+    assert covered_limb_fit_readback(result) == [
+        {"innerPath": body, "outerPath": sleeve, "confirmedProtrudingCount": 9, "maximumConfirmedDepthMm": None},
+        {"innerPath": body, "outerPath": lining},
+    ]
+
+
+def test_deformation_read_validity_depends_on_measured_points_and_requested_region():
+    result = {"boneRegion": "forearm_left", "regionVertexCount": 65, "regionFiniteVertexCount": 64,
+              "regionMeasuredVertexCount": 54, "collapsedVertexRatio": 54 / 65, "bakedToRestScaleRatio": 0.4332}
+    receipt = {"arguments": {"boneRegion": "forearm_left"}, "result": result}
+    assert deformation_allows_completion(receipt)
+    assert not deformation_allows_completion({**receipt, "arguments": {"boneRegion": "forearm_right"}})
+    for count in (0, None, True, 66, 65):
+        assert not deformation_allows_completion({**receipt, "result": {**result, "regionMeasuredVertexCount": count}})
 
 
 @pytest.mark.parametrize("include", [None, False])
@@ -156,7 +185,7 @@ def test_regional_suspect_blendshapes_reach_the_agent_or_respect_opt_out(monkeyp
     monkeypatch.setattr(skinning, "load_dashboard_settings", lambda _: SimpleNamespace())
     monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
     response = composition.AGENT_GATEWAY._tools[tool].handler(params)
-    assert response == {**geometry, "ok": True}
+    assert response == {**geometry, "ok": True, "regionMeasurementSummary": "upper_arm_left 实测 31 个点"}
     observation = composition.RUNTIME_PLANNER.projection.observe_result({
         "kind": "read", "status": "executed", "tool": tool, "result": response,
     })

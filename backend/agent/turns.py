@@ -54,7 +54,7 @@ from backend.external.resources import ExternalResources
 from backend.tools.results import ToolResults
 from backend.workspace.guard import WorkspaceGuard
 from backend.approval.audit import AuditService
-from backend.agent import loop, settlement, steering, todo_gate_hooks
+from backend.agent import loop, settlement, steering
 from backend.agent.cancellation import TurnCancellation
 from backend.agent.steering import RuntimeSteering
 from backend.agent.turn_scope import TurnScope
@@ -118,28 +118,6 @@ class TurnPlannerPort(Protocol):
 class TurnMemoryPort(Protocol):
     def preferences(self) -> dict[str, bool]: ...
     def admit_verified_project_memory(self, project_root: str, candidates, evidence) -> None: ...
-
-
-class _TurnObjections:
-    """Queue distinct feedback sources until the next planner snapshot."""
-
-    def __init__(self, turn_id):
-        self._turn_id = turn_id
-        self._seen = set()
-        self._pending = []
-
-    def queue(self, feedback):
-        if not feedback:
-            return
-        source = feedback.get("questionId") or feedback.get("inputId") or feedback.get("clientTurnId") or self._turn_id
-        if source not in self._seen:
-            self._seen.add(source)
-            self._pending.append(feedback)
-
-    def attach(self, progress, session_id, project_root, visual_feedback):
-        for feedback in self._pending:
-            todo_gate_hooks.attach_objection_checks(progress, session_id, project_root, feedback, visual_feedback)
-        self._pending.clear()
 
 
 @dataclass(kw_only=True)
@@ -659,9 +637,6 @@ class TurnEngine:
             if adopted is not None:
                 context["_nativeConversation"] = adopted
         return binding
-
-    def _turn_objections(self, turn_id):
-        return _TurnObjections(turn_id)
 
     def _runtime_related_knowledge(self, service, intent, investigation, steps, prior, previous_blocker):
         fresh_objects, tool_name, blocker, _ = knowledge.knowledge_step_evidence(steps, previous_blocker)

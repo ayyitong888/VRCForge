@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any, Literal, NotRequired, TypedDict
@@ -12,17 +11,13 @@ from backend.common.values import ensure_dict
 from backend.tasks.asset_trials import investigation_observations, require_retained
 from backend.context.engram_graph import IMPACT_TOOL
 from backend.tasks.todo_milestones import latest_facts, open_subtasks
-from backend.tasks.todo_regional_geometry import (
-    deformation_allows_completion, matches_geometry_region, measured_layer_paths, regional_geometry_evidence,
-)
+from backend.tasks.todo_regional_geometry import deformation_allows_completion
 from backend.tasks.todo_pointer import WARDROBE_POINTER_ID, pointer_stale
 from backend.tasks.todo_wardrobe_evidence import (
     ANIMATION_BINDINGS, FX_SCAN, PARAMETER_READ as _PARAMETER_READ, PARAMETER_WRITE as _PARAMETER_WRITE,
-    chest_default_then_closeup, has_verified_capture, matches_closeup_capture, named_paths as _named_paths,
-    rows as _rows, scoped_limb_read_is_complete, wardrobe_roundtrip,
+    named_paths as _named_paths, rows as _rows, wardrobe_roundtrip,
     WardrobeCheckFields, merge_wardrobe_effects, receipt_avatar_path, valid_wardrobe_effect_fields,
 )
-from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND, chest_review_enabled, submit_chest_observation
 from backend.tools.contracts import AgentGatewayError
 
 
@@ -30,7 +25,7 @@ class HarnessCheck(WardrobeCheckFields):
     checkId: str
     origin: Literal["harness"]
     category: str
-    region: NotRequired[str]
+    writeRef: NotRequired[str]
     avatarPath: NotRequired[str]
     rendererPath: NotRequired[str]
     targetPath: NotRequired[str]
@@ -42,10 +37,6 @@ class HarnessCheck(WardrobeCheckFields):
     verifiedAtEpoch: NotRequired[int]
     verifiedAt: NotRequired[str]
     observedAfter: NotRequired[str]
-    blendshapeNames: NotRequired[list[str]]
-    authorChestDefaults: NotRequired[dict[str, Any]]
-    chestCaptureCall: NotRequired[dict[str, Any]]
-    observation: NotRequired[dict[str, Any]]
 
 
 class HarnessTodoState(TypedDict, total=False):
@@ -63,11 +54,19 @@ _SYSTEM_OWNED_FIELDS = _HARNESS_FIELDS | {"milestones", "pendingTrial"}
 _CHECK_REQUIRED = frozenset({"checkId", "category", "summaryOneLine", "requiredEvidenceKind"})
 _CHECK_FIELDS = frozenset(HarnessCheck.__annotations__)
 _COMPACT_CHECK_FIELDS = (
-    "checkId", "origin", "category", "region", "summaryOneLine", "pointerId",
+    "checkId", "origin", "category", "rendererPath", "summaryOneLine", "pointerId",
     "requiredEvidenceKind", "status", "evidenceRef", "avatarPath",
     *WardrobeCheckFields.__annotations__,
 )
-_VERIFY_TITLE = re.compile(r"验证|验收|复核|校验|\b(?:verify|verification|validate|review)\b", re.IGNORECASE)
+_RETIRED_CHECK_KINDS = frozenset({
+    "region_closeup_capture", "sibling_and_driver_check", "wardrobe_limb_geometry",
+    "chest_author_default_then_closeup", "wardrobe_chest_review",
+})
+
+
+def discard_retired_checks(item):
+    if "harnessChecks" in item:
+        item["harnessChecks"] = _checks(item)
 
 
 def _nonempty_text(value: Any) -> bool:
@@ -97,11 +96,7 @@ def validate_harness_state(state: HarnessTodoState) -> HarnessTodoState:
                 or check.get("origin") != "harness" or check.get("status") not in ("open", "verified")
                 or any(not _nonempty_text(check.get(key)) for key in _CHECK_REQUIRED)
                 or any(key in check and not _nonempty_text(check[key]) for key in (
-                    "region", "avatarPath", "rendererPath", "targetPath", "pointerId", "evidenceRef", "observedAfter", "verifiedAt", "wardrobeParameter"))
-                or ("blendshapeNames" in check and (not isinstance(names := check["blendshapeNames"], list)
-                    or not names or not all(_nonempty_text(name) for name in names)))
-                or any(key in check and not isinstance(check[key], dict)
-                       for key in ("authorChestDefaults", "chestCaptureCall", "observation"))
+                    "writeRef", "avatarPath", "rendererPath", "targetPath", "pointerId", "evidenceRef", "observedAfter", "verifiedAt", "wardrobeParameter"))
                 or ("wardrobeDefault" in check and type(check["wardrobeDefault"]) not in (int, float))
                 or not valid_wardrobe_effect_fields(check)
                 or (check.get("status") == "verified" and "evidenceRef" not in check)
@@ -116,11 +111,10 @@ def validate_harness_state(state: HarnessTodoState) -> HarnessTodoState:
     return result
 
 
-def suspicion_attachment(items, checks, preferred):
+def check_attachment(items, checks, preferred):
     eligible = [item for item in items if item["status"] not in _TERMINAL_STATUSES
                 and (not preferred or item["progressId"] in preferred)]
-    item = next((item for item in eligible if _VERIFY_TITLE.search(item["title"])), None) or next(
-        (item for item in eligible if item["status"] in ACTIVE_STATUSES or preferred), None)
+    item = next((item for item in eligible if item["status"] in ACTIVE_STATUSES or preferred), None)
     if item is None:
         return None
     previous = item.get("harnessChecks") or []
@@ -129,7 +123,7 @@ def suspicion_attachment(items, checks, preferred):
         old = merged.get(check["checkId"])
         if check.get("wardrobeEffects"):
             merged[check["checkId"]] = merge_wardrobe_effects(old, check)
-        elif old is None or check.get("observedAfter", "") > old.get("observedAfter", ""):
+        elif old is None or check.get("writeRef") != old.get("writeRef") or check.get("observedAfter", "") > old.get("observedAfter", ""):
             merged[check["checkId"]] = check
         elif "wardrobeDefault" in check and check["wardrobeDefault"] != old.get("wardrobeDefault"):
             merged[check["checkId"]] = check
@@ -178,7 +172,20 @@ def record_claim(entry: dict[str, Any]) -> None:
 
 
 def _checks(entry: Mapping[str, Any]) -> list[HarnessCheck]:
-    return [check for check in (entry.get("harnessChecks") or ()) if check.get("origin") == "harness"]
+    checks = {}
+    for check in entry.get("harnessChecks") or ():
+        if check.get("origin") != "harness" or check.get("requiredEvidenceKind") in _RETIRED_CHECK_KINDS:
+            continue
+        if check.get("requiredEvidenceKind") == "post_write_readback" and (
+                "region" in check or check["checkId"].startswith("post_write_readback:[")):
+            check = {key: value for key, value in check.items() if key != "region"}
+            if path := check.get("rendererPath"):
+                check.update(checkId=f"post_write_readback@{path}",
+                             summaryOneLine=f"独立读回 {path} 的形态键，核对写入结果。")
+        previous = checks.get(check["checkId"])
+        if previous is None or previous["status"] != "open":
+            checks[check["checkId"]] = check
+    return list(checks.values())
 
 
 def has_open_checks(entry: Mapping[str, Any]) -> bool:
@@ -297,6 +304,9 @@ def mark_pointer_stale_on_compaction(items, previous, epoch: int) -> list[dict[s
         return project_lean_active_todo(items, compaction_epoch=epoch)
     # An older request may only retain the lean slot. All its bound active
     # pointers predate the replacement, and completed evidence is unchanged.
+    previous = [dict(item) for item in previous]
+    for item in previous:
+        discard_retired_checks(item)
     return [{**item, "pointerStale": True}
             if item.get("pointerId") and item.get("status") in ACTIVE_STATUSES else item
             for item in previous]
@@ -427,47 +437,10 @@ def _independent_readback(write, read, targets) -> bool:
     return read["tool"] in _OBJECT_READS and write["tool"] != "vrcforge_apply_blendshapes"
 
 
-def _matches_region_geometry(receipt, check, avatar, targets):
-    result = receipt["result"]
-    observed = _named_paths(result, "gameObjectPath")
-    return (receipt["tool"] == _DEFORMATION and receipt["kind"] in {"read", "skill"} and bool(avatar and observed)
-            and _compatible_avatar(avatar, receipt) and targets <= observed | measured_layer_paths(result)
-            and matches_geometry_region(check.get("region"), result.get("boneRegion")))
-
-
-def _closeup(receipt, check, avatar, targets, *, require_region_framing=False) -> bool:
-    result = receipt["result"]
-    if receipt["tool"] not in CAPTURE_TOOLS or not has_verified_capture(result):
-        return False
-    return matches_closeup_capture(
-        result, check, avatar, targets, avatar_matches=_compatible_avatar(avatar, receipt),
-        receipt_paths=_targets(receipt) | {receipt_avatar_path(receipt)} if check.get("targetPath") else set(),
-        require_region_framing=require_region_framing,
-    )
-
-
-def _diagnoses_siblings(receipt, write, targets):
-    result = receipt["result"]
-    if receipt["tool"] == _DRIVER_SCAN:
-        return _complete_driver_scan(result) and not (result["blendshapeNames"] or result["clipPaths"])
-    if receipt["tool"] == IMPACT_TOOL:
-        complete = {path for row in _rows(result, "rendererCoverage") if row.get("activeSiblingsComplete") is True
-                    for path in _named_paths(row, "rendererPath")}
-        shapes = {(row.get("rendererPath"), row.get("shapeName")) for row in _rows(result, "analyses")}
-        writes = _shape_weights(_rows(write.get("result", {}), "appliedAdjustments"), requested=True)
-        return (targets or _targets(receipt)) <= complete and all(key in shapes for key in writes if key[0] in targets)
-    return receipt["tool"] == _BLENDSHAPE_SCAN and (
-        isinstance(result.get("otherActiveBlendshapes"), list)
-        or result.get("nonZeroOnly") is True and result.get("collapsedToCountsOnly") is False
-    )
-
-
 def _harness_evidence_ref(check, receipts, rejected):
     explicit_target = _named_paths(check, "rendererPath", "targetPath")
     avatar = str(check.get("avatarPath") or "").strip("/")
     kind = check["requiredEvidenceKind"]
-    if kind == EVIDENCE_KIND and not chest_review_enabled():
-        kind = "chest_author_default_then_closeup"
     writes = []
     for index, receipt in enumerate(receipts):
         if receipt["kind"] != "write" or is_evidence_observation(receipt["tool"]) or receipt["tool"] == _PARAMETER_WRITE:
@@ -483,7 +456,12 @@ def _harness_evidence_ref(check, receipts, rejected):
     if not writes and not since:
         return None
     index, write = writes[-1] if writes else (-1, {})
-    if write.get("unsettled") and kind != "region_closeup_capture":
+    if write_ref := check.get("writeRef"):
+        source = next(((i, row) for i, row in reversed(writes) if write_ref in row["refs"]), None)
+        if not source or any(row.get("unsettled") for i, row in writes if i >= source[0]):
+            return None
+        index, write = source
+    if write.get("unsettled"):
         return None
     avatar = avatar or (receipt_avatar_path(write) if write else "")
     targets = explicit_target or (_targets(write) if write else set())
@@ -494,84 +472,20 @@ def _harness_evidence_ref(check, receipts, rejected):
         ) if avatar else None
     if not targets and not since:
         return None
-    first = 0 if kind == "region_closeup_capture" else index + 1
-    candidates = []
-    for offset in range(len(receipts) - 1, first - 1, -1):
-        receipt = receipts[offset]
-        if rejected.isdisjoint(receipt["refs"]) and (not since or (receipt["observedAt"] or "") >= since):
-            candidates.append((offset, receipt))
-    if kind == "chest_author_default_then_closeup" and avatar:
-        def capture(receipt):
-            return _closeup(receipt, {**check, "region": "chest"}, avatar, targets, require_region_framing=True)
-
-        if ensure_dict(check.get("authorChestDefaults")).get("status") == "observed":
-            return next((receipt["id"] for _, receipt in candidates if capture(receipt)), None)
-        return chest_default_then_closeup(
-            (receipt for _, receipt in reversed(candidates)), avatar, check, avatar_path=receipt_avatar_path,
-            closeup=capture,
-        )
-    if kind == EVIDENCE_KIND:
-        observation = ensure_dict(check.get("observation"))
-        if not observation:
-            return None
-        if not any(observation["evidenceRef"] == receipt["id"] for _, receipt in candidates):
-            return None
-        if observation["blocksCompletion"]:
-            raise AgentGatewayError(
-                f"Wardrobe review blocks TODO {check['checkId']}: "
-                f"{observation['outfitFinding']['status']}, {observation['layerFinding']}, {observation['visualFinding']}.",
-                status_code=409,
-            )
-        return observation["evidenceRef"]
-    if kind in {"region_closeup_capture", "wardrobe_limb_geometry"}:
-        # Resolve measurements before considering photos so a screenshot cannot
-        # hide a still-abnormal covered region.
-        measured, unresolved = regional_geometry_evidence(
-            (receipt for _, receipt in candidates if _matches_region_geometry(receipt, check, avatar, explicit_target)),
-            check.get("region"), explicit_target,
-        )
-        if unresolved:
-            ref, codes = unresolved
-            raise AgentGatewayError(f"Abnormal regional geometry blocks TODO {check['checkId']}: {ref} ({', '.join(codes)}).",
-                                    status_code=409)
-        if write.get("unsettled"):
-            return None
-        if kind == "wardrobe_limb_geometry":
-            return next((receipt["id"] for _, receipt in candidates if receipt["id"] in measured
-                         and scoped_limb_read_is_complete(receipt["result"], check.get("region"), avatar)), None)
-        return next((receipt["id"] for offset, receipt in candidates if offset > index
-                     and (receipt["id"] in measured or _closeup(receipt, check, avatar, targets))), None)
-    for _, receipt in candidates:
+    for receipt in reversed(receipts[index + 1:]):
+        if not rejected.isdisjoint(receipt["refs"]) or (since and (receipt["observedAt"] or "") < since):
+            continue
         if receipt["kind"] not in {"read", "skill"} or not _compatible_avatar(avatar, receipt):
             continue
         observed = _targets(receipt)
-        required = explicit_target if kind == "sibling_and_driver_check" and check.get("avatarPath") else targets
-        if not observed or not required <= observed:
+        if not observed or not targets <= observed:
             continue
         if kind == "post_write_readback" and _independent_readback(write, receipt, targets):
-            return receipt["id"]
-        if kind == "sibling_and_driver_check" and _diagnoses_siblings(receipt, write, required):
             return receipt["id"]
     return None
 
 
-def record_check_observation(entry, previous, submitted, evidence):
-    checks = _checks(entry)
-    def receipts(check):
-        if entry["status"] not in ACTIVE_STATUSES or not evidence:
-            return
-        steps, _ = evidence()
-        rejected = set(previous.get("rejectedVisualActionIds") or ())
-        for receipt in _recorded_receipts(steps, check.get("observedAfter") or previous.get("createdAt") or ""):
-            if rejected.isdisjoint(receipt["refs"]) and _closeup(receipt, check, check["avatarPath"], set(),
-                                                               require_region_framing=True):
-                yield receipt
-    entry["harnessChecks"] = submit_chest_observation(checks, submitted, receipts)
-
-
-def verify_harness_checks_evidence(entry, previous, evidence, *, submitted=None) -> None:
-    if submitted is not None:
-        record_check_observation(entry, previous, submitted, evidence)
+def verify_harness_checks_evidence(entry, previous, evidence) -> None:
     if entry["status"] != "completed":
         return
     checks = _checks(entry)
@@ -579,7 +493,7 @@ def verify_harness_checks_evidence(entry, previous, evidence, *, submitted=None)
         return
     rejected = set(previous.get("rejectedVisualActionIds") or ())
     open_checks = {check["checkId"] for check in checks if check["status"] == "open" or check.get("evidenceRef") in rejected}
-    if evidence is None or not (open_checks or any(check["requiredEvidenceKind"] == "region_closeup_capture" for check in checks)):
+    if evidence is None or not open_checks:
         return
     steps, epoch = evidence()
     receipts = list(_recorded_receipts(steps, previous.get("createdAt") or ""))
@@ -592,9 +506,6 @@ def verify_harness_checks_evidence(entry, previous, evidence, *, submitted=None)
                                               **({"verifiedAt": observed_at[ref]} if observed_at.get(ref) else {})}
             else:
                 missing.append(f"{check['checkId']} ({check['requiredEvidenceKind']})")
-        elif check["requiredEvidenceKind"] == "region_closeup_capture":
-            # A reopened TODO can retain a verified check alongside new evidence.
-            _harness_evidence_ref(check, receipts, rejected)
     if missing:
         raise AgentGatewayError("Missing TODO evidence: " + ", ".join(missing), status_code=409)
     entry["harnessChecks"] = [verified.get(check["checkId"], check) for check in checks]

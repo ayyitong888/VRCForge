@@ -45,13 +45,6 @@ MECHANISMS = {
     ),
 }
 
-VERIFY_CHECK_TEMPLATES = {
-    "post_write_readback": "[{region}] 写后独立读回：确认该网格的实际形态键与写入一致",
-    "sibling_and_driver_check": "核对 [{region}] 同网格键与 FX/MA 驱动：按作者默认动画确认互斥或叠加，读回实际效果",
-    "region_closeup_capture": "[{region}] 局部近景复核：确认暴露肢段完整及足部鞋面、参考平面；报告轻微版型穿出和无法判定项",
-    "wardrobe_roundtrip_readback": "多衣柜往返隔离核对：切回 Original 与邻套再切回并读回或观察，确认素体无残留全局 Shrink",
-}
-
 REGION_ALIASES = {
     "chest": ("chest", "breast", "breasts", "bust", "cleavage", "bra", "胸部", "胸", "乳房", "バスト", "おっぱい"),
     "forearm": ("forearm", "lower arm", "sleeve", "cuff", "前臂", "小臂", "袖", "前腕"),

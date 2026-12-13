@@ -75,8 +75,8 @@ def read_wardrobe_chest(request: ToolCaptureRequest, settings: Settings) -> dict
     evidence = collect_chest_evidence(read, str(settings.unity_project_path),
                                      request.avatar_path.strip("/"), selection.layer_paths, selection.names)
     return {"wardrobeChestEvidence": evidence, "readback": {
-        "outfitFindingCode": evidence["outfitFinding"]["status"],
-        **({"outfitMessage": evidence["outfitFinding"]["message"]} if "message" in evidence["outfitFinding"] else {}),
-        "measuredLayerFinding": evidence["layerFinding"],
         "layerCounts": summarize_layer_fit(evidence["layerFit"])["activeLayerPairs"],
+        "liveWeights": evidence["liveWeights"],
+        "missingBodyWeights": evidence["missingBodyWeights"],
+        "unresolvedRequestedKeys": evidence["unresolvedRequestedKeys"],
     }}

@@ -71,7 +71,7 @@ def test_regional_readback_states_how_many_points_were_checked(monkeypatch):
         exit_code=0, stdout="", stderr="", payload={"data": facts}))
     receipt = skinning.inspect_skinned_mesh_deformation_sync(
         {"projectPath": SCOPE["projectRoot"], "gameObjectPath": RENDERER, "boneRegion": "forearm_left"})
-    assert receipt["regionMeasurementSummary"] == "forearm_left 实测 23 个点，未发现异常"
+    assert receipt["regionMeasurementSummary"] == "forearm_left 实测 23 个点"
 
 
 def read(ref="scan", **result):
@@ -141,54 +141,19 @@ def attempt(domain, owner, steps, *, replace=False, epoch=0):
 
 
 @pytest.mark.parametrize("replace", [False, True])
-def test_completion_requires_independent_target_read_and_unrefuted_local_capture(progress, replace):
+def test_only_independent_exact_post_write_readback_is_required(progress, replace):
     domain, owner, _ = progress
-    attach(domain, "post_write_readback", "region_closeup_capture")
-    existing = domain.find("a", SCOPE)
+    attach(domain, "post_write_readback")
     write = apply()
-    with pytest.raises(AgentGatewayError, match=r"Missing TODO evidence: .*post_write_readback.*region_closeup_capture"):
-        attempt(domain, owner, [write], replace=replace)
-    scan, full = read(), capture("full", cameraMode="framed")
-    with pytest.raises(AgentGatewayError, match="region_closeup_capture"):
-        attempt(domain, owner, [write, scan, full], replace=replace)
-    assert domain.find("a", SCOPE) == existing
-    close = capture("close", capture={"cameraMode": "free"},
-                    cameraEvidence={"position": [1, 2, 3], "target": [0, 2, 3], "targetPath": AVATAR})
-    item = attempt(domain, owner, [write, scan, close], replace=replace, epoch=2)
-    assert item["status"] == "completed"
-    assert [(row["evidenceRef"], row["verifiedAtEpoch"]) for row in item["harnessChecks"]] == [("scan", 2), ("close", 2)]
-
-
-def test_rejects_prior_read_wrong_target_and_old_or_user_rejected_captures(progress):
-    domain, owner, _ = progress
-    attach(domain, "post_write_readback", "region_closeup_capture")
-    old = read("old")
-    wrong = read("wrong", avatarPath="OtherAvatar")
-    write = apply()
-    domain.journal.append(domain.log_path, "vrcforge.agent_progress.v1", {
-        **SCOPE, "event": "progress_updated", "progressId": "a", "rejectedVisualActionIds": ["rejected-action"],
-    })
-    rejected = capture("vetoed", framingKind="region_closeup")
-    rejected["actionId"] = "rejected-action"
-    with pytest.raises(AgentGatewayError, match=r"post_write_readback.*region_closeup_capture"):
-        attempt(domain, owner, [old, write, wrong, rejected])
-    close = capture("new", framingKind="region_closeup")
-    new_write = apply("next-write")
-    with pytest.raises(AgentGatewayError, match="region_closeup_capture"):
-        attempt(domain, owner, [old, write, rejected, close, new_write, read()])
-
-
-def test_persisted_sibling_evidence_is_scoped_and_requires_actual_diagnostic_rows(progress):
-    domain, owner, stored = progress
-    attach(domain, "sibling_and_driver_check")
-    write, plain = apply(), read()
-    stored.append({**SCOPE, "steps": [write, plain]})
-    sibling = read("sibling", otherActiveBlendshapes=[])
-    stored.append({**SCOPE, "projectRoot": "different-project", "steps": [sibling]})
-    with pytest.raises(AgentGatewayError, match="sibling_and_driver_check"):
-        attempt(domain, owner, [])
-    stored.append({**SCOPE, "steps": [sibling]})
-    assert attempt(domain, owner, [])["harnessChecks"][0]["evidenceRef"] == "sibling"
+    prior = read()
+    prior["harnessObservedAt"] = write["harnessObservedAt"]
+    for steps in ([write], [prior, write], [write, read(avatarPath="Other")],
+                  [write, read(blendshapes=[{**CHANGE, "currentWeight": 0}])],
+                  [write, read(blendshapes=[{**CHANGE, "rendererPath": "Avatar/Other", "currentWeight": 37.5}])]):
+        with pytest.raises(AgentGatewayError, match="post_write_readback"):
+            attempt(domain, owner, steps, replace=replace)
+    completed = attempt(domain, owner, [write, read()], replace=replace, epoch=2)
+    assert [(r["evidenceRef"], r["verifiedAtEpoch"]) for r in completed["harnessChecks"]] == [("scan", 2)]
 
 
 def test_failed_mutation_prevents_reusing_previous_readback(progress):
@@ -201,18 +166,16 @@ def test_failed_mutation_prevents_reusing_previous_readback(progress):
         attempt(domain, owner, [write, scan, failed])
 
 
-def test_user_veto_reopens_verified_harness_capture(progress):
+def test_user_veto_reopens_verified_readback(progress):
     domain, owner, _ = progress
-    attach(domain, "region_closeup_capture")
-    write, close = apply(), capture("original", framingKind="region_closeup", focusRendererPath=RENDERER)
-    assert attempt(domain, owner, [write, close])["status"] == "completed"
+    attach(domain, "post_write_readback")
+    write, scan = apply(), read()
+    assert attempt(domain, owner, [write, scan])["status"] == "completed"
     assert domain.reopen_visual_feedback({**SCOPE, "questionId": "review", "resolution": "fail",
-                                         "reviewedVisualReceiptIds": ["original"]})
-    reopened = domain.find("a", SCOPE)
-    assert reopened["status"] == "in_progress"
-    assert reopened["harnessChecks"] == [check("region_closeup_capture")]
-    with pytest.raises(AgentGatewayError, match="region_closeup_capture"):
-        attempt(domain, owner, [write, close])
+                                         "reviewedVisualReceiptIds": ["scan"]})
+    assert domain.find("a", SCOPE)["harnessChecks"] == [check("post_write_readback")]
+    with pytest.raises(AgentGatewayError, match="post_write_readback"):
+        attempt(domain, owner, [write, scan])
 
 
 def test_wardrobe_requires_observed_switch_and_return(progress):

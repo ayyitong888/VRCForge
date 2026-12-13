@@ -365,7 +365,7 @@ def register_writes(
         "When to use: capture one current view or named angle. Pass focusRegion or focusRendererPath for an automatic close-up; an external Agent may call this "
         "atomic tool once per angle while it owns the multi-angle audit loop. "
         "For a wardrobe chest review, pass wardrobeChest with exact shape names and renderer paths in layer order, "
-        "avatarPath, captureScope=avatar, focusRegion=chest and angle=front. Submit the resulting picture and your observation via progress_update. "
+        "avatarPath, captureScope=avatar, focusRegion=chest and angle=front. "
         "When NOT to use: do not treat one capture as complete multi-angle coverage, and do not request multiple "
         "images in one call.",
         "medium",

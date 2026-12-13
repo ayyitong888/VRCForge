@@ -1,4 +1,3 @@
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -81,107 +80,78 @@ def _fixture(names, active, garment_active, *, author_choices=True, author_allow
                                         list(names if requested_names is None else requested_names))
 
 
-@pytest.mark.parametrize("names", [BASE_SHAPES, ("Alternative ridge", "Alternative smooth")])
-def test_proven_alternate_pairs_detect_stacking_without_avatar_dictionary(names):
-    evidence = _fixture(names, (30, 30), (0, 30))
-    assert evidence["outfitFinding"] == {"status": "exclusive_stack", "activeKeys": sorted(names),
-                                         "authorSelector": PARAMETER}
+@pytest.mark.parametrize("active, garment, choices, stack, fx_only", [
+    ((0, 30), (0, 30), True, False, False),
+    ((0, 30), (30, 0), True, False, False),
+    ((30, 60), (30, 0), True, False, True),
+    ((30, 30), (30, 30), True, True, False),
+    ((30, 30), (0, 30), False, False, False),
+])
+def test_author_choices_and_live_weights_are_observations(active, garment, choices, stack, fx_only):
+    facts = _fixture(BASE_SHAPES, active, garment, author_choices=choices, author_allows_stack=stack,
+                     fx_only=fx_only, requested_names=[*BASE_SHAPES, *GARMENT_SHAPES])
+    assert facts["liveWeights"] == {BODY: dict(zip(BASE_SHAPES, active)), GARMENT: dict(zip(GARMENT_SHAPES, garment))}
+    assert facts["authorDefaults"]["status"] == "observed"
+    assert facts["matchesAuthorPrefabWeights"] is False
+    assert facts["unresolvedRequestedKeys"] == facts["missingBodyWeights"] == []
+    if choices:
+        selector, = facts["authorSelectors"]
+        assert selector["parameter"] == PARAMETER
+        assert selector["rendererWeightsByValue"][BODY][1] == {BASE_SHAPES[0]: 30 if stack else 0, BASE_SHAPES[1]: 30}
+        assert "exclusivePairs" not in selector
+    else:
+        assert facts["authorSelectors"] == []
+    assert {"layerFinding", "outfitFinding", "blocksCompletion"}.isdisjoint(facts)
 
 
-def test_author_default_is_informational_and_clothing_keys_need_not_share_names():
-    evidence = _fixture(BASE_SHAPES, (0, 30), (0, 30))
-    assert evidence["matchesAuthorPrefabWeights"] is False
-    assert evidence["outfitFinding"] == {"status": "normal"}
-    assert evidence["layerFinding"] == "clear_in_measured_scope"
-    assert _fixture(BASE_SHAPES, (0, 30), (30, 0))["outfitFinding"]["status"] == "level_mismatch"
-
-
-def test_default_prefab_and_single_active_curve_do_not_prove_exclusivity():
-    evidence = _fixture(BASE_SHAPES, (30, 30), (0, 30), author_choices=False)
-    assert evidence["authorDefaults"]["status"] == "observed"
-    assert evidence["authorSelectors"] == []
-    assert evidence["outfitFinding"] == {
-        "status": "possible_stack", "activeWeights": {name: 30 for name in BASE_SHAPES},
-        "message": "可能叠开，也可能是作者的叠加式设计，请确认",
-    }
-    assert not review.make_chest_observation(evidence, "capture-1", "未见异常")["blocksCompletion"]
-
-
-def test_authored_coactive_keys_are_a_valid_option():
-    evidence = _fixture(BASE_SHAPES, (30, 30), (30, 30), author_allows_stack=True)
-    assert evidence["authorSelectors"][0]["exclusivePairs"] == []
-    assert evidence["outfitFinding"]["status"] == "possible_stack"
-    assert not review.make_chest_observation(evidence, "capture-1", "未见异常")["blocksCompletion"]
-
-
-def test_complete_immediate_author_fx_proves_alternatives_without_menu(monkeypatch):
-    evidence = _fixture(BASE_SHAPES, (30, 60), (0, 30), fx_only=True)
-    assert evidence["outfitFinding"] == {"status": "exclusive_stack", "activeKeys": sorted(BASE_SHAPES),
-                                         "authorSelector": PARAMETER}
-    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "0")
-    legacy = _fixture(BASE_SHAPES, (30, 60), (0, 30), fx_only=True)
-    assert legacy["outfitFinding"]["status"] == "insufficient_evidence"
-
-
-def test_dictionary_only_proves_exact_pairs_from_the_source_prefab(tmp_path, monkeypatch):
+def test_external_dictionary_is_never_opened(tmp_path, monkeypatch):
     rules = tmp_path / "avatar-rules.json"
-    rules.write_text(json.dumps({"avatars": {"avatar": ["alias"]}, "chestSizeExclusivity": {
-        "Assets/Avatar.prefab": [list(BASE_SHAPES)],
-        "Assets/Other.prefab": [["Fold", "Surface"]],
-    }}), encoding="utf-8")
+    rules.write_text('{"chestSizeExclusivity":{"Assets/Avatar.prefab":[["Contour x","Contour y"]]}}')
     monkeypatch.setenv("VRCFORGE_AVATAR_ALIAS_PATH", str(rules))
-    found = _fixture(BASE_SHAPES, (30, 60), (30, 0), author_choices=False, requested_names=[])
-    assert found["outfitFinding"] == {"status": "exclusive_stack", "activeKeys": sorted(BASE_SHAPES),
-                                     "source": "avatar_dictionary"}
-    assert review.make_chest_observation(found, "capture-1", "未见异常")["blocksCompletion"]
-    assert _fixture(("Fold", "Surface"), (30, 60), (30, 0), author_choices=False)["outfitFinding"]["status"] == "possible_stack"
-    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_DICTIONARY", "0")
-    assert _fixture(BASE_SHAPES, (30, 60), (30, 0), author_choices=False)["outfitFinding"]["status"] == "possible_stack"
+    open_file = type(rules).open
+
+    def open_other_files(path, *args, **kwargs):
+        assert path != rules
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(rules), "open", open_other_files)
+    facts = _fixture(BASE_SHAPES, (30, 60), (30, 0), author_choices=False, requested_names=[])
+    assert facts["liveWeights"][BODY] == dict(zip(BASE_SHAPES, (30, 60)))
+    assert "outfitFinding" not in facts
 
 
-def test_only_measured_size_keys_take_part_and_intermediate_weight_is_allowed():
+def test_measured_and_requested_keys_remain_distinct():
     physical = ("surface-a", "surface-b", "active-lift", "active-shrink")
     found = _fixture(physical, (60, 0, 75, 75), (30, 0), author_choices=False,
                      source_names=physical[:2], requested_names=physical[2:])
     assert found["chestSizeKeys"] == list(physical[:2])
     assert found["blendshapeNames"] == list(physical[2:])
-    assert found["outfitFinding"]["status"] == "normal"
-    assert found["liveWeights"][BODY]["surface-a"] == 60
+    assert found["liveWeights"][BODY] == dict(zip(physical, (60, 0, 75, 75)))
 
 
-def test_proven_clothing_mismatch_takes_priority_over_unproven_stacking():
-    names = (*BASE_SHAPES, "Other size")
-    found = _fixture(names, (0, 30, 70), (30, 0))
-    assert found["outfitFinding"]["status"] == "level_mismatch"
-    assert review.make_chest_observation(found, "capture-1", "未见异常")["blocksCompletion"]
-
-
-def test_measured_mesh_with_zero_size_keys_has_insufficient_evidence():
-    found = _fixture(BASE_SHAPES, (30, 0), (30, 0), source_names=[])
-    assert found["outfitFinding"] == {"status": "insufficient_evidence", "reason": "no_source_chest_size_keys"}
-
-
-def test_partial_live_weights_have_insufficient_evidence_even_with_an_active_pair():
+def test_missing_live_body_key_is_named_even_when_it_was_not_requested():
     names = (*BASE_SHAPES, "Missing size")
-    found = _fixture(names, (30, 30, 0), (30, 0), missing_live_names=("Missing size",))
-    assert found["outfitFinding"] == {
-        "status": "insufficient_evidence", "reason": "body_weights_missing", "missingKeys": ["Missing size"],
-    }
+    found = _fixture(names, (30, 30, 0), (30, 0), missing_live_names=("Missing size",),
+                     requested_names=["Unseen"])
+    assert found["missingBodyWeights"] == ["Missing size"]
+    assert found["unresolvedRequestedKeys"] == ["Unseen"]
+    assert "Missing size" not in found["liveWeights"][BODY]
 
 
-def test_missing_source_geometry_is_not_replaced_by_named_candidates(monkeypatch):
-    found = _fixture(BASE_SHAPES, (30, 30), (30, 0), has_geometry=False)
-    assert found["chestSizeKeys"] == [] and found["outfitFinding"] == {
-        "status": "insufficient_evidence", "reason": "source_chest_geometry_unavailable",
-    }
+def test_empty_measurement_and_missing_geometry_remain_distinct(monkeypatch):
+    empty = _fixture(BASE_SHAPES, (30, 0), (30, 0), source_names=[])
+    missing = _fixture(BASE_SHAPES, (30, 30), (30, 0), has_geometry=False)
+    assert empty["chestSizeKeys"] == missing["chestSizeKeys"] == []
+    assert empty["sourceChestSizing"]["status"] == "measured"
+    assert "status" not in missing["sourceChestSizing"]
     monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "0")
     legacy = _fixture(BASE_SHAPES, (30, 30), (30, 0), author_choices=False, has_geometry=False)
-    assert "chestSizeKeys" not in legacy and legacy["outfitFinding"]["status"] == "insufficient_evidence"
+    assert "chestSizeKeys" not in legacy
+    assert legacy["liveWeights"][BODY] == dict(zip(BASE_SHAPES, (30, 30)))
 
 
-def test_capture_receipt_exposes_measured_verdict_and_layer_counts_to_model(monkeypatch):
+def test_capture_receipt_exposes_weights_and_layer_counts_to_model(monkeypatch):
     facts = _fixture(BASE_SHAPES, (30, 30), (0, 30))
-    facts["layerFinding"] = "protrusion"
     facts["layerFit"]["activeLayerPairs"][0]["confirmedProtrudingCount"] = 4
     monkeypatch.setattr(wardrobe_chest_capture, "collect_chest_evidence", lambda *_: facts)
     request = wardrobe_chest_capture.ToolCaptureRequest(
@@ -191,6 +161,6 @@ def test_capture_receipt_exposes_measured_verdict_and_layer_counts_to_model(monk
                **wardrobe_chest_capture.read_wardrobe_chest(request, SimpleNamespace(unity_project_path="project"))}
     outcome = normalize_agent_tool_result(receipt, write=True, tool_name="vrcforge_capture_screenshot")
     readback = native_success_receipt({"kind": "write", "result": receipt, "outcome": outcome})["readback"]
-    assert readback["outfitFindingCode"] == "exclusive_stack"
-    assert readback["measuredLayerFinding"] == "protrusion"
+    assert {"outfitFindingCode", "measuredLayerFinding", "blocksCompletion"}.isdisjoint(readback)
+    assert readback["liveWeights"] == facts["liveWeights"]
     assert readback["layerCounts"][0]["confirmedProtrudingCount"] == 4

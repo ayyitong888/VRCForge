@@ -302,7 +302,7 @@ class AgentProgressDomain:
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else int(existing.get("order") or 0),
         }
         todo_gates.bind_harness_state(event, existing, harness)
-        todo_gates.verify_harness_checks_evidence(event, existing, evidence.harness, submitted=params.get("checkObservation"))
+        todo_gates.verify_harness_checks_evidence(event, existing, evidence.harness)
         self._bind_todo_investigation(event, params, evidence, existing)
         receipts = self._completion_receipts(event["sessionId"], event["projectRoot"])
         pending = todo_progress_state.bind_completion(event, params, existing, evidence.receipt_facts, receipts)
@@ -373,7 +373,7 @@ class AgentProgressDomain:
 
     def attach_harness_checks(self, session_id, project_root, checks, preferred=()):
         with self._lock:
-            if attachment := todo_gates.suspicion_attachment(self._write_scope(session_id, project_root), checks, preferred):
+            if attachment := todo_gates.check_attachment(self._write_scope(session_id, project_root), checks, preferred):
                 return self.update(attachment[0], {"sessionId": session_id, "projectRoot": project_root}, ProgressEvidence(), harness=attachment[1])["ok"]
 
     def note_harness_pointer_read(self, session_id: str, project_root: str, epoch, consumed, *, observed_avatar="") -> None:
@@ -670,6 +670,7 @@ class AgentProgressDomain:
             }
             todo_gates.record_claim(progress[item_key])
         for item in progress.values():
+            todo_gates.discard_retired_checks(item)
             todo_pointer.discard_legacy_wardrobe_pointer(item)
             if item.get("investigation") is None:
                 item.pop("investigation", None)

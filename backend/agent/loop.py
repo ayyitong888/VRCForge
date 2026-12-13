@@ -945,8 +945,6 @@ def run_turn_body(
         latest_feedback = feedback_source(native_question_answer["text"], questionId=native_question_answer["id"])
     elif authenticated_app_input and input_source.is_human:
         latest_feedback = feedback_source(str(user_source.get("message") or message), clientTurnId=client_turn_id)
-    objections = self._turn_objections(turn_id)
-    objections.queue(latest_feedback)
     memory_user_texts = [
         *([memory_request_text] if memory_request_text else []),
         *(str(item.get("text") or item.get("message") or "") for item in history if item.get("role") == "user"),
@@ -976,7 +974,6 @@ def run_turn_body(
                 if answer and input_id.startswith("question-answer:"):
                     source_ids["questionId"] = input_id.removeprefix("question-answer:")
                 latest_feedback = feedback_source(str(answer or item.get("message") or ""), **source_ids)
-                objections.queue(latest_feedback)
             steer_attachments = ensure_list(item.get("attachments"))
             if not steer_attachments:
                 continue
@@ -1401,7 +1398,6 @@ def run_turn_body(
                 planner_observe["pendingQuestions"] = question_tasks.pending_question_context(self.questions, session_id, project_root)
                 planner_observe["outstandingGoalChecks"] = turn_goals()[1]
         if session_id and not queued_native_action:
-            objections.attach(self.progress, session_id, project_root, visual_feedback)
             planner_observe["activeTodo"] = self.progress.list(
                 limit=None, session_id=session_id, project_root=project_root, exact_scope=True,
             )["items"]

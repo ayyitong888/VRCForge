@@ -1,12 +1,10 @@
 """Mechanism warnings and receipt-backed verification use the normal model and TODO paths."""
 
-import json
-
 import pytest
 
 from agent_progress_evidence import accepted_receipt
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
-from backend.agent.todo_gate_hooks import after_tool_result, attach_objection_checks, check_pre_write_pointer_gate
+from backend.agent.todo_gate_hooks import after_tool_result, check_pre_write_pointer_gate
 from backend.tasks.todo_pointer import todo_pointer_read_call
 from backend.agent.turns import TurnEngine
 from backend.context.engram_graph import resolve_warning_slice
@@ -18,8 +16,8 @@ from tests.test_native_context_compaction import Compactor, fixture, plan, runti
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 from tests.test_native_runtime_state_prefix import wire
-from tests.test_regional_geometry_settlement import sleeve_read, unmeasured_sleeve_read
-from tests.test_todo_dual_gates_and_epoch import AVATAR, attempt, capture, progress, read, step
+
+from tests.test_todo_dual_gates_and_epoch import AVATAR, attempt, capture, progress, step
 from tests.test_todo_lean_and_readonly import SCOPE, _seed
 
 
@@ -95,81 +93,7 @@ def _record(domain, issued, *, turn=None, arguments=None, steps=()):
                       domain.scoped_todos(*scope), requested_arguments=args, steps=steps)
 
 
-def test_chest_write_mounts_checks_on_verification_todo_and_requires_real_evidence(progress):
-    domain, owner, _ = progress
-    _seed(domain, [{"id": "fit", "title": "Adjust fit", "status": "in_progress"},
-                   {"id": "a", "title": "验证成品", "status": "pending"}])
-    renderer = AVATAR + "/bodice"
-    change = {"rendererPath": renderer, "blendshapeName": "Bust_Broad", "targetWeight": 33.5}
-    write = step("vrcforge_apply_blendshapes", "apply", {"appliedAdjustments": [change]}, write=True)
-    _record(domain, {**write, "outcome": {"status": "awaiting_approval"}})
-    assert not domain.find("a", SCOPE).get("harnessChecks")
-    _record(domain, write)
-    checks = domain.find("a", SCOPE)["harnessChecks"]
-    assert {(row["requiredEvidenceKind"], row["region"], row["rendererPath"], row["origin"]) for row in checks} == {
-        (kind, "chest", renderer, "harness")
-        for kind in ("post_write_readback", "sibling_and_driver_check", "region_closeup_capture")
-    }
-    assert not domain.find("fit", SCOPE).get("harnessChecks")
-    assert {"body_morph_exclusive_group", "fx_blendshape_driver"} <= _warning_cards(_knowledge("", [write])).keys()
-    resumed = {**write, "historical": True}
-    assert "mechanismWarnings" not in _knowledge("", [resumed])
-    assert "body_morph_exclusive_group" in _warning_cards(_knowledge("", fresh_knowledge_steps([resumed], "apply")))
-
-    with pytest.raises(AgentGatewayError, match="read-only"):
-        owner.replace({**SCOPE, "items": [{"id": "a", "title": "验证成品", "harnessChecks": []}]})
-    with pytest.raises(AgentGatewayError, match="omits TODOs with open harnessChecks"):
-        owner.replace({**SCOPE, "items": [{"id": "fit", "title": "Adjust fit"}]})
-
-    scan_rows = [{**change, "currentWeight": change["targetWeight"]}]
-    sibling = {"name": "Bust_Narrow", "currentWeight": 67.5}
-    export = {"avatars": [{"avatarPath": AVATAR, "renderers": [
-        {"rendererPath": renderer, "blendshapes": [{"name": change["blendshapeName"], "currentWeight": 33.5}, sibling]},
-    ]}]}
-    diagnostics = build_filtered_scan_diagnostics(export, AVATAR, returned_rows=scan_rows)
-    assert diagnostics["otherActiveBlendshapes"][0]["blendshapes"] == [sibling]
-    plain = step("vrcforge_scan_blendshapes", "plain", {"blendshapes": scan_rows})
-    scan = step("vrcforge_scan_blendshapes", "scan", {"blendshapes": scan_rows, **diagnostics})
-    full = capture("full", cameraMode="framed")
-    with pytest.raises(AgentGatewayError, match=r"sibling_and_driver_check.*region_closeup_capture:\[chest\]"):
-        attempt(domain, owner, [write, plain, full])
-    with pytest.raises(AgentGatewayError, match=r"region_closeup_capture:\[chest\]"):
-        attempt(domain, owner, [write, scan, full])
-    close = capture("chest", framingKind="region_closeup", focusRegion="chest")
-    wrong_read = step("vrcforge_scan_blendshapes", "wrong-weight", {
-        "blendshapes": [{**change, "currentWeight": sibling["currentWeight"]}], **diagnostics,
-    })
-    with pytest.raises(AgentGatewayError, match="post_write_readback"):
-        attempt(domain, owner, [write, wrong_read, close])
-    completed = attempt(domain, owner, [write, scan, full, close])
-    assert project_lean_active_todo([completed]) == [
-        {"progressId": "a", "title": "验证成品", "status": "completed", "evidence": ["scan", "chest"]},
-    ]
-
-
-def test_objection_mounts_checks_without_new_write_and_rejects_full_body_or_wrong_region(progress):
-    domain, owner, _ = progress
-    feedback = {"questionId": "visual-rejection", "text": "手臂没了"}
-    attach_objection_checks(domain, SCOPE["sessionId"], SCOPE["projectRoot"], feedback, [{
-        "questionId": feedback["questionId"], "reviewedCaptures": [{"avatarPath": AVATAR}],
-        "reviewedTodoIds": ["a"],
-    }])
-    checks = domain.find("a", SCOPE)["harnessChecks"]
-    assert {row["region"] for row in checks} == {"arm"}
-    assert {row["avatarPath"] for row in checks} == {AVATAR}
-    diagnostic = step("vrcforge_scan_blendshapes", "arm-scan", {
-        "blendshapes": [{"rendererPath": AVATAR + "/Forearm", "blendshapeName": "Forearm fit"}],
-        "otherActiveBlendshapes": [],
-    })
-    frames = [capture(angle, cameraMode="framed", angle=angle) for angle in ("front", "rear", "left", "right")]
-    wrong = capture("wrong-region", framingKind="region_closeup", focusRegion="chest")
-    with pytest.raises(AgentGatewayError, match=r"region_closeup_capture:\[arm\]"):
-        attempt(domain, owner, [diagnostic, *frames, wrong])
-    close = capture("arm-local", framingKind="region_closeup", focusRegion="arm")
-    assert attempt(domain, owner, [diagnostic, *frames, wrong, close])["status"] == "completed"
-
-
-def test_repeated_objection_text_reopens_checks_only_for_new_input(tmp_path):
+def test_repeated_user_objection_never_mounts_guessed_checks(tmp_path):
     tool = "vrcforge_read_text_file"
     scope = {"sessionId": "repeat", "projectRoot": str(tmp_path)}
     boundaries = []
@@ -205,10 +129,8 @@ def test_repeated_objection_text_reopens_checks_only_for_new_input(tmp_path):
 
     gateway.register_tool(tool, "When to use: read the fixture. When NOT to use: write.", "plan/preview", inspect, write=False)
     result = run(gateway, tmp_path, **scope, clientTurnId="review-turn", message="手臂没了", maxAgenticTurns=6)
-    assert len(boundaries) == 3 and all(len(value) == 1 for value in boundaries), (boundaries, result["plan"], result["steps"])
+    assert boundaries == [set(), set(), set()]
     assert result["consumedSteerInputIds"] == ["repeat-input"]
-    first, repeated, unchanged = (next(iter(value)) for value in boundaries)
-    assert first < repeated == unchanged, (boundaries, result["steps"])
 
 
 def test_approval_continuation_projects_the_new_write_receipt(tmp_path):
@@ -247,8 +169,6 @@ def test_approval_continuation_projects_the_new_write_receipt(tmp_path):
 
 def test_active_engram_warning_and_scoped_todo_survive_native_compaction(progress):
     domain, _, _ = progress
-    attach_objection_checks(domain, SCOPE["sessionId"], SCOPE["projectRoot"],
-                            {"text": "手臂没了"}, [])
     warnings = _knowledge("手臂没了")
     compactor = Compactor()
     _, planner, model, turn = fixture(compactor)
@@ -261,39 +181,12 @@ def test_active_engram_warning_and_scoped_todo_survive_native_compaction(progres
     assert delivered == warnings["mechanismWarnings"]
     [item] = runtime_contexts(model.requests[-1], "activeTodo")[-1]
     assert item["progressId"] == "a"
-    assert {check["requiredEvidenceKind"] for check in item["harnessChecks"]} == {
-        "sibling_and_driver_check", "region_closeup_capture",
-    }
+    assert item["harnessChecks"] == []
     plan(planner, turn)
     assert not any("mechanismWarnings" in view for view in runtime_contexts(model.requests[-1], "relatedContext"))
 
 
-def test_objection_checks_use_legacy_scan_and_reject_unmeasured_latest_sleeve(progress):
-    domain, owner, _ = progress
-    feedback = {"questionId": "local-review", "text": "手臂没了"}
-    attach_objection_checks(domain, SCOPE["sessionId"], SCOPE["projectRoot"], feedback, [{
-        "questionId": feedback["questionId"], "reviewedCaptures": [{"avatarPath": AVATAR}],
-        "reviewedTodoIds": ["a"],
-    }])
-    legacy_scan = read("legacy-sibling-scan", otherActiveBlendshapes=[])
-    old_fit = sleeve_read("prior-measured-fit")
-    unmeasured, _ = unmeasured_sleeve_read("zero_candidates")
-    photo = capture("later-photo", framingKind="region_closeup", focusRegion="arm_left")
-    steps = [legacy_scan, old_fit, unmeasured, photo]
-    with pytest.raises(AgentGatewayError, match="zero_candidates-fit.*layer_indeterminate"):
-        attempt(domain, owner, steps)
-    assert domain.find("a", SCOPE)["status"] == "in_progress"
-
-    corrected = sleeve_read("remeasured-fit", unknown=0, protruding=0, depth=None)
-    completed = attempt(domain, owner, [*steps, corrected])
-    assert completed["status"] == "completed"
-    assert {row["requiredEvidenceKind"]: row["evidenceRef"] for row in completed["harnessChecks"]} == {
-        "sibling_and_driver_check": "legacy-sibling-scan", "region_closeup_capture": "remeasured-fit",
-    }
-
-
 def test_wardrobe_automatic_pointer_survives_compaction_and_requires_re_read(progress, monkeypatch):
-    monkeypatch.setenv("VRCFORGE_WARDROBE_AUTO_CHECKS", "0")
     domain, owner, _ = progress
     skeleton = step("vrcforge_create_wardrobe", "create-wardrobe", {}, write=True)
     _record(domain, skeleton)
@@ -374,7 +267,6 @@ def test_wardrobe_pointer_follows_replacement_verified_on_the_same_todo(progress
     from backend.agent.todo_gate_hooks import attach_pointer_warning, pre_write_pointer_decision
     from backend.tasks.progress import ProgressEvidence
 
-    monkeypatch.setenv("VRCFORGE_WARDROBE_AUTO_CHECKS", "0")
     domain, _, _ = progress
     wardrobe = step("vrcforge_add_wardrobe_outfit", "old-outfit", {
         "parameterName": "Outfit", "wardrobeDefaultValue": 2,
@@ -418,3 +310,37 @@ def test_wardrobe_pointer_follows_replacement_verified_on_the_same_todo(progress
     domain.update("a", {**SCOPE, "investigation": {"avatarPath": AVATAR}}, ProgressEvidence())
     assert check_pre_write_pointer_gate(domain, turn, *scope, "write", None,
         tool="vrcforge_apply_blendshapes", arguments={"avatarPath": AVATAR})["status"] == "not_executed"
+
+
+def test_readback_attaches_to_active_write_target_regardless_of_todo_title(progress):
+    domain, owner, _ = progress
+    _seed(domain, [{"id": "a", "title": "Adjust fit", "status": "in_progress"},
+                   {"id": "verify", "title": "验证成品", "status": "pending"}])
+    write = step("vrcforge_apply_blendshapes", "write", {"appliedAdjustments": [
+        {"rendererPath": AVATAR + "/Bodice", "blendshapeName": "Bust_Broad", "targetWeight": 33.5},
+    ]}, write=True)
+    _record(domain, {**write, "outcome": {"status": "awaiting_approval"}})
+    assert not domain.find("a", SCOPE).get("harnessChecks")
+    _record(domain, write)
+    [bound] = domain.find("a", SCOPE)["harnessChecks"]
+    assert (bound["requiredEvidenceKind"], bound["rendererPath"], bound["writeRef"]) == (
+        "post_write_readback", AVATAR + "/Bodice", "write")
+    assert "region" not in bound and not domain.find("verify", SCOPE).get("harnessChecks")
+    assert {"body_morph_exclusive_group", "fx_blendshape_driver"} <= _warning_cards(_knowledge("", [write])).keys()
+    resumed = {**write, "historical": True}
+    assert "mechanismWarnings" not in _knowledge("", [resumed])
+    assert "body_morph_exclusive_group" in _warning_cards(_knowledge("", fresh_knowledge_steps([resumed], "write")))
+    scan = step("vrcforge_scan_blendshapes", "scan", {"blendshapes": [
+        {"rendererPath": AVATAR + "/Bodice", "name": "Bust_Broad", "currentWeight": 33.5}]})
+    with pytest.raises(AgentGatewayError, match="post_write_readback"):
+        attempt(domain, owner, [{**write, "actionId": "unrelated"}, scan])
+    assert attempt(domain, owner, [write, scan])["harnessChecks"][0]["evidenceRef"] == "scan"
+
+
+def test_filtered_scan_still_reports_other_active_shapes():
+    shape = {"rendererPath": AVATAR + "/Body", "name": "Bust_Broad", "currentWeight": 33.5}
+    sibling = {"name": "Bust_Narrow", "currentWeight": 67.5}
+    export = {"avatars": [{"avatarPath": AVATAR, "renderers": [
+        {"rendererPath": shape["rendererPath"], "blendshapes": [shape, sibling]}]}]}
+    diagnostics = build_filtered_scan_diagnostics(export, AVATAR, returned_rows=[{**shape, "blendshapeName": shape["name"]}])
+    assert diagnostics["otherActiveBlendshapes"][0]["blendshapes"] == [sibling]

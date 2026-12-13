@@ -521,8 +521,6 @@ def capture_avatar_screenshot_approved_sync(arguments: dict[str, Any]) -> dict[s
         "readbackVerified": True,
         **capture,
         **wardrobe,
-        **({"summary": "胸部近景已拍。请看图，再用 progress_update 的 checkObservation 交图片回执和 visualFinding。"
-                       "搭配结论和逐层穿出点数在 readback。"} if wardrobe else {}),
     }
 
 

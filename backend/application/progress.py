@@ -99,7 +99,7 @@ class ProgressWrites:
         uses = progress_investigation_uses(params)
         refs = cited_progress_refs(uses)
         refs.update(todo_milestones.cited_refs(params))
-        settling = params.get("checkObservation") is not None or any(
+        settling = any(
             str(row.get("status") or "").strip().lower() == "completed" for row in rows
         )
         if settling:

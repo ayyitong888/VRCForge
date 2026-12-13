@@ -1,9 +1,8 @@
-"""Resolve small mechanism slices and derive scoped verification checks."""
+"""Resolve small mechanism slices."""
 
 import re
 
-from backend.common.values import ensure_dict, ensure_list
-from backend.context.domain_pitfalls_data import MECHANISMS, REGION_ALIASES, VERIFY_CHECK_TEMPLATES
+from backend.context.domain_pitfalls_data import MECHANISMS, REGION_ALIASES
 
 IMPACT_TOOL = "vrcforge_inspect_blendshape_impact"
 _POLICY = "惯例提示，以现场实测与组件扫描为准"
@@ -61,57 +60,3 @@ def resolve_warning_slice(observed_entities=(), *, tool_name="", tool_error="", 
         if len(ordered) >= 3:
             break
     return [{"mechanismId": key, "warning": f"{_POLICY}。{MECHANISMS[key][2]}"} for key in ordered[:3]]
-
-
-def measured_regions_for_write(steps, avatar_path, touched_renderers):
-    """Use the latest measured regions for each exact shape that the write touched."""
-    pending = {(path, name) for path, labels in touched_renderers.items() for name in labels[1:] if name}
-    measured = {}
-    for step in reversed(steps):
-        if not pending:
-            break
-        if step.get("tool") != IMPACT_TOOL or step.get("status") not in {"executed", "done"}:
-            continue
-        result = ensure_dict(step.get("result"))
-        if result.get("ok") is not True or result.get("avatarPath") != avatar_path:
-            continue
-        for analysis in map(ensure_dict, ensure_list(result.get("analyses"))):
-            path, name = analysis.get("rendererPath"), analysis.get("shapeName")
-            if (path, name) not in pending:
-                continue
-            pending.remove((path, name))
-            for row in map(ensure_dict, ensure_list(analysis.get("affectedRegions"))):
-                region = row.get("region")
-                if isinstance(region, str) and region not in {"", "unclassified"} and row.get("vertexCount", 0) > 0:
-                    measured.setdefault(path, {})[region] = None
-    return measured
-
-
-def derive_suspicion_checks(touched_renderers, touched_regions, has_multi_wardrobe, observed_drivers,
-                            user_objection_regions, *, avatar_path="", target_path="", requires_readback=False,
-                            measured_regions=None):
-    """Build per-renderer checks. Keep unknown anatomy tied to the actual mesh."""
-    fallback = tuple(dict.fromkeys((*touched_regions, *user_objection_regions))) or regions_in(*observed_drivers)
-    targets = {path: tuple((measured_regions or {}).get(path, ())) or regions_in(*labels) or fallback
-               for path, labels in touched_renderers.items()}
-    if not targets and (fallback or target_path):
-        targets[""] = fallback
-
-    def check(kind, region="", renderer=""):
-        location = f":[{region or '受影响网格'}]" if kind != "wardrobe_roundtrip_readback" else ""
-        object_path = target_path if not renderer and kind == "region_closeup_capture" else ""
-        target = renderer or object_path or avatar_path
-        return {"checkId": f"{kind}{location}" + (f"@{target}" if target else ""),
-                "origin": "harness", "category": "visual_review", "status": "open",
-                "requiredEvidenceKind": kind, "summaryOneLine": VERIFY_CHECK_TEMPLATES[kind].format(region=region or renderer or target_path or "受影响网格"),
-                **({"region": region} if region else {}), **({"rendererPath": renderer} if renderer else {}),
-                **({"targetPath": object_path} if object_path else {}),
-                **({"avatarPath": avatar_path} if avatar_path else {})}
-
-    kinds = ("sibling_and_driver_check", "region_closeup_capture")
-    checks = [check(kind, region, path) for path, regions in targets.items() for region in regions or ("",) for kind in kinds]
-    if requires_readback:
-        checks.extend(check("post_write_readback", next(iter(regions), ""), path) for path, regions in targets.items())
-    if has_multi_wardrobe and avatar_path:
-        checks.append(check("wardrobe_roundtrip_readback"))
-    return checks
