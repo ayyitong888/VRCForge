@@ -655,10 +655,10 @@ try {
     Invoke-ReleaseDotNet $dotnetExe publish .\launcher\VRCForge.Launcher\VRCForge.Launcher.csproj `
         -c $Configuration `
         -r win-x64 `
-        -p:Platform=x64 `
-        -p:Version=$Version `
-        -p:DebugType=none `
-        -p:DebugSymbols=false `
+        "-p:Platform=x64" `
+        "-p:Version=$Version" `
+        "-p:DebugType=none" `
+        "-p:DebugSymbols=false" `
         -o $legacyLauncherBuildRoot
     if ($LASTEXITCODE -ne 0) {
         throw "dotnet publish failed."

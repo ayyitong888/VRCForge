@@ -268,15 +268,16 @@ def test_release_build_runs_unity_csharp_syntax_gate_before_building_payload() -
 
 
 @pytest.mark.skipif(os.name != "nt", reason="the release builder uses Windows PowerShell")
-def test_release_dotnet_commands_do_not_inherit_path_opt_in(tmp_path: Path) -> None:
+@pytest.mark.parametrize("shell", ["powershell.exe"] + (["pwsh.exe"] if shutil.which("pwsh.exe") else []))
+def test_release_dotnet_commands_do_not_inherit_path_opt_in(tmp_path: Path, shell: str) -> None:
     dotnet = tmp_path / "dotnet.cmd"
     dotnet.write_text(
         '@echo off\n'
         'if not "%DOTNET_ADD_GLOBAL_TOOLS_TO_PATH%"=="false" exit /b 41\n'
         'if "%~1"=="--list-sdks" (echo 8.0.421 [fixture] & exit /b 0)\n'
-        'echo %~1\n'
-        'if "%~1"=="publish" exit /b 7\n'
-        'exit /b 0\n',
+        'if "%~1"=="publish" goto publish\n'
+        'echo %~1\nexit /b 0\n'
+        ':publish\necho %*\nexit /b 7\n',
         encoding="ascii",
     )
     probe = tmp_path / "probe.ps1"
@@ -298,8 +299,20 @@ if ($env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne "true") { throw "SDK probe changed
 if ((Invoke-ReleaseDotNet $executable run --project example.csproj) -cne "run" -or $LASTEXITCODE -ne 0) {
     throw "Run did not receive the protected environment and preserve its result"
 }
-if ((Invoke-ReleaseDotNet $executable publish example.csproj) -cne "publish" -or $LASTEXITCODE -ne 7) {
-    throw "Publish did not receive the protected environment and preserve its exit code"
+$publish = $source.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and
+        $node.GetCommandName() -eq "Invoke-ReleaseDotNet" -and $node.CommandElements[2].Value -eq "publish"
+}, $false)
+$dotnetExe = $executable
+$Configuration = "Release"
+$Version = "1.2.3-test"
+$legacyLauncherBuildRoot = "output"
+$received = & ([scriptblock]::Create($publish.Extent.Text))
+$expected = 'publish .\launcher\VRCForge.Launcher\VRCForge.Launcher.csproj -c Release -r win-x64 ' +
+    '-p:Platform=x64 -p:Version=1.2.3-test -p:DebugType=none -p:DebugSymbols=false -o output'
+if ($received -cne $expected -or $LASTEXITCODE -ne 7) {
+    throw "Unexpected publish arguments or exit code: $received (exit $LASTEXITCODE)"
 }
 if ($env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne "true") { throw "Release command changed the caller environment" }
 exit 0
@@ -307,7 +320,7 @@ exit 0
         encoding="ascii",
     )
     result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
+        [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
         cwd=tmp_path,
         env=os.environ | {
             "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
@@ -316,6 +329,7 @@ exit 0
             "VRCFORGE_RELEASE_TEST_DOTNET": str(dotnet),
         },
         text=True,
+        errors="replace",
         capture_output=True,
         timeout=30,
     )
