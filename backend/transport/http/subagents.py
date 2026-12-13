@@ -23,7 +23,7 @@ detail = APIRouter()
 def app_list_sub_agents(
     includeEvents: bool = False, limit: int = 50, parentChatId: str | None = None
 ) -> dict[str, Any]:
-    return queries.list_tasks(
+    return queries.list_desktop_tasks(
         include_events=includeEvents, limit=limit, parent_chat_id=parentChatId,
     )
 

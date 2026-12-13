@@ -1,3 +1,4 @@
+import { subAgentReportedModel } from "./subagent-state";
 import type { SubAgentTask } from "./api/sub-agents";
 import type { AgentApproval, AgentRuntimeResponse, RuntimeBusinessStatus, RuntimeProviderDetail, RuntimeToolPagination } from "./api/types";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
@@ -599,9 +600,7 @@ export function subAgentLifecycleItems(task: SubAgentTask, fallbackLabel: string
       data: {},
     });
   }
-  const reportedModel = task.result && typeof task.result === "object"
-    ? (task.result as { rawResult?: { model?: unknown } }).rawResult?.model
-    : undefined;
+  const reportedModel = subAgentReportedModel(task);
   return publicEvents.map((event) => {
     const eventName = String(event.event || task.status || "started");
     const revision = Number(event.revision || task.revision || 0);

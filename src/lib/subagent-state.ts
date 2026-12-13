@@ -52,10 +52,23 @@ export function pickSubAgentName(): string {
   return VRCHAT_AVATAR_AGENT_NAMES[index] || "Manuka";
 }
 
+export function subAgentReportedModel(task: SubAgentTask): string {
+  const model = (task.result?.rawResult as { model?: unknown } | undefined)?.model;
+  return (typeof model === "string" && model.trim()) || task.reportedModel?.trim() || "";
+}
+
+export function subAgentListEntry(task: SubAgentTask): SubAgentTask {
+  if (!("result" in task)) return task;
+  const { result: _result, ...row } = task;
+  const reportedModel = subAgentReportedModel(task);
+  if (reportedModel) row.reportedModel = reportedModel;
+  return row;
+}
+
 export function updateSubAgentList(current: SubAgentTaskList | null, task: SubAgentTask): SubAgentTaskList {
   const existing = current?.tasks || [];
   task = latestSubAgentTask(existing.find((item) => item.id === task.id), task);
-  const tasks = [task, ...existing.filter((item) => item.id !== task.id)];
+  const tasks = [subAgentListEntry(task), ...existing.filter((item) => item.id !== task.id)];
   return {
     ok: true,
     schema: current?.schema || "vrcforge.sub_agent_tasks.v2",
@@ -78,7 +91,7 @@ export function reconcileSubAgentList(
   incoming: SubAgentTaskList,
 ): SubAgentTaskList {
   const existing = new Map(current?.tasks.map((task) => [task.id, task]));
-  return { ...incoming, tasks: incoming.tasks.map((task) => latestSubAgentTask(existing.get(task.id), task)) };
+  return { ...incoming, tasks: incoming.tasks.map((task) => subAgentListEntry(latestSubAgentTask(existing.get(task.id), task))) };
 }
 
 export function combineSubAgentLists(global: SubAgentTaskList, scoped: SubAgentTaskList): SubAgentTaskList {

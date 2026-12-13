@@ -23,7 +23,7 @@ type TurnTimeline = {
   nextSequence: number;
   run?: AgentRuntimeRun | null;
   detail?: SubAgentTask;
-  detailChecked?: boolean;
+  detailChecked?: string;
 };
 export type SubAgentTimelineCache = Map<string, TurnTimeline>;
 type ReadTurnDialogue = { model: string; copyItem?: ConversationItem };
@@ -57,7 +57,7 @@ function recordedResponse(turn: SubAgentTask): AgentRuntimeResponse | undefined 
 }
 
 export function subAgentConversationModel(turn: SubAgentTask): string {
-  return recordedResponse(turn)?.model?.trim() || "";
+  return recordedResponse(turn)?.model?.trim() || turn.reportedModel?.trim() || "";
 }
 
 function childTaskInput(turn: SubAgentTask): Extract<ConversationItem, { type: "user" | "system_trigger" }> {
@@ -118,7 +118,7 @@ function turnItems(turn: SubAgentTask, timeline?: TurnTimeline): ConversationIte
 }
 
 function withRecordedResult(turn: SubAgentTask, stored?: SubAgentTask): SubAgentTask {
-  if (recordedResponse(turn) || stored?.id !== turn.id || stored.childSessionId !== turn.childSessionId || !stored.result) return turn;
+  if (turn.result || stored?.id !== turn.id || stored.childSessionId !== turn.childSessionId || !stored.result) return turn;
   return { ...turn, result: stored.result };
 }
 
@@ -192,11 +192,11 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
   const cache = timelineCache ?? localCache;
   const [refresh, setRefresh] = useState(0);
   const sessionId = turns[0]?.childSessionId || "";
-  const turnKey = turns.map((turn) => `${turn.id}:${turn.status}`).join("|");
+  const turnKey = turns.map((turn) => `${turn.id}:${turn.status}:${turn.resultAvailable}`).join("|");
   const polling = turns.some((turn) => RUNNING.has(turn.status));
 
   useEffect(() => {
-    if (!endpoint || !sessionId) return;
+    if (!endpoint || (!sessionId && !turns.some(turn => turn.resultAvailable))) return;
     const controller = new AbortController();
     const loaded: Record<string, TurnTimeline> = {};
     const completedReads = new Set<string>();
@@ -209,15 +209,17 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
           // List snapshots can omit a prior turn's result. Its detail owns
           // the persisted command output behind the public timeline rows.
           async function readDetail() {
-            if (current.detailChecked || RUNNING.has(turn.status) || recordedResponse(turn)) return;
+            const key = `${turn.status}:${turn.resultAvailable}`;
+            if (current.detailChecked === key || RUNNING.has(turn.status) || turn.result) return;
             try {
               current.detail = (await fetchSubAgent(endpoint, turn.id, controller.signal)).task;
             } catch (cause) {
-              if (!(cause instanceof ApiError) || cause.status !== 404) throw cause;
+              if (turn.resultAvailable || !(cause instanceof ApiError) || cause.status !== 404) throw cause;
             }
-            current.detailChecked = true;
+            current.detailChecked = key;
           }
           async function readTimeline() {
+            if (!sessionId) return;
             let more: boolean;
             do {
               const page = await fetchAgentRunTimeline(endpoint, sessionId, turn.id, current.nextSequence, controller.signal);

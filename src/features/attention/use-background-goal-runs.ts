@@ -643,8 +643,11 @@ export function useBackgroundGoalRuns({
         };
         commitState(displayed);
         notifyUnreadDeliveries(next.unread || []);
-        window.requestAnimationFrame(() => void acknowledgeRenderedRecaps());
-        window.requestAnimationFrame(() => void acknowledgeRenderedProviderWarnings());
+        // Focus and visibility changes retry both acknowledgements when the owner returns.
+        if (attendedNow) {
+          window.requestAnimationFrame(() => void acknowledgeRenderedRecaps());
+          window.requestAnimationFrame(() => void acknowledgeRenderedProviderWarnings());
+        }
       } catch {
         // Durable backend state remains authoritative and will be retried.
       }

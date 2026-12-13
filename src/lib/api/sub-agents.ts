@@ -26,6 +26,7 @@ export type SubAgentTask = {
   projectPath?: string;
   provider?: string;
   model?: string;
+  reportedModel?: string;
   thinkingLevel?: string;
   providerRoute?: SubAgentRoute;
   toolProfile?: string;

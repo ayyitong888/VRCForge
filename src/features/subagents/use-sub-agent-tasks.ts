@@ -7,7 +7,7 @@ import {
 } from "../../lib/api";
 import type { useChatSessions } from "../../hooks/use-chat-sessions";
 import { isParentDeliveryPending } from "../../lib/subagent-merge";
-import { combineSubAgentLists, latestSubAgentTask, reconcileSelectedSubAgent, reconcileSubAgentList, updateSubAgentList } from "../../lib/subagent-state";
+import { combineSubAgentLists, latestSubAgentTask, reconcileSelectedSubAgent, reconcileSubAgentList, subAgentListEntry, updateSubAgentList } from "../../lib/subagent-state";
 
 export function isRunningChildOf(task: SubAgentTask, chatId: string, sessionId: string): boolean {
   return ["queued", "running", "cancelling"].includes(task.status)
@@ -26,7 +26,7 @@ type TaskInputs = Pick<ReturnType<typeof useChatSessions>, "loadChatOwner"> & {
   setError: (message: string) => void;
   setSelectedSubAgentPanelOpen: (open: boolean) => void;
   loadedChatCount: number;
-  deliver: (tasks: SubAgentTask[], onAcknowledged: (task: SubAgentTask) => void) => Promise<void>;
+  deliver: (tasks: SubAgentTask[], onAcknowledged: (task: SubAgentTask) => void) => Promise<"owner" | "delivery" | undefined>;
 };
 
 export function useSubAgentTasks({
@@ -41,7 +41,7 @@ export function useSubAgentTasks({
       ? {
           ok: true,
           schema: "vrcforge.sub_agent_tasks.v1",
-          tasks: [initialSubAgentTask],
+          tasks: [subAgentListEntry(initialSubAgentTask)],
           count: 1,
           roles: [
             {
@@ -61,9 +61,8 @@ export function useSubAgentTasks({
   const [subAgentListRead, setSubAgentListRead] = useState<{ parentChatId: string; error: string } | null>(null);
   const [selectedSubAgent, setSelectedSubAgent] = useState<SubAgentTask | null>(() => initialSubAgentTask);
   const [subAgentActionBusyTaskIds, setSubAgentActionBusyTaskIds] = useState<Set<string>>(() => new Set());
-  const subAgentTasksRef = useRef<SubAgentTask[]>(initialSubAgentTask ? [initialSubAgentTask] : []);
-  const subAgentListRequestRef = useRef(0);
-  const appliedSubAgentListRequestRef = useRef(0);
+  const subAgentTasksRef = useRef<SubAgentTask[]>([]);
+  const listRead = useRef<{ endpoint: string; parentChatId: string; refresh: boolean } | null>(null);
   const subAgentParentChatRef = useRef("");
   const subAgentActionBusyRef = useRef(new Set<string>());
   const subAgentInspectRequestRef = useRef(0);
@@ -79,7 +78,7 @@ export function useSubAgentTasks({
   const loadingSubAgents = runtimeConnected && Boolean(subAgentParentChatId) && !scopeRead && !activeSubAgentTasks.length;
   const subAgentTimelineCache = useMemo<SubAgentTimelineCache>(() => new Map(), [endpoint, subAgentParentChatId]);
   const hasRunningSubAgents = subAgentTasks.some((task) =>
-    ["queued", "running", "cancelling"].includes(task.status) || isParentDeliveryPending(task) || task.handoffStatus === "handoff_pending");
+    ["queued", "running", "cancelling"].includes(task.status) || isParentDeliveryPending(task));
 
   function resetSubAgents() {
     setSubAgentList(null);
@@ -106,7 +105,7 @@ export function useSubAgentTasks({
       return;
     }
     void loadSubAgents(false);
-    return () => { appliedSubAgentListRequestRef.current = subAgentListRequestRef.current; };
+    return () => { listRead.current = null; };
   }, [runtimeConnected, endpoint, subAgentParentChatId]);
 
   useEffect(() => {
@@ -122,7 +121,7 @@ export function useSubAgentTasks({
       return;
     }
     const timer = window.setInterval(() => {
-      void loadSubAgents(false);
+      if (!listRead.current) void loadSubAgents(false);
     }, 1500);
     return () => window.clearInterval(timer);
   }, [runtimeConnected, endpoint, hasRunningSubAgents]);
@@ -131,30 +130,51 @@ export function useSubAgentTasks({
     if (!runtimeConnected || !subAgentList?.tasks.length || !loadedChatCount) {
       return;
     }
-    void deliver(subAgentList.tasks, applyTask);
+    const tasks = subAgentList.tasks;
+    let stopped = false;
+    let timer: number | undefined;
+    async function attempt() {
+      const retry = await deliver(tasks, applyTask);
+      if (stopped || !retry) return;
+      // A missing owner can reappear after chat restore. Retry locally without reading the whole task table.
+      timer = window.setTimeout(attempt, retry === "owner" ? 30000 : 1500);
+    }
+    void attempt();
+    return () => { stopped = true; window.clearTimeout(timer); };
   }, [runtimeConnected, endpoint, subAgentList, loadedChatCount]);
 
   async function loadSubAgents(includeEvents = false) {
     if (!runtimeConnected && !includeEvents) {
       return;
     }
-    const requestId = ++subAgentListRequestRef.current;
     const parentChatId = subAgentParentChatRef.current;
+    if (listRead.current?.endpoint === endpoint && listRead.current.parentChatId === parentChatId) {
+      listRead.current.refresh = true;
+      return;
+    }
+    const read = { endpoint, parentChatId, refresh: false };
+    listRead.current = read;
     const sameScope = () => isCurrentEndpoint(endpoint) && parentChatId === subAgentParentChatRef.current;
     try {
-      const [global, scoped] = await Promise.all([
+      const [global, scoped] = await Promise.allSettled([
         fetchSubAgents(endpoint, true),
         parentChatId ? fetchSubAgents(endpoint, true, parentChatId) : null,
       ]);
-      if (requestId <= appliedSubAgentListRequestRef.current || !sameScope()) return;
-      const payload = scoped ? combineSubAgentLists(global, scoped) : global;
-      appliedSubAgentListRequestRef.current = requestId;
+      if (listRead.current !== read || !sameScope()) return;
+      if (global.status === "rejected") throw global.reason;
+      if (scoped.status === "rejected") throw scoped.reason;
+      const payload = scoped.value ? combineSubAgentLists(global.value, scoped.value) : global.value;
       setSubAgentList((current) => reconcileSubAgentList(current, payload));
       setSelectedSubAgent((current) => reconcileSelectedSubAgent(current, payload.tasks));
       setSubAgentListRead({ parentChatId, error: "" });
     } catch (cause) {
-      if (requestId <= appliedSubAgentListRequestRef.current || requestId !== subAgentListRequestRef.current || !sameScope()) return;
+      if (listRead.current !== read || !sameScope()) return;
       setSubAgentListRead({ parentChatId, error: subAgentActionMessage("list", cause) });
+    } finally {
+      if (listRead.current === read) {
+        listRead.current = null;
+        if (read.refresh && sameScope()) void loadSubAgents(true);
+      }
     }
   }
 
@@ -242,6 +262,12 @@ export function useSubAgentTasks({
     setSelectedSubAgent((current) => task ? latestSubAgentTask(current, task) : null);
     setSubAgentError("");
     setSelectedSubAgentPanelOpen(true);
+    if (task?.childSessionId || task?.resultAvailable) {
+      // The open conversation reads the selected turn and earlier replies together.
+      subAgentSelectionIntentRef.current = taskId;
+      ++subAgentInspectRequestRef.current;
+      return;
+    }
     await refreshSelectedSubAgentTask(taskId);
   }
 

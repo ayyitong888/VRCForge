@@ -28,6 +28,11 @@ const bundle = await build({
     import { useBackgroundGoalRuns } from "./src/features/attention/use-background-goal-runs";
 
     window.calls = [];
+    const registerInterval = window.setInterval.bind(window);
+    window.setInterval = (callback, ms, ...args) => {
+      if (ms === 30000) window.pollGoals = callback;
+      return registerInterval(callback, ms, ...args);
+    };
     window.listeners = {};
     window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => calls.push([cmd, args.request.approvalId]) };
     const chats = ["A", "B"].map(id => ({ id, sessionId:id, items:[] }));
@@ -72,6 +77,20 @@ try {
   await page.goto("http://127.0.0.1");
   await page.addScriptTag({type:"module",content:bundle.outputFiles[0].text});
   await page.waitForFunction(()=>calls.some(([cmd])=>cmd==="ack"));
+  const queuedFrames = await page.evaluate(async () => {
+    let frames = 0;
+    const schedule = window.requestAnimationFrame;
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    window.requestAnimationFrame = () => ++frames;
+    try {
+      for (let i = 0; i < 5; i++) await window.pollGoals();
+      return frames;
+    } finally {
+      window.requestAnimationFrame = schedule;
+      delete document.visibilityState;
+    }
+  });
+  assert.equal(queuedFrames, 0, "background polls must not queue acknowledgements until the window can paint");
   for (const view of ["B","settings","A"]) {
     await page.evaluate(v=>select(v),view);
     await page.waitForFunction(v=>document.body.innerText===v+":2",view);

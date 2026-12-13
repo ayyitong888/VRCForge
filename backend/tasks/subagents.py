@@ -18,6 +18,7 @@ class SubAgentTaskReads:
         *,
         parent_chat_id: str | None = None,
         include_archived: bool = False,
+        desktop: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
             task_map = dict(self._tasks)
@@ -39,7 +40,7 @@ class SubAgentTaskReads:
                     or (task.status in {"completed", "failed", "paused"}
                         and not task.merge_decision and not task.parent_continuation_status)
                 ]
-            payloads = [self._serialize_task(task) for task in tasks]
+            payloads = [self._serialize_task(task, desktop=desktop) for task in tasks]
             if include_events and payloads:
                 events_by_task: dict[str, list[dict[str, Any]]] = {task.id: [] for task in tasks}
                 for event in self.recent_events(limit=500):

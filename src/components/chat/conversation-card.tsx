@@ -705,8 +705,8 @@ function ConversationCardView({
     interleavedUsersExpanded,
     onInterleavedUsersExpandedChange: setInterleavedUsersExpanded,
     renderInterleavedUserMessage: renderSteeringMessage,
-    onOpenChatById,
-    onOpenSubAgent,
+    onOpenChatById: onOpenChatById ? openChat : undefined,
+    onOpenSubAgent: onOpenSubAgent ? openChild : undefined,
     renderQuestionActions,
   })
     : undefined;
