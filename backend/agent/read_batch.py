@@ -4,13 +4,14 @@ from __future__ import annotations
 import contextvars
 from concurrent.futures import ThreadPoolExecutor
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 from agent_memory_tools import MEMORY_TOOL_NAMES
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, is_scan_tool
 from backend.common.values import ensure_dict, utc_now_iso
 from backend.compaction.inspection_scope import inspection_request
 from backend.tools.contracts import AgentGatewayError
+from backend.unity.validation import bind_validation_batch
 from backend.desktop import shell as desktop_shell
 from internal_tool_blocks import CONVERSATION_TOOL_NAMES
 from agent_task_loop import native_call_action_id
@@ -25,6 +26,13 @@ class NativeReadBatch:
     bind_arguments: Callable[[str, dict[str, Any]], None]
     ordinary_read: Callable[[str, Any, dict[str, Any]], bool]
     run: Callable[[str, dict[str, Any], dict[str, Any]], tuple[dict[str, Any], dict[str, Any]] | None]
+    _samples: dict = field(default_factory=dict)
+
+    def validation_scope(self, *, read: bool, queued: bool):
+        # Scene observations last only across uninterrupted reads from one model response.
+        if not queued or not read:
+            self._samples.clear()
+        return bind_validation_batch(self._samples if read else None)
 
 
 def prepare_read_batch(

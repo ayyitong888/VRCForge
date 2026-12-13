@@ -2173,6 +2173,9 @@ def run_turn_body(
         # Each native read/delegation has its own task record and obligation.
         occurrence_id = ""
         ordinary_native_read = read_batch.ordinary_read(action_kind, planned_definition, planned_arguments)
+        validation_scope = read_batch.validation_scope(
+            read=ordinary_native_read and planned_definition.effective_effect is ToolEffect.READ, queued=queued_native_action,
+        )
         if ordinary_native_read or (
             native_turn.active_call_id and action_kind == "skill" and planned_tool in SUB_AGENT_TASK_TOOLS
         ):
@@ -2383,7 +2386,7 @@ def run_turn_body(
                 legacy_progress_graph = latest_handoff_graph(history)
             selection_token = self._selection_recorded.set(False)
             try:
-                with self.scope._bind_runtime_skill_scope(
+                with validation_scope, self.scope._bind_runtime_skill_scope(
                     task_loop, subagent_read_roots=general_allowed_roots if step_tool in SUB_AGENT_TASK_TOOLS else (),
                     legacy_progress_graph=legacy_progress_graph, progress_binding=native_binding,
                     progress_steps=todo_gate_hooks.progress_scope_steps(step_tool, step_params, task_loop, steps),

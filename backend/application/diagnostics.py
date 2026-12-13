@@ -1392,22 +1392,8 @@ class ValidationDiagnostics:
         }
 
 
-    def build_validation_report_sync(self, params: dict[str, Any]) -> dict[str, Any]:
-        params = params or {}
-        avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
-        project_path = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
-        include_quest = bool(params.get("include_quest", params.get("includeQuest", True)))
-        include_sources = bool(params.get("include_sources", params.get("includeSources", False)))
-        include_readiness = bool(params.get("include_readiness", params.get("includeReadiness", True)))
-        gate_build = bool(params.get("gate_build", params.get("gateBuild", True)))
-        max_errors = int(params.get("max_errors") or params.get("maxErrors") or 50)
-        base_params = {
-            "avatarPath": avatar_path,
-            "projectPath": project_path,
-            "maxErrors": max(1, min(max_errors, 200)),
-            "includeConsoleFallback": True,
-        }
-
+    def _collect_validation_sources(self, base_params, include_readiness, include_quest):
+        avatar_path = base_params["avatarPath"]
         sources: dict[str, dict[str, Any]] = {
             "compile": unity_validation._run_validation_source("compile", lambda: unity_job_status.read_agent_compile_errors(base_params)),
             "sdk_panel_alerts": unity_validation._run_validation_source(
@@ -1453,7 +1439,27 @@ class ValidationDiagnostics:
                 "performance_quest",
                 lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": True}),
             )
+        return sources
 
+    def build_validation_report_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        params = params or {}
+        avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
+        project_path = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
+        include_quest = bool(params.get("include_quest", params.get("includeQuest", True)))
+        include_sources = bool(params.get("include_sources", params.get("includeSources", False)))
+        include_readiness = bool(params.get("include_readiness", params.get("includeReadiness", True)))
+        gate_build = bool(params.get("gate_build", params.get("gateBuild", True)))
+        max_errors = int(params.get("max_errors") or params.get("maxErrors") or 50)
+        base_params = {
+            "avatarPath": avatar_path,
+            "projectPath": project_path,
+            "maxErrors": max(1, min(max_errors, 200)),
+            "includeConsoleFallback": True,
+        }
+
+        sources = unity_validation.read_validation_sources(
+            self._collect_validation_sources, base_params, include_readiness, include_quest,
+        )
         findings: list[dict[str, Any]] = []
         unity_validation._compile_validation(findings, sources["compile"])
         if avatar_path:

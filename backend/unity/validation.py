@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,29 @@ from backend.common import redaction
 from backend.unity import inspection as unity_inspection, validation_report_summary
 from backend.workspace import selection as workspace_selection
 from outfit_import_planner import build_post_import_outfit_validation, detect_magenta_materials
+
+
+_BATCH_SOURCES: ContextVar[dict | None] = ContextVar("validation_batch_sources", default=None)
+
+
+@contextmanager
+def bind_validation_batch(samples):
+    token = _BATCH_SOURCES.set(samples)
+    try:
+        yield
+    finally:
+        _BATCH_SOURCES.reset(token)
+
+
+def read_validation_sources(collect, params, include_readiness, include_quest):
+    """Share observations only. Each consumer projects its own findings and build gate."""
+    samples = _BATCH_SOURCES.get()
+    if samples is None:
+        return collect(params, include_readiness, include_quest)
+    key = (params["projectPath"], params["avatarPath"], params["maxErrors"], include_readiness, include_quest)
+    if key not in samples:
+        samples[key] = collect(params, include_readiness, include_quest)
+    return samples[key]
 
 
 def scan_thry_avatar_performance_sync(params: dict[str, Any]) -> dict[str, Any]:
