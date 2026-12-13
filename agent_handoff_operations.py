@@ -15,6 +15,7 @@ from credential_redaction import redact_credential_text
 from outfit_package_inspector import ARCHIVE_CURSOR_PATTERN, INSPECTION_SCHEMA
 from agent_handoff_legacy_receipt import legacy_write_receipt_fields
 from backend.compaction.scene_receipt_facts import visibility_notice
+from backend.compaction.inspection_scope import inspection_scope
 from backend.agent.handoff_reads import corrective_readback, retire_corrected_readbacks
 from agent_handoff_sources import retire_historical_next_actions
 from backend.unity.job_status import collect_job_readback, job_status_identity
@@ -182,6 +183,7 @@ def native_handoff_receipt_fields(step):
             **({"jobStatusReceipt": step["jobStatusReceipt"]} if step.get("jobStatusReceipt") else {}),
             **({"resultPage": result_page} if result_page else {}),
             **({"sourceRead": source_read} if source_read else {}),
+            **({"inspectionScope": scope} if (scope := inspection_scope(step)) else {}),
             **({"interrupted": True} if interrupted else {})}
 
 

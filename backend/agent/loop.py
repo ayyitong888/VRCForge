@@ -43,6 +43,7 @@ from backend.agent import cancellation as runtime_stop, events as runtime_events
 from backend.agent import retry as agent_retry, steering
 from backend.compaction import handoff as compaction_handoff
 from backend.compaction import recovery as compaction_recovery
+from backend.compaction.inspection_scope import attach_inspection_request
 from backend.context import (
     attachments as runtime_attachments,
     knowledge,
@@ -501,6 +502,7 @@ def run_turn_body(
                                          planner_observations.sanitize_planner_observation_text)
             completed_step["resultRead"] = reader
             completed_observation.update({"result": approved_result, "resultRead": reader})
+            attach_inspection_request(completed_observation, completed_step["tool"], ensure_dict(continuation_context.get("requestedArguments")))
             if call_id := continuation_context.get("_nativeCallId"):
                 origin_turn = dispatch_turn_id(continuation_context)
                 completed_observation.update(turnId=origin_turn, toolCallId=call_id)
@@ -2501,6 +2503,7 @@ def run_turn_body(
 
         if todo_warning:
             todo_gate_hooks.attach_pointer_warning(step_payload, loop_state[-1], todo_warning)
+        attach_inspection_request(loop_state[-1], step_tool, action_arguments)
         todo_gate_hooks.attach_install_history(step_payload, loop_state[-1], self.progress, native_turn,
                                               session_id, project_root, action_arguments)
 

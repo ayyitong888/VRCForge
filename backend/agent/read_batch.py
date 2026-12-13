@@ -9,6 +9,7 @@ from typing import Any, Callable
 from agent_memory_tools import MEMORY_TOOL_NAMES
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, is_scan_tool
 from backend.common.values import ensure_dict, utc_now_iso
+from backend.compaction.inspection_scope import inspection_request
 from backend.tools.contracts import AgentGatewayError
 from backend.desktop import shell as desktop_shell
 from internal_tool_blocks import CONVERSATION_TOOL_NAMES
@@ -50,6 +51,7 @@ def prepare_read_batch(
         return json.dumps({"observations": [planner.projection.observe_result({
             "kind": "skill", "tool": tool_name, "status": status, "result": payload.get("result"),
             "outcome": outcome, "actionId": action_id,
+            **({"inspectionRequest": payload["inspectionRequest"]} if "inspectionRequest" in payload else {}),
         }, project_context_active=project_context_active)]}, ensure_ascii=False)
 
 
@@ -145,8 +147,10 @@ def prepare_read_batch(
                             tool_call_trace(name, call_id=identity, ordinal=trace["modelReplyOrdinal"]))
                 for identity, name, arguments in requests
             ]
-            for (identity, name, _), future in zip(requests[1:], futures[1:]):
+            for (identity, name, arguments), future in zip(requests[1:], futures[1:]):
                 result, timing = future.result()
+                if requested := inspection_request(name, arguments):
+                    result = {**result, "inspectionRequest": requested}
                 buffered_reads[identity] = name, result, timing
             return futures[0].result()
 

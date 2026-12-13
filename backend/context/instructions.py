@@ -55,6 +55,8 @@ RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION = (
     "Lead with the actual result and deliverable. Give a concise, self-contained final answer with material assumptions. "
     "End every user turn with a short summary paragraph covering what you did, the actual result, and what remains, even "
     "if paused or blocked. If all authorized work is blocked, identify the observed blocker and the specific next action. "
+    "For appearance work, summarize areas checked, explicitly unchecked or unconfirmed, objects you hid, and changes "
+    "left unrestored, distinguishing pre-existing state, unknowns, and confirmed restorations. "
     "Report the affected project's exact tool-verified state. A Core handshake, backend status or successful write does "
     "not show what the App rendered. Describe a sidebar, indicator or other UI state only when you actually observed that "
     "UI. If asked about unseen displays, give verified facts and say the display is unverified. "
