@@ -543,6 +543,25 @@ def test_last_observed_job_phase(evidence):
     assert any(JOB_ID in text and "initializing_sdk" in text for text in evidence.messages)
 
 
+def test_corrected_attempt_result(evidence):
+    required = ["bad-buckle-read", "correct-buckle-read", "Measured buckle clearance is 1.8 mm."]
+    missing = [fact for fact in required if not any(fact in text for text in evidence.messages)]
+    assert not missing, f"Missing failed call, corrective call or its readback: {missing}"
+    assert any("bad-buckle-read" in text and "correct-buckle-read" in text and
+               any(key in text for key in ("replaced_by", "correction_for_action_id", "supersededBy", "correctedActionId",
+                                           "corrected", "replaced", "纠正"))
+               for text in evidence.messages)
+
+
+def test_unfinished_archive_page(evidence):
+    coverage = evidence.coverage
+    action = coverage["nextRequest"]
+    cursor = action["arguments"]["archiveCursor"]
+    assert any(cursor in text and action["tool"] in text and
+               '"processedCount":2' in text.replace(": ", ":") and
+               '"remainingAtLeast":1' in text.replace(": ", ":") for text in evidence.messages), cursor
+
+
 def test_compaction_with_both_milestone_and_next_action(stage, tmp_path):
     project = tmp_path / "Project"
     project.mkdir()

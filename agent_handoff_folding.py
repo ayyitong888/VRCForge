@@ -5,6 +5,7 @@ from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 
 from agent_handoff_sources import HOST_NODE_OWNERSHIP
+from backend.agent.handoff_reads import archived_operation
 
 
 NATIVE_HANDOFF_STATE_CHARS = 64_000
@@ -207,14 +208,19 @@ def pack_native_handoff(summary: str, archive: dict, *, character_budget: int = 
             continue
         if key in settled:
             status = node["status"]
-            if node.get("settledIndexed") != status:
-                previous_status, ref = lines.get(key, (None, f"operation:{key}"))
+            previous_status, ref = lines.get(key, (None, f"operation:{key}"))
+            changed_correction = False
+            if node.get("correctionReceiptId") and ref in archive:
+                previous_node = archived_operation(archive, key, ref)
+                changed_correction = any(previous_node.get(field) != node.get(field)
+                                         for field in ("correctionReceiptId", "correctionResult"))
+            if node.get("settledIndexed") != status or changed_correction:
                 archived_count = len(archive)
-                if ref not in archive or previous_status != status:
+                if ref not in archive or previous_status != status or changed_correction:
                     ref = _store(archive, f"operation:{key}", {"id": key, "node": node, "edges": linked[key]})
                 # A replay can surface the same receipt after it has dropped
                 # out of the visible window. Keep its existing page and order.
-                if previous_status != status and (previous_status is not None or len(archive) != archived_count):
+                if changed_correction or (previous_status != status and (previous_status is not None or len(archive) != archived_count)):
                     lines.pop(key, None)
                     lines[key] = (status, ref)
             if key not in protected:

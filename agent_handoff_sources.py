@@ -272,11 +272,11 @@ def _correction_task(failure, correction, previous):
         **scoped,
         "kind": "task", "status": "in_progress" if scoped.get("operationRef") else "pending" if ready else "done",
         "text": previous["text"] if same_receipt else text,
-        "correctionOriginCallId": previous.get("correctionOriginCallId") or failure["callId"],
+        "correctionOriginCallId": failure["callId"],
         "correctionReceiptId": correction["callId"],
         "hostCorrection": True,
         **({"operationRef": scoped.get("operationRef")} if previous.get("operationRef") or scoped else {}),
-        **({"correctionResult": page} if page else {}),
+        "correctionResult": page or correction.get("correctiveReadback") or None,
         **({"requestedSelector": selector} if selector else {}),
         "evidence": evidence,
     }
@@ -345,7 +345,8 @@ def source_nodes(task_inputs, operations, prior=None, *, live_call_ids=None):
             previous = nodes.get(node_id, old_nodes.get(node_id, {}))
             task = _tool_task(row)
             # An unsuccessful repeat does not undo an already verified outcome.
-            if task["status"] == "done" or previous.get("toolTask", {}).get("state") != "verified":
+            fresh_coverage = row.get("sourceRead") and row.get("outcomeStatus") == "ok"
+            if fresh_coverage or task["status"] == "done" or previous.get("toolTask", {}).get("state") != "verified":
                 nodes[node_id] = task
             continue
         node_id = previous_operations.get(row.get("callId")) or _node_id("operation", f"{kind}:{identity}")

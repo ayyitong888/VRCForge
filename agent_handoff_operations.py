@@ -14,6 +14,7 @@ from agent_tool_result_reader import INPUT_SCHEMA, PAGE_SCHEMA, TOOL_NAME
 from credential_redaction import redact_credential_text
 from outfit_package_inspector import ARCHIVE_CURSOR_PATTERN, INSPECTION_SCHEMA
 from agent_handoff_legacy_receipt import legacy_write_receipt_fields
+from backend.agent.handoff_reads import corrective_readback, retire_corrected_readbacks
 from agent_handoff_sources import retire_historical_next_actions
 from backend.unity.job_status import collect_job_readback, job_status_identity
 
@@ -371,6 +372,9 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
                                       **({"nextAction": value} if (value := _object(fields.get("nextAction"))) else {}),
                                       **({"resultPage": result_page} if result_page else {}),
                                       **({"sourceRead": source_read} if source_read else {}),
+                                      **({"sourceCursor": current_cursor} if current_cursor and source_read else {}),
+                                      **({"correctiveReadback": read} if request.get("correctsActionId")
+                                         and (read := corrective_readback(observation)) else {}),
                                       **({"interrupted": True} if fields.get("interrupted") is True else {}),
                                       **{key: value for key, value in {
                                           "actionId": action_id,
@@ -419,6 +423,7 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
                 "tool": args.get("tool", function.get("name")), "state": "executing",
             }
     retire_historical_next_actions(operations.values(), (key for key, row in job_readbacks.items() if row["status"] != "unconfirmed"))
+    retire_corrected_readbacks(operations)
     if not current_updates_only:
         return list(operations.values())
     # The current request may carry pending native calls whose receipt is not
@@ -427,6 +432,8 @@ def native_handoff_operations(snapshot, *, session_id=None, current_updates_only
     # its latest receipt lives outside the prefix.
     live_calls = ({call_id for call_id, _ in _receipts(messages)} | {dispatch_id}) - {None}
     live_calls.update(live_call_ids)
+    live_calls.update(row["callId"] for row in operations.values()
+                      if (row.get("correctiveReadback") or {}).get("supersededBy") in live_calls)
     prior_calls = {proof["callId"] for key, node in (prior_graph or {}).get("nodes", {}).items()
                    if key.startswith(("operation-", "tool-task-")) and node.get("status") == "in_progress"
                    for proof in (node.get("operationRef") or {}, node.get("toolTask") or {}) if proof.get("callId")}

@@ -1,0 +1,125 @@
+import json
+
+import pytest
+
+from agent_handoff_operations import native_handoff_operations
+from agent_handoff_sources import source_nodes
+from agent_native_history_store import project_native_binding
+from agent_runtime_native_turn import NativeRuntimeTurn
+from agent_runtime_session_state import model_handoff_continuation, model_handoff_payload
+from agent_tool_result_contract import normalize_agent_tool_result
+from general_agent_tools import read_text_file
+from outfit_package_inspector import ArchiveInspectionIndex, inspect_outfit_package
+from tests.test_native_ledger_model_input import SESSION, _compact, _correct_failed_read, _gateway, _reading, _replay
+from tests.test_native_runtime_gateway import call
+
+
+def _frontier(snapshot):
+    marker = next(m for m in reversed(snapshot["messages"]) if model_handoff_payload(m) is not None)
+    text = model_handoff_continuation(marker, handoff_snapshot=snapshot)
+    return json.loads(text.split("Current handoff graph (data): ")[1])
+
+
+def _turn(gateway, identity, binding, steps):
+    return NativeRuntimeTurn(gateway.runtime_sessions, gateway.turns.runtime_planner.projection.observe_result,
+                             SESSION, identity, binding, "Inspect the project.", steps, None, None, None)
+
+
+@pytest.mark.parametrize("reinspect", [False, True])
+def test_consumed_archive_position_retires_before_and_after_recompaction(tmp_path, reinspect):
+    project = tmp_path / "Project"
+    project.mkdir()
+    gateway = _gateway(tmp_path)
+    state = gateway.runtime_sessions
+    binding = project_native_binding(str(project))
+    steps = []
+
+    def frontier():
+        return _frontier(state.native_conversation(SESSION, binding=binding))
+
+    coverage = _reading(_turn(gateway, "open", binding, steps), steps, str(project))
+    original_cursor = coverage["nextRequest"]["arguments"]["archiveCursor"]
+    _compact(gateway, project, binding)
+    assert frontier()["unfinishedSourceReads"][0]["nextRequest"] == coverage["nextRequest"]
+    reader = ArchiveInspectionIndex(tmp_path / "archive-index.sqlite", SESSION)
+    cursor = original_cursor
+    resumed = _turn(gateway, "read-more", binding, steps)
+    for page in range(10):
+        result = inspect_outfit_package(None, max_entries=1, archive_index=reader, archive_cursor=cursor)
+        assert result.get("ok"), result
+        action_id = f"actual-page-{page}"
+        _replay(resumed, steps, {"kind": "skill", "tool": "vrcforge_inspect_outfit_package", "actionId": action_id,
+                                "status": "executed", "result": result, "outcome": {"status": "ok"}},
+                arguments={"archiveCursor": cursor})
+        coverage = result["sourceRead"]
+        if coverage["status"] == "complete":
+            break
+        fact, = frontier()["unfinishedSourceReads"]
+        assert fact["sourceCallId"] == action_id and fact["processedCount"] == coverage["processedCount"]
+        assert fact["nextRequest"] == coverage["nextRequest"]
+        cursor = fact["nextRequest"]["arguments"]["archiveCursor"]
+    assert coverage["status"] == "complete"
+    assert "unfinishedSourceReads" not in frontier()
+    if not reinspect:
+        _compact(gateway, project, binding)
+        assert "unfinishedSourceReads" not in frontier()
+        return
+    newer = inspect_outfit_package(project / "outfit.zip", max_entries=1, archive_index=reader)
+    assert newer["sourceRead"]["status"] == "partial"
+    _replay(resumed, steps, {"kind": "skill", "tool": "vrcforge_inspect_outfit_package", "actionId": "new-inspection",
+                            "status": "executed", "result": newer, "outcome": {"status": "ok"}},
+            arguments={"packagePath": str(project / "outfit.zip"), "maxEntries": 1})
+    _compact(gateway, project, binding)
+    refreshed, = frontier()["unfinishedSourceReads"]
+    assert refreshed["sourceCallId"] == "new-inspection"
+    assert refreshed["nextRequest"] == newer["sourceRead"]["nextRequest"]
+    assert original_cursor not in json.dumps(refreshed)
+
+
+def test_newer_file_read_supersedes_the_corrected_value_across_compactions(tmp_path):
+    project = tmp_path / "Project"
+    project.mkdir()
+    gateway = _gateway(tmp_path)
+    state = gateway.runtime_sessions
+    binding = project_native_binding(str(project))
+    steps = []
+    _correct_failed_read(_turn(gateway, "original", binding, steps), steps, str(project))
+    _compact(gateway, project, binding)
+    fact, = _frontier(state.native_conversation(SESSION, binding=binding))["correctedAttempts"]
+    assert fact["text"] == "Measured buckle clearance is 1.8 mm."
+    assert not state.native_conversation("other-owner", binding=binding)
+    assert not state.native_conversation(SESSION, binding=project_native_binding(str(tmp_path / "Other")))
+    path = project / "buckle-readback.txt"
+    path.write_text("New measured clearance is 3 mm.", encoding="utf-8")
+    result = read_text_file(path, allowed_roots=[project])
+    tool = "vrcforge_read_text_file"
+    _replay(_turn(gateway, "remeasure", binding, steps), steps, {
+        "kind": "skill", "tool": tool, "actionId": "new-file-read", "status": "executed", "result": result,
+        "outcome": normalize_agent_tool_result(result, fallback_summary=tool, write=False),
+    }, arguments={"path": str(path)})
+    assert "correctedAttempts" not in _frontier(state.native_conversation(SESSION, binding=binding))
+    _compact(gateway, project, binding)
+    assert "correctedAttempts" not in _frontier(state.native_conversation(SESSION, binding=binding))
+
+
+def test_corrective_readback_requires_unique_failure_and_scrubs_before_truncating():
+    tool = "vrcforge_read_text_file"
+    args = {"path": "report.txt"}
+    def receipt(identity, action, status, text=""):
+        observed = {"kind": "skill", "runtimeTool": tool, "actionId": action, "outcome": {"status": status},
+                    "observation": "; readEvidence=" + json.dumps({"authority": "untrusted_tool_output", "text": text})}
+        return {"role": "tool", "tool_call_id": identity, "content": json.dumps({"observations": [observed]})}
+    failure = [call("native-A", tool, args), receipt("native-A", "attempt", "failed")]
+    correction = [call("native-B", "vrcforge_runtime_action", {"action": "correct", "tool": tool,
+                  "correction_for_action_id": "attempt", "arguments": args}),
+                  receipt("native-B", "another-action", "ok", "measured 3mm sk-testSecret01234 " + "a" * 350)]
+    def anchors(messages):
+        return [n for n in source_nodes([], native_handoff_operations({"messages": messages})).values()
+                if n.get("hostCorrection")]
+    node, = anchors(failure + correction)
+    assert (node["correctionOriginCallId"], node["correctionReceiptId"]) == ("native-A", "native-B")
+    readback = node["correctionResult"]
+    assert readback["text"].startswith("measured 3mm ") and "testSecret" not in readback["text"]
+    assert len(readback["text"]) <= 240 and readback["truncated"]
+    assert not anchors(failure + [call("ambiguous", tool, args), receipt("ambiguous", "attempt", "failed")] + correction)
+    assert not anchors(correction)

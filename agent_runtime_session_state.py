@@ -87,6 +87,20 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
     recent = {"recentSettledOperations": list(settled_operation_rows(index))}
     if index.get("settledPage"):
         recent["olderOperationsMessageId"] = index["settledPage"]
+    from backend.agent.handoff_reads import handoff_read_facts
+    from agent_handoff_operations import native_handoff_operations
+
+    def read_tail_operations():
+        messages = (handoff_snapshot or {}).get("messages", ())
+        has_receipt = False
+        for i in reversed(range(len(messages))):
+            if messages[i].get("role") == "tool":
+                has_receipt = True
+            elif model_handoff_payload(messages[i]) is not None:
+                return native_handoff_operations({"messages": messages[i + 1:]}) if has_receipt else ()
+        return ()
+
+    recent.update(handoff_read_facts(authoritative, view, recent["recentSettledOperations"], archive, read_tail_operations))
     if narrative:
         nodes = authoritative["nodes"]
         frontier = {}
