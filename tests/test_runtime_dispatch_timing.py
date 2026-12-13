@@ -19,10 +19,10 @@ def test_concrete_correction_does_not_trigger_or_hide_a_knowledge_lookup():
     correction = failed("Wrong block", {"action": "call_tool", "tool": "load_internal_tool_block",
                                        "arguments": {"block": "project/files", "tools": ["read"]}})
     unresolved = failed("Lookup unavailable", search_error("Lookup unavailable", "internal"))
-    assert not knowledge_step_evidence([correction], None)[3]
-    _, _, blocker, needs_selection = knowledge_step_evidence([unresolved, correction], None)
+    assert not knowledge_step_evidence([correction], None)[2]
+    _, blocker, needs_selection = knowledge_step_evidence([unresolved, correction], None)
     assert needs_selection and blocker["reason"] == "Lookup unavailable"
-    assert not knowledge_step_evidence([unresolved], blocker)[3]
+    assert not knowledge_step_evidence([unresolved], blocker)[2]
 
 
 def test_native_receipt_reuses_the_sent_request_estimate(tmp_path, monkeypatch):

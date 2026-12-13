@@ -9,7 +9,6 @@ from typing import Any, Literal, NotRequired, TypedDict
 from agent_progress_evidence import accepted_receipt, step_refs
 from backend.common.values import ensure_dict
 from backend.tasks.asset_trials import investigation_observations
-from backend.context.engram_graph import IMPACT_TOOL
 from backend.tasks.todo_milestones import latest_facts, open_subtasks
 from backend.tasks.todo_regional_geometry import deformation_allows_completion
 from backend.tasks.todo_pointer import WARDROBE_POINTER_ID, pointer_stale
@@ -310,6 +309,7 @@ def mark_pointer_stale_on_compaction(items, previous, epoch: int) -> list[dict[s
 CAPTURE_TOOLS = frozenset({"vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot", "vrcforge_capture_multi_view"})
 _BLENDSHAPE_SCAN = "vrcforge_scan_blendshapes"
 _DRIVER_SCAN = "vrcforge_scan_blendshape_drivers"
+_IMPACT_TOOL = "vrcforge_inspect_blendshape_impact"
 _DEFORMATION = "vrcforge_inspect_skinned_mesh_deformation"
 _OBJECT_READS = frozenset({
     "vrcforge_get_gameobject", "vrcforge_get_property", "vrcforge_get_component",
@@ -319,7 +319,7 @@ _OBJECT_READS = frozenset({
 
 def is_evidence_observation(tool: str) -> bool:
     return tool in CAPTURE_TOOLS | _OBJECT_READS | {
-        _BLENDSHAPE_SCAN, _DRIVER_SCAN, IMPACT_TOOL, _DEFORMATION, _PARAMETER_READ, FX_SCAN, ANIMATION_BINDINGS,
+        _BLENDSHAPE_SCAN, _DRIVER_SCAN, _IMPACT_TOOL, _DEFORMATION, _PARAMETER_READ, FX_SCAN, ANIMATION_BINDINGS,
     }
 
 
@@ -353,7 +353,7 @@ def _targets(receipt: Mapping[str, Any]) -> set[str]:
     fields = ("rendererPath", "gameObjectPath", "game_object_path", "objectPath", "targetPath", "outfitPath", "outfit_path", "avatarPath")
     specific = fields[:-1]
     tool = receipt["tool"]
-    if tool == IMPACT_TOOL:
+    if tool == _IMPACT_TOOL:
         return {path for row in _rows(result, "analyses") for path in _named_paths(row, "rendererPath")}
     if tool == _DRIVER_SCAN:
         return {path for row in _rows(result, "renderers")

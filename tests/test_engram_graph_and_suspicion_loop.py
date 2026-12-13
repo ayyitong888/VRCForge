@@ -1,13 +1,11 @@
-"""Mechanism warnings and receipt-backed verification use the normal model and TODO paths."""
+"""Avatar references are requested explicitly. Normal receipts and TODO evidence still reach the model."""
 
 import pytest
 
 from agent_progress_evidence import accepted_receipt
-from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 from backend.agent.todo_gate_hooks import after_tool_result, check_pre_write_pointer_gate
 from backend.tasks.todo_pointer import todo_pointer_read_call
 from backend.agent.turns import TurnEngine
-from backend.context.engram_graph import resolve_warning_slice
 from backend.context.knowledge import KnowledgeContext, fresh_knowledge_steps
 from backend.tasks.todo_gates import project_lean_active_todo
 from backend.tools.contracts import AgentGatewayError
@@ -21,21 +19,15 @@ from tests.test_todo_dual_gates_and_epoch import AVATAR, attempt, capture, progr
 from tests.test_todo_lean_and_readonly import SCOPE, _seed
 
 
-@pytest.mark.parametrize(("entity", "mechanism"), [
-    ("胸型", "body_morph_exclusive_group"),
-    ("貫通防止", "blendshape_shrink"),
-    ("ModularAvatarShapeChanger", "ma_shape_changer"),
-    ("RemoveMeshByBlendShape", "aao_mesh_removal"),
-    ("MotionTime", "fx_blendshape_driver"),
-    ("まばたき", "eye_look_and_viseme_protected"),
-    ("Sleeve", "occluded_body_verification"),
-    ("着せ替え", "multi_wardrobe_isolation"),
+@pytest.mark.parametrize("entity", [
+    "胸型", "貫通防止", "ModularAvatarShapeChanger", "RemoveMeshByBlendShape", "MotionTime",
+    "まばたき", "Sleeve", "着せ替え", "FaceTracking", "FX",
 ])
-def test_warning_slice_prioritizes_direct_multilingual_mechanisms(entity, mechanism):
-    cards = resolve_warning_slice([entity])
-    assert cards[0]["mechanismId"] == mechanism
-    assert len(cards) <= 3
-    assert all(card["warning"].startswith("惯例提示，以现场实测与组件扫描为准") for card in cards)
+def test_tool_entities_and_user_objections_do_not_request_reference_material(entity):
+    read = step("vrcforge_get_gameobject", "object", {"gameObjectPath": "Avatar/" + entity})
+    view = _knowledge("手臂没了，胸部穿模", [read])
+    assert any(ref["value"] == "Avatar/" + entity for ref in view["objects"])
+    assert set(view) == {"objects", "sources"}
 
 
 def _knowledge(intent, steps=(), *, investigation=(), clues=(), prior=None):
@@ -45,11 +37,7 @@ def _knowledge(intent, steps=(), *, investigation=(), clues=(), prior=None):
     )[0]
 
 
-def _warning_cards(view):
-    return {row["mechanismId"]: row["warning"] for row in view["mechanismWarnings"]}
-
-
-def test_occlusion_warning_reaches_live_native_tail_without_splitting_receipts():
+def test_live_native_tail_keeps_clues_and_unsplit_receipts_without_suggesting_checks():
     method = {"kind": "diagnostic_method", "memoryId": "method", "revision": "1",
               "condition": "unexpected interpolation", "check": "sample during the transition",
               "distinguishingObservation": "compare before and after", "sourceExperienceRefs": ["case"]}
@@ -61,11 +49,9 @@ def test_occlusion_warning_reaches_live_native_tail_without_splitting_receipts()
     ], clues=[method])
     assert view["historicalClues"][0]["details"]["distinguishingObservation"] == method["distinguishingObservation"]
 
-    warnings_only = _knowledge("手臂没了", [component])
-    warnings = _warning_cards(warnings_only)
-    assert "SetActive(false)" in warnings["ma_shape_changer"]
-    assert "父物体会解除该驱动" in warnings["ma_shape_changer"]
-    assert "全身远景" in warnings["occluded_body_verification"]
+    assert "mechanismWarnings" not in view
+    receipt_only = _knowledge("手臂没了", [component])
+    assert "mechanismWarnings" not in receipt_only
     state, planner, model, turn = fixture(prior=False, limit=500_000)
     plan(planner, turn)
     previous = wire(model.requests[-1])
@@ -73,15 +59,16 @@ def test_occlusion_warning_reaches_live_native_tail_without_splitting_receipts()
         "tool_calls": [{"id": "component", "type": "function", "function": {"name": "read", "arguments": "{}"}}]})
     state.settle_native_call("s", binding="b", call_id="component", content='{"status":"ok"}')
     with planner.turn_scope.bind({}):
-        planner.plan_agent_turn("Continue checking", {}, {"relatedContext": warnings_only}, native_turn=turn)
+        planner.plan_agent_turn("Continue checking", {}, {"relatedContext": receipt_only}, native_turn=turn)
     sent = wire(model.requests[-1])
     assert sent[:len(previous)] == previous
-    assert [row["type"] for row in sent[-3:-1]] == ["function_call", "function_call_output"]
-    assert sent[-1]["content"].startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
-    assert runtime_contexts(model.requests[-1], "relatedContext")[-1]["mechanismWarnings"] == warnings_only["mechanismWarnings"]
-    plan(planner, turn)
-    assert all("mechanismWarnings" not in row for row in runtime_contexts(model.requests[-1], "relatedContext"))
-    assert "mechanismWarnings" not in _knowledge("Inspect the file list", prior=warnings_only)
+    assert [row["type"] for row in sent[-2:]] == ["function_call", "function_call_output"]
+    assert not runtime_contexts(model.requests[-1], "relatedContext")
+    with planner.turn_scope.bind({}):
+        planner.plan_agent_turn("Continue checking", {}, {"relatedContext": view}, native_turn=turn)
+    delivered, = runtime_contexts(model.requests[-1], "relatedContext")
+    assert delivered["historicalClues"] == view["historicalClues"]
+    assert "mechanismWarnings" not in delivered
 
 
 def _record(domain, issued, *, turn=None, arguments=None, steps=()):
@@ -161,24 +148,20 @@ def test_approval_continuation_projects_the_new_write_receipt(tmp_path):
     resumed = gateway.continuations.resume_runtime_task_after_approval(execution["approval"], execution)
     assert resumed and resumed["resumedApprovalId"] == approval_id
     assert calls == [requested_shape]
-    related = runtime_contexts(model.requests[-1], "relatedContext")[-1]
-    assert "body_morph_exclusive_group" in _warning_cards(related)
-    observed = {ref["value"] for ref in related["objects"] if ref["kind"] == "blendshapeName" and "source" not in ref}
-    assert observed == {actual_shape}
+    assert actual_shape in str(wire(model.requests[-1]))
+    assert "mechanismWarnings" not in str(wire(model.requests[-1]))
 
 
-def test_active_engram_warning_and_scoped_todo_survive_native_compaction(progress):
+def test_scoped_todo_survives_native_compaction_without_keyword_guidance(progress):
     domain, _, _ = progress
-    warnings = _knowledge("手臂没了")
+    related = _knowledge("手臂没了")
     compactor = Compactor()
     _, planner, model, turn = fixture(compactor)
     with planner.turn_scope.bind({}):
-        planner.plan_agent_turn("Continue checking", {}, {"relatedContext": warnings,
+        planner.plan_agent_turn("Continue checking", {}, {"relatedContext": related,
             "activeTodo": domain.scoped_todos(SCOPE["sessionId"], SCOPE["projectRoot"])}, native_turn=turn)
     assert len(compactor.calls) == 1 and turn.compaction["applied"] is True
-    [delivered] = [view["mechanismWarnings"] for view in runtime_contexts(model.requests[-1], "relatedContext")
-                   if "mechanismWarnings" in view]
-    assert delivered == warnings["mechanismWarnings"]
+    assert not runtime_contexts(model.requests[-1], "relatedContext")
     [item] = runtime_contexts(model.requests[-1], "activeTodo")[-1]
     assert item["progressId"] == "a"
     assert item["harnessChecks"] == []
@@ -200,10 +183,7 @@ def test_wardrobe_automatic_pointer_survives_compaction_and_requires_re_read(pro
     assert "pointerReadCall" not in item
     call = todo_pointer_read_call(item)
     assert call == {"tool": "vrcforge_scan_wardrobe", "arguments": {"avatarPath": AVATAR}}
-    warnings = _warning_cards(_knowledge("", [wardrobe]))
-    assert all(term in warnings["multi_wardrobe_isolation"] for term in ("checkpoint", "时间线回退", "空间隔离", "FX Clip"))
-    assert all(term in warnings["multi_wardrobe_isolation"] for term in ("核心通过后", "只提示"))
-    assert all(term in warnings["fx_blendshape_driver"] for term in ("matchAvatarWriteDefaults", "禁止引入混用", "WD Off", "WD On"))
+    assert "mechanismWarnings" not in _knowledge("", [wardrobe])
     with pytest.raises(AgentGatewayError, match="omits TODOs with open harnessChecks"):
         owner.replace({**SCOPE, "items": [{"id": "unrelated", "title": "Other work"}]})
 
@@ -326,10 +306,11 @@ def test_readback_attaches_to_active_write_target_regardless_of_todo_title(progr
     assert (bound["requiredEvidenceKind"], bound["rendererPath"], bound["writeRef"]) == (
         "post_write_readback", AVATAR + "/Bodice", "write")
     assert "region" not in bound and not domain.find("verify", SCOPE).get("harnessChecks")
-    assert {"body_morph_exclusive_group", "fx_blendshape_driver"} <= _warning_cards(_knowledge("", [write])).keys()
+    view = _knowledge("", [write])
+    assert "mechanismWarnings" not in view
     resumed = {**write, "historical": True}
-    assert "mechanismWarnings" not in _knowledge("", [resumed])
-    assert "body_morph_exclusive_group" in _warning_cards(_knowledge("", fresh_knowledge_steps([resumed], "write")))
+    assert "objects" not in _knowledge("", [resumed])
+    assert _knowledge("", fresh_knowledge_steps([resumed], "write")) == view
     scan = step("vrcforge_scan_blendshapes", "scan", {"blendshapes": [
         {"rendererPath": AVATAR + "/Bodice", "name": "Bust_Broad", "currentWeight": 33.5}]})
     with pytest.raises(AgentGatewayError, match="post_write_readback"):

@@ -71,13 +71,13 @@ export function useSessionHandoff(endpoint: string, owner: SessionHandoffOwner) 
     }
   }, [endpoint, owner.activeChatId, owner.displayChat, updateCardStatus]);
 
-  const reply = useCallback((handoffId: string, text: string) => {
+  const reply = (handoffId: string, text: string) => {
     const card = owner.displayChat?.items.find(
       (item) => item.type === "handoff_card" && item.handoffId === handoffId,
     );
     if (!card || card.type !== "handoff_card" || !card.sourceChatId || !card.targetChatId) return;
     return replyToSessionHandoff(endpoint, card.targetChatId, card.sourceChatId, handoffId, text);
-  }, [endpoint, owner.displayChat]);
+  };
 
   const onCreated = useCallback((chatId: string, sourceChatId: string) => {
     const stillAtSource = () => currentSourceChatId.current === sourceChatId;

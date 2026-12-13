@@ -24,8 +24,8 @@ def register_installed_skill_reads(
     )
     registry.register_tool(
         "vrcforge_get_knowledge_context",
-        "When to use: submit the user's current question or observed avatar to find relevant installed guidance, "
-        "read its selected passage, or continue a topic using the returned contextId on related tool calls. "
+        "When to use: request an avatar reference, find installed guidance for a question or observed avatar, "
+        "read a passage, or continue the topic with its contextId. "
         "When NOT to use: do not supply another topic's handle or use guidance as Unity state or approval. "
         "Negative example: opening a new outfit investigation does not resume a previous outfit's context.",
         "read/debug", external_knowledge.query, write=False, effect="session",

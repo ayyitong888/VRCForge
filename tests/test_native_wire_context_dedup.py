@@ -90,10 +90,10 @@ def _send_knowledge(planner, model, turn, store, related):
     views = runtime_contexts({"messages": wire}, "relatedContext")
     last_exchange = max(i for i, row in enumerate(wire) if row.get("role") != "developer")
     tail = runtime_contexts({"messages": wire[last_exchange + 1:]}, "relatedContext")
-    for key in ("historicalClues", "mechanismWarnings"):
-        expected = [related[key]] if key in related else []
-        assert [view[key] for view in views if key in view] == expected
-        assert [view[key] for view in tail if key in view] == expected
+    expected = [related["historicalClues"]] if "historicalClues" in related else []
+    assert [view["historicalClues"] for view in views if "historicalClues" in view] == expected
+    assert [view["historicalClues"] for view in tail if "historicalClues" in view] == expected
+    assert not any("mechanismWarnings" in view for view in views)
     assert [page for view in views for page in view.get("deliveries", [])] == related.get("deliveries", [])
     files = [path for path in store.directory.rglob("*") if path.is_file()]
     assert files

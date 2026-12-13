@@ -1,15 +1,15 @@
 import pytest
 
-from backend.context.engram_graph import regions_in, resolve_warning_slice
 from backend.agent.todo_gate_hooks import check_pre_write_pointer_gate
 from backend.tasks.todo_gates import mark_pointer_stale_on_compaction, project_lean_active_todo
 from tests.test_todo_dual_gates_and_epoch import AVATAR, RENDERER, SCOPE, apply, attempt, check, progress, read
 
 
 @pytest.mark.parametrize("term", ["胸", "バスト", "おっぱい"])
-def test_chest_terms_identify_the_region_and_the_morph_check(term):
-    assert regions_in(term) == ("chest",)
-    assert resolve_warning_slice([term])[0]["mechanismId"] == "body_morph_exclusive_group"
+def test_chest_terms_in_user_feedback_do_not_request_a_reference(term):
+    from tests.test_engram_graph_and_suspicion_loop import _knowledge
+
+    assert _knowledge(term + "不对劲") == {"sources": []}
 
 
 @pytest.mark.parametrize("status", ["pending", "in_progress", "blocked"])
