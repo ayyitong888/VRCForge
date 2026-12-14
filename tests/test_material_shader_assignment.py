@@ -1,4 +1,6 @@
 from __future__ import annotations
+from agent_tool_result_contract import normalize_agent_tool_result
+from backend.approval.transactions import _domain_write_receipt
 from backend.unity import write_contract
 from backend.unity import write_previews
 from backend.unity import approved_writes
@@ -106,6 +108,41 @@ def test_preview_arguments_remove_caller_preconditions_and_force_read_only_mode(
     assert not any(key.startswith("expected") for key in prepared)
     assert "secretField" not in prepared
     assert raw["expectedBeforeShader"] == "spoofed"
+
+
+@pytest.mark.parametrize("target", ["vrcforge_set_material_shader", "vrcforge_unity_mcp_write"])
+def test_single_shader_readback_settles_only_saved_assignment(target):
+    core = preview_payload()
+    after = {"shader": core["requestedShader"], "renderState": {"renderQueue": 2000}}
+    core.update(preview=False, changed=True, mutationStarted=True, saved=True,
+                committed=True, commitState="committed", after=after)
+
+    def settle(**changes):
+        response = backend_values.McpResult(
+            exit_code=0, stdout="", stderr="",
+            payload={"structuredContent": {"success": True, "data": {**core, **changes}}},
+        )
+        with (
+            patch.object(approved_writes, "load_dashboard_settings"),
+            patch.object(approved_writes, "invoke_unity_mcp", return_value=response),
+        ):
+            result = approved_writes.unity_mcp_write_sync(wrapper_arguments())
+        return normalize_agent_tool_result(_domain_write_receipt(result), tool_name=target, write=True)
+
+    outcome = settle()
+    assert outcome["status"] == "done"
+    assert outcome["readback"] == after
+    assert outcome["persistenceState"] == "persisted"
+
+    unchanged = settle(changed=False, wouldChange=False, mutationStarted=False, saved=False,
+                       commitState="no_change", before=after, beforeShader=after["shader"])
+    assert unchanged["status"] == "done"
+    assert unchanged["changed"] is False
+    assert unchanged["readbackEvidence"]["after"] == after
+
+    for change in ({"preview": True}, {"saved": False}, {"verified": False}, {"committed": False},
+                   {"commitState": "unknown"}, {"after": {}}, {"schema": "vrcforge.other.v1"}):
+        assert settle(**change)["status"] != "done", change
 
 
 def test_flat_preview_inputs_are_normalized_into_the_write_wrapper_shape() -> None:

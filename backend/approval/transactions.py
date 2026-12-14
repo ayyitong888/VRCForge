@@ -62,6 +62,7 @@ from external_tool_result_contract import (
     is_mcp_error_status,
     strip_deleted_status_fields,
 )
+from material_shader_assignment import ASSIGNMENT_SCHEMA as MATERIAL_SHADER_ASSIGNMENT_SCHEMA
 from prepared_file_imports import prepared_source_read_scope
 from prepared_unity_execution import (
     PREPARED_EVIDENCE_KEY,
@@ -569,6 +570,16 @@ def _domain_write_receipt(value: Any) -> Mapping[str, Any] | Any:
             if current.get("verified") is True and any(_failed_view(ancestor) for ancestor in ancestors):
                 return _reject_domain_receipt(current, "A transport or Core wrapper reported failure around the domain write receipt.")
             receipt = dict(current)
+            # Single Shader assignments report the persisted observation as after.
+            # Batch assignments already carry their own per-material readbacks.
+            if (
+                current["schema"] == MATERIAL_SHADER_ASSIGNMENT_SCHEMA and "assignments" not in current
+                and current.get("preview") is False and current.get("verified") is True
+                and current.get("saved") is True and current.get("committed") is True
+                and current.get("commitState") == "committed"
+                and isinstance(current.get("after"), Mapping) and current["after"]
+            ):
+                receipt.setdefault("readback", current["after"])
             if not isinstance(receipt.get("mutationApplied"), bool) and isinstance(
                 receipt.get("applied"), bool
             ):
