@@ -19,6 +19,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
 from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CATEGORY, normalize_execution_mode
+from backend.approval.audit import iter_applied_events
 from backend.approval.review import review_decision, review_failure_reason
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
@@ -3649,6 +3650,9 @@ class AgentApprovalTransactionService:
                     **({"unityRefresh": refresh} if refresh is not None else {}),
                     **irreversible_fields,
                 }
+                if checkpoint and after_known and not mutated:
+                    result["readbackEvidence"] = {"changedFiles": result["changedFiles"],
+                                                  "changedDirectories": result["changedDirectories"]}
                 meta_warnings = list(dict.fromkeys([*ensure_string_list(raw.get("metaWarnings")),
                                                      *ensure_string_list((checkpoint or {}).get("shellMetaWarnings"))]))
                 if meta_warnings:
@@ -3840,6 +3844,41 @@ class AgentApprovalTransactionService:
             if approval:
                 return copy.deepcopy(approval)
         return self._load_approval_from_audit(approval_id)
+
+    def shell_completion_outcomes(
+        self, session_id: str, task_id: str, pending: dict[str, tuple[str, str, str]], *, recover: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """Read only the matching outcomes, never restore approvals or execution rights."""
+        results = {}
+        missing = set()
+
+        def matched_outcome(approval_id, approval):
+            context = ensure_dict(approval.get("taskContext"))
+            outcome = ensure_dict(approval.get("completionOutcome"))
+            identity = (context.get("actionId"), approval.get("executionId"), approval.get("shellSessionId"))
+            if (approval.get("status") == "applied" and approval.get("sessionId") == session_id
+                    and approval.get("targetTool") == "vrcforge_shell_execute" and context.get("taskId") == task_id
+                    and approval.get("id") == approval_id and pending[approval_id] == identity
+                    and outcome.get("executionId") == approval.get("executionId")):
+                return outcome
+
+        with self._ports.state.shared_state_lock:
+            for approval_id, (action_id, _, _) in pending.items():
+                approval = self._ports.state.approvals.get(approval_id)
+                if approval is None:
+                    missing.add(approval_id)
+                elif outcome := matched_outcome(approval_id, approval):
+                    results[action_id] = copy.deepcopy(outcome)
+        if recover and missing:
+            for event in iter_applied_events(self._ports.audit_log_path(), "vrcforge_shell_execute", session_id, task_id):
+                approval = ensure_dict(event.get("approval"))
+                approval_id = approval.get("id")
+                if approval_id in missing and (outcome := matched_outcome(approval_id, approval)):
+                    results[pending[approval_id][0]] = outcome
+                    missing.remove(approval_id)
+                    if not missing:
+                        break
+        return results
 
     def get_native_dialog_source_approval(self, approval_id: str) -> dict[str, Any] | None:
         """Return the active parent operation's existing checkpoint, never an old approval."""
@@ -7357,17 +7396,9 @@ class AgentApprovalTransactionService:
 
     def recover_native_results(self, session_id: str, snapshot: dict[str, Any], pending: set[str]) -> dict[str, str]:
         """Read applied results and live approval dispositions without executing them."""
-        from atomic_file_replace import iter_jsonl_generations
-
         if not pending:
             return {}
-        # Prefilter the JSON writer's UTF-8 and ASCII-escaped string spellings
-        # before decoding multi-megabyte audit rows. Verify parsed fields below.
         binding, turn_id = snapshot["binding"], snapshot["turnId"]
-        owner_tokens = [
-            {json.dumps(value, ensure_ascii=ascii_only).encode("utf-8") for ascii_only in (False, True)}
-            for value in (session_id, binding, turn_id)
-        ]
         recovered: dict[str, str] = {}
         for approval in self._ports.state.approvals.copy().values():
             context = ensure_dict(approval.get("taskContext"))
@@ -7386,31 +7417,15 @@ class AgentApprovalTransactionService:
                     "reason": "awaiting_approval_decision",
                     "observations": [],
                 })
-        for path in iter_jsonl_generations(self._ports.audit_log_path()):
-            try:
-                handle = path.open("rb")
-            except FileNotFoundError:
+        for event in iter_applied_events(self._ports.audit_log_path(), "nativeResult", session_id, binding, turn_id):
+            result = event.get("nativeResult")
+            if not isinstance(result, dict):
                 continue
-            with handle:
-                for line in handle:
-                    if b'"nativeResult"' not in line or not all(
-                        any(token in line for token in tokens) for tokens in owner_tokens
-                    ):
-                        continue
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(event, dict) or event.get("event") != "approval_applied":
-                        continue
-                    result = event.get("nativeResult")
-                    if not isinstance(result, dict):
-                        continue
-                    call_id = result.get("callId")
-                    if (isinstance(call_id, str) and call_id in pending and result.get("sessionId") == session_id
-                            and result.get("binding") == binding and result.get("turnId") == turn_id
-                            and isinstance(result.get("content"), dict)):
-                        recovered[call_id] = json.dumps(result["content"], ensure_ascii=False)
+            call_id = result.get("callId")
+            if (isinstance(call_id, str) and call_id in pending and result.get("sessionId") == session_id
+                    and result.get("binding") == binding and result.get("turnId") == turn_id
+                    and isinstance(result.get("content"), dict)):
+                recovered[call_id] = json.dumps(result["content"], ensure_ascii=False)
         return recovered
 
     def _reconcile_unrecoverable_linked_approval(self, approval_id: str) -> bool:

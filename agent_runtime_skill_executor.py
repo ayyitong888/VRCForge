@@ -4,6 +4,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
+from backend.agent.shell_receipts import is_shell_process_observation
 from agent_tool_result_contract import normalize_agent_tool_result
 from desktop_operations import (
     DESKTOP_REPLAY_SAFE_OPERATIONS,
@@ -97,6 +98,8 @@ def _desktop_operations(params: Any, result: Any) -> tuple[str, ...]:
 
 
 def _actual_write_effect(tool: RuntimeSkillTool, params: Any, result: Any = None) -> bool:
+    if is_shell_process_observation(tool.name, params):
+        return False
     if tool.name != "vrcforge_agent_desktop_action":
         return tool.effective_effect is ToolEffect.WRITE
     if isinstance(result, dict) and result.get("mutationStarted") is True and result.get("status") in {"unknown", "partial"}:

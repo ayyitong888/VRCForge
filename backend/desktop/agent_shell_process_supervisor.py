@@ -130,6 +130,10 @@ class ShellSessionError(RuntimeError):
         self.status_code = status_code
 
 
+class UnsupportedShellAction(ShellSessionError):
+    """No control operation was dispatched."""
+
+
 class ManagedShellProcess(Protocol):
     pid: int
 
@@ -861,7 +865,7 @@ class ShellProcessSupervisor:
                 "killed": removed_running,
                 "sessionId": session_id,
             }
-        raise ShellSessionError(f"Unsupported process action: {action}", 400)
+        raise UnsupportedShellAction(f"Unsupported process action: {action}", 400)
 
     def kill_owner(self, owner_id: str) -> list[str]:
         """Request termination for every live process owned by one runtime session."""

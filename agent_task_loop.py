@@ -46,6 +46,7 @@ from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
 from backend.agent import import_receipts
+from backend.agent.shell_receipts import is_shell_process_observation, pending_shell_approvals
 from backend.skills.scope import tool_block_reason
 from checkpoint_unity_evidence import restore_failure_replan
 from checkpoint_user_policy import (
@@ -368,13 +369,6 @@ def _running_state(value: Any) -> str:
             if state in _RUNNING_STATUSES:
                 return state
     return ""
-
-
-def is_shell_process_observation(tool: str, arguments: Any) -> bool:
-    return (
-        tool == "vrcforge_shell_process" and isinstance(arguments, Mapping)
-        and str(arguments.get("action") or "list").strip().lower() in {"list", "poll", "log"}
-    )
 
 
 _FIELD_MISSING = object()
@@ -2240,15 +2234,21 @@ class AgentTaskLoop:
             record["preProvider"] = True
         if running_state:
             record["runtimeStatus"] = running_state
-        if outcome_status in {"ok", "done"} and is_shell_process_observation(tool, arguments):
+        if outcome_status in {"ok", "done", "truncated"} and is_shell_process_observation(tool, arguments):
             session = next((view["session"] for view in _mapping_views(raw_result)
                             if isinstance(view.get("session"), Mapping) and view["session"].get("sessionId")), {})
-            if session.get("status") in {"finished", "timed_out", "killed", "termination_failed"}:
+            requested_session = str(arguments.get("sessionId") or arguments.get("session_id") or "").strip()
+            if session.get("sessionId") == requested_session and session.get("status") in {
+                "finished", "timed_out", "killed", "termination_failed",
+            }:
                 for prior in self._actions.values():
                     if prior.get("kind") == "shell" and prior.get("status") == "running" and (
                         prior["outcome"].get("nextAction") == {"tool": tool, "arguments": {
                             "action": "poll", "sessionId": session["sessionId"]}}
                     ):
+                        # An approved launch also needs its checkpoint settlement.
+                        if (prior["outcome"].get("references") or {}).get("approval"):
+                            continue
                         exit_receipt = _shell_exit_receipt(session)
                         prior.update(status="completed" if exit_receipt["ok"] else "failed",
                                      outcome=normalize_agent_tool_result(exit_receipt, write=False,
@@ -2585,6 +2585,19 @@ class AgentTaskLoop:
                 and outcome.get("committed") is False and not action.get("writeTransaction")
                 and not outcome.get("checkpointRecoveryRequired") and not outcome.get("requestMayHaveCommitted")
                 and not outcome.get("temporaryCleanupRequired"))
+
+    def reconcile_shell_approvals(self, read_outcomes, *, recover=False) -> None:
+        """Only the owning transaction can confirm a yielded approved Shell write."""
+        pending = pending_shell_approvals(self._actions.values(), self.session_id)
+        if not pending:
+            return
+        for action_id, settled in read_outcomes(self.session_id, self.task_id, pending, recover=recover).items():
+            action = self._actions[action_id]
+            status = _status(settled.get("status"))
+            if status in {"ok", "done", "failed"} | INCOMPLETE_OPERATION_STATES:
+                action.update(status="completed" if status in {"ok", "done"} else status,
+                              outcome=_bounded_outcome(settled))
+                action.pop("runtimeStatus", None)
 
     def pending_receipts(self) -> list[dict[str, Any]]:
         """Keep live operation identities for the existing poll and reconciliation paths."""

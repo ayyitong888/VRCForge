@@ -13,6 +13,32 @@ from credential_redaction import redact_credential_text
 from atomic_file_replace import iter_jsonl_generations
 
 
+def iter_applied_events(path: Path, *identities: str):
+    """Prefilter large rows before decoding. Callers must verify the parsed identity."""
+    owner_tokens = [
+        {json.dumps(value, ensure_ascii=ascii_only).encode("utf-8") for ascii_only in (False, True)}
+        for value in identities
+    ]
+    for generation in iter_jsonl_generations(path):
+        try:
+            handle = generation.open("rb")
+        except FileNotFoundError:
+            continue
+        with handle:
+            for line in handle:
+                if not all(
+                    any(token in line for token in tokens) for tokens in owner_tokens
+                ):
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict) or event.get("event") != "approval_applied":
+                    continue
+                yield event
+
+
 class AuditService:
     """Gateway audit owner; the lock and file authority are injected once."""
 

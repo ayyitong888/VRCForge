@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from backend.common.values import ensure_dict
+from backend.desktop.agent_shell_process_supervisor import UnsupportedShellAction
 from backend.tools.contracts import AgentGatewayError
 
 if TYPE_CHECKING:
@@ -72,6 +73,12 @@ class ShellTools:
         try:
             return self._shell.process(trusted, agent_name=agent_name)
         except AgentGatewayError as exc:
+            if isinstance(exc.__cause__, UnsupportedShellAction):
+                raise AgentGatewayError(
+                    str(exc), status_code=exc.status_code, operation_kind="write", status="not_executed",
+                    failure_phase="preflight", tool_routing_started=False, mutation_started=False,
+                    committed=False, commit_state="not_started",
+                ) from exc
             if exc.status_code != 404:
                 raise
             raise AgentGatewayError(

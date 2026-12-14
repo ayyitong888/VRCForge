@@ -1,0 +1,212 @@
+import json
+from contextvars import ContextVar
+from dataclasses import replace
+from threading import RLock
+from types import SimpleNamespace
+
+import pytest
+
+from agent_shell_service import AgentShellService
+from agent_task_loop import AgentTaskLoop
+from backend.approval.transactions import AgentApprovalTransactionService
+from backend.desktop.agent_shell_process_supervisor import ShellProcessSupervisor
+from backend.desktop.shell import ShellTools
+from backend.tools.contracts import AgentGatewayError
+from tests.test_agent_runtime_skill_executor import FakeTool, make_executor
+
+
+PROCESS = "vrcforge_shell_process"
+
+
+def execute_control(args, handler):
+    executor, _ = make_executor(tools={PROCESS: FakeTool(PROCESS, write=True, handler=handler)})
+    executor._ports = replace(executor._ports, direct_write_tools=frozenset({PROCESS}))
+    return executor.execute(PROCESS, args, "agent")
+
+
+def settle(approval, raw, checkpoint):
+    def launch(arguments, *, settle, **kwargs):
+        settle({"status": "finished", "shellSessionId": approval["shellSessionId"], "result": raw})
+        return {"status": "executed"}
+
+    service = SimpleNamespace(
+        _ports=SimpleNamespace(
+            state=SimpleNamespace(shared_state_lock=RLock()), shell_execute_payload=launch,
+            checkpoint=SimpleNamespace(settle_shell_operation_checkpoint=lambda value, **kw: value),
+            append_audit=lambda row: None, native_result_observation=None,
+        ),
+        shell_asset_refresh_handler=None, _runtime_run_append=lambda row: None,
+        _approval_project_root=lambda value: "", _release_apply_lane=lambda *args: None,
+    )
+    return AgentApprovalTransactionService._launch_approved_shell(service, approval, {}, checkpoint, None, {}, "")
+
+
+def approval_record():
+    return dict(id="approval", shellSessionId="process", executionId="execution",
+                sessionId="chat", targetTool="vrcforge_shell_execute",
+                taskContext={"actionId": "launch", "taskId": "task", "kind": "shell"})
+
+
+def launch(approval=None):
+    loop = AgentTaskLoop("inspect", session_id="chat", task_id="task")
+    target = {"tool": PROCESS, "arguments": {"action": "poll", "sessionId": "process"}}
+    loop.record_action(kind="shell", tool="shell", arguments={"command": "inspect"}, action_id="launch",
+                       raw_result={"status": "running", "pollTarget": target},
+                       outcome={"status": "pending", "references": {"approval": dict(approval or {})}})
+    return loop
+
+
+def test_verified_empty_project_diff_is_terminal():
+    receipt = settle(approval_record(), {"exitCode": 0, "processTreeIdle": True},
+                     {"id": "snapshot", "status": "ready", "shellChanges": {}})
+    assert receipt["outcome"]["status"] == "done"
+    assert receipt["result"]["commitState"] == "no_change"
+    assert receipt["outcome"]["changed"] is False
+
+
+@pytest.mark.parametrize("status,code,expected", [
+    ("running", 0, "running"), ("finished", 0, "completed"), ("finished", 1, "failed"),
+    ("killed", 0, "failed"),
+])
+def test_observation_tracks_only_its_launch(status, code, expected):
+    loop = launch()
+    args = {"action": "poll", "sessionId": "process"}
+    snapshot = {"status": status, "sessionId": "process", "exitCode": code}
+    payload = execute_control(args, lambda _: {"ok": True, "session": snapshot, "hasMore": True})
+    assert payload["write"] is False
+    read = loop.record_action(kind="write", tool=PROCESS, arguments=args, raw_result=payload,
+                              outcome=payload["outcome"])
+    assert read["status"] == "completed"
+    assert loop._actions["launch"]["status"] == expected
+
+
+def test_unsupported_control_is_rejected_before_mutation():
+    supervisor = object.__new__(ShellProcessSupervisor)
+    supervisor._owned_session = lambda *args, **kwargs: SimpleNamespace()
+    shell = object.__new__(AgentShellService)
+    shell._sessions = supervisor
+    shell._ports = SimpleNamespace(error_factory=AgentGatewayError)
+    tools = ShellTools(shell, ContextVar("agent", default="agent"), ContextVar("owner", default="owner"))
+    args = {"action": "unsupported", "sessionId": "process"}
+    payload = execute_control(args, tools.control)
+    assert payload["outcome"]["status"] == "not_executed"
+    assert payload["outcome"]["toolRoutingStarted"] is False
+    assert payload["outcome"]["mutationStarted"] is False
+    loop = launch()
+    read = loop.record_action(kind="write", tool=PROCESS, arguments=args, raw_result=payload,
+                              outcome=payload["outcome"])
+    assert not loop.action_blocks_completion(read["actionId"])
+    assert loop._actions["launch"]["status"] == "running"
+
+
+def test_terminal_approval_must_belong_to_the_same_execution_and_session():
+    approval = approval_record()
+    original = launch(approval)
+    original.require_action(kind="shell", tool="shell", action_id="launch")
+    loop = AgentTaskLoop("resume", session_id="chat", task_id=original.task_id)
+    loop.resume_pending_task({"receipts": original.pending_receipts(), "obligations": original.pending_obligations()})
+    assert loop.pending_obligations()
+    receipt = settle(approval, {"exitCode": 0, "processTreeIdle": True},
+                     {"id": "snapshot", "status": "ready", "shellChanges": {"file": {}}})
+    state = {}
+    service = approval_service(state, lambda: pytest.fail("ordinary observation must not scan the audit"))
+    for key in ("executionId", "sessionId", "shellSessionId"):
+        state["approval"] = {**approval, key: "other"}
+        loop.reconcile_shell_approvals(service.shell_completion_outcomes)
+        assert loop._actions["launch"]["status"] == "running"
+    state["approval"] = approval
+    loop.reconcile_shell_approvals(service.shell_completion_outcomes)
+    assert loop._actions["launch"]["status"] == "completed"
+    assert not loop.pending_obligations()
+    settled = loop._actions["launch"]["outcome"]
+    for key in ("executionId", "checkpointId", "status", "verification", "persistenceState"):
+        assert settled[key] == receipt["outcome"][key]
+
+
+def test_different_poll_target_or_unsettled_write_cannot_complete_launch():
+    snapshot = {"sessionId": "process", "status": "finished", "exitCode": 0}
+    for loop, requested in ((launch(), "other"), (launch(approval_record()), "process")):
+        loop.record_action(kind="skill", tool=PROCESS, arguments={"action": "poll", "sessionId": requested},
+                           raw_result={"session": snapshot}, outcome={"status": "ok"})
+        assert loop._actions["launch"]["status"] == "running"
+
+
+def test_control_invocation_failure_is_still_an_uncertain_write():
+    def interrupted(_):
+        raise RuntimeError("interrupted")
+
+    payload = execute_control({"action": "write", "sessionId": "process"}, interrupted)
+    assert payload["write"] is True
+    assert payload["outcome"]["status"] == "unknown"
+
+
+def test_empty_diff_cannot_override_failed_readback_or_nonzero_exit():
+    for code, state in ((0, "unknown"), (1, "ready")):
+        result = settle(approval_record(), {"exitCode": code, "processTreeIdle": True},
+                        {"id": "snapshot", "status": state, "shellChanges": {}})
+        assert result["outcome"]["status"] not in {"done", "ok"}
+
+def approval_service(state, audit_path):
+    service = object.__new__(AgentApprovalTransactionService)
+    service._ports = SimpleNamespace(
+        state=SimpleNamespace(approvals=state, shared_state_lock=RLock()), audit_log_path=audit_path,
+    )
+    return service
+
+
+def test_cold_shell_resume_reads_missing_results_once_without_restoring_approvals(tmp_path):
+    approval = approval_record()
+    original = launch(approval)
+    original.require_action(kind="shell", tool="shell", action_id="launch")
+    settle(approval, {"exitCode": 0, "processTreeIdle": True},
+           {"id": "snapshot", "status": "ready", "shellChanges": {"file": {}}})
+    loop = AgentTaskLoop("resume", session_id="chat", task_id=original.task_id)
+    loop.resume_pending_task({"receipts": original.pending_receipts(), "obligations": original.pending_obligations()})
+    second = {**approval, "id": "second", "executionId": "other", "shellSessionId": "other-process",
+              "taskContext": {**approval["taskContext"], "actionId": "second-launch"}}
+    loop.record_action(kind="shell", tool="shell", arguments={}, action_id="second-launch",
+                       raw_result={"status": "running", "pollTarget": {"tool": PROCESS, "arguments": {
+                           "action": "poll", "sessionId": "other-process"}}},
+                       outcome={"status": "pending", "references": {"approval": second}})
+    audit = tmp_path / "approvals.jsonl"
+    audit.write_text("incomplete\n", encoding="utf-8")
+    events = [
+        {"event": "approval_applied", "approval": approval},
+        {"event": "approval_applied", "approval": {**second, "completionOutcome": {
+            "status": "pending", "executionId": "other"}}},
+    ]
+    audit.with_suffix(".jsonl.1").write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+    paths = []
+    state = {}
+    service = approval_service(state, lambda: paths.append(audit) or audit)
+    loop.reconcile_shell_approvals(service.shell_completion_outcomes, recover=True)
+    assert loop._actions["launch"]["status"] == "completed"
+    assert not loop.pending_obligations()
+    loop.reconcile_shell_approvals(service.shell_completion_outcomes)
+    assert loop._actions["second-launch"]["status"] == "running"
+    assert paths == [audit]
+    assert state == {}
+    assert service.find_shell_approval("approval") is None
+
+
+def test_cold_shell_resume_ignores_other_tasks_and_never_overrides_live_state(tmp_path):
+    approval = approval_record()
+    loop = launch(approval)
+    settle(approval, {"exitCode": 0}, {"id": "snapshot", "status": "ready"})
+    audit = tmp_path / "approvals.jsonl"
+    state = {}
+    service = approval_service(state, lambda: audit)
+    for changes in ({"taskId": "other"}, {"actionId": "other"}):
+        other = {**approval, "taskContext": {**approval["taskContext"], **changes}}
+        audit.write_text(json.dumps({"event": "approval_applied", "approval": other}), encoding="utf-8")
+        loop.reconcile_shell_approvals(service.shell_completion_outcomes, recover=True)
+        assert loop._actions["launch"]["status"] == "running"
+    for changes in ({"executionId": "other"}, {"shellSessionId": "other"}, {"sessionId": "other"},
+                    {"completionOutcome": {"status": "done"}}, {"targetTool": "different"}):
+        audit.write_text(json.dumps({"event": "approval_applied", "approval": {**approval, **changes}}), encoding="utf-8")
+        loop.reconcile_shell_approvals(service.shell_completion_outcomes, recover=True)
+        assert loop._actions["launch"]["status"] == "running"
+    state["approval"] = {**approval, "status": "applying"}
+    service._ports.audit_log_path = lambda: pytest.fail("live approval must not read the audit")
+    loop.reconcile_shell_approvals(service.shell_completion_outcomes, recover=True)
+    assert loop._actions["launch"]["status"] == "running"

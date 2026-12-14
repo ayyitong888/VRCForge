@@ -71,13 +71,13 @@ from backend.agent import todo_gate_hooks
 from backend.sessions.queue import cross_session_wake_chain
 from agent_runtime_event_projection import is_sub_agent_wait
 from agent_runtime_skill_executor import checkpoint_restore_absence_paths
+from backend.agent.shell_receipts import is_shell_process_observation
 from agent_task_loop import (
     SUB_AGENT_TASK_TOOLS,
     native_call_action_id,
     CONVERSATION_HANDOFF_TOOLS,
     AgentTaskLoop,
     canonical_action_id,
-    is_shell_process_observation,
     merge_provider_usage,
     reportable_pre_mutation_write_failure,
 )
@@ -285,6 +285,7 @@ def run_turn_body(
             ),
         )
         task_loop.resume_pending_task(pending_task)
+    task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes, recover=True)
     task_loop.model_override_base = str(params.get("_modelOverrideBase") or "")
     if task_loop.model_override_base:
         task_loop.provider = str(params.get("provider") or "")
@@ -630,6 +631,7 @@ def run_turn_body(
         }
 
     def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
+        task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes)
         return task_loop.gate_terminal(plan)
 
     native_incomplete_reply_continuations = 0
@@ -1334,6 +1336,7 @@ def run_turn_body(
             if saved_checkpoint_setting else "require"
         }
         # Host-owned current scope, including activation/exit and approval resume.
+        task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes)
         task_scope = task_loop.planner_projection()
         planner_observe["skillPolicy"] = task_scope["skillPolicy"]
         planner_observe["skillContext"] = task_scope["skillContext"]
@@ -1679,14 +1682,9 @@ def run_turn_body(
 
             def read_owned_poll():
                 trace = tool_call_trace(poll_tool)
+                if shell_poll:
+                    trace["effect"] = ToolEffect.READ.value
                 payload = self._runtime_skill_executor.execute(poll_tool, poll_arguments, agent_name, owner_id=owner)
-                if shell_poll and isinstance(payload.get("result"), Mapping):
-                    outcome = normalize_agent_tool_result(payload["result"], fallback_summary=poll_tool, write=False)
-                    payload = {**payload, "outcome": outcome, "status": outcome["status"]}
-                    for key in ("what", "why", "next"):
-                        payload.pop(key, None)
-                        if key in outcome:
-                            payload[key] = outcome[key]
                 self.audit.append({"event": "runtime_host_tool", "tool": poll_tool,
                     "sessionId": session_id, "turnId": turn_id, **trace,
                     "endedAt": utc_now_iso(), "status": payload.get("status")})
@@ -1749,7 +1747,7 @@ def run_turn_body(
                     capture_result=result,
                 )
                 tool_calls_used += 1
-                remaining_gate = ensure_dict(task_loop.gate_terminal(plan).get("completionGate"))
+                remaining_gate = ensure_dict(assess_task_terminal(plan).get("completionGate"))
                 if remaining_gate.get("reason") == "tool_poll_required" and remaining_gate.get("pollTarget") == poll_target:
                     last_plan = observation_unconfirmed(plan, "tool_observation_unavailable", poll_target)
                     break
@@ -2138,6 +2136,8 @@ def run_turn_body(
         dispatch_ready = time.perf_counter()
         call_trace = tool_call_trace(planned_tool, call_id=native_turn.active_call_id,
                                      ordinal=task_loop.model_turns_used or None)
+        if process_observation:
+            call_trace["effect"] = ToolEffect.READ.value
         if native_turn.active_call_id in read_batch.buffered:
             call_trace["startedAt"] = read_batch.buffered[native_turn.active_call_id][2]["startedAt"]
         dispatched_trace = None
@@ -2688,6 +2688,8 @@ def run_turn_body(
             or steps[-1].get("summary")
             or ""
         )
+        if step_tool == "vrcforge_shell_process" and result_outcome.get("toolRoutingStarted") is False:
+            dispatched_trace = {**call_trace, "endedAt": utc_now_iso(), "dispatchStarted": False}
         result_status = str(
             result_outcome.get("status")
             or step_payload.get("status")

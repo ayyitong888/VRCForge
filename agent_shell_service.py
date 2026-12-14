@@ -651,7 +651,7 @@ class AgentShellService:
                     self._session_input_buffers.pop(session_id, None)
             return result
         except ShellSessionError as exc:
-            self._raise(exc.detail, exc.status_code)
+            raise self._ports.error_factory(exc.detail, exc.status_code) from exc
 
     def cancel_owner(self, owner_id: str) -> list[str]:
         return self._sessions.kill_owner(owner_id)
