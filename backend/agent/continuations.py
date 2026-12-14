@@ -864,6 +864,11 @@ class RuntimeContinuations:
         original_client_turn_id = str(seed.get("clientTurnId") or "").strip()
         suffix = {"shell_process_finished": "shell", "sub_agent_finished": "subagent", "question_answered": "question"}[source]
         client_turn_id = continuation_client_turn_id(original_client_turn_id, suffix, stable_id)
+        if source == "sub_agent_finished" and self._runtime_run_ledger.read_terminal_continuation(
+            session_id=session_id, client_turn_id=client_turn_id, include_parked=True,
+        ):
+            # Dispatch already produced a durable receipt even if its acknowledgement was lost.
+            return None
         if source == "question_answered":
             client_turn_id = str(seed.get("_interruptedRuntimeClientTurnId") or "").strip() or (
                 self._question_continuation_client_turn_id(stable_id, seed)

@@ -1503,6 +1503,14 @@ class AgentRuntimeSessionState:
                 return None
             return copy.deepcopy(snapshot)
 
+    def native_delegation_closed(self, session_id: str, snapshot: dict, call_ids: set[str]) -> bool:
+        with self._session_lock(session_id):
+            current = self._native_conversations.get(session_id)
+            if current is None or current["binding"] != snapshot["binding"]:
+                return False
+            settled = (row["tool_call_id"] for row in current["messages"] if row["role"] == "tool")
+            return current["turnId"] != snapshot["turnId"] or (bool(call_ids) and call_ids.issubset(settled))
+
     def native_compaction_epoch(self, session_id: str, *, binding: str) -> int:
         if not session_id or not binding:
             return 0

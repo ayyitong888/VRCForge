@@ -11,6 +11,7 @@ import pytest
 
 from sub_agent_roles import SubAgentRole
 from backend.host.gateway import AgentGateway
+from backend.application.subagents import SubAgentCompletion
 from agent_subagent_runtime import project_child_budget_pause
 from agent_task_loop import TASK_LOOP_SCHEMA, canonical_action_id
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
@@ -257,6 +258,59 @@ def _gateway_case(tmp_path, *, native: bool):
     )
     gateway._parent_report_seed = captured
     return gateway, model
+
+
+@pytest.mark.parametrize("new_turn, status", [(True, "cancelled"), (False, "completed")])
+def test_late_child_does_not_reopen_a_closed_delegation(tmp_path, new_turn, status):
+    gateway, model = _gateway_case(tmp_path, native=True)
+    published = []
+    delivery = SubAgentCompletion(
+        gateway.continuations.resume_runtime_task_after_sub_agent, published.append,
+        gateway.continuations.record_interrupted_runtime_task, lambda *args: None,
+    )
+    try:
+        gateway.turns.run_turn({"message": "Inspect the package.", "sessionId": "parent",
+                                "clientTurnId": "original", "projectRoot": str(tmp_path)})
+        seed = gateway._parent_report_seed["seed"]
+        state = gateway.runtime_sessions
+        binding = seed["_nativeConversation"]["binding"]
+        state.settle_native_call("parent", binding=binding, call_id=seed["_nativeCallId"],
+                                 content=json.dumps({"status": "answered"}))
+        if new_turn:
+            state.begin_native_turn("parent", binding=binding, turn_id="new", message="Continue.")
+            state.append_native_assistant("parent", binding=binding, message=call(
+                "next-delegation", "vrcforge_delegate_subagent", DELEGATE_ARGUMENTS,
+            ))
+        before = state.native_conversation("parent", binding=binding)
+        events = gateway.runtime_runs.read_events(session_id="parent", limit=100)
+        delivery.task_finished({"subAgentTaskId": "child-report-task", "taskSeed": seed,
+                                "status": status, "parentSessionId": "parent"})
+        assert not published and len(model.requests) == 1
+        assert gateway.runtime_runs.read_events(session_id="parent", limit=100) == events
+        assert state.native_conversation("parent", binding=binding) == before
+        assert not state.session_busy("parent")
+    finally:
+        gateway.continuations.shutdown_runtime_continuations(0)
+
+
+def test_interrupted_child_replay_does_not_replace_an_existing_parent_receipt(tmp_path):
+    gateway, _ = _gateway_case(tmp_path, native=True)
+    try:
+        gateway.turns.run_turn({"message": "Inspect the package.", "sessionId": "parent",
+                                "clientTurnId": "original", "projectRoot": str(tmp_path)})
+        seed = gateway._parent_report_seed["seed"]
+        receipt = gateway.continuations.resume_runtime_task_after_sub_agent({
+            "subAgentTaskId": "child-report-task", "taskSeed": seed, "status": "cancelled",
+        })
+        assert receipt["plan"]["nextStep"] == "cancelled"
+        prior = gateway.runtime_runs.read_events(session_id="parent", limit=100)
+        assert gateway.continuations.record_interrupted_runtime_task(
+            task_seed=seed, continuation_source="sub_agent_finished", owned_id="child-report-task",
+            summary="Interrupted after dispatch.",
+        ) is None
+        assert gateway.runtime_runs.read_events(session_id="parent", limit=100) == prior
+    finally:
+        gateway.continuations.shutdown_runtime_continuations(0)
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["legacy", "native"])

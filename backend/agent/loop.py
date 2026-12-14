@@ -124,7 +124,7 @@ def run_turn_body(
     restore_frozen_native: Callable[..., dict[str, Any]] | None = None,
     continuation_shutdown_guard: bool = False,
     child_read_roots: tuple[str, ...] | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     params = params or {}
     if continuation_shutdown_guard:
         self._ensure_runtime_continuation_accepting()
@@ -191,8 +191,6 @@ def run_turn_body(
     history = self._resolve_adopted_subagent_history(history, session_id=session_id, chat_id=chat_id)
     attachments = runtime_attachments.normalize_runtime_attachments(params.get("attachments"))
     params["_runtimeAttachments"] = attachments
-    if history:
-        self._runtime_session_state.restore_session(session_id, history, now)
     project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip()
     self.workspace_guard.register_runtime_project_scope(project_root)
     try:
@@ -200,6 +198,19 @@ def run_turn_body(
                                            session_id, project_root, continuation_context)
     except ValueError as exc:
         raise AgentGatewayError(str(exc), status_code=409) from exc
+    # A question answer can close a delegation while its worker is still running.
+    # Check the scoped history after acquiring the session, before opening a new run.
+    batch_continuations = continuation.get("_subAgentBatch", [])
+    if (continuation_source == "sub_agent_finished" and native_binding
+            and (snapshot := continuation_context.get("_nativeConversation"))):
+        # Parent Stop still owes its own cancellation receipt, independently of the child calls.
+        call_ids = set() if continuation.get("_parentStopReason") else {
+            member["context"].get("_nativeCallId") for member in (*batch_continuations, continuation)
+        }
+        if self._runtime_session_state.native_delegation_closed(session_id, snapshot, call_ids):
+            return None
+    if history:
+        self._runtime_session_state.restore_session(session_id, history, now)
     project_context_active = (
         params.get("_projectContextActive") is not False
         if "_projectContextActive" in params
@@ -243,7 +254,6 @@ def run_turn_body(
         owned_answer=owned_answer, continuation_source=continuation_source, continuation_context=continuation_context,
         session_id=session_id,
     )
-    batch_continuations = continuation.get("_subAgentBatch", [])
     restored_absent_paths = checkpoint_restore_absence_paths(ensure_dict(task_continuation))
     if continuation_context and continuation_completion:
         task_loop = AgentTaskLoop.from_approval_context(

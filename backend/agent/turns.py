@@ -249,7 +249,7 @@ class TurnEngine:
         restore_frozen_native: Callable[..., dict[str, Any]] | None = None,
         continuation_shutdown_guard: bool = False,
         child_read_roots: tuple[str, ...] | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         owned_params = params if isinstance(params, dict) else {}
         owned_params.pop("_runtimeTurnStarted", None)
         owned_params.pop("_runtimeFailureProgress", None)
@@ -516,6 +516,11 @@ class TurnEngine:
                         session_id=resolved_session_id,
                         client_turn_id=resolved_client_turn_id,
                     )
+            elif owns_turn and not turn_raised:
+                # A late child receipt consumed no turn and has no response to cache.
+                self._runtime_session_state.clear_finalizing_turn(
+                    session_id=resolved_session_id, client_turn_id=resolved_client_turn_id,
+                )
             elif turn_raised and owns_turn and resolved_session_id and resolved_client_turn_id:
                 failure = recovery_failure or {
                     "type": "RuntimeError",
