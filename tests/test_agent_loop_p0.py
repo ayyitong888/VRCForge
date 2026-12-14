@@ -5597,6 +5597,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         ] + [{"planner": "llm", "reply": "A later request was denied.",
               "continueLoop": False, "nextStep": "done"}]
         denied = {"ok": False, "status": "rejected", "error": "scope denied",
+                  "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
                   "errorDetails": {"error": {"type": "permission",
                       "code": "unity_project_shell_scope", "retryable": False}}}
         succeeded = {"ok": True, "status": "completed", "exitCode": 0,

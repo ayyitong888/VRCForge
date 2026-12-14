@@ -18,7 +18,6 @@ from typing import Any
 
 from agent_question_service import project_user_action_summary
 from agent_tool_result_contract import (
-    SHELL_PREFLIGHT_REJECTION_CODES,
     TERMINAL_JOB_STATUSES,
     completion_gate_plan,
     interrupted_import_poll,
@@ -46,7 +45,7 @@ from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
 from backend.agent import import_receipts
-from backend.agent.shell_receipts import is_shell_process_observation, pending_shell_approvals
+from backend.agent.shell_receipts import is_shell_process_observation, pending_shell_approvals, shell_not_executed
 from backend.skills.scope import tool_block_reason
 from checkpoint_unity_evidence import restore_failure_replan
 from checkpoint_user_policy import (
@@ -507,6 +506,7 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         "causeChain",
         "nextAction",
         "recovery",
+        "toolRoutingStarted",
         "mutationStarted",
         "mutationMayHaveStarted",
         "temporaryCleanupRequired",
@@ -683,19 +683,21 @@ def settled_action_keys(plan: Any) -> frozenset[tuple[str, str]]:
         (action["kind"], action["actionId"])
         for action in task["actions"]
         if isinstance(action, dict) and isinstance(action.get("actionId"), str) and action["actionId"]
-        and action.get("kind") in ("skill", "write")
+        and action.get("kind") in ("skill", "write", "shell")
         and action.get("status") in ("completed", "superseded", "failed")
         and (action.get("status") == "completed" or not action.get("writeTransaction"))
     )
 
 
 def settled_failure(kind, receipt, settled):
-    if kind not in ("skill", "write") or not isinstance(receipt, dict):
+    if kind not in ("skill", "write", "shell") or not isinstance(receipt, dict):
         return False
     key = receipt.get("taskActionId") if kind == "write" else None
     if (kind, str(key or receipt.get("actionId") or "")) not in settled:
         return False
     outcome = receipt.get("outcome") if isinstance(receipt.get("outcome"), dict) else {}
+    if kind == "shell":
+        return receipt.get("status") == "rejected" and shell_not_executed(outcome)
     if classify_runtime_step_failure(receipt) in {"permission_denied", "cancelled"}:
         return False
     if kind == "write":
@@ -2764,7 +2766,7 @@ class AgentTaskLoop:
         outcome = action.get("outcome") or {}
         error = outcome.get("error") or {}
         shell_rejected_before_dispatch = (
-            action.get("kind") == "shell" and error.get("code") in SHELL_PREFLIGHT_REJECTION_CODES
+            action.get("kind") == "shell" and shell_not_executed(outcome)
         )
         if action.get("kind") == "write":
             if not finished_without_commit and not rejected_write_proposal(outcome):

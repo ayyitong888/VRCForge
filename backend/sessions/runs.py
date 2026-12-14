@@ -24,7 +24,6 @@ from agent_task_loop import settled_action_keys, settled_failure
 from agent_runtime_event_projection import (
     capture_timeline_from_steps, is_stopped_runtime_interruption, is_sub_agent_wait, project_runtime_turn_event,
 )
-from agent_tool_result_contract import SHELL_PREFLIGHT_REJECTION_CODES
 from provider_request_ledger import ProviderRequestLedger
 from ledger_archive import (
     LEDGER_ARCHIVE_RETENTION_DAYS,
@@ -1919,16 +1918,11 @@ class AgentRuntimeRunLedger:
             and completion["actionId"] == question_payload.get("actionId")
         )
         settled = settled_action_keys(top_plan)
-        shell_error = _ensure_dict(_ensure_dict(_ensure_dict(shell_payload).get("outcome")).get("error"))
-        reported_shell_rejection = (
-            top_plan.get("nextStep") == "done" and _ensure_dict(top_plan.get("task")).get("status") == "completed"
-            and shell_error.get("code") in SHELL_PREFLIGHT_REJECTION_CODES
-        )
         payloads = [
             _ensure_dict(payload)
             for payload in (shell_payload, skill_payload, write_payload)
             if isinstance(payload, dict)
-            and not (payload is shell_payload and reported_shell_rejection)
+            and not (payload is shell_payload and settled_failure("shell", payload, settled))
             and not (payload is skill_payload and (reported_preview or settled_failure("skill", payload, settled)))
             and not (payload is write_payload and settled_failure("write", payload, settled))
         ]

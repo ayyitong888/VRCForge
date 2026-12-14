@@ -48,7 +48,7 @@ def test_shell_review_rejection_stays_authoritative_and_allows_a_dedicated_read(
     def rejected_shell(params, **kwargs):
         shell_attempts.append(params["command"])
         return {"ok": False, "status": "rejected", "error": "The independent reviewer did not authorize this command.",
-                "mutationStarted": False,
+                "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
                 "errorDetails": {"error": {"type": "permission", "code": error_code, "retryable": False}}}
 
     monkeypatch.setattr(gateway.shell, "execute", rejected_shell)
@@ -63,3 +63,55 @@ def test_shell_review_rejection_stays_authoritative_and_allows_a_dedicated_read(
         for action in result["task"]["actions"]
     ]
     assert gateway.runtime_runs.list_runs(client_turn_id="native-turn")["runs"][0]["status"] == "completed"
+    from agent_task_loop import settled_action_keys, settled_failure
+    settled = settled_action_keys(result["plan"])
+    assert settled_failure("shell", result["shell"], settled)
+    assert not settled_failure("shell", {**result["shell"], "actionId": "another"}, settled)
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_shell_preflight_rejection_preserves_only_declared_obligations(tmp_path, monkeypatch, required):
+    from agent_task_loop import AgentTaskLoop, _bounded_action
+    from backend.agent.tool_actions import TurnToolDispatch
+    from tests.test_agent_shell_service import service
+
+    shell, approvals, processes, _ = service(tmp_path)
+    monkeypatch.setattr(shell, "_execute_direct", lambda *a, **kw: pytest.fail("unexpected dispatch"))
+    monkeypatch.setattr(shell, "_request_shell_approval", lambda *a, **kw: pytest.fail("unexpected approval"))
+    arguments = {"command": "Get-Location", "host": "remote"}
+    dispatch = TurnToolDispatch("session", "client", "turn", "chat", "", False, "agent", "")
+    raw = dispatch.execute_shell(
+        shell, step_tool="shell", command=arguments["command"], shell_cwd=str(tmp_path),
+        shell_workspace_root=str(tmp_path), shell_step_params=arguments, summary="inspect",
+        action_approval_seed=lambda **kwargs: {}, unity_shell_access=False,
+        bound_shell_project="", shell_poll_allowed=lambda: False,
+    )
+    assert raw["status"] == "rejected" and not approvals.requests and not processes.spawn_calls
+    loop = AgentTaskLoop("inspect")
+    if required:
+        loop.require_action(kind="shell", tool="shell", arguments=arguments)
+    action = loop.record_action(kind="shell", tool="shell", arguments=arguments,
+                                raw_result=raw, outcome=raw["outcome"])
+    resumed = AgentTaskLoop("inspect", _requirements=loop._requirements)
+    resumed._actions[action["actionId"]] = _bounded_action(action)
+    assert bool(resumed.pending_obligations()) is required
+    assert action["status"] == "failed" and action["outcome"]["status"] == "not_executed"
+    if required:
+        assert resumed.pending_obligations()[0]["verificationProfile"] == "shell_exit_zero"
+
+
+@pytest.mark.parametrize("facts", [
+    {"status": "failed", "toolRoutingStarted": True, "mutationStarted": False, "committed": False},
+    {"status": "not_executed", "mutationStarted": False, "committed": False},
+    {"status": "not_executed", "toolRoutingStarted": False, "mutationStarted": False,
+     "committed": False, "mutationMayHaveStarted": True},
+    {"status": "unknown"},
+])
+def test_shell_error_code_cannot_clear_executed_or_uncertain_attempt(facts):
+    from agent_task_loop import AgentTaskLoop
+
+    loop = AgentTaskLoop("inspect")
+    outcome = {**facts, "error": {"code": "unity_project_shell_scope"}}
+    action = loop.record_action(kind="shell", tool="shell", arguments={"command": "check"},
+                                raw_result=outcome, outcome=outcome)
+    assert loop.action_blocks_completion(action["actionId"])

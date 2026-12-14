@@ -3,6 +3,19 @@
 from collections.abc import Mapping
 from typing import Any
 
+from external_tool_result_contract import confirmed_not_executed
+
+
+def shell_not_executed(outcome: Mapping[str, Any]) -> bool:
+    """Only a confirmed pre-dispatch refusal can be left in Shell history."""
+    return (
+        confirmed_not_executed(outcome)
+        and not outcome.get("mutationMayHaveStarted")
+        and not outcome.get("requestMayHaveCommitted")
+        and not outcome.get("checkpointRecoveryRequired")
+        and not outcome.get("temporaryCleanupRequired")
+    )
+
 
 def is_shell_process_observation(tool: str, arguments: Any) -> bool:
     return (

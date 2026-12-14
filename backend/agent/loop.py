@@ -71,7 +71,7 @@ from backend.agent import todo_gate_hooks
 from backend.sessions.queue import cross_session_wake_chain
 from agent_runtime_event_projection import is_sub_agent_wait
 from agent_runtime_skill_executor import checkpoint_restore_absence_paths
-from backend.agent.shell_receipts import is_shell_process_observation
+from backend.agent.shell_receipts import is_shell_process_observation, shell_not_executed
 from agent_task_loop import (
     SUB_AGENT_TASK_TOOLS,
     native_call_action_id,
@@ -87,7 +87,6 @@ from checkpoint_user_policy import (
     checkpoint_skip_authority_from_policy,
 )
 from agent_tool_result_contract import (
-    SHELL_PREFLIGHT_REJECTION_CODES,
     completion_gate_plan,
     job_poll_state,
     normalize_agent_tool_result,
@@ -2495,7 +2494,7 @@ def run_turn_body(
             if not task_record_tool.startswith("vrcforge_progress_") and action_outcome.get("status") != "not_executed":
                 substantive_progress = True
             step_payload["outcome"] = task_action["outcome"]
-            if action_kind == "skill":
+            if action_kind == "skill" or (action_kind == "shell" and step_payload.get("status") == "rejected"):
                 step_payload["actionId"] = task_action["actionId"]
             elif action_kind == "write" and task_action["outcome"].get("status") == "not_executed":
                 step_payload["taskActionId"] = task_action["actionId"]
@@ -2688,7 +2687,7 @@ def run_turn_body(
             or steps[-1].get("summary")
             or ""
         )
-        if step_tool == "vrcforge_shell_process" and result_outcome.get("toolRoutingStarted") is False:
+        if (action_kind == "shell" or step_tool == "vrcforge_shell_process") and result_outcome.get("toolRoutingStarted") is False:
             dispatched_trace = {**call_trace, "endedAt": utc_now_iso(), "dispatchStarted": False}
         result_status = str(
             result_outcome.get("status")
@@ -2787,7 +2786,7 @@ def run_turn_body(
             replan_after_restore
             or error_code == "visual_evidence_inconclusive"
             or (step_tool in _EXTERNAL_GENERAL_READ_TOOLS and error_code == "authorization_scope_denied")
-            or (action_kind == "shell" and error_code in SHELL_PREFLIGHT_REJECTION_CODES)
+            or (action_kind == "shell" and shell_not_executed(step_outcome))
         )
         if (
             step_tool == "vrcforge_vision_audit_multi"

@@ -392,8 +392,12 @@ class TurnToolDispatch:
         step_payload.pop("controlToken", None)
         if not isinstance(step_payload.get("outcome"), dict):
             shell_failure_fallback = "Shell command did not complete successfully."
+            # Keep the public policy decision separate from the execution receipt.
+            receipt = step_payload
+            if step_payload.get("status") == "rejected" and step_payload.get("toolRoutingStarted") is False:
+                receipt = {**step_payload, "status": "not_executed"}
             shell_outcome = normalize_agent_tool_result(
-                step_payload,
+                receipt,
                 fallback_summary=shell_failure_fallback,
                 write=False,
             )

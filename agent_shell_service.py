@@ -504,6 +504,7 @@ class AgentShellService:
                 response = {
                     "ok": False,
                     "status": "rejected",
+                    "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
                     "classification": classification,
                     "error": "; ".join(classification["reasons"]),
                     **{key: classification[key] for key in ("what", "why", "next", "facts", "decision", "fullOutputPath", "archiveError")
@@ -588,7 +589,7 @@ class AgentShellService:
                         "what": "The automatic review stopped Shell before execution.",
                         "why": error,
                         "next": next_step,
-                        "mutationStarted": False,
+                        "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
                         "errorDetails": {
                             "error": {
                                 "type": "permission",

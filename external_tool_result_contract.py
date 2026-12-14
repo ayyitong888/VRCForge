@@ -258,6 +258,15 @@ def _has_restored_incident(receipt: Mapping[str, Any]) -> bool:
     )
 
 
+def confirmed_not_executed(item: Mapping[str, Any]) -> bool:
+    return (
+        _norm_token(item.get("status")) == "not_executed"
+        and item.get("toolRoutingStarted") is False
+        and item.get("mutationStarted") is False
+        and item.get("committed") is False
+    )
+
+
 def classify_receipt_status(
     receipt: Mapping[str, Any],
     *,
@@ -340,13 +349,7 @@ def classify_receipt_status(
     )
 
     if not write:
-        if any(
-            _norm_token(item.get("status")) == "not_executed"
-            and item.get("toolRoutingStarted") is False
-            and item.get("mutationStarted") is False
-            and item.get("committed") is False
-            for item in candidates
-        ):
+        if any(confirmed_not_executed(item) for item in candidates):
             return "not_executed", False
         has_explicit_failure = any(
             item.get("ok") is False or item.get("success") is False or item.get("isError") is True

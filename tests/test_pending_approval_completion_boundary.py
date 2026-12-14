@@ -52,6 +52,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
     denied = {
         "ok": False,
         "status": "rejected",
+        "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
         "error": "scope denied",
         "errorDetails": {
             "error": {
