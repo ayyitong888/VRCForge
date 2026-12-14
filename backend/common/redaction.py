@@ -28,7 +28,7 @@ def summarize_value(key: Any, value: Any) -> Any:
     return value
 
 
-_RUNTIME_HOST_ONLY_RESULT_FIELDS = frozenset({"_generalallowedroots", "_nativereadobservation"})
+_RUNTIME_HOST_ONLY_RESULT_FIELDS = frozenset({"_generalallowedroots"})
 
 
 def redact_sensitive(value: Any) -> Any:
@@ -46,7 +46,7 @@ def _redact_tool_value(value: Any, *, filter_host_fields: bool) -> Any:
         result = {
             str(key): _redact_tool_value(item, filter_host_fields=filter_host_fields)
             for key, item in value.items()
-            if str(key).lower() not in {"_nativereadobservation", "_nativeconversation", "_savedrulescope"}
+            if str(key).lower() not in {"_nativeconversation", "_savedrulescope"}
             and not (filter_host_fields and str(key).lower() in _RUNTIME_HOST_ONLY_RESULT_FIELDS)
         }
         if value.get("targetTool") == "vrcforge_shell_execute":

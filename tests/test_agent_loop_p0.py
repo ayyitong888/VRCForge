@@ -372,7 +372,17 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(len(result["steps"]), 2)
         self.assertTrue(all(step["outcome"]["status"] == "failed" for step in result["steps"]))
         self.assertEqual(result["plan"].get("reply"), incomplete["reply"])
-        self.assertEqual(result["task"]["status"], "tool_failed")
+        self.assertEqual(result["plan"]["nextStep"], "done")
+        self.assertFalse(result["plan"].get("continueLoop"))
+        self.assertIs(result["plan"]["completionClaim"]["satisfied"], False)
+        self.assertEqual(result["task"]["status"], "failed")
+        self.assertEqual(result["turnStatus"]["status"], "failed")
+        self.assertEqual(result["task"]["requirements"], [])
+        self.assertTrue(all(step["status"] == "failed" for step in result["task"]["actions"]))
+        self.assertNotIn("taskCompletion", result["plan"])
+        completed = [event for event in self.gateway.runtime_runs.read_events()
+                     if event.get("event") == "runtime_turn_completed"]
+        self.assertEqual(completed[-1]["status"], "failed")
 
     def test_cross_block_tool_selection_recovers_to_read_success(self) -> None:
         """A model-selected wrong leaf must recover only through owner evidence."""
@@ -717,6 +727,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "shellNeeded": True,
                     "shellCommand": command,
                     "shellParams": {},
+                    "completionRequirement": {"kind": "shell", "arguments": {"command": command}},
                     "toolCapabilities": (
                         ["unity_project_access"] if project_root else []
                     ),
@@ -1638,6 +1649,10 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(result["plan"]["nextStep"], "done")
         self.assertNotIn("completionGate", result["plan"])
         self.assertNotIn("taskCompletion", result["plan"])
+        self.assertEqual(result["task"]["actions"], [])
+        self.assertEqual(result["task"]["requirements"], [])
+        self.assertNotEqual(result["task"]["status"], "failed")
+        self.assertFalse(gateway.runtime_sessions.pending_task("loaded-skill-session", ""))
 
     def test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence(self) -> None:
         gateway = self.gateway
@@ -1768,6 +1783,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         exit_step = next(item for item in result["steps"] if item.get("tool") == "vrcforge_exit_skill")
         self.assertFalse(exit_step.get("actionId"), "Leaving instruction scope is not original-task completion evidence")
         self.assertFalse(exit_step["result"]["completionVerified"])
+        self.assertEqual(result["task"]["requirements"], [])
         self.assertEqual(result["plan"]["nextStep"], "done", result["plan"])
         self.assertEqual(result["plan"]["completionClaim"]["evidenceActionIds"], [action_id])
         [action] = result["task"]["actions"]
@@ -2042,6 +2058,106 @@ class AgentLoopP0Tests(unittest.TestCase):
             "vrcforge_list_avatars",
         )
         self.assertIn("Multiple avatars", payload["plan"].get("summary", ""))
+
+    def test_delayed_approved_host_shell(self) -> None:
+        for code in (0, 7):
+            with self.subTest(exit_code=code):
+                self._delayed_host_shell(code)
+
+    def _delayed_host_shell(self, code):
+        from backend.approval.review import ShellAutoReview
+
+        gateway = self.gateway
+        config = gateway.external_config.ensure_config()
+        config.execution_mode = "auto"
+        gateway.external_config.save_config(config)
+        reason = "The command exceeds the scope of the requested read."
+        plan = {
+            "planner": "llm", "shellNeeded": True, "shellCommand": "Get-Content reference.txt",
+            "shellParams": {"cwd": self.temp_dir.name, "background": True}, "continueLoop": True, "nextStep": "call_shell",
+        }
+        with patch.object(
+            composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=100_000,
+        ), patch.object(
+            gateway.turns.runtime_planner, "plan_agent_turn",
+            return_value=plan,
+        ), patch.object(gateway.shell, "_auto_reviewer", return_value=ShellAutoReview("deny", reason)):
+            result = gateway.turns.run_turn({"message": "Read the requested reference file.", "sessionId": f"delayed-host-{code}"})
+
+        self._finish_delayed_shell(result["approval_id"], result["task"]["taskId"], code)
+
+    @provider_plan_fixture
+    def test_delayed_approved_project_shell(self) -> None:
+        gateway = self.gateway
+        project = self._unity_project()
+        initial = gateway.turns.run_turn(
+            {
+                "message": "write the task loop probe file",
+                "shell_command": "Set-Content Assets/task-loop.txt ok",
+                "projectRoot": str(project),
+                "cwd": str(project),
+                "workspaceRoot": str(project),
+                "session_id": "shell-approval-loop-session",
+                "clientTurnId": "shell-approval-loop-client",
+            }
+        )
+
+        from dataclasses import replace
+
+        transactions = gateway.approval_transactions
+        ports = transactions._ports
+        for_refresh = replace(ports.checkpoint, settle_shell_operation_checkpoint=lambda checkpoint, **kwargs: {
+            **checkpoint, "status": "ready", "shellChanges": {"Assets/task-loop.txt": {}},
+            "shellUnityRefresh": {"ok": False, "error": "refresh failed"},
+        })
+        with patch.object(transactions, "_ports", replace(ports, checkpoint=for_refresh)):
+            self._finish_delayed_shell(initial["approvalId"], initial["task"]["taskId"], 0)
+
+    def _finish_delayed_shell(self, approval_id, task_id, exit_code):
+        gateway = self.gateway
+        approval = gateway._approvals[approval_id]
+        context = approval["taskContext"]
+        state = gateway._runtime_session_state
+        native = state.begin_native_turn(context["sessionId"], binding="fixture", turn_id=context["turnId"],
+                                         message="private shell history")
+        context["_nativeConversationRef"] = state.freeze_native_conversation(approval_id, context["sessionId"], native)
+        gateway.approval_transactions.approve(approval_id)
+        session_id = f"delayed-{approval_id}"
+
+        def launch(**kwargs):
+            if kwargs["on_started"]:
+                kwargs["on_started"](session_id)
+            return {"status": "running", "ok": True, "sessionId": session_id}
+
+        with patch.object(gateway.shell, "_prepare_process_argv", return_value=(["fixture"], None)), patch.object(
+            gateway.shell._sessions, "execute", side_effect=launch,
+        ) as start:
+            running = gateway.shell.execute_approved({"approval_id": approval_id})
+        assert running["status"] == "running"
+        assert gateway.continuations.resume_runtime_task_after_approval(approval, running) is None
+        call = start.call_args.kwargs
+        event = {**call["completion_context"], "status": "finished", "shellSessionId": session_id,
+                 "exitCode": exit_code, "result": {"ok": exit_code == 0, "exitCode": exit_code, "processTreeIdle": True}}
+        event["result"].update(call["settle"](event))
+        with patch.object(gateway.turns, "execute", return_value={"plan": {}}) as resume, patch.object(
+            gateway.turns, "_runtime_turn_completed",
+        ):
+            call["on_finished"](event)
+            call["on_finished"](event)
+        resume.assert_called_once()
+        continuation = resume.call_args.kwargs["task_continuation"]
+        assert continuation["context"]["taskId"] == task_id
+        assert continuation["approvalId"] == approval_id
+        assert continuation["context"]["_nativeConversation"]["messages"] == native["messages"]
+        assert continuation["completion"]["outcome"] == event["taskCompletion"]["outcome"]
+        success = exit_code == 0 and not approval.get("checkpoint")
+        assert (continuation["completion"]["status"] == "completed") is success
+        assert continuation["execution"]["result"]["ok"] is success
+        assert continuation["execution"]["executionId"] == approval["executionId"]
+        if approval.get("checkpoint"):
+            assert continuation["execution"]["result"]["error"] == "refresh failed"
+            assert continuation["execution"]["result"]["checkpointId"] == approval["checkpoint"]["id"]
+        start.assert_called_once()
 
     def test_auto_shell_denial_waits_for_manual_approval_before_replanning(self) -> None:
         from backend.approval.review import ShellAutoReview
@@ -2734,6 +2850,10 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(result["plan"]["nextStep"], "done")
         self.assertEqual(result["task"]["status"], "completed")
         self.assertEqual(result["plan"]["completionClaim"]["evidenceActionIds"], [result["steps"][0]["actionId"]])
+        self.assertEqual(result["task"]["requirements"], [])
+        self.assertEqual(result["steps"][0]["actionId"], canonical_action_id(
+            "shell", "unity_shell", {"command": "Get-ChildItem -LiteralPath Assets", "cwd": str(project)},
+        ))
 
     def test_native_negative_final_never_overwrites_live_human_question(self) -> None:
         gateway = self.gateway
@@ -3479,15 +3599,25 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
-        self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
+        self.assertEqual(payload["plan"]["nextStep"], "done")
         self.assertEqual(payload["plan"]["reply"], "完成了。")
-        self.assertEqual(payload["plan"]["businessStatus"]["message"], "material scan failed")
+        self.assertNotIn("taskCompletion", payload["plan"])
+        self.assertEqual(payload["plan"]["task"]["status"], "failed")
+        self.assertEqual(payload["turnStatus"]["status"], "failed")
+        self.assertEqual(payload["steps"][0]["outcome"]["status"], "failed")
         completed = [
             event
             for event in gateway.runtime_runs.read_events()
             if event.get("event") == "runtime_turn_completed"
         ]
         self.assertEqual(completed[-1]["status"], "failed")
+        task = completed[-1]["chatTurnFields"]["plan"]["task"]
+        self.assertEqual(task["requirements"], [])
+        [scan] = task["actions"]
+        self.assertEqual(scan["tool"], "vrcforge_scan_materials")
+        self.assertEqual(scan["status"], "failed")
+        self.assertEqual(scan["outcome"]["status"], "failed")
+        self.assertEqual(scan["outcome"]["summary"], "material scan failed")
 
     def test_model_cannot_claim_completion_after_shell_failure(self) -> None:
         self._use_deepseek_plan_config()
@@ -3549,13 +3679,27 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(completed[-1]["status"], "failed")
 
     def test_unrelated_success_cannot_clear_an_unresolved_tool_failure(self) -> None:
+        self._check_material_scan_then_health(required=True)
+
+    def test_exploratory_scan_failure_remains_in_history_after_health_succeeds(self) -> None:
+        self._check_material_scan_then_health(required=False)
+
+    def _check_material_scan_then_health(self, *, required: bool) -> None:
         self._use_deepseek_plan_config()
         gateway = self.gateway
+        session_id = "required-scan" if required else "exploratory-scan"
+        project = str(self._unity_project())
+        task = AgentTaskLoop("完成这个复杂检查", session_id=session_id, project_root=project)
+        if required:
+            requirement = task.require_action(kind="skill", tool="vrcforge_scan_materials", arguments={})
+            gateway.runtime_sessions.set_pending_obligations(
+                session_id, task.pending_obligations(), project_root=project, task_id=task.task_id,
+            )
         gateway.runtime_sessions.load_internal_tool_block(
-            "unrelated-success-session", "unity/materials"
+            session_id, "unity/materials"
         )
         gateway.runtime_sessions.load_internal_tool_block(
-            "unrelated-success-session", "diagnostics"
+            session_id, "diagnostics"
         )
         llm_results = iter(
             [
@@ -3620,9 +3764,10 @@ class AgentLoopP0Tests(unittest.TestCase):
                             "provider": "deepseek",
                             "providerLabel": "DeepSeek",
                             "model": "deepseek-chat",
-                            "sessionId": "unrelated-success-session",
-                            "clientTurnId": "unrelated-success-turn",
-                            "projectPath": r"C:\Unity\FixtureProject",
+                            "sessionId": session_id,
+                            "clientTurnId": session_id + "-turn",
+                            "projectPath": project,
+                            "projectRoot": project,
                         },
                     )
 
@@ -3632,15 +3777,33 @@ class AgentLoopP0Tests(unittest.TestCase):
             "vrcforge_scan_materials",
             "vrcforge_health",
         ])
-        self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
         self.assertEqual(payload["plan"]["reply"], "done")
-        self.assertEqual(payload["plan"]["businessStatus"]["message"], "material scan failed")
-        completed = [
-            event
-            for event in gateway.runtime_runs.read_events()
-            if event.get("event") == "runtime_turn_completed"
-        ]
-        self.assertEqual(completed[-1]["status"], "failed")
+        self.assertEqual([step["outcome"]["status"] for step in payload["steps"]], ["failed", "ok"])
+        completed = [event for event in gateway.runtime_runs.read_events()
+                     if event.get("event") == "runtime_turn_completed"]
+        recorded = completed[-1]["chatTurnFields"]["plan"]["task"]
+        scan, health = recorded["actions"]
+        self.assertEqual(scan["status"], "failed")
+        self.assertEqual(scan["outcome"]["status"], "failed")
+        self.assertEqual(scan["outcome"]["summary"], "material scan failed")
+        self.assertNotIn("supersededBy", scan)
+        self.assertEqual(health["status"], "completed")
+        self.assertNotEqual(health["actionId"], scan["actionId"])
+        pending = gateway.runtime_sessions.pending_task(session_id, project)
+        if required:
+            self.assertEqual(scan["actionId"], requirement["actionId"])
+            self.assertEqual(recorded["requirements"][0]["actionId"], scan["actionId"])
+            self.assertEqual(pending["obligations"][0]["actionId"], scan["actionId"])
+            self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
+            self.assertEqual(payload["plan"]["businessStatus"]["message"], "material scan failed")
+            self.assertEqual(payload["plan"]["task"]["status"], "failed")
+            self.assertEqual(completed[-1]["status"], "failed")
+        else:
+            self.assertEqual(recorded["requirements"], [])
+            self.assertFalse(pending)
+            self.assertEqual(payload["plan"]["nextStep"], "done")
+            self.assertEqual(payload["plan"]["task"]["status"], "completed")
+            self.assertEqual(completed[-1]["status"], "completed")
 
     def test_retrying_one_failed_action_cannot_erase_another_unresolved_failure(self) -> None:
         self._use_deepseek_plan_config()
@@ -5105,6 +5268,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "skillNeeded": True,
                     "skillTool": "vrcforge_scan_materials",
                     "skillParams": bad_arguments,
+                    "completionRequirement": {"kind": "skill", "tool": "vrcforge_scan_materials", "arguments": bad_arguments},
                     "continueLoop": True,
                     "nextStep": "call_skill",
                 },

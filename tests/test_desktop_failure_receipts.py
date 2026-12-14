@@ -66,7 +66,8 @@ def test_preflight_rejection_does_not_block_later_success_or_become_success_evid
     loop = AgentTaskLoop("Resolve the visible issue.")
     rejected = loop.record_action(kind="skill", tool=DESKTOP_TOOL, arguments=arguments, raw_result={}, outcome=outcome)
     action_id = rejected["actionId"]
-    assert loop.action_blocks_completion(action_id)
+    assert not loop.action_blocks_completion(action_id)
+    assert loop.gate_terminal({"nextStep": "done"})["task"]["status"] == "failed"
     assert loop.pending_obligations() == []
     loop.record_action(kind="skill", tool="fixture_verified_alternative", arguments={}, raw_result={},
                        outcome={"status": "ok", "summary": "Readback through the alternative route."})

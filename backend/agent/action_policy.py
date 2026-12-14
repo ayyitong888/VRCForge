@@ -312,12 +312,12 @@ def native_incomplete_reply_reason(
         if not (explicit_incomplete and missing_check and failures and
                 all(reportable_pre_mutation_write_failure(action["outcome"]) for action in failures)):
             return ""
-    if task_status in {"needs_user_action", "running"} or (task_status == "failed" and not explicit_incomplete):
+    if task_status in {"needs_user_action", "running"}:
         return ""
     if not missing_check and not (explicit_incomplete and visual_feedback):
         # A blocker report is not a success claim. A claimed result must
         # still cover explicitly required actions, even after unrelated work.
-        if explicit_incomplete or not task_snapshot.get("requirements") or not task_loop.pending_obligations():
+        if explicit_incomplete or not task_loop.has_unmet_requirements():
             return ""
     if native_incomplete_reply_continuations >= native_incomplete_reply_limit:
         return "native_incomplete_reply_limit"

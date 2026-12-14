@@ -310,9 +310,9 @@ def settle(item, trial, receipt, question, ambiguous_actions):
     return ({**kept[-1], "earlierWrites": kept[:-1]} if kept else None), changes
 
 
-def scoped_projection(progress, session_id, project_root, *, tombstones=False, retained=False):
+def scoped_projection(progress, session_id, project_root, *, tombstones=False):
     omitted = {}
-    current = progress.project(include_retained=retained, include_replacement_tombstones=tombstones,
+    current = progress.project(include_replacement_tombstones=tombstones,
                                omitted_trials=omitted)
     return (progress.scoped_todos(session_id, project_root, projected=list(current.values())),
             progress.scoped_todos(session_id, project_root, projected=list(omitted.values())))
@@ -364,7 +364,7 @@ def _same_trial_target(previous, write):
 
 
 def settle_scoped(progress, session_id, project_root, receipt, question):
-    current, omitted = scoped_projection(progress, session_id, project_root, retained=True)
+    current, omitted = scoped_projection(progress, session_id, project_root)
     facts = []
     owners = [item for item in (*omitted, *current) if item.get("pendingTrial")]
     ambiguous_actions = set()

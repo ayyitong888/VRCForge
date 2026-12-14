@@ -14,7 +14,7 @@ from backend.common import values as backend_values
 from backend.common.redaction import summarize_params
 from backend.common.values import ensure_dict, summarize_text, utc_now_iso
 from backend.compaction import handoff as compaction_handoff
-from background_goal_runtime import classify_runtime_step_failure
+from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure
 from context_compaction import project_memory_evidence
 from request_usage_reconciliation import reconcile_request_usage
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_turn_status
@@ -38,6 +38,8 @@ def terminal_turn_status(plan: Mapping[str, Any]) -> dict[str, Any]:
     hard_error = ensure_dict(plan.get("hardError"))
     error = hard_error if hard_error.get("code") in PROVIDER_HARD_ERROR_CODES else None
     status = _TURN_TERMINAL_STEP_MAP.get(next_step, "failed")
+    if next_step == "done" and classify_runtime_plan_outcome(plan)[0] == "failed":
+        status = "failed"
     return runtime_turn_status(status, error=error)
 
 
@@ -320,7 +322,7 @@ def select_terminal_plan(
 
 
 def apply_completion_gates(
-    top_plan, *, pending_question, unresolved_completion_outcomes, unresolved_completion_action_keys,
+    top_plan, *, pending_question, unresolved_completion_outcomes,
     task_loop, pending_approval_outcome, native_binding, loop_state,
 ):
     # An asynchronous decision must not hide a later provider failure.
@@ -338,17 +340,10 @@ def apply_completion_gates(
     terminal_status = str(top_plan.get("nextStep") or "").strip()
     # Re-evaluate after all actions: later requirements can make an earlier
     # observation mandatory. Unknown receipts remain conservative blockers.
-    blocking_completion_outcomes = {
-        key: outcome for key, outcome in unresolved_completion_outcomes.items()
-        if not any(
-            action_key == key
-            for action_id, action_key in unresolved_completion_action_keys.items()
-        )
-        or any(
-            action_key == key and task_loop.action_blocks_completion(action_id)
-            for action_id, action_key in unresolved_completion_action_keys.items()
-        )
-    }
+    blocking_completion_outcomes = [
+        outcome for action_id, outcome in unresolved_completion_outcomes.items()
+        if task_loop.action_blocks_completion(action_id)
+    ]
     planner_failure = ensure_dict(top_plan.get("plannerFailure"))
     terminal_planner_failure = (
         top_plan.get("plannerFailed") is True
@@ -380,7 +375,7 @@ def apply_completion_gates(
     }:
         # A rejected proposal remains in history, but cannot explain a
         # later execution failure or an uncertain write.
-        outstanding = list(blocking_completion_outcomes.values())
+        outstanding = blocking_completion_outcomes
         current_failure = next((item for item in reversed(outstanding)
                                 if item.get("status") != "not_executed"), outstanding[-1])
         gated_plan = completion_gate_plan(top_plan, current_failure)
@@ -558,13 +553,13 @@ class SettledTurn:
         )
         params["_runtimeTurnRecorded"] = True
 
-        # Carry this turn's unmet obligations into the next turn's completion
-        # gate; a completed turn clears them. Generations are observational.
+        # A delivered reply can still report unfinished work.
+        obligations = task_loop.pending_obligations()
+        receipts = task_loop.pending_receipts()
+        paused = self.top_plan.get("nextStep") in {"paused", "context_compaction_required"}
         state.set_pending_obligations(
-            self.session_id,
-            []
-            if str(self.top_plan.get("nextStep") or "") == "done"
-            else task_loop.pending_obligations(),
+            self.session_id, obligations, project_root=self.project_root, receipts=receipts,
+            task_id=task_loop.task_id if obligations or receipts or paused else "",
         )
 
         audit.append(

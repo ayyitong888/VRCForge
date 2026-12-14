@@ -31,15 +31,35 @@ class NativeHistoryStore:
     def __init__(self, directory: Path) -> None:
         self.directory = directory
 
-    def _paths(self, session_id: str) -> list[Path]:
-        prefix = hashlib.sha256(session_id.encode("utf-8")).hexdigest() + "-"
-        return [p for p in self.directory.glob(prefix + "*.json")
+    @staticmethod
+    def _session_prefix(session_id: str) -> str:
+        return hashlib.sha256(session_id.encode("utf-8")).hexdigest() + "-"
+
+    def _paths(self, prefix: str, suffix: str = ".json") -> list[Path]:
+        return [p for p in self.directory.glob(prefix + "*" + suffix)
                 if len(p.stem) == 129 and all(c in "0123456789abcdef" for c in p.stem[65:])]
 
     def _path(self, session_id: str, binding: str) -> Path:
-        session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
         route = hashlib.sha256(binding.encode("utf-8")).hexdigest()
-        return self.directory / (session + "-" + route + ".json")
+        return self.directory / (self._session_prefix(session_id) + route + ".json")
+
+    def load_pending_task(self, session_id: str, binding: str) -> dict[str, Any]:
+        path = self._path(session_id, binding).with_suffix(".task")
+        try:
+            saved = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            return {}
+        if saved.get("sessionId") != session_id or saved.get("binding") != binding:
+            raise ValueError("Saved task does not belong to this session and project.")
+        return saved["task"]
+
+    def save_pending_task(self, session_id: str, binding: str, task: dict[str, Any]) -> None:
+        path = self._path(session_id, binding).with_suffix(".task")
+        if task:
+            payload = {"sessionId": session_id, "binding": binding, "task": task}
+            self._write_atomic(path, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        else:
+            path.unlink(missing_ok=True)
 
     def _read_only_path(self, session_id: str) -> Path:
         session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
@@ -108,7 +128,7 @@ class NativeHistoryStore:
 
     def load(self, session_id: str, binding: str | None = None) -> dict[str, Any] | None:
         if binding is None:
-            paths = self._paths(session_id)
+            paths = self._paths(self._session_prefix(session_id))
             if not paths:
                 return None
             path = max(paths, key=lambda p: p.stat().st_mtime_ns)
@@ -117,7 +137,7 @@ class NativeHistoryStore:
         return self._read(path, session_id, binding)
 
     def legacy_snapshots(self, session_id: str) -> Iterator[dict[str, Any]]:
-        for path in sorted(self._paths(session_id), key=lambda item: item.stat().st_mtime_ns, reverse=True):
+        for path in sorted(self._paths(self._session_prefix(session_id)), key=lambda item: item.stat().st_mtime_ns, reverse=True):
             saved = self._read(path, session_id)
             if saved and not saved["native"]["binding"].startswith("project:"):
                 yield saved
@@ -228,13 +248,15 @@ class NativeHistoryStore:
         self._read_only_path(session_id).unlink(missing_ok=True)
         self._general_read_roots_path(session_id).unlink(missing_ok=True)
         files = set()
-        for path in self._paths(session_id):
+        session_prefix = self._session_prefix(session_id)
+        for path in self._paths(session_prefix):
             try:
                 files.update(attachment_keys(self._read(path, session_id)))
             except (OSError, UnicodeError, ValueError, AttributeError):
                 pass
             path.unlink(missing_ok=True)
-        session_prefix = hashlib.sha256(session_id.encode("utf-8")).hexdigest() + "-"
+        for path in self._paths(session_prefix, ".task"):
+            path.unlink(missing_ok=True)
         for path in self.directory.glob(session_prefix + "recovery-*.json"):
             path.unlink(missing_ok=True)
         for path in self.directory.glob("approval-*.json"):

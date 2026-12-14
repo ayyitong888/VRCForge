@@ -1,10 +1,12 @@
 """Stop signal admission, terminal state readback, and turn-local cancellation."""
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import dataclass
 from typing import Callable, TYPE_CHECKING
 from agent_shell_service import AgentShellService
+from agent_task_loop import stopped_shell_receipt
 from backend.desktop import shell as desktop_shell
 from agent_question_service import AgentQuestionService
 from desktop_computer_use_service import DesktopComputerUseService
@@ -405,6 +407,23 @@ class TurnCancellation:
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, reason=reason, stop_event=event,
         )
 
+    def settle_stopped_shell(self, row: dict[str, Any]) -> None:
+        seed = ensure_dict(row.get("continuationTaskSeed"))
+        event = ensure_dict(row.get("continuationTerminalEvent"))
+        call_id = seed.get("_nativeCallId")
+        session_id = seed.get("sessionId")
+        if not call_id or not session_id or session_id != row.get("sessionId"):
+            return
+        snapshot = ensure_dict(seed.get("_nativeConversation"))
+        if ref := ensure_dict(seed.get("_nativeConversationRef")):
+            snapshot = self._runtime_session_state.frozen_native_conversation(ref) or {}
+        if not snapshot or not event:
+            return
+        self._runtime_session_state.settle_stopped_dispatch(
+            session_id, binding=snapshot["binding"], turn_id=snapshot["turnId"], call_id=call_id,
+            content=json.dumps(stopped_shell_receipt(event), ensure_ascii=False),
+        )
+
     def _cancel_runtime_owned_work(
         self, *, session_id: str, turn_id: str, client_turn_id: str, reason: str,
         stop_event: dict[str, Any] | None = None,
@@ -436,7 +455,8 @@ class TurnCancellation:
                         or (not session_wide and (continuation.get("turnId") != resolved_turn_id
                             or continuation.get("clientTurnId") != resolved_client_turn_id))):
                     continue
-                self._runtime_run_ledger.cancel_pending_shell_continuation(continuation["shellSessionId"], reason="user_stop")
+                if self._runtime_run_ledger.cancel_pending_shell_continuation(continuation["shellSessionId"], reason="user_stop"):
+                    self.settle_stopped_shell(continuation)
             cancelled_question_seeds = self.questions.cancel_runtime_questions(
                 session_id=resolved_session_id, turn_id=resolved_turn_id, client_turn_id=resolved_client_turn_id,
             )

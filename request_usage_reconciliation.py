@@ -17,6 +17,7 @@ from typing import Any
 RECONCILIATION_SCHEMA = "vrcforge.request_usage_reconciliation.v1"
 _PRIMARY_FIELDS = ("requestCount", "inputTokens", "outputTokens", "totalTokens")
 _CACHE_FIELDS = ("cacheReadTokens", "cacheWriteTokens")
+PROVIDER_TOKEN_FIELDS = (*_PRIMARY_FIELDS[1:], *_CACHE_FIELDS)
 _MAX_COUNTER = 10**15
 
 
@@ -28,7 +29,7 @@ def _counter(value: Any) -> int | None:
 
 def _snapshot(parent_request_count: int, parent_usage: Mapping[str, Any]) -> dict[str, Any]:
     snapshot: dict[str, Any] = {"requestCount": parent_request_count}
-    for field in (*_PRIMARY_FIELDS[1:], *_CACHE_FIELDS):
+    for field in PROVIDER_TOKEN_FIELDS:
         value = _counter(parent_usage.get(field))
         if value is not None:
             snapshot[field] = value

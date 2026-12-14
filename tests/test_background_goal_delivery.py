@@ -320,6 +320,15 @@ class BackgroundGoalDeliveryCoordinatorTests(unittest.TestCase):
         self.assertTrue(any(call[0] == "complete" for call in completed_gateway.calls))
         self.assertFalse(any(call[0] == "park" for call in completed_gateway.calls))
 
+    def test_delivered_incomplete_reply_does_not_complete_the_goal(self):
+        gateway = FakeGoalService(runtime_result={"ok": True, "plan": {
+            "nextStep": "done", "completionClaim": {"satisfied": False}, "reply": "Unable to finish."}})
+        coordinator, _, _ = self.coordinator(gateway)
+        execute(coordinator)
+        failure = next(call for call in gateway.calls if call[0] == "fail")
+        self.assertEqual(failure[3]["failure_label"], "incomplete")
+        self.assertFalse(any(call[0] == "complete" for call in gateway.calls))
+
     def test_approval_and_question_responses_block_instead_of_complete(self):
         for result, kind, reference in (
             ({"ok": True, "approvalId": "approval-1", "plan": {}}, "approval", "approval-1"),

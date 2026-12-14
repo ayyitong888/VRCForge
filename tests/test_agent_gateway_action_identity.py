@@ -6,27 +6,12 @@ import textwrap
 import pytest
 
 from backend.agent.loop import run_turn_body
-from agent_task_loop import AgentTaskLoop, canonical_action_id, desktop_preflight_rejected
+from agent_task_loop import AgentTaskLoop, canonical_action_id
 
 
 @pytest.mark.parametrize("entrypoint,explicit", [(False, False), (True, False), (False, True)])
 def test_skill_registration_retains_planned_identity(entrypoint, explicit):
     tree = ast.parse(textwrap.dedent(inspect.getsource(run_turn_body)))
-    registrations = [
-        (node, statement.value) for node in ast.walk(tree)
-        if isinstance(node, ast.If)
-        for statement in node.body
-        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
-        and isinstance(statement.value.func, ast.Attribute) and statement.value.func.attr == "require_action"
-        and any(keyword.arg == "tool" and isinstance(keyword.value, ast.Name)
-                and keyword.value.id == "task_record_tool" for keyword in statement.value.keywords)
-    ]
-    assert len(registrations) == 1
-    registration, require_call = registrations[0]
-    assert ast.unparse(require_call) == (
-        "task_loop.require_action(kind=action_kind, tool=task_record_tool, "
-        "arguments=requirement_arguments, action_id=occurrence_id)"
-    )
     tool = "vrcforge_get_compile_errors"
     planned = {}
     executed = {"projectPath": "C:/bound/project"}
@@ -46,12 +31,11 @@ def test_skill_registration_retains_planned_identity(entrypoint, explicit):
         and node.value.func.attr == "record_action"
     )
     code = compile(ast.fix_missing_locations(ast.Module(
-        body=[completion_if, registration, record], type_ignores=[]
+        body=[completion_if, record], type_ignores=[]
     )), "gateway_registration", "exec")
     scope = {
         "action_kind": "skill",
         "completion_requirement": {"tool": tool, "arguments": {}} if explicit else {},
-        "native_read_observation": False,
         "planned_tool": tool,
         "planned_arguments": planned,
         "task_record_tool": task_record_tool,
@@ -63,7 +47,6 @@ def test_skill_registration_retains_planned_identity(entrypoint, explicit):
         "planned_action_id": planned_id,
         "occurrence_id": "",
         "ordinary_native_read": False,
-        "desktop_preflight_rejected": desktop_preflight_rejected,
         "plan": {},
         "ensure_dict": lambda value: value if isinstance(value, dict) else {},
         "str": str,
@@ -73,7 +56,11 @@ def test_skill_registration_retains_planned_identity(entrypoint, explicit):
     exec(code, scope)
     task_action = scope["task_action"]
     requirements = loop.snapshot()["requirements"]
-    assert len(requirements) == 1
-    assert requirements[0]["actionId"] == task_action["actionId"]
-    if not entrypoint:
+    if explicit:
+        assert [r["actionId"] for r in requirements] == [task_action["actionId"]]
+    else:
+        assert not requirements
+    if entrypoint:
+        assert task_action["actionId"] == canonical_action_id("skill", task_record_tool, executed)
+    else:
         assert task_action["actionId"] == planned_id

@@ -89,7 +89,6 @@ def test_required_audit_without_a_measurement_is_not_optional():
     loop.record_action(
         kind="skill", tool=AUDIT, arguments=args, raw_result={"ok": False},
         outcome={"status": "failed", "error": {"code": "visual_audit_failed"}},
-        native_read_observation=True,
     )
     assert loop.gate_terminal({"nextStep": "done", "reply": REPORT})["nextStep"] == "tool_failed"
 
@@ -101,3 +100,52 @@ def test_hard_error_has_a_main_log_entry_without_the_raw_error_body(tmp_path):
     })
     assert row["data"]["code"] == "planner_invalid_response"
     assert "private error body" not in str(row)
+
+def test_session_progress_retries_do_not_register_tool_attempts_as_user_checks(tmp_path):
+    tool = "vrcforge_progress_update"
+    gateway, _, _ = setup_gateway(tmp_path, [
+        call("first", tool, {"id": "item", "status": "completed", "summary": "First attempt"}),
+        call("evidence", "vrcforge_read_text_file", {"path": "evidence.txt"}),
+        call("retry", tool, {"id": "item", "status": "completed", "summary": "Verified"}),
+        {"role": "assistant", "content": "Checked."},
+    ])
+    attempts = []
+    gateway.progress_writes.replace({"sessionId": "native-session", "projectRoot": str(tmp_path),
+                                      "items": [{"id": "item", "title": "Verify the file"}]})
+    def update(args):
+        attempts.append(args["id"])
+        if len(attempts) == 1:
+            return {"ok": False, "status": "failed", "error": "Missing TODO evidence"}
+        return gateway.progress_writes.update(args["id"], args)
+    gateway.register_tool(tool, "Update the owned progress record.", "plan/preview", update, effect="session")
+    result = run(gateway, tmp_path)
+    assert attempts == ["item", "item"]
+    assert [a["outcome"]["status"] for a in result["task"]["actions"] if a["tool"] == tool] == ["failed", "ok"]
+    assert not result["task"]["requirements"]
+    assert result["plan"]["nextStep"] == "done" and result["task"]["status"] == "completed"
+    assert gateway.runtime_sessions.pending_task("native-session", str(tmp_path)) == {}
+
+
+def test_recovered_timeout_does_not_fail_background_delivery():
+    from agent_task_loop import settled_action_keys, settled_failure
+    from agent_tool_result_contract import normalize_agent_tool_result
+    from background_goal_delivery import _runtime_failure_outcome
+
+    loop = AgentTaskLoop("read the file")
+    tool = "vrcforge_read_text_file"
+    steps = []
+    for key, raw in [("initial", {"ok": False, "status": "timeout", "timedOut": True, "error": "timed out"}),
+                     ("retry", {"ok": True, "content": "x"})]:
+        outcome = normalize_agent_tool_result(raw, write=False, tool_name=tool)
+        steps.append({"kind": "skill", "tool": tool, "status": "executed" if raw["ok"] else "failed",
+                      "actionId": key, "result": raw, "outcome": outcome})
+        loop.record_action(kind="skill", tool=tool, action_id=key, arguments={"path": "file.txt"},
+                           raw_result=raw, outcome=outcome, native_read_identity=("readFile", key))
+    plan = loop.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})
+    assert [a["status"] for a in plan["task"]["actions"]] == ["superseded", "completed"]
+    settled = settled_action_keys(plan)
+    assert _runtime_failure_outcome({"steps": steps, "plan": plan}, settled=settled) == ("", "")
+    for status in ("denied", "cancelled"):
+        assert not settled_failure("skill", {"actionId": "initial", "status": status,
+                                             "outcome": {"status": "failed"}}, settled)
+    assert not settled_failure("skill", steps[0], settled_action_keys({**plan, "nextStep": "cancelled"}))

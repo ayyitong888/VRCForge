@@ -98,10 +98,9 @@ def test_native_read_only_negative_observation_can_finish_without_hard_requireme
         kind="skill", tool="vrcforge_get_gameobject",
         arguments={"projectPath": "project", "gameObjectPath": "Missing"},
         raw_result={"ok": read_status == "empty"}, outcome={"status": read_status, "summary": "not found"},
-        action_id="native-read-negative", native_read_observation=True,
+        action_id="native-read-negative",
     )
     assert action["outcome"]["status"] == read_status
-    assert "_nativeReadObservation" not in loop.planner_projection()["actions"][0]
     gated = loop.gate_terminal({"nextStep": "done", "reply": "The object was not found."})
     assert gated["nextStep"] == "done"
     assert gated["task"]["status"] == task_status
@@ -121,10 +120,12 @@ def test_native_read_observation_does_not_bypass_explicit_requirement():
         kind="skill", tool="vrcforge_get_gameobject",
         arguments={"projectPath": "project", "gameObjectPath": "Other"},
         raw_result={"ok": True}, outcome={"status": "ok", "summary": "other"},
-        action_id="native-read-other", native_read_observation=True,
+        action_id="native-read-other",
     )
     gated = loop.gate_terminal({"nextStep": "done", "reply": "done", "completionSatisfied": True})
     assert gated["nextStep"] == "done"
+    assert gated["task"]["status"] == "failed"
+    assert loop.pending_obligations()[0]["target"] == {"projectPath": "project", "gameObjectPath": "Required"}
     assert "completionGate" not in gated
 
 
@@ -135,13 +136,13 @@ def test_native_read_observation_with_failed_verification_still_blocks():
         arguments={"projectPath": "project", "gameObjectPath": "Object"},
         raw_result={"ok": False},
         outcome={"status": "failed", "summary": "verification failed", "verification": {"state": "failed", "checks": []}},
-        action_id="native-read-verification-failed", native_read_observation=True,
+        action_id="native-read-verification-failed",
     )
     gated = loop.gate_terminal({"nextStep": "done", "reply": "done"})
     assert gated["nextStep"] != "done"
 
 
-def test_native_read_observation_marker_round_trips_private_approval_context():
+def test_unrequired_read_remains_nonblocking_after_approval():
     from agent_task_loop import approval_completion, approval_task_context
 
     loop = AgentTaskLoop("inspect after approval", session_id="native-read-session")
@@ -149,7 +150,7 @@ def test_native_read_observation_marker_round_trips_private_approval_context():
         kind="skill", tool="vrcforge_get_gameobject",
         arguments={"projectPath": "project", "gameObjectPath": "Missing"},
         raw_result={"ok": False}, outcome={"status": "failed", "summary": "not found"},
-        action_id="native-read-private", native_read_observation=True,
+        action_id="native-read-private",
     )
     context = approval_task_context(
         loop.approval_seed(requested_tool="vrcforge_install_unity_core", requested_arguments={}),
@@ -159,8 +160,8 @@ def test_native_read_observation_marker_round_trips_private_approval_context():
         context,
         approval_completion(context, raw_result={"ok": True}, outcome={"status": "ok", "summary": "done"}),
     )
-    assert "_nativeReadObservation" not in resumed.planner_projection()["actions"][0]
     assert resumed.planner_projection()["actions"][0]["status"] == "failed"
+    assert not resumed.action_blocks_completion("native-read-private")
 
 
 def test_gateway_clears_both_recovered_page_failures_and_preserves_final():

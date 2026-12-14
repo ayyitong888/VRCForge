@@ -14,6 +14,8 @@ def test_honest_incomplete_reply_survives_missing_requirements_and_is_not_human_
     assert plan["task"]["requirements"] == [requirement]
     assert plan["task"]["actions"] == []
     assert classify_runtime_plan_outcome(plan)[0] == "failed"
+    from backend.agent.settlement import terminal_turn_status
+    assert terminal_turn_status(plan)["status"] == "failed"
     assert AgentRuntimeRunLedger.turn_run_status(top_plan=plan, shell_payload=None, skill_payload=None, write_payload=None, approval_id="") == "failed"
     assert "taskCompletion" not in plan
 

@@ -143,3 +143,94 @@ def test_task_observes_only_the_existing_import_job(tmp_path, poll_status, last_
                    {"unityJobState": {"jobId": job_id, "status": "completed"}}):
         failed = loop.record_action(kind="write", tool=write, arguments=args, raw_result={**receipt, **change}, outcome=outcome)
         assert failed["status"] == "unknown"
+
+
+@pytest.mark.parametrize("failure", ["refresh", "assets"])
+def test_import_obligation_needs_exact_job_and_subsequent_refresh(tmp_path, failure):
+    from agent_task_loop import AgentTaskLoop
+
+    project, job = str(tmp_path), "a" * 32
+    write, query = "vrcforge_import_outfit_package", "vrcforge_get_unitypackage_import_status"
+    args = {"projectPath": project, "jobId": job}
+    loop = AgentTaskLoop("Import", project_root=project)
+    final = {**args, "status": "completed", "pending": False, "ok": True, "committed": True,
+             "commitState": "complete", "checkpointRecoveryRequired": False,
+             "expectedAssetPaths": ["Assets/A"], "expectedAssets": [{"assetPath": "Assets/A", "guid": "b" * 32,
+                                                                      "assetType": "Texture"}]}
+    partial = {"kind": "unitypackage_import", "mutationStarted": True, "checkpointRecoveryRequired": True}
+    outcome = {"status": "partial", "checkpointId": "checkpoint", "executionId": "execution"}
+    if failure == "refresh":
+        partial.update(failureLayer="unity_asset_database_refresh", committed=True, commitState="partial",
+                       completedImportJobIds=[job], unityImports=[{"ok": True, "unityImport": final}],
+                       remainingRefresh={"projectPath": project, "importCount": 1, "materializationCount": 0},
+                       diagnostics={"sourceError": {"tool": "vrc_refresh_asset_database",
+                                                    "toolRoutingStarted": False, "mutationStarted": False}})
+    else:
+        partial.update(failureLayer="unity_core_job_polling", jobId=job, commitState="unknown",
+                       error="unitypackage_completed_readback_failed", unityJobState={"importCompletedObserved": True,
+                                                                                   "jobId": job})
+        outcome["jobId"] = job
+    loop.record_action(kind="write", tool=write, arguments={"projectPath": project}, action_id="import",
+                       raw_result=partial, outcome=outcome)
+    if failure == "refresh":
+        for name, change in (("missing", {"importCount": 2}), ("cleanup", {"materializationCount": 1})):
+            raw = {**partial, "remainingRefresh": {**partial["remainingRefresh"], **change}}
+            loop.record_action(kind="write", tool=write, arguments={"projectPath": project}, action_id=name,
+                               raw_result=raw, outcome=outcome)
+    if failure == "assets":
+        loop.record_action(kind="skill", tool=query, arguments=args, action_id="old", raw_result=args,
+                           native_read_identity=("same", "old"), outcome={"status": "failed", "jobId": job,
+                           "mutationStarted": True, "checkpointRecoveryRequired": True})
+
+    def refresh(path):
+        raw = {"tool": "vrc_refresh_asset_database", "status": "done", "ok": True,
+               "completionKnown": True, "readbackState": "complete", "projectPath": path}
+        loop.record_action(kind="write", tool="vrcforge_refresh_asset_database", arguments={"projectPath": path},
+                           raw_result=raw, outcome={"status": "done"})
+
+    refresh(str(tmp_path / "other"))
+    assert loop.action_blocks_completion("import")
+    refresh(project)
+    if failure == "assets":
+        assert loop.action_blocks_completion("import")
+        restored = AgentTaskLoop("Import", project_root=project)
+        restored.resume_pending_task({"receipts": loop.pending_receipts()})
+        loop = restored
+
+        def poll(name):
+            loop.record_action(kind="skill", tool=query, arguments=args, action_id=name, raw_result=final,
+                               native_read_identity=("same", name), outcome={"status": "ok", "jobId": job})
+
+        final["expectedAssets"], assets = [], final["expectedAssets"]
+        poll("missing")
+        assert loop.action_blocks_completion("old")
+        final["expectedAssets"] = assets
+        final["jobId"] = "c" * 32
+        poll("different")
+        assert loop.action_blocks_completion("old")
+        final["jobId"] = job
+        poll("new")
+        assert not loop.action_blocks_completion("old")
+        assert loop.action_blocks_completion("import")
+        recovery = {"resolution": "verified_partial_import", "projectRoot": project, "executionId": "execution",
+                    "jobId": job, "checkpointId": "checkpoint", "blockingWrites": False, "resolvedAt": "now",
+                    "sourceCleanup": {"required": False, "errors": []},
+                    "resultSummary": {"schema": "vrcforge.verified_partial_import.v1", "verified": True,
+                                      "actionId": "import", "jobId": job, "assetCount": 1,
+                                      "contentReadback": {"checked": 1, "verified": True}, "workflowComplete": False}}
+        final["reconciledRecoveries"] = [{**recovery, "executionId": "other"}]
+        poll("other")
+        assert loop.action_blocks_completion("import")
+        final["reconciledRecoveries"] = [{**recovery, "sourceCleanup": {"required": True}}]
+        poll("cleanup")
+        assert loop.action_blocks_completion("import")
+        final["reconciledRecoveries"] = [recovery]
+        poll("verified")
+    else:
+        assert loop.action_blocks_completion("missing")
+        assert loop.action_blocks_completion("cleanup")
+    assert not loop.action_blocks_completion("import")
+    loop.require_action(kind="write", tool=write, action_id="import")
+    assert loop.has_unmet_requirements()
+    assert loop._actions["import"]["outcome"]["status"] == "partial"
+    assert loop._actions["import"]["outcome"]["checkpointId"] == "checkpoint"

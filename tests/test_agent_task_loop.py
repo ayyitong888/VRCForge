@@ -73,8 +73,12 @@ def test_reported_incomplete_write_leaves_parent_work_in_control(remaining):
         assert not reason and assessed["nextStep"] == "paused"
         assert assessed["completionGate"]["reason"] == "unresolved_write"
     else:
-        assert assessed["nextStep"] == ("waiting_for_tool" if remaining == "running" else "tool_failed")
-        assert assessed["completionGate"]["status"] == remaining
+        if remaining == "running":
+            assert assessed["nextStep"] == "waiting_for_tool"
+            assert assessed["completionGate"]["status"] == remaining
+        else:
+            assert assessed["nextStep"] == "paused"
+            assert assessed["completionGate"]["reason"] == "unresolved_write"
 
 
 
@@ -277,6 +281,7 @@ def test_expired_job_read_preserves_expiry_as_an_unsuccessful_job():
 ])
 def test_successful_loader_does_not_erase_execution_obligations(tool, code, status):
     loop = AgentTaskLoop("repair")
+    loop.require_action(kind="skill", tool=tool, arguments={})
     failed = loop.record_action(kind="skill", tool=tool, arguments={}, raw_result={},
         outcome={"status": status, "summary": "must remain", "error": {"code": code}})
     loop.record_action(kind="skill", tool="vrcforge_load_internal_tool_block",
@@ -954,6 +959,13 @@ def test_shell_completion_requires_the_runtime_owned_zero_exit_verifier() -> Non
     arguments = {"command": "Write-Output ok"}
     requirement = loop.require_action(kind="shell", tool="shell", arguments=arguments)
 
+    loop.record_action(
+        kind="shell", tool="shell", arguments={"command": "Write-Output other"},
+        raw_result={"ok": True, "status": "finished", "result": {"exitCode": 0}},
+        outcome=ok_outcome("other command completed"),
+    )
+    assert loop.has_unmet_requirements()
+
     passed = loop.record_action(
         kind="shell",
         tool="shell",
@@ -962,6 +974,7 @@ def test_shell_completion_requires_the_runtime_owned_zero_exit_verifier() -> Non
         outcome=ok_outcome("host check completed"),
     )
 
+    assert not loop.has_unmet_requirements()
     assert requirement["verificationProfile"] == "shell_exit_zero"
     assert passed["status"] == "completed"
     assert passed["outcome"]["verification"] == {
@@ -992,15 +1005,15 @@ def test_shell_zero_exit_verifier_does_not_turn_a_running_process_terminal() -> 
 
 def test_corrected_action_supersedes_the_failed_branch_and_keeps_the_requirement() -> None:
     loop = AgentTaskLoop("inspect the selected avatar")
-    bad_args = {"avatarPath": "Missing"}
-    good_args = {"avatarPath": "AvatarRoot"}
+    bad_args = {"avatarPath": "AvatarRoot", "offset": -1}
+    good_args = {"avatarPath": "AvatarRoot", "offset": 0}
     loop.require_action(kind="skill", tool="vrcforge_scan_materials", arguments=bad_args)
     failed = loop.record_action(
         kind="skill",
         tool="vrcforge_scan_materials",
         arguments=bad_args,
-        raw_result={"ok": False, "status": "failed", "error": "missing avatar"},
-        outcome={"status": "failed", "summary": "missing avatar"},
+        raw_result={"ok": False, "status": "failed", "error": "invalid offset"},
+        outcome={"status": "failed", "summary": "invalid offset"},
     )
     corrected = loop.record_action(
         kind="skill",
@@ -1594,11 +1607,11 @@ def test_resumed_task_projects_bounded_historical_action_identity() -> None:
 
 
 def test_provider_request_count_survives_an_async_task_boundary() -> None:
-    loop = AgentTaskLoop("continue after approval", session_id="session-1")
+    loop = AgentTaskLoop("continue after approval", session_id="session-1", model_turns_used=4097)
     seed = loop.approval_seed(
         requested_tool="vrcforge_capture_multi_screenshot",
         requested_arguments={"angles": ["front", "back"]},
-        provider_request_count=2,
+        provider_request_count=150,
     )
     context = approval_task_context(
         seed,
@@ -1615,8 +1628,9 @@ def test_provider_request_count_survives_an_async_task_boundary() -> None:
 
     resumed = AgentTaskLoop.from_approval_context(context, completion)
 
-    assert resumed.provider_request_count == 2
-    assert resumed.approval_seed()["providerRequestCount"] == 2
+    assert resumed.model_turns_used == 4097
+    assert resumed.provider_request_count == 150
+    assert resumed.approval_seed()["providerRequestCount"] == 150
 
 
 def test_usage_seed_preserves_turn_identity_and_binds_separate_runtime_parent() -> None:
@@ -2031,15 +2045,20 @@ def test_inconclusive_write_points_to_receipt_read_and_does_not_block_later_work
 
     loop = AgentTaskLoop("Perform and inspect the write")
     request = {"tool": "read_receipt", "arguments": {"executionId": "existing-write"}}
-    raw = {"operationStatus": "unknown", "completionKnown": False, "nextAction": request}
+    raw = {"operationStatus": "unknown", "completionKnown": False, "nextAction": request,
+           "executionId": "existing-write"}
     loop.record_action(kind="write", tool="update", arguments={}, raw_result=raw,
                        outcome=normalize_agent_tool_result(raw, write=True, fallback_summary="Update"))
     plan = {"planner": "llm", "nextStep": "done", "reply": "done"}
     gated = loop.gate_terminal(plan)
-    assert gated["nextStep"] == "done"
+    assert gated["nextStep"] == "paused"
+    assert gated["completionGate"]["reason"] == "unresolved_write"
     final = {"ok": True, "readbackVerified": True, "executionId": "existing-write", "status": "completed"}
     loop.record_action(kind="skill", tool="read_receipt", arguments=request["arguments"], raw_result=final,
                        outcome=normalize_agent_tool_result(final, write=False, fallback_summary="Read receipt"))
+    assert loop.gate_terminal(plan)["nextStep"] == "paused"
+    assert loop.reconcile_write_notice({"executionId": "existing-write", "targetTool": "update",
+                                        "status": "done", "autoReconcileStatus": "done", "readback": {"value": 3}})
     assert loop.gate_terminal(plan)["nextStep"] == "done"
 
 def test_checkpoint_from_applied_write_is_inline_after_approval_continuation() -> None:
@@ -2097,7 +2116,7 @@ def test_report_of_rejected_preview_keeps_the_action_failed() -> None:
     loop = AgentTaskLoop("Report the rejection of a read-only preview")
     action = loop.record_action(
         kind="skill", tool="vrcforge_preview_scene_object_duplicate", arguments={},
-        raw_result={"ok": False}, native_read_observation=True,
+        raw_result={"ok": False},
         outcome={"status": "failed", "failureLayer": "unity_core_preview",
                  "failurePhase": "preview_rejected", "commitState": "not_started",
                  "mutationStarted": False},
@@ -2126,3 +2145,85 @@ def test_report_of_rejected_preview_keeps_the_action_failed() -> None:
     }})["nextStep"] == "done"
     loop.require_action(kind="write", tool="vrcforge_duplicate_scene_object")
     assert loop.gate_terminal(plan)["nextStep"] == "done"
+
+def test_observation_failure_without_requirement_is_history_across_all_gates():
+    loop = AgentTaskLoop("inspect the available files")
+    failed = loop.record_action(kind="skill", tool="inspect", arguments={"path": "missing"},
+                                raw_result={"ok": False}, outcome={"status": "failed"})
+    loop.record_action(kind="skill", tool="inspect", arguments={"path": "found"},
+                       raw_result={"ok": True}, outcome={"status": "ok"})
+    assert not loop.action_blocks_completion(failed["actionId"])
+    assert not loop.pending_obligations()
+    assert loop.snapshot()["status"] == "completed"
+    assert loop.gate_terminal({"nextStep": "done"})["task"]["status"] == "completed"
+    loop.require_action(kind="skill", tool="inspect", arguments={"path": "missing"})
+    assert loop.action_blocks_completion(failed["actionId"])
+    assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "tool_failed"
+
+
+def test_repeated_required_read_is_resolved_only_by_a_new_successful_receipt():
+    loop = AgentTaskLoop("verify the selected item")
+    args = {"path": "item"}
+    loop.require_action(kind="skill", tool="inspect", arguments=args, action_id="first")
+    def read(key, ok, correction=""):
+        return loop.record_action(kind="skill", tool="inspect", arguments=args, action_id=key,
+                                  correction_for_action_id=correction, native_read_identity=("item-read", key),
+                                  raw_result={"ok": ok}, outcome={"status": "ok" if ok else "failed"})
+    read("first", False)
+    retry = read("second", False, "first")
+    assert not retry.get("correctedActionIds")
+    assert loop.action_blocks_completion("first") and loop.pending_obligations()
+    final = read("third", True)
+    assert set(final["correctedActionIds"]) == {"first", "second"}
+    assert not loop.pending_obligations()
+    assert loop.snapshot()["status"] == "completed"
+
+
+@pytest.mark.parametrize("status", ["unknown", "rollback_failed", "failed"])
+def test_correction_cannot_replace_different_assignment_or_uncertain_write(status):
+    loop = AgentTaskLoop("set the requested value")
+    args = {"path": "same", "value": 1}
+    loop.require_action(kind="write", tool="set", arguments=args)
+    first = loop.record_action(kind="write", tool="set", arguments=args,
+                               raw_result={"ok": False}, outcome={"status": status})
+    later = loop.record_action(kind="write", tool="set", arguments={**args, "value": 2},
+                               raw_result={"ok": True}, outcome={"status": "done"},
+                               correction_for_action_id=first["actionId"])
+    assert not later.get("correctedActionIds")
+    assert loop.pending_obligations()
+    assert loop.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["nextStep"] != "done"
+
+def test_named_correction_cannot_move_a_required_read_to_another_target():
+    loop = AgentTaskLoop("inspect the requested file")
+    args = {"path": "required"}
+    requirement = loop.require_action(kind="skill", tool="inspect", arguments=args)
+    first = loop.record_action(kind="skill", tool="inspect", arguments=args,
+                               raw_result={"ok": False}, outcome={"status": "failed"})
+    later = loop.record_action(kind="skill", tool="inspect", arguments={"path": "other"},
+                               raw_result={"ok": True}, outcome={"status": "ok"},
+                               correction_for_action_id=first["actionId"])
+    assert not later.get("correctedActionIds")
+    assert loop.snapshot()["requirements"] == [requirement]
+    assert loop.pending_obligations()[0]["target"] == args
+    assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "tool_failed"
+
+
+@pytest.mark.parametrize("shared", [{}, {"projectPath": "project"}, {"path": "same.txt"}])
+def test_required_native_read_correction_uses_semantics_even_when_targets_match(shared):
+    loop = AgentTaskLoop("read job A")
+    tool = "inspect"
+    loop.require_action(kind="skill", tool=tool, action_id="first", arguments={**shared, "jobId": "A"})
+
+    def read(job, key, ok):
+        return loop.record_action(kind="skill", tool=tool, arguments={**shared, "jobId": job},
+                                  action_id=key, native_read_identity=("job-" + job, key),
+                                  correction_for_action_id="first" if ok else "",
+                                  raw_result={"ok": ok}, outcome={"status": "ok" if ok else "failed"})
+
+    read("A", "first", False)
+    assert not read("B", "other", True).get("correctedActionIds")
+    assert loop.pending_obligations()[0]["actionId"] == "job-A"
+    assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "tool_failed"
+    assert read("A", "retry", True)["correctedActionIds"] == ["first"]
+    assert not loop.pending_obligations()
+    assert loop.gate_terminal({"nextStep": "done"})["task"]["status"] == "completed"

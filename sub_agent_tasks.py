@@ -20,6 +20,7 @@ from backend.common.values import public_runtime_payload
 from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE, SubAgentRole
 from agent_command_safety import normalize_filesystem_path
 from agent_runtime_input import child_task_source
+from request_usage_reconciliation import PROVIDER_TOKEN_FIELDS
 from agent_subagent_runtime import (
     child_run_status, child_terminal_result, project_child_budget_pause,
     project_child_selected_materials, redact_child_result_references,
@@ -1604,7 +1605,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads):
             "parentContinuationStatus": task.parent_continuation_status,
             "resultAvailable": task.result_available,
             "resultUnavailable": task.result_unavailable,
-            "params": redact_for_storage(task.params if params is None else params),
+            "params": _stored_task_params(task.params if params is None else params),
             "generalReadRoots": list(task.general_read_roots),
         }
 
@@ -2279,6 +2280,19 @@ def summarize_worker_result(result: dict[str, Any]) -> str:
     if result.get("ok") is False:
         return "Worker stopped."
     return "Worker finished."
+
+
+def _stored_task_params(params: dict[str, Any]) -> dict[str, Any]:
+    stored = redact_for_storage(params)
+    seed = params.get("_taskSeed")
+    if isinstance(seed, dict):
+        for field, keys in (("providerUsage", PROVIDER_TOKEN_FIELDS), ("_outputTruncation", ("max_output_tokens",))):
+            source = seed.get(field)
+            if isinstance(source, dict):
+                for key in keys:
+                    if key in source and (source[key] is None or type(source[key]) is int and source[key] >= 0):
+                        stored["_taskSeed"][field][key] = source[key]
+    return stored
 
 
 def redact_for_storage(value: Any) -> Any:

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import secrets
+from copy import deepcopy
+from functools import lru_cache
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -22,6 +24,10 @@ from backend.tasks import asset_trials, todo_gates, todo_milestones, todo_pointe
 from backend.tools.contracts import AgentGatewayError
 from execution_target import project_root_key
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status, receipt_operation_status
+
+
+def _project_key(path: str) -> str:
+    return command_safety.normalize_filesystem_path(path) if path else ""
 
 
 @dataclass(frozen=True)
@@ -147,6 +153,8 @@ class AgentProgressDomain:
         self.journal = journal
         self.log_path = log_path
         self.changed = changed
+        self._retained = lru_cache(maxsize=1)(self._replay)
+        self._current = lru_cache(maxsize=1)(self._project_current)
         self.turn: ContextVar[ProgressTurn | None] = ContextVar("progress_turn", default=None)
 
     def scene_save_deferred(self, session_id: str, project_root: str) -> bool:
@@ -173,7 +181,7 @@ class AgentProgressDomain:
             raise AgentGatewayError("Progress replacement requires an items or plan array; use [] to clear explicitly.", status_code=400)
         project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip()
         session_id = str(params.get("sessionId") or params.get("session_id") or "").strip()
-        existing = {item["progressId"]: item for item in self._write_scope(session_id, project_root)}
+        existing = {item["progressId"]: item for item in self.scoped_todos(session_id, project_root)}
         normalized_items: list[dict[str, Any]] = []
         inputs: dict[str, dict] = {}
         completion_pending: list[dict[str, str]] = []
@@ -293,7 +301,7 @@ class AgentProgressDomain:
         progress_id = str(progress_id or "").strip()
         if not progress_id:
             raise AgentGatewayError("progressId is required.", status_code=400)
-        existing = self.find(progress_id, params, include_retained=True, mark_unlisted=True)
+        existing = self.find(progress_id, params, mark_unlisted=True)
         was_listed = not existing.pop("_unlisted", False)
         require_agent_item_scope(existing, params, label="Progress item")
         status = str(params.get("status") or existing.get("status") or "pending").strip().lower()
@@ -328,9 +336,6 @@ class AgentProgressDomain:
                 **({"completionPending": [pending]} if pending else {}),
                 **todo_progress_state.removed_completion_checks(before, [progress], changes)}
 
-    def _write_scope(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
-        return self.scoped_todos(session_id, project_root, projected=list(self.project(include_retained=True).values()))
-
     def _bind_completion(self, entry, values, previous, evidence, turn):
         todo_progress_state.bind_checks(entry, values, previous, turn, evidence.graph)
         receipts = ()
@@ -356,14 +361,11 @@ class AgentProgressDomain:
     def scoped_todos(
         self, session_id: str, project_root: str, *, projected: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
-        def project_key(path: str) -> str:
-            return command_safety.normalize_filesystem_path(path) if path else ""
-
-        normalized_root = project_key(project_root)
+        normalized_root = _project_key(project_root)
         return [
             item for item in (self.project().values() if projected is None else projected)
             if item.get("sessionId") == session_id
-            and project_key(str(item.get("projectRoot") or "")) == normalized_root
+            and _project_key(item.get("projectRoot")) == normalized_root
         ]
 
     def settle_trial(self, session_id, project_root, receipt=None, *, question=None):
@@ -536,13 +538,10 @@ class AgentProgressDomain:
                 publish = True
         return publish
 
-    def _has_progress_history(self) -> bool:
-        return any(path.exists() for path in iter_jsonl_generations(self.log_path)[1:])
-
-    def find(self, progress_id: str, params: dict[str, Any], *, include_retained=False, mark_unlisted=False) -> dict[str, Any]:
+    def find(self, progress_id: str, params: dict[str, Any], *, mark_unlisted=False) -> dict[str, Any]:
         matches = [
             item
-            for item in self.project(include_deleted=True, include_retained=include_retained, mark_unlisted=mark_unlisted).values()
+            for item in self.project(include_deleted=True, mark_unlisted=mark_unlisted).values()
             if str(item.get("progressId") or "") == progress_id
         ]
         requested_session = str(params.get("sessionId") or params.get("session_id") or "").strip()
@@ -551,16 +550,11 @@ class AgentProgressDomain:
             matches = [item for item in matches if str(item.get("sessionId") or "") == requested_session]
         explicit_project = self.turn.get() is not None and "projectRoot" in params
         if requested_project or explicit_project:
-            normalized_project = command_safety.normalize_filesystem_path(requested_project) if requested_project else ""
+            normalized_project = _project_key(requested_project)
             matches = [
-                item
-                for item in matches
-                if (command_safety.normalize_filesystem_path(str(item["projectRoot"])) if item.get("projectRoot") else "")
-                == normalized_project
+                item for item in matches
+                if _project_key(item.get("projectRoot")) == normalized_project
             ]
-        if (not include_retained and (not matches or any(not item.get("instanceId") for item in matches))
-                and self._has_progress_history()):
-            return self.find(progress_id, params, include_retained=True, mark_unlisted=mark_unlisted)
         if not matches:
             raise AgentGatewayError(f"Progress item was not found: {progress_id}", status_code=404)
         if len(matches) > 1:
@@ -608,95 +602,19 @@ class AgentProgressDomain:
 
     def project(
         self, *, include_deleted: bool = False, include_replacement_tombstones: bool = False,
-        include_retained: bool = False, omitted_trials: dict | None = None, mark_unlisted: bool = False,
+        omitted_trials: dict | None = None, mark_unlisted: bool = False,
     ) -> dict[str, dict[str, Any]]:
-        progress: dict[str, dict[str, Any]] = {}
-        deleted: set[str] = set()
-
-        def projection_key(progress_id: str, session_id: str, project_root: str) -> str:
-            normalized_root = (
-                command_safety.normalize_filesystem_path(project_root) if project_root else ""
-            )
-            return f"{session_id}\0{normalized_root}\0{progress_id}"
-
-        paths = reversed(iter_jsonl_generations(self.log_path)) if include_retained else (self.log_path,)
-        progress_events = (event for path in paths for event in self.journal.read(path, limit=0))
-        for event in progress_events:
-            event_name = str(event.get("event") or "")
-            if event_name == "progress_replaced":
-                session_id = str(event.get("sessionId") or "")
-                project_root = str(event.get("projectRoot") or "")
-                normalized_project_root = (
-                    command_safety.normalize_filesystem_path(project_root) if project_root else ""
-                )
-                active_before = {}
-                for existing_key, existing in progress.items():
-                    existing_project = str(existing.get("projectRoot") or "")
-                    same_session = str(existing.get("sessionId") or "") == session_id
-                    same_project = (
-                        command_safety.normalize_filesystem_path(existing_project)
-                        == normalized_project_root
-                        if normalized_project_root and existing_project
-                        else existing_project == project_root
-                    )
-                    if same_session and same_project:
-                        if existing_key not in deleted and existing.get("status") != "deleted":
-                            active_before[existing_key] = existing
-                        deleted.add(existing_key)
-                for item in ensure_list(event.get("items")):
-                    if not isinstance(item, dict):
-                        continue
-                    progress_id = str(item.get("progressId") or item.get("id") or "").strip()
-                    if not progress_id:
-                        continue
-                    item_key = projection_key(progress_id, session_id, project_root)
-                    deleted.discard(item_key)
-                    previous = active_before.get(item_key, {})
-                    progress[item_key] = {
-                        **previous,
-                        **item,
-                        "id": progress_id,
-                        "progressId": progress_id,
-                        "projectRoot": project_root,
-                        "sessionId": session_id,
-                        "createdAt": previous.get("createdAt") or event.get("createdAt"),
-                        "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
-                    }
-                    if omitted_trials is not None and item.get("status") == "deleted" and item.get("pendingTrial"):
-                        omitted_trials[item_key, item.get("instanceId")] = progress[item_key]
-                if omitted_trials is not None:
-                    for key, old in active_before.items():
-                        if key in deleted and old.get("pendingTrial"):
-                            omitted_trials[key, old.get("instanceId")] = old
-                continue
-            progress_id = str(event.get("progressId") or "").strip()
-            if not progress_id:
-                continue
-            event_session = str(event.get("sessionId") or "")
-            event_project = str(event.get("projectRoot") or "")
-            item_key = projection_key(progress_id, event_session, event_project)
-            if str(event.get("status") or "") == "deleted" or event_name == "progress_deleted":
-                deleted.add(item_key)
-            previous = progress.get(item_key, {})
-            if event_name == "trial_updated":
-                if previous and item_key not in deleted and previous.get("instanceId") == event.get("instanceId"):
-                    previous["pendingTrial"] = event.get("pendingTrial")
-                elif omitted_trials is not None:
-                    omitted_trials[item_key, event.get("instanceId")] = event
-                continue
-            progress[item_key] = {
-                **previous,
-                **event,
-                # Preserve the already-published identity of a provable legacy creation.
-                "instanceId": event.get("instanceId") or previous.get("instanceId") or (
-                    "todo:" + event["id"] + ":0" if event_name == "progress_created" and event.get("id") else None),
-                "id": progress_id,
-                "progressId": progress_id,
-                "createdAt": previous.get("createdAt") or event.get("createdAt"),
-                "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
-            }
-            if omitted_trials is not None and item_key in deleted and progress[item_key].get("pendingTrial"):
-                omitted_trials[item_key, progress[item_key].get("instanceId")] = progress[item_key]
+        with self._lock:
+            revisions = []
+            for path in reversed(iter_jsonl_generations(self.log_path)):
+                try:
+                    stat = path.stat()
+                except FileNotFoundError:
+                    continue
+                revisions.append((path, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+            progress, deleted, detached = deepcopy(self._current(tuple(revisions)))
+        if omitted_trials is not None:
+            omitted_trials.update(detached)
         for key, item in progress.items():
             if mark_unlisted and key in deleted:
                 item["_unlisted"] = True
@@ -712,3 +630,80 @@ class AgentProgressDomain:
             item_key: item for item_key, item in progress.items()
             if item_key not in deleted and (include_replacement_tombstones or item.get("status") != "deleted")
         }
+
+    def _project_current(self, revisions):
+        # Only the active journal changes on append. Reuse the rotated prefix.
+        if revisions and revisions[-1][0] == self.log_path:
+            return self._replay(revisions[-1:], deepcopy(self._retained(revisions[:-1])))
+        return self._retained(revisions)
+
+    def _replay(self, revisions, initial=None):
+        progress, deleted, omitted_trials = initial or ({}, set(), {})
+
+        progress_events = (event for path, *_ in revisions for event in self.journal.read(path, limit=0))
+        for event in progress_events:
+            event_name = str(event.get("event") or "")
+            session_id = str(event.get("sessionId") or "")
+            project_root = str(event.get("projectRoot") or "")
+            normalized_root = _project_key(project_root)
+            scope = f"{session_id}\0{normalized_root}\0"
+            if event_name == "progress_replaced":
+                active_before = {}
+                for existing_key, existing in progress.items():
+                    if (str(existing.get("sessionId") or "") == session_id
+                            and _project_key(existing.get("projectRoot")) == normalized_root):
+                        if existing_key not in deleted and existing.get("status") != "deleted":
+                            active_before[existing_key] = existing
+                        deleted.add(existing_key)
+                for item in ensure_list(event.get("items")):
+                    if not isinstance(item, dict):
+                        continue
+                    progress_id = str(item.get("progressId") or item.get("id") or "").strip()
+                    if not progress_id:
+                        continue
+                    item_key = scope + progress_id
+                    deleted.discard(item_key)
+                    previous = active_before.get(item_key, {})
+                    progress[item_key] = {
+                        **previous,
+                        **item,
+                        "id": progress_id,
+                        "progressId": progress_id,
+                        "projectRoot": project_root,
+                        "sessionId": session_id,
+                        "createdAt": previous.get("createdAt") or event.get("createdAt"),
+                        "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
+                    }
+                    if item.get("status") == "deleted" and item.get("pendingTrial"):
+                        omitted_trials[item_key, item.get("instanceId")] = progress[item_key]
+                for key, old in active_before.items():
+                    if key in deleted and old.get("pendingTrial"):
+                        omitted_trials[key, old.get("instanceId")] = old
+                continue
+            progress_id = str(event.get("progressId") or "").strip()
+            if not progress_id:
+                continue
+            item_key = scope + progress_id
+            if str(event.get("status") or "") == "deleted" or event_name == "progress_deleted":
+                deleted.add(item_key)
+            previous = progress.get(item_key, {})
+            if event_name == "trial_updated":
+                if previous and item_key not in deleted and previous.get("instanceId") == event.get("instanceId"):
+                    previous["pendingTrial"] = event.get("pendingTrial")
+                else:
+                    omitted_trials[item_key, event.get("instanceId")] = event
+                continue
+            progress[item_key] = {
+                **previous,
+                **event,
+                # Preserve the already-published identity of a provable legacy creation.
+                "instanceId": event.get("instanceId") or previous.get("instanceId") or (
+                    "todo:" + event["id"] + ":0" if event_name == "progress_created" and event.get("id") else None),
+                "id": progress_id,
+                "progressId": progress_id,
+                "createdAt": previous.get("createdAt") or event.get("createdAt"),
+                "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
+            }
+            if item_key in deleted and progress[item_key].get("pendingTrial"):
+                omitted_trials[item_key, progress[item_key].get("instanceId")] = progress[item_key]
+        return progress, deleted, omitted_trials

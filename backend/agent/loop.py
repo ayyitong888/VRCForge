@@ -77,7 +77,6 @@ from agent_task_loop import (
     CONVERSATION_HANDOFF_TOOLS,
     AgentTaskLoop,
     canonical_action_id,
-    desktop_preflight_rejected,
     is_shell_process_observation,
     merge_provider_usage,
     reportable_pre_mutation_write_failure,
@@ -255,8 +254,9 @@ def run_turn_body(
             previous_completions=[(member["context"], member["completion"]) for member in batch_continuations],
         )
     else:
+        pending_task = self._runtime_session_state.pending_task(session_id, project_root)
         task_loop = AgentTaskLoop(
-            message,
+            message, task_id=pending_task.get("taskId", ""),
             exposure_layer=EXPOSURE_LAYER_PLANNING if child_read_only or plan_mode or orchestrator else EXPOSURE_LAYER_EXECUTION,
             plan_mode=plan_mode,
             session_id=session_id,
@@ -284,19 +284,7 @@ def run_turn_body(
                 )
             ),
         )
-        # Seed the previous turn's unmet obligations so a fresh loop cannot
-        # mark the task done while the owed work is still missing. Seeded
-        # obligations persist until satisfied; more turns do not prove
-        # that the user abandoned the task.
-        for obligation in self._runtime_session_state.pending_obligations(session_id):
-            task_loop.require_action(
-                kind=str(obligation.get("kind") or ""),
-                tool=str(obligation.get("tool") or ""),
-                verification_profile=str(obligation.get("verificationProfile") or ""),
-                inherited=True,
-                generation=int(obligation.get("generation") or 0),
-                target=obligation.get("target"),
-            )
+        task_loop.resume_pending_task(pending_task)
     task_loop.model_override_base = str(params.get("_modelOverrideBase") or "")
     if task_loop.model_override_base:
         task_loop.provider = str(params.get("provider") or "")
@@ -642,7 +630,7 @@ def run_turn_body(
         }
 
     def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
-        return task_loop.gate_terminal(plan, read_continuation_allowed=read_continuation_allowed)
+        return task_loop.gate_terminal(plan)
 
     native_incomplete_reply_continuations = 0
     native_incomplete_reply_limit = 2
@@ -764,20 +752,6 @@ def run_turn_body(
         model_context_steps.append(context_step)
         observe["modelContextInformation"] = context_step["modelInformation"]
         observe["modelContextInformationRead"] = context_step["modelInformationRead"]
-    def is_native_read_observation(tool_name: str, *, has_requirement: bool) -> bool:
-        if not native_binding or has_requirement:
-            return False
-        # Internal visibility and external MCP publication are independent.
-        # An optional read does not become mandatory just because it is private.
-        observed_tool = self.tool_for_name(str(tool_name or "").strip())
-        return bool(
-            observed_tool is not None
-            and observed_tool.effective_effect is ToolEffect.READ
-            and not observed_tool.write
-            and not observed_tool.advanced
-            and not observed_tool.requires_user_activation
-            and not self.write_handler(observed_tool.name)
-        )
     from chat_display_projection import public_tool_input
 
     timeline: list[dict[str, Any]] = []
@@ -1037,8 +1011,7 @@ def run_turn_body(
     reminded_pagination_ids: set[str] = set()
     visual_correction_progress = VisualAuditProgress()
     runtime_compaction_usage_checkpoint: dict[str, Any] | None = None
-    unresolved_completion_outcomes: dict[tuple[str, str], dict[str, Any]] = {}
-    unresolved_completion_action_keys: dict[str, tuple[str, str]] = {}
+    unresolved_completion_outcomes: dict[str, dict[str, Any]] = {}
     pending_approval_outcome: dict[str, Any] | None = None
 
     def compact_legacy_history(compaction_observe: dict[str, Any], *, rejected_input_tokens: int | None = None):
@@ -1441,8 +1414,8 @@ def run_turn_body(
                 for notice in settled_recoveries:
                     if resolved := task_loop.reconcile_write_notice(notice):
                         action_id, current_outcome = resolved
-                        if action_id in unresolved_completion_action_keys:
-                            unresolved_completion_outcomes[unresolved_completion_action_keys[action_id]] = current_outcome
+                        if action_id in unresolved_completion_outcomes:
+                            unresolved_completion_outcomes[action_id] = current_outcome
             if project_root:
                 project_recoveries = self.checkpoint_recovery.active_project_recovery_summary(
                     project_root=project_root,
@@ -1851,7 +1824,8 @@ def run_turn_body(
         # Provider has independently selected the Shell action.  It must
         # never bypass a failed/missing Provider plan and create an
         # approval on its own.
-        shell_step_params = ensure_dict(plan.get("shellParams"))
+        shell_step_params = dict(ensure_dict(plan.get("shellParams")))
+        shell_step_params.pop("command", None)  # Dispatch always uses the selected Shell command.
         unity_shell_access = "unity_project_access" in ensure_list(plan.get("toolCapabilities"))
         general_shell_root = general_write_roots[0] if general_write_roots else ""
         bound_shell_project = (
@@ -1892,29 +1866,10 @@ def run_turn_body(
 
         if command:
             action_kind = "shell"
-            action_key = (
-                "shell",
-                command + "::" + json.dumps(shell_step_params, ensure_ascii=False, sort_keys=True, default=str),
-            )
         elif plan.get("writeNeeded") and plan.get("writeTool"):
             action_kind = "write"
-            action_key = (
-                "write",
-                f"{plan.get('writeTool')}::"
-                + json.dumps(
-                    plan.get("writeParams"),
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    default=str,
-                ),
-            )
         elif plan.get("skillNeeded") and plan.get("skillTool"):
             action_kind = "skill"
-            action_key = (
-                "skill",
-                f"{plan.get('skillTool')}::"
-                + json.dumps(plan.get("skillParams"), ensure_ascii=False, sort_keys=True, default=str),
-            )
         elif needs_pagination_reminder and pagination_info is not None:
             page_state = {"hasMore": True, **{key: pagination_info[key]
                           for key in ("cursor", "remainingPages", "nextRequest")
@@ -2065,19 +2020,10 @@ def run_turn_body(
                 break
             continue
 
-        planned_tool = str(
-            plan.get("writeTool")
-            or plan.get("skillTool")
-            or (
-                "unity_shell"
-                if action_kind == "shell"
-                and "unity_project_access"
-                in ensure_list(plan.get("toolCapabilities"))
-                else "shell"
-                if action_kind == "shell"
-                else ""
-            )
-        )
+        if action_kind == "shell":
+            planned_tool = "unity_shell" if shell_protection_scope == "unity_project" else "shell"
+        else:
+            planned_tool = str(plan.get("writeTool") or plan.get("skillTool") or "")
         planned_arguments: dict[str, Any] = (
             dict(ensure_dict(plan.get("writeParams")))
             if action_kind == "write"
@@ -2172,7 +2118,7 @@ def run_turn_body(
                 break
             continue
         # Keep semantic identity for loop detection and effect suppression.
-        # Each native read/delegation has its own task record and obligation.
+        # Each native read/delegation has its own task record.
         occurrence_id = ""
         ordinary_native_read = read_batch.ordinary_read(action_kind, planned_definition, planned_arguments)
         validation_scope = read_batch.validation_scope(
@@ -2219,39 +2165,29 @@ def run_turn_body(
         tool_phase_started = time.perf_counter()
 
         completion_requirement = ensure_dict(plan.get("completionRequirement"))
-        native_read_observation_for_plan = is_native_read_observation(
-            planned_tool, has_requirement=bool(completion_requirement)
-        ) and action_kind == "skill"
         if completion_requirement:
+            required_kind = str(completion_requirement.get("kind") or action_kind)
+            required_tool = str(completion_requirement.get("tool") or planned_tool)
+            required_arguments = completion_requirement.get("arguments")
+            if required_kind == action_kind == "shell" and required_tool == planned_tool:
+                # Bind a declared command to the same defaults as its dispatch and callback.
+                submitted = {**ensure_dict(plan.get("shellParams")), "command": command}
+                if required_arguments is None or required_arguments == submitted:
+                    required_arguments = planned_arguments
             task_loop.require_action(
-                kind=str(completion_requirement.get("kind") or action_kind),
-                tool=str(
-                    completion_requirement.get("tool")
-                    or plan.get("writeTool")
-                    or plan.get("skillTool")
-                    or ("shell" if action_kind == "shell" else "")
-                ),
-                arguments=(
-                    completion_requirement.get("arguments")
-                    if isinstance(completion_requirement.get("arguments"), dict)
-                    else None
-                ),
+                kind=required_kind,
+                tool=required_tool,
+                arguments=required_arguments if isinstance(required_arguments, dict) else None,
                 action_id=(
                     occurrence_id
-                    if completion_requirement.get("kind", action_kind) == action_kind
-                    and completion_requirement.get("tool", planned_tool) == planned_tool
-                    and completion_requirement.get("arguments") == planned_arguments
+                    if required_kind == action_kind
+                    and required_tool == planned_tool
+                    and required_arguments == planned_arguments
                     else ""
                 ),
                 verification_profile=str(
                     completion_requirement.get("verificationProfile") or ""
                 ),
-            )
-        elif action_kind == "write" and not native_binding:
-            task_loop.require_action(
-                kind=action_kind,
-                tool=planned_tool,
-                arguments=planned_arguments,
             )
 
         step_tool = ""
@@ -2284,7 +2220,7 @@ def run_turn_body(
             step_tool, action_arguments = planned_tool, execution_arguments
             loop_state.append({"tool": step_tool, "kind": action_kind, **step_payload})
         elif action_kind == "shell":
-            step_tool = "unity_shell" if shell_protection_scope == "unity_project" else "shell"
+            step_tool = planned_tool
             explicit_shell_location = bool(
                 shell_step_params.get("cwd")
                 or params.get("cwd")
@@ -2311,9 +2247,6 @@ def run_turn_body(
             if stop.returned_tool(step_payload, kind=action_kind, tool=step_tool):
                 last_plan = runtime_stop.cancelled_runtime_plan()
                 break
-            shell_error_code = ensure_dict(ensure_dict(step_payload.get("outcome")).get("error")).get("code")
-            if not completion_requirement and shell_error_code not in SHELL_PREFLIGHT_REJECTION_CODES:
-                task_loop.require_action(kind="shell", tool=planned_tool, arguments=planned_arguments)
             tool_actions.record_shell_observation(loop_state, step_payload, command=command, shell_cwd=shell_cwd)
         elif action_kind == "write":
             step_tool = str(plan.get("writeTool") or "")
@@ -2518,7 +2451,6 @@ def run_turn_body(
             )
         )
         if instruction_scope_only:
-            task_loop.require_action(kind="action", tool="*")
             task_action = {
                 "actionId": "",
                 "status": "prepared",
@@ -2530,30 +2462,9 @@ def run_turn_body(
                 if action_kind == "skill"
                 else ""
             ) or step_tool
-            native_read_observation = (
-                native_read_observation_for_plan and task_record_tool == step_tool
-            )
             action_outcome = ensure_dict(step_payload.get("outcome"))
-            if (action_kind == "skill" and not completion_requirement and not native_read_observation
-                    and not desktop_preflight_rejected(task_record_tool, action_outcome)):
-                requirement_arguments = (
-                    planned_arguments
-                    if task_record_tool == step_tool
-                    else action_arguments
-                )
-                task_loop.require_action(
-                    kind=action_kind,
-                    tool=task_record_tool,
-                    arguments=requirement_arguments,
-                    action_id=occurrence_id,
-                )
-            if (native_binding and action_kind == "write" and not completion_requirement
-                    and not (action_outcome.get("status") == "not_executed"
-                             and reportable_pre_mutation_write_failure(action_outcome))):
-                # A tool proposed by the model is an execution obligation
-                # only once its preflight admits it. Separately declared
-                # requirements remain bound before dispatch.
-                task_loop.require_action(kind="write", tool=planned_tool, arguments=planned_arguments)
+            # The receipt owns this attempt. Only the separately declared
+            # completion requirement above is an acceptance condition.
             if step_payload.get("pendingInteraction") and str(
                 action_outcome.get("status") or ""
             ).strip() in {"needs_user_action", "awaiting_approval"}:
@@ -2576,7 +2487,6 @@ def run_turn_body(
                 correction_for_action_id=(
                     str(plan.get("correctionForActionId") or "")
                 ),
-                native_read_observation=native_read_observation,
                 native_read_identity=(
                     (loop_action_id, native_turn.receipt_call_id)
                     if ordinary_native_read and task_record_tool == step_tool else None
@@ -2587,6 +2497,8 @@ def run_turn_body(
             step_payload["outcome"] = task_action["outcome"]
             if action_kind == "skill":
                 step_payload["actionId"] = task_action["actionId"]
+            elif action_kind == "write" and task_action["outcome"].get("status") == "not_executed":
+                step_payload["taskActionId"] = task_action["actionId"]
             if loop_state:
                 loop_state[-1]["actionId"] = task_action["actionId"]
                 loop_state[-1]["outcome"] = task_action["outcome"]
@@ -2866,7 +2778,6 @@ def run_turn_body(
         step_outcome = ensure_dict(step_payload.get("outcome"))
         step_outcome_status = str(step_outcome.get("status") or "").strip()
         task_action_id = str(task_action.get("actionId") or "").strip()
-        correction_action_ids = task_action.get("correctedActionIds") or []
         error_code = str(ensure_dict(step_outcome.get("error")).get("code") or "")
         # These receipts describe an action rejected before dispatch. A
         # different proposal must still pass the existing authority checks.
@@ -2890,9 +2801,7 @@ def run_turn_body(
             and ensure_dict(step_outcome.get("error")).get("code") == "verification_failed"
         )
         if visual_validation_failed:
-            unresolved_completion_outcomes[action_key] = step_outcome
-            if task_action_id:
-                unresolved_completion_action_keys[task_action_id] = action_key
+            unresolved_completion_outcomes[task_action_id or planned_action_id] = step_outcome
             progress = visual_correction_progress.record(step_payload.get("result"))
             if progress == "invalid":
                 last_plan = completion_gate_plan(plan, step_outcome) or plan
@@ -2906,9 +2815,7 @@ def run_turn_body(
             # through the normal loop, including repeated-failure protection.
             plan["continueLoop"] = True
         elif step_outcome_status in {"needs_user_action", "awaiting_approval"}:
-            unresolved_completion_outcomes[action_key] = step_outcome
-            if task_action_id:
-                unresolved_completion_action_keys[task_action_id] = action_key
+            unresolved_completion_outcomes[task_action_id or planned_action_id] = step_outcome
             requires_direct_user_input = bool(
                 step_waits_for_approval
                 or step_payload.get("pendingInteraction")
@@ -2948,9 +2855,7 @@ def run_turn_body(
                     last_plan = gated_plan
                     break
         elif is_mcp_error_status(step_outcome_status):
-            unresolved_completion_outcomes[action_key] = step_outcome
-            if task_action_id:
-                unresolved_completion_action_keys[task_action_id] = action_key
+            unresolved_completion_outcomes[task_action_id or planned_action_id] = step_outcome
             # Explicitly correctable failures return to the model. The
             # shared repeated-failure guard below bounds identical loops;
             # unknown or partial writes stay terminal.
@@ -2974,17 +2879,6 @@ def run_turn_body(
                 # model so it can correct arguments or choose a diagnostic
                 # action instead of terminating at the first tool error.
                 plan["continueLoop"] = True
-        elif not step_failure_class:
-            unresolved_completion_outcomes.pop(action_key, None)
-            if task_action_id:
-                unresolved_completion_action_keys.pop(task_action_id, None)
-            for correction_action_id in correction_action_ids:
-                superseded_key = unresolved_completion_action_keys.pop(
-                    correction_action_id,
-                    None,
-                )
-                if superseded_key is not None:
-                    unresolved_completion_outcomes.pop(superseded_key, None)
         if step_failure_class and not polling and action_kind in {"write", "shell"}:
             if action_kind == "shell":
                 failure_arguments: Any = {
@@ -3090,7 +2984,7 @@ def run_turn_body(
     pending_question = question_tasks.find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root)
     top_plan = settlement.apply_completion_gates(
         top_plan, pending_question=pending_question, unresolved_completion_outcomes=unresolved_completion_outcomes,
-        unresolved_completion_action_keys=unresolved_completion_action_keys, task_loop=task_loop,
+        task_loop=task_loop,
         pending_approval_outcome=pending_approval_outcome, native_binding=native_binding, loop_state=loop_state,
     )
     if pending_question:

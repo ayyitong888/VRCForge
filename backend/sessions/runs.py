@@ -19,7 +19,8 @@ from backend.common.values import public_runtime_payload
 from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, historical_removed_check_text
 from backend.sessions.run_overview import RuntimeRunOverview
 from backend.tools.contracts import AgentGatewayError
-from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure, reported_read_action_ids
+from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure
+from agent_task_loop import settled_action_keys, settled_failure
 from agent_runtime_event_projection import (
     capture_timeline_from_steps, is_stopped_runtime_interruption, is_sub_agent_wait, project_runtime_turn_event,
 )
@@ -393,14 +394,6 @@ def _restore_private_shell_seed_fields(
     snapshot = seed.get("_nativeConversation")
     if isinstance(snapshot, dict):
         stored_seed["_nativeConversation"] = copy.deepcopy(snapshot)
-    actions, stored_actions = seed.get("actions"), stored_seed.get("actions")
-    if isinstance(actions, list) and isinstance(stored_actions, list):
-        # Redaction preserves list positions. Only the task loop's own action
-        # flag is private resume state; fields inside tool results stay redacted.
-        for action, stored in zip(actions, stored_actions):
-            if (isinstance(action, dict) and isinstance(stored, dict)
-                    and action.get("kind") == "skill" and action.get("_nativeReadObservation") is True):
-                stored["_nativeReadObservation"] = True
     return projected
 
 
@@ -1925,7 +1918,7 @@ class AgentRuntimeRunLedger:
             and bool(completion.get("actionId"))
             and completion["actionId"] == question_payload.get("actionId")
         )
-        reported_reads = reported_read_action_ids(top_plan)
+        settled = settled_action_keys(top_plan)
         shell_error = _ensure_dict(_ensure_dict(_ensure_dict(shell_payload).get("outcome")).get("error"))
         reported_shell_rejection = (
             top_plan.get("nextStep") == "done" and _ensure_dict(top_plan.get("task")).get("status") == "completed"
@@ -1936,7 +1929,8 @@ class AgentRuntimeRunLedger:
             for payload in (shell_payload, skill_payload, write_payload)
             if isinstance(payload, dict)
             and not (payload is shell_payload and reported_shell_rejection)
-            and not (payload is skill_payload and (reported_preview or str(payload.get("actionId") or "") in reported_reads))
+            and not (payload is skill_payload and (reported_preview or settled_failure("skill", payload, settled)))
+            and not (payload is write_payload and settled_failure("write", payload, settled))
         ]
         statuses = {
             str(payload.get("status") or "").strip().lower().replace("-", "_")

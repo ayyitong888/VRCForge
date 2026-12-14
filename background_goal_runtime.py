@@ -152,33 +152,6 @@ def classify_runtime_step_failure(payload: Any) -> str:
     return "tool_error"
 
 
-def reported_read_action_ids(plan: Any) -> frozenset[str]:
-    if not isinstance(plan, dict) or plan.get("nextStep") != "done":
-        return frozenset()
-    gate = plan.get("completionGate")
-    if (isinstance(gate, dict) and gate.get("status") == "reported"
-            and gate.get("reason") == "read_observation_reported"):
-        action_ids = gate.get("actionIds")
-        return frozenset(item for item in action_ids if isinstance(item, str) and item) if isinstance(action_ids, list) else frozenset()
-    task = plan.get("task")
-    if not isinstance(task, dict) or task.get("status") != "completed":
-        return frozenset()
-    actions = task.get("actions")
-    if not isinstance(actions, list):
-        return frozenset()
-    return frozenset(
-        str(action.get("actionId"))
-        for action in actions
-        if isinstance(action, dict)
-        and isinstance(action.get("actionId"), str)
-        and action.get("actionId")
-        and action.get("kind") == "skill"
-        and action.get("status") == "failed"
-        and not action.get("writeTransaction")
-        and classify_runtime_step_failure(action) not in {"permission_denied", "timeout", "cancelled"}
-    )
-
-
 def classify_runtime_plan_outcome(plan: Any) -> tuple[str, str]:
     """Classify explicit plan terminal states without inferring from prose."""
 

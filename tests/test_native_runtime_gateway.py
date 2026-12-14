@@ -1067,7 +1067,8 @@ def test_native_read_failure_is_correctable_without_next_actions():
 
 def test_native_read_only_missing_result_closes_in_background(tmp_path):
     from background_goal_delivery import _runtime_failure_outcome
-    from background_goal_runtime import classify_runtime_plan_outcome, reported_read_action_ids
+    from background_goal_runtime import classify_runtime_plan_outcome
+    from agent_task_loop import settled_action_keys
 
     tool = "vrcforge_read_text_file"
     reply = "That file was not found."
@@ -1083,10 +1084,10 @@ def test_native_read_only_missing_result_closes_in_background(tmp_path):
     assert "taskCompletion" not in plan
     assert plan["task"]["actions"][-1]["status"] == "failed"
     assert classify_runtime_plan_outcome(plan) == ("failed", "incomplete")
-    reported = reported_read_action_ids(plan)
+    reported = settled_action_keys(plan)
     assert reported == frozenset()
-    assert _runtime_failure_outcome(turn, reported_reads=reported) == ("failed", "runtime_failed")
-    assert _runtime_failure_outcome({**turn, "write": {"status": "failed"}}, reported_reads=reported)[0] == "failed"
+    assert _runtime_failure_outcome(turn, settled=reported) == ("failed", "runtime_failed")
+    assert _runtime_failure_outcome({**turn, "write": {"status": "failed"}}, settled=reported)[0] == "failed"
 
 
 def test_native_skill_write_unknown_effect_is_not_treated_as_read():

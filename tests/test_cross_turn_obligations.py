@@ -5,7 +5,7 @@ every later provider request; VRCForge's native history already does that for
 the model side. This covers the gate side: the per-turn task loop is rebuilt
 fresh, so without carryover a later turn could claim completion while the owed
 write never happened. Unmet obligations are re-seeded as inherited
-requirements with a bounded generation so abandoned work self-expires.
+requirements. Repeated pauses do not establish completion.
 """
 from __future__ import annotations
 
@@ -107,12 +107,12 @@ def test_session_state_round_trip_and_clear() -> None:
     state = AgentRuntimeSessionState(
         AgentRuntimeSessionStatePorts(shared_state_lock=threading.RLock())
     )
-    state.set_pending_obligations("s1", [{"kind": "write", "tool": "t", "generation": 0}])
-    assert state.pending_obligations("s1") == [
+    state.set_pending_obligations("s1", [{"kind": "write", "tool": "t", "verificationProfile": "", "generation": 0}])
+    assert state.pending_task("s1", "")["obligations"] == [
         {"kind": "write", "tool": "t", "verificationProfile": "", "generation": 0}
     ]
     state.set_pending_obligations("s1", [])
-    assert state.pending_obligations("s1") == []
+    assert state.pending_task("s1", "") == {}
 
 
 def test_gateway_carries_failed_write_into_next_turn(tmp_path: Path) -> None:
@@ -150,21 +150,27 @@ def test_gateway_carries_failed_write_into_next_turn(tmp_path: Path) -> None:
     _set_mode(gateway, "full_auto")
     session = "carry-session"
 
+    args = {"projectRoot": str(tmp_path / "UnityProject"), "value": "a"}
+    task = AgentTaskLoop("replace", session_id=session)
+    task.require_action(kind="write", tool="fixture_write", arguments=args)
+    gateway.runtime_sessions.set_pending_obligations(
+        session, task.pending_obligations(), project_root=str(tmp_path), task_id=task.task_id)
     first = gateway.turns.run_turn({
         "message": "替换贴图", "sessionId": session, "clientTurnId": "carry-1",
         "projectRoot": str(tmp_path), "maxAgenticTurns": 5,
     })
-    assert str((first.get("plan") or {}).get("nextStep")) != "done"
-    carried = gateway._runtime_session_state.pending_obligations(session)  # noqa: SLF001
+    assert first["task"]["status"] == "tool_failed"
+    carried = gateway.runtime_sessions.pending_task(session, str(tmp_path))["obligations"]
     assert carried and carried[0]["kind"] == "write" and carried[0]["tool"] == "fixture_write"
 
     second = gateway.turns.run_turn({
         "message": "继续", "sessionId": session, "clientTurnId": "carry-2",
-        "projectRoot": str(tmp_path), "maxAgenticTurns": 5,
+        "projectRoot": str(tmp_path), "maxAgenticTurns": 1,
     })
     second_plan = second.get("plan") or {}
-    assert str(second_plan.get("nextStep")) == "done"
-    assert gateway._runtime_session_state.pending_obligations(session) == []  # noqa: SLF001
+    assert second_plan["nextStep"] == "paused"
+    assert second["task"]["taskId"] == first["task"]["taskId"]
+    assert gateway.runtime_sessions.pending_task(session, str(tmp_path))["obligations"]
 
     third = gateway.turns.run_turn({
         "message": "重试写入", "sessionId": session, "clientTurnId": "carry-3",
@@ -172,4 +178,93 @@ def test_gateway_carries_failed_write_into_next_turn(tmp_path: Path) -> None:
     })
     assert str((third.get("plan") or {}).get("nextStep")) == "done"
     assert third["write"]["outcome"]["verification"]["state"] == "passed"
-    assert gateway._runtime_session_state.pending_obligations(session) == []  # noqa: SLF001
+    assert not gateway.runtime_sessions.pending_task(session, str(tmp_path))
+
+
+def test_pending_work_survives_cold_session_and_clear(tmp_path):
+    from threading import RLock
+    from agent_native_history_store import NativeHistoryStore
+    from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
+
+    def reopen():
+        return AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(
+            shared_state_lock=RLock(), native_history_store=NativeHistoryStore(tmp_path)))
+
+    first = AgentTaskLoop("read job A")
+    first.require_action(kind="skill", tool="get_status", arguments={"jobId": "A"})
+    original = first.pending_obligations()
+    reopen().set_pending_obligations("s", original, project_root=str(tmp_path))
+    second = reopen()
+    assert second.pending_task("s", str(tmp_path))["obligations"] == original
+    assert second.pending_task("other", str(tmp_path)) == {}
+    second.set_pending_obligations("s", [], project_root=str(tmp_path))
+    assert reopen().pending_task("s", str(tmp_path)) == {}
+    second.set_pending_obligations("s", original, project_root=str(tmp_path))
+    second.discard_session("s")
+    assert reopen().pending_task("s", str(tmp_path)) == {}
+
+
+def test_two_required_calls_to_same_tool_keep_distinct_identities():
+    first = AgentTaskLoop("read both jobs")
+    for job in ("A", "B"):
+        first.require_action(kind="skill", tool="read_job", arguments={"projectPath": "P", "jobId": job})
+    assert len(first.pending_obligations()) == 2
+
+
+def test_cold_job_resume_uses_only_the_owned_receipt(tmp_path):
+    from backend.host.gateway import AgentGateway
+    from agent_tool_result_contract import normalize_agent_tool_result
+
+    def reopen():
+        return AgentGateway(tmp_path / "config.json", tmp_path / "audit").runtime_sessions
+
+    def save(loop):
+        reopen().set_pending_obligations("s", loop.pending_obligations(), project_root="Project",
+                                         task_id=loop.task_id, receipts=loop.pending_receipts())
+
+    first = AgentTaskLoop("start", session_id="s")
+    first.require_action(kind="write", tool="start", arguments={})
+    raw = {"ok": True, "status": "queued", "jobId": "A",
+           "nextAction": {"tool": "poll", "arguments": {"jobId": "A"}}}
+    first.record_action(kind="write", tool="start", arguments={}, raw_result=raw,
+                        outcome=normalize_agent_tool_result(raw, fallback_summary="started", write=True))
+    save(first)
+    assert not reopen().pending_task("s", "Other")
+    for job in ("B", "A"):
+        saved = reopen().pending_task("s", "Project")
+        loop = AgentTaskLoop("continue", task_id=saved["taskId"], session_id="s")
+        loop.resume_pending_task(saved)
+        assert loop.gate_terminal({"nextStep": "done"})["completionGate"]["pollTarget"] == raw["nextAction"]
+        loop.record_action(kind="skill", tool="poll", arguments={"jobId": job},
+                           raw_result={"jobId": job, "status": "completed"}, outcome={"status": "ok"})
+        assert bool(loop.pending_receipts()) == bool(loop.pending_obligations()) == (job == "B")
+        save(loop)
+
+
+def test_resume_required_native_read_matches_semantics_across_call_ids():
+    first = AgentTaskLoop("inspect")
+    args = {"projectPath": "P", "jobId": "A"}
+    first.require_action(kind="skill", tool="inspect", arguments=args, action_id="old")
+    first.record_action(kind="skill", tool="inspect", arguments=args, action_id="old",
+                        raw_result={}, outcome={"status": "failed"}, native_read_identity=("job-A", "old"))
+    loop = AgentTaskLoop("continue")
+    loop.resume_pending_task({"obligations": first.pending_obligations()})
+    for job in ("B", "A"):
+        loop.record_action(kind="skill", tool="inspect", arguments={**args, "jobId": job}, action_id=job,
+                           raw_result={"ok": True}, outcome={"status": "ok"}, native_read_identity=("job-" + job, job))
+        assert loop.has_unmet_requirements() == (job == "B")
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_finished_uncommitted_job_is_not_a_live_transaction(recovery):
+    loop = AgentTaskLoop("sample")
+    result = {"status": "failed", "jobId": "A", "mutationStarted": True,
+              "committed": False, "checkpointRecoveryRequired": recovery}
+    for kind, tool in (("write", "start"), ("skill", "poll")):
+        loop.record_action(kind=kind, tool=tool, arguments={}, raw_result=result, outcome=result)
+    assert all(loop.action_blocks_completion(a["actionId"]) == recovery for a in loop.snapshot()["actions"])
+    assert bool(loop.pending_receipts()) == recovery
+    assert bool(loop.pending_obligations()) == recovery
+    # An explicit requirement has its own lifetime, even for a known failure.
+    required = loop.require_action(kind="write", tool="start", arguments={})
+    assert loop.pending_obligations()[0]["actionId"] == required["actionId"]

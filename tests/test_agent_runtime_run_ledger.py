@@ -1222,7 +1222,6 @@ def test_shell_resume_preserves_which_prior_failures_block_completion(tmp_path: 
     loop.record_action(
         kind=kind, tool=tool, arguments=arguments, raw_result={"ok": False},
         outcome={"status": "failed", "summary": "Core descriptor is not available yet."},
-        native_read_observation=kind == "skill",
     )
     seed = loop.approval_seed(requested_tool="shell", requested_kind="shell", requested_arguments={"command": "wait"})
     assert gateway.runtime_runs.stage_shell_continuation(
@@ -1238,15 +1237,12 @@ def test_shell_resume_preserves_which_prior_failures_block_completion(tmp_path: 
     readback = resumed.record_action(
         kind="skill", tool="vrcforge_core_upgrade_status", arguments=arguments,
         raw_result={"ok": True, "ready": True}, outcome={"status": "ok", "summary": "Core is ready."},
-        native_read_observation=True,
     )
     plan = resumed.gate_terminal({
         "planner": "llm", "nextStep": "done", "reply": "Core is ready.",
         "completionClaim": {"satisfied": True, "evidence_action_ids": [readback["actionId"]]},
     })
     assert plan["task"]["actions"][0]["status"] == "failed"
-    assert "_nativeReadObservation" not in plan["task"]["actions"][0]
-    assert "_nativeReadObservation" not in json.dumps(restarted.runtime_runs.list_runs(limit=20))
     if failure == "optional_read":
         assert plan["nextStep"] == "done"
         assert plan["completionClaim"]["evidence_action_ids"] == [readback["actionId"]]

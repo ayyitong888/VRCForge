@@ -155,9 +155,16 @@ def test_parent_continuation_reuses_native_conversation_after_restart(tmp_path):
 
 
 def test_pending_transition_references_seed_and_delivery_compacts_checkpoint(tmp_path):
+    from agent_task_loop import AgentTaskLoop, prepare_sub_agent_task_continuation
+
     native = {"messages": [{"content": "parent history " * 100000}]}
     seed = {
+        **AgentTaskLoop("inspect project", provider_request_count=150).approval_seed(
+            requested_tool="vrcforge_delegate_subagent", requested_arguments={"task": "inspect"},
+        ),
         "_nativeConversation": native,
+        "providerUsage": {"inputTokens": 234, "outputTokens": 56, "cacheReadTokens": 100},
+        "_outputTruncation": {"max_output_tokens": None},
         "turnId": "parent-turn",
         "clientTurnId": "parent-input",
         "model": "parent-model",
@@ -183,6 +190,9 @@ def test_pending_transition_references_seed_and_delivery_compacts_checkpoint(tmp
     assert reopened.reconcile_startup(refresh_from_disk=True, replay_parent_continuations=False)
     assert reopened.replay_parent_continuations() == 1
     assert calls[0]["taskSeed"] == seed
+    context = prepare_sub_agent_task_continuation(calls[0]["taskSeed"], calls[0])["taskContinuation"]["context"]
+    assert context["providerRequestCount"] == 150
+    assert context["providerUsage"]["inputTokens"] == 234
     checkpoint_path = tmp_path / CHECKPOINT_NAME
     checkpoint = json.loads(checkpoint_path.read_bytes())
     snapshot = checkpoint["tasks"][0]

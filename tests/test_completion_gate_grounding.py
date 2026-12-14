@@ -21,7 +21,6 @@ def _record_read(loop: AgentTaskLoop) -> str:
         arguments={"path": "Assets/Body.png"},
         raw_result={"ok": True},
         outcome={"status": "ok", "summary": "read"},
-        native_read_observation=True,
     )
     return str(record["actionId"])
 

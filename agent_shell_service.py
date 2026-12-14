@@ -40,6 +40,7 @@ from backend.desktop.agent_shell_process_supervisor import (
     default_shell_session_ports,
     normalize_shell_environment_overrides,
     shell_control_input_text,
+    uses_shell_session,
     shell_failure_guidance,
 )
 
@@ -776,16 +777,7 @@ class AgentShellService:
         timeout_seconds = self._timeout_seconds(params)
         env_overrides = self._environment_overrides(params)
         git_argv = classification.get("gitReadOnlyArgv")
-        use_sessions = bool(
-            settle is not None
-            or params.get("background")
-            or params.get("pty")
-            or "yieldMs" in params
-            or "yield_ms" in params
-            or "env" in params
-            or timeout_seconds == 0
-        )
-        if use_sessions:
+        if settle is not None or uses_shell_session(params, timeout_seconds):
             environment = build_shell_environment(self._process.environment(), env_overrides)
             cancel_ids = _cancel_ids(params)
             completion_lock = threading.Lock()

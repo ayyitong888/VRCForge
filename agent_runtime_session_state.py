@@ -845,45 +845,32 @@ class AgentRuntimeSessionState:
             session = self._sessions.setdefault(key, {"id": key, "turns": []})
             session["checkpointChoice"] = copy.deepcopy(choice)
 
-    def pending_obligations(self, session_id: str) -> list[dict[str, Any]]:
-        """Unmet task obligations carried from the previous turn, if any."""
-        with self._session_lock(str(session_id or "").strip()):
-            session = self._sessions.get(str(session_id or "").strip())
-            obligations = session.get("pendingObligations") if session else None
-            return copy.deepcopy(obligations) if isinstance(obligations, list) else []
+    def pending_task(self, session_id: str, project_root: str) -> dict[str, Any]:
+        binding = project_native_binding(project_root)
+        with self._session_lock(session_id):
+            store = self._ports.native_history_store
+            if store:
+                return store.load_pending_task(session_id, binding)
+            session = self._sessions.get(session_id, {})
+            return copy.deepcopy(session.get("pendingTasks", {}).get(binding, {}))
 
-    def set_pending_obligations(self, session_id: str, obligations: list[dict[str, Any]]) -> None:
-        """Store the next turn's seeded obligations (empty list clears)."""
-        key = str(session_id or "").strip()
-        bounded: list[dict[str, Any]] = []
-        if isinstance(obligations, list):
-            for item in obligations:
-                if not isinstance(item, dict):
-                    continue
-                kind = str(item.get("kind") or "").strip()[:32]
-                tool = str(item.get("tool") or "").strip()[:160]
-                if not kind or not tool:
-                    continue
-                try:
-                    generation = max(0, min(int(item.get("generation") or 0), 1000))
-                except (TypeError, ValueError):
-                    generation = 0
-                bounded.append({
-                    "kind": kind,
-                    "tool": tool,
-                    "verificationProfile": str(item.get("verificationProfile") or "").strip()[:80],
-                    "generation": generation,
-                    **({"target": copy.deepcopy(item["target"])}
-                       if isinstance(item.get("target"), dict) and item["target"] else {}),
-                })
-        if not key:
-            return
-        with self._session_lock(str(session_id or "").strip()):
-            session = self._sessions.setdefault(key, {"id": key, "turns": []})
-            if bounded:
-                session["pendingObligations"] = copy.deepcopy(bounded)
+    def set_pending_obligations(self, session_id: str, obligations: list[dict[str, Any]], *,
+                                project_root: str = "", task_id: str = "", receipts=()) -> None:
+        """Save only host-owned completion facts, independently of display history."""
+        binding = project_native_binding(project_root)
+        task = {"taskId": task_id, "obligations": obligations, "receipts": list(receipts)} if (
+            task_id or obligations or receipts) else {}
+        with self._session_lock(session_id):
+            store = self._ports.native_history_store
+            if store:
+                store.save_pending_task(session_id, binding, task)
+                return
+            session = self._sessions.setdefault(session_id, {"id": session_id, "turns": []})
+            projects = session.setdefault("pendingTasks", {})
+            if task:
+                projects[binding] = copy.deepcopy(task)
             else:
-                session.pop("pendingObligations", None)
+                projects.pop(binding, None)
 
     def session_count(self) -> int:
         return len(self._sessions)
@@ -2126,6 +2113,16 @@ class AgentRuntimeSessionState:
             candidate["messages"].append(normalized)
             self._native_size_ok(candidate)
             self._save_native(session_id, candidate)
+
+    def settle_stopped_dispatch(self, session_id: str, *, binding: str, turn_id: str,
+                                call_id: str, content: str) -> None:
+        """A late terminal result may close its dispatch, never restore an older turn."""
+        with self._session_lock(session_id):
+            self._load_native(session_id)
+            current = self._native_conversations.get(session_id)
+            if (current and current["binding"] == binding and current["turnId"] == turn_id
+                    and current.get("activeDispatchCallId") == call_id and call_id in self._native_pending(current)):
+                self.settle_native_call(session_id, binding=binding, call_id=call_id, content=content)
 
     def settle_native_call(self, session_id: str, *, binding: str, call_id: str, content: str) -> None:
         self.settle_native_calls(session_id, binding=binding, results={call_id: content})

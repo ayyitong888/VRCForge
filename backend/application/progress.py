@@ -89,7 +89,7 @@ class ProgressWrites:
                 if not item_id:
                     continue
                 try:
-                    previous = self.progress.find(item_id, params, include_retained=True)
+                    previous = self.progress.find(item_id, params)
                 except AgentGatewayError as exc:
                     if exc.status_code == 404:
                         continue
@@ -138,7 +138,7 @@ class ProgressWrites:
         with self.state_lock:
             # A cleared or completed receiving rail is also owned state. The
             # one-time handoff must not reopen it after a retry or restart.
-            projected = self.progress.project(include_deleted=True, include_replacement_tombstones=True, include_retained=True)
+            projected = self.progress.project(include_deleted=True, include_replacement_tombstones=True)
             if self.progress.scoped_todos(session_id, project_root, projected=list(projected.values())):
                 return
             self.progress.replace({"sessionId": session_id, "projectRoot": project_root, "items": unchecked}, ProgressEvidence())

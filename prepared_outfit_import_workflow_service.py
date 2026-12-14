@@ -1276,7 +1276,6 @@ class PreparedOutfitImportApprovedWriteService:
                     payload.get("ok") is not True
                     or str(payload.get("status") or "") != "completed"
                 ):
-                    cleanup_error = ""
                     return {
                         "ok": False,
                         "failureLayer": str(
@@ -1300,7 +1299,7 @@ class PreparedOutfitImportApprovedWriteService:
                             "requestMayHaveCommitted"
                         ),
                         "safeToRetry": payload.get("safeToRetry"),
-                        "temporaryCleanupError": cleanup_error or None,
+                        "temporaryCleanupError": None,
                         "error": payload.get("error")
                         or payload.get("reason")
                         or "UnityPackage import did not complete.",
@@ -1345,10 +1344,16 @@ class PreparedOutfitImportApprovedWriteService:
                 expected_refresh, refresh_arguments, "refresh arguments"
             )
             write_started = True
+            nested_receipts_complete = bool(imports) and all(
+                isinstance(item.get("unityImport"), dict)
+                and item["unityImport"].get("committed") is True
+                and str(item["unityImport"].get("commitState") or "").strip().casefold()
+                in {"complete", "committed"}
+                for item in imports
+            )
             failure_layer = "unity_asset_database_refresh"
             refresh = self._ports.refresh_assets(settings, refresh_arguments)
             if refresh.get("ok") is not True:
-                cleanup_error = ""
                 return {
                     "ok": False,
                     "failureLayer": "unity_asset_database_refresh",
@@ -1360,7 +1365,7 @@ class PreparedOutfitImportApprovedWriteService:
                         "completedImportJobIds": [item["unityImport"]["jobId"] for item in imports],
                     "unityImports": imports,
                     "assetDatabaseRefresh": refresh,
-                    "temporaryCleanupError": cleanup_error or None,
+                    "temporaryCleanupError": None,
                     "nextAction": refresh.get("nextAction"),
                     "error": refresh.get("error")
                     or "Asset refresh failed after UnityPackage import.",
@@ -1382,13 +1387,6 @@ class PreparedOutfitImportApprovedWriteService:
                     str(project_identity.get("projectPath") or ""),
                     [str(path) for path in target_item.get("expectedAssetPaths") or []],
                 )
-            nested_receipts_complete = bool(imports) and all(
-                isinstance(item.get("unityImport"), dict)
-                and item["unityImport"].get("committed") is True
-                and str(item["unityImport"].get("commitState") or "").strip().casefold()
-                in {"complete", "committed"}
-                for item in imports
-            )
             content_receipt_verified = (
                 content_readback is None
                 or (
@@ -1397,7 +1395,6 @@ class PreparedOutfitImportApprovedWriteService:
                 )
             )
             if not nested_receipts_complete or not content_receipt_verified:
-                cleanup_error = ""
                 return {
                     "ok": False,
                     "failureLayer": "unity_core_receipt_validation",
@@ -1409,7 +1406,7 @@ class PreparedOutfitImportApprovedWriteService:
                     "unityImports": imports,
                     "assetDatabaseRefresh": refresh,
                     "contentReadback": content_readback,
-                    "temporaryCleanupError": cleanup_error or None,
+                    "temporaryCleanupError": None,
                     "error": "Unity Core import completion facts were missing or contradictory.",
                 }
             failure_layer = "temporary_cleanup"
@@ -1490,6 +1487,10 @@ class PreparedOutfitImportApprovedWriteService:
                     **({**loose_outfit_file_receipt(loose_copied["copiedFiles"], loose_copied["notImportedFiles"]),
                         "status": "partial"} if loose_copied is not None else {}),
                     **({"completedImportJobIds": [item["unityImport"]["jobId"] for item in imports]} if imports else {}),
+                    **({"remainingRefresh": {"projectPath": project_identity["projectPath"],
+                                             "importCount": len(queue),
+                                             "materializationCount": len(materialization_receipts)}}
+                       if refresh_not_routed and nested_receipts_complete else {}),
                     "unityImports": imports,
                     "temporaryCleanupError": cleanup_error or None,
                     "error": str(exc),

@@ -31,14 +31,19 @@ def test_objective_survives_seed_context_completion_and_restoration():
     assert AgentTaskLoop(None).objective == ""
 
 
-@pytest.mark.parametrize("lane", ["approval", "shell", "subagent"])
+@pytest.mark.parametrize("lane", ["approval", "shell", "approved_shell", "subagent"])
 def test_continuation_objective_reaches_actual_legacy_model_request(lane):
     loop, seed, context = seed_and_context()
     if lane == "approval":
         prepared = prepare_approval_task_continuation({"id": "approval", "taskContext": context},
             {"status": "applied", "taskCompletion": {"status": "completed", "outcome": {"status": "ok"}}})
-    elif lane == "shell":
-        prepared = prepare_shell_task_continuation(seed,
+    elif lane in {"shell", "approved_shell"}:
+        arguments = {"command": "Get-ChildItem", "background": True}
+        tool = "unity_shell" if lane == "approved_shell" else "shell"
+        shell_seed = loop.approval_seed(requested_tool=tool, requested_kind="shell", requested_arguments=arguments)
+        if lane == "approved_shell":
+            shell_seed = approval_task_context(shell_seed, tool=tool, arguments=arguments)
+        prepared = prepare_shell_task_continuation(shell_seed,
             {"shellSessionId": "shell-fixture", "status": "finished", "exitCode": 0})
     else:
         delegate_seed = loop.approval_seed(
@@ -56,3 +61,10 @@ def test_continuation_objective_reaches_actual_legacy_model_request(lane):
     service(model=model).plan_agent_turn(params["message"], params, {}, history=params["history"])
     assert len(model.prompts) == 1
     assert OBJECTIVE in model.prompts[0]
+
+
+def test_shell_completion_cannot_settle_a_skill_request():
+    _, seed, context = seed_and_context()
+    event = {"shellSessionId": "shell-fixture", "status": "finished", "exitCode": 0}
+    assert prepare_shell_task_continuation(seed, event) is None
+    assert prepare_shell_task_continuation(context, event) is None

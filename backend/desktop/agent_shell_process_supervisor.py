@@ -118,6 +118,11 @@ _FORBIDDEN_ENV_OVERRIDE_NAMES = {
 }
 
 
+def uses_shell_session(params: dict[str, Any], timeout_seconds: int) -> bool:
+    return bool(params.get("background") or params.get("pty") or "yieldMs" in params
+                or "yield_ms" in params or "env" in params or timeout_seconds == 0)
+
+
 class ShellSessionError(RuntimeError):
     def __init__(self, detail: str, status_code: int = 400) -> None:
         super().__init__(detail)

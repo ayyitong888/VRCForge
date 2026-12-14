@@ -1532,6 +1532,10 @@ def test_completed_import_refresh_failure_has_explicit_partial_state(
     assert result["checkpointRecoveryRequired"] is True
     assert result["failureLayer"] == "unity_asset_database_refresh"
     assert result["completedImportJobIds"] == [JOB_ID]
+    if pre_route:
+        assert result["remainingRefresh"] == {"projectPath": str(project), "importCount": 1, "materializationCount": 0}
+    else:
+        assert "remainingRefresh" not in result
     if pre_route == "window_probe":
         assert "1400" in result["why"]
         assert "list_windows" in result["next"]["instruction"]

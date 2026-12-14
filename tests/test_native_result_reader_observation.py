@@ -73,7 +73,6 @@ def test_explicitly_required_reader_failure_still_blocks_completion():
         kind="skill", tool="vrcforge_read_tool_result", arguments=args,
         raw_result={"ok": False, "error": "Requested result field is unavailable"},
         outcome={"status": "failed", "summary": "Requested result field is unavailable"},
-        native_read_observation=True,
     )
     gated = loop.gate_terminal({
         "planner": "llm", "nextStep": "done", "reply": "Checked",

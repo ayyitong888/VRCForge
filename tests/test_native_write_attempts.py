@@ -35,12 +35,37 @@ def test_rejected_property_proposal_does_not_block_verified_alternative(tmp_path
     result = gateway.turns.run_turn({"message": "Bind the tail.", "sessionId": "tail", "projectRoot": project,
                                       "maxAgenticTurns": 5})
     assert [s["outcome"]["status"] for s in result["steps"]] == ["not_executed", "done"]
-    if alternative:
-        assert result["plan"]["nextStep"] == "tool_failed"
-        assert gateway.runtime_sessions.pending_obligations("tail")
-    else:
-        assert result["plan"]["nextStep"] == "done", result["plan"].get("businessStatus")
-        assert gateway.runtime_sessions.pending_obligations("tail") == []
+    assert result["plan"]["nextStep"] == "done", result["plan"].get("businessStatus")
+    assert gateway.runtime_sessions.pending_task("tail", project) == {}
+    rejected, applied = result["task"]["actions"]
+    assert rejected["status"] == "failed" and "supersededBy" not in rejected
+    assert applied["status"] == "completed"
+    assert not result["task"]["requirements"]
+    from background_goal_delivery import _runtime_failure_outcome
+    from agent_task_loop import settled_action_keys
+    settled = settled_action_keys(result["plan"])
+    assert _runtime_failure_outcome(result, settled=settled) == ("", "")
+    unrelated = {**result["steps"][0], "actionId": "not-in-this-task"}
+    assert _runtime_failure_outcome({"steps": [unrelated]}, settled=settled)[0] == "failed"
+
+
+@pytest.mark.parametrize("change", [{"value": "other"}, {"propertyPath": "another"}, {"componentIndex": 1}])
+def test_registered_assignment_cannot_be_satisfied_by_a_different_write(change):
+    loop = AgentTaskLoop("Apply a specific property")
+    tool = "vrcforge_set_property"
+    args = {"projectPath": "project", "gameObjectPath": "Avatar", "componentType": "Renderer",
+            "propertyPath": "slot", "value": "requested"}
+    requirement = loop.require_action(kind="write", tool=tool, arguments=args)
+    failure = {"status": "not_executed", "mutationStarted": False, "committed": False,
+               "checkpointRecoveryRequired": False}
+    rejected = loop.record_action(kind="write", tool=tool, arguments=args, raw_result=failure, outcome=failure)
+    applied = loop.record_action(kind="write", tool=tool, arguments={**args, **change}, raw_result={"ok": True},
+                                 outcome={"status": "done", "verification": {"state": "passed"}},
+                                 correction_for_action_id=rejected["actionId"])
+    assert loop.completed_action_ids() == [applied["actionId"]]
+    assert loop.snapshot()["requirements"] == [requirement]
+    assert loop.action_blocks_completion(rejected["actionId"]) and loop.pending_obligations()
+    assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "tool_failed"
 
 
 @pytest.mark.parametrize("status", ["failed", "unknown", "partial"])

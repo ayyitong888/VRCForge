@@ -28,15 +28,13 @@ def test_other_target_write_and_read_cannot_discharge_carried_write(status):
     first = AgentTaskLoop("change body material")
     _write(first, "Assets/Body.mat", status)
     state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(shared_state_lock=threading.RLock()))
-    state.set_pending_obligations("s", first.pending_obligations())
+    state.set_pending_obligations("s", first.pending_obligations(), project_root="Project")
     second = AgentTaskLoop("continue")
-    for obligation in state.pending_obligations("s"):
-        second.require_action(kind=obligation["kind"], tool=obligation["tool"],
-                              target=obligation.get("target"), inherited=True)
+    second.resume_pending_task(state.pending_task("s", "Project"))
     _write(second, "Assets/Hair.mat")
     read = second.record_action(
         kind="skill", tool="fixture_read", arguments={"materialPath": "Assets/Body.mat"},
-        raw_result={"ok": True}, outcome={"status": "ok"}, native_read_observation=True,
+        raw_result={"ok": True}, outcome={"status": "ok"},
     )
     plan = {"planner": "llm", "nextStep": "done", "completionClaim": {
         "satisfied": True, "evidenceActionIds": [read["actionId"]],
@@ -55,16 +53,13 @@ def test_failed_targets_using_same_tool_remain_distinct_without_silent_limit():
         _write(loop, f"Assets/Material{index}.mat", "failed")
     state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(shared_state_lock=threading.RLock()))
     state.set_pending_obligations("s", loop.pending_obligations())
-    assert len(state.pending_obligations("s")) == 5
+    assert len(state.pending_task("s", "")["obligations"]) == 5
 
 
 def test_gateway_does_not_expire_unmet_write_after_more_continuations(tmp_path):
     from tests.test_native_runtime_gateway import setup_gateway, call
-    responses = []
-    for index in range(5):
-        responses.append(call(f"bad-{index}", "vrcforge_read_text_file", {"unexpected": index}))
-        responses.append({"role": "assistant", "content": "incomplete"})
-    responses.append({"role": "assistant", "content": "done"})
+    responses = [call(f"bad-{index}", "vrcforge_read_text_file", {"unexpected": index})
+                 for index in range(5)]
     gateway, _model, _invoked = setup_gateway(tmp_path, responses)
     gateway._runtime_session_state.set_pending_obligations("s", [{
         "kind": "write", "tool": "fixture_write", "generation": 2,
@@ -72,14 +67,17 @@ def test_gateway_does_not_expire_unmet_write_after_more_continuations(tmp_path):
     }])
     for index in range(5):
         result = gateway.turns.run_turn({"message": "continue", "sessionId": "s",
-                                          "clientTurnId": f"next-{index}", "maxAgenticTurns": 3})
+                                          "clientTurnId": f"next-{index}", "maxAgenticTurns": 1})
         assert result["plan"]["nextStep"] != "done"
-    obligations = gateway._runtime_session_state.pending_obligations("s")
+    obligations = gateway._runtime_session_state.pending_task("s", "")["obligations"]
     assert obligations and obligations[0]["generation"] == 7
+    gateway, _, _ = setup_gateway(tmp_path, [call("report", "vrcforge_runtime_action", {
+        "action": "reply", "reply": "Still unfinished", "completion_claim": {"satisfied": False}})])
     done_result = gateway.turns.run_turn({"message": "finish", "sessionId": "s",
                                            "clientTurnId": "next-done", "maxAgenticTurns": 2})
     assert done_result["plan"]["nextStep"] == "done"
-    assert gateway._runtime_session_state.pending_obligations("s") == []
+    assert done_result["task"]["status"] == "failed"
+    assert gateway.runtime_sessions.pending_task("s", "")["obligations"][0]["generation"] == 8
 
 
 def test_approval_preview_and_reviewer_receive_only_same_session_target_failures(tmp_path):

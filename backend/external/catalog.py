@@ -96,7 +96,6 @@ def external_tool_argument_rejection(name: str, validation: dict[str, Any], *, w
 
 def external_mcp_visible_value(value: Any) -> Any:
     forbidden = {
-        "_nativeReadObservation",
         "archiveId",
         "approval",
         "approvalId",

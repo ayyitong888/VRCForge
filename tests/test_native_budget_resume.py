@@ -44,6 +44,7 @@ def test_native_budget_pause_resumes_same_session_without_replaying_tool(tmp_pat
     assert len(model.requests) == 1
     assert len(invoked) == 1
 
+    gateway, model, resumed_calls = setup_gateway(tmp_path, [finish])
     second = gateway.turns.run_turn({
         "message": "Continue",
         "sessionId": "native-budget-session",
@@ -54,7 +55,10 @@ def test_native_budget_pause_resumes_same_session_without_replaying_tool(tmp_pat
 
     assert second["plan"]["nextStep"] == "done"
     assert len(invoked) == 1
-    messages = budgeted_request_history(model.requests[1])
+    assert not resumed_calls
+    assert second["task"]["taskId"] == first["task"]["taskId"]
+    assert not gateway.runtime_sessions.pending_task("native-budget-session", str(tmp_path))
+    messages = budgeted_request_history(model.requests[0])
     assert [item["role"] for item in messages] == ["system", "assistant", "tool", "system", "system"]
     assert messages[0] == {"role": "system", "content": RuntimeInputSource.RUNTIME.model_text("Read this file"),
                            "runtimeTurnTrigger": True}

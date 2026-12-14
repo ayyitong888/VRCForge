@@ -165,3 +165,24 @@ def test_native_compaction_ticks_only_after_atomic_replace_and_preserves_complet
     reloaded = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(state.shared_state_lock, NativeHistoryStore(tmp_path)))
     assert reloaded.native_compaction_epoch("s", binding="b") == 1
     assert todo[0]["harnessChecks"][0]["verifiedAtEpoch"] == 0
+
+
+def test_progress_reload_projects_retained_cards_and_evidence_once(tmp_path):
+    domain = _domain(tmp_path)
+    _seed(domain, [{"id": "a", "title": "Verify"}, {"id": "gone", "title": "Old"}])
+    path = domain.log_path
+    path.rename(path.with_name(path.name + ".2"))
+    _restore_pointer(domain, SCOPE, "a", {"completionEvidence": {"check": "receipt"}})
+    domain.delete("gone", SCOPE)
+    path.rename(path.with_name(path.name + ".1"))
+    for other in ({"sessionId": "other"}, {"projectRoot": "other"}):
+        domain.replace({**SCOPE, **other, "items": [{"id": "a", "title": "Other"}]}, ProgressEvidence())
+    cold = _domain(tmp_path)
+    scope = (SCOPE["sessionId"], SCOPE["projectRoot"])
+    cards = cold.model_context(*scope)["activeTodo"]
+    assert [card["title"] for card in cards] == ["Verify"]
+    assert cards[0]["completionEvidence"] == {"check": "receipt"}
+    assert cold.list(session_id=scope[0], project_root=scope[1])["items"] == cards
+    assert cold.scoped_todos(*scope)[0]["instanceId"] == cards[0]["instanceId"]
+    _seed(cold, [{"id": "b", "title": "Replacement"}])
+    assert [card["id"] for card in _domain(tmp_path).model_context(*scope)["activeTodo"]] == ["b"]

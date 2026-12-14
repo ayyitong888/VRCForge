@@ -95,6 +95,7 @@ from backend.workspace.package_progress import progress_scope
 from operation_context import bind_operation_context
 from unity_mcp_core_client import bind_runtime_core_write_settlement
 from mcp_tool_descriptor import identity_scope
+from backend.desktop.agent_shell_process_supervisor import uses_shell_session
 
 
 if TYPE_CHECKING:
@@ -3156,8 +3157,11 @@ class AgentApprovalTransactionService:
                         arguments_digest=handler_arguments_digest,
                     )
                 failure_layer = "approved_write_execution"
-                if target_tool == "vrcforge_shell_execute" and project_root and not host_shell and classification.get("readOnly") is not True:
-                    result = self._launch_approved_project_shell(
+                if target_tool == "vrcforge_shell_execute" and (
+                    (project_root and not host_shell and classification.get("readOnly") is not True)
+                    or uses_shell_session(arguments, arguments.get("timeout_seconds"))
+                ):
+                    result = self._launch_approved_shell(
                         approval, arguments, checkpoint, recovery, call_trace, project_lock_key,
                     )
                     shell_owns_lane = True
@@ -3582,7 +3586,7 @@ class AgentApprovalTransactionService:
                 self._release_project_write(project_lock_key)
             self._wake_waiting_writes(project_key=project_lock_key or None)
 
-    def _launch_approved_project_shell(
+    def _launch_approved_shell(
         self, approval: dict[str, Any], arguments: dict[str, Any], checkpoint: dict[str, Any] | None,
         recovery: dict[str, Any] | None, call_trace: dict[str, Any], project_lock_key: str,
     ) -> dict[str, Any]:
@@ -3617,6 +3621,7 @@ class AgentApprovalTransactionService:
                 mutated = bool(changes or directories or git_changed or git_index_changed)
                 refresh = (checkpoint or {}).get("shellUnityRefresh")
                 ok = (after_known and event.get("status") == "finished"
+                      and not (event.get("cancelled") or event.get("timedOut") or event.get("terminationFailed"))
                       and raw.get("exitCode", event.get("exitCode")) == 0
                       and (refresh is None or refresh.get("ok") is True))
                 classification_snapshot = ensure_dict(arguments.get("classification_snapshot"))
@@ -3658,7 +3663,11 @@ class AgentApprovalTransactionService:
                     result["error"] = refresh.get("error") or "Unity did not confirm the asset refresh."
                 elif not ok and not result.get("error"):
                     result["error"] = "The Shell process did not complete successfully. Inspect its output and actual file changes."
-                outcome = normalize_agent_tool_result(result, fallback_summary="Project Shell finished.", write=True)
+                if ok and classification_snapshot.get("irreversible") and not classification_snapshot.get("projectRoot"):
+                    result["persistenceState"] = "not_applicable"
+                outcome = normalize_agent_tool_result(
+                    result, fallback_summary="Shell finished.", write=classification_snapshot.get("readOnly") is not True,
+                )
                 outcome.update(executionId=approval["executionId"], checkpointId=checkpoint_id)
                 context = ensure_dict(approval.get("taskContext"))
                 task_completion = approval_completion(context, raw_result=result, outcome=outcome)
@@ -3709,6 +3718,8 @@ class AgentApprovalTransactionService:
                                             **irreversible_fields)
                     if task_completion is not None:
                         terminal_receipt["taskCompletion"] = task_completion
+                        event["taskCompletion"] = task_completion
+                        event["executionId"] = approval["executionId"]
                     if checkpoint:
                         terminal_receipt["checkpoint"] = checkpoint
                     approval["lastExecutionReceipt"] = copy.deepcopy(terminal_receipt)
@@ -3722,10 +3733,11 @@ class AgentApprovalTransactionService:
             settle=settled, task_context=ensure_dict(approval.get("taskContext")),
         )
         with self._ports.state.shared_state_lock:
-            if terminal_receipt:
-                return copy.deepcopy(terminal_receipt)
+            # A yielded session owns delivery even if settlement raced this return.
             if execution.get("status") != "running":
-                raise AgentGatewayError(str(execution.get("error") or "Project Shell did not return a durable terminal receipt."))
+                if terminal_receipt:
+                    return copy.deepcopy(terminal_receipt)
+                raise AgentGatewayError(str(execution.get("error") or "Shell did not return a durable terminal receipt."))
             return {**execution, "ok": True, "status": "running", "approval": redact_sensitive(dict(approval)),
                     **({"checkpoint": checkpoint, "checkpointId": checkpoint_id} if checkpoint else {})}
 

@@ -671,6 +671,27 @@ class RuntimeContinuations:
                                  thinking_level=thinking_level, execution_worker=execution_worker,
                                  general_read_roots=general_read_roots)
 
+    def _restore_approval_history(self, trusted_context: dict[str, Any]):
+        native_ref = trusted_context.get("_nativeConversationRef")
+        if isinstance(native_ref, dict):
+            session_id = str(native_ref.get("sessionId") or trusted_context.get("sessionId") or "").strip()
+            binding = str(native_ref.get("binding") or "").strip()
+            if not session_id or not binding or session_id != trusted_context.get("sessionId"):
+                raise AgentGatewayError(
+                    "Private approval continuation reference is invalid; inspect the operation before retrying.",
+                    status_code=409,
+                )
+            native_snapshot = self._runtime_session_state.frozen_native_conversation(native_ref)
+            if native_snapshot is None:
+                raise AgentGatewayError(
+                    "Private approval continuation history is unavailable; inspect the operation before retrying.",
+                    status_code=409,
+                )
+            trusted_context["_nativeConversation"] = native_snapshot
+            trusted_context.pop("_nativeConversationRef", None)
+            return self._runtime_session_state._restore_frozen_native_conversation
+        return None
+
     def resume_runtime_task_after_approval(
         self,
         approval: dict[str, Any] | None,
@@ -692,24 +713,7 @@ class RuntimeContinuations:
         trusted_context = self.approval_transactions.get_trusted_task_context(str(approval.get("id") or ""))
         if trusted_context is not None:
             approval["taskContext"] = trusted_context
-            native_ref = trusted_context.get("_nativeConversationRef")
-            if isinstance(native_ref, dict):
-                session_id = str(native_ref.get("sessionId") or trusted_context.get("sessionId") or "").strip()
-                binding = str(native_ref.get("binding") or "").strip()
-                if not session_id or not binding or session_id != trusted_context.get("sessionId"):
-                    raise AgentGatewayError(
-                        "Private approval continuation reference is invalid; inspect the operation before retrying.",
-                        status_code=409,
-                    )
-                native_snapshot = self._runtime_session_state.frozen_native_conversation(native_ref)
-                if native_snapshot is None:
-                    raise AgentGatewayError(
-                        "Private approval continuation history is unavailable; inspect the operation before retrying.",
-                        status_code=409,
-                    )
-                trusted_context["_nativeConversation"] = native_snapshot
-                trusted_context.pop("_nativeConversationRef", None)
-                restore_frozen_native = self._runtime_session_state._restore_frozen_native_conversation
+            restore_frozen_native = self._restore_approval_history(trusted_context)
         elif "_nativeConversation" in ensure_dict(approval.get("taskContext")):
             raise AgentGatewayError("Private approval continuation is unavailable; inspect the operation before retrying.", status_code=409)
         prepared = prepare_approval_task_continuation(
@@ -786,10 +790,9 @@ class RuntimeContinuations:
         shell_session_id = str(event.get("shellSessionId") or "").strip()
         if not shell_session_id:
             return None
-        prepared = prepare_shell_task_continuation(
-            event.get("taskSeed") if isinstance(event.get("taskSeed"), dict) else None,
-            event,
-        )
+        seed = dict(ensure_dict(event.get("taskSeed")))
+        restore_frozen_native = self._restore_approval_history(seed)
+        prepared = prepare_shell_task_continuation(seed, event)
         if prepared is None:
             return None
         with self._lock:
@@ -809,7 +812,8 @@ class RuntimeContinuations:
                 if "stdoutSummary" in terminal_result or "stderrSummary" in terminal_result
                 else summarize_owned_shell_result(terminal_result)
             )
-            terminal_result_summary["readEvidence"] = planner_observations.planner_read_output_evidence("shell", terminal_result)
+            if "readEvidence" not in terminal_result_summary:
+                terminal_result_summary["readEvidence"] = planner_observations.planner_read_output_evidence("shell", terminal_result)
             continuation["plannerObservation"] = {
                 "tool": "shell",
                 "kind": "shell",
@@ -826,6 +830,7 @@ class RuntimeContinuations:
                         params,
                         agent_name=agent_name,
                         task_continuation=continuation,
+                        restore_frozen_native=restore_frozen_native,
                         continuation_shutdown_guard=True,
                     )
         except DesktopActionBrokerError as exc:
@@ -954,12 +959,15 @@ class RuntimeContinuations:
                     return False
                 if all(parent.values()) and self._runtime_session_state.cancel_requested(**parent):
                     self._runtime_run_ledger.cancel_pending_shell_continuation(shell_session_id, reason="user_stop")
-                    return False
+                    break
                 self._runtime_continuation_condition.wait()
             if not self.turns._runtime_continuation_accepting:
                 return False
             claimed = self._runtime_run_ledger.claim_shell_continuation(shell_session_id)
         if claimed is None:
+            state = self._runtime_run_ledger.read_shell_continuation_state(shell_session_id)
+            if state and state.get("continuationInterruptedReason") == "user_stop":
+                self.turns.cancellation.settle_stopped_shell(state)
             return False
         event = {
             **ensure_dict(claimed.get("terminalEvent")),
@@ -1192,11 +1200,16 @@ class RuntimeContinuations:
                 durable_terminal_event = {
                     **safe_event,
                     "runtimeSessionId": runtime_session_id,
+                    **{key: event[key] for key in ("taskCompletion", "executionId") if key in event},
                     "turnId": turn_id,
                     "clientTurnId": client_turn_id,
                     "result": (
                         {
-                            **summarize_owned_shell_result(event["result"]),
+                            **summarize_owned_shell_result(result),
+                            **{key: result[key] for key in (
+                                "status", "commitState", "mutationStarted", "mutationApplied", "readbackVerified",
+                                "readbackScope", "persistenceState", "error",
+                            ) if key in result},
                             "readEvidence": planner_observations.planner_read_output_evidence("shell", event["result"]),
                         }
                         if isinstance(event.get("result"), dict)

@@ -8,7 +8,7 @@ filesystem, network, or persistence capability.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import copy
 import hashlib
@@ -39,19 +39,20 @@ from external_tool_result_contract import (
     PAGE_PROGRESS_FIELDS,
     read_page_views,
 )
-from agent_action_targets import action_target, property_assignment
+from agent_action_targets import action_target
 from core_upgrade_readiness import core_action_binding, ready_process_binding
 from os.path import normcase, normpath
 from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
+from backend.agent import import_receipts
 from backend.skills.scope import tool_block_reason
 from checkpoint_unity_evidence import restore_failure_replan
 from checkpoint_user_policy import (
     checkpoint_skip_authority_for_context,
     checkpoint_skip_authority_from_policy,
 )
-from request_usage_reconciliation import usage_snapshot_sha256
+from request_usage_reconciliation import PROVIDER_TOKEN_FIELDS, usage_snapshot_sha256
 
 
 TASK_LOOP_SCHEMA = "vrcforge.agent_task_loop.v2"
@@ -151,7 +152,7 @@ def _bounded_provider_usage(value: Any) -> dict[str, Any]:
     result: dict[str, Any] = {}
     if value.get("exact") is True:
         result["exact"] = True
-    for key in ("inputTokens", "outputTokens", "totalTokens", "cacheReadTokens", "cacheWriteTokens"):
+    for key in PROVIDER_TOKEN_FIELDS:
         item = value.get(key)
         if isinstance(item, int) and not isinstance(item, bool) and item >= 0:
             result[key] = item
@@ -191,7 +192,7 @@ def merge_provider_usage(
         return latest
     if not latest:
         return {
-            **{key: previous[key] for key in ("inputTokens", "outputTokens", "totalTokens", "cacheReadTokens", "cacheWriteTokens") if key in previous},
+            **{key: previous[key] for key in PROVIDER_TOKEN_FIELDS if key in previous},
             "exact": False,
             "unavailableReason": "provider_usage_missing",
             **({"cacheUsageComplete": False, "cacheUsageRequestCount": previous.get("cacheUsageRequestCount", 0)}
@@ -208,7 +209,7 @@ def merge_provider_usage(
             and latest.get("exact") is True
         ),
     }
-    for key in ("inputTokens", "outputTokens", "totalTokens", "cacheReadTokens", "cacheWriteTokens"):
+    for key in PROVIDER_TOKEN_FIELDS:
         if key in previous and key in latest:
             merged[key] = previous[key] + latest[key]
         elif key in previous and key != "cacheReadTokens":
@@ -240,16 +241,6 @@ def canonical_action_id(kind: str, tool: str, arguments: Any) -> str:
     payload = [_bounded_text(kind, 32), _bounded_text(tool, 160), _action_identity_arguments(arguments)]
     digest = hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
     return f"action_{digest[:24]}"
-
-
-def _property_assignment_id(kind, tool, arguments, outcome):
-    if kind == "write" and isinstance(arguments, Mapping) and outcome.get("status") in {"not_executed", "done"}:
-        assignment = property_assignment(tool, arguments)
-        if assignment is not None:
-            # Retain identity across an approval resume without copying the
-            # property's potentially large value into every task snapshot.
-            return canonical_action_id(kind, "component_property", assignment)
-    return ""
 
 
 def native_call_action_id(turn_id: str, call_id: str) -> str:
@@ -496,6 +487,8 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         *OPERATION_PROGRESS_FIELDS,
         "what", "why", "next",
         "coreActionBinding",
+        "importProgress",
+        "invocationWindow",
         "coreReadyBinding",
         "questionId",
         "reason",
@@ -522,6 +515,7 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         "recovery",
         "mutationStarted",
         "mutationMayHaveStarted",
+        "temporaryCleanupRequired",
         "triggered",
         "dispatchState",
         "resultVerification",
@@ -679,11 +673,41 @@ def reportable_pre_mutation_write_failure(*values: Any) -> bool:
     )
 
 
-def desktop_preflight_rejected(tool: str, outcome: Mapping[str, Any]) -> bool:
-    error = outcome.get("error")
-    return (tool == "vrcforge_agent_desktop_action" and isinstance(error, Mapping)
-            and error.get("code") == "desktop_preflight_rejected" and error.get("retryable") is True
-            and outcome.get("status") in {"failed", "not_executed"} and outcome.get("mutationStarted") is False)
+def rejected_write_proposal(outcome: Mapping[str, Any]) -> bool:
+    """No execution to reconcile. A declared acceptance condition still applies."""
+    return outcome.get("status") == "not_executed" and reportable_pre_mutation_write_failure(outcome)
+
+
+def settled_action_keys(plan: Any) -> frozenset[tuple[str, str]]:
+    """Bind historical receipts to the completed task, never just a tool name."""
+    if not isinstance(plan, dict) or plan.get("nextStep") != "done":
+        return frozenset()
+    task = plan.get("task")
+    if not isinstance(task, dict) or task.get("status") != "completed" or not isinstance(task.get("actions"), list):
+        return frozenset()
+    return frozenset(
+        (action["kind"], action["actionId"])
+        for action in task["actions"]
+        if isinstance(action, dict) and isinstance(action.get("actionId"), str) and action["actionId"]
+        and action.get("kind") in ("skill", "write")
+        and action.get("status") in ("completed", "superseded", "failed")
+        and (action.get("status") == "completed" or not action.get("writeTransaction"))
+    )
+
+
+def settled_failure(kind, receipt, settled):
+    if kind not in ("skill", "write") or not isinstance(receipt, dict):
+        return False
+    key = receipt.get("taskActionId") if kind == "write" else None
+    if (kind, str(key or receipt.get("actionId") or "")) not in settled:
+        return False
+    outcome = receipt.get("outcome") if isinstance(receipt.get("outcome"), dict) else {}
+    if classify_runtime_step_failure(receipt) in {"permission_denied", "cancelled"}:
+        return False
+    if kind == "write":
+        return ((outcome.get("status") == "not_executed" and reportable_pre_mutation_write_failure(receipt))
+                or (receipt.get("status") == "failed" and AgentTaskLoop._finished_without_commit(receipt)))
+    return (outcome.get("status") or receipt.get("status")) in ("failed", "not_executed")
 
 
 def _bounded_action(value: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -722,9 +746,7 @@ def _bounded_action(value: Mapping[str, Any]) -> dict[str, Any] | None:
         result["continuedBy"] = _bounded_text(value["continuedBy"], 80)
     if value.get("preProvider") is True:
         result["preProvider"] = True
-    if value.get("_nativeReadObservation") is True:
-        result["_nativeReadObservation"] = True
-    for key in ("_readSemanticId", "_readReceiptId", "_propertyAssignmentId"):
+    for key in ("_readSemanticId", "_readReceiptId"):
         if identifier := _bounded_text(value.get(key), 180):
             result[key] = identifier
     if isinstance(value.get("_conversationFollowup"), Mapping):
@@ -890,6 +912,36 @@ def _bounded_skill_context(value: Any) -> dict[str, Any]:
     }
 
 
+def _invocation_window(raw_result):
+    # The capture owner attaches only windows opened during this dispatch.
+    # This establishes a visible window, never a plugin's durable effects.
+    receipt = pending_execution_receipt(raw_result)
+    if not receipt or receipt.get("triggered") is not True or receipt.get("checkpointRecoveryRequired") is not False:
+        return
+    opened = receipt.get("newUnityWindows")
+    if not isinstance(opened, Mapping) or type(opened.get("processId")) is not int or opened["processId"] <= 0:
+        return
+    for window in opened.get("windows") or ():
+        if not isinstance(window, Mapping) or window.get("captureStatus") != "captured":
+            continue
+        handle = window.get("windowHandle")
+        if (type(handle) is int and handle > 0 and window.get("processId", opened["processId"]) == opened["processId"]
+                and any(isinstance(item, Mapping) and item.get("type") == "image" and item.get("data")
+                        and isinstance(capture := item.get("windowCapture"), Mapping)
+                        and capture.get("windowHandle") == handle
+                        and capture.get("processId", opened["processId"]) == opened["processId"]
+                        for item in receipt.get("content") or ())):
+            return {"processId": opened["processId"], "windowHandle": handle, "menuItemPath": receipt.get("menuItemPath")}
+
+
+def _record_menu_window(action):
+    if action["tool"] != "vrcforge_execute_unity_editor_menu" or action["status"] not in {"pending", "running"}:
+        return
+    window = action["outcome"].get("invocationWindow")
+    if window and window.get("menuItemPath") and window["menuItemPath"] == action.get("target", {}).get("menuItemPath"):
+        action["status"] = "completed"
+
+
 def apply_declared_verification(
     tool: str,
     raw_result: Any,
@@ -901,6 +953,10 @@ def apply_declared_verification(
     """Apply a Runtime-owned postcondition profile, if one was declared."""
 
     bounded = _bounded_outcome(outcome)
+    if tool == "vrcforge_execute_unity_editor_menu":
+        bounded.pop("invocationWindow", None)
+        if bounded.get("status") == "pending" and (window := _invocation_window(raw_result)):
+            bounded["invocationWindow"] = window
     if tool == "vrcforge_import_outfit_package" and bounded.get("status") in {"failed", "partial", "unknown", "not_executed"}:
         if poll := interrupted_import_poll(raw_result, write_project):
             bounded.update(status="pending", nextAction=poll, jobId=poll["arguments"]["jobId"],
@@ -1085,15 +1141,12 @@ def approval_task_context(
             else None
         ),
         "toolCallsUsed": max(0, int(seed.get("toolCallsUsed") or 0)),
-        "providerRequestCount": max(
-            0,
-            min(int(seed.get("providerRequestCount") or 0), 100),
-        ),
+        "providerRequestCount": max(0, int(seed.get("providerRequestCount") or 0)),
         "providerUsage": _bounded_provider_usage(seed.get("providerUsage")),
         "providerUsageSnapshotSha256": _bounded_snapshot_digest(
             seed.get("providerUsageSnapshotSha256")
         ),
-        "modelTurnsUsed": max(0, min(int(seed.get("modelTurnsUsed") or 0), 4096)),
+        "modelTurnsUsed": max(0, int(seed.get("modelTurnsUsed") or 0)),
         "budgetPolicy": {
             "maxModelTurns": freeze_agent_budget_policy(seed.get("budgetPolicy")).max_model_turns,
             "normalToolCallLimit": None,
@@ -1543,6 +1596,15 @@ def _shell_exit_receipt(event: Mapping[str, Any]) -> dict[str, Any]:
     return receipt
 
 
+def stopped_shell_receipt(event: Mapping[str, Any]) -> dict[str, Any]:
+    """Record the terminal fact without constructing a new planner turn."""
+    completion = event.get("taskCompletion")
+    if isinstance(completion, Mapping):
+        return {"status": _approval_action_status(completion), "outcome": completion["outcome"],
+                "executionId": event["executionId"], "result": event["result"]}
+    return _shell_exit_receipt(event)
+
+
 def prepare_shell_task_continuation(
     seed: Mapping[str, Any] | None,
     event: Mapping[str, Any] | None,
@@ -1554,41 +1616,34 @@ def prepare_shell_task_continuation(
     requested_arguments = seed.get("requestedArguments")
     if not isinstance(requested_arguments, Mapping):
         return None
-    context = approval_task_context(
-        seed,
-        tool="shell",
-        arguments=dict(requested_arguments),
-    )
-    if context is None:
-        return None
-    raw_result = _shell_exit_receipt(event)
-    success = raw_result["ok"]
-    outcome = normalize_agent_tool_result(
-        raw_result,
-        fallback_summary=(
-            "The background Shell action finished successfully."
-            if success
-            else "The background Shell action did not finish successfully."
-        ),
-        write=False,
-    )
-    completion = approval_completion(context, raw_result=raw_result, outcome=outcome)
-    if completion is None:
-        return None
     shell_session_id = _bounded_text(event.get("shellSessionId"), 100)
-    execution_status = "applied" if success else "failed"
+    context = seed if seed.get("schema") == TASK_APPROVAL_CONTEXT_SCHEMA else approval_task_context(
+        seed, tool="shell", arguments=dict(requested_arguments),
+    )
+    if context is None or context.get("kind") != "shell":
+        return None
+    completion = event.get("taskCompletion")
+    if isinstance(completion, Mapping):
+        raw_result = dict(event["result"])
+        execution = {
+            "status": raw_result["status"], "result": raw_result, "taskCompletion": completion,
+            "outcome": completion["outcome"], "executionId": event["executionId"],
+        }
+    else:
+        raw_result = _shell_exit_receipt(event)
+        success = raw_result["ok"]
+        outcome = normalize_agent_tool_result(
+            raw_result,
+            fallback_summary=("The background Shell action finished successfully." if success
+                              else "The background Shell action did not finish successfully."),
+            write=False,
+        )
+        completion = approval_completion(context, raw_result=raw_result, outcome=outcome)
+        execution = {"status": "applied" if success else "failed", "result": raw_result, "taskCompletion": completion}
     prepared = prepare_approval_task_continuation(
-        {
-            "id": shell_session_id,
-            "agentName": seed.get("agentName"),
-            "arguments": dict(requested_arguments),
-            "taskContext": context,
-        },
-        {
-            "status": execution_status,
-            "result": raw_result,
-            "taskCompletion": completion,
-        },
+        {"id": raw_result.get("approvalId") or shell_session_id, "agentName": seed.get("agentName"),
+         "arguments": dict(requested_arguments), "taskContext": context},
+        execution,
     )
     if prepared is None:
         return None
@@ -1599,6 +1654,7 @@ def prepare_shell_task_continuation(
         _status(event.get("status")) == "finished"
         and type(event.get("exitCode")) is int
         and event["exitCode"] != 0
+        and raw_result.get("commitState") != "unknown"
         and event.get("timedOut") is not True
         and event.get("cancelled") is not True
         and event.get("terminationFailed") is not True
@@ -1781,12 +1837,9 @@ class AgentTaskLoop:
             self.objective,
         )
         self.tool_calls_used = max(0, int(self.tool_calls_used or 0))
-        self.provider_request_count = max(
-            0,
-            min(int(self.provider_request_count or 0), 100),
-        )
+        self.provider_request_count = max(0, int(self.provider_request_count or 0))
         self.provider_usage = _bounded_provider_usage(self.provider_usage)
-        self.model_turns_used = max(0, min(int(self.model_turns_used or 0), 4096))
+        self.model_turns_used = max(0, int(self.model_turns_used or 0))
         self.exposure_layer = (
             "execution" if _status(self.exposure_layer) == "execution" else "planning"
         )
@@ -1818,12 +1871,9 @@ class AgentTaskLoop:
                 else None
             ),
             tool_calls_used=max(0, int(context.get("toolCallsUsed") or 0)),
-            provider_request_count=max(
-                0,
-                min(int(context.get("providerRequestCount") or 0), 100),
-            ),
+            provider_request_count=max(0, int(context.get("providerRequestCount") or 0)),
             provider_usage=_bounded_provider_usage(context.get("providerUsage")),
-            model_turns_used=max(0, min(int(context.get("modelTurnsUsed") or 0), 4096)),
+            model_turns_used=max(0, int(context.get("modelTurnsUsed") or 0)),
             budget_policy=freeze_agent_budget_policy(context.get("budgetPolicy")),
             exposure_layer=str(context.get("exposureLayer") or "execution"),
             plan_mode=context.get("planMode") is True,
@@ -1870,6 +1920,7 @@ class AgentTaskLoop:
             ),
             **({"target": current_target} if current_target else {}),
         }
+        _record_menu_window(current_seed)
         if (current_seed["status"] == "running" and isinstance(completion_outcome, Mapping)
                 and completion_outcome.get("jobId")):
             current_seed["runtimeStatus"] = "polling"
@@ -1885,11 +1936,10 @@ class AgentTaskLoop:
         )
         if transaction is not None:
             current_seed["writeTransaction"] = transaction
-        if assignment_id := _property_assignment_id(current_seed["kind"], current_seed["tool"],
-                                                   context.get("requestedArguments"), current_seed["outcome"]):
-            current_seed["_propertyAssignmentId"] = assignment_id
         current = _bounded_action(current_seed)
         if current is not None:
+            if current["tool"] in {import_receipts.IMPORT, import_receipts.REFRESH}:
+                import_receipts.observe_import(self._actions.values(), current, _mapping_views(execution))
             self._actions[current["actionId"]] = current
             self._bind_opened_core_process(current)
             if (
@@ -1933,14 +1983,7 @@ class AgentTaskLoop:
         effective_arguments = _action_identity_arguments(requested_arguments or {})
         effective_provider_request_count = max(
             0,
-            min(
-                int(
-                    self.provider_request_count
-                    if provider_request_count is None
-                    else provider_request_count
-                ),
-                100,
-            ),
+            int(self.provider_request_count if provider_request_count is None else provider_request_count),
         )
         effective_provider_usage = _bounded_provider_usage(
             self.provider_usage if provider_usage is None else provider_usage
@@ -1972,7 +2015,7 @@ class AgentTaskLoop:
             "providerRequestCount": effective_provider_request_count,
             "providerUsage": effective_provider_usage,
             "providerUsageSnapshotSha256": effective_snapshot,
-            "modelTurnsUsed": max(0, min(int(self.model_turns_used or 0), 4096)),
+            "modelTurnsUsed": max(0, int(self.model_turns_used or 0)),
             "budgetPolicy": {
                 "maxModelTurns": self.budget_policy.max_model_turns,
                 "normalToolCallLimit": None,
@@ -2033,6 +2076,50 @@ class AgentTaskLoop:
         )
         return observations
 
+    @staticmethod
+    def _requires_execution_resolution(action):
+        outcome = action.get("outcome") or {}
+        return (action.get("writeTransaction") or action.get("completionReadActionId")
+                or outcome.get("status") in {"denied", "rollback_failed"}
+                or outcome.get("mutationStarted") is True or outcome.get("requestMayHaveCommitted") is True
+                or outcome.get("checkpointRecoveryRequired") is True)
+
+    def _read_corrections(self, tool, action_id, correction_id, target, identity, reader_target, import_job):
+        # Match before verification so a retry uses the original verifier.
+        # Do not transfer the requirement until the result is confirmed.
+        for key, prior in self._actions.items():
+            if (key == action_id or prior.get("status") != "failed" or prior.get("kind") != "skill"
+                    or prior.get("tool") != tool):
+                continue
+            if self._requires_execution_resolution(prior) and not (
+                identity and prior.get("_readSemanticId") == identity[0]
+                and import_receipts.corrected_import_read(prior, import_job)
+            ):
+                continue
+            outcome = prior.get("outcome") or {}
+            if reader_target is not None:
+                if self._result_reader_targets.get(key) == reader_target:
+                    yield key
+                continue
+            if identity or prior.get("_readSemanticId"):
+                # A shared path (or two empty targets) cannot establish the
+                # identity of a native read. Only exploratory lookups may move.
+                if identity and prior.get("_readSemanticId") == identity[0] and prior.get("_readReceiptId") != identity[1]:
+                    yield key
+                elif key == correction_id and not self.action_blocks_completion(key):
+                    yield key
+                continue
+            if key == correction_id:
+                # A corrected exploratory lookup may change paths. It cannot
+                # redirect a required target or dismiss a verification failure.
+                if (prior.get("target") or {}) == target or not self.action_blocks_completion(key):
+                    yield key
+            elif tool == "vrcforge_load_internal_tool_block" and (
+                (outcome.get("error") or {}).get("code") or outcome.get("errorCode")
+            ) in {"internal_tool_selection_invalid", "internal_tool_block_selector_invalid"}:
+                # A rejected discovery request has no execution obligation.
+                yield key
+
     def record_action(
         self,
         *,
@@ -2044,7 +2131,6 @@ class AgentTaskLoop:
         action_id: str = "",
         correction_for_action_id: str = "",
         pre_provider: bool = False,
-        native_read_observation: bool = False,
         native_read_identity: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         action_id = _bounded_text(action_id, 80) or canonical_action_id(kind, tool, arguments)
@@ -2052,26 +2138,13 @@ class AgentTaskLoop:
         if reader_target is not None:
             self._result_reader_targets[action_id] = reader_target
         correction_id = _bounded_text(correction_for_action_id, 80)
-        accepted_correction_id = ""
-        if correction_id and correction_id != action_id:
-            previous_branch = self._actions.get(correction_id)
-            if (
-                previous_branch is not None
-                and _status(previous_branch.get("status"))
-                in {"failed", "needs_user_action"}
-                and _bounded_text(previous_branch.get("kind"), 32)
-                == _bounded_text(kind, 32)
-                and _bounded_text(previous_branch.get("tool"), 160)
-                == _bounded_text(tool, 160)
-            ):
-                accepted_correction_id = correction_id
-                previous_branch["status"] = "superseded"
-                previous_branch["supersededBy"] = action_id
-                for requirement in self._requirements.values():
-                    if requirement.get("actionId") == correction_id:
-                        requirement["actionId"] = action_id
-                        if requirement.get("target"):
-                            requirement["target"] = action_target(arguments)
+        target = action_target(arguments)
+        import_job = None
+        if kind == "skill" and tool == import_receipts.STATUS:
+            import_job = import_receipts.completed_import_read(arguments, _mapping_views(raw_result))
+        correction_candidates = list(self._read_corrections(
+            tool, action_id, correction_id, target, native_read_identity, reader_target, import_job,
+        )) if kind == "skill" else []
         requirement_profile = next(
             (
                 _bounded_text(requirement.get("verificationProfile"), 80)
@@ -2080,6 +2153,8 @@ class AgentTaskLoop:
                     (
                         not _bounded_text(requirement.get("actionId"), 80)
                         or _bounded_text(requirement.get("actionId"), 80) == action_id
+                        or native_read_identity and requirement.get("actionId") == native_read_identity[0]
+                        or requirement.get("actionId") in correction_candidates
                     )
                     and _bounded_text(requirement.get("kind"), 32) == _bounded_text(kind, 32)
                     and _bounded_text(requirement.get("tool"), 160) == _bounded_text(tool, 160)
@@ -2147,9 +2222,6 @@ class AgentTaskLoop:
         }
         if native_read_identity:
             record["_readSemanticId"], record["_readReceiptId"] = native_read_identity
-        if assignment_id := _property_assignment_id(kind, tool, arguments, effective):
-            record["_propertyAssignmentId"] = assignment_id
-        target = action_target(arguments)
         if isinstance(arguments, Mapping) and type(effective.get("hasMore")) is bool:
             for key in ("source", "uri", "sourceId", "resourceUri", "query", "textSearch"):
                 if key in arguments:
@@ -2168,8 +2240,6 @@ class AgentTaskLoop:
             record["writeTransaction"] = transaction
         if pre_provider:
             record["preProvider"] = True
-        if native_read_observation:
-            record["_nativeReadObservation"] = True
         if running_state:
             record["runtimeStatus"] = running_state
         if outcome_status in {"ok", "done"} and is_shell_process_observation(tool, arguments):
@@ -2270,6 +2340,10 @@ class AgentTaskLoop:
                     and normcase(normpath(receipt["projectPath"])) == normcase(normpath(str(arguments.get("projectPath") or "")))
                     and (receipt.get("installedAt") or "") == (arguments.get("installedAt") or "")):
                 self._record_core_readiness(record, receipt)
+        _record_menu_window(record)
+        if import_job or tool in {import_receipts.IMPORT, import_receipts.REFRESH}:
+            views = () if import_job else _mapping_views(raw_result)
+            import_receipts.observe_import(self._actions.values(), record, views, import_job)
         self._actions[action_id] = record
         self._latest_action_id = action_id
         page = self._remember_pagination_receipt(action_id, raw_result, effective) if kind == "skill" else None
@@ -2303,62 +2377,19 @@ class AgentTaskLoop:
                 page["sourceKey"] = continuation_source_key
             elif reader_target is not None or isinstance(page.get("nextRequest"), Mapping):
                 page["sourceKey"] = f"page:{action_id}"
-        corrected_ids = [accepted_correction_id] if accepted_correction_id else []
-        if native_read_identity and not accepted_correction_id and lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
-            semantic_id, receipt_id = native_read_identity
-            previous_ids = [
-                previous_id for previous_id, previous_branch in self._actions.items()
-                if previous_branch.get("status") == "failed"
-                and previous_branch.get("_readSemanticId") == semantic_id
-                and previous_branch.get("_readReceiptId") != receipt_id
-            ]
-            if len(previous_ids) == 1:
-                previous_id = previous_ids[0]
+        corrected_ids = []
+        if lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
+            for previous_id in correction_candidates:
                 self._actions[previous_id].update(status="superseded", supersededBy=action_id)
                 corrected_ids.append(previous_id)
                 for requirement in self._requirements.values():
                     if requirement.get("actionId") == previous_id:
                         requirement["actionId"] = action_id
-        if tool == "vrcforge_load_internal_tool_block" and lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
-            # A rejected discovery request has no execution obligation. The
-            # model may replace its requested tool set rather than repeat it.
-            # Keep the failed receipt, but bind only loader admission failures
-            # to the successful discovery in this task. Real tool failures and
-            # pending approvals retain their existing completion obligations.
-            for previous_id, previous_branch in self._actions.items():
-                previous_outcome = previous_branch.get("outcome") or {}
-                previous_error = previous_outcome.get("error") or {}
-                if (
-                    previous_id != action_id
-                    and previous_branch.get("tool") == tool
-                    and previous_branch.get("status") == "failed"
-                    and (previous_error.get("code") or previous_outcome.get("errorCode"))
-                    in {"internal_tool_selection_invalid", "internal_tool_block_selector_invalid"}
-                ):
-                    previous_branch["status"] = "superseded"
-                    previous_branch["supersededBy"] = action_id
-                    corrected_ids.append(previous_id)
-                    for requirement in self._requirements.values():
-                        if requirement.get("actionId") == previous_id:
-                            requirement["actionId"] = action_id
-        if reader_target is not None and lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
-            for previous_id, previous_branch in self._actions.items():
-                if (
-                    previous_id != action_id
-                    and previous_branch.get("status") == "failed"
-                    and self._result_reader_targets.get(previous_id) == reader_target
-                ):
-                    previous_branch["status"] = "superseded"
-                    previous_branch["supersededBy"] = action_id
-                    corrected_ids.append(previous_id)
-                    for requirement in self._requirements.values():
-                        if requirement.get("actionId") == previous_id:
-                            requirement["actionId"] = action_id
         if tool == "vrcforge_capture_multi_screenshot" and lifecycle == "completed":
             self._remember_managed_visual_capture(action_id)
         result = dict(record)
-        if accepted_correction_id:
-            result["correctedActionId"] = accepted_correction_id
+        if correction_id in corrected_ids:
+            result["correctedActionId"] = correction_id
         if corrected_ids:
             result["correctedActionIds"] = corrected_ids
         return result
@@ -2489,17 +2520,11 @@ class AgentTaskLoop:
                 "message": "Instruction scope exited; existing task evidence and permissions remain unchanged. This does not verify completion."}
 
     def planner_projection(self) -> dict[str, Any]:
-        actions = []
-        for item in self._actions.values():
-            projected = dict(item)
-            projected.pop("_nativeReadObservation", None)
-            projected.pop("_propertyAssignmentId", None)
-            actions.append(projected)
         return {
             "schema": TASK_LOOP_SCHEMA,
             "taskId": self.task_id,
             "objective": _bounded_text(self.objective, None),
-            "actions": actions,
+            "actions": [dict(item) for item in self._actions.values()],
             "requirements": [dict(item) for item in self._requirements.values()],
             "skillPolicy": dict(self._skill_policy),
             "skillContext": dict(self._skill_context) or {"status": "inactive"},
@@ -2547,39 +2572,54 @@ class AgentTaskLoop:
             and (
                 not required_action_id
                 or str(action.get("actionId") or "") == required_action_id
+                or action.get("_readSemanticId") == required_action_id
             )
             for action in candidates
         )
 
+    def has_unmet_requirements(self) -> bool:
+        return any(not self._requirement_matched(item) for item in self._requirements.values())
+
+    @staticmethod
+    def _finished_without_commit(action):
+        outcome = action.get("outcome") or {}
+        return (action["status"] == "failed" and outcome.get("status") == "failed"
+                and outcome.get("committed") is False and not action.get("writeTransaction")
+                and not outcome.get("checkpointRecoveryRequired") and not outcome.get("requestMayHaveCommitted")
+                and not outcome.get("temporaryCleanupRequired"))
+
+    def pending_receipts(self) -> list[dict[str, Any]]:
+        """Keep live operation identities for the existing poll and reconciliation paths."""
+        receipts = []
+        for action in self._actions.values():
+            status, outcome = action["status"], action["outcome"]
+            if status == "running":
+                receipts.append(dict(action))
+            elif action["kind"] == "write" or self._requires_execution_resolution(action):
+                if status in {"pending", "unknown", "partial", "rollback_failed"} or (
+                    status == "failed" and outcome.get("status") != "denied"
+                    and self._requires_execution_resolution(action) and not self._finished_without_commit(action)
+                ):
+                    receipts.append(dict(action))
+            elif status == "pending" and outcome.get("persistenceState") == "unknown" and outcome.get("safeToRetry") is False:
+                receipts.append(dict(action))
+        return receipts
+
+    def resume_pending_task(self, task: Mapping[str, Any]) -> None:
+        # Only completion evidence crosses this boundary. Approval, permission,
+        # budget and Stop ownership remain with the current invocation.
+        for item in task.get("receipts", ()):
+            if action := _bounded_action(item):
+                self._actions[action["actionId"]] = action
+        for item in task.get("obligations", ()):
+            self.require_action(kind=item["kind"], tool=item["tool"], action_id=item.get("actionId", ""),
+                                verification_profile=item.get("verificationProfile", ""),
+                                inherited=True, generation=item.get("generation", 0), target=item.get("target"))
+
     def pending_obligations(self) -> list[dict[str, Any]]:
-        """Unmet task obligations to constrain the next turn's completion gate.
-
-        Exports this turn's own unmet requirements and completion-blocking
-        failed actions, plus still-unmet inherited obligations with their
-        generation bumped for observation. Keep the structured
-        target while dropping the exact actionId so corrected values may satisfy
-        the obligation, but a write to a different target cannot.
-        """
-        obligations: list[dict[str, Any]] = []
-        seen: set[tuple[str, str, str]] = set()
-
-        def emit(kind: str, tool: str, profile: str, generation: int, target: Any) -> None:
-            kind = _bounded_text(kind, 32)
-            tool = _bounded_text(tool, 160)
-            identity = (kind, tool, _canonical_json(target or {}))
-            if not kind or not tool or identity in seen:
-                return
-            seen.add(identity)
-            obligations.append(
-                {
-                    "kind": kind,
-                    "tool": tool,
-                    "verificationProfile": _bounded_text(profile, 80),
-                    "generation": generation,
-                    **({"target": copy.deepcopy(target)} if target else {}),
-                }
-            )
-
+        """Carry unmet requirements with their original identity, without replaying history."""
+        obligations = []
+        required_ids = set()
         for requirement in self._requirements.values():
             if self._requirement_matched(requirement):
                 continue
@@ -2595,22 +2635,32 @@ class AgentTaskLoop:
                 str(requirement.get("requirementId") or "")
             )
             generation = 0 if inherited_generation is None else inherited_generation + 1
-            emit(
-                str(requirement.get("kind") or ""),
-                str(requirement.get("tool") or ""),
-                str(requirement.get("verificationProfile") or ""),
-                generation,
-                requirement.get("target"),
-            )
+            action_id = requirement.get("actionId")
+            action = self._actions.get(action_id, {})
+            if action_id:
+                required_ids.add(action_id)
+            obligations.append({
+                "kind": requirement["kind"], "tool": requirement["tool"],
+                "verificationProfile": requirement.get("verificationProfile", ""),
+                "generation": generation,
+                **({"actionId": action.get("_readSemanticId") or action_id} if action_id else {}),
+                **({"target": copy.deepcopy(requirement["target"])} if requirement.get("target") else {}),
+            })
         for action_id, action in self._actions.items():
-            if desktop_preflight_rejected(str(action.get("tool") or ""), action.get("outcome") or {}):
+            outcome = action["outcome"]
+            if outcome.get("status") == "awaiting_approval" and outcome.get("approvalId"):
                 continue
-            if (
-                (_status(action.get("status")) == "failed"
-                 or (_status(action.get("status")) == "needs_user_action" and action.get("kind") == "write"))
-                and self.action_blocks_completion(action_id)
-            ):
-                emit(str(action.get("kind") or ""), str(action.get("tool") or ""), "", 0, action.get("target"))
+            if action_id in required_ids or not (
+                action["status"] == "failed" or action["status"] == "needs_user_action" and action["kind"] == "write"
+            ) or not self.action_blocks_completion(action_id):
+                continue
+            target = action.get("target")
+            obligations.append({
+                "kind": action["kind"], "tool": action["tool"], "verificationProfile": "", "generation": 0,
+                **({"target": copy.deepcopy(target)} if target else {}),
+                **({"actionId": action.get("_readSemanticId") or action_id}
+                   if not target or action.get("_readSemanticId") or self._requires_execution_resolution(action) else {}),
+            })
         return obligations
 
     def historical_steps(self) -> list[dict[str, Any]]:
@@ -2642,8 +2692,9 @@ class AgentTaskLoop:
     def snapshot(self, status_override: str = "") -> dict[str, Any]:
         statuses = {
             str(item.get("status") or "")
-            for item in self._actions.values()
+            for action_id, item in self._actions.items()
             if _status(item.get("status")) != "superseded"
+            and (item.get("status") != "failed" or self.action_blocks_completion(action_id))
         }
         if "cancelled" in statuses:
             status = "cancelled"
@@ -2653,7 +2704,7 @@ class AgentTaskLoop:
             status = "running"
         elif "failed" in statuses:
             status = "failed"
-        elif self._actions and statuses == {"completed"}:
+        elif statuses == {"completed"} and not self.has_unmet_requirements():
             status = "completed"
         else:
             status = "planning"
@@ -2687,49 +2738,28 @@ class AgentTaskLoop:
         return None
 
     def action_blocks_completion(self, action_id: str) -> bool:
-        """Keep obligations authoritative while retaining failed native observations."""
+        """A failed observation is history unless it blocks an actual obligation."""
         action = self._actions.get(action_id)
         if action is None:
             return True
         status = _status(action.get("status"))
         if status in {"completed", "superseded"}:
             return False
-        if status != "failed" or action.get("writeTransaction"):
+        if status != "failed":
+            return True
+        finished_without_commit = self._finished_without_commit(action)
+        if not finished_without_commit and self._requires_execution_resolution(action):
             return True
         outcome = action.get("outcome") or {}
         error = outcome.get("error") or {}
-        optional_read = action.get("kind") == "skill" and action.get("_nativeReadObservation") is True
-        desktop_rejected = desktop_preflight_rejected(str(action.get("tool") or ""), outcome)
         shell_rejected_before_dispatch = (
             action.get("kind") == "shell" and error.get("code") in SHELL_PREFLIGHT_REJECTION_CODES
         )
         if action.get("kind") == "write":
-            if outcome.get("status") != "not_executed" or not reportable_pre_mutation_write_failure(outcome):
+            if not finished_without_commit and not rejected_write_proposal(outcome):
                 return True
-            # A rejected proposal is still useful as the current error until
-            # another route produces a verified write at the affected target.
-            # Keep the rejection in history. It never becomes success evidence.
-            assignment = action.get("_propertyAssignmentId")
-            if not assignment:
-                return True
-            for later in reversed(self._actions.values()):
-                if later is action:
-                    return True
-                if later.get("kind") != "write" or not self._action_completion_confirmed(later):
-                    continue
-                if (later.get("_propertyAssignmentId") == assignment
-                        and (later["outcome"].get("verification") or {}).get("state") == "passed"):
-                    break
-            else:
-                return True
-        elif not (optional_read or shell_rejected_before_dispatch or desktop_rejected):
+        elif action.get("kind") != "skill" and not shell_rejected_before_dispatch:
             return True
-        if desktop_rejected:
-            for later in reversed(self._actions.values()):
-                if later is action:
-                    return True
-                if self._action_completion_confirmed(later):
-                    break
         verification = outcome.get("verification") or {}
         if _status(verification.get("state")) not in {"", "not_required", "passed"}:
             return True
@@ -2738,28 +2768,19 @@ class AgentTaskLoop:
             return True
         if _status(error.get("type")) == "verification":
             return True
-        # A failed measurement supplies no verification. A default profile
-        # alone cannot create a requirement for an optional read.
-        if (not optional_read and not shell_rejected_before_dispatch
-                and _TOOL_DEFAULT_VERIFICATION_PROFILE.get(str(action.get("tool")), "canonical_tool_result") != "canonical_tool_result"):
-            return True
         for requirement in self._requirements.values():
-            required_id = str(requirement.get("actionId") or "")
+            required_id = requirement.get("actionId")
             if required_id:
                 if required_id == action_id:
                     return True
                 continue
-            def matches(candidate: Mapping[str, Any]) -> bool:
-                return (
-                    requirement.get("kind") == "action" and requirement.get("tool") == "*"
-                ) or (
-                    requirement.get("kind") == candidate.get("kind")
-                    and requirement.get("tool") == candidate.get("tool")
-                )
-            if matches(action) and not any(
-                item.get("status") == "completed" and matches(item)
-                for item in self._actions.values()
-            ):
+            if (requirement.get("kind"), requirement.get("tool")) not in {
+                ("action", "*"), (action.get("kind"), action.get("tool"))
+            }:
+                continue
+            if requirement.get("target") and requirement["target"] != action.get("target"):
+                continue
+            if not self._requirement_matched(requirement):
                 return True
         return False
 
@@ -2904,11 +2925,7 @@ class AgentTaskLoop:
             }
         return None
 
-    def gate_terminal(
-        self, plan: Mapping[str, Any], *, require_completion_claim: bool = False,
-        read_continuation_allowed: Callable[[str], bool] | None = None,
-    ) -> dict[str, Any]:
-        del require_completion_claim, read_continuation_allowed
+    def gate_terminal(self, plan: Mapping[str, Any]) -> dict[str, Any]:
         gated = dict(plan)
         next_step = _status(gated.get("nextStep"))
         if next_step in _TERMINAL_BYPASS_STEPS:
@@ -2969,9 +2986,9 @@ class AgentTaskLoop:
                             },
                             "completionGate": {"status": status, "reason": "write_readback_pending"},
                             "task": self.snapshot("paused")}
-                # A conversational final carries no verification claim. When
-                # judging a claim, outstanding writes count even if uncited.
-                if (isinstance(claim, Mapping) and claim.get("satisfied") is False and action.get("kind") == "write"):
+                # A reply without a success claim can report an uncertain
+                # write, but cannot establish its result.
+                if action.get("kind") == "write" and (not isinstance(claim, Mapping) or claim.get("satisfied") is not True):
                     reported_write = reported_write or action
                 if not isinstance(claim, Mapping) or claim.get("satisfied") is not True:
                     continue
@@ -3032,7 +3049,7 @@ class AgentTaskLoop:
             any(action.get("status") == "failed" for action in actions)
             and not self.completed_action_ids()
         )
-        if reports_failure or only_failed_evidence:
+        if reports_failure or only_failed_evidence or self.has_unmet_requirements():
             gated["task"] = self.snapshot("failed")
         else:
             gated["task"] = self.snapshot("completed" if actions else "")

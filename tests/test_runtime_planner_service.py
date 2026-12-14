@@ -196,10 +196,8 @@ def test_project_context_quotes_path_as_data():
     assert json.loads(line) == {"projectPath": path}
 
 
-@pytest.mark.parametrize("status, next_step, task_status", [
-    ("failed", "tool_failed", "failed"), ("ok", "done", "completed"),
-])
-def test_completion_prompt_separates_success_claim_from_honest_failure_reply(status, next_step, task_status):
+@pytest.mark.parametrize("status, task_status", [("failed", "failed"), ("ok", "completed")])
+def test_completion_prompt_separates_success_claim_from_honest_failure_reply(status, task_status):
     loop = AgentTaskLoop("继续诊断")
     action = loop.record_action(
         kind="skill", tool="vrcforge_list_directory", arguments={}, raw_result={"ok": status == "ok"},
@@ -214,7 +212,17 @@ def test_completion_prompt_separates_success_claim_from_honest_failure_reply(sta
     assert plan["completionClaim"] == claim
     result = loop.gate_terminal(plan)
     assert result["reply"] == reply
-    assert result["nextStep"] == next_step and result["task"]["status"] == task_status
+    assert result["nextStep"] == "done" and not result.get("continueLoop")
+    assert result["task"]["status"] == task_status
+    assert result["completionClaim"] == claim
+    assert result["task"]["actions"][0]["outcome"]["status"] == status
+    assert not loop.pending_obligations()
+    if status == "failed":
+        assert not loop.completed_action_ids() and "taskCompletion" not in result
+        loop.require_action(kind="skill", tool=action["tool"], arguments={})
+        blocked = loop.gate_terminal(plan)
+        assert blocked["nextStep"] == "tool_failed" and blocked["reply"] == reply
+        assert loop.pending_obligations()[0]["actionId"] == action["actionId"]
 
 
 def test_completion_prompt_stops_when_a_complete_canonical_read_answers_the_question() -> None:
@@ -1904,33 +1912,67 @@ def test_resumed_planner_preserves_superseded_failure_and_replacement_outcome(
         "errorCode": "internal_tool_block_selector_invalid",
         "summary": "The selected parent cannot be loaded.",
     }
-    original = loop.record_action(
-        kind="skill", tool="vrcforge_load_internal_tool_block",
-        arguments={"block": "diagnostics_build"}, raw_result={"ok": False},
-        outcome=failure,
-    )
+    tool = "vrcforge_load_internal_tool_block"
+    args = {"block": "diagnostics_build"}
+    requirement = loop.require_action(kind="skill", tool=tool, arguments=args)
+    original = loop.record_action(kind="skill", tool=tool, arguments=args,
+                                  raw_result={"ok": False}, outcome=failure)
+
+    def resume(task):
+        seed = task.approval_seed()
+        restored = AgentTaskLoop.from_approval_context(
+            {"objective": seed["objective"], "priorActions": seed["actions"],
+             "priorRequirements": seed["requirements"]}, {},
+        )
+        observations = restored.planner_observations()
+        prompt = legacy_prompt.build_llm_plan_prompt(
+            service().projection, "Continue reading the logs.", [], loop_state=observations,
+        )
+        return restored, observations, prompt
+
     replacement = loop.record_action(
-        kind="skill", tool="vrcforge_load_internal_tool_block",
-        arguments={"block": "diagnostics_build/compile_logs"},
+        kind="skill", tool=tool, arguments={"block": "diagnostics_build/compile_logs"},
         raw_result={"ok": replacement_status == "ok"},
         outcome={"status": "ok"} if replacement_status == "ok" else failure,
         correction_for_action_id=original["actionId"],
     )
-    seed = loop.approval_seed()
-    resumed = AgentTaskLoop.from_approval_context(
-        {"objective": seed["objective"], "priorActions": seed["actions"]}, {},
-    )
-    observations = resumed.planner_observations()
-    assert observations[0]["status"] == "superseded"
-    assert observations[0]["outcome"]["status"] == "failed"
-    prompt = legacy_prompt.build_llm_plan_prompt(service().projection,
-        "Continue reading the logs.", [], loop_state=observations,
-    )
-    assert "supersededBy=" + replacement["actionId"] in prompt
-    assert "correction_for_action_id=" + original["actionId"] not in prompt
-    replacement_hint = "correction_for_action_id=" + replacement["actionId"]
-    assert (replacement_hint in prompt) == (replacement_status == "failed")
+    resumed, observations, prompt = resume(loop)
     assert observations[1]["outcome"]["status"] == replacement_status
+    failed_ids = [original["actionId"]]
+    success = replacement
+    if replacement_status == "failed":
+        failed_ids.append(replacement["actionId"])
+        assert not replacement.get("correctedActionIds")
+        assert resumed.snapshot()["requirements"] == [requirement]
+        assert [step["actionId"] for step in observations] == failed_ids
+        for step in observations:
+            assert step["status"] == step["outcome"]["status"] == "failed"
+            assert "supersededBy" not in step
+        assert "correction_for_action_id=" + replacement["actionId"] in prompt
+        resumed.record_action(kind="skill", tool="vrcforge_health", arguments={},
+                              raw_result={"ok": True}, outcome={"status": "ok"})
+        assert resumed.gate_terminal({"nextStep": "done"})["nextStep"] == "tool_failed"
+        assert resumed.pending_obligations()[0]["actionId"] == original["actionId"]
+        success = resumed.record_action(
+            kind="skill", tool=tool, arguments={"tools": []}, raw_result={"ok": True},
+            outcome={"status": "ok"}, correction_for_action_id=replacement["actionId"],
+        )
+        resumed, observations, prompt = resume(resumed)
+
+    assert set(success["correctedActionIds"]) == set(failed_ids)
+    by_id = {step["actionId"]: step for step in observations}
+    for failed_id in failed_ids:
+        assert by_id[failed_id]["status"] == "superseded"
+        assert by_id[failed_id]["outcome"]["status"] == "failed"
+        assert by_id[failed_id]["supersededBy"] == success["actionId"]
+        assert "correction_for_action_id=" + failed_id not in prompt
+    assert by_id[success["actionId"]]["status"] == "completed"
+    assert by_id[success["actionId"]]["outcome"]["status"] == "ok"
+    assert "supersededBy=" + success["actionId"] in prompt
+    assert "correction_for_action_id=" + success["actionId"] not in prompt
+    assert resumed.snapshot()["requirements"][0]["actionId"] == success["actionId"]
+    assert not resumed.pending_obligations()
+    assert resumed.gate_terminal({"nextStep": "done"})["task"]["status"] == "completed"
 
 
 def test_unrelated_failed_tool_does_not_get_internal_selector_retry_hint() -> None:

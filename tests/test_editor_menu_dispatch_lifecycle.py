@@ -164,3 +164,25 @@ def test_dispatch_shape_cannot_bypass_an_asset_tools_required_fresh_readback(dis
     assert result["writeFailure"]["failureLayer"] == "fresh_readback", result
     assert "readback" in result["error"].lower()
     assert service._ports.checkpoint.active_apply_recoveries()
+
+
+def test_captured_dispatch_closes_only_the_window_action(dispatch_case):
+    _, _, args, receipts, *_ = dispatch_case
+    receipts[MENU].update(newUnityWindows={"processId": 42, "windows": [
+        {"windowHandle": 17, "captureStatus": "captured"}]},
+        content=[{"type": "image", "data": "YWJj", "windowCapture": {"windowHandle": 17}}])
+    result = _execute(dispatch_case, "internal")
+    assert result["status"] == result["outcome"]["status"] == "pending"
+    resumed = AgentTaskLoop.from_approval_context(result["approval"]["taskContext"], result["taskCompletion"])
+    assert not resumed.pending_receipts()
+    assert not resumed.completed_action_ids()  # no plugin business postcondition
+    resumed.require_action(kind="write", tool=MENU, arguments=args)
+    assert resumed.has_unmet_requirements()
+    for handle, process in ((17, 42), (18, 42), (17, 43)):
+        raw = deepcopy(receipts[MENU])
+        raw["content"][0]["windowCapture"].update(windowHandle=handle, processId=process)
+        loop = AgentTaskLoop("Inspect plugin")
+        row = loop.record_action(kind="write", tool=MENU, arguments=args, raw_result=raw,
+                                 outcome=result["outcome"])
+        assert loop.action_blocks_completion(row["actionId"]) == (handle != 17 or process != 42)
+        assert row["outcome"]["resultVerification"] == "pending"

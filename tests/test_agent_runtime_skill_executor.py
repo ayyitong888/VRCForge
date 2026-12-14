@@ -361,7 +361,6 @@ def test_runtime_redaction_preserves_pending_protocol_and_filters_host_and_secre
         "_mcp_status": "pending",
         "_mcp_job": {"id": "job-1", "status": "pending"},
         "_generalAllowedRoots": [r"C:\workspace"],
-        "_nativeReadObservation": True,
     }
 
     runtime = redact_runtime_tool_result(source)
@@ -377,7 +376,6 @@ def test_runtime_redaction_preserves_pending_protocol_and_filters_host_and_secre
     assert "_generalAllowedRoots" not in runtime
     assert runtime["_mcp_status"] == "pending"
     assert runtime["_mcp_job"]["status"] == "pending"
-    assert "_nativeReadObservation" not in runtime
     assert display["arguments"]["path"] == source["arguments"]["path"]
     assert source["arguments"]["path"] not in exported
 

@@ -86,6 +86,7 @@ def test_two_rejected_selectors_remain_corrected_after_approval_continuation():
 ])
 def test_successful_discovery_keeps_unrelated_or_pending_obligations(tool, code, status):
     loop = AgentTaskLoop("Inspect without concealing other failures")
+    loop.require_action(kind="skill", tool=tool, arguments={})
     failed = loop.record_action(kind="skill", tool=tool, arguments={}, raw_result={"ok": False},
         outcome={"status": status, "summary": "must remain", "error": {"code": code}})
     corrected = loop.record_action(kind="skill", tool=LOADER, arguments={"tools": []},
@@ -101,6 +102,7 @@ def test_successful_discovery_keeps_unrelated_or_pending_obligations(tool, code,
 @pytest.mark.parametrize("tool,status", [(LOADER, "failed"), ("vrcforge_read_asset", "ok")])
 def test_only_a_successful_loader_can_supersede_a_rejected_selector(tool, status):
     loop = AgentTaskLoop("Inspect after an incomplete correction")
+    loop.require_action(kind="skill", tool=LOADER, arguments={"block": "unity"})
     rejected = loop.record_action(kind="skill", tool=LOADER, arguments={"block": "unity"},
         raw_result={"ok": False}, outcome={"status": "failed", "summary": "unknown selector",
             "error": {"code": "internal_tool_block_selector_invalid"}})

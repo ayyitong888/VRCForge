@@ -284,12 +284,26 @@ def test_native_shell_stop_path_settles_call_without_resampling_and_allows_next_
             call("phase", "vrcforge_runtime_action", {"action": "enter_execution"}),
             call("shell-call", "vrcforge_runtime_action", {
                 "action": "shell",
-                "shell_command": "Get-ChildItem",
+                "shell_command": "Get-ChildItem", "shell_params": {"background": True},
             }),
             {"role": "assistant", "content": "The next turn can continue."},
         ],
     )
-    calls, task_seed = _start_background_shell(gateway, tmp_path, monkeypatch)
+    for name in ("Assets", "Packages", "ProjectSettings"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    calls = []
+
+    def launch(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "status": "running", "sessionId": "shell-async-1"}
+
+    monkeypatch.setattr(gateway.shell._sessions, "execute", launch)
+    first = gateway.turns.run_turn({
+        "message": "Run the background inspection.", "sessionId": "native-shell-session",
+        "clientTurnId": "native-shell-turn", "projectRoot": str(tmp_path), "maxAgenticTurns": 5,
+    })
+    assert first.get("shell", {}).get("status") == "running", first.get("plan")
+    assert calls[0]["completion_context"]["taskSeed"]["_nativeCallId"] == "shell-call"
     cancelled_owners: list[str] = []
     monkeypatch.setattr(
         gateway.shell,
@@ -304,8 +318,11 @@ def test_native_shell_stop_path_settles_call_without_resampling_and_allows_next_
     assert cancelled["cancelledShellSessionIds"] == ["shell-async-1"]
     assert cancelled_owners
     requests_before_completion = len(model.requests)
-    _finish_shell(gateway, task_seed, cancelled=True)
-    _finish_shell(gateway, task_seed, cancelled=True)
+    for _ in range(2):
+        calls[0]["on_finished"]({
+            **calls[0]["completion_context"], "shellSessionId": "shell-async-1",
+            "status": "finished", "exitCode": 0, "cancelled": True, "result": {"exitCode": 0},
+        })
 
     snapshot = next(iter(gateway._runtime_session_state._native_conversations.values()))
     assert not gateway._runtime_session_state._native_pending(snapshot)
@@ -316,6 +333,7 @@ def test_native_shell_stop_path_settles_call_without_resampling_and_allows_next_
         if item.get("role") == "tool" and item.get("tool_call_id") == "shell-call"
     ]
     assert len(shell_results) == 1
+    assert json.loads(shell_results[0]["content"])["cancelled"] is True
     assert "failed" in shell_results[0]["content"]
 
     next_turn = gateway.turns.run_turn(

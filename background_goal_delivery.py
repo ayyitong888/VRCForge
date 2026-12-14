@@ -15,8 +15,8 @@ from background_goal_runtime import (
     classify_provider_failure,
     classify_runtime_plan_outcome,
     classify_runtime_step_failure,
-    reported_read_action_ids,
 )
+from agent_task_loop import settled_action_keys, settled_failure
 
 
 class BackgroundGoalDeliveryError(RuntimeError):
@@ -359,7 +359,7 @@ class BackgroundGoalDeliveryCoordinator:
             next_step = str((payload.get("plan") or {}).get("nextStep") or "").strip().lower()
             plan_outcome, plan_label = classify_runtime_plan_outcome(payload.get("plan"))
             outcome, outcome_label = _runtime_failure_outcome(
-                payload, reported_reads=reported_read_action_ids(payload.get("plan")),
+                payload, settled=settled_action_keys(payload.get("plan")),
             )
 
             def persist_outcome() -> dict[str, Any]:
@@ -404,12 +404,12 @@ class BackgroundGoalDeliveryCoordinator:
                         delivery_id,
                         reason=outcome_label,
                     )
-                if outcome == "failed":
+                if outcome == "failed" or plan_outcome == "failed":
                     return self._goal.fail_agent_goal_delivery(
                         delivery_id,
                         "Background goal tool outcome was not successful.",
                         failure_class="tool_failed",
-                        failure_label=outcome_label,
+                        failure_label=outcome_label or plan_label,
                         retryable=False,
                         context_usage=usage,
                     )
@@ -946,7 +946,7 @@ def _find_question_id(value: Any, *, depth: int = 0) -> str:
 
 
 def _runtime_failure_outcome(
-    value: Any, *, depth: int = 0, reported_reads: frozenset[str] = frozenset(),
+    value: Any, *, depth: int = 0, settled: frozenset[tuple[str, str]] = frozenset(),
 ) -> tuple[str, str]:
     """Return a fail-closed durable outcome for bounded runtime result fields."""
 
@@ -976,16 +976,18 @@ def _runtime_failure_outcome(
         return "failed", "runtime_ok_false"
     for key in ("shell", "skill", "write", "result", "entrypoint", "response"):
         child = value.get(key)
-        if key == "skill" and isinstance(child, dict) and str(child.get("actionId") or "") in reported_reads:
+        if depth == 0 and settled_failure(key, child, settled):
             continue
-        outcome = _runtime_failure_outcome(child, depth=depth + 1, reported_reads=reported_reads)
+        if (depth == 0 and key == "result" and settled_failure("write", value.get("write"), settled)
+                and child is value["write"].get("result")):
+            continue
+        outcome = _runtime_failure_outcome(child, depth=depth + 1)
         if outcome[0]:
             return outcome
     for item in list(value.get("steps") or [])[:16]:
-        if (isinstance(item, dict) and item.get("kind") == "skill"
-                and str(item.get("actionId") or "") in reported_reads):
+        if isinstance(item, dict) and settled_failure(item.get("kind"), item, settled):
             continue
-        outcome = _runtime_failure_outcome(item, depth=depth + 1, reported_reads=reported_reads)
+        outcome = _runtime_failure_outcome(item, depth=depth + 1)
         if outcome[0]:
             return outcome
     if classify_runtime_step_failure(value) == "permission_denied":

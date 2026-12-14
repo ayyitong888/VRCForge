@@ -129,10 +129,16 @@ def test_closed_trial_stays_bound_to_its_own_instance(tmp_path, terminal):
     with pytest.raises(AgentGatewayError, match="system-owned"):
         domain.update("fit", {**SCOPE, "pendingTrial": None}, ProgressEvidence())
     old = domain.find("fit", SCOPE)["instanceId"]
+    path = domain.log_path
+    path.rename(path.with_name(path.name + ".2"))
+    domain = _domain(tmp_path)
     if terminal != "omitted":
         domain.update("fit", {**SCOPE, "status": terminal}, ProgressEvidence())
     dropped = domain.replace({**SCOPE, "items": []}, ProgressEvidence())
     assert dropped["items"] == [] and dropped["trialFacts"][0]["instanceId"] == old
+    path.rename(path.with_name(path.name + ".1"))
+    domain = _domain(tmp_path)
+    assert domain.model_context(SCOPE["sessionId"], SCOPE["projectRoot"])["trialFacts"][0]["instanceId"] == old
     _fit(domain)
     assert domain.find("fit", SCOPE)["instanceId"] != old and not _pending(domain)
     _record(domain, _write("new-write", checkpoint="new-cp"), verdict="ineffective")
