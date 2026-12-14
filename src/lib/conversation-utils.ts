@@ -345,6 +345,11 @@ export function isCancelledRuntimeResponse(response: AgentRuntimeResponse): bool
     || String(response?.plan?.nextStep || "").trim().toLowerCase() === "cancelled";
 }
 
+/** A confirmed Stop can arrive as an interruption before the final cancellation receipt. */
+export function isStoppedRuntimeResponse(response: AgentRuntimeResponse): boolean {
+  return isCancelledRuntimeResponse(response) || (response.dispatchStopped === true && isInterruptedRuntimeTurn(response));
+}
+
 /**
  * Compose the durable dialogue text for a cancelled turn: the cancellation
  * marker, whatever the model had already said, and a bounded list of the work

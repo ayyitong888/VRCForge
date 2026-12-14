@@ -13,7 +13,7 @@ import { SessionHandoffCard } from "./session-handoff-card";
 import { ChatForkBoundary } from "./chat-fork-boundary";
 import { matchPathToSkillRuntimeOperation, type PathToSkillOperationSummary } from "../../lib/path-to-skill-context";
 import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline";
-import { conversationItemRenderKey } from "../../lib/conversation-utils";
+import { conversationItemRenderKey, isStoppedRuntimeResponse } from "../../lib/conversation-utils";
 import type { AttachmentPayloadVault } from "../../lib/attachment-payloads";
 import { conversationRoundDateSeparators } from "../../lib/message-time";
 import { projectConversationTasks } from "../../lib/chat-task-projection";
@@ -242,7 +242,8 @@ export function ChatHistory({
           || !questionOwnership.suppressedNoticeQuestionIds.has(questionId)))
         || pendingQuestionsByOrigin.get(last)?.some(q => blockingQuestionIds.has(q.questionId)));
       const live = !ended && (isLiveTurn(last) || waiting || continuing);
-      const open = live || waitingForUser || waitingForApproval || Boolean(expandedProcesses[round.key]);
+      const open = live || waitingForUser || waitingForApproval
+        || (expandedProcesses[round.key] ?? Boolean(response && isStoppedRuntimeResponse(response)));
       let shared = sharedRounds.get(round);
       if (!shared || shared.header.open !== open || shared.header.live !== live
         || shared.header.waiting !== waiting || shared.header.waitingForUser !== waitingForUser
@@ -337,6 +338,9 @@ export function ChatHistory({
       const sharedProcess = options?.roundSharedProcess ?? (round ? buildRoundSharedProcess(round, false)
         .segments[round.members.indexOf(item as ChatProcessRound["members"][number])] : undefined);
       const historyPage = readOnlyHistory ? undefined : historyTimelinePageFor?.(item);
+      // A late receipt can replace the local Stop item and change its history page.
+      const stopped = item.type === "agent" && isStoppedRuntimeResponse(item.response);
+      const processKey = stopped ? renderKey : historyPage?.key;
       const questionPreparing = questionRuntime
         && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
       const initialUser = !options?.suppressInitialUser && turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
@@ -366,14 +370,14 @@ export function ChatHistory({
             developerOptionsEnabled={developerOptionsEnabled}
             sharedProcess={sharedProcess}
             historyTimelinePage={historyPage}
-            historyOpen={historyPage && expandedProcesses[historyPage.key]}
-            onHistoryOpenChange={historyPage ? open => setExpandedProcesses(current => ({ ...current, [historyPage.key]: open })) : undefined}
+            historyOpen={processKey ? expandedProcesses[processKey] ?? stopped : undefined}
+            onHistoryOpenChange={processKey ? open => expandProcess(processKey, open) : undefined}
             timelineQuestions={turnId ? steeringProjection.questionMessages.get(turnId) : undefined}
             activeSubAgentEvents={activeSubAgentEvents}
             automaticWait={automaticWait}
             retiredLoopPause={item.type === "agent" && Boolean(turnId) && retiredLoopPauses.has(turnId)}
             onOpenSubAgent={onOpenSubAgent}
-            runtimeActive={itemRuntimeActive}
+            runtimeActive={stopped ? false : itemRuntimeActive}
             questionAlreadyShown={questionAlreadyShown}
             suppressedQuestionNoticeIds={questionOwnership.suppressedNoticeQuestionIds}
             streamingStatus={item.type === "streaming" ? {

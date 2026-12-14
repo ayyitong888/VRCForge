@@ -232,6 +232,26 @@ try {
   await cdp.detach();
   const event = (id, kind, payload, timestamp = start) => ({ id, kind, sequence: 1, timestamp, payload });
   {
+    const owner = { sessionId: "question-replay", clientTurnId: "stop", turnId: "stop-turn" };
+    const timeline = [event("before-stop", "assistant", { phase: "commentary", summary: "Work before stop" })];
+    const stopped = agent("local-stop", later, "interrupted", owner.clientTurnId);
+    Object.assign(stopped.response, { ...owner, timeline, dispatchStopped: true, continuationSource: "foreground_interrupted" });
+    await page.evaluate(run => window.setRuns([run]), { ...owner, status: "cancel_requested" });
+    await render([stopped]);
+    await page.locator("[data-agent-transport-interrupted]").waitFor();
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "true", "confirmed Stop keeps the work visible");
+    assert.equal(await disclosure.isEnabled(), true, "a pending ledger update cannot lock the disclosure");
+    await disclosure.click();
+    const receipt = agent("final-stop", later, "cancelled", owner.clientTurnId);
+    Object.assign(receipt.response, { ...owner, timeline });
+    await page.evaluate(() => window.setRuns([]));
+    await render([receipt]);
+    await page.locator("[data-agent-turn-cancelled]").waitFor();
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "false", "a late receipt preserves the manual fold");
+    await disclosure.click();
+    assert.equal(await page.getByText("Work before stop", { exact: true }).count(), 1);
+  }
+  {
     const run = { sessionId: "question-replay", clientTurnId: "new-message", turnId: "new-run",
       status: "running", startedAt: "2026-12-01T03:34:41.524Z" };
     const question = {
@@ -687,11 +707,19 @@ try {
     assert.equal(await actionPage.locator("[data-chat-process-round]").count(), 1);
     assert.equal(await expanded(), "true");
     assert.ok(Math.abs((await compact.boundingBox()).y - actionY) < 2);
-    for (const status of ["done", "cancelled"]) {
+    for (const status of ["done", "failed", "cancelled"]) {
       const end = agent("resume", nextDay, status);
       Object.assign(end.response, { parentTurnId: "action-runtime", sessionId: "question-replay" });
       await actionPage.evaluate(item => window.setConversation(items => [...items.slice(0, -1), item]), end);
-      await actionPage.waitForFunction(() => document.querySelector("[data-agent-turn-process-title]")?.closest("button").ariaExpanded === "false");
+      if (status === "cancelled") {
+        await actionPage.locator("[data-agent-turn-cancelled]").waitFor();
+        assert.equal(await expanded(), "true", "stopping the continuation retains the whole round");
+        await actionHeader.click();
+        assert.equal(await expanded(), "false");
+        assert.equal(await compact.count(), 1, "the answer stays visible when manually folded");
+      } else {
+        await actionPage.waitForFunction(() => document.querySelector("[data-agent-turn-process-title]")?.closest("button").ariaExpanded === "false");
+      }
       assert.equal(await paused.count(), 0);
     }
     const independent = { ...stream("independent", start, "action-turn"), turnId: "action-runtime" };

@@ -145,8 +145,14 @@ try {
       if (fixture.tools) assert.equal(await group.count(), 1, `${fixture.name}: tool history remains in one process fold`);
       if (await group.count()) {
         const toggle = group.locator("button").first();
-        assert.equal(await toggle.getAttribute("aria-expanded"), "false", `${fixture.name}: cancelled process is collapsed by default`);
+        assert.equal(await toggle.getAttribute("aria-expanded"), "true", `${fixture.name}: Stop leaves the process open`);
+        assert.equal(await toggle.isEnabled(), true, "a stopped process can be folded manually");
         await toggle.click();
+        assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+        assert.equal(await group.locator("[data-agent-process-content]").count(), 0);
+        assert.equal(await status.count(), 1, "the stop notice remains visible when folded");
+        await toggle.click();
+        assert.equal(await toggle.getAttribute("aria-expanded"), "true");
         if (fixture.spoken) assert.equal((await card.innerText()).split(fixture.spoken).length - 1, 1, `${fixture.name}: original commentary survives once`);
         assert.doesNotMatch(await card.innerText(), /UNACCEPTED_FINAL_MUST_NOT_APPEAR|Completed or in flight before cancellation:|Request cancelled\./,
           `${fixture.name}: expansion does not resurrect cancellation prose or an unaccepted final`);
@@ -185,7 +191,7 @@ try {
     await page.screenshot({ path: `${process.env.VRCFORGE_CANCEL_EVIDENCE_DIR}/cancelled-turns.png`, fullPage: true });
     await writeFile(`${process.env.VRCFORGE_CANCEL_EVIDENCE_DIR}/browser-validation.json`, JSON.stringify({
       fixtures: fixtures.map(({ name }) => name), originalCancelledRecords: replayItems.length,
-      neutralStatus: true, collapsedProcess: true, modelProsePreserved: true, toolResultPreserved: true, originalsUnchanged: true,
+      neutralStatus: true, manuallyCollapsibleProcess: true, modelProsePreserved: true, toolResultPreserved: true, originalsUnchanged: true,
       modelOnlyCopy: true, cancellationAndWorkRetainedInHistory: true,
     }, null, 2));
   }

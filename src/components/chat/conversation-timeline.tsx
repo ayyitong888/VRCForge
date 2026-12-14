@@ -89,7 +89,7 @@ export function buildAgentTimelineRows({
   automaticWait,
   questionRows,
   interleavedUserMessages = [],
-  interleavedUsersExpanded = false,
+  interleavedUsersExpanded,
   historyOpen,
   onInterleavedUsersExpandedChange,
   renderInterleavedUserMessage,
@@ -336,7 +336,8 @@ export function buildAgentTimelineRows({
     rows.push(
       sharedProcess ? sharedProcess.open && <div key="agent-turn-process" data-agent-process-content>{processRows}</div> :
       <div key="agent-turn-process" data-agent-turn-process-group>
-        <WorkSegmentRow kind="process" title={turnProcessDisplayTitle(elapsedSeconds, t)} statusLabel="" statusTone="muted" processHeader>
+        <WorkSegmentRow kind="process" title={turnProcessDisplayTitle(elapsedSeconds, t)} statusLabel="" statusTone="muted"
+          processHeader openByDefault controlledOpen={historyOpen} onOpenChange={onInterleavedUsersExpandedChange}>
           {processRows}
         </WorkSegmentRow>
       </div>,
@@ -689,7 +690,7 @@ export function buildDurableTimelineRows(
           statusLabel={historicalFailureLabel(processInvocations)}
           showStatus={processInvocations.some((invocation) => ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(invocation.status.toLowerCase()))}
           statusTone="muted"
-          openByDefault={false}
+          openByDefault={options.cancelled}
           forceOpen={Boolean(options.live)}
           controlledOpen={options.historyOpen ?? (interleavedMessages.length ? options.interleavedUsersExpanded : undefined)}
           onOpenChange={options.onInterleavedUsersExpandedChange}

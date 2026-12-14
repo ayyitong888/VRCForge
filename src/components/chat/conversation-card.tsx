@@ -75,9 +75,6 @@ function HistoricalConversationCard(props: CardProps & { historyTimelinePage: Hi
   const [localOpen, setLocalOpen] = useState(false);
   const setOpen = props.onHistoryOpenChange ?? setLocalOpen;
   const open = props.sharedProcess?.open ?? (props.runtimeActive || (props.historyOpen ?? localOpen));
-  useEffect(() => {
-    if (props.steeringRevealSequence !== undefined) setOpen(true);
-  }, [props.steeringRevealSequence]);
   const version = useSyncExternalStore(page.subscribe, page.getVersion, page.getVersion);
   useEffect(() => {
     if (open) page.loadFirst();
@@ -321,7 +318,7 @@ function ConversationCardView({
   const [streamingNowMs, setStreamingNowMs] = useState(() => Date.now());
   const [interleavedUsersExpanded, setInterleavedUsersExpanded] = useState<boolean | undefined>(undefined);
   useLayoutEffect(() => {
-    if (steeringRevealSequence !== undefined) setInterleavedUsersExpanded(true);
+    if (steeringRevealSequence !== undefined) (onHistoryOpenChange ?? setInterleavedUsersExpanded)(true);
   }, [steeringRevealSequence]);
   useEffect(() => {
     if (!streamingCreatedAt) return undefined;
