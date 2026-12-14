@@ -22,6 +22,8 @@ projectPrefsReady:true,projectPaths:paths,customProjectPaths:paths,activeProject
 setActiveView:noop,setError:noop,expandProjectGroup:noop,initialChatState:initial});
 const recovery=useRendererRecovery({endpoint:location.origin,ready:s.chatStorageReady,catalog:s.sidebarChats,loadChat:s.loadChatOwner,runs:paths});
 const deliver=useRuntimeTurnContinuationDelivery({endpoint:location.origin,chats:s.chats,catalogChats:s.sidebarChats,
+  lookupReleasedChatItems:s.lookupReleasedChatItems,reportChatSaveError:s.reportChatSaveError,
+  onContinuation:event=>window.delivered?.push(event.turnId),
   appendToChat:s.appendToChat,updateChat:s.updateChat,loadChat:s.loadChatOwner,chatStorageReady:s.chatStorageReady});
 useRuntimeTurnActivity({endpoint:location.origin,runtimeConnected:true,chats:s.chats,runs:recovery.runs,
   updateChat:s.updateChat,deliver,recovery:recovery.recovery,historyOwnsBackfill:true});
@@ -171,6 +173,45 @@ try{
   assert.match(missingShapeAck,/omitted chat metadata shape/,'a digest ACK without persisted shape must not be accepted');
   assert.equal(await page3.evaluate(()=>window.sessions.getChatById('chat').title),'missing-shape-ack');
   await page3.close();
+  const replay=await browser.newPage();
+  const receipt=(turnId,clientTurnId,continuationSource)=>({
+    schema:'vrcforge.runtime_turn_event.v1',sessionId:'replay',turnId,clientTurnId,continuationSource,
+    plan:{summary:'Preview',reply:'Preview',planner:'runtime',shellNeeded:false},
+  });
+  const ordinary=receipt('ordinary','original','foreground_completed');
+  const waiting=receipt('continued','child','sub_agent_waiting');
+  const retry=receipt('retry','retry-request','foreground_completed');
+  const failed={id:retry.turnId,type:'agent',response:{...retry,status:'failed'}};
+  const durable=[
+    {id:'runtime-reply-child',type:'agent',response:{...waiting,skill:{tool:'inspect',result:{ok:true}}}},
+    {id:ordinary.turnId,type:'agent',response:ordinary},
+    failed,
+    ...Array.from({length:16},(_,i)=>({id:'later-'+i,type:'user',text:'Later'})),
+  ];
+  chats=[{id:'chat',sessionId:'replay',title:'Replay',projectPath:'',projectType:'general',items:structuredClone(durable)}];
+  await replay.goto(origin);
+  await replay.waitForFunction(()=>window.sessions?.chatStorageReady && window.sessions.sidebarChats.some(c=>c.id==='chat'));
+  await replay.evaluate(()=>window.sessions.loadChatOwner('chat'));
+  await replay.waitForFunction(()=>window.sessions.getChatById('chat')?.items.length>0);
+  assert.equal(await replay.evaluate(()=>window.sessions.getChatById('chat').items.some(i=>i.type==='agent')),false);
+  const reads=[];
+  replay.on('request',request=>{
+    const requested=new URL(request.url()).searchParams.get('ownerItems');
+    if(requested)reads.push(JSON.parse(requested));
+  });
+  await replay.evaluate(receipts=>{
+    window.delivered=[];
+    for(const receipt of receipts) window.deliver(receipt);
+  },[ordinary,waiting,{...retry,status:'completed'},receipt('new-turn','new-request','foreground_completed')]);
+  await replay.waitForFunction(()=>window.delivered.length===4);
+  await replay.evaluate(()=>window.sessions.persistChatsNow('chat'));
+  assert.deepEqual(chats[0].items.slice(0,-1).map(i=>i.id),durable.map(i=>i.id));
+  assert.deepEqual(chats[0].items.slice(0,2),durable.slice(0,2),'replayed replies keep their full data');
+  assert.equal(chats[0].items[2].response.status,'completed','a real correction still replaces a failed receipt in place');
+  assert.equal(chats[0].items.at(-1).response.turnId,'new-turn');
+  assert.deepEqual(reads.map(ids=>ids.sort()),[[ordinary.turnId,'runtime-reply-child',retry.turnId].sort()],
+    'one scoped read for the entire replay, excluding new and unrelated rows');
+  await replay.close();
   const run={sessionId:'background',clientTurnId:'foreground:subagent:resume',turnId:'accepted',status:'completed',projectRoot:'A',
     parentClientTurnId:'foreground',parentTurnId:'parked-turn',continuationSource:'sub_agent_finished'};
   const prior=[

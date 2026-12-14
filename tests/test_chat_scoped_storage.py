@@ -321,7 +321,8 @@ def test_owner_patch_updates_paired_tool_events_in_an_archived_reply(chat_store)
     assert stored["items"][0]["timeline"] == reply["timeline"]
 
 
-def test_display_only_update_keeps_legacy_typed_tool_result(chat_store):
+@pytest.mark.parametrize("marked", [False, True], ids=["short-replay", "truncated-replay"])
+def test_display_only_update_keeps_legacy_typed_tool_result(chat_store, marked):
     client, path, _, _, _, _ = chat_store
     receipt = {"ok": True, "readback": {"verified": True}}
     reply = {
@@ -329,7 +330,8 @@ def test_display_only_update_keeps_legacy_typed_tool_result(chat_store):
         "response": {
             "sessionId": "session", "turnId": "turn", "clientTurnId": "request",
             "plan": {"reply": "Before", "summary": "Before", "planner": "runtime", "shellNeeded": False},
-            "skill": {"ok": True, "tool": "inspect", "result": receipt}, "result": receipt,
+            "skill": {"ok": True, "tool": "inspect", "result": receipt},
+            "write": {"ok": True, "tool": "apply", "result": receipt}, "result": receipt,
         },
     }
     write_store(path, [{"id": "chat", "title": "Chat", "sessionId": "session", "items": [reply]}])
@@ -340,15 +342,18 @@ def test_display_only_update_keeps_legacy_typed_tool_result(chat_store):
     request["displayPatch"] = True
     request["chatPatch"]["itemPatches"] = {"reply": [
         {"op": "remove", "path": "/response/skill"},
-        {"op": "add", "path": "/response/displayTurn", "value": True},
+        {"op": "remove", "path": "/response/write"},
         {"op": "replace", "path": "/response/plan/reply", "value": "Resumed"},
     ]}
+    if marked:
+        request["chatPatch"]["itemPatches"]["reply"].append({"op": "add", "path": "/response/displayTurn", "value": True})
     saved = client.post("/api/app/chats/single", json=request)
     assert saved.status_code == 200, saved.text
 
     stored = client.get("/api/app/chats", params={**scope, "full": "1"}).json()["chats"][0]["items"][0]["response"]
     assert stored["plan"]["reply"] == "Resumed"
     assert stored["skill"] == reply["response"]["skill"]
+    assert stored["write"] == reply["response"]["write"]
     assert stored["result"] == receipt
 
 

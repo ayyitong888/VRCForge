@@ -420,8 +420,8 @@ def restore_display_edit(raw, before, after):
     old_response, new_response = dict(before["response"]), dict(after["response"])
     raw_response = dict(raw["response"])
     owner = run_owner(raw_response)
-    if new_response.get("displayTurn") is True and len(owner) == 3 and owner == run_owner(new_response):
-        # A continuation preview omits these envelopes. Keep the durable result's type and details.
+    if len(owner) == 3 and owner == run_owner(new_response):
+        # Even an untruncated continuation can omit the tool that owns the stored result.
         for field in ("shell", "skill", "write"):
             if field not in new_response:
                 old_response.pop(field, None)

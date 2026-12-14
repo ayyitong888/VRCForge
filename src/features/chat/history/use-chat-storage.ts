@@ -1155,8 +1155,8 @@ export function useChatStorage({
     return { ...chat, createdAt: chat.createdAt || timestamp, updatedAt: timestamp };
   }
 
-  function updateChat(chatId: string, updater: (chat: ChatThread) => ChatThread): boolean {
-    return updateChatIfRevision(chatId, undefined, updater);
+  function updateChat(chatId: string, updater: (chat: ChatThread) => ChatThread, released?: ConversationItem[]): boolean {
+    return updateChatIfRevision(chatId, undefined, updater, released);
   }
 
   /**
@@ -1169,6 +1169,7 @@ export function useChatStorage({
     chatId: string,
     expectedRevision: number | undefined,
     updater: (chat: ChatThread) => ChatThread,
+    released?: ConversationItem[],
   ): boolean {
     let changed = false;
     const next = chatsRef.current.map((chat) => {
@@ -1178,10 +1179,11 @@ export function useChatStorage({
       const baseline = chatBaselineFingerprintsRef.current[chatId];
       const order = chatOrdersRef.current[chatId];
       const pageChat = readDisplayedPage();
-      const visible = pageChat?.id === chatId ? pageChat : undefined;
+      const visible = pageChat?.id === chatId ? pageChat.items : [];
+      const available = released?.length ? [...visible, ...released] : visible;
       const held = new Set([...chat.items, ...(baseline?.items ?? [])].map(item => item.id));
-      const onPage = order && baseline && visible
-        ? new Map(visible.items.filter(item => !held.has(item.id)).map(item => [item.id, item])) : undefined;
+      const onPage = order && baseline && available.length
+        ? new Map(available.filter(item => !held.has(item.id)).map(item => [item.id, item])) : undefined;
       const revisioned = applyRevisionedChatUpdate(chat, expectedRevision, (previous) => {
         const live = materializeLiveTurns(previous);
         if (!order || !baseline || !onPage?.size) {
@@ -1249,18 +1251,33 @@ export function useChatStorage({
     return chatsRef.current.find((chat) => chat.id === chatId);
   }
 
-  async function readReleasedChatItems(chatId: string, itemIds: string[]): Promise<ConversationItem[]> {
+  // A reconnect delivers multiple receipts together. Read their missing rows in one owner request.
+  const releasedReads = useMemo(() => new Map<string, { ids: Set<string>; rows: Promise<ConversationItem[]> }>(), [endpoint]);
+  function lookupReleasedChatItems(chatId: string, itemIds: string[]): Promise<ConversationItem[]> | undefined {
     const chat = getChatById(chatId);
     const order = chatOrdersRef.current[chatId];
-    if (!chat || !order) return [];
-    const owned = new Set(chat.items.map(item => item.id));
-    const acknowledged = new Set(order);
-    const released = itemIds.filter(id => acknowledged.has(id) && !owned.has(id));
-    if (!released.length) return [];
-    const owner = catalogRef.current.find(entry => entry.id === chatId);
-    const record = await fetchChatRecord(endpoint, chatId, owner?.sourceProjectPath ?? chat.projectPath, { owner: true, ownerItems: released });
-    if (endpointRef.current !== endpoint) return [];
-    return normalizeStoredChatSnapshot(record.chats, [], true).chats[0]?.items ?? [];
+    if (!chat || !order) return;
+    const released = itemIds.filter(id => order.includes(id) && !chat.items.some(item => item.id === id));
+    if (!released.length) return;
+    let pending = releasedReads.get(chatId);
+    if (!pending) {
+      const ids = new Set<string>();
+      const rows = Promise.resolve().then(async () => {
+        releasedReads.delete(chatId);
+        const owner = catalogRef.current.find(entry => entry.id === chatId);
+        const record = await fetchChatRecord(endpoint, chatId, owner?.sourceProjectPath ?? chat.projectPath, { owner: true, ownerItems: [...ids] });
+        if (endpointRef.current !== endpoint) return [];
+        return normalizeStoredChatSnapshot(record.chats, [], true).chats[0]?.items ?? [];
+      });
+      pending = { ids, rows };
+      releasedReads.set(chatId, pending);
+    }
+    for (const id of released) pending.ids.add(id);
+    return pending.rows.then(rows => rows.filter(item => released.includes(item.id)));
+  }
+
+  async function readReleasedChatItems(chatId: string, itemIds: string[]): Promise<ConversationItem[]> {
+    return lookupReleasedChatItems(chatId, itemIds) ?? [];
   }
 
   async function setProjectArchived(key: string, ids: string[], archived: boolean) {
@@ -1422,7 +1439,7 @@ export function useChatStorage({
     persistChatsNow,
     reportChatSaveError,
     getChatById,
-    readReleasedChatItems,
+    readReleasedChatItems, lookupReleasedChatItems,
     deleteChatPermanently, recycleProjectWithChats, findPersistedChat,
   };
 }

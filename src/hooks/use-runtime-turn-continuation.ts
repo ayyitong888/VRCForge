@@ -422,8 +422,10 @@ type UseRuntimeTurnContinuationParams = {
   chats: ChatThread[];
   catalogChats?: ChatThread[];
   loadChat?: (chatId: string) => Promise<ChatThread | undefined>;
+  lookupReleasedChatItems?: (chatId: string, ids: string[]) => Promise<ConversationItem[]> | undefined;
+  reportChatSaveError?: (cause: unknown) => void;
   appendToChat: (chatId: string, item: ConversationItem) => void;
-  updateChat?: (chatId: string, updater: (chat: ChatThread) => ChatThread) => boolean;
+  updateChat?: (chatId: string, updater: (chat: ChatThread) => ChatThread, released?: ConversationItem[]) => boolean;
   onContinuation?: (event: RuntimeTurnEvent, owner: ChatThread, liveReceipt: boolean) => void;
 };
 
@@ -560,6 +562,8 @@ export function useRuntimeTurnContinuationDelivery({
   chats,
   catalogChats,
   loadChat,
+  lookupReleasedChatItems,
+  reportChatSaveError,
   appendToChat,
   updateChat,
   onContinuation,
@@ -567,10 +571,12 @@ export function useRuntimeTurnContinuationDelivery({
   const chatsRef = useRef(chats);
   const catalogRef = useRef(catalogChats);
   const loadChatRef = useRef(loadChat);
+  const lookupRef = useRef(lookupReleasedChatItems);
+  const reportRef = useRef(reportChatSaveError);
   const appendToChatRef = useRef(appendToChat);
   const updateChatRef = useRef(updateChat);
   const delivery = useMemo(() => ({
-    pending: new Map<string, { event: RuntimeTurnEvent; ownerId?: string; liveReceipt: boolean }>(),
+    pending: new Map<string, { event: RuntimeTurnEvent; ownerId?: string; liveReceipt: boolean; reading?: boolean }>(),
     delivered: new Set<string>(),
     order: [] as string[],
   }), [endpoint]);
@@ -581,12 +587,14 @@ export function useRuntimeTurnContinuationDelivery({
   chatsRef.current = chats;
   catalogRef.current = catalogChats;
   loadChatRef.current = loadChat;
+  lookupRef.current = lookupReleasedChatItems;
+  reportRef.current = reportChatSaveError;
   appendToChatRef.current = appendToChat;
   updateChatRef.current = updateChat;
   const onContinuationRef = useRef(onContinuation);
   onContinuationRef.current = onContinuation;
 
-  const deliver = useCallback((value: unknown, loadLiveOwner = false): boolean => {
+  const deliver = useCallback(function deliver(value: unknown, loadLiveOwner = false, released?: ConversationItem[]): boolean {
     const event = runtimeTurnEvent(value);
     if (!event || scopeRef.current !== delivery) {
       return false;
@@ -612,6 +620,10 @@ export function useRuntimeTurnContinuationDelivery({
       ? event.clientTurnId?.match(/:question:([^:]+)(?::feedback:[1-9]\d*)?$/)?.[1]
       : undefined;
     const waiting = delivery.pending.get(key);
+    if (waiting?.reading) {
+      if (loadLiveOwner) Object.assign(waiting, { event, liveReceipt: true });
+      return false;
+    }
     if (waiting?.liveReceipt && !loadLiveOwner && waiting.event !== event) return false;
     const previousOwner = waiting?.ownerId;
     const liveReceipt = loadLiveOwner || Boolean(waiting?.liveReceipt);
@@ -634,7 +646,27 @@ export function useRuntimeTurnContinuationDelivery({
       }
       return false;
     }
-    const deliveryState = runtimeContinuationDeliveryState(event, ownerChat.items, liveReceipt);
+    const deliveryState = runtimeContinuationDeliveryState(event,
+      released?.length ? [...ownerChat.items, ...released] : ownerChat.items, liveReceipt);
+    // An older reply may be outside the loaded page. Resolve only known saved IDs
+    // before treating a replay as a new message.
+    if (deliveryState === "append" && !released) {
+      const read = lookupRef.current?.(ownerChat.id, [event.turnId!, runtimeReplyItemId(continuationId)]);
+      if (read) {
+        const pending = { event, ownerId: ownerChat.id, liveReceipt, reading: true };
+        delivery.pending.set(key, pending);
+        void read.then(items => {
+          if (delivery.pending.get(key) !== pending) return;
+          pending.reading = false;
+          deliver(pending.event, pending.liveReceipt, items);
+        }, cause => {
+          if (delivery.pending.get(key) !== pending) return;
+          delivery.pending.delete(key);
+          reportRef.current?.(cause);
+        });
+        return false;
+      }
+    }
     if (deliveryState === "stale") {
       delivery.pending.delete(key);
       return false;
@@ -683,7 +715,7 @@ export function useRuntimeTurnContinuationDelivery({
             ...(streams.length && { timeline: mergeRuntimeTimelines(timeline, materializeRuntimeTimeline(item.response), item.timeline || []) }),
           };
         }) };
-      });
+      }, released);
     }
     if (consumed.size) {
       updateChatRef.current?.(ownerChat.id, (current) => current.sessionId !== event.sessionId ? current : ({
@@ -719,7 +751,7 @@ export function useRuntimeTurnContinuationDelivery({
           } : response;
           return { ...item, ...chatTurnFields(nextResponse, timeline), completedAt, elapsedSeconds: elapsedSeconds ?? (sameRun ? item.elapsedSeconds : undefined) };
         }) };
-      });
+      }, released);
       if (replaced) return finish();
     }
     if (deliveryState === "append" || replaceStored) {
