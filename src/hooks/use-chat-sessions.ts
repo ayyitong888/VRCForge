@@ -54,7 +54,8 @@ export function useChatSessions({
   const [activeChatId, setActiveChatId] = useState(() => initialChatState.activeChatId);
   const selectedConversationRef = useRef({ activeChatId, activeProjectPath });
   selectedConversationRef.current = { activeChatId, activeProjectPath };
-  const visibleId = activeView === "chat" && chatContentVisible ? activeChatId : "";
+  // A child panel or modal covers the transcript without leaving its workspace.
+  const visibleId = activeView === "chat" ? activeChatId : "";
   const pageRef = useRef<Pick<ReturnType<typeof useChatReading>, "page" | "forget">>();
   const menu = useChatMenu((id, title) => {
     void loadChatOwner(id).then(() => updateChat(id, chat => ({ ...chat, title, titleSource: "manual" }))).catch(reportChatSaveError);

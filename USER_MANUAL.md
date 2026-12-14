@@ -11,9 +11,7 @@ This manual explains the public workflow and feature status without project-spec
 
 Download the matching files from [GitHub Releases](https://github.com/ayyitong888/VRCForge/releases/latest). This manual covers individual features in more detail.
 
-Latest published stable release: `1.12.0`. The matching Unity plugin uses tool contract 204.
-
-Current source / target release: `1.12.1`.
+Latest published stable release: `1.12.1`. The matching Unity plugin uses tool contract 204. If you already use 1.12.0, update only the desktop app.
 
 In 1.12.1, **Settings → Storage → Automatic checkpoints** is on by default. Scene edits that Unity can fully undo use Unity Undo alone. Turning off automatic checkpoints also skips pre-write backups for other changes. You can still create a checkpoint manually or restore an existing one. Separate approval is still required for restores.
 

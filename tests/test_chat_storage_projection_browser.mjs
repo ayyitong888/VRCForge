@@ -17,7 +17,9 @@ import {useRuntimeTurnActivity} from './src/hooks/use-runtime-turn-activity';
 import {useRuntimeTurnContinuationDelivery} from './src/hooks/use-runtime-turn-continuation';
 await i18n.use(initReactI18next).init({lng:'en',resources:{en:{translation:{}}}});
 const noop=()=>{};const paths=[];const initial={chats:[],activeChatId:'chat'};
-function Fixture(){const s=useChatSessions({endpoint:location.origin,activeView:'chat',runtimeConnected:true,
+function Fixture(){const [covered,setCovered]=React.useState(false);
+window.setCovered=setCovered;window.covered=covered;
+const s=useChatSessions({endpoint:location.origin,activeView:'chat',chatContentVisible:!covered,runtimeConnected:true,
 projectPrefsReady:true,projectPaths:paths,customProjectPaths:paths,activeProjectPath:'',setActiveProjectPath:noop,
 setActiveView:noop,setError:noop,expandProjectGroup:noop,initialChatState:initial});
 const recovery=useRendererRecovery({endpoint:location.origin,ready:s.chatStorageReady,catalog:s.sidebarChats,loadChat:s.loadChatOwner,runs:paths});
@@ -64,7 +66,8 @@ const server=createServer(async(req,res)=>{
         for(const [id,ops] of Object.entries(patch.itemPatches||{}))byId.set(id,jsonpatch.applyPatch(structuredClone(byId.get(id)),ops,true).newDocument);
         for(const [id,item] of Object.entries(patch.newItems||{}))byId.set(id,item);merged.items=patch.itemOrder.map(id=>byId.get(id));saved=merged;}
       assert.ok(saved,'single-owner save has a chat or patch');if(index>=0)chats[index]=saved;else chats.push(saved);posts++;
-      const ack={ok:true,sourceRevisions:[source()]};if(!omitDigests)ack.chatDigests={[chatId]:digests()[chatId]};if(!omitAckShapes)ack.chatMetadataShapes={[chatId]:shapes()[chatId]};res.end(JSON.stringify(ack));return;
+      const revision=saved.projectPath?{...source(),scope:'project',storeId:'chat.project',projectPath:saved.projectPath.replaceAll('/','\\')}:source();
+      const ack={ok:true,sourceRevisions:[revision]};if(!omitDigests)ack.chatDigests={[chatId]:digests()[chatId]};if(!omitAckShapes)ack.chatMetadataShapes={[chatId]:shapes()[chatId]};res.end(JSON.stringify(ack));return;
     }
     gets++;
     if(url.searchParams.get('catalog')==='1'){
@@ -314,4 +317,36 @@ try{
   }
   console.log('PASS renderer recovery: late duplicate, stored tail and silent background completion all retain 126 events and blocked status');
   console.log('PASS versioned storage projection: own echo, completed reply save, no loop, hidden remote conflict');
+  const parent=await browser.newPage();
+  await parent.goto(origin);
+  await parent.waitForFunction(()=>window.sessions?.chatStorageReady);
+  const id=await parent.evaluate(async()=>{
+    const s=window.sessions;
+    const id=s.ensureActiveChat();
+    s.updateChat(id,c=>({...c,projectPath:'C:/fixture/project',title:'Parent',sessionId:'parent',
+      items:[{id:'question',type:'user',text:'Start a task'},{id:'reply',type:'agent',response:{status:'parked',plan:{reply:'Delegated'}}}]}));
+    await s.persistChatsNow(id);
+    return id;
+  });
+  await parent.evaluate(()=>window.setCovered(true));
+  await parent.waitForFunction(()=>window.covered);
+  await parent.evaluate(async id=>{
+    const s=window.sessions;
+    s.appendToChat(id,{id:'result',type:'agent',response:{plan:{reply:'Worker finished'}}});
+    await s.persistChatsNow(id);
+  },id);
+  const expected=['question','reply','result'];
+  assert.deepEqual(await parent.evaluate(()=>window.sessions.activeChat.items.map(i=>i.id)),expected,
+    'covering the active chat must not evict its rows during a background save');
+  await parent.evaluate(()=>window.setCovered(false));
+  await parent.waitForFunction(()=>!window.covered);
+  await parent.evaluate(id=>window.sessions.openChat(window.sessions.sidebarChats.find(c=>c.id===id)),id);
+  assert.deepEqual(await parent.evaluate(()=>window.sessions.displayChat.items.map(i=>i.id)),expected);
+  await parent.evaluate(()=>window.sessions.newConversation());
+  await parent.waitForFunction(id=>!window.sessions.getChatById(id).items.length,id);
+  await parent.evaluate(id=>window.sessions.openChat(window.sessions.sidebarChats.find(c=>c.id===id)),id);
+  await parent.waitForFunction(()=>window.sessions.displayChat?.items.some(i=>i.id==='question'));
+  assert.deepEqual(await parent.evaluate(()=>window.sessions.displayChat.items.map(i=>i.id)),expected,
+    'the saved Windows project path must resolve the same chat after leaving and returning');
+  await parent.close();
 }finally{await browser?.close();server.closeAllConnections();await new Promise(done=>server.close(done));}

@@ -778,7 +778,8 @@ export function useChatStorage({
       setChats(chatsRef.current);
     }
     const owner = catalogRef.current.find((entry) => entry.id === chatId);
-    const source = result.sourceRevisions?.find(row => row.scope === "project" && row.projectPath === chat.projectPath)
+    const projectKey = normalizeProjectPathKey(chat.projectPath);
+    const source = result.sourceRevisions?.find(row => row.scope === "project" && projectKey && normalizeProjectPathKey(row.projectPath) === projectKey)
       ?? result.sourceRevisions?.find(row => row.scope === "app");
     if (source || owner) {
       const { id, sessionId, title, projectPath, projectType, pinned, archived, isTestChat, createdAt, updatedAt, lastViewedAt } = chat;

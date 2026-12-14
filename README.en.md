@@ -22,11 +22,9 @@ assistant can inspect your project, suggest a change, and apply it.
 
 > Back up your Unity / VRChat Avatar project before using any asset-writing feature.
 
-[Download stable v1.12.0](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.0) · [Stable release notes](docs/RELEASE_NOTES_1.12.0.md)
+[Download stable v1.12.1](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.1) · [Stable release notes](docs/RELEASE_NOTES_1.12.1.md)
 
-The current source targets [v1.12.1](docs/RELEASE_NOTES_1.12.1.md), which has not been formally released.
-
-**When upgrading from an earlier stable release, update both the App and the Unity plugin.** The paired plugin uses tool contract 204.
+**Upgrading from v1.12.0 requires only the App update.** If you use an older stable release, update the Unity plugin as well. The paired plugin uses tool contract 204.
 
 ## Download: install both the App and the Unity plugin
 
