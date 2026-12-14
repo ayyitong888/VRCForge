@@ -403,6 +403,35 @@ def test_reload_dialog_is_reported_before_core_routing_or_retry(
     assert error["details"]["editorBlocker"]["dialog"]["reloadLabel"] == "reload"
 
 
+def test_partial_control_read_does_not_interrupt_an_approved_plan(tmp_path, monkeypatch):
+    import unity_editor_window_probe as probe
+
+    _descriptor(tmp_path)
+    calls = []
+    partial = {"windowHandle": 7, "title": "", "controlReadError": {"controlHandle": 8},
+               "captionOnlyControlCount": 0}
+    monkeypatch.setattr(probe, "resolve_unity_project_process_id", lambda _: 42)
+    monkeypatch.setattr(probe, "_enumerate_process_windows", lambda _: [partial] if calls else [])
+
+    class Core:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def call_tool(self, name, arguments, *, execution_context):
+            assert execution_context["executionId"]
+            calls.append((name, arguments))
+            return {"isError": False, "content": []}
+
+    monkeypatch.setattr(agent, "UnityMcpCoreClient", Core)
+    steps = [("vrc_write", {"value": 1}), ("vrc_write", {"value": 2})]
+    plan = create_approved_unity_execution_plan(_context(tmp_path), steps)
+    with bind_approved_unity_execution(plan):
+        for name, arguments in steps:
+            agent.invoke_unity_mcp(_settings(tmp_path), name, arguments)
+    assert calls == steps
+    assert plan.remaining_calls == []
+
+
 def test_reload_probe_failure_uses_the_same_pre_route_no_mutation_contract(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

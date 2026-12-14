@@ -4507,7 +4507,8 @@ def invoke_unity_mcp(
     # A status-only peer call reads an already submitted job, including while
     # Unity is busy or modal. Native UI probing is not its availability source.
     editor_blocker = {} if job_poll else probe_unity_reload_dialog(core_project)
-    if isinstance(editor_blocker.get("probeError"), dict):
+    # Partial control text leaves Reload unknown even though window enumeration succeeded.
+    if editor_blocker.get("available") is not True and isinstance(editor_blocker.get("probeError"), dict):
         probe_error = editor_blocker["probeError"]
         cause = str(probe_error.get("message") or "").strip()
         process_id = editor_blocker.get("unityProcessId")
