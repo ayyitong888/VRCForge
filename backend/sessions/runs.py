@@ -1836,7 +1836,6 @@ class AgentRuntimeRunLedger:
             "providerLabel": params.get("providerLabel") or params.get("provider_label") or "",
             "model": params.get("model") or "",
             "projectRoot": params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "",
-            "computerUseRequested": bool(params.get("_computerUseRequested")),
             "computerUseVisualTheme": str(params.get("_computerUseVisualTheme") or "light"),
             "computerUseVisualAccent": self.normalize_visual_accent(params.get("_computerUseVisualAccent")),
             "planSummary": self._ports.summarize_text(str(top_plan.get("summary") or top_plan.get("reply") or ""), 240),

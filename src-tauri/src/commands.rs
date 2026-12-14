@@ -199,7 +199,6 @@ pub(crate) struct DesktopAdvancedSettingsUpdateRequest {
     desktop_app_choice: Option<serde_json::Value>,
     remove_desktop_app: Option<String>,
     developer_options_enabled: bool,
-    computer_use_enabled: bool,
     background_goal_notifications_enabled: Option<bool>,
     developer_challenge_id: Option<String>,
     #[serde(default)]
@@ -239,23 +238,10 @@ pub(crate) struct DesktopAgentMessageRequest {
     sub_agent_route: Option<serde_json::Value>,
     client_turn_id: Option<String>,
     goal_delivery_id: Option<String>,
-    #[serde(default)]
-    computer_use_requested: bool,
-    computer_use_grant_id: Option<String>,
     computer_use_visual_theme: Option<String>,
     computer_use_visual_accent: Option<String>,
     followup_queue_id: Option<String>,
     followup_lane_id: Option<String>,
-    timeout_ms: Option<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DesktopComputerUseTurnGrantRequest {
-    session_id: Option<String>,
-    client_turn_id: String,
-    project_root: Option<String>,
-    #[serde(default)]
     timeout_ms: Option<u64>,
 }
 
@@ -1029,7 +1015,6 @@ pub async fn fetch_advanced_settings(
 
 pub(crate) fn advanced_settings_update_body(
     developer_options_enabled: bool,
-    computer_use_enabled: bool,
     background_goal_notifications_enabled: Option<bool>,
     developer_challenge_id: Option<String>,
 ) -> serde_json::Value {
@@ -1037,10 +1022,6 @@ pub(crate) fn advanced_settings_update_body(
         (
             "developerOptionsEnabled".to_string(),
             serde_json::Value::Bool(developer_options_enabled),
-        ),
-        (
-            "computerUseEnabled".to_string(),
-            serde_json::Value::Bool(computer_use_enabled),
         ),
     ]);
     if let Some(enabled) = background_goal_notifications_enabled {
@@ -1068,7 +1049,7 @@ pub async fn update_advanced_settings(
             "/api/app/advanced-settings".to_string(),
             Some({
                 let mut body = advanced_settings_update_body(
-                    request.developer_options_enabled, request.computer_use_enabled,
+                    request.developer_options_enabled,
                     request.background_goal_notifications_enabled, request.developer_challenge_id,
                 );
                 if let Some(choice) = request.desktop_app_choice { body["desktopAppChoice"] = choice; }
@@ -1146,8 +1127,6 @@ pub async fn send_agent_message(
             "planMode": request.plan_mode,
             "agentMode": request.agent_mode,
             "subAgentRoute": request.sub_agent_route,
-            "computerUseRequested": request.computer_use_requested,
-            "computerUseGrantId": request.computer_use_grant_id,
             "computerUseVisualTheme": request.computer_use_visual_theme,
             "computerUseVisualAccent": request.computer_use_visual_accent,
             "followupQueueId": request.followup_queue_id,
@@ -1287,25 +1266,6 @@ mod agent_message_transport_tests {
         )
         .is_err());
     }
-}
-
-#[tauri::command]
-pub async fn issue_computer_use_turn_grant(
-    request: DesktopComputerUseTurnGrantRequest,
-) -> Result<serde_json::Value, String> {
-    blocking_backend_json_request(move || {
-        backend_json_request(
-            "POST",
-            "/api/app/agent/computer-use/grants".to_string(),
-            Some(serde_json::json!({
-                "sessionId": request.session_id,
-                "clientTurnId": request.client_turn_id,
-                "projectRoot": request.project_root,
-            })),
-            request.timeout_ms.or(Some(30_000)),
-        )
-    })
-    .await
 }
 
 #[tauri::command]

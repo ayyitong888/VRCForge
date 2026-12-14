@@ -1,5 +1,5 @@
 import { chatModelName } from "../../lib/chat-model-name";
-import { Archive, ArrowUp, Camera, Check, ChevronDown, ClipboardList, Globe, MessageSquare, MousePointer2, Network, Paperclip, Pencil, Play, Plus, Shield, ShieldAlert, Square, Target, X } from "lucide-react";
+import { Archive, ArrowUp, Camera, Check, ChevronDown, ClipboardList, Globe, MessageSquare, Network, Paperclip, Pencil, Play, Plus, Shield, ShieldAlert, Square, Target, X } from "lucide-react";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Fragment, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -31,8 +31,6 @@ function composerActionIcon(action: ComposerActionId): ReactNode {
       return <Pencil className="h-4 w-4" />;
     case "browser":
       return <Globe className="h-4 w-4" />;
-    case "desktop":
-      return <MousePointer2 className="h-4 w-4" />;
     case "plan":
       return <ClipboardList className="h-4 w-4" />;
     case "orchestrator":
@@ -46,7 +44,6 @@ function composerActionIcon(action: ComposerActionId): ReactNode {
 
 type ComposerFileInput = FileList | File[] | null;
 const LARGE_PASTE_CHAR_THRESHOLD = 1_000;
-const DESKTOP_DRAFT_PREFIX = "/desktop ";
 
 function isLargeTextPaste(text: string): boolean {
   if (text.length <= LARGE_PASTE_CHAR_THRESHOLD) return false;
@@ -208,10 +205,8 @@ export function Composer({
   const currentMode = (permission?.executionMode || "approval") as ExecutionMode;
   const currentModeVisual = permissionVisualState(permission, currentMode);
   const availableActions: ComposerAction[] = actions.length ? actions : [{ id: "attach", label: t("composerAction.attach"), description: t("composerAction.attachDesc") }];
-  const desktopDraft = !editing && !questionPromptVisible && input.startsWith(DESKTOP_DRAFT_PREFIX)
-    && availableActions.some((action) => action.id === "desktop" && !action.disabled);
-  const editorInput = desktopDraft ? input.slice(DESKTOP_DRAFT_PREFIX.length) : input;
-  const canSubmit = !disabledReason && !submissionBlocked && (editorInput.trim().length > 0 || (!desktopDraft && attachments.length > 0));
+  const editorInput = input;
+  const canSubmit = !disabledReason && !submissionBlocked && (editorInput.trim().length > 0 || attachments.length > 0);
   const primaryAction = sending ? (queueAllowed && canSubmit ? "queue" : "stop") : "send";
   const primaryActionLabel = primaryAction === "queue"
     ? t("chat.queue")
@@ -259,7 +254,7 @@ export function Composer({
     }
   }
   const paletteOpen = actionMenuOpen || (!paletteDismissed && slashMatches.length > 0);
-  const suggestion = !desktopDraft && !attachments.length && !disabledReason
+  const suggestion = !attachments.length && !disabledReason
     && !sending && !editing && !questionPromptVisible && !paletteOpen ? inputSuggestion : undefined;
   const paletteCommands: ComposerSlashCommand[] = actionMenuOpen ? commandActions : slashMatches;
   const modelName = chatModelName(model, mainProvider);
@@ -420,7 +415,6 @@ export function Composer({
                     fileInputRef.current?.click();
                   } else {
                     onAction?.(command.action.id);
-                    if (command.action.id === "desktop") inputRef.current?.focus();
                   }
                   return;
                 }
@@ -445,15 +439,9 @@ export function Composer({
             <AttachmentStrip attachments={attachments} onRemove={onRemoveAttachment} inComposer />
           </div>
         ) : null}
-        {desktopDraft || (onRemoveUnityCapture && !questionPromptVisible) ? (
+        {onRemoveUnityCapture && !questionPromptVisible ? (
           <div className="mb-1 flex flex-wrap gap-x-2">
-            {desktopDraft ? <ComposerToolLabel tool="desktop" data-composer-computer-use onClick={() => {
-              setInput(editorInput);
-              inputRef.current?.focus();
-            }} /> : null}
-            {onRemoveUnityCapture && !questionPromptVisible
-              ? <ComposerToolLabel tool="screenshot" data-composer-unity-capture onClick={onRemoveUnityCapture} />
-              : null}
+            <ComposerToolLabel tool="screenshot" data-composer-unity-capture onClick={onRemoveUnityCapture} />
           </div>
         ) : null}
         <ComposerLinkInput
@@ -461,7 +449,7 @@ export function Composer({
           value={editorInput}
           suggestion={suggestion}
           onDismissSuggestion={onDismissInputSuggestion}
-          onChange={(value) => { setPaletteDismissed(false); setInput(desktopDraft ? DESKTOP_DRAFT_PREFIX + value : value); }}
+          onChange={(value) => { setPaletteDismissed(false); setInput(value); }}
           className={cn(
             "w-full min-w-0 text-sm",
             questionPromptVisible && `col-start-2 ${questionInputRow}`,
@@ -470,11 +458,6 @@ export function Composer({
           placeholder={disabledReason || t(effectivePlanMode ? "composerAction.planPlaceholder" : effectiveAgentMode === "orchestrator" ? "composerAction.orchestratorPlaceholder" : "chat.inputPlaceholder")}
           onCompositionStart={onInputActivity}
           onKeyDown={(event) => {
-            if (desktopDraft && !editorInput && event.key === "Backspace" && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              setInput("");
-              return;
-            }
             if (event.key === "Escape" && !paletteOpen) onDismissInputSuggestion?.();
             if (paletteOpen && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
               event.preventDefault();

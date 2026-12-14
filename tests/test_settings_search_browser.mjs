@@ -35,7 +35,7 @@ const props = {
  general:{currentLanguage:'en-US',themeCustomization:DEFAULT_THEME_CUSTOMIZATION,onLocaleChange:mutate,onThemeCustomizationChange:mutate,onResetThemeCustomization:mutate},
  chat:{runningEnterAction:'queue',onInputPredictionChange:mutate,onRunningEnterActionChange:mutate},
  permissions:{permission:null,loading:false,onSwitchMode:mutate,onRemoveDesktopApp:mutate},
- developer:{computerUseEnabled:false,computerUseEverEnabled:false,compactDebugEntries:[],onComputerUseChange:mutate},
+ developer:{compactDebugEntries:[]},
  diagnostics:{diagnosticsStatus:null,diagnosticsMessage:'',loadingDiagnostics:false,exportingSupportBundle:false,onSetLogLevel:mutate,onOpenLogsFolder:mutate,onCreateSupportBundle:mutate},
  connectors:{connectorStatus:null,loadingConnectors:false,connectorMessage:'',onLoadConnectors:mutate,onRunConnectorAction:mutate,onUpdateGatewaySettings:mutate,onCopyConnectorText:mutate},
  storage:{status:null,loading:false,isDesktop:false,limitInput:'0',onLimitInputChange:mutate,onSaveLimit:mutate,onOpenFolder:mutate,onPickDirectory:mutate,onDeleteSelected:mutate,onRelocate:mutate},
@@ -182,14 +182,14 @@ try {
  // Local values never participate in the index; hidden developer entries cannot leak.
  assert.deepEqual(await page.evaluate(()=>window.fixture.search('fixture-secret-value')),[]);
  assert.deepEqual(await page.evaluate(()=>window.fixture.search('fixture-private-notes')),[]);
- for(const query of ['settings.computerUse','settings.logIdentityMapping','settings.compactDebugTitle']) {
+ for(const query of ['settings.logIdentityMapping','settings.compactDebugTitle']) {
   await input.fill(await page.evaluate(key=>window.fixture.label(key),query));
   assert.equal(await page.locator('[data-settings-search-result^="computer-use:"], [data-settings-search-result^="identity:"], [data-settings-search-result^="compaction:"]').count(),0);
  }
  await page.evaluate(()=>window.fixture.setDeveloper(true));
- await input.fill(await page.evaluate(()=>window.fixture.label('settings.computerUse')));
- await page.locator('[data-settings-search-result="computer-use:settings.computerUse"]').click();
- await page.waitForFunction(()=>document.activeElement?.closest('[data-settings-panel]')?.getAttribute('data-settings-panel')==='computer-use');
+ await input.fill(await page.evaluate(()=>window.fixture.label('settings.logIdentityMapping')));
+ await page.locator('[data-settings-search-result="identity:settings.logIdentityMapping"]').click();
+ await page.waitForFunction(()=>document.activeElement?.closest('[data-settings-panel]')?.getAttribute('data-settings-panel')==='identity');
  const details=page.locator('[data-settings-panel="identity"], [data-settings-panel="compaction"]');
  assert.equal(await details.count(),2);
  await page.evaluate(()=>window.fixture.setDeveloper(false));

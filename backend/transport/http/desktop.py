@@ -1,4 +1,4 @@
-"""App desktop bridge, action and per-turn grant endpoints."""
+"""App desktop bridge and action endpoints."""
 
 from __future__ import annotations
 
@@ -14,27 +14,13 @@ from backend.transport.errors import runtime_http_error
 from backend.transport.ws import DashboardEventBus
 from dashboard_api_models import (
     AgentDesktopActionRequest,
-    ComputerUseTurnGrantRequest,
     DesktopActionCancelRequest,
     DesktopActionClaimRequest,
     DesktopActionCompleteRequest,
     DesktopBridgeHeartbeatRequest,
     DesktopBridgeRegisterRequest,
 )
-from desktop_computer_use_service import DESKTOP_BRIDGE_ACTION_TYPES, DesktopComputerUseService
-
-
-def build_computer_use_grants_router(desktop: DesktopComputerUseService) -> APIRouter:
-    router = APIRouter()
-
-    @router.post("/api/app/agent/computer-use/grants")
-    def app_issue_computer_use_turn_grant(request: ComputerUseTurnGrantRequest) -> dict[str, Any]:
-        try:
-            return desktop.issue_computer_use_turn_grant(request.model_dump(by_alias=True))
-        except AgentGatewayError as exc:
-            raise runtime_http_error("desktop_request_failed", exc.status_code, exc) from exc
-
-    return router
+from desktop_computer_use_service import DesktopComputerUseService
 
 
 def build_desktop_actions_router(
@@ -68,8 +54,6 @@ def build_desktop_actions_router(
     @router.post("/api/app/agent/desktop-actions")
     async def app_agent_desktop_action(request: AgentDesktopActionRequest) -> dict[str, Any]:
         try:
-            if request.action in DESKTOP_BRIDGE_ACTION_TYPES:
-                desktop.require_computer_use_enabled()
             payload = await asyncio.to_thread(
                 desktop.request_desktop_action,
                 request.model_dump(by_alias=True),

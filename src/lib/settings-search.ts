@@ -57,7 +57,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...group("models", "input-prediction-model", [["settings.inputPredictionModel", "settings.inputPredictionModelDesc"]]),
   ...group("memory", "memory", [["settings.memoryEnabled", "settings.memoryEnabledDesc"], ["settings.crossSessionMemory", "settings.crossSessionMemoryDesc"], ["settings.memoryReviewTitle", "settings.memoryReviewDesc"]]),
   ...group("storage", "checkpoints", [
-    ["settings.storage"], ["settings.checkpointArchiveCapacity"], ["settings.checkpointArchiveLimit", "settings.checkpointArchiveLimitHint"],
+    ["settings.storage"], ["settings.autoCheckpointsEnabled", "settings.autoCheckpointsEnabledHint"],
+    ["settings.checkpointArchiveCapacity"], ["settings.checkpointArchiveLimit", "settings.checkpointArchiveLimitHint"],
     ["settings.checkpointArchiveDirectory"],
     ["settings.checkpointArchiveListTitle"], ["settings.checkpointArchiveCleanSelected"], ["settings.checkpointArchiveNewDirectory", "settings.checkpointArchiveNewDirectoryHint"],
   ]),
@@ -72,7 +73,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     ["settings.telegramConnection"], ["settings.telegramProxy"],
   ]),
   ...group("instructions", "instructions", [["settings.customInstructions", "settings.customInstructionsDesc"]]),
-  ...group("developer", "computer-use", [["settings.computerUse", "settings.computerUseDesc"]], true),
   ...group("developer", "identity", [["settings.logIdentityMapping", "settings.logIdentityMappingDesc"]], true),
   ...group("developer", "compaction", [["settings.compactDebugTitle", "settings.compactDebugDesc"]], true),
 ];

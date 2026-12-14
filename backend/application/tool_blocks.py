@@ -28,7 +28,6 @@ class InternalToolBlocks:
     catalog: PlannerCatalogPort
     scope: CatalogScope
     sessions: Any
-    desktop: Any
     build_registry: Callable
     skill_scope: ContextVar
 
@@ -151,12 +150,7 @@ class InternalToolBlocks:
                     "expectedBlock": expected_block,
                     "commitState": "not_started",
                 }
-                activation_required = {
-                    tool.name: tool.block for tool in routable_catalog.routable_tools
-                    if tool.name in invalid and tool.requires_user_activation
-                    and not routable_catalog.computer_use_model_invocable
-                }
-                if exposure_layer != RUNTIME_PLANNER_EXECUTION_LAYER and len(requested_tools) == 1 and not activation_required:
+                if exposure_layer != RUNTIME_PLANNER_EXECUTION_LAYER and len(requested_tools) == 1:
                     hidden_write = next(
                         (
                             tool for tool in routable_catalog.routable_tools
@@ -218,18 +212,6 @@ class InternalToolBlocks:
                     response["nextActions"] = [
                         "Submit each loadCalls entry separately with its exact block and tool names."
                     ]
-                if activation_required:
-                    activation_reason = self.desktop.computer_use_activation_reason()
-                    response["activationRequiredTools"] = sorted(activation_required)
-                    response["activationReason"] = activation_reason
-                    if set(invalid) == activation_required.keys():
-                        response["errorCode"] = "computer_use_activation_required"
-                        response["error"] = activation_reason
-                        if len(invalid) == 1:
-                            response["expectedBlock"] = activation_required[invalid_name]
-                    response.setdefault("nextActions", []).append(
-                        "Once Computer Use is enabled, the user can start a Desktop Rescue turn with + or /desktop."
-                    )
                 return response
         existing = self.sessions.internal_tool_selections(session_id)
         if block in existing and (existing[block] is None or set(requested_tools) <= set(existing[block])):

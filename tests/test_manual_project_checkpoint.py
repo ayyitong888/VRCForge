@@ -114,6 +114,26 @@ def test_manual_checkpoint_contract_is_application_owned_and_in_checkpoint_block
     assert tool in EXTERNAL_MCP_WRITE_TOOL_BLOCKS["checkpoint"]
 
 
+def test_disabled_automatic_backup_skips_desktop_input_but_keeps_manual_archive(tmp_path):
+    project = tmp_path / "Project"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (project / directory).mkdir(parents=True)
+    (project / "Assets/probe.txt").write_text("before", encoding="utf-8")
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    config = gateway.external_config.ensure_config()
+    config.auto_checkpoints_enabled = False
+    gateway.external_config.save_config(config)
+    action = {"actionId": "desktop-test", "projectPath": str(project), "autoCheckpointsEnabled": True}
+    assert gateway._desktop.checkpoint_input(action) == ""
+    result = gateway.approval_transactions.create_manual_project_checkpoint({"projectPath": str(project)})
+    assert result["ok"] and result["manual"]
+    with zipfile.ZipFile(result["archivePath"]) as archive:
+        assert archive.read("Assets/probe.txt") == b"before"
+    config.auto_checkpoints_enabled = True
+    gateway.external_config.save_config(config)
+    assert gateway._desktop.checkpoint_input(action)
+
+
 def test_manual_checkpoint_archive_failure_removes_partial_archive(tmp_path: Path, monkeypatch) -> None:
     project = tmp_path / "UnityProject"
     for directory in ("Assets", "Packages", "ProjectSettings"):

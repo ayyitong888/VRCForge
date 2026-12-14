@@ -849,8 +849,6 @@ function fakeProviderRequestIsAuthorized(request, token) {
 }
 
 function createFakeProvider(token) {
-  const requests = [];
-  const pendingResponses = new Set();
   let completionCount = 0;
   const server = createServer(async (request, response) => {
     const chunks = [];
@@ -859,19 +857,6 @@ function createFakeProvider(token) {
     let body = {};
     try { body = rawBody ? JSON.parse(rawBody) : {}; } catch { body = {}; }
     const authorized = fakeProviderRequestIsAuthorized(request, token);
-    const entry = {
-      index: requests.length,
-      method: request.method,
-      url: request.url,
-      authorized,
-      stream: body.stream === true,
-      model: String(body.model || ""),
-      body,
-      providerFinished: false,
-      responseClosed: false,
-      closedByClient: false,
-    };
-    requests.push(entry);
     if (!authorized) {
       response.writeHead(401, { "Content-Type": "application/json" });
       response.end(JSON.stringify({ error: { message: "unauthorized probe provider request" } }));
@@ -889,24 +874,55 @@ function createFakeProvider(token) {
     }
     completionCount += 1;
     const replyText = `PACKAGED_DESKTOP_PROVIDER_REPLY_${completionCount}_${marker}`;
-    const content = JSON.stringify({ action: "reply", summary: replyText, reply: replyText });
+    const content = replyText;
+    const hasToolResult = (body.messages || []).some((message) => message?.role === "tool");
+    const ordinaryDesktopProbe = currentUserTurnContains({ body }, `${marker} ordinary conversation desktop probe`);
+    const desktopToolCall = ordinaryDesktopProbe && !hasToolResult
+      ? {
+          id: `call_desktop_probe_${marker}`,
+          type: "function",
+          function: {
+            name: "call_tool",
+            arguments: JSON.stringify({
+              tool: "agent_desktop_action",
+              arguments: {
+                action: "computer_use",
+                prompt: `${marker} packaged ordinary-conversation desktop probe`,
+                waitTimeoutMs: 30000,
+                params: {
+                  operation: "sequence",
+                  steps: [
+                    { operation: "list_windows", limit: 50 },
+                    { operation: "wait", durationMs: 2200 },
+                  ],
+                },
+              },
+            }),
+          },
+        }
+      : null;
     const finish = () => {
       if (response.destroyed || response.writableEnded) return;
-      entry.providerFinished = true;
       if (body.stream === true) {
         response.write(`data: ${JSON.stringify({
           id: `chatcmpl-desktop-probe-${completionCount}`,
           object: "chat.completion.chunk",
           created: Math.floor(Date.now() / 1000),
           model: body.model || "vrcforge-desktop-probe",
-          choices: [{ index: 0, delta: { content }, finish_reason: null }],
+          choices: [{
+            index: 0,
+            delta: desktopToolCall
+              ? { tool_calls: [{ index: 0, ...desktopToolCall }] }
+              : { content },
+            finish_reason: null,
+          }],
         })}\n\n`);
         response.write(`data: ${JSON.stringify({
           id: `chatcmpl-desktop-probe-${completionCount}`,
           object: "chat.completion.chunk",
           created: Math.floor(Date.now() / 1000),
           model: body.model || "vrcforge-desktop-probe",
-          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          choices: [{ index: 0, delta: {}, finish_reason: desktopToolCall ? "tool_calls" : "stop" }],
           usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
         })}\n\n`);
         response.end("data: [DONE]\n\n");
@@ -916,7 +932,13 @@ function createFakeProvider(token) {
           object: "chat.completion",
           created: Math.floor(Date.now() / 1000),
           model: body.model || "vrcforge-desktop-probe",
-          choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+          choices: [{
+            index: 0,
+            message: desktopToolCall
+              ? { role: "assistant", tool_calls: [desktopToolCall] }
+              : { role: "assistant", content },
+            finish_reason: desktopToolCall ? "tool_calls" : "stop",
+          }],
           usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
         }));
       }
@@ -936,33 +958,9 @@ function createFakeProvider(token) {
         choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }],
       })}\n\n`);
     }
-    const pending = {
-      entry,
-      response,
-      finish,
-      timer: setTimeout(finish, 60000),
-    };
-    pending.timer.unref?.();
-    pendingResponses.add(pending);
-    response.once("close", () => {
-      clearTimeout(pending.timer);
-      pendingResponses.delete(pending);
-      entry.responseClosed = true;
-      entry.closedByClient = !entry.providerFinished;
-    });
+    finish();
   });
   return {
-    requests,
-    get chatRequests() {
-      return requests.filter((request) => request.method === "POST" && request.url === "/v1/chat/completions");
-    },
-    finishRequest(entry) {
-      const pending = [...pendingResponses].find((candidate) => candidate.entry === entry);
-      if (!pending || entry.providerFinished || entry.responseClosed) return false;
-      clearTimeout(pending.timer);
-      pending.finish();
-      return true;
-    },
     async listen() {
       await new Promise((resolveListen, rejectListen) => {
         server.once("error", rejectListen);
@@ -971,11 +969,6 @@ function createFakeProvider(token) {
       return server.address().port;
     },
     close() {
-      for (const pending of pendingResponses) {
-        clearTimeout(pending.timer);
-        pending.response.destroy();
-      }
-      pendingResponses.clear();
       return new Promise((resolveClose, rejectClose) => {
         if (!server.listening) {
           resolveClose();
@@ -985,37 +978,6 @@ function createFakeProvider(token) {
         server.closeAllConnections?.();
       });
     },
-  };
-}
-
-async function waitForFakeProviderRequest(provider, text, timeoutMs = 15000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const matches = provider.chatRequests.filter((entry) => currentUserTurnContains(entry, text));
-    if (matches.length > 1) throw new Error(`Fake provider observed duplicate current-user turns containing ${text}.`);
-    if (matches.length === 1) return matches[0];
-    await sleep(100);
-  }
-  throw new Error(`Fake provider request containing ${text} was not observed.`);
-}
-
-async function waitForFakeProviderResponseClosed(entry, timeoutMs = 5000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (entry?.responseClosed) {
-      return {
-        responseClosed: true,
-        closedByClient: entry.closedByClient === true,
-        providerFinished: entry.providerFinished === true,
-      };
-    }
-    await sleep(50);
-  }
-  return {
-    responseClosed: entry?.responseClosed === true,
-    closedByClient: entry?.closedByClient === true,
-    providerFinished: entry?.providerFinished === true,
-    timedOut: true,
   };
 }
 
@@ -1237,34 +1199,6 @@ async function waitForNewAction(previousIds, predicate, timeoutMs = 30000) {
   return { listing: latest, action: null };
 }
 
-async function waitForRuntimeRun(predicate, timeoutMs = 15000) {
-  const deadline = Date.now() + timeoutMs;
-  let latest = null;
-  while (Date.now() < deadline) {
-    latest = await appApi("/api/app/agent/runs?limit=80");
-    const run = (latest?.payload?.runs || []).find(predicate);
-    if (run) {
-      return { listing: latest, run };
-    }
-    await sleep(150);
-  }
-  return { listing: latest, run: null };
-}
-
-async function waitForRuntimeEvent(predicate, timeoutMs = 15000) {
-  const deadline = Date.now() + timeoutMs;
-  let latest = null;
-  while (Date.now() < deadline) {
-    latest = await appApi("/api/app/agent/runs?limit=80");
-    const event = (latest?.payload?.events || []).find(predicate);
-    if (event) {
-      return { listing: latest, event };
-    }
-    await sleep(150);
-  }
-  return { listing: latest, event: null };
-}
-
 async function readActionResult(actionId) {
   return appApi(`/api/app/agent/desktop-actions/${encodeURIComponent(actionId)}/result`);
 }
@@ -1287,63 +1221,6 @@ async function restorePermissionMode(mode, attempts = 3) {
     await sleep(200);
   }
   return latest || { ok: false, mode, restoredMode: "" };
-}
-
-async function advancedSettingsRequestBody(developerOptionsEnabled, computerUseEnabled) {
-  const body = {
-    developerOptionsEnabled: Boolean(developerOptionsEnabled),
-    computerUseEnabled: Boolean(computerUseEnabled && developerOptionsEnabled),
-  };
-  if (!body.developerOptionsEnabled) return body;
-
-  const current = await appApi("/api/app/advanced-settings");
-  if (current?.payload?.settings?.developerOptionsEnabled) return body;
-
-  const challenge = await appApi("/api/app/advanced-settings/developer-challenge", {
-    method: "POST",
-  });
-  const challengeId = String(challenge?.payload?.challengeId || "");
-  const waitMs = Number(challenge?.payload?.waitMs || 0);
-  if (!challengeId || !Number.isFinite(waitMs) || waitMs < 5_000) {
-    throw new Error("Developer Options challenge did not provide the required safety wait.");
-  }
-  await sleep(waitMs + 100);
-  return { ...body, developerChallengeId: challengeId };
-}
-
-async function restoreAdvancedSettings(settings, attempts = 3) {
-  let latest = null;
-  const expectedDeveloper = Boolean(settings?.developerOptionsEnabled);
-  const expectedComputer = Boolean(settings?.computerUseEnabled && expectedDeveloper);
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const body = await advancedSettingsRequestBody(expectedDeveloper, expectedComputer);
-    const update = await appApi("/api/app/advanced-settings", {
-      method: "POST",
-      body,
-    }).catch((error) => ({ ok: false, error: String(error) }));
-    const readback = update?.ok
-      ? await appApi("/api/app/advanced-settings").catch((error) => ({ ok: false, error: String(error) }))
-      : null;
-    const restored = readback?.payload?.settings || {};
-    latest = {
-      ok: Boolean(
-        update?.ok &&
-          readback?.ok &&
-          Boolean(restored.developerOptionsEnabled) === expectedDeveloper &&
-          Boolean(restored.computerUseEnabled) === expectedComputer
-      ),
-      attempt,
-      expected: { developerOptionsEnabled: expectedDeveloper, computerUseEnabled: expectedComputer },
-      restored,
-      update,
-      readback,
-    };
-    if (latest.ok) {
-      return latest;
-    }
-    await sleep(200);
-  }
-  return latest || { ok: false, expected: settings || {}, restored: {} };
 }
 
 function snapshotHasResidue(snapshot) {
@@ -1424,8 +1301,6 @@ async function main() {
   let uiaFixtureProcessIdentity = null;
   let previousPermissionMode = "";
   let permissionRestoreNeeded = false;
-  let previousAdvancedSettings = null;
-  let advancedSettingsRestoreNeeded = false;
   let gracefulShutdownAttempted = false;
   let fakeProvider = null;
   let fakeProviderPort = 0;
@@ -1595,328 +1470,7 @@ async function main() {
     output.bootstrap = await appApi("/api/app/bootstrap");
     output.permissionBefore = await appApi("/api/app/permission");
     previousPermissionMode = String(output.permissionBefore?.payload?.permission?.executionMode || "approval");
-    output.advancedSettingsBefore = await appApi("/api/app/advanced-settings");
-    previousAdvancedSettings = output.advancedSettingsBefore?.payload?.settings || {
-      developerOptionsEnabled: false,
-      computerUseEnabled: false,
-    };
     output.resourceSnapshots.afterReady = await resourceSnapshot();
-
-    output.advancedSettingsDisabled = await appApi("/api/app/advanced-settings", {
-      method: "POST",
-      body: { developerOptionsEnabled: false, computerUseEnabled: false },
-    });
-    advancedSettingsRestoreNeeded = true;
-    output.reloadAfterDisable = await reloadAppPage(cdp);
-    const disabledPlusOpen = await evalValue(
-      cdp,
-      `(() => {
-        const menu = document.querySelector("[data-composer-action-menu]");
-        if (!(menu instanceof HTMLButtonElement)) return { ok: false, reason: "missing plus menu" };
-        menu.click();
-        return { ok: true };
-      })()`,
-    );
-    const disabledPlusEntry = await waitForEval(
-      cdp,
-      `(() => {
-        const action = document.querySelector('[data-composer-action="desktop"]');
-        return { ok: !action, hasDesktopAction: Boolean(action) };
-      })()`,
-      5000,
-    );
-    await evalValue(
-      cdp,
-      `(() => {
-        const menu = document.querySelector("[data-composer-action-menu]");
-        if (!(menu instanceof HTMLButtonElement)) return false;
-        menu.click();
-        return true;
-      })()`,
-    );
-    await evalValue(
-      cdp,
-      `(() => {
-        const textarea = document.querySelector("textarea");
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-        if (!(textarea instanceof HTMLTextAreaElement) || !setter) return false;
-        setter.call(textarea, "/desk");
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        return true;
-      })()`,
-    );
-    const disabledSlashEntry = await waitForEval(
-      cdp,
-      `(() => ({
-        ok: !document.querySelector('[data-composer-slash-command="desktop"]'),
-        count: document.querySelectorAll('[data-composer-slash-command="desktop"]').length,
-      }))()`,
-      5000,
-    );
-    output.desktopEntryDisabled = {
-      ok: Boolean(disabledPlusOpen?.ok && disabledPlusEntry?.ok && disabledSlashEntry?.ok),
-      open: disabledPlusOpen,
-      plus: disabledPlusEntry,
-      slash: disabledSlashEntry,
-    };
-    if (!output.desktopEntryDisabled?.ok) {
-      output.assertions.push("Computer Use entry remained visible while advanced settings were disabled");
-    }
-
-    const enabledAdvancedSettingsBody = await advancedSettingsRequestBody(true, true);
-    output.advancedSettingsEnabled = await appApi("/api/app/advanced-settings", {
-      method: "POST",
-      body: enabledAdvancedSettingsBody,
-    });
-    output.advancedSettingsEnabledReadback = await appApi("/api/app/advanced-settings");
-    const enabledSettings = output.advancedSettingsEnabledReadback?.payload?.settings || {};
-    if (!enabledSettings.developerOptionsEnabled || !enabledSettings.computerUseEnabled) {
-      output.assertions.push("Computer Use advanced settings did not persist as enabled");
-    }
-    if (!enabledSettings.developerOptionsEverEnabled || !enabledSettings.computerUseEverEnabled) {
-      output.assertions.push("advanced settings did not retain the lightweight ever-enabled flags");
-    }
-    output.reloadAfterEnable = await reloadAppPage(cdp);
-    await evalValue(
-      cdp,
-      `(() => {
-        const textarea = document.querySelector("textarea");
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-        if (!(textarea instanceof HTMLTextAreaElement) || !setter) return false;
-        setter.call(textarea, "/desk");
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        return true;
-      })()`,
-    );
-    output.desktopSlashEnabled = await waitForEval(
-      cdp,
-      `(() => ({
-        ok: document.querySelectorAll('[data-composer-slash-command="desktop"]').length === 1 &&
-          !document.querySelector('[data-composer-slash-command="desktop-rescue"]'),
-        desktopCount: document.querySelectorAll('[data-composer-slash-command="desktop"]').length,
-        hasDesktopRescue: Boolean(document.querySelector('[data-composer-slash-command="desktop-rescue"]')),
-      }))()`,
-      30000,
-    );
-    if (!output.desktopSlashEnabled?.ok) {
-      output.assertions.push("enabled Computer Use must expose exactly one /desktop command");
-    }
-    await evalValue(
-      cdp,
-      `(() => {
-        const textarea = document.querySelector("textarea");
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-        if (!(textarea instanceof HTMLTextAreaElement) || !setter) return false;
-        setter.call(textarea, "");
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        return true;
-      })()`,
-    );
-    await waitForEval(
-      cdp,
-      `(() => {
-        const textarea = document.querySelector("textarea");
-        return { ok: textarea instanceof HTMLTextAreaElement && textarea.value === "" };
-      })()`,
-      5000,
-    );
-    const actionIdsBeforeComposer = new Set(
-      ((await appApi("/api/app/agent/desktop-actions?limit=50"))?.payload?.actions || []).map((item) => item.actionId),
-    );
-    const enabledPlusOpen = await evalValue(
-      cdp,
-      `(() => {
-        const menu = document.querySelector("[data-composer-action-menu]");
-        if (!(menu instanceof HTMLButtonElement)) return { ok: false, reason: "missing plus menu" };
-        menu.click();
-        return { ok: true };
-      })()`,
-    );
-    const enabledPlusReady = await waitForEval(
-      cdp,
-      `(() => ({
-        ok: document.querySelector('[data-composer-action="desktop"]') instanceof HTMLButtonElement,
-      }))()`,
-      5000,
-    ).catch((error) => ({ ok: false, error: String(error) }));
-    const enabledPlusClick = await evalValue(
-      cdp,
-      `(() => {
-        const action = document.querySelector('[data-composer-action="desktop"]');
-        if (!(action instanceof HTMLButtonElement)) return { ok: false, reason: "missing Desktop Rescue action" };
-        action.click();
-        return { ok: true };
-      })()`,
-    );
-    const enabledComposerValue = enabledPlusClick?.ok
-      ? await waitForEval(
-          cdp,
-          `(() => {
-            const textarea = document.querySelector("textarea");
-            return {
-              ok: textarea instanceof HTMLTextAreaElement && textarea.value.startsWith("/desktop"),
-              value: textarea instanceof HTMLTextAreaElement ? textarea.value : "",
-            };
-          })()`,
-          5000,
-        ).catch((error) => ({ ok: false, error: String(error) }))
-      : { ok: false, reason: enabledPlusClick?.reason || "plus action click failed" };
-    output.desktopEntryEnabled = {
-      ok: Boolean(enabledPlusOpen?.ok && enabledPlusReady?.ok && enabledPlusClick?.ok && enabledComposerValue?.ok),
-      open: enabledPlusOpen,
-      ready: enabledPlusReady,
-      click: enabledPlusClick,
-      composer: enabledComposerValue,
-    };
-    await sleep(500);
-    const actionIdsAfterComposer = new Set(
-      ((await appApi("/api/app/agent/desktop-actions?limit=50"))?.payload?.actions || []).map((item) => item.actionId),
-    );
-    output.desktopEntryEnabled.createdActionCount = [...actionIdsAfterComposer].filter((id) => !actionIdsBeforeComposer.has(id)).length;
-    if (!output.desktopEntryEnabled?.ok || output.desktopEntryEnabled.createdActionCount !== 0) {
-      output.assertions.push("+ > Desktop Rescue must only arm /desktop and must not start Computer Use immediately");
-    }
-    output.frontendDesktopGateSetup = await evalValue(
-      cdp,
-      `(() => {
-        const textarea = document.querySelector("textarea");
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-        if (!(textarea instanceof HTMLTextAreaElement) || !setter) return { ok: false };
-        setter.call(textarea, ${JSON.stringify(`/desktop ${marker} frontend gate probe`)});
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        return { ok: true, theme: document.documentElement.dataset.theme || "" };
-      })()`,
-    );
-    output.frontendDesktopGateReady = await waitForEval(
-      cdp,
-      `(() => {
-        const button = document.querySelector("[data-composer-send]");
-        return { ok: button instanceof HTMLButtonElement && !button.disabled };
-      })()`,
-      5000,
-    ).catch((error) => ({ ok: false, error: String(error) }));
-    output.frontendDesktopGateClick = await evalValue(
-      cdp,
-      `(() => {
-        const button = document.querySelector("[data-composer-send]");
-        if (!(button instanceof HTMLButtonElement) || button.disabled) return { ok: false, disabled: button?.disabled };
-        button.click();
-        return { ok: true };
-      })()`,
-    );
-    output.frontendDesktopGate = await waitForRuntimeRun(
-      (run) => String(run.messageSummary || "").includes(`${marker} frontend gate probe`),
-      10000,
-    );
-    const observedProviderRequest = await waitForFakeProviderRequest(fakeProvider, `${marker} frontend gate probe`);
-    output.providerRequest = {
-      index: observedProviderRequest.index,
-      method: observedProviderRequest.method,
-      url: observedProviderRequest.url,
-      authorized: observedProviderRequest.authorized === true,
-      model: observedProviderRequest.model,
-      currentUserMarkerObserved: currentUserTurnContains(observedProviderRequest, `${marker} frontend gate probe`),
-    };
-    if (!output.providerRequest.authorized || !output.providerRequest.currentUserMarkerObserved) {
-      output.assertions.push("the isolated fake Provider did not receive the authenticated /desktop marker request");
-    }
-    output.providerPendingBeforeStop = {
-      pending: !observedProviderRequest.providerFinished && !observedProviderRequest.responseClosed,
-      providerFinished: observedProviderRequest.providerFinished === true,
-      responseClosed: observedProviderRequest.responseClosed === true,
-    };
-    if (!output.providerPendingBeforeStop.pending) {
-      output.assertions.push("the fake Provider request completed before the real Stop path was exercised");
-    }
-    const frontendGateRun = output.frontendDesktopGate?.run;
-    output.frontendDesktopGate.ok = Boolean(
-      frontendGateRun?.computerUseRequested === true &&
-      frontendGateRun?.computerUseVisualTheme === output.frontendDesktopGateSetup?.theme,
-    );
-    output.frontendDesktopStop = await waitForEval(
-      cdp,
-      `(() => {
-        const button = document.querySelector("[data-composer-stop]");
-        if (!(button instanceof HTMLButtonElement)) return { ok: false };
-        button.click();
-        return { ok: true };
-      })()`,
-      5000,
-    ).catch((error) => ({ ok: false, error: String(error) }));
-    const frontendClientTurnId = String(frontendGateRun?.clientTurnId || "");
-    output.frontendCancelRequested = await waitForRuntimeEvent(
-      (event) =>
-        event.event === "runtime_turn_cancel_requested" &&
-        event.status === "cancel_requested" &&
-        event.reason === "user_stop" &&
-        event.clientTurnId === frontendClientTurnId,
-      15000,
-    );
-    output.frontendRecoveredAfterStop = await waitForEval(
-      cdp,
-      `(() => {
-        const textarea = document.querySelector("textarea");
-        const send = document.querySelector("[data-composer-send]");
-        const stop = document.querySelector("[data-composer-stop]");
-        const streaming = Array.from(document.querySelectorAll("[data-conversation-streaming-turn]"))
-          .some((item) => item.getAttribute("data-conversation-streaming-turn") === ${JSON.stringify(frontendClientTurnId)});
-        return {
-          ok: textarea instanceof HTMLTextAreaElement && !textarea.disabled &&
-            send instanceof HTMLButtonElement && !stop && !streaming,
-          streaming,
-          stopVisible: Boolean(stop),
-        };
-      })()`,
-      15000,
-    ).catch((error) => ({ ok: false, error: String(error) }));
-    output.providerReleaseAfterStop = {
-      released: fakeProvider.finishRequest(observedProviderRequest),
-    };
-    output.providerReleaseAfterStop.response = await waitForFakeProviderResponseClosed(observedProviderRequest);
-    output.frontendCancelledRun = await waitForRuntimeRun(
-      (run) =>
-        run.clientTurnId === frontendClientTurnId &&
-        run.status === "cancelled" &&
-        run.lastEvent === "runtime_turn_completed",
-      30000,
-    );
-    if (
-      !output.frontendDesktopGateSetup?.ok ||
-      !output.frontendDesktopGateReady?.ok ||
-      !output.frontendDesktopGateClick?.ok ||
-      !output.frontendDesktopGate?.ok
-    ) {
-      output.assertions.push("real composer /desktop submission did not set the turn-scoped Computer Use and theme flags");
-    }
-    if (!output.frontendDesktopStop?.ok) {
-      output.assertions.push("real composer Computer Use turn did not expose a cancellable Stop control");
-    }
-    if (
-      !frontendClientTurnId ||
-      !output.frontendCancelRequested?.event ||
-      !output.frontendRecoveredAfterStop?.ok
-    ) {
-      output.assertions.push("real composer Stop did not restore the frontend and record the exact cancel request");
-    }
-    if (
-      !output.providerReleaseAfterStop.released ||
-      !output.providerReleaseAfterStop.response?.responseClosed ||
-      !output.providerReleaseAfterStop.response?.providerFinished ||
-      !output.frontendCancelledRun?.run
-    ) {
-      output.assertions.push("the released fake Provider turn did not settle through the existing Gateway cancellation contract");
-    }
-    await evalValue(
-      cdp,
-      `(() => {
-        const textarea = document.querySelector("textarea");
-        if (!(textarea instanceof HTMLTextAreaElement)) return false;
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-        setter?.call(textarea, "");
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        return true;
-      })()`,
-    );
 
     // Phase 1: the packaged backend must auto-register its embedded Win32 worker.
     output.bridgeConnected = await waitForBridgeConnected(30000);
@@ -1954,71 +1508,30 @@ async function main() {
     }
     output.resourceSnapshots.afterBridge = await resourceSnapshot();
 
-    // Phase 2: use the explicit app-turn gate, then prove bridge attribution and a real target-window screenshot.
+    // Phase 2: submit a normal foreground conversation and let the isolated Provider call the regular CU tool.
     const existingActionIds = new Set(
       ((await appApi("/api/app/agent/desktop-actions?limit=50"))?.payload?.actions || []).map((item) => item.actionId),
     );
-    const explicitClientTurnId = `${marker}-turn-1`;
-    output.ungrantedTurnResponse = await appApi("/api/app/agent/message", {
-      method: "POST",
-      timeoutMs: 10000,
-      body: {
-        agent_name: "desktop-agent",
-        session_id: probeSessionId,
-        clientTurnId: `${marker}-turn-ungranted`,
-        message: `${marker} ungranted Computer Use gate proof`,
-        computerUseRequested: true,
-      },
-    });
-    if (output.ungrantedTurnResponse?.status !== 403) {
-      output.assertions.push("Computer Use turn without a server-issued grant was not rejected");
-    }
-    output.explicitTurnGrant = await appApi("/api/app/agent/computer-use/grants", {
-      method: "POST",
-      body: {
-        sessionId: probeSessionId,
-        clientTurnId: explicitClientTurnId,
-      },
-    });
-    const explicitTurnGrantId = output.explicitTurnGrant?.payload?.grantId || "";
-    if (!output.explicitTurnGrant?.ok || !explicitTurnGrantId) {
-      output.assertions.push("packaged backend did not issue a Computer Use turn grant");
-    }
-    const explicitTurnPromise = appApi("/api/app/agent/message", {
+    const ordinaryClientTurnId = `${marker}-turn-1`;
+    const ordinaryConversationPromise = appApi("/api/app/agent/message", {
       method: "POST",
       timeoutMs: 45000,
       body: {
         agent_name: "desktop-agent",
         session_id: probeSessionId,
-        clientTurnId: explicitClientTurnId,
-        message: `${marker} safe explicit Computer Use turn`,
-        computerUseRequested: true,
-        computerUseGrantId: explicitTurnGrantId,
-        skill_tool: "vrcforge_agent_desktop_action",
-        skill_params: {
-          action: "computer_use",
-          prompt: `${marker} safe packaged executor proof`,
-          waitTimeoutMs: 30000,
-          params: {
-            operation: "sequence",
-            steps: [
-              { operation: "list_windows", limit: 50 },
-              { operation: "wait", durationMs: 2200 },
-            ],
-          },
-        },
+        clientTurnId: ordinaryClientTurnId,
+        message: `${marker} ordinary conversation desktop probe. Use Computer Use to list the current windows, wait briefly, then report the result.`,
       },
     }).catch((error) => ({ ok: false, error: String(error) }));
-    output.explicitTurnAction = await waitForNewAction(
+    output.ordinaryConversationAction = await waitForNewAction(
       existingActionIds,
-      (item) => item.clientTurnId === explicitClientTurnId,
+      (item) => item.clientTurnId === ordinaryClientTurnId,
       15000,
     );
-    const actionId = output.explicitTurnAction?.action?.actionId || "";
+    const actionId = output.ordinaryConversationAction?.action?.actionId || "";
     if (!actionId) {
-      output.assertions.push("explicit Computer Use turn did not create a desktop action");
+      output.assertions.push("ordinary conversation did not dispatch a Computer Use desktop action");
     }
-
     output.nativeActivityRunning = await waitForNativeOverlay(true, 15000);
     const nativeOverlayInfo = output.nativeActivityRunning?.info || {};
     if (
@@ -2058,14 +1571,14 @@ async function main() {
     );
     if (
       output.activityRunningAction?.action?.sessionId !== probeSessionId ||
-      output.activityRunningAction?.action?.clientTurnId !== explicitClientTurnId
+      output.activityRunningAction?.action?.clientTurnId !== ordinaryClientTurnId
     ) {
-      output.assertions.push("native Computer Use activity was not bound to an action owned by the explicit turn");
+      output.assertions.push("native Computer Use activity was not bound to an action owned by the ordinary conversation");
     }
 
-    output.explicitTurnResponse = await explicitTurnPromise;
-    if (!output.explicitTurnResponse?.ok) {
-      output.assertions.push(`explicit Computer Use app turn failed: ${output.explicitTurnResponse?.status || "unknown"}`);
+    output.ordinaryConversationResponse = await ordinaryConversationPromise;
+    if (!output.ordinaryConversationResponse?.ok) {
+      output.assertions.push(`ordinary Computer Use conversation failed: ${output.ordinaryConversationResponse?.status || "unknown"}`);
     }
     output.completedAction = await waitForActionStatus(actionId, ["completed", "failed"], 30000);
     if (output.completedAction?.action?.status !== "completed") {
@@ -2075,13 +1588,13 @@ async function main() {
       output.assertions.push("real executor result summary did not record the sequence operation");
     }
     if (output.completedAction?.action?.bridgeId !== embeddedBridge?.bridgeId || output.completedAction?.action?.provider !== "embedded-ctypes-win32") {
-      output.assertions.push("explicit turn action was not completed by the packaged embedded ctypes bridge");
+      output.assertions.push("ordinary conversation action was not completed by the packaged embedded ctypes bridge");
     }
     if (
       output.completedAction?.action?.sessionId !== probeSessionId ||
-      output.completedAction?.action?.clientTurnId !== explicitClientTurnId
+      output.completedAction?.action?.clientTurnId !== ordinaryClientTurnId
     ) {
-      output.assertions.push("explicit turn action did not preserve its session/clientTurn ownership");
+      output.assertions.push("ordinary conversation action did not preserve its session/clientTurn ownership");
     }
     output.nativeActivityAfterComplete = await waitForNativeOverlay(false, 10000);
     if (output.nativeActivityAfterComplete?.info?.visible) {
@@ -2110,7 +1623,7 @@ async function main() {
     if (!output.activityAfterCompletion?.ok) {
       output.assertions.push("Computer Use activity surface did not disappear after completion");
     }
-    output.resourceSnapshots.afterExplicitTurn = await resourceSnapshot();
+    output.resourceSnapshots.afterOrdinaryConversation = await resourceSnapshot();
 
     permissionRestoreNeeded = !["auto", "roslyn_full_auto"].includes(previousPermissionMode);
     if (permissionRestoreNeeded) {
@@ -2642,13 +2155,6 @@ async function main() {
     }
     output.resourceSnapshots.afterCancel = await resourceSnapshot();
 
-    output.advancedSettingsRestore = await restoreAdvancedSettings(previousAdvancedSettings);
-    if (!output.advancedSettingsRestore?.ok) {
-      output.assertions.push("probe could not restore the original advanced setting values");
-    } else {
-      advancedSettingsRestoreNeeded = false;
-    }
-
     output.streamingPlaceholdersAfterLaterWork = await waitForEval(
       cdp,
       `(() => {
@@ -2752,12 +2258,6 @@ async function main() {
       output.permissionRestoreFinally = await restorePermissionMode(previousPermissionMode).catch((error) => ({ ok: false, error: String(error) }));
       if (!output.permissionRestoreFinally?.ok) {
         output.assertions.push("probe could not restore the original permission mode during cleanup");
-      }
-    }
-    if (advancedSettingsRestoreNeeded && previousAdvancedSettings) {
-      output.advancedSettingsRestoreFinally = await restoreAdvancedSettings(previousAdvancedSettings).catch((error) => ({ ok: false, error: String(error) }));
-      if (!output.advancedSettingsRestoreFinally?.ok) {
-        output.assertions.push("probe could not restore the original advanced settings during cleanup");
       }
     }
     if (!gracefulShutdownAttempted && child?.pid) {

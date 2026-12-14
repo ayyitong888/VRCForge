@@ -3280,109 +3280,17 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertNotEqual(outcome["summary"], "Shell command completed successfully.")
         self.assertEqual(result["plan"]["nextStep"], "tool_failed")
 
-    def test_computer_use_bootstrap_has_exact_task_action_identity(self) -> None:
+    def test_interactive_turn_does_not_probe_the_desktop_before_planning(self) -> None:
         gateway = self.gateway
-        session_id = "desktop-bootstrap-identity-session"
-        client_turn_id = "desktop-bootstrap-identity-turn"
-        bootstrap_tool = "vrcforge_agent_desktop_action"
-        bootstrap_params = {
-            "action": "computer_use",
-            "prompt": "Discover applications and windows for this user-started Computer Use turn.",
-            "sessionId": session_id,
-            "clientTurnId": client_turn_id,
-            "params": {
-                "operation": "sequence",
-                "steps": [
-                    {"operation": "list_apps", "limit": 80},
-                    {"operation": "list_windows", "limit": 30},
-                ],
-            },
-        }
-        bootstrap_action_id = canonical_action_id(
-            "skill",
-            bootstrap_tool,
-            bootstrap_params,
-        )
-        observed_loop_state: list[dict] = []
-
-        def terminal_reply(
-            _message,
-            _params,
-            _observe,
-            _history=None,
-            *,
-            loop_state=None,
-            **_kwargs,
-        ):
-            observed_loop_state.extend(list(loop_state or []))
-            return {
-                "planner": "llm",
-                "summary": "The desktop bootstrap completed.",
-                "reply": "The desktop bootstrap completed.",
-                "continueLoop": False,
-                "nextStep": "done",
-                "completionClaim": {
-                    "satisfied": True,
-                    "evidenceActionIds": [bootstrap_action_id],
-                },
-            }
-
-        with patch.object(
-            gateway.turns.runtime_planner,
-            "plan_agent_turn",
-            side_effect=terminal_reply,
-        ), patch.object(
-            gateway.desktop,
-            "consume_computer_use_turn_grant",
-        ), patch.object(
-            type(gateway.runtime_skills),
-            "execute",
-            autospec=True,
-            return_value={
-                "ok": True,
-                "status": "executed",
-                "tool": bootstrap_tool,
-                "result": {"applications": [], "windows": []},
-                "outcome": {
-                    "schema": "vrcforge.tool_result.v1",
-                    "status": "ok",
-                    "summary": "Desktop bootstrap completed.",
-                    "data": {},
-                    "error": None,
-                    "evidence": [],
-                    "verification": {"state": "not_required", "checks": []},
-                },
-            },
-        ) as execute_skill:
-            result = gateway.turns.run_turn(
-                {
-                    "message": "inspect the desktop",
-                    "session_id": session_id,
-                    "client_turn_id": client_turn_id,
-                    "_computerUseRequested": True,
-                }
-            )
-
-        execute_skill.assert_called_once()
-        self.assertEqual(execute_skill.call_args.args[1], bootstrap_tool)
-        self.assertEqual(execute_skill.call_args.args[2], bootstrap_params)
-        self.assertEqual(result["steps"][0]["actionId"], bootstrap_action_id)
-        self.assertEqual(observed_loop_state[0]["actionId"], bootstrap_action_id)
+        with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", return_value={
+            "planner": "llm", "summary": "Ready.", "reply": "Ready.", "continueLoop": False, "nextStep": "done",
+        }), patch.object(type(gateway.runtime_skills), "execute", autospec=True) as execute_skill:
+            result = gateway.turns.run_turn({
+                "message": "What can you do?", "session_id": "ordinary", "client_turn_id": "ordinary-first",
+            }, desktop_foreground=True)
+        execute_skill.assert_not_called()
         self.assertEqual(result["plan"]["nextStep"], "done", result)
-        self.assertNotIn("taskCompletion", result["plan"])
-        requirement = result["task"]["requirements"][0]
-        action = result["task"]["actions"][0]
-        self.assertEqual(requirement["actionId"], bootstrap_action_id)
-        self.assertEqual(requirement["tool"], bootstrap_tool)
-        self.assertEqual(requirement["verificationProfile"], "canonical_tool_result")
-        self.assertEqual(action["actionId"], bootstrap_action_id)
-        self.assertEqual(action["tool"], bootstrap_tool)
-        self.assertEqual(action["status"], "completed")
-        self.assertEqual(action["outcome"]["verification"]["state"], "passed")
-        self.assertEqual(
-            gateway.runtime_sessions.get_session(session_id)["desktopBootstrapToolCalls"],
-            1,
-        )
+        self.assertFalse(result["task"]["actions"])
 
     def test_post_tool_provider_failure_preserves_skill_result_and_marks_run_failed(self) -> None:
         self._use_deepseek_plan_config()

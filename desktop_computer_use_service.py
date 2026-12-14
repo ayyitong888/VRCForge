@@ -123,7 +123,6 @@ class DesktopComputerUseService:
         self._runtime_computer_use_context = threading.local()
         self._desktop_action_condition = threading.Condition(self._lock)
         self._desktop_capture_lock = threading.Lock()
-        self._computer_use_turn_grants: dict[str, dict[str, str]] = {}
         self._unity_confirmation: tuple[str, WindowsDesktopActivityOverlay | None] | None = None
         self._app_prompts: dict[str, dict[str, str]] = {}
         self._turn_apps: set[tuple[str, str, str]] = set()
@@ -156,7 +155,6 @@ class DesktopComputerUseService:
             self._desktop_action_payloads.clear()
             self._desktop_action_results.clear()
             self._desktop_action_projection_cache = None
-            self._computer_use_turn_grants.clear()
 
     @staticmethod
     def embedded_worker_enabled() -> bool:
@@ -224,13 +222,12 @@ class DesktopComputerUseService:
         browser_adult_confirmed: bool = False, browser_click_target: str = "", browser_click_approved: bool = False,
         browser_available: bool = False, browser_open_decision: tuple[str, str, bool] | None = None,
         desktop_foreground: bool = False,
-        desktop_user_instruction: str = "",
+        desktop_user_instruction: str = "", resumed_task: dict[str, Any] | None = None,
     ) -> Iterator[None]:
         context = self._runtime_computer_use_context
         previous = {
             "enabled": bool(getattr(context, "enabled", False)),
             "unity_scope": bool(getattr(context, "unity_scope", False)),
-            "unity_task_apps": bool(getattr(context, "unity_task_apps", False)),
             "user_instruction": str(getattr(context, "user_instruction", "")),
             "visual_appearance": getattr(context, "visual_appearance", {}),
             "visual_overrides": getattr(context, "visual_overrides", {}),
@@ -247,19 +244,6 @@ class DesktopComputerUseService:
             "browser_click_target": str(getattr(context, "browser_click_target", "")),
             "browser_click_approved": bool(getattr(context, "browser_click_approved", False)),
         }
-        computer_use_requested = bool(params.get("_computerUseRequested"))
-        if computer_use_requested:
-            self.consume_computer_use_turn_grant(
-                str(params.get("_computerUseGrantId") or ""),
-                session_id=str(params.get("session_id") or params.get("sessionId") or ""),
-                client_turn_id=str(params.get("client_turn_id") or params.get("clientTurnId") or ""),
-                project_root=str(
-                    params.get("projectRoot")
-                    or params.get("project_root")
-                    or params.get("projectPath")
-                    or ""
-                ),
-            )
         human_source = _ensure_dict(params.get("_humanUserMessageSource"))
         project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "")
         session_id = str(params.get("session_id") or params.get("sessionId") or "")
@@ -271,16 +255,18 @@ class DesktopComputerUseService:
                 == self._ports.normalize_filesystem_path(project_root)
         )
         human_instruction = str(human_source.get("message") or "") if authenticated_foreground else ""
-        context.enabled = computer_use_requested and params.get("planMode") is not True
-        context.unity_scope = (
-            desktop_foreground and params.get("_projectType") == "unity"
-            and params.get("planMode") is not True
-            and bool(params.get("projectPath") or params.get("projectRoot"))
-            and self._worker.available
-        )
+        # Only the host supplies a saved parent scope. Child results and tool arguments carry no authority.
+        parent_project = (resumed_task or {}).get("_foregroundProjectType")
+        if parent_project in ("unity", "general"):
+            params["_projectType"] = parent_project
+            params["_projectContextActive"] = parent_project == "unity" and bool(project_root)
+            desktop_foreground = True
+        executing = desktop_foreground and params.get("planMode") is not True and params.get("agentMode") != "plan"
+        unity = params.get("_projectType") == "unity"
+        context.enabled = executing and (not unity or bool(project_root and self._worker.available))
+        context.unity_scope = context.enabled and unity
         instruction = human_instruction or desktop_user_instruction
         context.user_instruction = self._text(instruction, 800)
-        context.unity_task_apps = context.unity_scope and (context.enabled or authenticated_foreground)
         context.browser_requested = browser_requested
         context.browser_available = browser_available
         context.browser_foreground = params.get("planMode") is not True and (
@@ -773,30 +759,13 @@ class DesktopComputerUseService:
         return {**row, **({"params": payload} if payload is not None else {})}
 
     def computer_use_turn_active(self) -> bool:
-        return self.unity_desktop_turn_active() or bool(getattr(self._runtime_computer_use_context, "enabled", False))
+        return bool(getattr(self._runtime_computer_use_context, "enabled", False))
 
     def unity_desktop_turn_active(self) -> bool:
         return bool(getattr(self._runtime_computer_use_context, "unity_scope", False))
 
-    def _general_desktop_enabled(self, config: Any = None) -> bool:
-        config = config or self._ports.ensure_config()
-        return bool(config.developer_options_enabled and config.computer_use_enabled)
-
-    def unity_desktop_task_apps_active(self) -> bool:
-        return bool(getattr(self._runtime_computer_use_context, "unity_task_apps", False)) and self._general_desktop_enabled()
-
     def computer_use_model_invocable(self, config: Any = None) -> bool:
-        return not self.computer_use_activation_reason(config)
-
-    def computer_use_activation_reason(self, config: Any = None) -> str:
-        if self.unity_desktop_turn_active():
-            return ""
-        config = config or self._ports.ensure_config()
-        if not config.developer_options_enabled or not config.computer_use_enabled:
-            return "Computer Use is disabled. Enable it in Developer Options to use Desktop Rescue."
-        if not self.computer_use_turn_active():
-            return "Computer Use is enabled, but this turn has no user-issued Desktop Rescue grant."
-        return ""
+        return self.computer_use_turn_active()
 
     def browser_model_invocable(self) -> bool:
         context = self._runtime_computer_use_context
@@ -834,16 +803,9 @@ class DesktopComputerUseService:
             self.browser.cancel_owner(session_id, parent_turn_id)
         self.browser.cancel_owner(session_id, client_turn_id)
 
-    def require_computer_use_enabled(self) -> Any:
-        config = self._ports.ensure_config()
-        if not config.developer_options_enabled or not config.computer_use_enabled:
-            raise self._error(
-                "Computer Use is disabled. Enable it under Settings > Developer Options first.",
-                403,
-            )
-        return config
-
     def checkpoint_input(self, action: dict[str, Any]) -> str:
+        if not self._ports.ensure_config().auto_checkpoints_enabled:
+            return ""
         record = self._ports.create_input_checkpoint(action)
         if not record.get("ok"):
             raise DesktopExecutorError(record.get("error") or "Could not checkpoint the project before Unity input.")
@@ -856,7 +818,7 @@ class DesktopComputerUseService:
                 return True
             config = self._ports.ensure_config()
             scoped_unity = action.get("requiredUnityProcessId") and action.get("unityDesktopWithTaskApps") is not True
-            granted_apps = action.get("taskApplicationAuthority") is True and self._general_desktop_enabled(config)
+            granted_apps = action.get("taskApplicationAuthority") is True
             if ((scoped_unity or granted_apps)
                     and self._ports.normalize_execution_mode(config.execution_mode) == "roslyn_full_auto"):
                 return True
@@ -892,8 +854,6 @@ class DesktopComputerUseService:
         with self._desktop_capture_lock, self._desktop_action_condition:
             if cancelled():
                 raise DesktopActionCancelled("User stopped Computer Use.")
-            if action.get("taskApplicationAuthority") is True and not self._general_desktop_enabled():
-                raise DesktopExecutorError("General Computer Use was disabled before the application action started.")
             if self.application_allowed(action, app):
                 return
             prompt = {"app": app}
@@ -941,62 +901,10 @@ class DesktopComputerUseService:
         if self._app_prompts or self._unity_confirmation:
             raise DesktopExecutorError("Screenshot capture is blocked while user confirmation is pending.")
 
-    def issue_computer_use_turn_grant(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        self.require_computer_use_enabled()
-        params = params or {}
-        client_turn_id = str(params.get("clientTurnId") or params.get("client_turn_id") or "").strip()
-        if not client_turn_id:
-            raise self._error("clientTurnId is required for a Computer Use turn grant.", 400)
-        grant_id = f"cug_{secrets.token_urlsafe(24)}"
-        grant = {
-            "sessionId": str(params.get("sessionId") or params.get("session_id") or "").strip(),
-            "clientTurnId": client_turn_id,
-            "projectRoot": str(
-                params.get("projectRoot")
-                or params.get("project_root")
-                or params.get("projectPath")
-                or ""
-            ).strip(),
-        }
-        with self._lock:
-            while len(self._computer_use_turn_grants) >= 64:
-                self._computer_use_turn_grants.pop(next(iter(self._computer_use_turn_grants)))
-            self._computer_use_turn_grants[grant_id] = grant
-        return {"ok": True, "schema": "vrcforge.computer_use_turn_grant.v1", "grantId": grant_id}
-
-    def consume_computer_use_turn_grant(
-        self,
-        grant_id: str,
-        *,
-        session_id: str = "",
-        client_turn_id: str = "",
-        project_root: str = "",
-    ) -> None:
-        grant_id = str(grant_id or "").strip()
-        if not grant_id:
-            raise self._error(
-                "Computer Use requires a user-issued turn grant from + > Desktop Rescue or /desktop.",
-                403,
-            )
-        with self._lock:
-            grant = self._computer_use_turn_grants.pop(grant_id, None)
-        if grant is None:
-            raise self._error("Computer Use turn grant is missing, invalid, or already consumed.", 403)
-        if str(grant.get("clientTurnId") or "") != str(client_turn_id or "").strip():
-            raise self._error("Computer Use turn grant does not match this client turn.", 403)
-        granted_session = str(grant.get("sessionId") or "").strip()
-        if granted_session and granted_session != str(session_id or "").strip():
-            raise self._error("Computer Use turn grant does not match this session.", 403)
-        granted_project = str(grant.get("projectRoot") or "").strip()
-        if granted_project and self._ports.normalize_filesystem_path(
-            granted_project
-        ) != self._ports.normalize_filesystem_path(project_root):
-            raise self._error("Computer Use turn grant does not match this project.", 403)
-
     def _turn_desktop_request(self, params: dict[str, Any] | None) -> tuple[dict[str, Any], str]:
         if not self.computer_use_turn_active():
             raise self._error(
-                "Computer Use requires a foreground Unity conversation or a user-started Desktop Rescue task.",
+                "Desktop actions are available in interactive App execution turns.",
                 403,
             )
         request_params = dict(params or {})
@@ -1135,21 +1043,13 @@ class DesktopComputerUseService:
         self, params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         unity_scope = self.unity_desktop_turn_active()
-        if not unity_scope:
-            self.require_computer_use_enabled()
         request_params, turn_id = self._turn_desktop_request(params)
         request_params["action"] = "computer_use"
-        task_apps = self.unity_desktop_task_apps_active()
-        if unity_scope:
-            if not task_apps and any(op in {"list_apps", "launch_app", "cursor_position"} for op in self.desktop_action_operations(request_params["params"])):
-                raise self._error("This operation is outside the current Unity project.", 403)
-            process_id = self._unity_desktop_process(request_params["projectRoot"])
-        else:
-            process_id = None
-        scope = {"unity_desktop_with_task_apps": True} if task_apps else {}
-        if task_apps or not unity_scope:
-            scope["task_application_authority"] = True
-        payload = self.request_desktop_action(request_params, runtime_turn_id=turn_id, required_unity_process_id=process_id, **scope)
+        process_id = self._unity_desktop_process(request_params["projectRoot"]) if unity_scope else None
+        payload = self.request_desktop_action(
+            request_params, runtime_turn_id=turn_id, required_unity_process_id=process_id,
+            unity_desktop_with_task_apps=unity_scope, task_application_authority=True,
+        )
         action_id = str(payload.get("actionId") or "")
         if action_id and self._ports.runtime_cancel_requested(
             session_id=request_params["sessionId"],

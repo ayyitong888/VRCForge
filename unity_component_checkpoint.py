@@ -96,38 +96,28 @@ def prepare_component_property_checkpoint(
     archive_scope = scope.get('archiveScope', 'scene')
     if archive_scope not in ('scene', 'project'):
         return rejected('The Core property checkpoint archive scope is invalid.')
-    from unity_mcp_core_client import get_cached_session_token
-
-    core_instance_id = str(((target.get('editor') or {}) if isinstance(target, dict) and isinstance(target.get('editor'), dict) else {}).get('coreInstanceId') or '')
-    scene_guid = str((scene.get('guid') if has_target else scope.get('sceneGuid')) or '')
-    if is_untitled:
-        prepared = prepare(project_root)
-        if prepared.get('ok') is not True:
-            return prepared
-        session_token = str(prepared.get('sessionToken') or get_cached_session_token(project_root) or prepared.get('coreInstanceId') or core_instance_id)
-        return {**prepared,
-                'checkpointStrategy': 'scene_precision',
-                'scenePath': '',
-                'sceneGuid': scene_guid,
-                'sessionToken': session_token,
-                'coreInstanceId': session_token,
-                'archiveAssetPaths': [],
-                'archiveScopeReason': 'revalidated_untitled_scene_in_memory'}
     if archive_scope == 'project':
         prepared = prepare(project_root)
         if prepared.get('ok') is not True:
             return prepared
         return {**prepared,
                 'archiveScopeReason': 'revalidated_component_property_project_callbacks'}
-    prepared = prepare(project_root, checkpoint_files=[scene_path])
-    if prepared.get('ok') is not True:
-        return prepared
-    session_token = str(prepared.get('sessionToken') or get_cached_session_token(project_root) or prepared.get('coreInstanceId') or core_instance_id)
-    return {**prepared,
-            'checkpointStrategy': 'scene_precision',
-            'scenePath': scene_path,
-            'sceneGuid': scene_guid,
-            'sessionToken': session_token,
-            'coreInstanceId': session_token,
-            'archiveAssetPaths': [scene_path],
-            'archiveScopeReason': 'revalidated_component_property_scene_owner'}
+    result = {
+        'ok': True,
+        'projectPath': str(project_root),
+        'mode': 'read_only_authoritative_revalidation',
+        'canonicalRevalidated': True,
+        'checkpointStrategy': 'unity_undo',
+        'scenePath': str(scope.get('scenePath') or ''),
+        'sceneGuid': str(scope.get('sceneGuid') or ''),
+        'objectGlobalObjectId': str(scope.get('objectGlobalObjectId') or ''),
+        'componentGlobalObjectId': str(scope.get('componentGlobalObjectId') or ''),
+        'componentType': str(scope.get('componentType') or ''),
+        'componentIndex': scope.get('componentIndex'),
+        'propertyPath': str(scope.get('propertyPath') or ''),
+        'archiveScope': 'scene',
+        'archiveScopeReason': 'revalidated_component_property_scene_undo',
+    }
+    if serialized_path:
+        result['serializedPropertyPath'] = scope.get('serializedPropertyPath')
+    return result

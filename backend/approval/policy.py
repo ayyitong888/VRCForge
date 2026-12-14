@@ -18,6 +18,43 @@ _SCENE_SAVE_TARGETS = frozenset({"vrcforge_scene_save", "vrcforge_save_new_scene
 _CORE_SCENE_SAVE_TOOLS = frozenset({"vrc_scene_save", "vrc_save_new_scene", "vrc_save_current_scene"})
 
 
+def _requires_pre_write_checkpoint(handler: AgentWriteHandler, arguments: Mapping[str, Any]) -> bool:
+    policy = handler.pre_write_checkpoint_required
+    if callable(policy):
+        try:
+            value = policy(arguments)
+        except Exception:  # Preserve protection if a dynamic handler policy fails.
+            return True
+        return value if isinstance(value, bool) else True
+    return bool(policy)
+
+
+def unity_undo_receipt() -> dict[str, Any]:
+    return {"checkpointSkipped": True, "checkpointSkipReason": "unity_undo"}
+
+
+def automatic_checkpoint(
+    handler: AgentWriteHandler, arguments: Mapping[str, Any], plan: Mapping[str, Any],
+    handlers: Mapping[str, AgentWriteHandler], *, enabled: bool,
+) -> tuple[bool, dict[str, Any]]:
+    """Use the registered operation and the host's setting, never a tool argument."""
+    undo = handler.unity_undo_tool
+    if handler.name == "vrcforge_unity_mcp_write":
+        # The generic wrapper dispatches one sealed Core call. Reuse the typed
+        # handler's declaration even when the caller used the generic wrapper.
+        calls = plan.get("calls") or ()
+        core = calls[0].get("toolName") if len(calls) == 1 else None
+        undo = core and any(h.unity_undo_tool == core for h in handlers.values())
+    if undo:
+        return False, unity_undo_receipt()
+    if not _requires_pre_write_checkpoint(handler, arguments):
+        return False, {}
+    if not enabled:
+        return False, {"checkpointSkipped": True, "checkpointSkipReason": "disabled_in_settings",
+                       "rollbackAvailable": False}
+    return True, {}
+
+
 def saves_scene(target: str, arguments: Mapping[str, Any], execution_plan: Mapping[str, Any] | None = None) -> bool:
     if target in _SCENE_SAVE_TARGETS:
         return True

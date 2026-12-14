@@ -151,7 +151,7 @@ def write_tool_input_schema(schema: dict[str, Any], handler: AgentWriteHandler |
 def tool_visibility(
     tool: AgentTool, exposure_layer: str, *, external: bool, roslyn_allowed: bool,
 ) -> bool | None:
-    """None leaves the current browser or computer-use grant to the caller."""
+    """None defers to the current browser or interactive desktop scope."""
     if external and tool.name in EXTERNAL_AGENT_INTERNAL_TOOLS:
         return False
     layer = normalize_exposure_layer(exposure_layer)
@@ -167,7 +167,7 @@ def tool_visibility(
 def write_handler_visibility(
     handler: AgentWriteHandler, tool: AgentTool | None, exposure_layer: str, *, roslyn_allowed: bool,
 ) -> bool | None:
-    """None requires the current computer-use grant for a default write handler."""
+    """None defers visibility of an interactive handler to its owner."""
     if normalize_exposure_layer(exposure_layer) == EXPOSURE_LAYER_PLANNING or (handler.advanced and not roslyn_allowed):
         return False
     if not handler.effect_declared and tool is not None and tool.requires_user_activation:
@@ -181,6 +181,7 @@ def serialize_write_descriptor(
     input_schema: dict[str, Any],
     *,
     exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
+    auto_checkpoints_enabled: bool = True,
 ) -> dict[str, Any]:
     risk_level = normalize_risk_level(handler.risk_level)
     descriptor = standardize_tool_descriptor({
@@ -204,9 +205,9 @@ def serialize_write_descriptor(
             "confirmationPolicy": "explicit" if not handler.effect_declared else "risk_based",
             "baseRiskLevel": risk_level,
             "checkpointPolicy": (
-                "required_unless_user_explicitly_skips"
-                if handler.pre_write_checkpoint_required
-                else "handler_managed_atomic_receipt"
+                "unity_undo" if handler.unity_undo_tool else
+                "handler_managed_atomic_receipt" if not handler.pre_write_checkpoint_required else
+                "required_unless_user_explicitly_skips" if auto_checkpoints_enabled else "disabled_in_settings"
             ),
         },
     }, write=True, block=block, exposure_layer=exposure_layer)
@@ -310,10 +311,11 @@ def registry_tool_entry(tool, available, model_invocable, shared):
 
 
 def registry_write_entry(handler, available, shared, rollback_policy):
+    requires_checkpoint = rollback_policy["preWriteCheckpointRequired"]
     write_target_policy = {
         "riskLevel": "advanced_write" if handler.advanced else "write_request",
         "requiresApproval": True,
-        "requiresCheckpoint": bool(handler.pre_write_checkpoint_required),
+        "requiresCheckpoint": requires_checkpoint,
         "rollbackPolicy": rollback_policy,
     }
     return {
@@ -324,7 +326,7 @@ def registry_write_entry(handler, available, shared, rollback_policy):
         "category": registry_category("supervised-write", handler.name),
         "risk": "advanced_write" if handler.advanced else "write_request",
         "requiresApproval": True,
-        "requiresCheckpoint": bool(handler.pre_write_checkpoint_required),
+        "requiresCheckpoint": requires_checkpoint,
         "rollbackPolicy": rollback_policy,
         "availableInDesktop": available,
         "availableInMcp": available,

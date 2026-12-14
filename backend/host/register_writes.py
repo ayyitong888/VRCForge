@@ -554,6 +554,7 @@ def register_writes(
         "medium",
         unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_renderer_material_slot_request,
+        unity_undo_tool="vrc_set_renderer_material_slot",
         requires_approved_execution_context=True,
         approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
@@ -563,6 +564,7 @@ def register_writes(
         "medium",
         unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_constraint_sources_request,
+        unity_undo_tool="vrc_set_constraint_sources",
         requires_approved_execution_context=True,
         approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
@@ -623,6 +625,7 @@ def register_writes(
         "When to use: apply one or more previewed Blendshape weights in one approved adjustments array. Each renderer_path and blendshape_name pair is read back after the batch. Inspect verifiedChanges, skippedAdjustments and, on Core failure, adjustmentResults (actualWeight before recovery, currentWeight after recovery). Use vrcforge_preview_blendshape_apply to read the current and proposed weight first. When NOT to use: do not change animation curves, guess the mesh, or treat a preview as a write. Negative example: a request to inspect weights does not authorize applying them.",
         "medium",
         avatar_tuning_approved_writes.execute_manual_apply,
+        unity_undo_tool="vrc_apply_blendshapes",
         request_preparer=avatar_tuning_approved_writes.prepare_manual_apply,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
@@ -632,6 +635,7 @@ def register_writes(
         "Run and apply a generated face tuning plan through VRCForge.",
         "high",
         avatar_tuning_approved_writes.execute_face_tuning,
+        unity_undo_tool="vrc_apply_blendshapes",
         request_preparer=avatar_tuning_approved_writes.prepare_face_tuning,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
@@ -659,6 +663,7 @@ def register_writes(
         "Reapply one saved face-tuning history record through VRCForge.",
         "high",
         avatar_tuning_approved_writes.execute_reapply_history,
+        unity_undo_tool="vrc_apply_blendshapes",
         request_preparer=avatar_tuning_approved_writes.prepare_reapply_history,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
@@ -668,6 +673,7 @@ def register_writes(
         "Apply one saved face-tuning preset through VRCForge.",
         "high",
         avatar_tuning_approved_writes.execute_apply_preset,
+        unity_undo_tool="vrc_apply_blendshapes",
         request_preparer=avatar_tuning_approved_writes.prepare_apply_preset,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
@@ -707,6 +713,7 @@ def register_writes(
         "Undo the last Blendshape apply snapshot for an avatar.",
         "medium",
         avatar_tuning_approved_writes.execute_manual_undo,
+        unity_undo_tool="vrc_apply_blendshapes",
         request_preparer=avatar_tuning_approved_writes.prepare_manual_undo,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
@@ -815,6 +822,7 @@ def register_writes(
         "Update selected VRCAvatarDescriptor fields through VRCForge.",
         "medium",
         lambda params: unity_animation.write_avatar_descriptor_sync(params, preview=False),
+        unity_undo_tool="vrc_write_avatar_descriptor",
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
         fresh_readback_required=True,
@@ -869,7 +877,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_add_component",
-        f"When to use: {COMPONENT_CONFIGURATION_GUIDANCE} after reading the exact component type and binding one scene GameObject, add a legal built-in or custom MonoBehaviour component through approval. The known UnityEngine.CanvasGroup path uses a scene checkpoint; other types use a full-project checkpoint because their add callbacks may affect assets. Inspect the returned component and project after dispatch. When NOT to use: do not add an unknown component type without checking its exact assembly-qualified identity or bypass the checkpoint/approval path. Negative example: do not treat a custom plugin MonoBehaviour addition as scene-only; use vrcforge_preview_add_modular_avatar_component then vrcforge_add_modular_avatar_component for Modular Avatar types.",
+        f"When to use: {COMPONENT_CONFIGURATION_GUIDANCE} after reading the exact component type and binding one scene GameObject, add a legal built-in or custom MonoBehaviour component through approval. Verified scene-only changes use Unity Undo. Component callbacks can affect assets and follow the project backup setting. Inspect the returned component and project after dispatch. When NOT to use: do not add an unknown component type without checking its exact assembly-qualified identity or bypass the checkpoint/approval path. Negative example: do not treat a custom plugin MonoBehaviour addition as scene-only; use vrcforge_preview_add_modular_avatar_component then vrcforge_add_modular_avatar_component for Modular Avatar types.",
         "medium",
         unity_scene.add_component_sync,
         verification_profile="persisted_scene_write_console",
@@ -877,7 +885,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_remove_component",
-        "When to use: remove one exact bound Unity Component from its scene GameObject through approval; non-CanvasGroup types use a full-project checkpoint because removal callbacks may affect assets. When NOT to use: do not remove by an ambiguous type or stale component identity. Negative example: do not remove a different component than the exact type and GlobalObjectId approved for this request.",
+        "When to use: remove one exact bound Unity Component from its scene GameObject through approval. Verified scene-only changes use Unity Undo. Removal callbacks can affect assets and follow the project backup setting. When NOT to use: do not remove by an ambiguous type or stale component identity. Negative example: do not remove a different component than the exact type and GlobalObjectId approved for this request.",
         "medium",
         unity_scene.remove_component_sync,
         verification_profile="persisted_scene_write_console",
@@ -910,6 +918,7 @@ def register_writes(
         "Create a new empty GameObject in the scene through VRCForge.",
         "medium",
         unity_scene.create_gameobject_sync,
+        unity_undo_tool="vrc_create_gameobject",
         approval_category="scene-object-create",
         allow_future_category=True,
         verification_profile="persisted_scene_write_console",
@@ -920,6 +929,7 @@ def register_writes(
         "When to use: rename one exact scene GameObject by globalObjectId or hierarchy path and scenePath. When NOT to use: do not rename asset files or guess among ambiguous objects. Negative example: do not rename every Body object in loaded scenes.",
         "low",
         unity_scene.rename_gameobject_sync,
+        unity_undo_tool="vrc_rename_gameobject",
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
@@ -928,6 +938,7 @@ def register_writes(
         "When to use: move one exact scene GameObject under an exact parent in the same scene or set zero-based siblingIndex. For duplicate paths use globalObjectId and newParentGlobalObjectId; omit the parent for scene root. For sorting without changing animation paths, select the current parent. When NOT to use: do not move objects between scenes or create hierarchy cycles. Negative example: do not move an Avatar under its own child.",
         "medium",
         unity_scene.reparent_gameobject_sync,
+        unity_undo_tool="vrc_reparent_gameobject",
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
@@ -936,16 +947,18 @@ def register_writes(
         "When to use: delete one exact approved scene GameObject and its children by globalObjectId or hierarchy path and scenePath. When NOT to use: do not delete asset files or guess among ambiguous objects. Negative example: do not remove every Body object in loaded scenes.",
         "high",
         unity_scene.delete_gameobject_sync,
+        unity_undo_tool="vrc_delete_gameobject",
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     register_write_handler(
         "vrcforge_set_gameobject_active",
-        "When to use: persist one exact scene GameObject active-self change after approval and a disk checkpoint. "
+        "When to use: change one exact GameObject's active-self state in the open scene with Unity Undo. The scene remains unsaved. "
         "When NOT to use: do not use for temporary screenshot or Editor preview toggles; use "
         "vrcforge_toggle_scene_object with saveAssets=false for that explicitly authorized ephemeral state.",
         "low",
         unity_scene.set_gameobject_active_sync,
+        unity_undo_tool="vrc_set_gameobject_active",
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
@@ -954,12 +967,14 @@ def register_writes(
         "Instantiate a prefab asset into the active scene (optionally under a parent) through VRCForge.",
         "medium",
         unity_import_jobs.instantiate_prefab_sync,
+        unity_undo_tool="vrc_instantiate_prefab",
     )
     register_write_handler(
         "vrcforge_duplicate_scene_object",
         "When to use: duplicate one exact saved-scene hierarchy under one exact parent as a create-new sibling or child after previewing both identities. When NOT to use: do not overwrite, replace, move, or rename an existing object, copy across an unsaved scene, or use it when a prefab instance is required. Negative example: do not call it to replace FinalAvatar with a duplicate.",
         "medium",
         unity_asset_previews.duplicate_scene_object_sync,
+        unity_undo_tool=DUPLICATE_SCENE_OBJECT_TOOL,
         request_preparer=lambda params, caller_preview: unity_approved_writes.prepare_unity_mcp_write_request(
             build_scene_object_copy_wrapper_arguments(params or {}, DUPLICATE_SCENE_OBJECT_TOOL),
             caller_preview,
@@ -1006,6 +1021,7 @@ def register_writes(
         "When to use: unpack one exact prefab instance after vrcforge_preview_unpack_prefab and explicit approval; the request rechecks and freezes current object, prefab, dependency and scene identities. When NOT to use: do not pass preview=true, unpack an already plain object, or reuse stale target references after unpack. Negative example: use vrcforge_preview_unpack_prefab for inspection, then rebind after the approved persisted unpack.",
         "high",
         unity_import_jobs.unpack_prefab_sync,
+        unity_undo_tool="vrc_unpack_prefab",
         request_preparer=unity_import_jobs.prepare_unpack_prefab_request,
     )
     register_write_handler(
@@ -1119,7 +1135,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_unity_mcp_write",
-        "Run an allowlisted VRCForge static Unity MCP write tool through the approval and rollback checkpoint boundary.",
+        "Run a static VRCForge Unity MCP write with approval and the selected operation's rollback policy.",
         "high",
         unity_approved_writes.unity_mcp_write_sync,
         request_preparer=unity_approved_writes.prepare_unity_mcp_write_request,
@@ -1153,17 +1169,18 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_toggle_scene_object",
-        "When to use: toggle one exact scene object such as a wardrobe item; use saveAssets=false only for an explicitly authorized temporary Editor preview, keeping the in-memory before/after state pending for later restoration. "
-        "When NOT to use: do not use saveAssets=false for authoring or persisted wardrobe changes; use saveAssets=true for a normal saved change, or use vrcforge_set_gameobject_active when the requested operation is a persisted active-self write.",
+        "When to use: toggle one exact scene object in memory with Unity Undo. "
+        "When NOT to use: this never saves the scene, even when saveAssets is supplied.",
         "medium",
         unity_backup.toggle_scene_object_sync,
-        pre_write_checkpoint_required=unity_backup._scene_toggle_checkpoint_required,
+        unity_undo_tool="vrc_toggle_scene_object",
     )
     register_write_handler(
         "vrcforge_remap_skinned_mesh_bone",
         "When to use: remap one exact SkinnedMeshRenderer bone slot after checking the expected current bone and mesh identity. When NOT to use: do not bulk-remap bones, guess a slot, or bypass the Unity atomic readback. Negative example: do not call this without a confirmed expectedCurrentBonePath and expectedMeshName.",
         "high",
         unity_skinning.remap_skinned_mesh_bone_sync,
+        unity_undo_tool="vrc_remap_skinned_mesh_bone",
     )
     register_write_handler(
         "vrcforge_shell_execute",

@@ -28,8 +28,6 @@ export type PermissionState = {
 export type AdvancedSettingsState = {
   developerOptionsEnabled: boolean;
   developerOptionsEverEnabled: boolean;
-  computerUseEnabled: boolean;
-  computerUseEverEnabled: boolean;
   computerUseApps?: string[];
   backgroundGoalNotificationsEnabled: boolean;
   roslynFullAutoEverEnabled: boolean;

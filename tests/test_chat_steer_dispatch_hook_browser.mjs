@@ -14,7 +14,7 @@ export const fetchAgentQuestions = async (_endpoint, params = {}) => ({
   questions: window.__agentQuestions.filter((question) => (!params.sessionId || question.sessionId === params.sessionId)
     && (params.activeOnly || params.includeAnswered || question.status === "pending")),
 });
-export const issueComputerUseTurnGrant = async () => null;
+
 export const requestAgentRunCancel = async () => ({ ok: true });
 export const requestChatTitle = async () => ({ title: "Fixture" });
 export const sendAgentMessage = (_endpoint, message, _session, history, _agent, options) => new Promise((resolve, reject) => {

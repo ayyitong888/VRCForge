@@ -276,8 +276,6 @@ export default function App() {
     return t(key, values);
   }, [developerOptionsEnabled, t]);
   const [developerOptionsEverEnabled, setDeveloperOptionsEverEnabled] = useState(false);
-  const [computerUseEnabled, setComputerUseEnabled] = useState(false);
-  const [computerUseEverEnabled, setComputerUseEverEnabled] = useState(false);
   const [backgroundGoalNotificationsEnabled, setBackgroundGoalNotificationsEnabled] = useState(true);
   const [backgroundGoalRefreshSignal, setBackgroundGoalRefreshSignal] = useState(0);
   const [memoryReviewRefreshSignal, setMemoryReviewRefreshSignal] = useState(0);
@@ -394,7 +392,6 @@ export default function App() {
     setError,
     t,
   });
-  const unityBoundChat = activeProjectType === "unity";
   const slashCommands = useMemo(() => {
     const list: Array<{ name: string; title: string }> = [
       { name: "compact", title: t("chat.slashCompact") },
@@ -403,11 +400,8 @@ export default function App() {
       { name: "delegate", title: t("chat.slashDelegate") },
     ];
     list.push({ name: "handoff", title: t("chat.slashHandoff") });
-    if (unityBoundChat || (developerOptionsEnabled && computerUseEnabled)) {
-      list.push({ name: "desktop", title: t("composerAction.desktop") });
-    }
     return list;
-  }, [computerUseEnabled, developerOptionsEnabled, t, unityBoundChat]);
+  }, [t]);
   // Keep the last known project list visible while backend startup/refresh is still pending.
   const projectSnapshot = bootstrap?.health.projects ?? cachedProjectSnapshot ?? undefined;
   const projects = projectSnapshot?.projects ?? cachedProjectSnapshot?.projects ?? [];
@@ -1295,16 +1289,9 @@ export default function App() {
           description: t("composerAction.screenshotDesc"),
         });
       }
-      if (unityBoundChat || (developerOptionsEnabled && computerUseEnabled)) {
-        actions.push({
-          id: "desktop",
-          label: t("composerAction.desktop"),
-          description: t("composerAction.desktopDesc"),
-        });
-      }
       return actions;
     },
-    [computerUseEnabled, developerOptionsEnabled, t, unityBoundChat, vrcForgeToolsReady],
+    [t, vrcForgeToolsReady],
   );
   const { healthErrors, healthWarnings, showDoctorPrompt, dismissDoctorPrompt } = useDoctorStartupPrompt(
     endpoint, runtimeConnected, bootstrap?.health, workspaceUnityProjectPath, scopedUnityReadiness.components,
@@ -1497,8 +1484,6 @@ export default function App() {
     }
     setDeveloperOptionsEnabled(settings.developerOptionsEnabled);
     setDeveloperOptionsEverEnabled(settings.developerOptionsEverEnabled);
-    setComputerUseEnabled(settings.computerUseEnabled);
-    setComputerUseEverEnabled(settings.computerUseEverEnabled);
     setBackgroundGoalNotificationsEnabled(settings.backgroundGoalNotificationsEnabled !== false);
   }, [bootstrap?.advancedSettings]);
 
@@ -1628,7 +1613,7 @@ export default function App() {
     next: Partial<
       Pick<
         AdvancedSettingsState,
-        "developerOptionsEnabled" | "computerUseEnabled" | "backgroundGoalNotificationsEnabled"
+        "developerOptionsEnabled" | "backgroundGoalNotificationsEnabled"
       >
     > & {
       developerChallengeId?: string;
@@ -1637,7 +1622,6 @@ export default function App() {
     },
   ) {
     const nextDeveloperOptionsEnabled = next.developerOptionsEnabled ?? developerOptionsEnabled;
-    const nextComputerUseEnabled = nextDeveloperOptionsEnabled && (next.computerUseEnabled ?? computerUseEnabled);
     const nextBackgroundGoalNotificationsEnabled =
       next.backgroundGoalNotificationsEnabled ?? backgroundGoalNotificationsEnabled;
     setSavingAdvancedSettings(true);
@@ -1653,7 +1637,6 @@ export default function App() {
       }
       const payload = await updateAdvancedSettings(targetEndpoint, {
         developerOptionsEnabled: nextDeveloperOptionsEnabled,
-        computerUseEnabled: nextComputerUseEnabled,
         backgroundGoalNotificationsEnabled: nextBackgroundGoalNotificationsEnabled,
         developerChallengeId: next.developerChallengeId,
         desktopAppChoice: next.desktopAppChoice,
@@ -1662,8 +1645,6 @@ export default function App() {
       const settings = payload.settings;
       setDeveloperOptionsEnabled(settings.developerOptionsEnabled);
       setDeveloperOptionsEverEnabled(settings.developerOptionsEverEnabled);
-      setComputerUseEnabled(settings.computerUseEnabled);
-      setComputerUseEverEnabled(settings.computerUseEverEnabled);
       setBackgroundGoalNotificationsEnabled(settings.backgroundGoalNotificationsEnabled !== false);
       applyAdvancedSettings(targetEndpoint, settings);
     } catch (cause) {
@@ -1744,20 +1725,6 @@ export default function App() {
       const reason = action.disabledReason || t("notice.actionUnavailable", { action: action.label });
       setRuntimeNotice(reason);
       setError(reason);
-      return;
-    }
-    if (actionId === "desktop") {
-      if (!unityBoundChat && (!developerOptionsEnabled || !computerUseEnabled)) {
-        setError(t("computerUse.disabled"));
-        return;
-      }
-      setError("");
-      setInput((current) => {
-        if (/^\/desktop(?:\s|$)/i.test(current.trimStart())) {
-          return current;
-        }
-        return current.trim() ? `/desktop ${current.trimStart()}` : "/desktop ";
-      });
       return;
     }
     expandRightSidebar();
@@ -1960,8 +1927,7 @@ export default function App() {
     const submittedDraft = readComposerDraft();
     const composerMessage = submittedDraft.input.trim();
     const composerAttachments = submittedDraft.attachments;
-    let message = composerMessage;
-    let computerUseRequested = false;
+    const message = composerMessage;
     if (!composerMessage && composerAttachments.length === 0) {
       return;
     }
@@ -2036,32 +2002,14 @@ export default function App() {
       setInput("");
       return;
     }
-    if (message === "/desktop" || message.startsWith("/desktop ")) {
-      if (!unityBoundChat && (!developerOptionsEnabled || !computerUseEnabled)) {
-        setError(t("computerUse.disabled"));
-        return;
-      }
-      const task = message.replace(/^\/desktop\s*/i, "").trim();
-      if (!task) {
-        setError(t("computerUse.taskRequired"));
-        return;
-      }
-      if (unityBoundChat && (!developerOptionsEnabled || !computerUseEnabled)) {
-        message = `${t("computerUse.unityCue")}\n\n${task}`;
-      } else {
-        message = task;
-        computerUseRequested = true;
-      }
-    }
     activateWorkspace();
     const ownerChatId = ensureActiveChat();
-    const includeVisuals = computerUseRequested || activeProjectType === "unity";
     await submitComposerTurn({
       ownerChatId, owner: owner || getChatById(ownerChatId), deliveryMode, message,
-      attachments: composerAttachments, computerUseRequested,
+      attachments: composerAttachments,
       unityCaptureRequested: Boolean(submittedDraft.unityCaptureRequested),
-      computerUseVisualTheme: includeVisuals ? theme : undefined,
-      computerUseVisualAccent: includeVisuals ? resolveComputerUseAccentHex() || undefined : undefined,
+      computerUseVisualTheme: theme,
+      computerUseVisualAccent: resolveComputerUseAccentHex() || undefined,
       provider: providerSnapshot.provider, providerLabel: providerSnapshot.providerLabel, model: providerSnapshot.model,
       onCompletedReply: completedReply(ownerChatId),
     }, {
@@ -2430,7 +2378,6 @@ export default function App() {
                 onDeveloperOptionsChange={(enabled, developerChallengeId) =>
                   saveAdvancedSettings({
                     developerOptionsEnabled: enabled,
-                    computerUseEnabled: enabled ? computerUseEnabled : false,
                     developerChallengeId,
                   })
                 }
@@ -2465,10 +2412,7 @@ export default function App() {
                   onSwitchMode: (mode) => void switchMode(mode),
                 }}
                 developer={{
-                  computerUseEnabled,
-                  computerUseEverEnabled,
                   compactDebugEntries,
-                  onComputerUseChange: (enabled) => void saveAdvancedSettings({ computerUseEnabled: enabled }),
                 }}
                 apiProvider={providerEditor.api.provider}
                 renderModels={(navigation) => (

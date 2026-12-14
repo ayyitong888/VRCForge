@@ -1,13 +1,16 @@
-// Run against a production frontend: node src/components/settings/checkpoint-storage-browser.test.mjs [dist]
+// Run against a production frontend directory or a Vite dev URL:
+// node src/components/settings/checkpoint-storage-browser.test.mjs [dist]
+// PowerShell: $env:VRCFORGE_TEST_FRONTEND_URL='http://127.0.0.1:1423'; node src/components/settings/checkpoint-storage-browser.test.mjs
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { chromium } from "playwright";
 
+const frontendUrl = process.env.VRCFORGE_TEST_FRONTEND_URL?.replace(/\/$/, "");
 const frontend = resolve(process.argv[2] || "dist");
 const contentTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
-const ui = createServer(async (request, response) => {
+const ui = frontendUrl ? null : createServer(async (request, response) => {
   const url = new URL(request.url, "http://localhost");
   const file = resolve(frontend, url.pathname === "/" ? "index.html" : "." + url.pathname);
   if (!file.startsWith(frontend + sep)) {
@@ -21,9 +24,9 @@ const ui = createServer(async (request, response) => {
     response.writeHead(404).end();
   }
 });
-await new Promise((ready) => ui.listen(0, "127.0.0.1", ready));
+if (ui) await new Promise((ready) => ui.listen(0, "127.0.0.1", ready));
 
-const origin = `http://127.0.0.1:${ui.address().port}`;
+const origin = frontendUrl || `http://127.0.0.1:${ui.address().port}`;
 const endpoint = "http://127.0.0.1:8757";
 const usage = { ok: true, directory: "/fixture", sizeBytes: 2 * 1024 * 1024,
   protectedSizeBytes: 1.5 * 1024 * 1024, maxSizeMb: 1, archiveCount: 1, archives: [] };
@@ -31,6 +34,9 @@ const bootstrap = { ok: true, app: { name: "VRCForge" }, health: { ok: true, ver
   apiConfig: { provider: "custom", configured: true, base_url: "", model: "fixture", api_type: "auto" }, permission: { pending: [] }, approvals: [] };
 let browser;
 let quotaPolls = 0;
+let autoCheckpointsEnabled;
+let failNextCheckpointSettingUpdate = false;
+const checkpointSettingWrites = [];
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
   const page = await browser.newPage();
@@ -59,8 +65,22 @@ try {
         json = usage;
         break;
       case "/api/app/external-agent/connectors":
-        json = { ok: true, clients: [], gateway: { checkpointArchiveMaxSizeMb: 1, checkpointArchiveUsage: usage } };
+        json = { ok: true, clients: [], gateway: { checkpointArchiveMaxSizeMb: 1,
+          ...(autoCheckpointsEnabled === undefined ? {} : { autoCheckpointsEnabled }), checkpointArchiveUsage: usage } };
         break;
+      case "/api/app/external-agent/gateway": {
+        assert.equal(route.request().method(), "POST");
+        const request = route.request().postDataJSON();
+        checkpointSettingWrites.push(request);
+        if (failNextCheckpointSettingUpdate) {
+          failNextCheckpointSettingUpdate = false;
+          return route.fulfill({ status: 500, json: { detail: "simulated checkpoint setting failure" },
+            headers: { "Access-Control-Allow-Origin": "*" } });
+        }
+        autoCheckpointsEnabled = request.autoCheckpointsEnabled;
+        json = { ok: true, clients: [], gateway: { checkpointArchiveMaxSizeMb: 1, autoCheckpointsEnabled, checkpointArchiveUsage: usage } };
+        break;
+      }
       case "/api/app/agent-notes":
         json = { ok: true, content: "", path: "" };
         break;
@@ -104,10 +124,24 @@ try {
   await capacity.waitFor();
   await page.waitForFunction(() => document.querySelector("[data-checkpoint-archive-quota=capacity]")?.dataset.limitState === "over");
   await page.getByRole("status").filter({ hasText: "protected from automatic cleanup alone" }).waitFor();
+  const automaticCheckpoints = page.getByRole("checkbox", { name: /automatic checkpoints/i });
+  await automaticCheckpoints.waitFor();
+  assert.equal(await automaticCheckpoints.getAttribute("aria-checked"), "true", "missing setting defaults to enabled");
+  await automaticCheckpoints.click();
+  await automaticCheckpoints.and(page.locator('[aria-checked="false"]')).waitFor();
+  assert.deepEqual(checkpointSettingWrites, [{ autoCheckpointsEnabled: false }], "toggle sends the persisted field through the gateway API");
+
+  failNextCheckpointSettingUpdate = true;
+  await automaticCheckpoints.click();
+  await page.locator("[data-workspace-error]").filter({ hasText: "simulated checkpoint setting failure" }).waitFor();
+  assert.equal(await automaticCheckpoints.getAttribute("aria-checked"), "false", "failed save keeps the last confirmed setting");
+  assert.deepEqual(checkpointSettingWrites, [{ autoCheckpointsEnabled: false }, { autoCheckpointsEnabled: true }]);
   assert.deepEqual(errors, []);
-  console.log("PASS: no global quota reads or dialog after startup, 60-second intervals and reload; Storage shows the overage.");
+  console.log("PASS: no global quota reads or dialog after startup, 60-second intervals and reload; Storage shows the overage; automatic checkpoints default on, save the gateway setting, and retain the confirmed value after a failed save.");
 } finally {
   await browser?.close();
-  ui.closeAllConnections();
-  await new Promise((done) => ui.close(done));
+  if (ui) {
+    ui.closeAllConnections();
+    await new Promise((done) => ui.close(done));
+  }
 }

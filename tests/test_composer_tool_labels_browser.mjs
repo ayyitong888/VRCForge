@@ -38,19 +38,15 @@ const fixture = await build({
         <div className="mx-auto max-w-lg space-y-3 p-6">
           {items.map(item => <div key={item.id} id={item.id}><ConversationCard item={item} /></div>)}
           <Composer input={input} setInput={setInput} sending={false}
-            actions={[{ id: "desktop", label: "Computer Use", description: "" },
-              { id: "screenshot", label: "Capture Unity view", description: "" }]}
+            actions={[{ id: "screenshot", label: "Capture Unity view", description: "" }]}
             onAction={id => {
-              if (id === "desktop") setInput(text => "/desktop " + text);
               if (id === "screenshot") window.finishCapture = reserveUnityCapture();
             }}
             planMode={planMode} onPlanModeChange={setPlanMode}
             onRemoveUnityCapture={unityCaptureRequested ? removeUnityCapture : undefined}
             onSubmit={event => {
               event?.preventDefault();
-              const computerUse = input.startsWith("/desktop ");
-              const text = computerUse ? input.slice("/desktop ".length) : input;
-              setItems(old => [...old, { id: "sent-" + old.length, type: "user", text, computerUse, unityCaptureRequested, planMode }]);
+              setItems(old => [...old, { id: "sent-" + old.length, type: "user", text: input, unityCaptureRequested, planMode }]);
               beginSubmission()(true);
             }}
             onSwitchMode={() => {}} />
@@ -79,9 +75,10 @@ try {
     await page.locator(`[data-composer-action="${id}"]`).click();
   };
   await input.fill("查当前场景");
-  await pick("desktop");
-  const draft = page.locator("[data-composer-computer-use]");
-  await draft.waitFor({ timeout: 5_000 });
+  await page.locator("[data-composer-action-menu]").click();
+  assert.equal(await page.locator("[data-composer-action=desktop]").count(), 0, "CU is not a dedicated composer action");
+  await page.locator(".fixed.inset-0.z-20").click({ position: { x: 4, y: 4 } });
+  const draft = page.locator("[data-message-tool=desktop]").first();
   const assertPaletteColors = async selectors => {
     for (const theme of ["light", "dark"]) {
       for (const palette of ["default", "ocean", "violet", "sakura", "forest", "sunset", "custom"]) {
@@ -125,8 +122,8 @@ try {
   await page.evaluate(() => window.finishCapture(true));
   await capture.waitFor();
   const plan = page.locator("[data-composer-plan-mode]");
-  const beforeSend = [await draft.innerText(), await capture.innerText(), await plan.innerText()];
-  await assertPaletteColors(["[data-composer-computer-use]", "[data-composer-unity-capture]", "[data-composer-plan-mode]", "[data-message-tool]"]);
+  const beforeSend = [await capture.innerText(), await plan.innerText()];
+  await assertPaletteColors(["[data-composer-unity-capture]", "[data-composer-plan-mode]", "[data-message-tool]"]);
   assert.equal(await input.inputValue(), "查当前场景");
   const send = page.locator("[data-composer-send]");
   await send.click();
@@ -134,7 +131,6 @@ try {
   assert.deepEqual(await sent.locator("[data-message-tool]").allTextContents(), beforeSend);
   await assertPaletteColors(["#sent-4 [data-message-tool]"]);
   assert.equal(await capture.count(), 0);
-  assert.equal(await draft.count(), 0);
   await plan.click();
   assert.equal(await plan.count(), 0);
   await input.fill("下一条消息");
@@ -143,7 +139,7 @@ try {
   await page.evaluate(() => window.finishCapture(true));
   assert.equal(await capture.count(), 0, "late screenshot receipt stays out of a different draft");
   assert.equal(await page.locator("#sent-5 [data-message-tool]").count(), 0);
-  console.log("Computer Use, Plan and Unity capture retain themed labels across seven light and dark palettes");
+  console.log("Historical CU, Plan and Unity capture labels remain themed; CU has no dedicated composer action");
 } finally {
   await browser.close();
 }

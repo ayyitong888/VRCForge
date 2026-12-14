@@ -4,7 +4,7 @@ import type { ChatThread } from "../../../lib/chat-types";
 import type { QueuedTurn, SubmitTurnOptions, SubmitTurnResult } from "./turn-types";
 
 type ComposerTurn = Pick<QueuedTurn, "attachments" | "provider" | "providerLabel" | "model" |
-  "computerUseRequested" | "unityCaptureRequested" | "computerUseVisualTheme" | "computerUseVisualAccent" |
+  "unityCaptureRequested" | "computerUseVisualTheme" | "computerUseVisualAccent" |
   "onCompletedReply"> & {
     ownerChatId: string;
     owner?: Pick<ChatThread, "agentMode" | "planMode" | "subAgentRoute">;

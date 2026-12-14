@@ -1321,8 +1321,6 @@ class DesktopExecutorTests(unittest.TestCase):
             config = gateway.external_config.ensure_config()
             config.enabled = True
             config.execution_mode = "auto"
-            config.developer_options_enabled = True
-            config.computer_use_enabled = True
             gateway.external_config.save_config(config)
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
@@ -1330,7 +1328,6 @@ class DesktopExecutorTests(unittest.TestCase):
                 "supervised-write",
                 gateway.desktop.request_desktop_action_and_wait,
                 write=True,
-                requires_user_activation=True,
             )
             worker = EmbeddedDesktopWorker(
                 gateway.desktop,
@@ -1343,11 +1340,8 @@ class DesktopExecutorTests(unittest.TestCase):
             credential = worker._bridge_credential  # noqa: SLF001
             secret_text = "DESKTOP_SECRET_TEXT_78421"
             scope = {"sessionId": "desktop-privacy", "clientTurnId": "desktop-privacy-1"}
-            grant = gateway.desktop.issue_computer_use_turn_grant(scope)
             try:
-                with gateway.desktop.runtime_turn_context({
-                    **scope, "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"],
-                }):
+                with gateway.desktop.runtime_turn_context(scope, desktop_foreground=True):
                     outcome = gateway.tool_calls.call_tool(
                         "vrcforge_agent_desktop_action",
                         {

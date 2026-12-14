@@ -40,8 +40,6 @@ def advanced_security_state(advanced: dict[str, Any] | None) -> dict[str, bool]:
     return {
         "developerOptionsEnabled": developer_enabled,
         "developerOptionsEverEnabled": bool(advanced.get("developerOptionsEverEnabled")),
-        "computerUseEnabled": bool(advanced.get("computerUseEnabled")) and developer_enabled,
-        "computerUseEverEnabled": bool(advanced.get("computerUseEverEnabled")),
     }
 
 
@@ -95,12 +93,6 @@ def build_safety_posture(
             "enabled": developer_enabled,
             "everEnabled": bool(advanced.get("developerOptionsEverEnabled")),
             "strongConfirmationRequired": True,
-        },
-        "computerUse": {
-            "enabled": bool(advanced.get("computerUseEnabled")) and developer_enabled,
-            "everEnabled": bool(advanced.get("computerUseEverEnabled")),
-            "developerOptionsRequired": True,
-            "explicitTurnGrantRequired": True,
         },
         "fullPermission": {
             "enabled": full_permission,

@@ -418,6 +418,7 @@ class ExternalAgentConnections:
                 "restUrl": health.get("restUrl"),
                 "pendingApprovalCount": health.get("pendingApprovalCount"),
                 "checkpointArchiveMaxSizeMb": int(config.checkpoint_archive_max_size_mb),
+                "autoCheckpointsEnabled": bool(config.auto_checkpoints_enabled),
                 "checkpointArchiveUsage": self.checkpoint_recovery.checkpoint_archive_usage(config),
             },
             "advertisedTools": [
@@ -441,6 +442,9 @@ class ExternalAgentConnections:
         if params.get("enabled") is not None:
             config.enabled = bool(params.get("enabled"))
         checkpoint_limit = params.get("checkpointArchiveMaxSizeMb", params.get("checkpoint_archive_max_size_mb"))
+        auto_checkpoints_enabled = params.get("autoCheckpointsEnabled")
+        if type(auto_checkpoints_enabled) is bool:
+            config.auto_checkpoints_enabled = auto_checkpoints_enabled
         prune_summary: dict[str, Any] | None = None
         if checkpoint_limit is not None:
             config.checkpoint_archive_max_size_mb = normalize_checkpoint_archive_max_size_mb(checkpoint_limit)

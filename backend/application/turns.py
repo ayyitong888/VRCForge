@@ -71,8 +71,6 @@ def agent_runtime_request_payload(
            if runtime_request.sub_agent_route else {}),
         "history": runtime_request.history,
         "compactionRecovery": runtime_request.compaction_recovery,
-        "_computerUseRequested": runtime_request.computer_use_requested,
-        "_computerUseGrantId": runtime_request.computer_use_grant_id,
         "_computerUseVisualTheme": runtime_request.computer_use_visual_theme,
         "_computerUseVisualAccent": runtime_request.computer_use_visual_accent,
     }
@@ -87,7 +85,6 @@ class AppTurns:
     configuration: ProviderConfigurationService
     goal_coordinator: BackgroundGoalDeliveryCoordinator
     goals: BackgroundGoalActions
-    desktop: Any
     approvals: Any
     events: Any
     completion: TurnCompletion
@@ -149,10 +146,6 @@ class AppTurns:
                     raise business_failure(400, {"code": "browser_task_missing", "message": "Add the browser task after /browser."})
                 browser_requested = True
                 runtime_params["message"] = task
-            elif desktop_foreground:
-                desktop_command = re.fullmatch(r"/desktop\s+(\S.*)", runtime_request.message.strip(), flags=re.DOTALL | re.IGNORECASE)
-                if desktop_command:
-                    runtime_params["message"] = desktop_command[1]
         def take_session_handoff() -> str:
             if not (runtime_request.chat_id and runtime_request.session_id and runtime_request.client_turn_id):
                 return ""
@@ -247,8 +240,6 @@ class AppTurns:
                         return response
                     return {"ok": False, "status": "failed", "sessionId": runtime_request.session_id,
                             "clientTurnId": runtime_request.client_turn_id}
-            if runtime_request.computer_use_requested:
-                self.desktop.require_computer_use_enabled()
             if runtime_request.goal_delivery_id:
                 provider, base_url = provider_probe.background_goal_provider_endpoint(
                     runtime_request.provider, self.configuration.current_api_config(),

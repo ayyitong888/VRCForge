@@ -33,11 +33,10 @@ class AgentGatewayConfig:
     roslyn_full_auto_ever_enabled: bool = False
     developer_options_enabled: bool = False
     developer_options_ever_enabled: bool = False
-    computer_use_enabled: bool = False
     computer_use_apps: list[str] = field(default_factory=list)
-    computer_use_ever_enabled: bool = False
     background_goal_notifications_enabled: bool = True
     checkpoint_archive_max_size_mb: int = CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB
+    auto_checkpoints_enabled: bool = True
     checkpoint_archive_dir: str = ""
     project_category_allow_rules: list[dict[str, Any]] = field(default_factory=list)
     agent_budget_policy: dict[str, Any] = field(default_factory=dict)
@@ -154,10 +153,9 @@ class ExternalConfigStore:
                 "roslyn_full_auto_ever_enabled": full_permission_history,
                 "developer_options_enabled": False,
                 "developer_options_ever_enabled": False,
-                "computer_use_enabled": False,
-                "computer_use_ever_enabled": False,
                 "background_goal_notifications_enabled": True,
                 "checkpoint_archive_max_size_mb": CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB,
+                "auto_checkpoints_enabled": True,
                 "checkpoint_archive_dir": "",
                 "project_category_allow_rules": [],
                 "agent_budget_policy": {},
@@ -168,6 +166,9 @@ class ExternalConfigStore:
                 if key not in raw:
                     raw[key] = value
                     changed = True
+            if type(raw.get("auto_checkpoints_enabled")) is not bool:
+                raw["auto_checkpoints_enabled"] = True
+                changed = True
 
             config = AgentGatewayConfig(
                 enabled=bool(raw.get("enabled")),
@@ -183,15 +184,14 @@ class ExternalConfigStore:
                 roslyn_full_auto_ever_enabled=full_permission_history,
                 developer_options_enabled=bool(raw.get("developer_options_enabled", False)),
                 developer_options_ever_enabled=bool(raw.get("developer_options_ever_enabled", False)),
-                computer_use_enabled=bool(raw.get("computer_use_enabled", False)),
                 computer_use_apps=list(ensure_list(raw.get("computer_use_apps"))),
-                computer_use_ever_enabled=bool(raw.get("computer_use_ever_enabled", False)),
                 background_goal_notifications_enabled=bool(
                     raw.get("background_goal_notifications_enabled", True)
                 ),
                 checkpoint_archive_max_size_mb=normalize_checkpoint_archive_max_size_mb(
                     raw.get("checkpoint_archive_max_size_mb")
                 ),
+                auto_checkpoints_enabled=raw["auto_checkpoints_enabled"],
                 checkpoint_archive_dir=normalize_checkpoint_archive_dir(
                     raw.get("checkpoint_archive_dir")
                 ),
@@ -229,15 +229,14 @@ class ExternalConfigStore:
                 "roslyn_full_auto_ever_enabled": bool(config.roslyn_full_auto_ever_enabled),
                 "developer_options_enabled": bool(config.developer_options_enabled),
                 "developer_options_ever_enabled": bool(config.developer_options_ever_enabled),
-                "computer_use_enabled": bool(config.computer_use_enabled),
                 "computer_use_apps": list(config.computer_use_apps),
-                "computer_use_ever_enabled": bool(config.computer_use_ever_enabled),
                 "background_goal_notifications_enabled": bool(
                     config.background_goal_notifications_enabled
                 ),
                 "checkpoint_archive_max_size_mb": normalize_checkpoint_archive_max_size_mb(
                     config.checkpoint_archive_max_size_mb
                 ),
+                "auto_checkpoints_enabled": config.auto_checkpoints_enabled is not False,
                 "checkpoint_archive_dir": normalize_checkpoint_archive_dir(
                     config.checkpoint_archive_dir
                 ),

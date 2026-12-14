@@ -534,6 +534,13 @@ def test_consecutive_blendshape_and_transform_writes_preserve_unrelated_dirty_sc
             service.approve(approval_id)
             result = service.apply_approved({"approval_id": approval_id})
             assert result["status"] == "done", result
+            assert result["result"]["sceneMutationJournalId"] == journal[-1][0]
+            assert result["result"]["inMemoryReadback"] is True
+            if tool == "vrcforge_set_property":
+                assert result["approval"]["checkpointSkipReason"] == "unity_undo"
+                assert "checkpoint" not in result
+                continue
+            # The explicit precision handler registered above still owns its journal.
             assert result["checkpoint"]["strategy"] == "scene_precision"
             assert result["checkpoint"]["journalBound"] is True
             assert result["checkpoint"]["sceneMutationJournalId"] == journal[-1][0]

@@ -13,7 +13,7 @@ export const fetchAgentQuestions = async (_endpoint, params = {}) => ({
   ok: true,
   questions: window.__agentQuestions.filter((question) => !params.sessionId || question.sessionId === params.sessionId),
 });
-export const issueComputerUseTurnGrant = async () => null;
+
 export const requestAgentRunCancel = (_endpoint, target) => new Promise((resolve) => {
   window.__stopCalls.push(target);
   window.__resolveStop = resolve;

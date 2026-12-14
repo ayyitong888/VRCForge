@@ -41,7 +41,7 @@ export const fetchAgentQuestions=async()=>{
   return {ok:true,questions:window.fixture.questions||[]};
 };
 export const cancelAgentRunFollowup=async()=>({ok:true,status:'cancelled'});
-export const issueComputerUseTurnGrant=async()=>null;
+
 export const requestAgentRunCancel=async()=>({ok:true});
 export const requestChatTitle=async()=>({title:'Existing owner'});
 export const recordAgentRunQueued=async(_endpoint,payload)=>{

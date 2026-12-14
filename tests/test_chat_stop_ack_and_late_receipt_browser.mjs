@@ -19,7 +19,7 @@ export const updateVisionConfig = async () => ({});
 export const cancelAgentRunFollowup = async () => ({ok:true,status:'cancelled'});
 export const listAgentRunFollowups = async () => ({ok:true,items:[]});
 export const fetchAgentQuestions = async () => ({ok:true,questions:[]});
-export const issueComputerUseTurnGrant = async () => null;
+
 export const requestChatTitle = async () => ({title:'Fixture'});
 export const recordAgentRunQueued = async (_endpoint,payload) => {window.queueRequests.push(payload);return {ok:true,accepted:true,mode:'followup',queueId:'q',sequence:1};};
 export const requestAgentRunCancel = (endpoint,payload) => new Promise((resolve,reject) => {window.cancelRequests.push({...payload,endpoint});window.cancelResolve=resolve;window.cancelReject=reject;});

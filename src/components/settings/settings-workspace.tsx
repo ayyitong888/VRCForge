@@ -208,8 +208,6 @@ export function SettingsWorkspace({
           <DeveloperSettingsSection
             {...developer}
             diagnosticsStatus={diagnostics.diagnosticsStatus}
-            savingAdvancedSettings={savingAdvancedSettings}
-            runtimeConnected={runtimeConnected}
           />
         ) : null}
 

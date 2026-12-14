@@ -286,14 +286,6 @@
       },
       {
         "kind": "APIRoute",
-        "name": "app_issue_computer_use_turn_grant",
-        "path": "/api/app/agent/computer-use/grants",
-        "methods": [
-          "POST"
-        ]
-      },
-      {
-        "kind": "APIRoute",
         "name": "app_agent_compact",
         "path": "/api/app/agent/compact",
         "methods": [
@@ -3019,34 +3011,6 @@
                     "additionalProperties": true,
                     "type": "object",
                     "title": "Response Verify Agent Harness Journey Api App Agent Harness Journey Verify Post"
-                  }
-                }
-              }
-            },
-            "422": {
-              "description": "Validation Error",
-              "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}
-            }
-          }
-        }
-      },
-      "/api/app/agent/computer-use/grants": {
-        "post": {
-          "summary": "App Issue Computer Use Turn Grant",
-          "operationId": "app_issue_computer_use_turn_grant_api_app_agent_computer_use_grants_post",
-          "requestBody": {
-            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ComputerUseTurnGrantRequest"}}},
-            "required": true
-          },
-          "responses": {
-            "200": {
-              "description": "Successful Response",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "additionalProperties": true,
-                    "type": "object",
-                    "title": "Response App Issue Computer Use Turn Grant Api App Agent Computer Use Grants Post"
                   }
                 }
               }
@@ -10954,7 +10918,6 @@
             },
             "removeDesktopApp": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Removedesktopapp"},
             "developerOptionsEnabled": {"type": "boolean", "title": "Developeroptionsenabled", "default": false},
-            "computerUseEnabled": {"type": "boolean", "title": "Computeruseenabled", "default": false},
             "backgroundGoalNotificationsEnabled": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "title": "Backgroundgoalnotificationsenabled"},
             "developerChallengeId": {"anyOf": [{"type": "string", "maxLength": 128}, {"type": "null"}], "title": "Developerchallengeid"},
             "maxAgenticTurns": {
@@ -11316,8 +11279,6 @@
               "type": "array",
               "title": "Compactionrecoveryrefs"
             },
-            "computerUseRequested": {"type": "boolean", "title": "Computeruserequested", "default": false},
-            "computerUseGrantId": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Computerusegrantid"},
             "computerUseVisualTheme": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Computerusevisualtheme"},
             "computerUseVisualAccent": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Computerusevisualaccent"},
             "followupQueueId": {"anyOf": [{"type": "string", "maxLength": 180}, {"type": "null"}], "title": "Followupqueueid"},
@@ -11867,16 +11828,6 @@
           "required": ["object_path", "active"],
           "title": "ClothingToggleRequest"
         },
-        "ComputerUseTurnGrantRequest": {
-          "properties": {
-            "sessionId": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Sessionid"},
-            "clientTurnId": {"type": "string", "title": "Clientturnid"},
-            "projectRoot": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Projectroot"}
-          },
-          "type": "object",
-          "required": ["clientTurnId"],
-          "title": "ComputerUseTurnGrantRequest"
-        },
         "ConnectionRequest": {
           "properties": {
             "settings_path": {"type": "string", "title": "Settings Path"},
@@ -12090,6 +12041,7 @@
             "enabled": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "title": "Enabled"},
             "revokeToken": {"type": "boolean", "title": "Revoketoken", "default": false},
             "checkpointArchiveMaxSizeMb": {"anyOf": [{"type": "integer"}, {"type": "null"}], "title": "Checkpointarchivemaxsizemb"},
+            "autoCheckpointsEnabled": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "title": "Autocheckpointsenabled"},
             "deleteCheckpointArchiveIds": {
               "anyOf": [{"items": {"type": "string"}, "type": "array"}, {"type": "null"}],
               "title": "Deletecheckpointarchiveids"

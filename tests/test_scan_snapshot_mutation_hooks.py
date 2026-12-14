@@ -55,7 +55,7 @@ def invoke(owner, lane, name, project, *, frozen=None):
     plan = frozen or build_approved_unity_execution_plan([("vrc_write_fixture", {})])
     if lane == "internal":
         return owner._call_write_handler(handler, name, "approval", None, arguments,
-                                         "digest", plan, {}, {})
+                                         "digest", plan, {}, {}, checkpoint_required=False)
     arguments["executionTarget"] = {
         "schema": "vrcforge.execution_target.v1", "scope": "project",
         "project": {"root": str(project), "projectId": "fixture"},

@@ -91,7 +91,6 @@ class AppSettings:
             try:
                 update_fields: dict[str, Any] = {
                     "developer_options_enabled": request.developer_options_enabled,
-                    "computer_use_enabled": request.computer_use_enabled,
                 }
                 if request.background_goal_notifications_enabled is not None:
                     update_fields["background_goal_notifications_enabled"] = (

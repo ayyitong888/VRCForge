@@ -60,11 +60,10 @@ def test_managed_appearance_merges_turn_overrides_and_updates_unity_confirmation
 
     monkeypatch.setattr("desktop_computer_use_service.WindowsDesktopActivityOverlay", Overlay)
     monkeypatch.setattr(service._worker, "status", lambda: {"nativeOverlay": True})
-    monkeypatch.setattr(service, "computer_use_turn_active", lambda: True)
     with service.runtime_turn_context({
         "_computerUseVisualTheme": "light", "_computerUseVisualAccent": "#abc",
         "_computerUseVisualAppearance": {"palette": "forest", "border": "#234", "radius": 0, "muted": ""},
-    }):
+    }, desktop_foreground=True):
         overrides = {"theme": "light", "accent": "#aabbcc", "palette": "forest", "border": "#223344", "radius": 0}
         assert context.visual_appearance == {**stored, **overrides}
         request, _ = service._turn_desktop_request({"params": {"operation": "window_state", "_visualAccent": "#ffffff"}})
@@ -255,12 +254,7 @@ def test_stop_ends_wait_and_removes_application_prompt(tmp_path, direct_stop):
 
 
 def _enabled_gateway(root: Path) -> AgentGateway:
-    gateway = AgentGateway(root / "config" / "gateway.json", root / "audit")
-    config = gateway.external_config.ensure_config()
-    config.developer_options_enabled = True
-    config.computer_use_enabled = True
-    gateway.external_config.save_config(config)
-    return gateway
+    return AgentGateway(root / "config" / "gateway.json", root / "audit")
 
 
 @pytest.mark.parametrize("offset,end_reached", [(0, False), (16000, False), (16000, True)])
@@ -349,7 +343,6 @@ def test_desktop_owner_holds_all_state_and_embedded_worker(tmp_path: Path) -> No
         "_desktop_action_results",
         "_runtime_computer_use_context",
         "_desktop_action_condition",
-        "_computer_use_turn_grants",
     ):
         assert name not in gateway.__dict__
         assert name in owner.__dict__
@@ -365,11 +358,8 @@ def test_configure_paths_rebinds_owner_and_clears_transient_authority(tmp_path: 
             "capabilities": ["computer_use"],
         }
     )
-    grant = gateway.desktop.issue_computer_use_turn_grant({"clientTurnId": "turn-before-rebind"})
     assert registration["bridgeCredential"]
-    assert grant["grantId"]
     assert owner._desktop_bridges  # noqa: SLF001
-    assert owner._computer_use_turn_grants  # noqa: SLF001
 
     next_audit = tmp_path / "rebound" / "audit"
     configure_paths(gateway, tmp_path / "rebound" / "gateway.json", next_audit)
@@ -380,7 +370,6 @@ def test_configure_paths_rebinds_owner_and_clears_transient_authority(tmp_path: 
     assert owner._desktop_bridges == {}  # noqa: SLF001
     assert owner._desktop_action_payloads == {}  # noqa: SLF001
     assert owner._desktop_action_results == {}  # noqa: SLF001
-    assert owner._computer_use_turn_grants == {}  # noqa: SLF001
 
 
 def test_desktop_action_projection_reuses_cursor_and_invalidates_on_reset(tmp_path: Path) -> None:
@@ -493,8 +482,6 @@ def test_root_modules_expose_no_second_desktop_owner() -> None:
     assert "STOPGAP(1.5)" not in gateway_source
     for facade in (
         "_desktop_gateway_call",
-        "computer_use_turn_active",
-        "require_computer_use_enabled",
         "request_desktop_action",
         "list_desktop_actions",
         "register_desktop_bridge",

@@ -476,7 +476,7 @@ class RuntimeContinuations:
         params = ensure_dict(prepared.get("params"))
         params["clientTurnId"] = client_turn_id
         params["planMode"] = task_context.get("planMode") is True
-        project_type = seed.get("_projectType")
+        project_type = seed.get("_foregroundProjectType") or seed.get("_projectType")
         project_root = str(params.get("projectRoot") or "")
         if foreground_app and project_type not in ("unity", "general"):
             # Older saved questions have a bound root but no project type.
@@ -763,7 +763,7 @@ class RuntimeContinuations:
         try:
             with self.turns.runtime_planner.turn_scope.bind_runtime_model(params) as metadata:
                 with self._desktop.runtime_turn_context(
-                    params, desktop_foreground=resume_unity_desktop,
+                    params, desktop_foreground=resume_unity_desktop, resumed_task=trusted_context,
                     desktop_user_instruction=str(ensure_dict(approval.get("arguments")).get("userInstruction") or "")
                     if resume_unity_desktop else "",
                 ):
@@ -825,7 +825,7 @@ class RuntimeContinuations:
         agent_name = str(prepared.get("agentName") or "desktop-agent")
         try:
             with self.turns.runtime_planner.turn_scope.bind_runtime_model(params) as metadata:
-                with self._desktop.runtime_turn_context(params):
+                with self._desktop.runtime_turn_context(params, resumed_task=continuation.get("context")):
                     return self.turns.execute(
                         params,
                         agent_name=agent_name,
@@ -1135,7 +1135,7 @@ class RuntimeContinuations:
         agent_name = str(prepared.get("agentName") or "desktop-agent")
         try:
             with self.turns.runtime_planner.turn_scope.bind_runtime_model(params) as metadata:
-                with self._desktop.runtime_turn_context(params):
+                with self._desktop.runtime_turn_context(params, resumed_task=continuation.get("context")):
                     return self.turns.execute(
                         params,
                         agent_name=agent_name,

@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
 from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CATEGORY, normalize_execution_mode
@@ -81,7 +81,10 @@ from backend.approval.checkpoints import (
     PROJECT_CHAT_CHECKPOINT_MEMBER, PROJECT_CHAT_CHECKPOINT_TARGET, ROLLBACK_COVERAGE_AUDIT_SCHEMA,
     UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_failure_result, checkpoint_pathspecs, import_progress_writer, is_unity_project_root, run_git,
 )
-from backend.approval.policy import AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, extract_approval_id, saves_scene, write_handler_allows_future_category
+from backend.approval.policy import (
+    AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, _requires_pre_write_checkpoint,
+    automatic_checkpoint, extract_approval_id, saves_scene, unity_undo_receipt, write_handler_allows_future_category,
+)
 from backend.approval.recovery_values import APPLY_RECOVERY_ACTIVE_STATUSES, APPLY_RECOVERY_EXEMPT_WRITE_TARGETS, APPLY_RECOVERY_SCHEMA, ROLLBACK_POLICY_SCHEMA
 from approved_unity_execution import (
     bind_approved_unity_execution, build_approved_unity_execution_plan,
@@ -296,17 +299,6 @@ def _verify_prepared_write_preconditions(locks: Mapping[str, str | Path], prepar
                 committed=False,
                 commit_state="not_started",
             )
-
-
-def _requires_pre_write_checkpoint(handler: AgentWriteHandler, arguments: Mapping[str, Any]) -> bool:
-    policy = handler.pre_write_checkpoint_required
-    if callable(policy):
-        try:
-            value = policy(arguments)
-        except Exception:  # fail closed when a dynamic policy cannot be evaluated
-            return True
-        return value if isinstance(value, bool) else True
-    return bool(policy)
 
 
 def _existing_checkpoint_archive_files(project_root: Path, target_tool: str, arguments: Mapping[str, Any]) -> list[str]:
@@ -1709,6 +1701,7 @@ class AgentApprovalTransactionService:
         pre_write_checkpoint_required: PreWriteCheckpointPolicy = True,
         closed_project_archive_check: Callable[[Path], bool] | None = None,
         *,
+        unity_undo_tool: str = "",
         effect_declared: bool = True,
     ) -> None:
         bounded_verification_profile = str(verification_profile or "").strip()[:80]
@@ -1733,7 +1726,8 @@ class AgentApprovalTransactionService:
             approval_category=str(approval_category or "").strip(),
             allow_future_category=bool(allow_future_category),
             external_mcp_capability=str(external_mcp_capability or "").strip(),
-            pre_write_checkpoint_required=pre_write_checkpoint_required,
+            unity_undo_tool=unity_undo_tool,
+            pre_write_checkpoint_required=False if unity_undo_tool else pre_write_checkpoint_required,
             closed_project_archive_check=closed_project_archive_check,
             effect_declared=effect_declared,
         )
@@ -2367,10 +2361,10 @@ class AgentApprovalTransactionService:
         project = extract_project_root(arguments) or task.get("projectRoot") or ""
         return self._ports.runtime_scene_save_deferred(task["sessionId"], str(project))
 
-    def _check_automatic_dispatch(self, target, arguments, approval, mode) -> None:
+    def _check_automatic_dispatch(self, target, arguments, approval, mode, config) -> None:
         # A user can change mode, steer, or defer a save while a write is queued.
         task = ensure_dict(approval.get("taskContext")) or self._ports.runtime_turn_context()
-        if mode == "roslyn_full_auto" and normalize_execution_mode(self._ports.ensure_config().execution_mode) != mode:
+        if mode == "roslyn_full_auto" and normalize_execution_mode(config.execution_mode) != mode:
             code = "permission_changed"
             reason = "Full Permission changed before dispatch. Request this write under the current mode."
         elif mode == "roslyn_full_auto" and task.get("clientTurnId") and self._ports.runtime_steer_pending(
@@ -2956,8 +2950,9 @@ class AgentApprovalTransactionService:
                 ensure_dict(approval.get("arguments") or {}),
                 user_constraints,
             )
+            current_config = self._ports.ensure_config()
             if automatic_mode:
-                self._check_automatic_dispatch(target_tool, arguments, approval, automatic_mode)
+                self._check_automatic_dispatch(target_tool, arguments, approval, automatic_mode, current_config)
             handler_arguments_digest = stable_hash(
                 json.dumps(
                     arguments,
@@ -3011,159 +3006,62 @@ class AgentApprovalTransactionService:
                 })
             # A chat's project may differ from the actual command's protection scope.
             host_shell = target_tool == "vrcforge_shell_execute" and classification.get("projectRoot") == ""
-            requires_checkpoint = target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS and _requires_pre_write_checkpoint(write_handler, arguments) and not checkpoint_user_skip and not (
+            skip_info = {}
+            requires_checkpoint = checkpoint is not None
+            if checkpoint is None and target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS and not checkpoint_user_skip and not (
                 target_tool == "vrcforge_shell_execute"
                 and (classification.get("readOnly") is True or host_shell)
-            )
-            if requires_checkpoint and target_tool == PROJECT_CHAT_CHECKPOINT_TARGET:
-                # Keep the digest-bound checkpoint and the repair handler in
-                # one writer-locked critical section. This prevents a newer
-                # chat save from landing between snapshot verification and
-                # quarantine, while preserving storage -> chat lock order.
-                with self._ports.checkpoint.project_storage_scope(project_root):
-                    with self._ports.checkpoint.project_chat_checkpoint_lock():
-                        if checkpoint is None:
-                            checkpoint = self._create_pre_write_checkpoint(approval, arguments)
-                        if checkpoint:
-                            approval["checkpoint"] = checkpoint
-                            if checkpoint.get("ok") is not True:
-                                checkpoint["blocking"] = True
-                                raise AgentGatewayError(str(checkpoint.get("error") or "Pre-write checkpoint failed."))
-                            self._observe_apply_lifecycle(
-                                "checkpoint_created", approval, checkpoint=checkpoint
-                            )
-                            self._observe_apply_lifecycle(
-                                "handler_starting",
-                                approval,
-                                checkpoint=checkpoint,
-                                arguments_digest=handler_arguments_digest,
-                            )
-                            recovery = self._start_apply_recovery(approval, arguments, checkpoint)
-                        if not checkpoint:
-                            self._observe_apply_lifecycle(
-                                "handler_starting",
-                                approval,
-                                checkpoint=checkpoint,
-                                arguments_digest=handler_arguments_digest,
-                            )
-                        failure_layer = "approved_write_execution"
-                        with bind_runtime_core_write_settlement(), capture_unity_mcp_core_call_audits() as core_call_audits:
-                            result = self._call_write_handler(
-                                write_handler,
-                                target_tool,
-                                approval_id,
-                                checkpoint,
-                                arguments,
-                                handler_arguments_digest,
-                                ensure_dict(approval.get("approvedUnityExecutionPlan")),
-                                verification_baseline,
-                                ensure_dict(approval.get("taskContext")),
-                                recovery=recovery,
-                                approval=approval,
-                                plan_start_index=plan_start_index,
-                                plan_progress=plan_progress,
-                            )
-            elif requires_checkpoint and target_tool in LOCAL_STATE_CHECKPOINT_TARGETS:
-                if not self._ports.state.skill_package_write_lock_bound:
-                    raise AgentGatewayError(
-                        "Local-state approved writes require the shared skill-package lock.",
-                        status_code=503,
-                        operation_kind="write", failure_layer="checkpoint", failure_phase="before_write_handler",
-                        tool_routing_started=False, mutation_started=False, committed=False,
-                    )
-                # Keep archive capture and the package/user-skill mutation in
-                # one storage -> package -> user critical section. The
-                # package and user locks are re-entrant because the typed
-                # Controller/Projection owners enforce the same order.
-                with self._ports.state.checkpoint_storage_lock:
-                    with self._ports.state.skill_package_write_lock:
-                        with self._ports.skills.write_lock:
-                            if checkpoint is None:
-                                checkpoint = self._create_pre_write_checkpoint(
-                                    approval,
-                                    arguments,
-                                )
-                            if checkpoint:
-                                approval["checkpoint"] = checkpoint
-                                if checkpoint.get("ok") is not True:
-                                    checkpoint["blocking"] = True
-                                    raise AgentGatewayError(
-                                        str(
-                                            checkpoint.get("error")
-                                            or "Pre-write checkpoint failed."
-                                        )
-                                    )
-                                self._observe_apply_lifecycle(
-                                    "checkpoint_created",
-                                    approval,
-                                    checkpoint=checkpoint,
-                                )
-                                self._observe_apply_lifecycle(
-                                    "handler_starting",
-                                    approval,
-                                    checkpoint=checkpoint,
-                                    arguments_digest=handler_arguments_digest,
-                                )
-                                recovery = self._start_apply_recovery(
-                                    approval,
-                                    arguments,
-                                    checkpoint,
-                                )
-                            if not checkpoint:
-                                self._observe_apply_lifecycle(
-                                    "handler_starting",
-                                    approval,
-                                    checkpoint=checkpoint,
-                                    arguments_digest=handler_arguments_digest,
-                                )
-                            failure_layer = "approved_write_execution"
-                            with bind_runtime_core_write_settlement(), capture_unity_mcp_core_call_audits() as core_call_audits:
-                                result = self._call_write_handler(
-                                    write_handler,
-                                    target_tool,
-                                    approval_id,
-                                    checkpoint,
-                                    arguments,
-                                    handler_arguments_digest,
-                                    ensure_dict(
-                                        approval.get("approvedUnityExecutionPlan")
-                                    ),
-                                    verification_baseline,
-                                    ensure_dict(approval.get("taskContext")),
-                                    recovery=recovery,
-                                    approval=approval,
-                                    plan_start_index=plan_start_index,
-                                    plan_progress=plan_progress,
-                                )
-            else:
+            ):
+                requires_checkpoint, skip_info = automatic_checkpoint(
+                    write_handler, arguments, ensure_dict(approval.get("approvedUnityExecutionPlan")),
+                    self._ports.state.write_handlers, enabled=current_config.auto_checkpoints_enabled,
+                )
+            # Chat repair and skill mutations need their writer locks even when
+            # the user turns backups off. Other writes release storage before Core I/O.
+            with ExitStack() as writers:
+                if target_tool == PROJECT_CHAT_CHECKPOINT_TARGET:
+                    writers.enter_context(self._ports.checkpoint.project_storage_scope(project_root))
+                    writers.enter_context(self._ports.checkpoint.project_chat_checkpoint_lock())
+                elif target_tool in LOCAL_STATE_CHECKPOINT_TARGETS:
+                    if not self._ports.state.skill_package_write_lock_bound:
+                        raise AgentGatewayError(
+                            "Local-state approved writes require the shared skill-package lock.",
+                            status_code=503, operation_kind="write", failure_layer="checkpoint",
+                            failure_phase="before_write_handler", tool_routing_started=False,
+                            mutation_started=False, committed=False,
+                        )
+                    writers.enter_context(self._ports.state.checkpoint_storage_lock)
+                    writers.enter_context(self._ports.state.skill_package_write_lock)
+                    writers.enter_context(self._ports.skills.write_lock)
+
                 if requires_checkpoint:
-                    with self._ports.checkpoint.project_storage_scope(project_root):
+                    storage = (nullcontext() if target_tool == PROJECT_CHAT_CHECKPOINT_TARGET
+                               or target_tool in LOCAL_STATE_CHECKPOINT_TARGETS
+                               else self._ports.checkpoint.project_storage_scope(project_root))
+                    with storage:
                         if checkpoint is None:
                             checkpoint = self._create_pre_write_checkpoint(approval, arguments)
                         if checkpoint is None:
                             checkpoint = {"ok": False, "blocking": True, "code": "checkpoint_unavailable",
                                           "error": "No rollback checkpoint was created. The write was not started."}
-                        approval["checkpoint"] = checkpoint
                         if checkpoint.get("ok") is not True:
+                            approval["checkpoint"] = checkpoint
                             checkpoint["blocking"] = True
                             raise AgentGatewayError(str(checkpoint.get("error") or "Pre-write checkpoint failed."))
-                        self._observe_apply_lifecycle(
-                            "checkpoint_created", approval, checkpoint=checkpoint
-                        )
-                        self._observe_apply_lifecycle(
-                            "handler_starting",
-                            approval,
-                            checkpoint=checkpoint,
-                            arguments_digest=handler_arguments_digest,
-                        )
-                        recovery = self._start_apply_recovery(approval, arguments, checkpoint)
+                        if checkpoint.get("checkpointStrategy") == "unity_undo":
+                            checkpoint, requires_checkpoint = None, False
+                            skip_info = unity_undo_receipt()
+                        else:
+                            approval["checkpoint"] = checkpoint
+                            self._observe_apply_lifecycle("checkpoint_created", approval, checkpoint=checkpoint)
+                            self._observe_apply_lifecycle("handler_starting", approval, checkpoint=checkpoint,
+                                                          arguments_digest=handler_arguments_digest)
+                            recovery = self._start_apply_recovery(approval, arguments, checkpoint)
                 if not checkpoint:
-                    self._observe_apply_lifecycle(
-                        "handler_starting",
-                        approval,
-                        checkpoint=checkpoint,
-                        arguments_digest=handler_arguments_digest,
-                    )
+                    approval.update(skip_info)
+                    call_trace.update(skip_info)
+                    self._observe_apply_lifecycle("handler_starting", approval, checkpoint=None,
+                                                  arguments_digest=handler_arguments_digest)
                 failure_layer = "approved_write_execution"
                 if target_tool == "vrcforge_shell_execute" and (
                     (project_root and not host_shell and classification.get("readOnly") is not True)
@@ -3185,6 +3083,7 @@ class AgentApprovalTransactionService:
                         ensure_dict(approval.get("approvedUnityExecutionPlan")),
                         verification_baseline,
                         ensure_dict(approval.get("taskContext")),
+                        checkpoint_required=requires_checkpoint,
                         recovery=recovery,
                         approval=approval,
                         plan_start_index=plan_start_index,
@@ -4026,6 +3925,7 @@ class AgentApprovalTransactionService:
         approval: Mapping[str, Any] | None = None,
         plan_start_index: int = 0,
         plan_progress: dict[str, Any] | None = None,
+        checkpoint_required: bool = True,
     ) -> Any:
         handler_arguments = dict(arguments)
         handler_arguments.pop("_vrcforge_approved_execution", None)
@@ -4049,12 +3949,6 @@ class AgentApprovalTransactionService:
                     result,
                 )
             return result
-        checkpoint_policy = ensure_dict(task_context.get("checkpointUserPolicy"))
-        checkpoint_required = _requires_pre_write_checkpoint(write_handler, handler_arguments) and not (
-            task_context.get("checkpointSkipApplied") is True
-            and checkpoint_policy.get("status") == "skipped_by_user"
-            and str(checkpoint_policy.get("targetTool") or "") == target_tool
-        )
         checkpoint_id = str(ensure_dict(checkpoint).get("id") or "").strip()
         if checkpoint_required and (not checkpoint or checkpoint.get("ok") is not True or not checkpoint_id):
             raise AgentGatewayError(
@@ -4514,6 +4408,10 @@ class AgentApprovalTransactionService:
                 )
                 self._ports.checkpoint.append_checkpoint(record)
                 return record
+            if prepare_result.get("checkpointStrategy") == "unity_undo":
+                # Core proved this specific edit only changes undoable scene state.
+                # The preparation is not a checkpoint and has no recovery record.
+                return prepare_result
             if "assetFootprint" in prepare_result:
                 footprint = prepare_result.get("assetFootprint")
                 if not isinstance(footprint, dict) or footprint.get("schema") != "vrcforge.asset_checkpoint_footprint.v1":
@@ -5642,14 +5540,24 @@ class AgentApprovalTransactionService:
                 "description": tool_usage_description(handler.name, handler.description, write=True),
                 "riskLevel": handler.risk_level,
                 "advanced": handler.advanced,
-                "rollbackPolicy": self._write_handler_rollback_policy(handler),
+                "rollbackPolicy": self._write_handler_rollback_policy(handler, config.auto_checkpoints_enabled),
             }
             for handler in self._ports.state.write_handlers.values()
             if self._ports.write_handler_visible(handler, config, exposure_layer)
             and handler.name not in WRAPPER_ONLY_WRITE_TARGETS
         ]
 
-    def _write_handler_rollback_policy(self, handler: AgentWriteHandler) -> dict[str, Any]:
+    def _write_handler_rollback_policy(self, handler: AgentWriteHandler, auto_enabled: bool = True) -> dict[str, Any]:
+        if handler.unity_undo_tool or (not auto_enabled and handler.pre_write_checkpoint_required
+                                       and handler.name not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS):
+            undo = bool(handler.unity_undo_tool)
+            return {
+                "schema": ROLLBACK_POLICY_SCHEMA, "required": undo, "approvalRequired": True,
+                "kind": "unity_undo" if undo else "disabled_in_settings",
+                "preWriteCheckpointRequired": False, "checkpointScope": [], "restoreTool": "",
+                "note": "Unity Undo in the open scene. No scene save or disk checkpoint."
+                if undo else "Automatic checkpoints are disabled in Settings.",
+            }
         if handler.name in {"vrcforge_create_project", "vrcforge_register_project"}:
             return {
                 "schema": ROLLBACK_POLICY_SCHEMA,
@@ -5971,7 +5879,7 @@ class AgentApprovalTransactionService:
             "postRestoreValidationRequired": True,
             "generatedResidueAuditRequired": True,
             "ecosystemCoverageRequired": ["Modular Avatar", "VRCFury", "NDMF", "MA2BT-Pro"],
-            "note": "Every Unity project write must be restorable through the approval-time checkpoint boundary.",
+            "note": "Automatic project checkpoints follow the user setting and the approved operation's rollback policy.",
         }
 
     def _inject_user_constraints_for_apply(
@@ -6674,14 +6582,16 @@ class AgentApprovalTransactionService:
                     status_code=409,
                     cause_code="external_mcp_project_binding_missing",
                 )
-            if (
-                (not write_handler.effect_declared or write_handler.requires_approved_execution_context
-                 or bool(write_handler.external_mcp_capability))
-                and _requires_pre_write_checkpoint(write_handler, arguments)
-                and checkpoint_policy is None
-                and (arguments.get("preview") is not True or not write_handler.effect_declared)
-                and project_root is not None and project_root.is_dir()
-            ):
+            requires_checkpoint = False
+            if ((not write_handler.effect_declared or write_handler.requires_approved_execution_context
+                 or write_handler.external_mcp_capability) and checkpoint_policy is None
+                    and (arguments.get("preview") is not True or not write_handler.effect_declared)
+                    and project_root is not None and project_root.is_dir()):
+                requires_checkpoint, checkpoint_skip_receipt = automatic_checkpoint(
+                    write_handler, arguments, frozen_execution_plan, self._ports.state.write_handlers,
+                    enabled=current_config.auto_checkpoints_enabled,
+                )
+            if requires_checkpoint:
                 failure_layer = "checkpoint"
                 with self._ports.checkpoint.project_storage_scope(project_root):
                     checkpoint = self._create_pre_write_checkpoint(
@@ -6703,17 +6613,21 @@ class AgentApprovalTransactionService:
                             str((checkpoint or {}).get("error") or "Pre-write checkpoint failed."),
                             status_code=409,
                         )
-                    recovery = self._start_apply_recovery(
-                        {
-                            "id": operation_id,
-                            "operationId": operation_id,
-                            "targetTool": target_tool,
-                            "riskLevel": str(write_handler.risk_level or ""),
-                            "executionTarget": arguments.get("executionTarget"),
-                        },
-                        arguments,
-                        checkpoint,
-                    )
+                    if checkpoint.get("checkpointStrategy") == "unity_undo":
+                        checkpoint = None
+                        checkpoint_skip_receipt = unity_undo_receipt()
+                    else:
+                        recovery = self._start_apply_recovery(
+                            {
+                                "id": operation_id,
+                                "operationId": operation_id,
+                                "targetTool": target_tool,
+                                "riskLevel": str(write_handler.risk_level or ""),
+                                "executionTarget": arguments.get("executionTarget"),
+                            },
+                            arguments,
+                            checkpoint,
+                        )
             if checkpoint_policy is not None and (arguments.get("preview") is not True or not write_handler.effect_declared):
                 checkpoint_skip_receipt = {
                     "checkpointSkipped": True,

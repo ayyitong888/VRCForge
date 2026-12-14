@@ -305,7 +305,7 @@ export async function updateAdvancedSettings(
   endpoint: string,
   settings: Pick<
     AdvancedSettingsState,
-    "developerOptionsEnabled" | "computerUseEnabled" | "backgroundGoalNotificationsEnabled"
+    "developerOptionsEnabled" | "backgroundGoalNotificationsEnabled"
   > & {
     developerChallengeId?: string;
     desktopAppChoice?: { actionId: string; app: string; choice: string };

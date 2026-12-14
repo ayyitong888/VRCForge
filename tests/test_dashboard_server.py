@@ -651,8 +651,6 @@ class DashboardServerTests(unittest.TestCase):
         config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.developer_options_enabled = True
         config.developer_options_ever_enabled = True
-        config.computer_use_enabled = True
-        config.computer_use_ever_enabled = True
         composition.AGENT_GATEWAY.external_config.save_config(config)
         composition.AGENT_GATEWAY.desktop._desktop_bridges.clear()  # noqa: SLF001
         # Keep the suite independent from the developer's saved Provider
@@ -2487,46 +2485,40 @@ class DashboardServerTests(unittest.TestCase):
             any(call.args and call.args[0] == composition.AGENT_GATEWAY.turns.run_turn for call in to_thread.call_args_list)
         )
 
-    def test_advanced_settings_remember_only_ever_enabled_flags(self) -> None:
+    def test_advanced_settings_preserve_authorized_desktop_apps_without_old_toggle(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             config_path = root / "config.json"
             audit_path = root / "audit"
             gateway = AgentGateway(config_path, audit_path)
+            config = gateway.external_config.ensure_config()
+            config.computer_use_apps = [r"C:\Trusted\app.exe"]
+            gateway.external_config.save_config(config)
 
-            self.assertEqual(
-                gateway.settings.advanced_settings_state(),
-                {
-                    "developerOptionsEnabled": False,
-                    "developerOptionsEverEnabled": False,
-                    "computerUseEnabled": False,
-                    "computerUseEverEnabled": False,
-                    "computerUseApps": [],
-                    "backgroundGoalNotificationsEnabled": True,
-                    "roslynFullAutoEverEnabled": False,
-                    "maxAgenticTurns": None,
-                },
-            )
+            initial = gateway.settings.advanced_settings_state()
+            self.assertNotIn("computerUseEnabled", initial)
+            self.assertNotIn("computerUseEverEnabled", initial)
+            self.assertEqual(initial["computerUseApps"], [r"C:\Trusted\app.exe"])
+            self.assertFalse(initial["developerOptionsEnabled"])
             gateway.settings.update_advanced_settings(
                 developer_options_enabled=True,
-                computer_use_enabled=True,
             )
             gateway.settings.update_advanced_settings(
                 developer_options_enabled=False,
-                computer_use_enabled=False,
             )
 
             reloaded = AgentGateway(config_path, audit_path)
             state = reloaded.settings.advanced_settings_state()
 
         self.assertFalse(state["developerOptionsEnabled"])
-        self.assertFalse(state["computerUseEnabled"])
         self.assertTrue(state["developerOptionsEverEnabled"])
-        self.assertTrue(state["computerUseEverEnabled"])
+        self.assertNotIn("computerUseEnabled", state)
+        self.assertNotIn("computerUseEverEnabled", state)
+        self.assertEqual(state["computerUseApps"], [r"C:\Trusted\app.exe"])
         self.assertNotIn("confirmedAt", state)
         self.assertNotIn("history", state)
 
-    def test_computer_use_tool_is_visible_only_for_explicit_app_turn(self) -> None:
+    def test_computer_use_needs_foreground_execute_turn_not_a_grant(self) -> None:
         captured: list[str] = []
 
         def plan_fn(_settings, prompt: str, *, stream_callback=None, **_kwargs) -> LlmPlanResponse:
@@ -2545,104 +2537,72 @@ class DashboardServerTests(unittest.TestCase):
             ),
             patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=plan_fn),
         ):
+            config = composition.AGENT_GATEWAY.external_config.ensure_config()
+            config.enabled = True
+            composition.AGENT_GATEWAY.external_config.save_config(config)
+            headers = {"Authorization": f"Bearer {config.token}"}
             with TestClient(composition.app) as client:
                 ordinary = client.post(
                     "/api/app/agent/message",
-                    json={"message": "ordinary turn", "session_id": "sess-ordinary-computer-use"},
+                    json={
+                        "message": "ordinary turn",
+                        "sessionId": "sess-ordinary-computer-use",
+                        "clientTurnId": "ordinary-execute",
+                    },
                 )
-                grant = client.post(
-                    "/api/app/agent/computer-use/grants",
-                    json={"sessionId": "sess-explicit-computer-use", "clientTurnId": "turn-explicit"},
-                )
-                explicit = client.post(
+                plan = client.post(
                     "/api/app/agent/message",
                     json={
-                        "message": "inspect the active window",
-                        "session_id": "sess-explicit-computer-use",
-                        "clientTurnId": "turn-explicit",
-                        "computerUseRequested": True,
-                        "computerUseGrantId": grant.json()["grantId"],
+                        "message": "plan turn",
+                        "sessionId": "sess-plan-computer-use",
+                        "clientTurnId": "plan-only",
+                        "agentMode": "plan",
                     },
+                )
+                external = client.post(
+                    "/api/agent/runtime/message",
+                    headers=headers,
+                    json={
+                        "message": "external turn",
+                        "sessionId": "sess-external-computer-use",
+                        "clientTurnId": "external-turn",
+                    },
+                )
+                old_grant = client.post(
+                    "/api/app/agent/computer-use/grants",
+                    json={"sessionId": "sess-old-grant", "clientTurnId": "removed-grant"},
                 )
 
         self.assertEqual(ordinary.status_code, 200)
-        self.assertEqual(grant.status_code, 200)
-        self.assertEqual(explicit.status_code, 200)
-        self.assertEqual(len(captured), 2)
-        self.assertNotIn("vrcforge_agent_desktop_action", captured[0])
-        self.assertIn("vrcforge_agent_desktop_action", captured[1])
+        self.assertEqual(plan.status_code, 200)
+        self.assertEqual(external.status_code, 200)
+        self.assertEqual(old_grant.status_code, 404)
+        self.assertEqual(len(captured), 3)
+        self.assertIn("vrcforge_agent_desktop_action", captured[0])
+        self.assertNotIn("vrcforge_agent_desktop_action", captured[1])
+        self.assertNotIn("vrcforge_agent_desktop_action", captured[2])
         self.assertFalse(composition.AGENT_GATEWAY.desktop.computer_use_turn_active())
 
-    def test_computer_use_turn_grant_is_required_bound_and_single_use(self) -> None:
-        response = LlmPlanResponse(
-            text=json.dumps({"action": "reply", "reply": "done"}),
-            usage={},
-            reasoning={},
-        )
-        with (
-            patch.object(
-                composition.PROVIDER_CONFIGURATION,
-                "current_api_config",
-                return_value=_test_runtime_provider_config(),
-            ),
-            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", return_value=response),
-        ):
-            with TestClient(composition.app) as client:
-                forged = client.post(
-                    "/api/app/agent/message",
-                    json={"message": "forged", "clientTurnId": "forged-turn", "computerUseRequested": True},
-                )
-                grant = client.post(
-                    "/api/app/agent/computer-use/grants",
-                    json={"sessionId": "grant-session", "clientTurnId": "granted-turn", "projectRoot": "ProjectA"},
-                )
-                granted = client.post(
-                    "/api/app/agent/message",
-                    json={
-                        "message": "granted",
-                        "session_id": "grant-session",
-                        "clientTurnId": "granted-turn",
-                        "projectRoot": "ProjectA",
-                        "computerUseRequested": True,
-                        "computerUseGrantId": grant.json()["grantId"],
-                    },
-                )
-                replayed = client.post(
-                    "/api/app/agent/message",
-                    json={
-                        "message": "replay",
-                        "session_id": "grant-session",
-                        "clientTurnId": "granted-turn",
-                        "projectRoot": "ProjectA",
-                        "computerUseRequested": True,
-                        "computerUseGrantId": grant.json()["grantId"],
-                    },
-                )
-
-        self.assertEqual(forged.status_code, 403)
-        self.assertEqual(grant.status_code, 200)
-        self.assertEqual(granted.status_code, 200)
-        self.assertEqual(replayed.status_code, 403)
-
-    def test_computer_use_direct_app_action_is_blocked_while_setting_is_off(self) -> None:
+    def test_computer_use_direct_app_action_obeys_permission_mode(self) -> None:
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
+        previous_mode = config.execution_mode
+        config.execution_mode = "approval"
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         try:
-            composition.AGENT_GATEWAY.settings.update_advanced_settings(
-                developer_options_enabled=False,
-                computer_use_enabled=False,
-            )
             with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/desktop-actions",
-                    json={"action": "computer_use", "params": {"operation": "screenshot"}},
+                    json={
+                        "action": "computer_use",
+                        "params": {"operation": "click", "x": 100, "y": 100},
+                    },
                 )
         finally:
-            composition.AGENT_GATEWAY.settings.update_advanced_settings(
-                developer_options_enabled=True,
-                computer_use_enabled=True,
-            )
+            config.execution_mode = previous_mode
+            composition.AGENT_GATEWAY.external_config.save_config(config)
 
         self.assertEqual(response.status_code, 403)
-        self.assertIn("Computer Use is disabled", response.json()["detail"]["message"])
+        self.assertIn("Auto Approval or Full Permission", response.json()["detail"]["message"])
 
     def test_desktop_capture_root_is_the_gateway_trusted_vision_root(self) -> None:
         self.assertEqual(
@@ -8330,14 +8290,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("deferredSteerFollowups", payload)
         self.assertNotIn("deferredSteerFollowupOutcomes", payload)
 
-    def test_desktop_bootstrap_does_not_consume_the_turn_action_budget(self) -> None:
+    def test_ordinary_turn_does_not_auto_probe_desktop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            config = gateway.external_config.ensure_config()
-            config.developer_options_enabled = True
-            config.computer_use_enabled = True
-            gateway.external_config.save_config(config)
             calls: list[str] = []
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
@@ -8346,95 +8302,22 @@ class DashboardServerTests(unittest.TestCase):
                 lambda _params: calls.append("bootstrap") or {"applications": [], "windows": []},
                 write=False,
             )
-            plans = []
-            for index in range(3):
-                name = f"vrcforge_test_after_bootstrap_{index}"
-                gateway.register_tool(
-                    name,
-                    "Post-bootstrap budget fixture.",
-                    "read/debug",
-                    lambda _params, current=name: calls.append(current) or {"ok": True},
-                    write=False,
-                )
-                plans.append(
-                    {
-                        "summary": "request another read after bootstrap",
-                        "reply": "continuing",
-                        "planner": "test",
-                        "nextStep": "call_skill",
-                        "skillNeeded": True,
-                        "skillTool": name,
-                        "skillParams": {"index": index},
-                        "continueLoop": True,
-                    }
-                )
-
-            plans.append(
-                {
-                    "summary": "desktop reads completed",
-                    "reply": "Desktop reads completed.",
+            bind_test_runtime_planner(
+                gateway,
+                lambda _prompt: {
+                    "summary": "ordinary turn completed",
+                    "reply": "Done.",
                     "planner": "test",
                     "nextStep": "done",
-                }
+                },
             )
-            # Runtime performs one bounded completion-claim correction after a
-            # Provider terminal response that lacks exact action evidence.
-            # Keep that correction available so this fixture exercises the
-            # bootstrap/turn budget boundary rather than iterator EOF.
-            plans.append(dict(plans[-1]))
-            plan_iterator = iter(plans)
-            bind_test_runtime_planner(gateway, lambda _prompt: next(plan_iterator))
-            grant = gateway.desktop.issue_computer_use_turn_grant({"clientTurnId": "desktop-budget"})
-            payload = gateway.turns.run_turn({
-                "message": "exercise bootstrap tool-call budget", "clientTurnId": "desktop-budget",
-                "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"],
-            })
+            payload = gateway.turns.run_turn(
+                {"message": "ordinary turn", "clientTurnId": "ordinary-turn"},
+                desktop_foreground=True,
+            )
 
-        self.assertEqual(calls, ["bootstrap", "vrcforge_test_after_bootstrap_0", "vrcforge_test_after_bootstrap_1", "vrcforge_test_after_bootstrap_2"])
-        # Claimless finals end the turn without a verified receipt (9d23f1d).
+        self.assertEqual(calls, [])
         self.assertEqual(payload["plan"]["nextStep"], "done")
-        self.assertNotIn("taskCompletion", payload["plan"])
-        self.assertNotIn("toolCallLimitReached", payload["plan"])
-
-    def test_desktop_bootstrap_runs_once_per_runtime_session(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            gateway = AgentGateway(root / "config.json", root / "audit")
-            config = gateway.external_config.ensure_config()
-            config.developer_options_enabled = True
-            config.computer_use_enabled = True
-            gateway.external_config.save_config(config)
-            calls: list[str] = []
-            gateway.register_tool(
-                "vrcforge_agent_desktop_action",
-                "Desktop bootstrap fixture.",
-                "read/debug",
-                lambda _params: calls.append("bootstrap") or {"applications": [], "windows": []},
-                write=False,
-            )
-            terminal = {
-                "summary": "done",
-                "reply": "done",
-                "planner": "test",
-                "nextStep": "done",
-            }
-            bind_test_runtime_planner(gateway, lambda _prompt: terminal)
-            def run_rescue(session, message):
-                identity = {"sessionId": session, "clientTurnId": message}
-                grant = gateway.desktop.issue_computer_use_turn_grant(identity)
-                return gateway.turns.run_turn({
-                    **identity, "message": message, "_computerUseRequested": True,
-                    "_computerUseGrantId": grant["grantId"],
-                })
-
-            first = run_rescue("same-session", "first")
-            second = run_rescue("same-session", "second")
-            run_rescue("other-session", "third")
-
-        self.assertEqual(calls, ["bootstrap", "bootstrap"])
-        self.assertEqual(first["steps"][0]["tool"], "vrcforge_agent_desktop_action")
-        self.assertNotIn("steps", second)
-        self.assertEqual(gateway.runtime_sessions.get_session("same-session")["desktopBootstrapToolCalls"], 1)
 
     def test_agent_question_keeps_goal_delivery_link(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -13504,6 +13387,10 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertFalse(policy["required"], name)
                 if name in explicit_rollback_tools:
                     self.assertEqual(policy["restoreTool"], "")
+            elif policy["kind"] == "unity_undo":
+                self.assertTrue(policy["required"], name)
+                self.assertFalse(policy["preWriteCheckpointRequired"], name)
+                self.assertEqual(policy["restoreTool"], "", name)
             else:
                 self.assertTrue(policy["required"], name)
                 self.assertTrue(policy["restoreTool"], name)

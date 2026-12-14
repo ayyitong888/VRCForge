@@ -398,16 +398,16 @@ def prepare_authoritative_unity_checkpoint_sync(
             # boundary. Use the established full-project checkpoint so any
             # project asset side effects remain recoverable.
             return checkpoint_io.prepare_unity_checkpoint_sync(project_root)
-        component_editor = ensure_dict(target.get("editor"))
         return {"ok": True, "projectPath": str(project_root),
                 "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,
-                "checkpointStrategy": "scene_precision",
+                "checkpointStrategy": "unity_undo",
                 "scenePath": "" if untitled_scene else scene_path,
                 "sceneGuid": str(scene_mapping.get("guid") or ""),
-                "coreInstanceId": str(component_editor.get("coreInstanceId") or ""),
-                "sessionToken": checkpoint_io._resolve_scene_precision_session_token(project_root, component_editor),
-                "archiveAssetPaths": [] if untitled_scene else [scene_path],
-                "archiveScopeReason": "revalidated_native_component_scene_only"}
+                "objectGlobalObjectId": str(obj.get("globalObjectId") or ""),
+                "componentGlobalObjectId": str(component.get("globalObjectId") or ""),
+                "componentType": str(request.get("componentType") or ""),
+                "archiveScope": "scene",
+                "archiveScopeReason": "revalidated_native_component_scene_undo"}
     if checkpoint_target == "vrcforge_toggle_scene_object":
         direct = arguments.get("executionTarget") is None
         object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")

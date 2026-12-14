@@ -41,8 +41,9 @@ def test_public_toggle_can_explicitly_use_ephemeral_editor_state(monkeypatch):
     assert result['saveAssets'] is False
     assert result['result']['pending'] is True
     assert calls[0][2:] == (False, False)
-    assert server.AGENT_GATEWAY._write_handlers['vrcforge_toggle_scene_object'].pre_write_checkpoint_required({'saveAssets': False}) is False
-    assert server.AGENT_GATEWAY._write_handlers['vrcforge_toggle_scene_object'].pre_write_checkpoint_required({'saveAssets': True}) is True
+    handler = server.AGENT_GATEWAY._write_handlers['vrcforge_toggle_scene_object']
+    assert handler.pre_write_checkpoint_required is False
+    assert handler.unity_undo_tool == 'vrc_toggle_scene_object'
 
 
 def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, monkeypatch):
@@ -61,7 +62,8 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
 
     monkeypatch.setattr(backup, "load_dashboard_settings", lambda *_: object())
     monkeypatch.setattr(outfits, "toggle_scene_object_direct", lambda *args: (
-        unity_calls.append(args) or {"objectPath": args[1], "active": args[2], "saved": args[3], "pending": not args[3]}
+        unity_calls.append(args) or {"objectPath": args[1], "active": args[2], "saved": False,
+                                     "inMemoryReadback": True, "readbackVerified": True, "sceneSaved": False}
     ))
     gateway.approval_transactions.checkpoint_prepare_handler = lambda *_: (
         checkpoint_calls.append(True) or {"ok": True}
@@ -71,7 +73,7 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
         "When to use: temporary toggle. When NOT to use: persisted authoring.",
         "medium",
         backup.toggle_scene_object_sync,
-        pre_write_checkpoint_required=backup._scene_toggle_checkpoint_required,
+        unity_undo_tool=server.AGENT_GATEWAY._write_handlers["vrcforge_toggle_scene_object"].unity_undo_tool,
     )
 
     def apply(save_assets: bool):
@@ -87,17 +89,18 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
         return gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
     ephemeral = apply(False)
-    assert ephemeral["status"] == "pending"
+    assert ephemeral["approval"]["checkpointSkipReason"] == "unity_undo"
     assert ephemeral["result"]["saved"] is False
-    assert ephemeral["result"]["pending"] is True
+    assert ephemeral["result"]["readbackVerified"] is True
     assert checkpoint_calls == []
     assert unity_calls[-1][3] is False
 
-    persisted = apply(True)
-    assert persisted["result"]["active"] is False
-    assert persisted["result"]["saved"] is True
-    assert persisted["result"]["pending"] is False
-    assert checkpoint_calls == [True]
+    legacy = apply(True)
+    assert legacy["result"]["active"] is False
+    assert legacy["result"]["saved"] is False
+    assert legacy["result"]["sceneSaved"] is False
+    assert legacy["approval"]["checkpointSkipReason"] == "unity_undo"
+    assert checkpoint_calls == []
     assert unity_calls[-1][3] is True
 
 

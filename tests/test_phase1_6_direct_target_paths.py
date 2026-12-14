@@ -302,7 +302,7 @@ def test_direct_read_write_reload_100_objects_and_connected_project_selection(
             assert recorded_calls[-1][1]["arguments"]["scenePath"] == "Assets/Scenes/A.unity"
             assert "executionTarget" not in recorded_calls[-1][1]["arguments"]
 
-            # Acceptance 2: Direct external write through approval -> checkpoint -> apply -> readback without executionTarget
+            # Acceptance 2: Direct external write through approval -> Undo strategy -> apply -> readback without executionTarget
             write_args = {
                 "projectPath": str(proj_a),
                 "scenePath": "Assets/Scenes/A.unity",
@@ -339,8 +339,7 @@ def test_direct_read_write_reload_100_objects_and_connected_project_selection(
             apply_sc = apply_resp.json()["result"]["structuredContent"]
             assert apply_sc["status"] == "done", f"error={apply_sc.get('error')} outcome={apply_sc.get('outcome')} errDetails={apply_sc.get('errorDetails')}"
             assert apply_sc["result"]["readback"]["value"] == 2.5
-            assert len(checkpoints_created) == 1
-            assert checkpoints_created[0]["archiveAssetPaths"] == ["Assets/Scenes/A.unity"]
+            assert checkpoints_created == []
             assert recorded_calls[-1][1]["name"] == "vrc_set_property"
             assert recorded_calls[-1][1]["arguments"]["scenePath"] == "Assets/Scenes/A.unity"
 

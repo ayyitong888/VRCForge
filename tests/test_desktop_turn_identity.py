@@ -19,14 +19,8 @@ from desktop_worker import EmbeddedDesktopWorker
 
 def owned_turn(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.external_config.ensure_config()
-    config.enabled = True
-    config.developer_options_enabled = True
-    config.computer_use_enabled = True
-    gateway.external_config.save_config(config)
     scope = {"sessionId": "owned-session", "clientTurnId": "owned-client", "projectRoot": str(tmp_path / "ProjectA")}
-    grant = gateway.desktop.issue_computer_use_turn_grant(scope)
-    return gateway, {**scope, "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"]}
+    return gateway, scope
 
 
 def foreground_unity_turn(tmp_path, monkeypatch):
@@ -52,8 +46,6 @@ def test_unity_desktop_visibility_is_host_owned_without_developer_setup(tmp_path
     registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
     monkeypatch.setattr(composition, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
     config = gateway.external_config.ensure_config()
-    assert config.developer_options_enabled is False
-    assert config.computer_use_enabled is False
     with gateway.desktop.runtime_turn_context({**turn, "planMode": plan_mode}, desktop_foreground=foreground):
         assert gateway.desktop.computer_use_model_invocable(config) is visible
         layer = "planning" if plan_mode else "execution"
@@ -66,7 +58,7 @@ def test_unity_desktop_visibility_is_host_owned_without_developer_setup(tmp_path
 @pytest.mark.parametrize(("app_answer", "plan_mode", "project_type", "desktop_visible"), [
     (True, False, "unity", True),
     (True, True, "unity", False),
-    (True, False, "general", False),
+    (True, False, "general", True),
     (False, False, "unity", False),
 ])
 def test_question_answer_matches_composer_tool_visibility(
@@ -151,7 +143,7 @@ def test_question_answer_matches_composer_tool_visibility(
         assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
 
 
-def test_unity_observation_routes_only_to_bound_editor_and_input_requires_confirmation(tmp_path, monkeypatch):
+def test_unity_observation_routes_to_bound_editor_and_internal_input_requires_confirmation(tmp_path, monkeypatch):
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
     with gateway.desktop.runtime_turn_context(turn, desktop_foreground=True):
         gateway.desktop.bind_runtime_identity(session_id="owner", turn_id="internal-turn-1", client_turn_id="turn-1")
@@ -160,16 +152,17 @@ def test_unity_observation_routes_only_to_bound_editor_and_input_requires_confir
         })
         assert observed["event"]["requiredUnityProcessId"] == 372
         input_action = gateway.desktop.request_turn_authorized_desktop_action_and_wait({
-            "params": {"operation": "click", "windowHandle": 101}, "waitForCompletion": False,
+            "params": {"operation": "click", "windowHandle": 101, "screenshotId": "screen-1", "x": 14, "y": 21},
+            "waitForCompletion": False,
         })
         assert input_action["event"]["requiredUnityProcessId"] == 372
         assert input_action["status"] == "unavailable"  # No embedded Windows executor in this fixture.
+        assert input_action["event"]["controlRisk"] == "interactive"
         for operation in ("list_apps", "launch_app"):
-            with pytest.raises(AgentGatewayError) as denied:
-                gateway.desktop.request_turn_authorized_desktop_action_and_wait({
-                    "action": "computer_use", "params": {"operation": operation},
-                })
-            assert denied.value.status_code == 403
+            task_app_action = gateway.desktop.request_turn_authorized_desktop_action_and_wait({
+                "action": "computer_use", "params": {"operation": operation}, "waitForCompletion": False,
+            })
+            assert task_app_action["event"]["unityDesktopWithTaskApps"] is True
         prepared, preview = gateway.desktop.prepare_unity_desktop_input({
             "action": "computer_use", "prompt": "Open the visible preview menu",
             "params": {"operation": "click", "windowHandle": 101, "screenshotId": "screen-1", "x": 14, "y": 21},
@@ -186,7 +179,61 @@ def test_unity_observation_routes_only_to_bound_editor_and_input_requires_confir
         gateway.desktop.apply_unity_desktop_input(prepared)
 
 
-def test_registered_unity_input_requests_manual_approval_in_full_permission(tmp_path, monkeypatch):
+def test_approved_internal_unity_input_resumes_the_scoped_desktop_tool_for_readback(tmp_path, monkeypatch):
+    gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
+    original_instruction = "Open the Inspector menu and verify it is visible"
+    context = {
+        "objective": original_instruction, "sessionId": "owner", "clientTurnId": "turn-1",
+        "projectRoot": turn["projectPath"], "continueAfterApproval": True,
+    }
+    monkeypatch.setattr(type(gateway.approval_transactions), "get_trusted_task_context", lambda _self, _id: context)
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(
+        turn_scope=SimpleNamespace(bind_runtime_model=lambda _params: nullcontext()),
+    ))
+
+    def readback(params, **_):
+        assert gateway.desktop.computer_use_model_invocable()
+        assert gateway.desktop._runtime_computer_use_context.user_instruction == original_instruction
+        assert params["projectRoot"] == turn["projectPath"]
+        return {"ok": True}
+
+    monkeypatch.setattr(gateway.turns, "execute", readback)
+    result = gateway.continuations.resume_runtime_task_after_approval({
+        "id": "approval-1", "targetTool": "vrcforge_apply_unity_desktop_input",
+        "arguments": {"userInstruction": original_instruction},
+    }, {"status": "applied", "taskCompletion": {"status": "completed"}})
+    assert result == {"ok": True}
+    assert not gateway.desktop.computer_use_model_invocable()
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+def test_desktop_after_an_ordinary_approval_uses_only_the_saved_parent_scope(tmp_path, monkeypatch, trusted):
+    gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
+    context = {
+        "objective": "Inspect the installed package", "sessionId": "owner", "clientTurnId": "original",
+        "projectRoot": turn["projectPath"], "continueAfterApproval": True, "_foregroundProjectType": "unity",
+    }
+    monkeypatch.setattr(type(gateway.approval_transactions), "get_trusted_task_context",
+                        lambda _self, _id: context if trusted else None)
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(
+        turn_scope=SimpleNamespace(bind_runtime_model=lambda _params: nullcontext()),
+    ))
+
+    def resumed(params, **_):
+        assert params["projectRoot"] == turn["projectPath"]
+        assert gateway.desktop.computer_use_turn_active() is trusted
+        assert gateway.desktop.unity_desktop_turn_active() is trusted
+        return {"ok": True}
+
+    monkeypatch.setattr(gateway.turns, "execute", resumed)
+    result = gateway.continuations.resume_runtime_task_after_approval({
+        "id": "approval-1", "targetTool": "vrcforge_install_vpm_package", "taskContext": context,
+    }, {"status": "applied", "taskCompletion": {"status": "completed"}})
+    assert result == {"ok": True}
+    assert not gateway.desktop.computer_use_turn_active()
+
+
+def test_registered_unity_action_uses_host_foreground_without_desktop_grant(tmp_path, monkeypatch):
     from backend.host import composition
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
@@ -210,7 +257,7 @@ def test_registered_unity_input_requests_manual_approval_in_full_permission(tmp_
 
 
 @pytest.mark.parametrize("operation", ["list_windows", "click"])
-def test_native_desktop_observation_completes_and_input_links_approval(tmp_path, monkeypatch, operation):
+def test_native_desktop_observation_and_input_complete_under_host_foreground(tmp_path, monkeypatch, operation):
     from backend.host import composition
     from backend.agent.planner import RuntimePlannerService
     from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
@@ -243,7 +290,7 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
         return {"ok": True, "status": "completed", "result": {"operation": "list_windows", "count": 1,
                                                                "windows": [{"windowHandle": 101, "processId": 372}]}}
 
-    def readback_after_approval(request):
+    def readback_after_input(request):
         receipt, = [json.loads(item["content"]) for item in request["messages"] if item.get("tool_call_id") == "desktop-1"]
         observed, = receipt["observations"]
         assert observed["outcome"]["status"] == "done"
@@ -255,7 +302,7 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
 
     replies = [call("desktop-1", "agent_desktop_action", arguments)]
     if operation == "click":
-        replies.append(readback_after_approval)
+        replies.append(readback_after_input)
     model = NativeModel([*replies, finish])
     gateway.bind_runtime_planner(RuntimePlannerService(
         catalog=composition.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(composition.AGENT_GATEWAY.desktop.desktop_action_observation),
@@ -284,33 +331,6 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
         ]
 
 
-def test_approved_unity_input_resumes_the_scoped_desktop_tool_for_readback(tmp_path, monkeypatch):
-    gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
-    original_instruction = "Open the Inspector menu and verify it is visible"
-    context = {
-        "objective": original_instruction, "sessionId": "owner", "clientTurnId": "turn-1",
-        "projectRoot": turn["projectPath"], "continueAfterApproval": True,
-    }
-    monkeypatch.setattr(type(gateway.approval_transactions), "get_trusted_task_context", lambda _self, _id: context)
-    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(
-        turn_scope=SimpleNamespace(bind_runtime_model=lambda _params: nullcontext()),
-    ))
-
-    def readback(params, **_):
-        assert gateway.desktop.computer_use_model_invocable()
-        assert gateway.desktop._runtime_computer_use_context.user_instruction == original_instruction
-        assert params["projectRoot"] == turn["projectPath"]
-        return {"ok": True}
-
-    monkeypatch.setattr(gateway.turns, "execute", readback)
-    result = gateway.continuations.resume_runtime_task_after_approval({
-        "id": "approval-1", "targetTool": "vrcforge_apply_unity_desktop_input",
-        "arguments": {"userInstruction": original_instruction},
-    }, {"status": "applied", "taskCompletion": {"status": "completed"}})
-    assert result == {"ok": True}
-    assert not gateway.desktop.computer_use_model_invocable()
-
-
 @pytest.mark.parametrize("field", ["sessionId", "session_id", "clientTurnId", "client_turn_id", "projectRoot", "project_root", "projectPath"])
 def test_cu_action_rejects_explicit_scope_conflict_before_dispatch(tmp_path, field):
     gateway, turn = owned_turn(tmp_path)
@@ -331,27 +351,38 @@ def test_cu_action_keeps_owned_scope_and_restores_context(tmp_path, explicit):
     if explicit:
         action.update(session_id=turn["sessionId"], client_turn_id=turn["clientTurnId"],
                       projectPath=turn["projectRoot"].replace("\\", "/"))
-    with gateway.desktop.runtime_turn_context(turn):
+    with gateway.desktop.runtime_turn_context(turn, desktop_foreground=True):
         result = gateway.desktop.request_turn_authorized_desktop_action_and_wait(action)
     # No bridge is registered: verify dispatch metadata without any OS action.
     assert result["status"] == "unavailable"
     for field in ("sessionId", "clientTurnId", "projectRoot"):
         assert result["event"][field] == turn[field]
-    assert not gateway.desktop.computer_use_turn_active()
+    assert not gateway.desktop.computer_use_model_invocable()
 
 
 def test_cu_general_turn_keeps_empty_project_scope(tmp_path):
     gateway, turn = owned_turn(tmp_path)
     scope = {"sessionId": turn["sessionId"], "clientTurnId": "general-turn", "projectRoot": ""}
-    grant = gateway.desktop.issue_computer_use_turn_grant(scope)
-    with gateway.desktop.runtime_turn_context({**scope, "_computerUseRequested": True,
-                                              "_computerUseGrantId": grant["grantId"]}):
+    with gateway.desktop.runtime_turn_context(scope, desktop_foreground=True):
         result = gateway.desktop.request_turn_authorized_desktop_action_and_wait({
             "action": "computer_use", "params": {"operation": "list_apps"},
             "projectRoot": "", "waitForCompletion": False,
         })
     assert result["event"]["projectRoot"] == ""
     assert result["event"]["sessionId"] == scope["sessionId"]
+
+
+def test_cu_requires_host_foreground_and_ignores_request_self_authority(tmp_path):
+    gateway, turn = owned_turn(tmp_path)
+    request = {
+        "action": "computer_use", "params": {"operation": "list_apps"},
+        "taskApplicationAuthority": True, "unityDesktopWithTaskApps": True,
+        "waitForCompletion": False,
+    }
+    with gateway.desktop.runtime_turn_context(turn):
+        with pytest.raises(AgentGatewayError):
+            gateway.desktop.request_turn_authorized_desktop_action_and_wait(request)
+    assert not gateway.desktop.desktop_action_log_path.exists()
 
 
 def test_cu_conflicting_alias_cannot_hide_behind_matching_canonical(tmp_path):

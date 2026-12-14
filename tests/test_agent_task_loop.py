@@ -2055,6 +2055,30 @@ def test_current_question_wait_precedes_older_failed_action_without_erasing_it()
     assert any(item["status"] == "needs_user_action" for item in actions)
 
 
+@pytest.mark.parametrize("tool", ["vrcforge_delegate_subagent", "vrcforge_resume_subagent"])
+def test_running_child_waits_before_a_prior_unverified_write_but_does_not_verify_it(tool):
+    from agent_runtime_event_projection import is_sub_agent_wait
+    from backend.sessions.runs import AgentRuntimeRunLedger
+
+    loop = AgentTaskLoop("Inspect the menu result", session_id="owner")
+    loop.record_action(kind="write", tool="vrcforge_execute_unity_editor_menu", arguments={},
+                       raw_result={"status": "pending"}, outcome={"status": "pending", "safeToRetry": False})
+    child = loop.record_action(kind="skill", tool=tool, arguments={"task": "Inspect the window"},
+                               raw_result={"status": "running"}, outcome={"status": "ok"})
+    plan = {"nextStep": "done", "completionClaim": {"satisfied": True}}
+    waiting = loop.gate_terminal(plan)
+    assert is_sub_agent_wait(waiting)
+    assert AgentRuntimeRunLedger.turn_run_status(
+        top_plan=waiting, shell_payload=None, skill_payload=None, write_payload=None, approval_id=""
+    ) == "parked"
+    assert loop.gate_terminal({"nextStep": "cancelled"})["nextStep"] == "cancelled"
+    loop.record_action(kind="skill", tool=tool, action_id=child["actionId"], arguments={},
+                       raw_result={"status": "completed"}, outcome={"status": "done"})
+    after = loop.gate_terminal(plan)
+    assert after["nextStep"] == "paused"
+    assert after["completionGate"]["reason"] == "write_readback_pending"
+
+
 def test_cited_pending_write_keeps_model_reply_and_offers_receipt_read():
     from agent_tool_result_contract import normalize_agent_tool_result
 

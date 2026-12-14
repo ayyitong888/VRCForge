@@ -27,6 +27,7 @@ export type ExternalAgentConnectorStatus = {
     mcpUrl?: string;
     restUrl?: string;
     pendingApprovalCount?: number;
+    autoCheckpointsEnabled?: boolean;
     checkpointArchiveMaxSizeMb?: number;
     checkpointArchiveUsage?: {
       ok?: boolean;
@@ -235,6 +236,7 @@ export async function updateExternalAgentGateway(
   request: {
     enabled?: boolean;
     revokeToken?: boolean;
+    autoCheckpointsEnabled?: boolean;
     checkpointArchiveMaxSizeMb?: number;
     deleteCheckpointArchiveIds?: string[];
     checkpointArchiveDirectory?: string;

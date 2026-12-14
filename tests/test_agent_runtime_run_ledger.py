@@ -1659,7 +1659,6 @@ def test_run_builder_and_terminal_status_contract_are_preserved(tmp_path: Path) 
             "providerLabel": "Provider",
             "model": "model",
             "projectRoot": "Project",
-            "_computerUseRequested": True,
             "_computerUseVisualTheme": "dark",
             "_computerUseVisualAccent": "GREEN",
         },

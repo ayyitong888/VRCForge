@@ -179,7 +179,7 @@ def test_full_catalog_reaches_the_same_non_core_leaf(
     assert core_runtime_names <= native_core | {"vrcforge_list_internal_tool_blocks"}
 
 
-def test_desktop_directory_reports_settings_and_turn_grant_separately(tmp_path, monkeypatch):
+def test_desktop_directory_follows_interactive_execution_without_a_separate_grant(tmp_path, monkeypatch):
     from backend.host.gateway import AgentGateway
 
     isolated = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
@@ -187,29 +187,13 @@ def test_desktop_directory_reports_settings_and_turn_grant_separately(tmp_path, 
     monkeypatch.setattr(composition.AGENT_GATEWAY.external_config, "ensure_config", isolated.external_config.ensure_config)
     monkeypatch.setattr(composition.AGENT_GATEWAY.external_catalog, "desktop", isolated.desktop)
     monkeypatch.setattr(composition.INTERNAL_TOOL_BLOCKS, "catalog", composition.create_runtime_planner_catalog())
-    monkeypatch.setattr(composition.INTERNAL_TOOL_BLOCKS, "desktop", isolated.desktop)
     name = "agent_desktop_action"
     owner = "core"
     params = {"block": owner, "tools": [name], "exposureLayer": "execution"}
-    config = isolated.external_config.ensure_config()
-    config.computer_use_enabled = False
-    isolated.external_config.save_config(config)
-    disabled = composition.INTERNAL_TOOL_BLOCKS.load(params)
-    assert disabled["errorCode"] == "computer_use_activation_required"
-    assert "disabled" in disabled["error"]
-    assert disabled["expectedBlock"] == owner and disabled["mutationStarted"] is False
-
-    config.developer_options_enabled = config.computer_use_enabled = True
-    isolated.external_config.save_config(config)
-    denied = composition.INTERNAL_TOOL_BLOCKS.load(params)
-    assert "no user-issued" in denied["error"]
-    assert "/desktop" in denied["nextActions"][-1]
-
-    scope = {"sessionId": "discovery", "clientTurnId": "test-grant"}
-    grant = isolated.desktop.issue_computer_use_turn_grant(scope)
-    with isolated.desktop.runtime_turn_context({
-        **scope, "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"]
-    }):
+    scope = {"sessionId": "discovery", "clientTurnId": "ordinary"}
+    assert not composition.INTERNAL_TOOL_BLOCKS.load(params)["ok"]
+    with isolated.desktop.runtime_turn_context(scope, desktop_foreground=True):
         shown = composition.INTERNAL_TOOL_BLOCKS.inventory(params)
         assert name in {tool["name"] for tool in shown["tree"]["tools"]}
-    assert composition.INTERNAL_TOOL_BLOCKS.load(params)["error"] == denied["error"]
+        assert composition.INTERNAL_TOOL_BLOCKS.load({**params, **scope})["ok"]
+    assert not composition.INTERNAL_TOOL_BLOCKS.load(params)["ok"]

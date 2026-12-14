@@ -25,7 +25,6 @@ export type QueuedTurn = {
     userItemId: string;
     agentItemId: string;
   };
-  computerUseRequested?: boolean;
   computerUseVisualTheme?: "light" | "dark";
   computerUseVisualAccent?: string;
   queueId?: string;
@@ -50,7 +49,6 @@ export type CurrentTurn = {
   startedAt: number;
   providerLabel: string;
   model: string;
-  computerUseRequested?: boolean;
 };
 
 export type SubmitTurnOptions = {
@@ -59,7 +57,7 @@ export type SubmitTurnOptions = {
 
 export type QueuedTurnEdit = Partial<Pick<QueuedTurn,
   "text" | "attachments" | "agentMode" | "subAgentRoute" | "planMode" | "provider" | "providerLabel" | "model" | "contextLimit"
-  | "projectPath" | "projectType" | "computerUseRequested" | "computerUseVisualTheme" | "computerUseVisualAccent"
+  | "projectPath" | "projectType" | "computerUseVisualTheme" | "computerUseVisualAccent"
 >>;
 
 export type RunSingleTurnOptions = {

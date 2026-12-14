@@ -53,8 +53,12 @@ globalThis.__fakeTauriInvoke = async (command, args) => {
   assert.equal(command, "fetch_agent_turn_response");
   return states[calls.filter((call) => call.command === "fetch_agent_turn_response").length - 1];
 };
-const recovered = await sendAgentMessage("http://127.0.0.1:8757", "continue", sessionId, [], "desktop-agent", { clientTurnId });
+const recovered = await sendAgentMessage("http://127.0.0.1:8757", "continue", sessionId, [], "desktop-agent", { clientTurnId, computerUseVisualTheme: "dark", computerUseVisualAccent: "#123456" });
 assert.equal(calls.filter((call) => call.command === "send_agent_message").length, 1);
+assert.equal(calls[0].args.request.computerUseVisualTheme, "dark");
+assert.equal(calls[0].args.request.computerUseVisualAccent, "#123456");
+assert.equal("computerUseRequested" in calls[0].args.request, false);
+assert.equal("computerUseGrantId" in calls[0].args.request, false);
 assert.equal(calls.filter((call) => call.command === "fetch_agent_turn_response").length, 2);
 assert.deepEqual(recovered, response, "entry recovery returns the complete response unchanged");
 assert.deepEqual(calls[1].args, { request: { sessionId, clientTurnId, timeoutMs: 10000 } });

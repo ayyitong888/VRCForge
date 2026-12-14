@@ -13,6 +13,12 @@ Download the matching files from [GitHub Releases](https://github.com/ayyitong88
 
 Latest published stable release: `1.12.0`. The matching Unity plugin uses tool contract 204.
 
+Current source / target release: `1.12.1`.
+
+In 1.12.1, **Settings → Storage → Automatic checkpoints** is on by default. Scene edits that Unity can fully undo use Unity Undo alone. Turning off automatic checkpoints also skips pre-write backups for other changes. You can still create a checkpoint manually or restore an existing one. Separate approval is still required for restores.
+
+在 1.12.1 中，**设置 → 存储 → 自动创建检查点** 默认开启。Unity 能完整撤销的场景编辑只用 Unity Undo。关闭开关后，其他写入也不再自动备份。仍可手动创建检查点或恢复已有检查点，恢复时需单独确认。
+
 ## Feature Status / 功能状态
 
 | Feature | 功能 | Status |
@@ -34,7 +40,7 @@ Latest published stable release: `1.12.0`. The matching Unity plugin uses tool c
 | Steering queue and run visualization | 插队队列与运行可视化 | 已可用 / Available |
 | Scheduled Goals | `/goal` user create/view/pause/resume/clear plus scoped Agent `get_goal` / `create_goal` / `update_goal`, durable background wake/resume, restart recovery and idempotent materialization | Available |
 | Agent Memory controls | Explicit user-wide or exact-project memory create, review, and clear controls; local persistence only | Available |
-| Explicit Computer Use | User-started desktop turns with protected-target checks, visible activity/Stop controls, cancellation, and capture feedback | Beta, Developer Options and explicit activation required |
+| Computer Use | The assistant can inspect and operate task windows in an interactive chat. Activity and Stop remain visible. | Uses the current permission mode in execution mode. No separate switch or command is needed. |
 | Provider reasoning/thinking trace | API-returned visible reasoning, thinking, or thought-summary items appear as default-collapsed chat rows | 已可用 / Available |
 | Project memory / incremental scan | Local index shows added, modified, and deleted project files in the desktop workspace | 已可用 / Available |
 | Outfit package import planning | Inspect `.unitypackage`, Booth folders, and loose prefab/texture folders, then request a supervised import; the release `VRCForge.unitypackage` supports fresh-project direct import | Beta, approval/checkpoint required |
@@ -57,7 +63,7 @@ Latest published stable release: `1.12.0`. The matching Unity plugin uses tool c
 | Integer-parameter wardrobe scan/create/add/manage tools | int wardrobe scan/create/add/remove/rename/reorder/default/delete | Beta, local tests pass; Unity live scan/preview smoke passed |
 | Outfit-part writer | Add an int-gated accessory toggle to one wardrobe outfit | Beta, Unity live preview and rollback smoke pass |
 | Semantic add-outfit workflow | Prefab search -> instantiate -> Setup Outfit -> scan/create wardrobe if missing -> wardrobe binding | Beta, local tests pass; candidate wardrobe auto-selection guarded |
-| Pre-write checkpoint timeline | Git or archive checkpoint before gateway and legacy REST writes, incremental preview/restore UI | Beta, Unity live write/restore smoke passed |
+| Pre-write checkpoint timeline | Undo for fully reversible scene edits, optional automatic backups for other writes, manual checkpoint creation and restore | Beta |
 | Face/shader adjustment checkpoint timeline | Manual and automatic face/shader checkpoints with create/read/update/delete, overwrite, A/B selection, preview, and apply through restore approval | Current source line, approval/checkpoint required |
 | External agent connector templates and smoke | Built-in and custom JSON/TOML MCP config installation without plaintext tokens, plus supervised write/rollback smoke | 已可用 / Available |
 | `.vsk` community skill packages | Signed import/preflight/trust, atomic projection/governance, Path-to-Skill capture, SDK scaffold/lock validation, and searchable package/runtime audit | Available; packaged lifecycle acceptance passed |
@@ -266,8 +272,8 @@ separate approval.
 - Developer Options control additional high-risk diagnostic capabilities. On
   enable, the risk dialog keeps Cancel available immediately and keeps Confirm
   disabled for a server-enforced five-second warning period.
-- Support bundles include the current permission/developer/Computer Use safety
-  posture without challenge values, credentials, or private identity mappings.
+- Support bundles include the current permission mode and Developer Options state
+  without challenge values, credentials, or private identity mappings.
   `ipc` and `direct_http` log labels describe the observed desktop request path
   for troubleshooting; they are diagnostic provenance, not an authorization
   or operating-system identity boundary.

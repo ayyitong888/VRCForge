@@ -29,11 +29,11 @@ _DESKTOP_ACTION_SCHEMA = {
         "params": {
             "type": "object",
             "description": (
-                "For UI, list_windows first; choose inspect_window for controls/native-menu facts or window_state for an image. "
+                "list_windows identifies windows. Use inspect_window for controls or native menus and window_state for an image. "
                 "Use the observed screenshotId and pixel x/y in the returned visionWidth x visionHeight image space "
                 "(the executor maps them back to capture pixels); xRatio/yRatio are scale-invariant alternatives. "
                 "For custom-drawn Unity panels/IMGUI use ocr_screenshot. "
-                "For an explicitly started Desktop Rescue task outside Unity, list_apps discovers apps."
+                "list_apps discovers applications for the current task."
             ),
             "properties": {
                 "operation": {

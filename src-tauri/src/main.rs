@@ -362,7 +362,6 @@ fn main() {
             import_skill_package,
             import_legacy_theme_background,
             install_external_agent_connector,
-            issue_computer_use_turn_grant,
             merge_sub_agent,
             mutate_agent_memory_review_candidate,
             materialize_agent_goal_delivery,
@@ -1235,28 +1234,24 @@ mod tests {
         assert_eq!(
             advanced_settings_update_body(
                 true,
-                false,
                 Some(true),
                 Some("challenge-123".to_string())
             ),
             serde_json::json!({
                 "developerOptionsEnabled": true,
-                "computerUseEnabled": false,
                 "backgroundGoalNotificationsEnabled": true,
                 "developerChallengeId": "challenge-123",
             }),
         );
         assert_eq!(
-            advanced_settings_update_body(false, false, None, None),
+            advanced_settings_update_body(false, None, None),
             serde_json::json!({
                 "developerOptionsEnabled": false,
-                "computerUseEnabled": false,
             }),
         );
 
         let _: DesktopAdvancedSettingsUpdateRequest = serde_json::from_value(serde_json::json!({
             "developerOptionsEnabled": false,
-            "computerUseEnabled": false,
         }))
         .expect("existing advanced-settings requests must not require a challenge ID");
     }

@@ -267,7 +267,7 @@ export async function sendAgentMessage(
   sessionId?: string,
   history?: ChatHistoryEntry[],
   agentName?: string,
-  options: { agentMode?: AgentMode; subAgentRoute?: SubAgentRoute; planMode?: boolean; signal?: AbortSignal; attachments?: AgentMessageAttachment[]; compactionRecovery?: CompactionRecoveryEntry[]; compactionRecoveryRefs?: Record<string, unknown>[]; chatId?: string; projectPath?: string; projectType?: "general" | "unity"; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; maxAgenticTurns?: number; clientTurnId?: string; goalDeliveryId?: string; computerUseRequested?: boolean; computerUseGrantId?: string; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; followupQueueId?: string; followupLaneId?: string } = {},
+  options: { agentMode?: AgentMode; subAgentRoute?: SubAgentRoute; planMode?: boolean; signal?: AbortSignal; attachments?: AgentMessageAttachment[]; compactionRecovery?: CompactionRecoveryEntry[]; compactionRecoveryRefs?: Record<string, unknown>[]; chatId?: string; projectPath?: string; projectType?: "general" | "unity"; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; maxAgenticTurns?: number; clientTurnId?: string; goalDeliveryId?: string; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; followupQueueId?: string; followupLaneId?: string } = {},
 ): Promise<AgentRuntimeResponse> {
   const request = {
     agentName: agentName || "desktop-agent",
@@ -290,8 +290,6 @@ export async function sendAgentMessage(
     agentMode: options.agentMode,
     subAgentRoute: options.subAgentRoute,
     planMode: options.planMode === true,
-    computerUseRequested: Boolean(options.computerUseRequested),
-    computerUseGrantId: options.computerUseGrantId,
     computerUseVisualTheme: options.computerUseVisualTheme,
     computerUseVisualAccent: options.computerUseVisualAccent,
     followupQueueId: options.followupQueueId,
@@ -324,8 +322,6 @@ export async function sendAgentMessage(
       agentMode: request.agentMode,
       subAgentRoute: request.subAgentRoute,
       planMode: request.planMode,
-      computerUseRequested: request.computerUseRequested,
-      computerUseGrantId: request.computerUseGrantId,
       computerUseVisualTheme: request.computerUseVisualTheme,
       computerUseVisualAccent: request.computerUseVisualAccent,
       followupQueueId: request.followupQueueId,
@@ -346,23 +342,6 @@ export async function sendAgentMessage(
       options.signal,
     );
   }
-}
-
-export async function issueComputerUseTurnGrant(
-  endpoint: string,
-  payload: { sessionId?: string; clientTurnId: string; projectRoot?: string },
-): Promise<{ ok: boolean; schema?: string; grantId: string }> {
-  if (hasTauriInternals()) {
-    return invokeTauriWithAbort("issue_computer_use_turn_grant", {
-      request: { ...payload, timeoutMs: 30000 },
-    });
-  }
-  return requestJson(`${endpoint}/api/app/agent/computer-use/grants`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    timeoutMs: 30000,
-  });
 }
 
 export async function fetchAgentRuns(

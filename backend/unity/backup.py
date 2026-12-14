@@ -130,11 +130,6 @@ def toggle_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
     return {**ensure_dict_payload(payload, "scene object toggle"), "ok": True, "objectPath": object_path, "active": active, "saveAssets": save_assets, "result": payload}
 
 
-def _scene_toggle_checkpoint_required(params: dict[str, Any]) -> bool:
-    """Disk checkpoints protect persisted toggles, not explicit ephemeral previews."""
-    return params.get("save_assets", params.get("saveAssets", True)) is not False
-
-
 def build_inspect_modular_avatar_component_request(params: dict[str, Any]) -> dict[str, Any]:
     request: dict[str, Any] = {
         "gameObjectPath": str(

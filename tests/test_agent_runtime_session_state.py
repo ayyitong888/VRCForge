@@ -152,21 +152,10 @@ def test_restore_append_bootstrap_and_clear_preserve_session_contract() -> None:
     }
 
     state.append_turn("sess-1", now="now", updated_at="after", turn={"id": "live"})
-    state.record_desktop_bootstrap(
-        "sess-1",
-        now="after",
-        status_summary="completed",
-        result_summary={"apps": 2},
-    )
     session = state.get_session("sess-1")
     assert session is not None
     assert session["updatedAt"] == "after"
     assert session["turns"][-1] == {"id": "live"}
-    assert session["desktopBootstrapCompleted"] is True
-    assert session["desktopBootstrapToolCalls"] == 1
-    assert session["desktopBootstrapStatus"] == "completed"
-    assert session["desktopBootstrapSummary"] == {"apps": 2}
-    assert state.desktop_bootstrap_completed("sess-1") is True
     assert state.session_summary("sess-1") == {"turnCount": 3, "restoredFromTranscript": True}
 
     state.clear()

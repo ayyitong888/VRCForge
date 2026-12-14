@@ -14,14 +14,6 @@ from desktop_executor import DesktopExecutorError
 from tests.test_desktop_turn_identity import foreground_unity_turn, owned_turn
 
 
-def _human(turn, message):
-    return {**turn, "_humanUserMessageSource": {
-        "source": "app_user_message", "message": message,
-        "sessionId": turn["sessionId"], "clientTurnId": turn["clientTurnId"],
-        "projectRoot": turn.get("projectPath", turn.get("projectRoot", "")),
-    }}
-
-
 @pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
 @pytest.mark.parametrize("message", [
     "在 VCC 查看工程，然后用资源管理器核对",
@@ -36,8 +28,6 @@ def test_authenticated_composer_application_permission_uses_mode(tmp_path, monke
     bind_test_runtime_planner(gateway, lambda _prompt: {"text": "{}"})
     config = gateway.external_config.ensure_config()
     config.enabled = True
-    config.developer_options_enabled = True
-    config.computer_use_enabled = True
     config.execution_mode = mode
     gateway.external_config.save_config(config)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
@@ -109,38 +99,51 @@ def test_authenticated_composer_application_permission_uses_mode(tmp_path, monke
     assert response["ok"] is True
 
 
-@pytest.mark.parametrize("mode", ["disabled", "planning", "unrelated", "forged", "legacy_approval_resume", "issued_grant"])
-def test_only_real_desktop_authority_can_expand_current_unity_task(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize(("foreground", "plan_mode", "project_type", "with_user_source", "allowed"), [
+    (True, False, "unity", False, True),
+    (True, False, "unity", True, True),
+    (True, False, "general", False, True),
+    (True, True, "unity", True, False),
+    (False, False, "unity", True, False),
+])
+def test_host_foreground_is_cu_authority_without_user_grant_or_message_fields(
+    tmp_path, monkeypatch, foreground, plan_mode, project_type, with_user_source, allowed,
+):
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
     config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
-    config.developer_options_enabled = config.computer_use_enabled = mode != "disabled"
     gateway.external_config.save_config(config)
-    request = _human(turn, "Review the avatar." if mode == "unrelated" else "/desktop inspect a related app")
-    if mode == "forged":
-        request["_humanUserMessageSource"]["clientTurnId"] = "someone-else"
-    if mode == "planning":
-        request["planMode"] = True
-    if mode in {"legacy_approval_resume", "issued_grant"}:
-        request.pop("_humanUserMessageSource")
-    if mode == "issued_grant":
-        request.update(_computerUseRequested=True, _computerUseGrantId=gateway.desktop.issue_computer_use_turn_grant(turn)["grantId"])
-    confirmed_instruction = "/desktop inspect a related app" if mode == "legacy_approval_resume" else ""
-    with gateway.desktop.runtime_turn_context(request, desktop_foreground=True, desktop_user_instruction=confirmed_instruction):
+    request = {
+        **turn, "_projectType": project_type, "planMode": plan_mode,
+        # Caller supplied authority and rescue markers are deliberately untrusted.
+        "taskApplicationAuthority": True, "unityDesktopWithTaskApps": True,
+    }
+    if with_user_source:
+        request["_humanUserMessageSource"] = {
+            "source": "app_user_message", "sessionId": "different-session",
+            "clientTurnId": "different-turn", "projectRoot": str(tmp_path / "elsewhere"),
+            "message": "/desktop inspect another application",
+        }
+    with gateway.desktop.runtime_turn_context(request, desktop_foreground=foreground):
         gateway.desktop.bind_runtime_identity(session_id=turn["sessionId"], turn_id="owned", client_turn_id=turn["clientTurnId"])
-        args = {"params": {"operation": "list_apps"}, "waitForCompletion": False,
+        operation = "list_windows" if project_type == "unity" else "list_apps"
+        args = {"params": {"operation": operation}, "waitForCompletion": False,
                 "unityDesktopWithTaskApps": True, "taskApplicationAuthority": True}
-        if mode in {"unrelated", "issued_grant"}:
-            assert gateway.desktop.request_turn_authorized_desktop_action_and_wait(args)["event"]["unityDesktopWithTaskApps"] is True
+        if allowed:
+            event = gateway.desktop.request_turn_authorized_desktop_action_and_wait(args)["event"]
+            assert event["taskApplicationAuthority"] is True
+            if project_type == "unity":
+                assert event["requiredUnityProcessId"] == 372
         else:
             with pytest.raises(AgentGatewayError):
                 gateway.desktop.request_turn_authorized_desktop_action_and_wait(args)
-    assert not gateway.desktop.unity_desktop_task_apps_active()
+        assert gateway.desktop.desktop_action_log_path.exists() is allowed
+    assert not gateway.desktop.computer_use_turn_active()
 
 
 @pytest.mark.parametrize("mode", ["approval", "roslyn_full_auto"])
-def test_general_full_permission_reuses_the_real_desktop_grant_only(tmp_path, mode):
+def test_task_app_authorization_uses_permission_mode_and_cannot_be_self_granted(tmp_path, mode):
     gateway, turn = owned_turn(tmp_path)
     config = gateway.external_config.ensure_config()
     config.execution_mode = mode
@@ -152,7 +155,7 @@ def test_general_full_permission_reuses_the_real_desktop_grant_only(tmp_path, mo
     untrusted["actionId"] = "untrusted"
     assert "taskApplicationAuthority" not in untrusted
     assert not gateway.desktop.application_allowed(untrusted, app)
-    with gateway.desktop.runtime_turn_context(turn):
+    with gateway.desktop.runtime_turn_context(turn, desktop_foreground=True):
         gateway.desktop.bind_runtime_identity(session_id=turn["sessionId"], turn_id="owned", client_turn_id=turn["clientTurnId"])
         authorized = gateway.desktop.request_turn_authorized_desktop_action_and_wait(args)["event"]
         authorized["actionId"] = "authorized"

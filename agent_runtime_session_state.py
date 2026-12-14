@@ -2404,34 +2404,6 @@ class AgentRuntimeSessionState:
             }
             return len(turns)
 
-    def desktop_bootstrap_completed(self, session_id: str) -> bool:
-        if not session_id:
-            return False
-        with self._session_lock(session_id):
-            session = self._sessions.get(session_id)
-            return bool(session and session.get("desktopBootstrapCompleted"))
-
-    def record_desktop_bootstrap(
-        self,
-        session_id: str,
-        *,
-        now: str,
-        status_summary: str,
-        result_summary: Any,
-    ) -> None:
-        if not session_id:
-            return
-        with self._session_lock(session_id):
-            session = self._sessions.setdefault(
-                session_id,
-                {"id": session_id, "createdAt": now, "updatedAt": now, "turns": []},
-            )
-            session["desktopBootstrapCompleted"] = True
-            session["desktopBootstrapToolCalls"] = 1
-            session["desktopBootstrapStatus"] = status_summary
-            session["desktopBootstrapSummary"] = result_summary
-            session["updatedAt"] = now
-
     def mark_cancel_requested(
         self,
         *,

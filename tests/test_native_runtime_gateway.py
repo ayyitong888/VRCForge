@@ -99,13 +99,13 @@ def setup_gateway(tmp_path, replies):
     return gateway, model, invoked
 
 
-def run(gateway, tmp_path, **params):
+def run(gateway, tmp_path, *, desktop_foreground=False, **params):
     request = {"message": "Read this file", "sessionId": "native-session", "clientTurnId": "native-turn",
                "projectRoot": str(tmp_path), "maxAgenticTurns": 5, **params}
     request.setdefault("_humanUserMessageSource", {"source": "app_user_message", **{
         key: request[key] for key in ("message", "sessionId", "clientTurnId", "projectRoot")},
     })
-    return gateway.turns.run_turn(request)
+    return gateway.turns.run_turn(request, desktop_foreground=desktop_foreground)
 
 
 def run_planning_continuation(gateway, tmp_path):
@@ -446,17 +446,10 @@ def test_native_desktop_read_receipt_settles_completed_dispatch_and_history(tmp_
     gateway.bind_runtime_planner(planner)
     config = gateway.external_config.ensure_config()
     config.enabled = True
-    config.developer_options_enabled = True
-    config.computer_use_enabled = True
     gateway.external_config.save_config(config)
-    scope = {"sessionId": "native-session", "clientTurnId": "native-turn", "projectRoot": str(tmp_path)}
-    grant = gateway.desktop.issue_computer_use_turn_grant(scope)
-    gateway._runtime_session_state.record_desktop_bootstrap(
-        "native-session", now="fixture-now", status_summary="completed", result_summary={"count": 1},
-    )
     result = run(
         gateway, tmp_path, message="Inspect the current desktop windows",
-        _computerUseRequested=True, _computerUseGrantId=grant["grantId"],
+        desktop_foreground=True,
     )
 
     assert len(desktop_invoked) == 2
@@ -513,17 +506,10 @@ def test_native_desktop_completed_interactive_write_reaches_next_model_as_pendin
     ))
     config = gateway.external_config.ensure_config()
     config.enabled = True
-    config.developer_options_enabled = True
-    config.computer_use_enabled = True
     gateway.external_config.save_config(config)
-    scope = {"sessionId": "native-session", "clientTurnId": "native-turn", "projectRoot": str(tmp_path)}
-    grant = gateway.desktop.issue_computer_use_turn_grant(scope)
-    gateway._runtime_session_state.record_desktop_bootstrap(
-        "native-session", now="fixture-now", status_summary="completed", result_summary={"count": 1},
-    )
     result = run(
         gateway, tmp_path, message="Click the current desktop control",
-        _computerUseRequested=True, _computerUseGrantId=grant["grantId"],
+        desktop_foreground=True,
     )
 
     assert len(desktop_invoked) == 1

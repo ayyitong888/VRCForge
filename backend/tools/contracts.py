@@ -198,10 +198,9 @@ class AgentWriteHandler:
     approval_category: str = ""
     allow_future_category: bool = False
     external_mcp_capability: str = ""
-    # False only for handlers that own an atomic, receipt-backed rollback
-    # transaction outside an existing Unity project (for example, creation of
-    # a brand-new project at an absent path). Existing project writes keep the
-    # default checkpoint requirement.
+    # The host declares an exact Core operation only when the entire write is
+    # undoable in the open scene and does not save any project files.
+    unity_undo_tool: str = ""
     pre_write_checkpoint_required: PreWriteCheckpointPolicy = True
     closed_project_archive_check: Callable[[Path], bool] | None = None
     effect_declared: bool = True

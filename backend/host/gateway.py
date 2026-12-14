@@ -656,7 +656,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 pending_approval=lambda key: (self.approval_transactions.find_shell_approval(key) or {}).get("status") == "pending",
                 blocked_skills=frozenset(tool_contracts.RUNTIME_BLOCKED_SKILLS),
                 direct_categories=frozenset(RUNTIME_DIRECT_SKILL_CATEGORIES),
-                direct_write_tools=frozenset({"vrcforge_shell_process"}) | MEMORY_WRITE_TOOLS,
+                direct_write_tools=frozenset({"vrcforge_shell_process", "vrcforge_agent_desktop_action"}) | MEMORY_WRITE_TOOLS,
                 request_supervised_write=lambda name, arguments, agent_name: (
                     self.approval_transactions.create_apply_request(
                         {

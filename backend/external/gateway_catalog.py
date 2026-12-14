@@ -345,6 +345,7 @@ class ExternalMcpGatewayCatalog(ToolCatalog):
             owner_block = block or self.write_handler_block(handler, config)
             return tool_catalog.serialize_write_descriptor(
                 handler, owner_block, self.write_input_schema(handler.name), exposure_layer=layer,
+                auto_checkpoints_enabled=config.auto_checkpoints_enabled,
             )
         return standardize_tool_descriptor(
             self.serialize_tool(tool, config), write=bool(tool.write), effect=tool.effective_effect,

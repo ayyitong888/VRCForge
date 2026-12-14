@@ -192,7 +192,7 @@ def test_execution_target_and_checkpoints_support_dirty_and_untitled_scenes(
         },
     )
     assert canvas_cp["ok"] is True, canvas_cp
-    assert canvas_cp["archiveAssetPaths"] == []
+    assert canvas_cp["checkpointStrategy"] == "unity_undo"
 
     workflow_cp = prepare_scene_workflow_checkpoint(
         tmp_path,
@@ -239,7 +239,7 @@ def test_execution_target_and_checkpoints_support_dirty_and_untitled_scenes(
         prepare=lambda _root: {"ok": True, "checkpointId": "cp-untitled-prop"},
     )
     assert prop_cp["ok"] is True, prop_cp
-    assert prop_cp["archiveAssetPaths"] == []
+    assert prop_cp["checkpointStrategy"] == "unity_undo"
 
     blend_cp = prepare_blendshape_checkpoint(
         tmp_path,

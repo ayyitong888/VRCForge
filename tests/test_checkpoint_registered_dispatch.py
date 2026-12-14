@@ -81,7 +81,9 @@ def test_remap_uses_native_bones_property_owner_without_whole_project(property_c
     request={'projectPath':str(root),'executionTarget':target,'gameObjectPath':target['object']['exactHierarchyPath'],'componentIndex':0,'boneIndex':1,'expectedCurrentBonePath':'Avatar/A','targetBonePath':'Avatar/B','expectedMeshName':'Body'}
     result=checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root,{**request,'_checkpointTargetTool':'vrcforge_remap_skinned_mesh_bone'})
     assert result['ok'] is True,result
-    assert calls==[(root,['Assets/Main.unity'])]
+    assert result['checkpointStrategy']=='unity_undo'
+    assert result['componentGlobalObjectId']=='component'
+    assert calls==[]
 
 
 @pytest.mark.parametrize('tool,core',[

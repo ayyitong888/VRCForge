@@ -409,8 +409,6 @@ def test_error_threshold_keeps_only_essential_baseline_and_real_errors() -> None
         advanced = {
             "developerOptionsEnabled": False,
             "developerOptionsEverEnabled": True,
-            "computerUseEnabled": False,
-            "computerUseEverEnabled": False,
         }
         with (
             patch.object(composition, "DIAGNOSTIC_PRIVACY", privacy),
@@ -446,8 +444,6 @@ def test_safety_posture_describes_auto_execution_and_restore_exception_truthfull
         {
             "developerOptionsEnabled": True,
             "developerOptionsEverEnabled": True,
-            "computerUseEnabled": True,
-            "computerUseEverEnabled": True,
         },
         "trace",
     )
@@ -462,6 +458,7 @@ def test_safety_posture_describes_auto_execution_and_restore_exception_truthfull
         "requiredBeforeOrdinaryWrite": True,
         "restoreAndRecoveryExempt": True,
     }
+    assert "computerUse" not in posture
     assert posture["rollback"] == {
         "availableForCheckpointedWrite": True,
         "approvalRecordRequired": True,
@@ -1101,19 +1098,15 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
     advanced = {
         "developerOptionsEnabled": False,
         "developerOptionsEverEnabled": False,
-        "computerUseEnabled": False,
-        "computerUseEverEnabled": False,
     }
     permission = {
         "executionMode": "approval",
         "perActionApproval": True,
     }
 
-    def update_advanced(*, developer_options_enabled: bool, computer_use_enabled: bool):
+    def update_advanced(*, developer_options_enabled: bool):
         advanced["developerOptionsEnabled"] = developer_options_enabled
         advanced["developerOptionsEverEnabled"] = advanced["developerOptionsEverEnabled"] or developer_options_enabled
-        advanced["computerUseEnabled"] = computer_use_enabled and developer_options_enabled
-        advanced["computerUseEverEnabled"] = advanced["computerUseEverEnabled"] or advanced["computerUseEnabled"]
         return {"ok": True, "settings": dict(advanced)}
 
     with TemporaryDirectory() as temp_dir:
@@ -1163,7 +1156,6 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
                     composition.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(
                         AdvancedSettingsRequest(
                             developerOptionsEnabled=False,
-                            computerUseEnabled=False,
                         )
                     )
             assert advanced["developerOptionsEnabled"] is True
@@ -1172,7 +1164,6 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
             disabled = composition.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(
                 AdvancedSettingsRequest(
                     developerOptionsEnabled=False,
-                    computerUseEnabled=False,
                 )
             )
             assert disabled["settings"]["developerOptionsEnabled"] is False
@@ -1196,8 +1187,6 @@ def test_permission_and_advanced_flag_changes_emit_safe_essential_security_evide
     advanced = {
         "developerOptionsEnabled": False,
         "developerOptionsEverEnabled": False,
-        "computerUseEnabled": False,
-        "computerUseEverEnabled": False,
     }
 
     def update_permission(execution_mode: str, acknowledge_roslyn_risk: bool = False):
@@ -1212,13 +1201,11 @@ def test_permission_and_advanced_flag_changes_emit_safe_essential_security_evide
         )
         return {"ok": True, "permission": dict(permission)}
 
-    def update_advanced(*, developer_options_enabled: bool, computer_use_enabled: bool):
+    def update_advanced(*, developer_options_enabled: bool):
         advanced.update(
             {
                 "developerOptionsEnabled": developer_options_enabled,
                 "developerOptionsEverEnabled": developer_options_enabled,
-                "computerUseEnabled": computer_use_enabled and developer_options_enabled,
-                "computerUseEverEnabled": computer_use_enabled and developer_options_enabled,
             }
         )
         return {"ok": True, "settings": dict(advanced)}
@@ -1247,7 +1234,6 @@ def test_permission_and_advanced_flag_changes_emit_safe_essential_security_evide
             composition.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(
                 AdvancedSettingsRequest(
                     developerOptionsEnabled=True,
-                    computerUseEnabled=True,
                     developerChallengeId=challenge_id,
                 )
             )
@@ -1267,7 +1253,8 @@ def test_permission_and_advanced_flag_changes_emit_safe_essential_security_evide
         assert entries[0]["data"]["after"]["autoApprove"] is True
         assert entries[0]["data"]["after"]["autoApproveDangerousRequiresApproval"] is False
         assert entries[1]["data"]["before"]["developerOptionsEnabled"] is False
-        assert entries[1]["data"]["after"]["computerUseEnabled"] is True
+        assert entries[1]["data"]["after"]["developerOptionsEnabled"] is True
+        assert "computerUseEnabled" not in entries[1]["data"]["after"]
         content = "\n".join(
             path.read_text(encoding="utf-8") for path in (root / "logs").glob("vrcforge_*.log")
         )
@@ -1348,8 +1335,6 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
                 return_value={
                     "developerOptionsEnabled": True,
                     "developerOptionsEverEnabled": True,
-                    "computerUseEnabled": False,
-                    "computerUseEverEnabled": True,
                 },
             ),
             patch.object(type(composition.AGENT_GATEWAY.checkpoint_recovery), "list_checkpoints", return_value={"items": []}),
@@ -1394,7 +1379,7 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
         assert safety_posture["externalAgent"]["selectedMode"] == "approval"
         assert safety_posture["fullPermission"]["canOverrideExplicitApproval"] is False
         assert safety_posture["developerOptions"]["everEnabled"] is True
-        assert safety_posture["computerUse"]["everEnabled"] is True
+        assert "computerUse" not in safety_posture
         assert safety_posture["diagnostics"]["currentLevel"] == "trace"
         assert safety_posture["diagnostics"]["traceRequiresDeveloperOptions"] is True
         for sentinel in (project, blueprint, secret, user, "Bundle Avatar"):
@@ -1463,11 +1448,10 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
     clock = MutableClock(10.0)
     ids = iter(("challenge_CCCCCCCCCCCCCCCCCCCCCCCC", "challenge_DDDDDDDDDDDDDDDDDDDDDDDD"))
     guard = DeveloperOptionsGuard(clock=clock, id_factory=lambda: next(ids))
-    state = {"developerOptionsEnabled": False, "computerUseEnabled": False}
+    state = {"developerOptionsEnabled": False}
 
-    def update_settings(*, developer_options_enabled: bool, computer_use_enabled: bool):
+    def update_settings(*, developer_options_enabled: bool):
         state["developerOptionsEnabled"] = developer_options_enabled
-        state["computerUseEnabled"] = computer_use_enabled
         return {"ok": True, "settings": dict(state)}
 
     with TemporaryDirectory() as temp_dir:
@@ -1495,7 +1479,6 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
                     "/api/app/advanced-settings",
                     json={
                         "developerOptionsEnabled": True,
-                        "computerUseEnabled": False,
                         "developerChallengeId": challenge_id,
                     },
                 )
@@ -1505,7 +1488,6 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
                     "/api/app/advanced-settings",
                     json={
                         "developerOptionsEnabled": True,
-                        "computerUseEnabled": False,
                         "developerChallengeId": challenge_id,
                     },
                 )
@@ -1515,7 +1497,6 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
                     "/api/app/advanced-settings",
                     json={
                         "developerOptionsEnabled": True,
-                        "computerUseEnabled": False,
                         "developerChallengeId": challenge_id,
                     },
                 )
@@ -1532,7 +1513,6 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
                     "/api/app/advanced-settings",
                     json={
                         "developerOptionsEnabled": True,
-                        "computerUseEnabled": False,
                         "developerChallengeId": created_cancel["challengeId"],
                     },
                 )
@@ -1557,40 +1537,37 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
 
 
 def test_advanced_settings_route_rejects_missing_challenge_without_mutating_gateway() -> None:
-    state = {"developerOptionsEnabled": False, "computerUseEnabled": False}
+    state = {"developerOptionsEnabled": False}
     with (
         patch.object(composition.AGENT_GATEWAY.settings, "advanced_settings_state", return_value=state),
         patch.object(composition.AGENT_GATEWAY.settings, "update_advanced_settings") as update,
     ):
         rejected = TestClient(composition.app).post(
             "/api/app/advanced-settings",
-            json={"developerOptionsEnabled": True, "computerUseEnabled": False},
+            json={"developerOptionsEnabled": True},
         )
     assert rejected.status_code == 409
     update.assert_not_called()
 
 
 def test_advanced_settings_transition_lock_prevents_disable_enable_challenge_bypass() -> None:
-    state = {"developerOptionsEnabled": True, "computerUseEnabled": False}
+    state = {"developerOptionsEnabled": True}
     disable_started = threading.Event()
     allow_disable_to_finish = threading.Event()
     failures: list[Exception] = []
 
-    def update_settings(*, developer_options_enabled: bool, computer_use_enabled: bool):
+    def update_settings(*, developer_options_enabled: bool):
         if not developer_options_enabled:
             disable_started.set()
             assert allow_disable_to_finish.wait(timeout=5)
         state["developerOptionsEnabled"] = developer_options_enabled
-        state["computerUseEnabled"] = computer_use_enabled
         return {"ok": True, "settings": dict(state)}
 
     disable_request = AdvancedSettingsRequest(
         developerOptionsEnabled=False,
-        computerUseEnabled=False,
     )
     unchallenged_enable = AdvancedSettingsRequest(
         developerOptionsEnabled=True,
-        computerUseEnabled=False,
     )
 
     def run(request: AdvancedSettingsRequest) -> None:

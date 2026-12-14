@@ -35,7 +35,7 @@ CALLS = [("vrc_apply_blendshapes", {
 })]
 ARGUMENTS = install_prepared_calls(ARGUMENTS, CALLS, {"avatarPath": "Avatar"})
 OWNER_SCOPE = {
-    "schema": "vrcforge.component_property_checkpoint.v1", "ownerKind": "scene",
+    "schema": "vrcforge.component_property_checkpoint.v1", "ownerKind": "scene", "archiveScope": "scene",
     "scenePath": SCENE["assetPath"], "sceneGuid": SCENE["guid"], "sceneDigest": SCENE["digest"],
     "objectGlobalObjectId": "object-guid", "componentGlobalObjectId": "component-guid",
     "componentType": "UnityEngine.SkinnedMeshRenderer", "componentIndex": 0,

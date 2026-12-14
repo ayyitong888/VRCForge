@@ -3,7 +3,10 @@ from __future__ import annotations
 import math
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, AliasChoices, BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    AfterValidator, AliasChoices, BaseModel, Field, SecretStr, StrictBool,
+    field_validator, model_validator,
+)
 
 from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH
@@ -600,8 +603,6 @@ class AgentRuntimeMessageRequest(AgentRuntimeRoutingRequest):
     history: list[dict[str, Any]] = Field(default_factory=list)
     compaction_recovery: list[dict[str, Any]] = Field(default_factory=list, alias="compactionRecovery")
     compaction_recovery_refs: list[dict[str, Any]] = Field(default_factory=list, alias="compactionRecoveryRefs")
-    computer_use_requested: bool = Field(default=False, alias="computerUseRequested")
-    computer_use_grant_id: str | None = Field(default=None, alias="computerUseGrantId")
     computer_use_visual_theme: str | None = Field(default=None, alias="computerUseVisualTheme")
     computer_use_visual_accent: str | None = Field(default=None, alias="computerUseVisualAccent")
     followup_queue_id: str | None = Field(default=None, alias="followupQueueId", max_length=180)
@@ -617,14 +618,6 @@ class AgentRuntimeCancelRequest(BaseModel):
     turn_id: str | None = Field(default=None, alias="turnId")
     client_turn_id: str | None = Field(default=None, alias="clientTurnId")
     reason: str = "user_stop"
-
-    model_config = {"populate_by_name": True}
-
-
-class ComputerUseTurnGrantRequest(BaseModel):
-    session_id: str | None = Field(default=None, alias="sessionId")
-    client_turn_id: str = Field(alias="clientTurnId")
-    project_root: str | None = Field(default=None, alias="projectRoot")
 
     model_config = {"populate_by_name": True}
 
@@ -908,7 +901,6 @@ class AdvancedSettingsRequest(BaseModel):
     desktop_app_choice: dict[str, str] | None = Field(default=None, alias="desktopAppChoice")
     remove_desktop_app: str | None = Field(default=None, alias="removeDesktopApp")
     developer_options_enabled: bool = Field(default=False, alias="developerOptionsEnabled")
-    computer_use_enabled: bool = Field(default=False, alias="computerUseEnabled")
     background_goal_notifications_enabled: bool | None = Field(
         default=None,
         alias="backgroundGoalNotificationsEnabled",
@@ -1022,6 +1014,7 @@ class ExternalAgentGatewayUpdateRequest(BaseModel):
     enabled: bool | None = None
     revoke_token: bool = Field(default=False, alias="revokeToken")
     checkpoint_archive_max_size_mb: int | None = Field(default=None, alias="checkpointArchiveMaxSizeMb")
+    auto_checkpoints_enabled: StrictBool | None = Field(default=None, alias="autoCheckpointsEnabled")
     delete_checkpoint_archive_ids: list[str] | None = Field(default=None, alias="deleteCheckpointArchiveIds")
     checkpoint_archive_directory: str | None = Field(default=None, alias="checkpointArchiveDirectory")
 

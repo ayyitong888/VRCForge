@@ -46,7 +46,6 @@ import { mergeCompactionRecovery } from "../../../lib/context-compaction";
 import {
   cancelAgentRunFollowup,
   fetchAgentQuestions,
-  issueComputerUseTurnGrant,
   listAgentRunFollowups,
   recordAgentRunQueued,
   requestAgentRunCancel,
@@ -227,7 +226,7 @@ export function useChatRunController({
         provider: env.provider || "", providerLabel: env.providerLabel || env.provider || "",
         model: env.model || "", contextLimit: env.contextLimit, chatId: chat.id, sessionId: env.sessionId || chat.sessionId,
         projectPath: env.projectPath || chat.projectPath, projectType: env.projectType || chat.projectType,
-        computerUseRequested: env.computerUseRequested, computerUseVisualTheme: env.computerUseVisualTheme,
+        computerUseVisualTheme: env.computerUseVisualTheme,
         computerUseVisualAccent: env.computerUseVisualAccent, queuedFrom: true, queueId: env.queueId,
         queueLaneId: env.laneId || chat.id, queueSequence: env.sequence, staleBranch,
         queueStatus: staleBranch ? "paused" : item.queueStatus as QueuedTurn["queueStatus"],
@@ -767,12 +766,11 @@ export function useChatRunController({
               subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
               planMode: turn.planMode === true,
               attachments: storedAttachments,
-              computerUse: turn.computerUseRequested || undefined,
               unityCaptureRequested: turn.unityCaptureRequested,
               queuedFrom: true,
               queueStatus: "steering",
               clientTurnId: turn.id,
-               queueEnvelope: { agentMode: resolveAgentMode(turn.agentMode, turn.planMode), subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute), planMode: turn.planMode === true, provider: turn.provider, providerLabel: turn.providerLabel, model: turn.model, contextLimit: turn.contextLimit, projectPath: queuedTurn.projectPath, projectType: queuedTurn.projectType, sessionId: queuedTurn.sessionId, laneId: queuedTurn.queueLaneId, computerUseRequested: turn.computerUseRequested, computerUseVisualTheme: turn.computerUseVisualTheme, computerUseVisualAccent: turn.computerUseVisualAccent },
+               queueEnvelope: { agentMode: resolveAgentMode(turn.agentMode, turn.planMode), subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute), planMode: turn.planMode === true, provider: turn.provider, providerLabel: turn.providerLabel, model: turn.model, contextLimit: turn.contextLimit, projectPath: queuedTurn.projectPath, projectType: queuedTurn.projectType, sessionId: queuedTurn.sessionId, laneId: queuedTurn.queueLaneId, computerUseVisualTheme: turn.computerUseVisualTheme, computerUseVisualAccent: turn.computerUseVisualAccent },
               createdAt: new Date().toISOString(),
             }],
           };
@@ -1039,7 +1037,6 @@ export function useChatRunController({
         type: "user",
         text: turn.text,
         ...turn.relayAttribution,
-        computerUse: turn.computerUseRequested || undefined,
         unityCaptureRequested: turn.unityCaptureRequested,
         agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
         subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
@@ -1061,7 +1058,6 @@ export function useChatRunController({
           projectType: queuedTurn.projectType,
           sessionId: queuedTurn.sessionId,
           laneId: queuedTurn.queueLaneId,
-          computerUseRequested: turn.computerUseRequested,
           computerUseVisualTheme: turn.computerUseVisualTheme,
           computerUseVisualAccent: turn.computerUseVisualAccent,
         },
@@ -1346,7 +1342,6 @@ export function useChatRunController({
         startedAt,
         providerLabel: turn.providerLabel,
         model: turn.model,
-        computerUseRequested: turn.computerUseRequested,
       };
       foregroundChanged();
     }
@@ -1439,19 +1434,12 @@ export function useChatRunController({
           void persistChatsNow().catch(reportChatSaveError);
         }
       }
-      const computerUseGrant = !background && turn.computerUseRequested
-        ? await issueComputerUseTurnGrant(targetEndpoint, {
-            sessionId: chatSessionId || undefined,
-            clientTurnId: turn.id,
-            projectRoot: chat?.projectPath || undefined,
-          })
-        : null;
       if (abortController.signal.aborted) throw new Error("Request cancelled.");
       if (!background && getChatById(chatId)?.sessionId !== chatSessionId) {
         throw new AgentTurnDeliveryUnconfirmedError("The chat changed before the Agent turn could start.");
       }
       runtimeRequestStarted = true;
-      // A desktop follow-up stores the composer defaults for its local history.
+      // A queued follow-up stores the composer defaults for its local history.
       // Let the host resolve the active selection when the queued message is actually sent.
       const useCurrentModel = !background && Boolean(turn.queuedFrom || turn.queueId);
       const confirmProviderConnection = useCurrentModel ? undefined
@@ -1485,8 +1473,6 @@ export function useChatRunController({
         maxAgenticTurns: background ? DEFAULT_BACKGROUND_MAX_AGENTIC_TURNS : undefined,
         clientTurnId: turn.id,
         goalDeliveryId: turn.goalDelivery?.deliveryId,
-        computerUseRequested: !background && Boolean(turn.computerUseRequested),
-        computerUseGrantId: computerUseGrant?.grantId,
         computerUseVisualTheme: turn.computerUseVisualTheme,
          computerUseVisualAccent: turn.computerUseVisualAccent,
          followupQueueId: turn.queueId,

@@ -21,8 +21,6 @@ class AdvancedSettings:
         return {
             "developerOptionsEnabled": bool(config.developer_options_enabled),
             "developerOptionsEverEnabled": bool(config.developer_options_ever_enabled),
-            "computerUseEnabled": bool(config.computer_use_enabled and config.developer_options_enabled),
-            "computerUseEverEnabled": bool(config.computer_use_ever_enabled),
             "computerUseApps": list(config.computer_use_apps),
             "backgroundGoalNotificationsEnabled": bool(config.background_goal_notifications_enabled),
             "roslynFullAutoEverEnabled": bool(config.roslyn_full_auto_ever_enabled),
@@ -33,7 +31,6 @@ class AdvancedSettings:
         self,
         *,
         developer_options_enabled: bool,
-        computer_use_enabled: bool,
         background_goal_notifications_enabled: bool | None = None,
         max_agentic_turns: int | None = None,
     ) -> dict[str, Any]:
@@ -43,9 +40,6 @@ class AdvancedSettings:
             config.developer_options_enabled = bool(developer_options_enabled)
             if config.developer_options_enabled:
                 config.developer_options_ever_enabled = True
-            config.computer_use_enabled = bool(computer_use_enabled and config.developer_options_enabled)
-            if config.computer_use_enabled:
-                config.computer_use_ever_enabled = True
             if background_goal_notifications_enabled is not None:
                 config.background_goal_notifications_enabled = bool(
                     background_goal_notifications_enabled

@@ -26,6 +26,93 @@ def _service(tmp_path: Path):
     return gateway.approval_transactions
 
 
+@pytest.mark.parametrize("lane", ["internal", "external"])
+@pytest.mark.parametrize(("enabled", "scene_only"), [(True, False), (False, False), (True, True)])
+def test_checkpoint_setting_is_read_at_dispatch_without_changing_approval(tmp_path, monkeypatch, lane, enabled, scene_only):
+    project = _project(tmp_path)
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    service = gateway.approval_transactions
+    config = gateway.external_config.ensure_config()
+    config.enabled = True
+    config.auto_checkpoints_enabled = not enabled
+    gateway.external_config.save_config(config)
+    events = []
+
+    def checkpoint(_service, _approval, _arguments):
+        events.append("checkpoint")
+        return {"ok": True, "status": "ready", "id": "checkpoint", "projectRoot": str(project)}
+
+    def write(arguments):
+        plan = current_approved_unity_execution()
+        plan.claim("vrc_write_fixture", arguments, project).complete()
+        events.append("write")
+        return {"ok": True, "committed": True, "readbackVerified": True, "readback": {"saved": True}}
+
+    def prepare(_project, _arguments):
+        events.append("owner")
+        return {"ok": True, "checkpointStrategy": "unity_undo"}
+
+    if not scene_only:
+        monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", checkpoint)
+    tool = "vrcforge_test_project_write"
+    service.register_write_handler(tool, "Test write", "low", write, requires_approved_execution_context=True,
+                                   checkpoint_prepare_handler=prepare,
+                                   approved_execution_plan_builder=lambda args: [("vrc_write_fixture", args)])
+    args = {"projectRoot": str(project), "autoCheckpointsEnabled": not enabled}
+    if lane == "internal":
+        request = service.create_apply_request({"target_tool": tool, "arguments": args})
+        approval_id = request["approval"]["id"]
+        assert service.apply_approved({"approval_id": approval_id})["status"] == "awaiting_approval"
+        service.approve(approval_id)
+    else:
+        prepared = service.prepare_external_mcp_write(tool, args)
+    assert not events
+    config.auto_checkpoints_enabled = enabled
+    gateway.external_config.save_config(config)
+    if lane == "internal":
+        result = service.apply_approved({"approval_id": approval_id})
+        receipt = result["approval"]
+    else:
+        result = service.execute_prepared_external_mcp_write(prepared)
+        receipt = result
+    assert result["status"] == "done"
+    if scene_only:
+        assert events == ["owner", "write"]
+        assert receipt["checkpointSkipReason"] == "unity_undo"
+        assert not receipt.get("checkpoint") and not receipt.get("checkpointId")
+    else:
+        assert events == (["checkpoint", "write"] if enabled else ["write"])
+    if not enabled:
+        assert receipt["checkpointSkipReason"] == "disabled_in_settings"
+        assert receipt["rollbackAvailable"] is False
+        assert not receipt.get("checkpoint") and "sourceQuote" not in receipt
+
+
+def test_registered_undo_is_shared_with_the_generic_core_wrapper():
+    from backend.approval.policy import automatic_checkpoint
+    from backend.host import composition
+
+    handlers = composition.AGENT_GATEWAY._write_handlers
+    scene = handlers["vrcforge_set_gameobject_active"]
+    wrapper = handlers["vrcforge_unity_mcp_write"]
+    save = handlers["vrcforge_scene_save"]
+    plan = {"calls": [{"toolName": "vrc_set_gameobject_active", "arguments": {"active": False}}]}
+    saved_plan = {"calls": [{"toolName": "vrc_scene_save", "arguments": {}}]}
+    for enabled in (True, False):
+        for handler in (scene, wrapper):
+            required, receipt = automatic_checkpoint(handler, {}, plan, handlers, enabled=enabled)
+            assert not required and receipt["checkpointSkipReason"] == "unity_undo"
+        for handler in (save, wrapper):
+            required, _ = automatic_checkpoint(handler, {"unity_undo_tool": "vrc_scene_save"},
+                                                saved_plan, handlers, enabled=enabled)
+            assert required is enabled
+    policy = composition.AGENT_GATEWAY.approval_transactions._write_handler_rollback_policy
+    assert policy(scene)["kind"] == "unity_undo"
+    assert not policy(scene)["preWriteCheckpointRequired"]
+    assert policy(save)["preWriteCheckpointRequired"]
+    assert not policy(save, False)["preWriteCheckpointRequired"]
+
+
 def test_external_runtime_policy_skips_checkpoint_only_for_play_exit(tmp_path, monkeypatch) -> None:
     project = _project(tmp_path)
     service = _service(tmp_path)

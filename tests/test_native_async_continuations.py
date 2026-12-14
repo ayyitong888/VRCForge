@@ -11,7 +11,7 @@ from agent_runtime_event_projection import project_runtime_turn_event
 from agent_task_loop import prepare_sub_agent_task_continuation
 
 
-def _start_background_shell(gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def _start_background_shell(gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, foreground=False):
     """Use the real gateway continuation path with only the process boundary faked."""
 
     calls: list[dict[str, object]] = []
@@ -33,7 +33,8 @@ def _start_background_shell(gateway, tmp_path: Path, monkeypatch: pytest.MonkeyP
             "clientTurnId": "native-shell-turn",
             "projectRoot": str(tmp_path),
             "maxAgenticTurns": 5,
-        }
+        },
+        desktop_foreground=foreground,
     )
     assert first.get("shell", {}).get("status") == "running", first.get("plan")
     assert len(calls) == 1
@@ -104,6 +105,73 @@ def test_subagent_terminal_projection_preserves_private_native_snapshot(tmp_path
     context = prepared["taskContinuation"]["context"]
     assert context["_nativeConversation"] == seed["_nativeConversation"]
     assert "private-fixture-replay" not in json.dumps(prepared["params"])
+
+
+@pytest.mark.parametrize("prior_status, owner, keep_waiting", [
+    ("cancelled", "parent", False), ("running", "parent", True), ("cancelled", "other", True),
+])
+def test_restart_reconciles_only_the_cancelled_child_owned_by_this_parent(tmp_path, prior_status, owner, keep_waiting):
+    gateway, _, _ = setup_gateway(tmp_path, [
+        {"role": "assistant", "content": "Received."},
+    ])
+    reference = {"id": "earlier-child", "parentSessionId": "parent", "status": "running"}
+    prior = {"actionId": "prior", "tool": "vrcforge_delegate_subagent", "kind": "skill",
+             "status": "running", "outcome": {"status": "ok", "references": {"task": reference}}}
+    gateway.runtime_sessions.set_pending_obligations(
+        "parent", [], project_root=str(tmp_path), task_id="original", receipts=[prior])
+    gateway.bind_runtime_subagent_adoption(lambda task_id: {
+        "ok": True, "task": {"id": task_id, "parentSessionId": owner, "status": prior_status}})
+    result = gateway.turns.run_turn({"sessionId": "parent", "clientTurnId": "new-input",
+                                     "projectRoot": str(tmp_path), "message": "Continue."})
+    assert (result["plan"]["nextStep"] == "waiting_for_tool") == keep_waiting
+    if not keep_waiting:
+        assert result["plan"]["nextStep"] == "done"
+        assert not gateway.runtime_sessions.pending_task("parent", str(tmp_path))
+        restored = next(a for a in result["plan"]["task"]["actions"] if a["actionId"] == "prior")
+        assert restored["status"] == "superseded"
+        assert restored["outcome"]["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("project_type", ["general", "unity"])
+def test_desktop_is_available_after_successive_child_returns_only_to_the_parent_app(tmp_path, monkeypatch, project_type):
+    from desktop_worker import EmbeddedDesktopWorker
+
+    monkeypatch.setattr(EmbeddedDesktopWorker, "available", True)
+    gateway, _, _ = setup_gateway(tmp_path, [
+        call("first", "vrcforge_delegate_subagent", {"task": "Inspect the installation."}),
+        call("second", "vrcforge_delegate_subagent", {"task": "Find the installer."}),
+        call("windows", "vrcforge_agent_desktop_action", {
+            "action": "computer_use", "params": {"operation": "list_windows"},
+        }),
+        finish,
+    ])
+    seeds, dispatched = [], []
+
+    def delegate(params):
+        seeds.append(params["_taskSeed"])
+        return {"ok": True, "status": "running", "subAgentTaskId": f"child-{len(seeds)}"}
+
+    def inspect(params):
+        dispatched.append((params["params"]["operation"], gateway.desktop.unity_desktop_turn_active()))
+        return {"ok": True, "status": "completed", "action": "computer_use",
+                "result": {"operation": "list_windows", "windows": []}}
+
+    gateway.register_tool("vrcforge_delegate_subagent", "Delegate a read.", "plan/preview", delegate, effect="session")
+    gateway.register_tool("vrcforge_agent_desktop_action", "Inspect a window.", "supervised-write",
+                          inspect, write=False, effect="write")
+    gateway.turns.run_turn({
+        "sessionId": "parent", "clientTurnId": "request", "projectRoot": str(tmp_path),
+        "_projectType": project_type, "_projectContextActive": project_type == "unity",
+        "message": "Find the installed window and inspect it.",
+    }, desktop_foreground=True)
+    for n in (1, 2):
+        assert not gateway.desktop.computer_use_turn_active() and not dispatched
+        gateway.continuations.resume_runtime_task_after_sub_agent({
+            "subAgentTaskId": f"child-{n}", "parentSessionId": "parent", "status": "completed",
+            "taskSeed": seeds[n - 1], "result": {"ok": True, "summaryText": "Located."},
+        })
+    assert dispatched == [("list_windows", project_type == "unity")]
+    assert not gateway.desktop.computer_use_turn_active()
 
 
 def test_subagent_waits_are_recoverable_activity_until_the_parent_finishes(tmp_path):
@@ -281,9 +349,14 @@ def test_child_result_then_second_delegation_preserves_wait_without_fabricating_
     assert run["reason"] == "sub_agent_pending"
 
 
+@pytest.mark.parametrize("foreground", [False, True])
 def test_native_shell_completion_resumes_same_call_once_and_keeps_snapshot_private(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, foreground
 ) -> None:
+    def after_shell(request):
+        assert gateway.desktop.computer_use_turn_active() is foreground
+        return finish(request)
+
     gateway, model, _ = setup_gateway(
         tmp_path,
         [
@@ -292,13 +365,14 @@ def test_native_shell_completion_resumes_same_call_once_and_keeps_snapshot_priva
                 "action": "shell",
                 "shell_command": "Get-ChildItem",
             }),
-            finish,
+            after_shell,
         ],
     )
-    calls, task_seed = _start_background_shell(gateway, tmp_path, monkeypatch)
+    calls, task_seed = _start_background_shell(gateway, tmp_path, monkeypatch, foreground=foreground)
 
     _finish_shell(gateway, task_seed)
     _finish_shell(gateway, task_seed)
+    assert not gateway.desktop.computer_use_turn_active()
 
     # A terminal callback must settle the original native tool call and replay
     # the same turn exactly once; an interrupted continuation means the private

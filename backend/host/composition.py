@@ -80,7 +80,7 @@ from backend.transport.errors import (
 )
 from backend.transport.http.access import build_router as build_access_router
 from backend.transport.http.connectors import build_app_connectors_router, build_connectors_router
-from backend.transport.http.desktop import build_computer_use_grants_router, build_desktop_actions_router
+from backend.transport.http.desktop import build_desktop_actions_router
 from backend.application.external_agent import ExternalAgentConnections, ExternalAgentRequests
 from backend.transport import mcp as mcp_transport
 from backend.transport.http.external_agent import (
@@ -778,7 +778,7 @@ AGENT_GATEWAY.turns._runtime_turn_completed = TURN_COMPLETION.publish
 APP_TURNS = AppTurns(
     engine=AGENT_GATEWAY.turns, read_session=AGENT_GATEWAY.continuations.get_runtime_session,
     runs=AGENT_GATEWAY.runtime_runs, queue=RUNTIME_QUEUE_PORT, configuration=PROVIDER_CONFIGURATION,
-    goal_coordinator=BACKGROUND_GOAL_COORDINATOR, goals=BACKGROUND_GOALS, desktop=AGENT_GATEWAY.desktop,
+    goal_coordinator=BACKGROUND_GOAL_COORDINATOR, goals=BACKGROUND_GOALS,
     approvals=AGENT_GATEWAY.approval_transactions, events=EVENT_BUS, completion=TURN_COMPLETION,
     seed_handoff_progress=AGENT_GATEWAY.progress_writes.seed_handoff,
 )
@@ -940,9 +940,6 @@ app.include_router(build_title_router(CHAT_TITLE_SERVICE))
 
 
 app.include_router(turn_routes.messages)
-
-
-app.include_router(build_computer_use_grants_router(AGENT_GATEWAY.desktop))
 
 
 app.include_router(turn_routes.compaction)
@@ -2442,7 +2439,7 @@ def create_runtime_planner_catalog() -> scoped_catalog.RuntimePlannerCatalog:
 RUNTIME_CATALOG = create_runtime_planner_catalog()
 RUNTIME_CATALOG_SCOPE = scoped_catalog.CatalogScope()
 INTERNAL_TOOL_BLOCKS = InternalToolBlocks(
-    RUNTIME_CATALOG, RUNTIME_CATALOG_SCOPE, AGENT_GATEWAY.runtime_sessions, AGENT_GATEWAY.desktop,
+    RUNTIME_CATALOG, RUNTIME_CATALOG_SCOPE, AGENT_GATEWAY.runtime_sessions,
     AGENT_GATEWAY.registry_projection.build_tool_registry, AGENT_GATEWAY.turns.scope._runtime_skill_scope,
 )
 

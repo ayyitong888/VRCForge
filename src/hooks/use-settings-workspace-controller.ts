@@ -22,6 +22,7 @@ import { markdownSmokeAgentNotes } from "../lib/markdown-smoke";
 type GatewaySettingsRequest = {
   enabled?: boolean;
   revokeToken?: boolean;
+  autoCheckpointsEnabled?: boolean;
   checkpointArchiveMaxSizeMb?: number;
   deleteCheckpointArchiveIds?: string[];
   checkpointArchiveDirectory?: string;
@@ -465,6 +466,7 @@ export function useSettingsWorkspaceController({
       isDesktop: isTauriRuntime(),
       limitInput: checkpointArchiveLimitInput,
       onLimitInputChange: setCheckpointArchiveLimitInput,
+      onToggleAutoCheckpointsEnabled: (enabled: boolean) => updateGatewaySettings({ autoCheckpointsEnabled: enabled }),
       onSaveLimit: saveCheckpointArchiveLimit,
       onOpenFolder: openCheckpointArchiveFolder,
       onPickDirectory: pickCheckpointArchiveDirectory,

@@ -80,6 +80,22 @@ def _gateway(tmp_path):
     return gateway, project
 
 
+def test_disabled_setting_allows_approved_shell_without_a_synthetic_user_quote(tmp_path, monkeypatch):
+    gateway, project = _gateway(tmp_path)
+    config = gateway.external_config.ensure_config()
+    config.auto_checkpoints_enabled = False
+    gateway.external_config.save_config(config)
+    approval, _ = _shell_request(gateway, project, grant="missing")
+    monkeypatch.setattr(AgentApprovalTransactionService, "_create_pre_write_checkpoint",
+                        lambda *_args: pytest.fail("automatic archive while disabled"))
+    service = gateway.approval_transactions
+    service.approve(approval["id"])
+    result = service.apply_approved({"approval_id": approval["id"]})
+    assert result["approval"]["checkpointSkipReason"] == "disabled_in_settings"
+    assert not result["approval"]["taskContext"].get("checkpointUserPolicy")
+    assert (project / "Assets" / "probe.txt").read_text(encoding="utf-8-sig").strip() == "synthetic"
+
+
 def test_registered_shell_approval_consumes_matching_checkpoint_skip(tmp_path, monkeypatch):
     gateway, project = _gateway(tmp_path)
     approval, requested_arguments = _shell_request(gateway, project)

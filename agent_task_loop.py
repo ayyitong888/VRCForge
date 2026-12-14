@@ -1150,7 +1150,7 @@ def approval_task_context(
         "continueAfterApproval": seed.get("continueAfterApproval") is True,
         "approvalRevisionUsed": seed.get("approvalRevisionUsed") is True,
         "planMode": seed.get("planMode") is True,
-        **{key: copy.deepcopy(seed[key]) for key in ("agentMode", "subAgentRoute", "thinkingLevel", "_executionWorker", "_pinnedSubAgentRoute") if key in seed},
+        **{key: copy.deepcopy(seed[key]) for key in ("agentMode", "subAgentRoute", "thinkingLevel", "_executionWorker", "_pinnedSubAgentRoute", "_foregroundProjectType") if key in seed},
         "exposureLayer": (
             "execution"
             if _status(seed.get("exposureLayer")) == "execution"
@@ -2960,6 +2960,7 @@ class AgentTaskLoop:
         # user can actually answer now.
         actions = list(self._actions.values())
         running = [action for action in actions if _status(action.get("status")) == "running"]
+        child_pending = any(action.get("tool") in SUB_AGENT_TASK_TOOLS for action in running)
         for item in reversed(actions):
             if (_status(item.get("status")) in {"needs_user_action", "awaiting_approval"}
                     and item.get("tool") in {"vrcforge_ask_user", "vrcforge_call_user"}):
@@ -2982,6 +2983,9 @@ class AgentTaskLoop:
                 continue
             outcome = action.get("outcome")
             if status in {"pending", "partial", "unknown", "rollback_failed"}:
+                # Parking for a child is not a completion claim. Keep the write for its parent's return.
+                if child_pending and status != "rollback_failed":
+                    continue
                 claim = gated.get("completionClaim") or gated.get("completion_claim") or {}
                 if status == "pending":
                     # A completed dispatch with an unverified durable effect
@@ -3045,7 +3049,6 @@ class AgentTaskLoop:
                         "completionGate": {"status": "pending", "reason": "tool_poll_required", "pollTarget": target},
                         "task": self.snapshot("paused"),
                     }
-            child_pending = any(str(action.get("tool") or "") in SUB_AGENT_TASK_TOOLS for action in running)
             reason = "sub_agent_pending" if child_pending else "action_not_terminal"
             return {
                 **gated,

@@ -21,7 +21,7 @@ from mcp_tool_descriptor import canonical_mcp_tool_name
 class RegistryProjection:
     external_catalog: ExternalMcpGatewayCatalog
     external_config: ExternalConfigStore
-    rollback_policy: Callable[[AgentWriteHandler], dict[str, Any]]
+    rollback_policy: Callable[[AgentWriteHandler, bool], dict[str, Any]]
 
     def config_path(self) -> Path:
         return self.external_config.path
@@ -86,6 +86,6 @@ class RegistryProjection:
             if canonical(handler.name):
                 available = self.external_catalog.write_handler_available(handler, config)
                 shared = self.external_catalog.shared_agent_tool_descriptor(handler.name, write=True, config=config)
-                policy = self.rollback_policy(handler)
+                policy = self.rollback_policy(handler, config.auto_checkpoints_enabled)
                 writes.append(tool_catalog.registry_write_entry(handler, available, shared, policy))
         return tool_catalog.project_registry(exposure_layer, direct, writes)

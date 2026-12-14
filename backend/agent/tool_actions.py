@@ -11,7 +11,7 @@ from typing import Any, Mapping
 from backend.common.redaction import redact_sensitive, summarize_params
 from backend.common.values import ensure_dict, ensure_list, summarize_text, utc_now_iso
 from backend.desktop import shell as desktop_shell
-from agent_task_loop import SUB_AGENT_TASK_TOOLS, canonical_action_id
+from agent_task_loop import SUB_AGENT_TASK_TOOLS
 from agent_shell_service import summarize_shell_result as summarize_owned_shell_result
 from agent_general_no_progress import is_visual_checkpoint
 from agent_question_service import AgentQuestionServiceError
@@ -178,109 +178,6 @@ def record_planner_argument_failure(
     return detect_tool_loop(plan, tool=tool_name, arguments=action_kind, result=signature)
 
 
-def bootstrap_desktop(
-    *, skills, sessions, desktop, audit, task_loop, steps, loop_state, message, agent_name,
-    session_id, turn_id, client_turn_id, project_root, tool_call_trace,
-):
-    bootstrap_tool = "vrcforge_agent_desktop_action"
-    bootstrap_params: dict[str, Any] = {
-        "action": "computer_use",
-        "prompt": "Discover applications and windows for this user-started Computer Use turn.",
-        "sessionId": session_id,
-        "clientTurnId": client_turn_id,
-        "params": {
-            "operation": "sequence",
-            "steps": [
-                {"operation": "list_apps", "limit": 80},
-                {"operation": "list_windows", "limit": 30},
-            ],
-        },
-    }
-    if project_root:
-        bootstrap_params["projectRoot"] = project_root
-    bootstrap_trace = tool_call_trace(bootstrap_tool)
-    bootstrap_payload = skills.execute(
-        bootstrap_tool,
-        bootstrap_params,
-        agent_name,
-        owner_id=desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id),
-    )
-    audit.append({"event": "runtime_host_tool", "tool": bootstrap_tool,
-        "sessionId": session_id, "turnId": turn_id, **bootstrap_trace,
-        "endedAt": utc_now_iso(), "status": bootstrap_payload.get("status")})
-    bootstrap_action_id = canonical_action_id(
-        "skill",
-        bootstrap_tool,
-        bootstrap_params,
-    )
-    task_loop.require_action(
-        kind="skill",
-        tool=bootstrap_tool,
-        arguments=bootstrap_params,
-        verification_profile="canonical_tool_result",
-    )
-    bootstrap_outcome = ensure_dict(bootstrap_payload.get("outcome"))
-    if str(bootstrap_outcome.get("status") or "").strip().casefold() == "ok":
-        # A successful canonical tool envelope is the verifier for this
-        # read-only bootstrap. Record that result explicitly so the
-        # authenticated journey can distinguish it from an unverified
-        # caller-supplied action.
-        bootstrap_outcome = {
-            **bootstrap_outcome,
-            "verification": {
-                "state": "passed",
-                "checks": [
-                    {"kind": "canonical_tool_result", "state": "passed"}
-                ],
-            },
-        }
-    bootstrap_action = task_loop.record_action(
-        kind="skill",
-        tool=bootstrap_tool,
-        arguments=bootstrap_params,
-        raw_result=bootstrap_payload,
-        outcome=bootstrap_outcome,
-        action_id=bootstrap_action_id,
-        pre_provider=True,
-    )
-    bootstrap_payload["outcome"] = bootstrap_action["outcome"]
-    bootstrap_step: dict[str, Any] = {
-        "tool": bootstrap_tool,
-        "kind": "skill",
-        "actionId": bootstrap_action_id,
-        "preProvider": True,
-        "status": bootstrap_payload.get("status"),
-        "result": bootstrap_payload.get("result"),
-        "outcome": bootstrap_action["outcome"],
-    }
-    bootstrap_vision = desktop.desktop_action_vision_analysis(message, bootstrap_payload.get("result"))
-    if bootstrap_vision is not None:
-        bootstrap_step["desktopVision"] = bootstrap_vision
-    loop_state.append(bootstrap_step)
-    sessions.record_desktop_bootstrap(
-        session_id,
-        now=utc_now_iso(),
-        status_summary=summarize_text(str(bootstrap_payload.get("status") or "unknown"), 80),
-        result_summary=summarize_params(bootstrap_payload.get("result")),
-    )
-    steps.append(
-        {
-            "index": len(steps),
-            "kind": "skill",
-            "tool": bootstrap_tool,
-            "summary": "Discovered the initial desktop applications and windows.",
-            "status": bootstrap_payload.get("status") or "",
-            "actionId": bootstrap_action_id,
-            "preProvider": True,
-        }
-    )
-    if bootstrap_payload.get("result") is not None:
-        steps[-1]["result"] = bootstrap_payload.get("result")
-    if bootstrap_outcome:
-        steps[-1]["outcome"] = bootstrap_outcome
-    return bootstrap_payload
-
-
 def invoke_runtime_tool(
     agent_context, owner_context,
     tool: AgentTool,
@@ -293,7 +190,6 @@ def invoke_runtime_tool(
         "vrcforge_ask_user",
         "vrcforge_call_user",
         "vrcforge_browser",
-        "vrcforge_agent_desktop_action",
         PROJECT_SELECTION_TOOL,
     }:
         tool_params = dict(tool_params)
@@ -464,7 +360,7 @@ class TurnToolDispatch:
 
     def bind_skill_arguments(
         self, step_tool, execution_arguments, *, bind_read_arguments, task_loop, action_approval_seed,
-        occurrence_id, native_turn, desktop, message, runtime_exposure_layer, input_source,
+        occurrence_id, native_turn, message, runtime_exposure_layer, input_source,
         native_question_answer, planned_action_id, wake_chain,
     ):
         step_params = dict(execution_arguments)
@@ -487,14 +383,7 @@ class TurnToolDispatch:
             )
             if native_turn.subagent_batch_call_ids:
                 step_params["_taskSeed"]["_nativeSubAgentBatchCallIds"] = list(native_turn.subagent_batch_call_ids)
-        unity_desktop_input = (
-            step_tool == "vrcforge_agent_desktop_action" and desktop.unity_desktop_turn_active()
-            and desktop.desktop_action_is_interactive(ensure_dict(step_params.get("params")))
-            and desktop.desktop_action_operations(ensure_dict(step_params.get("params"))) != ["focus_window"]
-        )
-        if unity_desktop_input:
-            step_params["_runtimeTaskLinkAuthority"] = _RUNTIME_TASK_LINK_AUTHORITY
-        if step_tool == "vrcforge_vision_audit_multi" or unity_desktop_input:
+        if step_tool == "vrcforge_vision_audit_multi":
             step_params["_runtimeSessionId"] = self.session_id
             step_params["_taskSeed"] = action_approval_seed(
                 requested_kind="skill",

@@ -96,22 +96,16 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_agent_desktop_action",
-        "When to use: when the user wants an operation in the current Unity window that requires looking at or operating the UI, "
-        "including third-party windows, a menu, the Project panel, and controls without accessibility metadata. In a foreground Unity conversation, "
-        "start with {action: 'computer_use', params: {operation: 'list_windows'}} and the exact returned windowHandle. "
-        "Use inspect_window for controls/native-menu facts or window_state when an image is needed. If a menu or popup opens, list windows again and inspect or capture the actual new window. For click, drag, scroll, or pointer movement, "
-        "use a fresh screenshotId and window-local pixels or a fresh accessibility element where supported. "
-        "An explicit Desktop request can continue into relevant ordinary applications when general Computer Use is enabled. Full Permission uses the current task's grant for these apps. Before each click obtain its latest screenshot. "
-        "Decide from the task and its consequences whether to ask before sensitive or destructive actions. "
-        "Hand control to the user for payments, account credentials, admin authentication and system security or privacy prompts. "
-        "For a user-started Desktop Rescue task outside Unity: Start with the read-only list_apps example "
-        "{action: 'computer_use', params: {operation: 'list_apps'}}. "
+        "When to use: inspect or operate desktop applications for the current task, including the selected Unity Editor and its plugin windows. "
+        "list_apps finds applications and list_windows identifies windows by windowHandle. "
+        "inspect_window reports controls and menu items. window_state captures the current window. "
+        "Use a fresh screenshotId with window-local pixels or a current accessibility element for pointer input. "
+        "Use the actual target window when a popup opens. "
         "When NOT to use: planning, unattended work, arbitrary OS settings, terminal or password apps, administrator or authentication dialogs, "
         "or to bypass a declined approval or a Unity tool with an exact preview and rollback. Hand off UAC, password entry, CAPTCHA, "
         "and security or privacy prompts to the user. Negative example: if the user denies a click, do not execute it through Shell or a second window.",
         "supervised-write",
         desktop.request_turn_authorized_desktop_action_and_wait,
-        requires_user_activation=True,
         write=False, effect="write",
     )
     register_tool(

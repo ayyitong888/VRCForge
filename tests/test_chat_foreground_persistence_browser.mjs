@@ -26,7 +26,7 @@ const apiStub = `
 export const cancelAgentRunFollowup = async () => ({ ok: true });
 export const listAgentRunFollowups = async () => ({ ok: true, items: [] });
 export const fetchAgentQuestions = async () => ({ ok: true, questions: [] });
-export const issueComputerUseTurnGrant = async () => null;
+
 export const requestAgentRunCancel = async () => ({ ok: true });
 export const requestChatTitle = async () => ({ title: "Fixture" });
 export const sendAgentMessage = (_endpoint, _message, session, _history, _agent, options) => {

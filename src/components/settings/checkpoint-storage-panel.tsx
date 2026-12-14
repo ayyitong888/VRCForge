@@ -27,6 +27,7 @@ type CheckpointStoragePanelProps = {
   isDesktop: boolean;
   limitInput: string;
   onLimitInputChange: (value: string) => void;
+  onToggleAutoCheckpointsEnabled: (enabled: boolean) => void;
   onSaveLimit: () => void;
   onOpenFolder: (targetPath: string) => void;
   onPickDirectory: (currentPath: string) => Promise<string>;
@@ -40,6 +41,7 @@ export function CheckpointStoragePanel({
   isDesktop,
   limitInput,
   onLimitInputChange,
+  onToggleAutoCheckpointsEnabled,
   onSaveLimit,
   onOpenFolder,
   onPickDirectory,
@@ -159,6 +161,22 @@ export function CheckpointStoragePanel({
       <div className="flex min-w-0 items-center gap-2">
         <Archive className="h-4 w-4 shrink-0 text-primary" />
         <h2 className="min-w-0 flex-1 truncate text-base font-semibold">{t("settings.storage")}</h2>
+      </div>
+
+      <div className="mt-4 rounded-lg border border-border p-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <Checkbox
+            checked={status?.gateway?.autoCheckpointsEnabled !== false}
+            aria-label={t("settings.autoCheckpointsEnabled")}
+            disabled={disabled}
+            onCheckedChange={onToggleAutoCheckpointsEnabled}
+            className="mt-0.5"
+          />
+          <div className="min-w-0">
+            <div className="text-sm font-medium">{t("settings.autoCheckpointsEnabled")}</div>
+            <p className="mt-1 text-xs text-muted-foreground">{t("settings.autoCheckpointsEnabledHint")}</p>
+          </div>
+        </div>
       </div>
 
       <dl className="mt-4 grid gap-3 sm:grid-cols-2">

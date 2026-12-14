@@ -115,6 +115,25 @@ from backend.agent.tool_actions import GENERAL_READ_TOOLS as _EXTERNAL_GENERAL_R
 RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS = 180.0
 
 
+def _restored_actions(actions, session_id, get_task):
+    """A child can be cancelled while the owner's saved receipt still says running."""
+    for action in actions or ():
+        if get_task and isinstance(action, Mapping) and action.get("status") == "running" and action.get("tool") in SUB_AGENT_TASK_TOOLS:
+            outcome = ensure_dict(action.get("outcome"))
+            refs = ensure_dict(outcome.get("references"))
+            ref = ensure_dict(refs.get("task"))
+            task_id = ref.get("id")
+            if task_id and ref.get("parentSessionId") == session_id:
+                task = ensure_dict(get_task(task_id).get("task"))
+                if task.get("parentSessionId") == session_id and task.get("status") == "cancelled":
+                    # Retain the cancellation as history, never as proof of success or a Stop on the new turn.
+                    action = {**action, "status": "superseded", "outcome": {
+                        **outcome, "status": "cancelled", "summary": task.get("error") or "Child task cancelled.",
+                        "references": {**refs, "task": {**ref, "status": "cancelled"}},
+                    }}
+        yield action
+
+
 def run_turn_body(
     self,
     params: dict[str, Any] | None = None,
@@ -257,7 +276,8 @@ def run_turn_body(
     restored_absent_paths = checkpoint_restore_absence_paths(ensure_dict(task_continuation))
     if continuation_context and continuation_completion:
         task_loop = AgentTaskLoop.from_approval_context(
-            continuation_context,
+            {**continuation_context, "priorActions": _restored_actions(
+                continuation_context.get("priorActions"), session_id, self._runtime_subagent_adopted_task)},
             continuation_completion,
             execution=ensure_dict(task_continuation).get("execution"),
             previous_completions=[(member["context"], member["completion"]) for member in batch_continuations],
@@ -293,7 +313,8 @@ def run_turn_body(
                 )
             ),
         )
-        task_loop.resume_pending_task(pending_task)
+        task_loop.resume_pending_task({**pending_task, "receipts": _restored_actions(
+            pending_task.get("receipts"), session_id, self._runtime_subagent_adopted_task)})
     task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes, recover=True)
     task_loop.model_override_base = str(params.get("_modelOverrideBase") or "")
     if task_loop.model_override_base:
@@ -434,7 +455,6 @@ def run_turn_body(
             "providerLabel": params.get("providerLabel") or params.get("provider_label") or "",
             "model": params.get("model") or "",
             "projectRoot": project_root,
-            "computerUseRequested": bool(params.get("_computerUseRequested")),
             "computerUseVisualTheme": str(params.get("_computerUseVisualTheme") or "light"),
             "computerUseVisualAccent": self._runtime_run_ledger.normalize_visual_accent(
                 params.get("_computerUseVisualAccent")
@@ -705,7 +725,9 @@ def run_turn_body(
         seed["_interactiveApprovalRules"] = not resuming_task and not child_read_only and not goal_delivery_id
         if wake_chain:
             seed["_crossSessionWakeChain"] = list(wake_chain)
-        if params.get("_projectType") in ("unity", "general"):
+        if self._desktop.computer_use_turn_active():
+            seed["_foregroundProjectType"] = "unity" if self._desktop.unity_desktop_turn_active() else "general"
+        elif params.get("_projectType") in ("unity", "general"):
             seed["_projectType"] = params["_projectType"]
         if acceptance_goal_id:
             seed["acceptanceGoalId"] = acceptance_goal_id
@@ -1216,16 +1238,6 @@ def run_turn_body(
         project_context_active=project_context_active, general_allowed_roots=general_allowed_roots,
         child_read_only=child_read_only, agent_name=agent_name, restored_absent_paths=restored_absent_paths,
     )
-
-    if not read_only and not handoff_terminal and bool(params.get("_computerUseRequested")) and not self._desktop.unity_desktop_turn_active() and not self._runtime_session_state.desktop_bootstrap_completed(
-        session_id
-    ):
-        skill_payload = tool_actions.bootstrap_desktop(
-            skills=self._runtime_skill_executor, sessions=self._runtime_session_state, desktop=self._desktop,
-            audit=self.audit, task_loop=task_loop, steps=steps, loop_state=loop_state, message=message,
-            agent_name=agent_name, session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-            project_root=project_root, tool_call_trace=tool_call_trace,
-        )
 
     # A final assistant response is the ordinary termination boundary.
     # Optional model-turn limits support automation. Tool-call count is
@@ -2307,7 +2319,7 @@ def run_turn_body(
             step_params, action_arguments = dispatch.bind_skill_arguments(
                 step_tool, execution_arguments, bind_read_arguments=read_batch.bind_arguments,
                 task_loop=task_loop, action_approval_seed=action_approval_seed, occurrence_id=occurrence_id,
-                native_turn=native_turn, desktop=self._desktop, message=message,
+                native_turn=native_turn, message=message,
                 runtime_exposure_layer=runtime_exposure_layer, input_source=input_source,
                 native_question_answer=native_question_answer, planned_action_id=planned_action_id,
                 wake_chain=wake_chain,
