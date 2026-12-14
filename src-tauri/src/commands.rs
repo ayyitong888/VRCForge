@@ -394,14 +394,18 @@ pub(crate) struct DesktopExternalAgentConnectorsRequest {
     timeout_ms: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopExternalAgentGatewayRequest {
     enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     revoke_token: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_checkpoints_enabled: Option<bool>,
     checkpoint_archive_max_size_mb: Option<i64>,
     delete_checkpoint_archive_ids: Option<Vec<String>>,
     checkpoint_archive_directory: Option<String>,
+    #[serde(skip_serializing)]
     timeout_ms: Option<u64>,
 }
 
@@ -4470,18 +4474,32 @@ pub async fn update_external_agent_gateway(
         backend_json_request(
             "POST",
             "/api/app/external-agent/gateway".to_string(),
-            Some(serde_json::json!({
-                "enabled": request.enabled,
-                "revokeToken": request.revoke_token.unwrap_or(false),
-                "checkpointArchiveMaxSizeMb": request.checkpoint_archive_max_size_mb,
-                "deleteCheckpointArchiveIds": request.delete_checkpoint_archive_ids,
-                "checkpointArchiveDirectory": request.checkpoint_archive_directory,
-            })),
+            Some(serde_json::json!(request)),
             request.timeout_ms.or(Some(60_000)),
         )
         .map(sanitize_webview_response)
     })
     .await
+}
+
+#[test]
+fn gateway_update_preserves_checkpoint_toggle_and_omission() {
+    use serde_json::{from_value, json};
+
+    for enabled in [false, true] {
+        let request: DesktopExternalAgentGatewayRequest = from_value(json!({
+            "autoCheckpointsEnabled": enabled, "timeoutMs": 60000,
+        })).unwrap();
+        let body = json!(request);
+        assert_eq!(body["autoCheckpointsEnabled"], enabled);
+        assert!(body.get("timeoutMs").is_none());
+    }
+    let request: DesktopExternalAgentGatewayRequest =
+        from_value(json!({ "checkpointArchiveMaxSizeMb": 6000 })).unwrap();
+    let body = json!(request);
+    assert_eq!(body["checkpointArchiveMaxSizeMb"], 6000);
+    assert!(body.get("autoCheckpointsEnabled").is_none());
+    assert!(body.get("revokeToken").is_none());
 }
 
 #[tauri::command]
