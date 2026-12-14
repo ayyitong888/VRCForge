@@ -8,6 +8,7 @@ export type ApprovalPresentation = {
   project: string;
   rollback: string;
   technicalDetails: Record<string, unknown>;
+  importDetails?: string;
 };
 
 export function presentApproval(approval: AgentApproval, t: TFunction): ApprovalPresentation {
@@ -25,7 +26,40 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
   let notificationSummary: string;
   let rollback = t("approval.presentation.rollbackDepends");
 
-  if (approval.targetTool === "vrcforge_apply_unity_desktop_input") {
+  let importDetails: string | undefined;
+  if (approval.targetTool === "vrcforge_import_outfit_package") {
+    title = t("approval.presentation.importTitle");
+    notificationSummary = title;
+    const facts = approval.preview?.importSummary;
+    const paths = approval.preview?.plan?.expectedAssetPaths;
+    const code = new Set(facts?.codePayloadPaths);
+    const overwrites = new Set(facts?.overwriteFiles);
+    const unknown = t("approval.presentation.importUnknown");
+    summary = facts?.targetFolders && facts.fileCount !== undefined
+      ? t("approval.presentation.importSummary", {
+          folders: facts.targetFolders.join(", "),
+          files: facts.fileCount,
+          overwrite: facts.overwriteFiles ? overwrites.size : unknown,
+          code: facts.codePayloadPaths ? code.size : unknown,
+        })
+      : t("approval.presentation.importIncomplete");
+    if (approval.riskLevel) {
+      summary += " " + t("shell.riskLevel", { level: approval.riskLevel });
+    }
+    if (facts?.existingDirectoryCount) {
+      summary += " " + t("approval.presentation.importDirectories", { directories: facts.existingDirectoryCount });
+    }
+    const inventory = paths?.length
+      ? [...new Set([...paths, ...overwrites])].map((path) => [
+          overwrites.has(path) && t("approval.presentation.importOverwrite"),
+          code.has(path) && t("approval.presentation.importCode"),
+          path,
+        ].filter(Boolean).join(" ")).join("\n")
+      : t("approval.presentation.importIncomplete");
+    const source = approval.preview?.plan?.source;
+    const origin = [source?.path, source?.selectedUnityPackage].filter(Boolean).join(" → ");
+    importDetails = origin ? `${t("workspace.sources")}  ${origin}\n\n${inventory}` : inventory;
+  } else if (approval.targetTool === "vrcforge_apply_unity_desktop_input") {
     title = t("approval.presentation.unityDesktopInputTitle");
     summary = readString(approval.preview || {}, "summary") || approval.reason || title;
     notificationSummary = title;
@@ -108,11 +142,12 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
 
   return {
     title,
-    summary,
+    summary: approval.status === "pending" && approval.explicitApprovalReason ? `${approval.explicitApprovalReason} ${summary}` : summary,
     notificationSummary,
     project,
     rollback,
-    technicalDetails: compactRecord({
+    importDetails,
+    technicalDetails: importDetails ? {} : compactRecord({
       toolId: approval.targetTool,
       arguments: approval.arguments,
       parameterSummary: approval.paramsSummary,

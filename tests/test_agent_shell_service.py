@@ -1292,7 +1292,6 @@ def test_service_has_no_dynamic_host_or_compatibility_facade() -> None:
 
 @pytest.mark.parametrize("decision", ["allow", "deny", "unavailable", "callback_error"])
 def test_internal_auto_shell_uses_review_before_host_process(tmp_path: Path, decision: str) -> None:
-    from agent_tool_result_contract import normalize_agent_tool_result
     from backend.approval.review import review_auto_shell
 
     process_owner = FakeProcessOwner()
@@ -1335,28 +1334,45 @@ def test_internal_auto_shell_uses_review_before_host_process(tmp_path: Path, dec
     if decision == "allow":
         assert result["status"] == "executed" and len(process_owner.processes) == 1
         assert gateway.approval_transactions.list_approvals() == []
-    elif decision == "deny":
+    else:
         assert result["status"] == "pending_approval" and not process_owner.processes
         approval = gateway.approval_transactions.list_approvals()[0]
         assert approval["id"] == result["approval_id"]
         assert approval["status"] == "pending"
-        assert "Target is outside the requested directory." in approval["reason"]
+        if decision == "deny":
+            assert "Target is outside the requested directory." in approval["reason"]
+        else:
+            assert "review could not complete" in approval["reason"]
+            assert "private provider exception" not in approval["reason"]
         assert gateway.approval_transactions.approve(approval["id"])["ok"]
         applied = gateway.shell.execute_approved({"approval_id": approval["id"]})
         assert applied["status"] == "pending", applied
         assert applied["outcome"]["status"] == "pending"
         assert len(process_owner.processes) == 1
-    else:
-        assert result["status"] == "rejected" and not process_owner.processes
-        assert gateway.approval_transactions.list_approvals() == []
-        assert result["mutationStarted"] is False
-        details = result["errorDetails"]["error"]
-        assert details["likelyCauses"] == [result["why"]]
-        assert details["nextActions"] == [result["next"]["instruction"]]
-        outcome = normalize_agent_tool_result(result, fallback_summary="Shell failed", write=False)
-        assert outcome["error"]["code"] == "shell_auto_review_unavailable"
-        assert "review could not complete" in outcome["summary"]
-        assert "private provider exception" not in outcome["summary"]
+        assert len(reviews) == 1
+
+
+def test_auto_host_write_without_reviewer_requires_exact_manual_approval(tmp_path):
+    processes = FakeProcessOwner()
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit", shell_process_ports=processes.ports())
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = "auto"
+    gateway.external_config.save_config(config)
+    command = "Set-Content note.txt hello"
+    result = gateway.shell.execute(
+        {"command": command, "cwd": str(tmp_path)},
+        task_context={"schema": "vrcforge.agent_task_loop.v1", "objective": command,
+                      "projectRoot": str(tmp_path / "SeparateProject")},
+    )
+    assert result["status"] == "pending_approval" and not processes.processes
+    approval = result["approval"]
+    assert approval["arguments"]["command"] == command
+    assert approval["requiresExplicitApproval"]
+    assert gateway.approval_transactions.approve(approval["id"])["ok"]
+    applied = gateway.shell.execute_approved({"approval_id": approval["id"]})
+    assert applied["approval"]["status"] == "applied", applied
+    assert gateway.shell.execute_approved({"approval_id": approval["id"]}) == applied
+    assert len(processes.processes) == 1
 
 
 def test_gateway_composes_shell_owner_and_consumes_the_approved_invocation_once(

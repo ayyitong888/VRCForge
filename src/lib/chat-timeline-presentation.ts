@@ -439,7 +439,8 @@ export function projectRuntimeResponseForDisplay(
   // The owning process renders this wait state and retires it when parent work resumes.
   const businessStatus = response.plan.businessStatus?.code === "sub_agent_pending" ? undefined : response.plan.businessStatus;
   const missingFinalAnswer = businessStatus?.code === "native_final_answer_missing";
-  const businessText = businessStatus && runtimeBusinessNoticeText(response, businessStatus, translate);
+  const businessText = businessStatus && (runtimeBusinessNoticeText(response, businessStatus, translate)
+    || (businessStatus.code === "question_pending" && businessStatus.userActionSummary?.userAction));
   if (hardError || businessText || missingFinalAnswer) {
     const businessNotice = missingFinalAnswer ? {
       code: businessStatus.code,

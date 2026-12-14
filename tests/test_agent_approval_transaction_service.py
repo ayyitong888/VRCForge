@@ -360,6 +360,61 @@ def test_direct_approved_freeze_failure_reports_unstarted_write(tmp_path):
     assert calls == [] and not gateway._approvals
 
 
+def test_auto_import_without_summary_waits_for_manual_approval(tmp_path: Path) -> None:
+    from backend.approval.review import review_auto_approval
+
+    gateway = _gateway(tmp_path)
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = "auto"
+    gateway.external_config.save_config(config)
+    service = gateway.approval_transactions
+    reviews, prompts, writes = [], [], []
+
+    def reviewer(approval):
+        reviews.append(approval["id"])
+        return review_auto_approval(approval, lambda prompt: prompts.append(prompt) or '{"decision":"allow_auto"}')
+
+    service.auto_approval_reviewer = reviewer
+    tool = "vrcforge_import_outfit_package"
+    service.register_write_handler(
+        tool, "Import a fixture.", "medium", writes.append,
+        request_preparer=lambda args, _: (args, {"plan": {"expectedAssetPaths": ["Assets/Dress.prefab"]}}),
+        pre_write_checkpoint_required=False,
+    )
+    result = service.create_apply_request({"target_tool": tool, "arguments": {"packagePath": "Dress.unitypackage"}})
+    [pending] = service.list_approvals()
+    assert result["status"] == pending["status"] == "pending"
+    assert reviews == [pending["id"]] and not prompts and not writes
+
+
+def test_non_runtime_review_failure_waits_for_a_single_manual_decision(tmp_path: Path) -> None:
+    gateway = _gateway(tmp_path)
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = "auto"
+    gateway.external_config.save_config(config)
+    service = gateway.approval_transactions
+    reviews, writes = [], []
+
+    def unavailable(approval):
+        reviews.append(approval["id"])
+        raise TimeoutError("private provider details")
+
+    service.auto_approval_reviewer = unavailable
+    service.register_write_handler(
+        "fixture_write", "Write a fixture.", "low",
+        lambda args: writes.append(args) or {"ok": True}, pre_write_checkpoint_required=False,
+    )
+    result = service.create_apply_request({"target_tool": "fixture_write", "arguments": {"value": "exact"}})
+    [pending] = service.list_approvals()
+    assert result["status"] == pending["status"] == "pending"
+    assert "review this request manually" in pending["explicitApprovalReason"]
+    assert "private provider details" not in str(result)
+    assert not writes
+    service.reject(pending["id"])
+    assert service.apply_approved({"approval_id": pending["id"]})["status"] == "denied"
+    assert reviews == [pending["id"]] and not writes
+
+
 def test_auto_reviewer_receives_raw_owner_execution_target_while_public_receipt_stays_projected() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         gateway = _gateway(Path(temp_dir))

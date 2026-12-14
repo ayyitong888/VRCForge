@@ -5,6 +5,7 @@ from backend.unity import import_jobs
 
 import hashlib
 import io
+import json
 import secrets
 import tarfile
 import time
@@ -606,7 +607,7 @@ def test_prepared_outfit_confirmation_names_overwrite_risk_and_not_source_path(
 
     reason = prepared_outfit_import_manual_confirmation_reason(prepared, preview)
 
-    assert "overwrite 3 existing Unity asset paths" in reason
+    assert "affect 3 existing Unity paths or metadata" in reason
     assert "outside the selected project" not in reason
     generic_reason = composition.AGENT_GATEWAY.approval_transactions._write_auto_manual_approval_reason(  # noqa: SLF001
         "vrcforge_import_outfit_package",
@@ -1339,11 +1340,17 @@ def test_nested_zip_prepares_exact_inventory_for_every_queued_package(tmp_path: 
 
     plan = build_outfit_import_plan(bundle, project_path=project)
     assert plan["plan"]["readyToApply"] is True
-    prepared, _ = _prepare(
+    prepared, preview = _prepare(
         tmp_path,
         plan,
         {"packagePath": str(bundle), "projectPath": str(project)},
     )
+    from chat_display_projection import display_approval
+    card = display_approval({"targetTool": "vrcforge_import_outfit_package", "status": "pending", "preview": preview})
+    assert card["preview"]["plan"]["source"] == {"path": str(bundle), "selectedUnityPackage": "Product/Dress.unitypackage"}
+    assert preview["importSummary"] == {
+        "targetFolders": ["Assets/Outfits"], "fileCount": 2, "overwriteFiles": [], "codePayloadPaths": [],
+    }
     imports = [
         arguments
         for tool, arguments in build_prepared_execution_plan(prepared)
@@ -1677,3 +1684,67 @@ def test_unitypackage_core_source_holds_read_handle_and_echoes_bound_identity() 
     assert "string.Equals(job.importEventPackageName, packageName ??" in source
     assert "ActiveJobForEvent(packageName)" in source
     assert 'JobPollLane = "app_unitypackage_import_poll"' in (runtime_paths.ROOT_DIR / "Assets" / "VRCForge" / "Editor" / "OutfitPackageImporter.cs").read_text(encoding="utf-8")
+
+def test_import_review_uses_prepared_destinations_and_card_keeps_one_inventory(tmp_path):
+    from backend.approval.review import review_auto_approval
+    from chat_display_projection import display_approval
+
+    project = _project(tmp_path)
+    folder = project / "Assets" / "Outfits"
+    folder.mkdir()
+    (folder / "Old.mat").touch()
+    (folder / "Old.mat.meta").touch()
+    (folder / "New.prefab.meta").touch()
+    package = tmp_path / "PrivateSource.unitypackage"
+    code = [f"Assets/Outfits/Editor{i:02}.cs" for i in range(34)] + ["Assets/Outfits/Plugin.DLL"]
+    files = ["Assets/Outfits/Old.mat", "Assets/Outfits/New.prefab", *code,
+             *(f"Assets/Outfits/Texture{i}.png" for i in range(100))]
+    with tarfile.open(package, mode="w:gz") as archive:
+        for index, name in enumerate(["Assets/Outfits", *files]):
+            payload = ("asset.meta", b"folderAsset: yes\n") if not index else ("asset", b"data")
+            for key, data in (("pathname", name.encode()), payload):
+                member = tarfile.TarInfo(f"{index:04}/{key}")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+    plan = build_outfit_import_plan(package, project_path=project)
+    prepared, preview = _prepare(tmp_path, plan, {"packagePath": str(package), "projectPath": str(project)})
+    record = {"targetTool": "vrcforge_import_outfit_package", "riskLevel": "high", "status": "pending",
+              "taskContext": {"objective": "Import this outfit"}, "arguments": prepared, "preview": preview,
+              "approvedUnityExecutionPlan": {"calls": build_prepared_execution_plan(prepared)}}
+    prompts = []
+    review_auto_approval(record, lambda p: prompts.append(p) or '{"decision":"manual"}')
+    preview["priorTargetWrites"] = [{"status": "denied"}]
+    review_auto_approval(record, lambda p: prompts.append(p) or '{"decision":"manual"}')
+    assert prompts[0] == prompts[1]
+    evidence = json.loads(prompts[0].splitlines()[-1])
+    assert evidence == {
+        "approvalId": "", "tool": record["targetTool"], "risk": "high", "userObjective": "Import this outfit",
+        "importSummary": {"targetFolders": ["Assets/Outfits"], "fileCount": len(files),
+                          "overwriteFiles": ["Assets/Outfits/New.prefab.meta", "Assets/Outfits/Old.mat",
+                                             "Assets/Outfits/Old.mat.meta"],
+                          "existingDirectoryCount": 1, "codePayloadPaths": code},
+    }
+    card = display_approval(record)
+    assert card["preview"]["plan"]["expectedAssetPaths"] == sorted(["Assets/Outfits", *files], key=str.casefold)
+    assert json.dumps(card).count("Texture99.png") == 1
+    assert card["preview"]["plan"]["source"] == {"path": str(package)}
+    assert "approvedUnityExecutionPlan" in record and "_vrcforge_prepared_unity_execution" in prepared
+    assert "preview" not in display_approval({**record, "status": "applied"})
+
+
+def test_loose_import_review_uses_prepared_copy_manifest(tmp_path):
+    project = _project(tmp_path)
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    for name in ("Dress.prefab", "Plugin.dll", "Editor.cs"):
+        (loose / name).touch()
+    plan = {"plan": {"readyToApply": True, "kind": "loose_prefab_copy", "projectPath": str(project),
+                     "targetFolder": "Assets/Loose", "source": {"path": str(loose)}}}
+    _, preview = _prepare(tmp_path, plan, {"packagePath": str(loose), "projectPath": str(project)})
+    from chat_display_projection import display_approval
+    card = display_approval({"targetTool": "vrcforge_import_outfit_package", "status": "pending", "preview": preview})
+    assert card["preview"]["plan"]["source"] == {"path": str(loose)}
+    assert preview["importSummary"] == {
+        "targetFolders": ["Assets/Loose"], "fileCount": 3, "overwriteFiles": [],
+        "codePayloadPaths": ["Assets/Loose/Editor.cs", "Assets/Loose/Plugin.dll"],
+    }

@@ -17,6 +17,7 @@ import { conversationItemRenderKey } from "../../lib/conversation-utils";
 import type { AttachmentPayloadVault } from "../../lib/attachment-payloads";
 import { conversationRoundDateSeparators } from "../../lib/message-time";
 import { projectConversationTasks } from "../../lib/chat-task-projection";
+import { runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
 import { projectConversationLayoutBlocks, type ChatProcessRound } from "../../lib/chat-process-rounds";
 import type { TranscriptViewportHandle } from "./chat-transcript-viewport";
 import { ChatHistoryViewport } from "./chat-history-viewport";
@@ -229,13 +230,17 @@ export function ChatHistory({
       const last = round.last;
       const response = last.type === "agent" ? last.response : undefined;
       const waiting = Boolean(response && automaticTurnWaitStage(response, subAgentTasks || [], runtimeRuns));
-      const waitingForUser = round.members.some(member => pendingQuestionsByOrigin.get(member)?.some(q => blockingQuestionIds.has(q.questionId)));
       const waitingForApproval = round.members.some(member => approvalsByOrigin.has(member))
         || (last.type === "streaming" && last.phase === "waiting_for_approval");
       const reason = response?.plan.completionGate?.reason;
       const ended = response && (response.plan.hardError || hasEndedTurn(response));
       const continuing = !readOnlyHistory && last === latest
         && (reason === "question_pending" || reason === "approval_pending");
+      const questionId = continuing && response && runtimePendingQuestionId(response);
+      const waitingForUser = !ended && Boolean(
+        (questionId && (questionOwnership.pendingPromptQuestionIds.has(questionId)
+          || !questionOwnership.suppressedNoticeQuestionIds.has(questionId)))
+        || pendingQuestionsByOrigin.get(last)?.some(q => blockingQuestionIds.has(q.questionId)));
       const live = !ended && (isLiveTurn(last) || waiting || continuing);
       const open = live || waitingForUser || waitingForApproval || Boolean(expandedProcesses[round.key]);
       let shared = sharedRounds.get(round);
@@ -449,12 +454,12 @@ export function ChatHistory({
             {block.entries.map((entry, entryPos) => renderConversationEntry(entry.item, entry.index, {
               roundSharedProcess: entry.segmentIndex !== undefined
                 ? shared.segments[entry.segmentIndex] : undefined,
-              deferPendingQuestionCards: entry.segmentIndex !== undefined && roundPendingQuestions.length > 0,
+              deferPendingQuestionCards: entry.segmentIndex !== undefined && (roundPendingQuestions.length > 0 || roundHeaderProcess.waitingForUser),
               suppressInitialUser: entryPos === 0,
               suppressTopBoundaries: entryPos === 0,
             }))}
           </div>
-          {roundPendingQuestions.length || roundApprovals.length || roundHeaderProcess.waitingForApproval ? (
+          {roundPendingQuestions.length || roundApprovals.length || roundHeaderProcess.waitingForApproval || roundHeaderProcess.waitingForUser ? (
             <div className="space-y-1" data-chat-round-pending-actions
               onClickCapture={event => reserveAnswerSpace(block.round.key, event.currentTarget)}
               onSubmitCapture={event => reserveAnswerSpace(block.round.key, event.currentTarget)}>

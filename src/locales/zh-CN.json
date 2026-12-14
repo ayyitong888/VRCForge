@@ -1324,6 +1324,13 @@
         "move": "移动",
         "patch": "应用补丁到"
       },
+      "importTitle": "导入 Unity 资源",
+      "importSummary": "将 {{files}} 个文件导入 {{folders}}。覆盖文件数为 {{overwrite}}，脚本、DLL 等代码文件数为 {{code}}。",
+      "importUnknown": "未知",
+      "importIncomplete": "导入清单不完整，请手动核对。",
+      "importDirectories": "另有 {{directories}} 个已有目录。",
+      "importOverwrite": "[覆盖]",
+      "importCode": "[代码]",
       "genericTitle": "更改 Unity 项目",
       "genericSummary": "将对“{{project}}”应用一项请求的更改。",
       "genericNotificationSummary": "对当前 Unity 项目应用一项受监督的更改。",

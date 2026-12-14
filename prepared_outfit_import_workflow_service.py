@@ -19,7 +19,9 @@ from prepared_unity_execution import (
     prepared_call,
     prepared_evidence,
 )
-from backend.unity.package_inventory import embedded_package_roots, is_import_destination, unitypackage_member_parts
+from backend.unity.package_inventory import (
+    embedded_package_roots, is_import_destination, prepared_import_summary, unitypackage_member_parts,
+)
 from outfit_package_inspector import TEXTURE_EXTENSIONS
 from outfit_import_planner import loose_outfit_inventory, select_loose_avatar_texture_assets
 from prepared_loose_outfit_import import loose_outfit_file_receipt
@@ -253,7 +255,7 @@ def prepared_outfit_import_manual_confirmation_reason(
     reasons: list[str] = []
     existing_count = int(facts.get("existingTargetPathCount") or 0)
     if existing_count:
-        reasons.append(f"overwrite {existing_count} existing Unity asset paths")
+        reasons.append(f"affect {existing_count} existing Unity paths or metadata")
     unsafe_count = int(facts.get("unsafePathnameCount") or 0)
     if unsafe_count:
         reasons.append(f"contains {unsafe_count} unsafe package paths")
@@ -562,7 +564,7 @@ class PreparedOutfitImportPreparer:
                 )
             except ValueError as exc:
                 raise RuntimeError(str(exc)) from exc
-            plan_payload = dict(plan_payload)
+            plan_payload = {**plan_payload, "targetFolder": loose_plan["targetFolder"]}
             plan_payload.pop("riskFacts", None)
             plan_payload.update(loose_outfit_inventory(
                 loose_plan["targetFolder"], [item["relativePath"] for item in loose_plan["files"]], complete=True,
@@ -584,6 +586,7 @@ class PreparedOutfitImportPreparer:
                 "ok": True,
                 "plan": plan_payload,
                 "preparedFileCount": len(loose_plan["files"]),
+                "importSummary": prepared_import_summary(plan_payload),
             }
         if kind not in {"unitypackage_import", "unitypackage_import_sequence"}:
             raise RuntimeError(
@@ -654,6 +657,7 @@ class PreparedOutfitImportPreparer:
             "ok": True,
             "plan": plan_payload,
             "preparedQueueCount": len(queue),
+            "importSummary": prepared_import_summary(plan_payload, queue),
         }
 
 

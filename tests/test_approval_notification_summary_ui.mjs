@@ -18,6 +18,23 @@ const { presentApproval } = await import(
 
 const translate = (key, options) =>
   options ? `${key}:${Object.values(options).join("|")}` : key;
+const importPaths = ["Assets/Dress", "Assets/Dress/Editor.cs", "Assets/Dress/Body.mat"];
+const importCard = presentApproval({
+  id: "import", status: "pending", targetTool: "vrcforge_import_outfit_package",
+  preview: {
+    importSummary: { targetFolders: ["Assets/Dress"], fileCount: 2, codePayloadPaths: [importPaths[1]],
+      overwriteFiles: [importPaths[1], importPaths[2] + ".meta"] },
+    plan: { expectedAssetPaths: importPaths, source: { path: "Dress.zip", selectedUnityPackage: "Product/Dress.unitypackage" } },
+  },
+}, translate);
+assert.equal(importCard.summary, "approval.presentation.importSummary:Assets/Dress|2|2|1");
+assert.equal(importCard.notificationSummary, "approval.presentation.importTitle");
+assert.deepEqual(importCard.importDetails.split("\n"), [
+  "workspace.sources  Dress.zip → Product/Dress.unitypackage", "",
+  "Assets/Dress", "approval.presentation.importOverwrite approval.presentation.importCode Assets/Dress/Editor.cs",
+  "Assets/Dress/Body.mat", "approval.presentation.importOverwrite Assets/Dress/Body.mat.meta",
+]);
+
 const multi = presentApproval(
   { id: "approval-multi", status: "pending", targetTool: "vrcforge_capture_multi_screenshot" },
   translate,
@@ -81,6 +98,13 @@ const ordinaryApproval = presentApproval(
   translate,
 );
 assert.equal(ordinaryApproval.rollback, "approval.presentation.rollbackDepends");
+const fallbackReason = "Automatic approval review could not obtain a valid decision.";
+const fallback = presentApproval(
+  { id: "pending", status: "pending", targetTool: "vrcforge_write_file", explicitApprovalReason: fallbackReason },
+  translate,
+);
+assert.equal(fallback.summary, `${fallbackReason} ${ordinaryApproval.summary}`);
+assert.equal(fallback.notificationSummary, ordinaryApproval.notificationSummary);
 const invalidCheckpointPolicy = presentApproval(
   {
     id: "approval-invalid-checkpoint-policy",

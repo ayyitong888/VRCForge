@@ -45,6 +45,13 @@ def test_project_category_rule_is_exact_and_reviewer_gated(tmp_path: Path) -> No
     saved = gateway.external_config.ensure_config().project_category_allow_rules
     assert saved == [{"projectRoot": project.resolve().as_posix().lower(), "category": "scene-object-create"}]
 
+    unavailable = gateway.approval_transactions.create_apply_request(
+        {"target_tool": "vrcforge_create_gameobject", "arguments": {"projectRoot": str(project), "name": "Unreviewed"}}
+    )
+    assert unavailable["status"] == "pending"
+    assert "review this request manually" in unavailable["approval"]["explicitApprovalReason"]
+    assert calls == []
+
     gateway.approval_transactions.scoped_approval_reviewer = lambda _approval: "manual"
     pending = gateway.approval_transactions.create_apply_request(
         {"target_tool": "vrcforge_create_gameobject", "arguments": {"projectRoot": str(project), "name": "Two"}}

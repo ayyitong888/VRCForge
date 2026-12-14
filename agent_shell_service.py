@@ -27,6 +27,7 @@ from agent_shell_deny import destructive_shell_denial, irreversible_shell_reason
 from agent_shell_powershell import parse_powershell
 from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
 from backend.approval.review import ShellAutoReview
+from backend.providers.errors import RuntimePlannerProviderCancelledError
 from backend.desktop.shell_policy_receipts import ShellDenial, parser_failure, receipt_text, requested_policy_denial
 from backend.diagnostics.tool_receipt import diagnostic_receipt
 from tool_failure_guidance import instruction as next_instruction
@@ -541,7 +542,13 @@ class AgentShellService:
                 review = ShellAutoReview("unavailable", "No independent reviewer is configured.")
                 if self._auto_reviewer is not None:
                     try:
-                        review = self._auto_reviewer(evidence)
+                        response = self._auto_reviewer(evidence)
+                        if isinstance(response, ShellAutoReview):
+                            review = response
+                        else:
+                            review = ShellAutoReview("unavailable", "The independent reviewer returned no decision.")
+                    except RuntimePlannerProviderCancelledError:
+                        raise
                     except Exception:
                         review = ShellAutoReview("unavailable", "The independent reviewer failed.")
                 self._ports.append_audit({
@@ -552,24 +559,20 @@ class AgentShellService:
                     "reason": review.reason,
                 })
                 if review.decision != "allow":
-                    denied = review.decision == "deny"
-                    if denied and (classification["projectRoot"] or classification["readOnly"] or classification.get("irreversible")):
+                    if review.decision != "deny":
                         return self._request_shell_approval(
                             params, classification, agent_name, task_context,
-                            review_denial_reason=f"Automatic approval review rejected this shell command: {review.reason}",
+                            review_manual_reason=f"Automatic approval review could not complete: {review.reason}",
                         )
-                    error = (
-                        f"Automatic approval review rejected this shell command: {review.reason}"
-                        if denied else f"Automatic approval review could not complete: {review.reason}"
-                    )
+                    error = f"Automatic approval review rejected this shell command: {review.reason}"
+                    if classification["projectRoot"] or classification["readOnly"] or classification.get("irreversible"):
+                        return self._request_shell_approval(
+                            params, classification, agent_name, task_context, review_manual_reason=error,
+                        )
                     next_step = next_instruction(
                         "Revise the request within the review decision and the user's authorized scope."
-                        if denied else (
-                            "Use a dedicated VRCForge tool, or ask the user to switch to manual approval "
-                            "before requesting Shell again. Restore the independent reviewer before requesting automatic approval."
-                        )
                     )
-                    code = "shell_auto_review_denied" if denied else "shell_auto_review_unavailable"
+                    code = "shell_auto_review_denied"
                     receipt = ShellDenial(
                         code, error, next_step["instruction"],
                         {"reviewerDecision": review.decision, "reviewerReason": review.reason},
@@ -704,8 +707,9 @@ class AgentShellService:
             self._raise("Approved shell command is no longer executable: " + json.dumps(receipt, ensure_ascii=False))
         if classification.get("projectRoot") != project_root:
             self._raise("Reclassified shell Unity project root does not match approval.")
-        if not project_root and not classification["readOnly"] and not classification.get("irreversible"):
-            self._raise("A shell approval without a Unity project can only run a read-only command.")
+        if (not project_root and not classification["readOnly"] and not classification.get("irreversible")
+                and (params.get("classification_snapshot") or {}).get("readOnly") is not False):
+            self._raise("The approved shell action did not authorize a host write.")
         if project_root and not classification["readOnly"] and (on_started is None or settle is None):
             self._raise("The approved project Shell write has no operation lifecycle owner.", 409)
 
@@ -1297,15 +1301,15 @@ class AgentShellService:
 
     def _request_shell_approval(
         self, params: dict[str, Any], classification: dict[str, Any], agent_name: str,
-        task_context: dict[str, Any] | None, *, review_denial_reason: str = "", poll_on_yield: bool = False,
+        task_context: dict[str, Any] | None, *, review_manual_reason: str = "", poll_on_yield: bool = False,
     ) -> dict[str, Any]:
         approval = self._create_approval(
             params, classification, agent_name, task_context=task_context,
-            review_denial_reason=review_denial_reason,
+            review_manual_reason=review_manual_reason,
         )
         irreversible = bool(classification.get("irreversible"))
         irreversible_needs_confirmation = irreversible and not bool(classification.get("userRequestedIrreversible"))
-        if not irreversible and approval.get("allowFutureEligible") and self._ports.approvals.apply_saved_scope is not None:
+        if not review_manual_reason and not irreversible and approval.get("allowFutureEligible") and self._ports.approvals.apply_saved_scope is not None:
             previous_owner = vars(self._thread_admission).get("approved_poll_on_yield", False)
             self._thread_admission.approved_poll_on_yield = poll_on_yield
             try:
@@ -1315,7 +1319,7 @@ class AgentShellService:
             if scoped is not None:
                 scoped["classification"] = classification
                 return scoped
-        if not irreversible_needs_confirmation and not review_denial_reason and self._ports.approvals.auto_enabled():
+        if not irreversible_needs_confirmation and not review_manual_reason and self._ports.approvals.auto_enabled():
             previous_owner = vars(self._thread_admission).get("approved_poll_on_yield", False)
             self._thread_admission.approved_poll_on_yield = poll_on_yield
             try:
@@ -1337,7 +1341,7 @@ class AgentShellService:
         agent_name: str,
         *,
         task_context: dict[str, Any] | None = None,
-        review_denial_reason: str = "",
+        review_manual_reason: str = "",
     ) -> dict[str, Any]:
         session_id = str(params.get("session_id") or params.get("sessionId") or "").strip()
         turn_id = str(params.get("turn_id") or params.get("turnId") or "").strip()
@@ -1346,7 +1350,7 @@ class AgentShellService:
         irreversible_reason = str(classification.get("irreversibleReason") or "").strip()
         user_requested = bool(classification.get("userRequestedIrreversible"))
         user_request_basis = str(classification.get("userRequestBasis") or "").strip()
-        if not project_root and not (review_denial_reason and classification["readOnly"]) and not irreversible:
+        if not project_root and not review_manual_reason and not irreversible:
             self._raise("A protected Unity project root is required for shell approval.")
         arguments = {
             "command": classification["command"],
@@ -1390,7 +1394,7 @@ class AgentShellService:
                 **({"userRequestBasis": user_request_basis} if user_request_basis else {}),
             } if irreversible else {}),
         }
-        manual_reason = review_denial_reason or (
+        manual_reason = review_manual_reason or (
             (irreversible_reason or "该操作不可撤回，执行前需要单独确认。")
             if (irreversible and not user_requested)
             else (
@@ -1404,7 +1408,7 @@ class AgentShellService:
                 and task_context and task_context.get("_interactiveApprovalRules") is True
                 and not any(params.get(key) for key in ("env", "pty", "background", "goalDeliveryId", "goal_delivery_id"))):
             saved_rule_scope = tuple(shell_approval_prefix(classification["command"], Path(classification["cwd"])))
-        approval_reason = review_denial_reason or (
+        approval_reason = review_manual_reason or (
             (f"不可撤回操作（用户明确要求：{user_request_basis}）：{irreversible_reason}"
              if irreversible_reason else f"不可撤回操作（用户明确要求：{user_request_basis}）。")
             if (irreversible and user_requested)

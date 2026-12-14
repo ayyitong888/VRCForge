@@ -10,7 +10,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from outfit_material_dependencies import installed_material_guids, prefab_material_references
-from backend.unity.package_inventory import embedded_package_roots, import_diagnostics, is_import_destination
+from backend.unity.package_inventory import (
+    UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES, embedded_package_roots, import_diagnostics,
+    import_target_facts, is_import_destination,
+)
 from outfit_package_inspector import ArchiveInspectionIndex, inspect_outfit_package, is_single_fbx_folder
 from prepared_loose_outfit_import import loose_outfit_files, loose_outfit_target_folder
 
@@ -18,21 +21,6 @@ from prepared_loose_outfit_import import loose_outfit_files, loose_outfit_target
 IMPORT_PLAN_SCHEMA = "vrcforge.outfit_import_plan.v1"
 DEFAULT_TARGET_ROOT = "Assets/VRCForge/ImportedOutfits"
 IMPORTABLE_COMPANION_EXTENSIONS = {".unitypackage", ".zip"}
-UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES = {
-    ".boo",
-    ".bundle",
-    ".cs",
-    ".dll",
-    ".dylib",
-    ".js",
-    ".rsp",
-    ".so",
-    # Assembly definitions and references can cause Unity editor/runtime
-    # callbacks to load or compile code during package import. They therefore
-    # need the same full-project checkpoint treatment as executable payloads.
-    ".asmdef",
-    ".asmref",
-}
 SUPPORT_PACKAGE_PATTERNS = [
     r"material(?:s)?",
     r"mat(?:erial)?[_ -]?pack",
@@ -720,14 +708,9 @@ def build_unitypackage_import_risk_facts(
         and path not in packages_paths
     ]
 
-    existing_target_paths: list[str] = []
     embedded_only = bool(embedded_package_roots(expected_asset_paths)) and all(
         path.startswith("Packages/") for path in expected_asset_paths)
-    if project_root is not None:
-        for asset_path in expected_asset_paths:
-            target = project_root.joinpath(*asset_path.split("/"))
-            if (os.path.lexists(target) and (not embedded_only or not target.is_dir())) or os.path.lexists(f"{target}.meta"):
-                existing_target_paths.append(asset_path)
+    targets = import_target_facts(project_root, expected_asset_paths, embedded_only=embedded_only)
 
     reason_codes: list[str] = []
     if not evidence_complete:
@@ -740,7 +723,7 @@ def build_unitypackage_import_risk_facts(
         reason_codes.append("packages_write")
     if unsupported_paths:
         reason_codes.append("unsupported_project_path")
-    if existing_target_paths:
+    if targets["existingTargetPathCount"]:
         reason_codes.append("existing_asset_overwrite")
     code_bearing_package = bool(code_payload_paths)
     if code_bearing_package:
@@ -748,7 +731,7 @@ def build_unitypackage_import_risk_facts(
         # or compilation side effects. The checkpoint dispatcher must select
         # the established full-project snapshot path for this package.
         reason_codes.append("embedded_package_additions" if embedded_only else "code_bearing_package_requires_full_project_checkpoint")
-    if project_root is None:
+    if not targets["targetAbsenceChecked"]:
         reason_codes.append("target_absence_unverified")
     if plan_kind != "unitypackage_import" or import_queue_count != 1:
         reason_codes.append("multi_or_materialized_import")
@@ -768,9 +751,7 @@ def build_unitypackage_import_risk_facts(
         "projectSettingsPathCount": len(project_settings_paths),
         "packagesPathCount": len(packages_paths),
         "unsupportedProjectPathCount": len(unsupported_paths),
-        "targetAbsenceChecked": project_root is not None,
-        "existingTargetPathCount": len(existing_target_paths),
-        "existingTargetPaths": existing_target_paths if embedded_only else existing_target_paths[:32],
+        **targets,
         "deleteRequested": False,
         "importQueueCount": import_queue_count,
         "mediumEligible": medium_eligible,

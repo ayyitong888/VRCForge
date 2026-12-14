@@ -328,7 +328,7 @@ def test_runtime_stops_before_write_without_bypassing_approval_or_checkpoint(
         ("auto", "manual", True, "awaiting_approval"),
         ("auto", None, True, "awaiting_approval"),
         ("auto", "not_configured", True, "awaiting_approval"),
-        ("auto", "failed", True, "blocked"),
+        ("auto", "failed", True, "awaiting_approval"),
         ("auto", "allow_auto", False, "pending"),
         ("roslyn_full_auto", "allow_auto", False, "pending"),
     ],
@@ -422,12 +422,6 @@ def test_allowed_modes_execute_signed_write_through_existing_approval_and_checkp
     assert result["status"] == status, result
     assert len(reviews) == int(execution_mode == "auto" and review_decision is not None)
     approvals = gateway.approval_transactions.list_approvals()
-    if status == "blocked":
-        assert "reviewer did not return a decision" in result["error"]
-        assert approvals == []
-        assert calls == ["read-first"]
-        assert not written_file.exists()
-        return
     assert len(approvals) == 1
     assert approvals[0]["id"] == result["approvalId"]
     assert approvals[0]["targetTool"] == "vrcforge_write_target"

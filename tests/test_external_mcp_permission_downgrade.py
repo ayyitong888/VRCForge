@@ -110,6 +110,8 @@ def test_external_auto_uses_only_the_app_review_for_eligible_writes(
     assert result["status"] == expected
     assert executed == ([{"value": 1}] if expected == "pending" else [])
     assert [record["arguments"] for record in reviewed] == ([] if risk == "high" or manual_reason else [{"value": 1}])
+    if decision == "unavailable":
+        assert "review this request manually" in result["reason"]
     if mode_after_review:
         assert "Permission changed after write preparation" in result["error"]
 

@@ -1324,6 +1324,13 @@
         "move": "移動",
         "patch": "套用修補到"
       },
+      "importTitle": "匯入 Unity 資源",
+      "importSummary": "將 {{files}} 個檔案匯入 {{folders}}。覆寫檔案數為 {{overwrite}}，指令碼、DLL 等程式碼檔案數為 {{code}}。",
+      "importUnknown": "未知",
+      "importIncomplete": "匯入清單不完整，請手動核對。",
+      "importDirectories": "另有 {{directories}} 個現有目錄。",
+      "importOverwrite": "[覆寫]",
+      "importCode": "[程式碼]",
       "genericTitle": "變更 Unity 專案",
       "genericSummary": "將對「{{project}}」套用一項要求的變更。",
       "genericNotificationSummary": "對目前 Unity 專案套用一項受監督的變更。",

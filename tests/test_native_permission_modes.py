@@ -359,7 +359,7 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
 
 
 @pytest.mark.parametrize("reviewer_setup", ["missing", "exception", "not_applicable"])
-def test_native_auto_unavailable_reviewer_cannot_publish_or_execute(
+def test_native_auto_unavailable_reviewer_requires_manual_approval(
     tmp_path: Path, reviewer_setup: str,
 ) -> None:
     gateway, _model, invoked = _write_gateway_for_mode(tmp_path, [
@@ -376,10 +376,17 @@ def test_native_auto_unavailable_reviewer_cannot_publish_or_execute(
 
     result = _run(gateway, tmp_path, clientTurnId=f"write-auto-{reviewer_setup}")
 
-    assert result["write"]["status"] == "not_executed"
-    assert "reviewer did not return a decision" in result["write"]["outcome"]["summary"]
-    assert gateway.approval_transactions.list_approvals() == []
+    assert result["write"]["status"] == "awaiting_approval"
+    [approval] = gateway.approval_transactions.list_approvals()
+    assert approval["id"] == result["approval_id"]
+    assert approval["status"] == "pending"
+    assert "review" in approval["explicitApprovalReason"]
     assert invoked == []
+    gateway.approval_transactions.approve(approval["id"])
+    applied = gateway.approval_transactions.apply_approved({"approval_id": approval["id"]})
+    assert applied["status"] == "done"
+    assert gateway.approval_transactions.apply_approved({"approval_id": approval["id"]}) == applied
+    assert invoked == [{"projectRoot": str(tmp_path / "UnityProject"), "value": reviewer_setup}]
 
 
 def test_native_auto_reviewer_manual_keeps_low_risk_write_pending(tmp_path: Path) -> None:

@@ -104,13 +104,18 @@ export function ScopedPendingApprovalCard({ approvals, actions, disabled, expand
                   <dd className="min-w-0 whitespace-pre-wrap break-words">{presentation.rollback}</dd>
                 </div>
               </dl>
+              {presentation.importDetails && typeof approval.taskContext?.objective === "string" ? (
+                <p className="mt-2 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                  {t("approval.contextReason")}: {approval.taskContext.objective}
+                </p>
+              ) : null}
               <details className="mt-3 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
                 <summary className="flex cursor-pointer list-none items-center gap-2 text-muted-foreground">
                   <ChevronDown className="h-3.5 w-3.5" />
                   {t("approval.contextDetails")}
                 </summary>
                 <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-2xs text-foreground">
-                  {formatApprovalSummary(presentation.technicalDetails)}
+                  {presentation.importDetails ?? formatApprovalSummary(presentation.technicalDetails)}
                 </pre>
               </details>
               <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">

@@ -613,14 +613,14 @@ try {
   });
   actionTurn.response.plan.reply = "";
   actionTurn.response.plan.businessStatus = {
-    code: "question_pending", questionId: "action-q", message: actionSummary.userAction, userActionSummary: actionSummary,
+    code: "question_pending", questionId: "action-q", userActionSummary: actionSummary,
   };
   actionTurn.response.plan.completionGate = { status: "needs_user_action", reason: "question_pending", questionId: "action-q" };
   const actionReplay = actionWaitReplay || {
     items: [user("original-action", start, "action-turn"), actionTurn],
     question: { questionId: "action-q", sessionId: "question-replay", originClientTurnId: "action-turn",
       originTurnId: "action-runtime", status: "pending", sourceTool: "call_user", kind: "decision", createdAt: later,
-      question: actionSummary.userAction, userActionSummary: actionSummary,
+      question: actionSummary.userAction, userActionSummary: actionSummary, blocking: false, needsUserAction: true, updatedAt: later,
       options: [{ id: "done", label: "Done", value: "settings-applied" }, { id: "blocked", label: "Something went wrong" }] },
     expectedAnswer: { id: "action-q", option: "done", value: "settings-applied" },
   };
@@ -629,6 +629,9 @@ try {
   actionPage.setDefaultTimeout(6000);
   await actionPage.goto(`http://127.0.0.1:${server.address().port}`);
   const waiting = actionPage.locator("[data-chat-user-action]");
+  const paused = actionPage.locator("[data-chat-awaiting-user]");
+  const actionHeader = actionPage.locator("[data-agent-turn-process-title]").first();
+  const expanded = () => actionHeader.evaluate(node => node.closest("button").ariaExpanded);
   const done = waiting.getByRole("button", { name: actionReplay.doneLabel || "Done", exact: true });
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt) await actionPage.reload();
@@ -636,6 +639,8 @@ try {
     await actionPage.evaluate(items => window.setConversation(items), actionReplay.items);
     if (!actionWaitReplay) {
       await actionPage.locator("[data-chat-user-action-awaiting-receipt]").waitFor();
+      assert.equal(await paused.count(), 1);
+      assert.equal(await expanded(), "true");
       assert.equal(await done.count(), 0, "only a loaded question receipt can answer a waiting turn");
     }
     await actionPage.evaluate(question => window.setQuestions([question]), actionReplay.question);
@@ -644,18 +649,61 @@ try {
     assert.equal(await actionPage.locator("[data-chat-question-dock], [data-vrcforge-terminal-status=question_pending]").count(), 0);
     assert.equal(await done.count(), 1, "there is one completion button");
     if (!actionWaitReplay) {
+      assert.equal(await paused.count(), 1);
+      assert.equal(await actionPage.locator("[data-user-action-summary]").count(), 1);
+      assert.equal(await actionPage.locator("[data-chat-round-pending-actions] [data-chat-user-action]").count(), 1);
       assert.deepEqual(await waiting.locator("dd").allTextContents(), Object.values(actionSummary));
       assert.equal(await waiting.getByRole("button", { name: /Something went wrong/ }).count(), 1,
         "semantic alternatives remain available");
+      if (!attempt) {
+        await waiting.locator("input").fill("Applied manually");
+        await waiting.locator("input").press("Enter");
+        await actionPage.locator("[data-question-answer-compact]").waitFor();
+        assert.deepEqual(await actionPage.evaluate(() => window.answerCalls), [{ id: "action-q", option: "custom", value: "Applied manually" }]);
+        assert.equal(await paused.count(), 0);
+        assert.equal(await expanded(), "true");
+      }
     }
   }
   if (process.env.VRCFORGE_ACTION_WAIT_EVIDENCE) {
     await waiting.screenshot({ path: process.env.VRCFORGE_ACTION_WAIT_EVIDENCE });
   }
+  const actionY = (await waiting.boundingBox()).y;
   await done.click();
   await actionPage.locator("[data-question-answer]").first().waitFor();
   assert.deepEqual(await actionPage.evaluate(() => window.answerCalls), [actionReplay.expectedAnswer]);
   assert.equal(await waiting.count(), 0, "the answered action stops waiting");
+  if (!actionWaitReplay) {
+    const compact = actionPage.locator("[data-question-answer-compact]");
+    assert.equal(await paused.count(), 0);
+    assert.equal(await expanded(), "true");
+    assert.ok(Math.abs((await compact.boundingBox()).y - actionY) < 2);
+    await actionPage.evaluate(q => window.setQuestions([q]), actionReplay.question);
+    await actionPage.waitForTimeout(80);
+    assert.equal(await actionPage.locator("[data-chat-user-action], [data-chat-awaiting-user]").count(), 0, "late pending receipt cannot reopen an answered action");
+    const resume = { ...stream("resume", nextDay), parentTurnId: "action-runtime", sessionId: "question-replay" };
+    await actionPage.evaluate(item => window.setConversation(items => [...items, item]), resume);
+    await actionPage.locator("[data-chat-current-activity]").first().waitFor();
+    assert.equal(await actionPage.locator("[data-chat-process-round]").count(), 1);
+    assert.equal(await expanded(), "true");
+    assert.ok(Math.abs((await compact.boundingBox()).y - actionY) < 2);
+    for (const status of ["done", "cancelled"]) {
+      const end = agent("resume", nextDay, status);
+      Object.assign(end.response, { parentTurnId: "action-runtime", sessionId: "question-replay" });
+      await actionPage.evaluate(item => window.setConversation(items => [...items.slice(0, -1), item]), end);
+      await actionPage.waitForFunction(() => document.querySelector("[data-agent-turn-process-title]")?.closest("button").ariaExpanded === "false");
+      assert.equal(await paused.count(), 0);
+    }
+    const independent = { ...stream("independent", start, "action-turn"), turnId: "action-runtime" };
+    await actionPage.evaluate(item => window.setConversation([item]), independent);
+    await waiting.waitFor();
+    assert.equal(await paused.count(), 0, "a nonblocking request leaves ongoing work running");
+    const failed = agent("failed", later, "planner_failed", "action-turn");
+    failed.response.turnId = "action-runtime";
+    await actionPage.evaluate(item => window.setConversation([item]), failed);
+    await actionPage.waitForFunction(() => document.querySelector("[data-agent-turn-process-title]")?.closest("button").ariaExpanded === "false");
+    assert.equal(await paused.count(), 0);
+  }
   const completed = agent("normal-turn", later);
   completed.response.status = "completed";
   completed.response.timeline = [event("normal-final", "assistant", {

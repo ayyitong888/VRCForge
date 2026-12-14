@@ -3,6 +3,7 @@ from collections import defaultdict, deque
 from datetime import datetime
 
 from agent_runtime_event_projection import project_provider_failure
+from backend.approval.review import manual_import_card
 from chat_resource_image import public_capture_previews
 from chat_transcript_archive import MODEL_CONTEXT_FIELDS
 
@@ -50,6 +51,8 @@ def display_approval(approval: dict) -> dict:
     if projected.get("status") not in ("pending", "approved", "applying", "partial"):
         for key in ("arguments", "resultSummary", "paramsSummary", "preview"):
             projected.pop(key, None)
+    if approval.get("targetTool") == "vrcforge_import_outfit_package":
+        return manual_import_card(projected, approval.get("taskContext"))
     return projected
 
 

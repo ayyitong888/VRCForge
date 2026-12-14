@@ -315,6 +315,7 @@ export type AgentApproval = {
   targetTool?: string;
   riskLevel?: string;
   reason?: string;
+  explicitApprovalReason?: string;
   allowFutureEligible?: boolean;
   createdAt?: string;
   revisionRequestedAt?: string;
@@ -343,6 +344,18 @@ export type AgentApproval = {
     cwd?: string;
     workspaceRoot?: string;
     riskReasons?: string[];
+    importSummary?: {
+      targetFolders?: string[];
+      fileCount?: number;
+      overwriteFiles?: string[];
+      codePayloadPaths?: string[];
+      existingDirectoryCount?: number;
+      missing?: string;
+    };
+    plan?: {
+      expectedAssetPaths?: string[];
+      source?: { path?: string; selectedUnityPackage?: string };
+    };
   } & Record<string, unknown>;
   checkpoint?: AgentCheckpoint;
 };

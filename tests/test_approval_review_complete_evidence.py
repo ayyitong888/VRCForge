@@ -1,5 +1,5 @@
 import json
-from backend.approval.review import review_auto_approval
+from backend.approval.review import review_auto_approval, review_auto_shell
 
 
 def test_reviewer_sees_complete_safe_mutation_content_and_identifiers():
@@ -23,8 +23,18 @@ def test_reviewer_sees_complete_safe_mutation_content_and_identifiers():
 def test_oversized_content_is_not_approved_using_only_a_byte_count():
     calls = []
     record = {"targetTool": "write_file", "arguments": {"content": "x" * 20000}}
-    assert review_auto_approval(record, lambda prompt: calls.append(prompt) or '{"decision":"allow_auto"}') == "unavailable"
-    assert calls == []
+    assert review_auto_approval(record, lambda prompt: calls.append(prompt) or '{"decision":"allow_auto"}') == "allow_auto"
+    assert len(calls) == 1
+    assert json.loads(calls[0].split("\n")[-1])["arguments"] == record["arguments"]
+
+
+def test_large_shell_command_and_objective_reach_reviewer_intact():
+    calls = []
+    evidence = {"command": "Write-Output " + "x" * 9000, "userObjective": "read " * 2000 + "tail"}
+    result = review_auto_shell(evidence, lambda prompt: calls.append(prompt) or '{"decision":"allow","reason":""}')
+    assert result.decision == "allow"
+    assert len(calls) == 1
+    assert json.loads(calls[0].split("\n")[-1]) == evidence
 
 
 def test_mutation_text_keeps_tail_but_not_embedded_credentials():
@@ -34,3 +44,12 @@ def test_mutation_text_keeps_tail_but_not_embedded_credentials():
     review_auto_approval(record, lambda prompt: captured.append(prompt) or '{"decision":"manual"}')
     assert "private-material" not in captured[0]
     assert "safe prefix" in captured[0] and "safe tail" in captured[0]
+
+
+def test_incomplete_import_facts_stay_manual_without_sending_raw_plan():
+    for preview in ({"plan": {"expectedAssetPaths": ["Assets/Unprepared"]}},
+                    {"importSummary": {"missing": "existingTargets"}}):
+        calls = []
+        record = {"targetTool": "vrcforge_import_outfit_package", "preview": preview}
+        assert review_auto_approval(record, lambda prompt: calls.append(prompt)) == "manual"
+        assert not calls

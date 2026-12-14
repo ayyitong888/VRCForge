@@ -1327,6 +1327,13 @@
         "move": "Move",
         "patch": "Patch"
       },
+      "importTitle": "Import Unity assets",
+      "importSummary": "Import {{files}} files into {{folders}}. {{overwrite}} files may be overwritten. The import includes {{code}} scripts, DLLs or other code files.",
+      "importUnknown": "unknown",
+      "importIncomplete": "The import inventory is incomplete. Review it manually.",
+      "importDirectories": "The import also touches {{directories}} existing folders.",
+      "importOverwrite": "[Overwrite]",
+      "importCode": "[Code]",
       "genericTitle": "Change the Unity project",
       "genericSummary": "Applies one requested change to {{project}}.",
       "genericNotificationSummary": "Apply one supervised change to the current Unity project.",

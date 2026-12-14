@@ -1324,6 +1324,13 @@
         "move": "移動",
         "patch": "パッチ適用"
       },
+      "importTitle": "Unity アセットをインポート",
+      "importSummary": "{{folders}} に {{files}} 件のファイルをインポートします。上書きは {{overwrite}} 件、スクリプトや DLL などのコードは {{code}} 件です。",
+      "importUnknown": "不明",
+      "importIncomplete": "インポート一覧が不完全です。手動で確認してください。",
+      "importDirectories": "既存フォルダーも {{directories}} 件含まれます。",
+      "importOverwrite": "[上書き]",
+      "importCode": "[コード]",
       "genericTitle": "Unity プロジェクトを変更",
       "genericSummary": "「{{project}}」に要求された変更を 1 件適用します。",
       "genericNotificationSummary": "現在の Unity プロジェクトに監督付きの変更を 1 件適用します。",

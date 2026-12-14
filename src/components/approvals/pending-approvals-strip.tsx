@@ -142,7 +142,7 @@ function ApprovalCard({
               {t("approval.contextDetails")}
             </summary>
             <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-2xs text-foreground">
-              {formatApprovalDetails(presentation.technicalDetails)}
+              {presentation.importDetails ?? formatApprovalDetails(presentation.technicalDetails)}
             </pre>
           </details>
         </div>

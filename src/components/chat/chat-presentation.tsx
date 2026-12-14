@@ -80,9 +80,12 @@ function useChatPresentation({
   const activeQuestionContinuation = pendingAgentQuestions.find(
     (question) => questionContinuationDisplay(question) === "active",
   );
-  const pendingQuestionPrompts = pendingAgentQuestions.filter(
-    (question) => questionContinuationDisplay(question) === "pending",
-  );
+  // The transcript and the question service can refresh in either order.
+  const answeredQuestions = new Map(conversation.flatMap(item => item.type === "question_answer"
+    ? [[item.questionId, item.revision ?? 0] as const] : []));
+  const pendingQuestionPrompts = pendingAgentQuestions.filter(question =>
+    questionContinuationDisplay(question) === "pending"
+    && !(isManualActionQuestion(question) && (answeredQuestions.get(question.questionId) ?? -1) >= (question.questionFeedbackRevision ?? 0)));
   const pendingReplyQuestion = pendingQuestionPrompts.find((question) => question.questionId === pendingReplyQuestionId);
   const questionReveal = reviewQuestionReveal ?? undefined;
   const [questionCardVisible, setQuestionCardVisible] = useState(false);
@@ -220,6 +223,10 @@ function useChatPresentation({
     placedQuestionIds: steeringProjection.placedQuestionIds,
     steeringQuestionMessages: steeringProjection.questionMessages,
   });
+  for (const id of answeredQuestions.keys()) questionOwnership.suppressedNoticeQuestionIds.add(id);
+  for (const question of projectedAgentQuestions) {
+    if (questionContinuationDisplay(question) !== "pending") questionOwnership.suppressedNoticeQuestionIds.add(question.questionId);
+  }
   const questionDock = (
     <AgentQuestionCard
       questions={openQuestion && !pendingReplyQuestion ? [openQuestion] : []}

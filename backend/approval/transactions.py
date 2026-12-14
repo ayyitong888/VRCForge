@@ -19,6 +19,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
 from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CATEGORY, normalize_execution_mode
+from backend.approval.review import review_decision, review_failure_reason
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
 from backend.common.redaction import redact_sensitive, summarize_params
@@ -2037,7 +2038,6 @@ class AgentApprovalTransactionService:
         include_arguments_digest: bool = False,
         task_context: Mapping[str, Any] | None = None,
         internal_runtime: bool = False,
-        manual_without_review_model: bool = False,
     ) -> dict[str, Any]:
         config = self._ports.ensure_config()
         target_tool = str(params.get("target_tool") or params.get("targetTool") or "").strip()
@@ -2229,7 +2229,7 @@ class AgentApprovalTransactionService:
             and task_context and task_context.get("_interactiveApprovalRules") is True
             else None
         )
-        review_before_publish = internal_runtime and execution_mode == "auto" and not requires_explicit_for_mode and not directly_approved
+        review_before_publish = execution_mode == "auto" and not requires_explicit_for_mode and not directly_approved
         explicit_approval_reason = str(
             always_manual_reason
             or mandatory_manual_approval_reason
@@ -2262,7 +2262,6 @@ class AgentApprovalTransactionService:
             task_context=normalized_task_context,
             initial_status="approved" if directly_approved else "pending",
             review_before_publish=review_before_publish,
-            manual_without_review_model=manual_without_review_model,
             saved_rule_scope=saved_rule_scope,
         )
         if include_arguments_digest:
@@ -2290,16 +2289,8 @@ class AgentApprovalTransactionService:
                     "targetTool": target_tool,
                 }
             )
-        auto_review_decision = "manual" if execution_mode == "auto" else "not_applicable"
-        if review_before_publish:
-            auto_review_decision = "allow_auto" if approval["status"] == "approved" else "manual"
-        elif not internal_runtime and execution_mode == "auto" and self._auto_approval_reviewer is not None:
-            with self._ports.state.shared_state_lock:
-                stored_approval = self._ports.state.approvals.get(approval["id"], approval)
-                review_record = copy.deepcopy(stored_approval)
-            auto_review_decision = self._review_write_approval(review_record)
         if (owned_rollback or self.auto_approval_enabled(config)) and not requires_explicit_for_mode:
-            if owned_rollback or execution_mode != "auto" or auto_review_decision == "allow_auto":
+            if owned_rollback or execution_mode != "auto" or approval["status"] == "approved":
                 auto_payload = self._auto_execute_approval(approval, config)
                 if auto_payload is not None:
                     if settled_recoveries:
@@ -2328,13 +2319,13 @@ class AgentApprovalTransactionService:
             stored_approval = self._ports.state.approvals.get(str(approval.get("id") or ""), approval)
             scoped_rule = self._matching_project_category_allow_rule(stored_approval, write_handler, config)
             if scoped_rule is not None:
-                reviewer = self._scoped_approval_reviewer
-                decision = "manual"
-                if reviewer is not None:
-                    try:
-                        decision = str(reviewer(copy.deepcopy(stored_approval)) or "manual").strip()
-                    except Exception:
-                        decision = "manual"
+                decision = review_decision(self._scoped_approval_reviewer, stored_approval)
+                if decision in ("unavailable", "not_configured"):
+                    with self._ports.state.shared_state_lock:
+                        if stored_approval["status"] == "pending":
+                            reason = review_failure_reason(decision)
+                            approval["explicitApprovalReason"] = stored_approval["explicitApprovalReason"] = reason
+                            self._persist_pending_approvals_locked()
                 if decision == "allow_auto":
                     auto_payload = self._scoped_rule_execute_approval(stored_approval, scoped_rule)
                     if auto_payload is not None:
@@ -2348,18 +2339,14 @@ class AgentApprovalTransactionService:
                         "targetTool": target_tool,
                         "projectRoot": scoped_rule["projectRoot"],
                         "category": scoped_rule["category"],
-                        "reviewerDecision": decision if decision == "allow_auto" else "manual",
+                        "reviewerDecision": decision,
                     }
                 )
         result_payload: dict[str, Any] = {
             "ok": True,
             "status": "pending",
             "approval": approval,
-            "message": (
-                "Apply request requires explicit user approval."
-                if requires_explicit_for_mode
-                else "Apply request is waiting for user approval."
-            ),
+            "message": approval.get("explicitApprovalReason") or "Apply request is waiting for user approval.",
         }
         if settled_recoveries:
             result_payload["settledRecoveries"] = settled_recoveries
@@ -2402,15 +2389,7 @@ class AgentApprovalTransactionService:
         )
 
     def _review_write_approval(self, approval: dict[str, Any]) -> str:
-        reviewer = self._auto_approval_reviewer
-        decision = "unavailable" if reviewer is not None else "not_configured"
-        if reviewer is not None:
-            try:
-                response = reviewer(approval)
-                if response in ("allow_auto", "manual", "not_configured"):
-                    decision = response
-            except Exception:
-                pass
+        decision = review_decision(self._auto_approval_reviewer, approval)
         self._ports.append_audit({
             "event": "approval_independent_auto_review",
             "approvalId": approval["id"],
@@ -3021,9 +3000,11 @@ class AgentApprovalTransactionService:
                     "operationId": approval["operationId"],
                     "rollbackAvailable": False,
                 })
+            # A chat's project may differ from the actual command's protection scope.
+            host_shell = target_tool == "vrcforge_shell_execute" and classification.get("projectRoot") == ""
             requires_checkpoint = target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS and _requires_pre_write_checkpoint(write_handler, arguments) and not checkpoint_user_skip and not (
                 target_tool == "vrcforge_shell_execute"
-                and (classification.get("readOnly") is True or (classification.get("irreversible") is True and not project_root))
+                and (classification.get("readOnly") is True or host_shell)
             )
             if requires_checkpoint and target_tool == PROJECT_CHAT_CHECKPOINT_TARGET:
                 # Keep the digest-bound checkpoint and the repair handler in
@@ -3175,7 +3156,7 @@ class AgentApprovalTransactionService:
                         arguments_digest=handler_arguments_digest,
                     )
                 failure_layer = "approved_write_execution"
-                if target_tool == "vrcforge_shell_execute" and project_root and classification.get("readOnly") is not True:
+                if target_tool == "vrcforge_shell_execute" and project_root and not host_shell and classification.get("readOnly") is not True:
                     result = self._launch_approved_project_shell(
                         approval, arguments, checkpoint, recovery, call_trace, project_lock_key,
                     )
@@ -6080,7 +6061,6 @@ class AgentApprovalTransactionService:
         initial_status: str = "pending",
         approval_channel: str = "internal",
         review_before_publish: bool = False,
-        manual_without_review_model: bool = False,
         saved_rule_scope: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         normalized_status = str(initial_status or "pending").strip().casefold()
@@ -6142,14 +6122,13 @@ class AgentApprovalTransactionService:
             approval["userConstraintsApplied"] = True
             approval["userConstraintsPath"] = str(user_constraints.path)
         if review_before_publish:
-            decision = self._review_write_approval(copy.deepcopy(approval))
-            if decision == "unavailable" or (decision == "not_configured" and not manual_without_review_model):
-                raise AgentGatewayError(
-                    "The automatic approval reviewer did not return a decision.", status_code=503,
-                    operation_kind="write", tool=target_tool, tool_routing_started=False,
-                    mutation_started=False, committed=False, commit_state="not_started",
-                    failure_layer="write_request_preparation", failure_phase="approval_review",
+            decision = self._review_write_approval(approval)
+            if decision in ("unavailable", "not_configured"):
+                approval.update(
+                    requiresExplicitApproval=True, autoApprovalBlocked=True,
+                    explicitApprovalReason=review_failure_reason(decision),
                 )
+                approval.pop("allowFutureEligible", None)
             if decision == "allow_auto":
                 current_config = self._ports.ensure_config()
                 if normalize_execution_mode(current_config.execution_mode) == "auto":
@@ -6377,7 +6356,10 @@ class AgentApprovalTransactionService:
             })
             if review != "allow_auto":
                 prepared["requiresUserConfirmation"] = True
-                prepared["confirmationReason"] = "The independent approval reviewer requires manual confirmation."
+                prepared["confirmationReason"] = (
+                    "The independent approval reviewer requires manual confirmation."
+                    if review == "manual" else review_failure_reason(review)
+                )
         return prepared
 
     def _external_mcp_planned_calls(

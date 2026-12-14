@@ -3,10 +3,106 @@
 import hashlib
 import os
 import re
+import stat
 import tarfile
 from collections.abc import Iterable
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 from backend.diagnostics.tool_receipt import diagnostic_receipt
+
+
+UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES = {
+    ".boo",
+    ".bundle",
+    ".cs",
+    ".dll",
+    ".dylib",
+    ".js",
+    ".rsp",
+    ".so",
+    # Assembly definitions and references can cause Unity editor/runtime
+    # callbacks to load or compile code during package import. They therefore
+    # need the same full-project checkpoint treatment as executable payloads.
+    ".asmdef",
+    ".asmref",
+}
+
+
+def import_target_facts(
+    project_root: Path | None, expected_asset_paths: list[str], *, embedded_only: bool,
+) -> dict[str, Any]:
+    """Distinguish existing directories, files and sidecars during the original target scan."""
+    existing_target_paths: list[str] = []
+    overwrite_files: list[str] = []
+    existing_directories = 0
+    targets_checked = project_root is not None
+    if project_root is not None:
+        for asset_path in expected_asset_paths:
+            existing = False
+            for name in (asset_path, asset_path + ".meta"):
+                try:
+                    mode = os.lstat(project_root / name).st_mode
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    targets_checked = False
+                    continue
+                if stat.S_ISDIR(mode):
+                    if embedded_only and name == asset_path:
+                        continue
+                    existing_directories += 1
+                elif stat.S_ISREG(mode):
+                    overwrite_files.append(name)
+                else:
+                    targets_checked = False
+                existing = True
+            if existing:
+                existing_target_paths.append(asset_path)
+
+    return {
+        "targetAbsenceChecked": targets_checked,
+        "existingTargetPathCount": len(existing_target_paths),
+        "existingTargetPaths": existing_target_paths if embedded_only else existing_target_paths[:32],
+        "overwriteFiles": overwrite_files if targets_checked else None,
+        "existingDirectoryCount": existing_directories,
+    }
+
+
+def prepared_import_summary(plan: dict[str, Any], queue: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Use only the final, deduplicated destinations of the prepared import."""
+    paths = plan["expectedAssetPaths"]
+    if queue is None:
+        # prepare_loose_import has bound every destination to a create-new copy.
+        files = paths
+        roots = [plan["targetFolder"]]
+        overwrites = []
+        directory_count = 0
+    else:
+        folders = set()
+        for item in queue:
+            if not isinstance(item.get("folderAssetPaths"), list):
+                return {"missing": "folderAssetPaths"}
+            folders.update(item["folderAssetPaths"])
+        files = [path for path in paths if path not in folders]
+        destinations = folders | {path.rsplit("/", 1)[0] for path in files}
+        roots = sorted((path for path in destinations
+                        if not any(str(parent) in destinations for parent in PurePosixPath(path).parents)),
+                       key=str.casefold)
+        facts = plan.get("riskFacts") or {}
+        overwrites = facts.get("overwriteFiles") if facts.get("targetAbsenceChecked") else None
+        directory_count = facts.get("existingDirectoryCount")
+    summary = {
+        "targetFolders": roots,
+        "fileCount": len(files),
+        "codePayloadPaths": [path for path in files if PurePosixPath(path).suffix.casefold() in UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES],
+    }
+    if not isinstance(overwrites, list):
+        return {**summary, "missing": "existingTargets"}
+    summary["overwriteFiles"] = overwrites
+    if directory_count:
+        summary["existingDirectoryCount"] = directory_count
+    return summary
 
 
 def embedded_package_roots(paths: Iterable[str]) -> set[str]:
