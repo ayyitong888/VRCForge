@@ -3591,7 +3591,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                             "provider": "deepseek",
                             "providerLabel": "DeepSeek",
                             "model": "deepseek-chat",
-                            "sessionId": "failed-completion-session",
+                            "session_id": "failed-completion-session",
                             "clientTurnId": "failed-completion-turn",
                             "projectPath": r"C:\Unity\FixtureProject",
                         },
@@ -3604,14 +3604,11 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertNotIn("taskCompletion", payload["plan"])
         self.assertEqual(payload["plan"]["task"]["status"], "failed")
         self.assertEqual(payload["turnStatus"]["status"], "failed")
-        self.assertEqual(payload["steps"][0]["outcome"]["status"], "failed")
-        completed = [
-            event
-            for event in gateway.runtime_runs.read_events()
-            if event.get("event") == "runtime_turn_completed"
-        ]
-        self.assertEqual(completed[-1]["status"], "failed")
-        task = completed[-1]["chatTurnFields"]["plan"]["task"]
+        self.assertEqual(payload["steps"][0]["status"], "failed")
+        persisted, completed = self._material_scan_turn(payload)
+        self.assertEqual(persisted["steps"][0]["outcome"]["status"], "failed")
+        self.assertEqual(completed["status"], "failed")
+        task = persisted["plan"]["task"]
         self.assertEqual(task["requirements"], [])
         [scan] = task["actions"]
         self.assertEqual(scan["tool"], "vrcforge_scan_materials")
@@ -3683,6 +3680,17 @@ class AgentLoopP0Tests(unittest.TestCase):
 
     def test_exploratory_scan_failure_remains_in_history_after_health_succeeds(self) -> None:
         self._check_material_scan_then_health(required=False)
+
+    def _material_scan_turn(self, payload):
+        runs = self.gateway.runtime_runs
+        session_id, client_turn_id, turn_id = payload["sessionId"], payload["clientTurnId"], payload["turnId"]
+        persisted = runs.read_chat_turn(session_id, client_turn_id, turn_id)
+        [completed] = runs.read_events(
+            session_id=session_id,
+            client_turn_id=client_turn_id,
+            predicate=lambda event: event.get("event") == "runtime_turn_completed" and event.get("turnId") == turn_id,
+        )
+        return persisted, completed
 
     def _check_material_scan_then_health(self, *, required: bool) -> None:
         self._use_deepseek_plan_config()
@@ -3764,7 +3772,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                             "provider": "deepseek",
                             "providerLabel": "DeepSeek",
                             "model": "deepseek-chat",
-                            "sessionId": session_id,
+                            "session_id": session_id,
                             "clientTurnId": session_id + "-turn",
                             "projectPath": project,
                             "projectRoot": project,
@@ -3778,10 +3786,11 @@ class AgentLoopP0Tests(unittest.TestCase):
             "vrcforge_health",
         ])
         self.assertEqual(payload["plan"]["reply"], "done")
-        self.assertEqual([step["outcome"]["status"] for step in payload["steps"]], ["failed", "ok"])
-        completed = [event for event in gateway.runtime_runs.read_events()
-                     if event.get("event") == "runtime_turn_completed"]
-        recorded = completed[-1]["chatTurnFields"]["plan"]["task"]
+        self.assertEqual(payload["sessionId"], session_id)
+        self.assertEqual([step["status"] for step in payload["steps"]], ["failed", "executed"])
+        persisted, completed = self._material_scan_turn(payload)
+        self.assertEqual([step["outcome"]["status"] for step in persisted["steps"]], ["failed", "ok"])
+        recorded = persisted["plan"]["task"]
         scan, health = recorded["actions"]
         self.assertEqual(scan["status"], "failed")
         self.assertEqual(scan["outcome"]["status"], "failed")
@@ -3796,14 +3805,14 @@ class AgentLoopP0Tests(unittest.TestCase):
             self.assertEqual(pending["obligations"][0]["actionId"], scan["actionId"])
             self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
             self.assertEqual(payload["plan"]["businessStatus"]["message"], "material scan failed")
-            self.assertEqual(payload["plan"]["task"]["status"], "failed")
-            self.assertEqual(completed[-1]["status"], "failed")
+            self.assertEqual(payload["plan"]["task"]["status"], "tool_failed")
+            self.assertEqual(completed["status"], "failed")
         else:
             self.assertEqual(recorded["requirements"], [])
             self.assertFalse(pending)
             self.assertEqual(payload["plan"]["nextStep"], "done")
             self.assertEqual(payload["plan"]["task"]["status"], "completed")
-            self.assertEqual(completed[-1]["status"], "completed")
+            self.assertEqual(completed["status"], "completed")
 
     def test_retrying_one_failed_action_cannot_erase_another_unresolved_failure(self) -> None:
         self._use_deepseek_plan_config()
