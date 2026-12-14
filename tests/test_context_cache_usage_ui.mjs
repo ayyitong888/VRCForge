@@ -44,9 +44,8 @@ test("completed compaction immediately displays estimated occupancy until measur
   const meter = exports.ContextUsageMeter({ usage: estimated });
   assert.equal(meter.props["data-context-percent"], "20");
   assert.equal(nodes(meter).find((node) => "data-context-value" in node.props).props.strokeDasharray, "20 100");
-  assert.match(meter.props["aria-label"], /Estimated 20% used/);
-  assert.match(meter.props["aria-label"], /Used ≈400 \/ 2000 tokens/);
-  assert.match(exports.ContextUsageMeter({ usage: read(undefined, compaction, 0) }).props["aria-label"], /Used ≈400 \/ — tokens/);
+  assert.match(meter.props["aria-label"], /Context 20% · ≈400\/2000/);
+  assert.match(exports.ContextUsageMeter({ usage: read(undefined, compaction, 0) }).props["aria-label"], /Context — · ≈400\/—/);
   assert.equal(read(base).source, "provider_usage");
   assert.equal(read(base).used, 400);
   assert.equal(read(undefined, { ...compaction, status: "failed" }).source, "unavailable");
@@ -68,7 +67,7 @@ test("known capacity remains visible when the provider omits usage", () => {
   assert.equal(usage.limitKnown, true);
   assert.equal(usage.exact, false);
   const meter = exports.ContextUsageMeter({ usage });
-  assert.match(meter.props["aria-label"], /No usage data yet\nUsed — \/ 2000 tokens/);
+  assert.match(meter.props["aria-label"], /Context — · —\/2000/);
   assert.equal(meter.props["data-context-percent"], "unknown");
   assert.equal(nodes(meter).some((node) => "data-context-value" in node.props), false);
 });
@@ -88,9 +87,8 @@ test("complete cache uses cumulative input while the tooltip shows current occup
   assert.equal(meter.props["data-context-percent"], "20");
   assert.equal(nodes(meter).find((node) => "data-context-value" in node.props).props.strokeDasharray, "20 100");
   assert.deepEqual(meter.props["aria-label"].split("\n"), [
-    "20% used",
-    "Used 400 / 2000 tokens",
-    "Cache hit rate (all requests): 25%",
+    "Context 20% · 400/2000",
+    "Overall cache hit rate: 25%",
   ]);
   assert.equal(meter.props.title, undefined, "custom hover must not also request a native tooltip");
 });
@@ -123,20 +121,19 @@ test("a compacted live window uses its host budget and does not reuse earlier oc
   const meter = exports.ContextUsageMeter({ usage: active });
   assert.equal(meter.props["data-context-percent"], "unknown");
   assert.deepEqual(meter.props["aria-label"].split("\n"), [
-    "unknown limit",
-    "Used 200 / — tokens",
+    "Context — · 200/—",
     "Cache hit rate: unknown",
   ]);
   const known = view({ ...snapshot, snapshotSequence: 5, workBudgetTokens: undefined, contextLimit: 1000,
     lastUsageExact: true, lastInputTokens: 200 });
   assert.equal(known.ratio, 0.2);
-  assert.match(exports.ContextUsageMeter({ usage: { ...known, previousTurn: true } }).props["aria-label"], /20% used \(Previous turn\)/);
+  assert.match(exports.ContextUsageMeter({ usage: { ...known, previousTurn: true } }).props["aria-label"], /Last turn 20% · 200\/1000/);
 });
 
 test("explicit zero is a valid rate", () => {
   const { usage, meter } = render({ cacheReadTokens: 0 });
   assert.equal(usage.cacheHitRatio, 0);
-  assert.match(meter.props["aria-label"], /Cache hit rate \(all requests\): 0%/);
+  assert.match(meter.props["aria-label"], /Overall cache hit rate: 0%/);
 });
 
 test("steady cache badge uses weighted session stats and exposes partial coverage", () => {
@@ -152,12 +149,12 @@ test("steady cache badge uses weighted session stats and exposes partial coverag
   const meter = exports.ContextUsageMeter({ usage, developerOptionsEnabled: true });
   assert.equal(meter.props["data-cache-hit-percent"], "90");
   assert.equal(nodes(meter).find((node) => "data-cache-hit-badge" in node.props).props.children, "90%");
-  assert.match(meter.props["aria-label"], /Cache hit rate \(steady\): 90%/);
-  assert.match(meter.props["aria-label"], /4 of 5/);
-  assert.match(meter.props["aria-label"], /Request 1 cache hit: 50%/);
-  assert.match(meter.props["aria-label"], /Request 2 cache hit: unknown/);
+  assert.deepEqual(meter.props["aria-label"].split("\n"), [
+    "Context 20% · 400/2000",
+    "Steady cache hit: 90% (4/5)",
+  ]);
   const plain = exports.ContextUsageMeter({ usage, developerOptionsEnabled: false });
-  assert.doesNotMatch(plain.props["aria-label"], /Request 1/);
+  assert.equal(plain.props["data-app-tooltip"], "Overall cache hit rate: 25%");
   assert.equal(nodes(plain).some((node) => "data-cache-hit-badge" in node.props), false);
 });
 
@@ -174,13 +171,15 @@ test("cache statistics preserve real zero and unknown values without manufacturi
     steady: { inputTokens: 0, cacheReadTokens: 0, requestCount: 2, coveredRequestCount: 0 },
     recent: { inputTokens: 0, cacheReadTokens: 0, requestCount: 0, coveredRequestCount: 0 }, requests: [],
   } }, "fixture", "fixture", undefined, t, 2000);
-  assert.equal(exports.ContextUsageMeter({ usage: missing, developerOptionsEnabled: true }).props["data-cache-hit-percent"], "unknown");
+  const missingMeter = exports.ContextUsageMeter({ usage: missing, developerOptionsEnabled: true });
+  assert.equal(missingMeter.props["data-cache-hit-percent"], "unknown");
+  assert.equal(missingMeter.props["data-app-tooltip"], "Cache hit rate (steady): incomplete data");
 });
 
 test("cache rate preserves up to two decimal places", () => {
   for (const [cacheReadTokens, percent] of [[448, "4.48"], [9448, "94.48"], [450, "4.5"]]) {
     const { meter } = render({ inputTokens: 10000, cacheReadTokens });
-    assert.ok(meter.props["aria-label"].includes(`Cache hit rate (all requests): ${percent}%`));
+    assert.ok(meter.props["aria-label"].includes(`Overall cache hit rate: ${percent}%`));
   }
 });
 
@@ -203,7 +202,7 @@ test("partial, mismatched, malformed, and zero denominator data never show a rat
     const { usage, meter } = render(changes);
     assert.equal(usage.cacheHitRatio, undefined, JSON.stringify(changes));
     assert.match(meter.props["aria-label"], /Cache hit rate: incomplete data/);
-    assert.doesNotMatch(meter.props["aria-label"], /Cache hit rate \(all requests\): .*%/);
+    assert.doesNotMatch(meter.props["aria-label"], /Overall cache hit rate: .*%/);
   }
 });
 
@@ -212,7 +211,7 @@ test("component rejects invalid ratios in cached sessions", () => {
     const { usage } = render();
     const meter = exports.ContextUsageMeter({ usage: { ...usage, cached: true, cacheHitRatio: ratio } });
     assert.match(meter.props["aria-label"], /incomplete data/);
-    assert.doesNotMatch(meter.props["aria-label"], /Cache hit rate \(all requests\): .*%/);
+    assert.doesNotMatch(meter.props["aria-label"], /Overall cache hit rate: .*%/);
   }
 });
 
@@ -221,8 +220,7 @@ test("all supported locales explain cache rate and unavailable states", () => {
     const chat = JSON.parse(readFileSync(`src/locales/${locale}.json`, "utf8")).chat;
     assert.match(chat.contextCacheHitRate, /\{\{percent\}\}/);
     assert.match(chat.contextCacheSteadyHitRate, /\{\{percent\}\}/);
-    assert.ok(chat.contextCacheRecentHitRate);
-    assert.ok(chat.contextCacheRequestRate);
+    assert.ok(chat.contextCacheSteadyHitRatePartial);
     assert.ok(chat.contextCacheHitRateIncomplete);
     assert.ok(chat.contextCacheHitRateUnknown);
   }

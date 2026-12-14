@@ -21,7 +21,9 @@ VRCForge は、Booth などでアバターや衣装を選ぶクリエイター�
 
 > Unity / VRChat Avatar プロジェクトを書き換える機能を使う前に、必ずバックアップしてください。
 
-[最新の安定版をダウンロード](https://github.com/ayyitong888/VRCForge/releases/latest) · [このソースの更新内容（v1.11.1）](docs/RELEASE_NOTES_1.11.1.md)
+[最新の安定版をダウンロード](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.0) · [更新内容（v1.12.0）](docs/RELEASE_NOTES_1.12.0.md)
+
+以前の安定版からアップグレードする場合は、App と Unity プラグインの両方を更新してください。
 
 ## ダウンロード：App と Unity プラグインの両方が必要
 

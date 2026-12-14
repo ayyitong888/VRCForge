@@ -307,6 +307,50 @@ class NativeHistoryPersistenceError(OSError):
     """A local durable-history failure, never a Provider transport failure."""
 
 
+def native_window_fields(snapshot: Mapping) -> dict:
+    normalized = {}
+    if "compactionPressureLimit" in snapshot:
+        limit = snapshot["compactionPressureLimit"]
+        if type(limit) is not int or limit < 0:
+            raise ValueError("Native compaction pressure window is invalid")
+        normalized["compactionPressureLimit"] = limit
+    epoch = snapshot.get("compactionEpoch", 0)
+    if type(epoch) is not int or epoch < 0:
+        raise ValueError("Native compaction epoch is invalid")
+    if epoch:
+        normalized["compactionEpoch"] = epoch
+    if measurement := native_input_measurement(snapshot):
+        normalized["inputMeasurement"] = measurement.copy()
+    return normalized
+
+
+def record_native_input(snapshot: dict, guard: Mapping | None) -> None:
+    """Keep just the latest measured request alongside its admitted assistant message."""
+    if not guard or not guard.get("observedInputTokens") or not guard.get("providerRoute"):
+        return
+    snapshot["inputMeasurement"] = {
+        "binding": snapshot["binding"], "compactionEpoch": snapshot.get("compactionEpoch", 0),
+        "historyLength": len(snapshot["messages"]),
+        **{key: guard[key] for key in (
+            "sessionId", "providerRoute", "observedProvider", "observedModel", "contextLimit",
+            "observedInputTokens", "requestTokens", "visualBlockTokens", "messageCount",
+        )},
+    }
+
+
+def native_input_measurement(snapshot: Mapping) -> dict | None:
+    measurement = snapshot.get("inputMeasurement")
+    if not isinstance(measurement, dict):
+        return None
+    length = measurement.get("historyLength")
+    if (measurement.get("binding") != snapshot["binding"]
+            or measurement.get("compactionEpoch") != snapshot.get("compactionEpoch", 0)
+            or type(length) is not int or not 0 < length <= len(snapshot["messages"])
+            or snapshot["messages"][length - 1].get("role") != "assistant"):
+        return None
+    return measurement
+
+
 def recovery_identity(entry: Mapping[str, Any]) -> tuple[str, str, str]:
     """Return the stable logical identity of one compaction recovery."""
     return (entry["sourceDigest"], entry["summaryDigest"], entry["summarySource"])

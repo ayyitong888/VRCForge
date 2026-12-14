@@ -729,6 +729,9 @@ def test_skip_older_question_during_newer_native_request(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize("resolution", ["uncertain", "pass", "fail"])
 def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolution):
+    from dataclasses import replace
+    from tests.test_native_context_guard import _Turn
+
     session_id = "native-continuation-session"
     gateway, model = _write_gateway(tmp_path, [
         call("question-1", "vrcforge_ask_user", {
@@ -739,6 +742,12 @@ def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolu
         }),
         {"role": "assistant", "content": "Starting the new request."},
     ], [])
+    gateway.turns.runtime_planner.turn_scope.binding = _Turn(PlannerTurnMetadata(
+        native_binding="fixture-provider-model-route", provider="fixture", model="vision",
+        provider_route="b" * 64, verified_context_limit=272_000,
+    ))
+    plan_native = model.plan_native
+    model.plan_native = lambda request: replace(plan_native(request), usage={"exact": True, "inputTokens": 1200})
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     original = _run(gateway, tmp_path)
     assert original["plan"]["nextStep"] == "needs_user_action"
@@ -747,7 +756,8 @@ def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolu
     assert gateway.continuations.get_runtime_session(session_id, client_turn_id=origin)["status"] == "completed"
 
     completed = threading.Event()
-    gateway.turns._runtime_turn_completed = lambda _result: completed.set()
+    resumed = []
+    gateway.turns._runtime_turn_completed = lambda result: (resumed.append(result), completed.set())
     answer = gateway.questions.answer(question["questionId"], {
         "sessionId": session_id, "selectedOptionId": resolution,
     })
@@ -759,6 +769,9 @@ def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolu
     assert not gateway.turns.steering.list_runtime_followups(session_id=session_id)
     assert len(model.requests) == 2
     assert {"role": "user", "content": resolution.title()} in model.requests[-1]["messages"]
+    usage = resumed[0]["contextUsage"]
+    assert usage["nativeContextGuard"]["calibrationSource"] == "provider_receipt_delta"
+    assert usage["requestCount"] == 1
     results = [message for message in model.requests[-1]["messages"] if message.get("tool_call_id") == "question-1"]
     assert len(results) == 1
     assert json.loads(results[0]["content"])["status"] == "answered"

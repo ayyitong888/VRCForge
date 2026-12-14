@@ -82,7 +82,7 @@ export type CompactAgentHistoryResponse = AgentHistoryCompactionDetails & {
   contextLimit?: number;
   triggerTokens?: number;
   targetAfterTokens?: number;
-  status?: "no_content";
+  status?: "no_content" | "below_threshold";
   ok: boolean;
   provider?: string;
   model?: string;

@@ -68,6 +68,8 @@ export type ContextModelInfo = {
 
 export type ContextInputUsage = {
   exact?: boolean;
+  lastUsageExact?: boolean;
+  requestCount?: number;
   provider?: string;
   model?: string;
   peakInputTokens?: number;
@@ -401,21 +403,18 @@ export function resolveContextLimit(
 export function resolveContextInputTokens(
   usage?: ContextInputUsage,
 ): { tokens: number; source: ContextInputTokenSource } | undefined {
-  if (!usage || usage.exact !== true) {
+  if (!usage || (usage.lastUsageExact ?? usage.exact) !== true) {
     return undefined;
   }
-  const candidates: Array<[ContextInputTokenSource, unknown]> = [
-    ["peak", usage.peakInputTokens],
-    ["last", usage.lastInputTokens],
-    ["legacy", usage.inputTokens],
-  ];
-  for (const [source, value] of candidates) {
-    const tokens = nonNegativeNumber(value);
-    if (tokens !== undefined) {
-      return { tokens, source };
-    }
-  }
-  return undefined;
+  const last = nonNegativeNumber(usage.lastInputTokens);
+  if (last !== undefined) return { tokens: last, source: "last" };
+  // Older single-request receipts did not report a separate last input.
+  if (usage.lastUsageExact !== undefined || usage.cumulativeInputTokens !== undefined
+    || (usage.requestCount !== undefined && usage.requestCount !== 1)) return undefined;
+  const peak = nonNegativeNumber(usage.peakInputTokens);
+  if (peak !== undefined) return { tokens: peak, source: "peak" };
+  const tokens = nonNegativeNumber(usage.inputTokens);
+  return tokens === undefined ? undefined : { tokens, source: "legacy" };
 }
 
 export function resolveContextCompactionPolicy(

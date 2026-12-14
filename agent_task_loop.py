@@ -44,7 +44,7 @@ from os.path import normcase, normpath
 from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
-from backend.agent import import_receipts
+from backend.agent import import_receipts, scene_save_receipts
 from backend.agent.shell_receipts import is_shell_process_observation, pending_shell_approvals, shell_not_executed
 from backend.skills.scope import tool_block_reason
 from checkpoint_unity_evidence import restore_failure_replan
@@ -733,6 +733,8 @@ def _bounded_action(value: Mapping[str, Any]) -> dict[str, Any] | None:
     }
     if isinstance(value.get("target"), Mapping) and value["target"]:
         result["target"] = copy.deepcopy(dict(value["target"]))
+    if isinstance(value.get("pendingSceneSave"), Mapping):
+        result["pendingSceneSave"] = copy.deepcopy(value["pendingSceneSave"])
     superseded_by = _bounded_text(value.get("supersededBy"), 80)
     if status == "superseded" and superseded_by:
         result["supersededBy"] = superseded_by
@@ -1934,6 +1936,9 @@ class AgentTaskLoop:
         if current is not None:
             if current["tool"] in {import_receipts.IMPORT, import_receipts.REFRESH}:
                 import_receipts.observe_import(self._actions.values(), current, _mapping_views(execution))
+            if current["tool"] == scene_save_receipts.TOOL:
+                corrected = scene_save_receipts.observe(self._actions.values(), current, _mapping_views(execution))
+                self._supersede(corrected, current["actionId"])
             self._actions[current["actionId"]] = current
             self._bind_opened_core_process(current)
             if (
@@ -2378,13 +2383,11 @@ class AgentTaskLoop:
             elif reader_target is not None or isinstance(page.get("nextRequest"), Mapping):
                 page["sourceKey"] = f"page:{action_id}"
         corrected_ids = []
-        if lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
-            for previous_id in correction_candidates:
-                self._actions[previous_id].update(status="superseded", supersededBy=action_id)
-                corrected_ids.append(previous_id)
-                for requirement in self._requirements.values():
-                    if requirement.get("actionId") == previous_id:
-                        requirement["actionId"] = action_id
+        if tool == scene_save_receipts.TOOL and kind == "write":
+            corrected_ids = scene_save_receipts.observe(self._actions.values(), record, _mapping_views(raw_result))
+        elif lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
+            corrected_ids = correction_candidates
+        self._supersede(corrected_ids, action_id)
         if tool == "vrcforge_capture_multi_screenshot" and lifecycle == "completed":
             self._remember_managed_visual_capture(action_id)
         result = dict(record)
@@ -2393,6 +2396,13 @@ class AgentTaskLoop:
         if corrected_ids:
             result["correctedActionIds"] = corrected_ids
         return result
+
+    def _supersede(self, corrected_ids, action_id):
+        for previous_id in corrected_ids:
+            self._actions[previous_id].update(status="superseded", supersededBy=action_id)
+            for requirement in self._requirements.values():
+                if requirement.get("actionId") == previous_id:
+                    requirement["actionId"] = action_id
 
     def _bind_opened_core_process(self, action):
         binding = action["outcome"].get("coreActionBinding") or {}

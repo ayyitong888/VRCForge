@@ -14,7 +14,7 @@ from backend.context import native as native_context
 from backend.tools import contracts as tool_contracts
 from context_compaction import MODEL_HANDOFF_PREFIX
 from backend.tasks.todo_gates import mark_pointer_stale_on_compaction
-from backend.sessions.history_format import normalize_compaction_recovery
+from backend.sessions.history_format import native_input_measurement, normalize_compaction_recovery
 from agent_handoff_folding import handoff_character_budget, restore_working_handoff
 from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
 from agent_native_handoff_blocks import (
@@ -110,8 +110,10 @@ class NativeBudget:
         else:
             view_snapshot = None
         session_id = native_turn.session_id
+        prior_measurement = (native_input_measurement(expected_snapshot) if expected_snapshot is not None
+                             else getattr(native_turn, "input_measurement", None))
         guard = context_budget.native_context_guard(self.current_turn_metadata, self.work_context_budget, request, context_usage=context_usage, handoff_snapshot=view_snapshot,
-                                         session_id=session_id,
+                                         session_id=session_id, prior_measurement=None if force else prior_measurement,
                                          resume_read_projection=resume_read_projection, related_context=related_context)
         forced = force or rejected_input_tokens is not None
         if (not forced and

@@ -363,12 +363,13 @@ try {
       assert.ok(top > 0);
       const y = (await tail.boundingBox()).y;
       await choice.click();
-      const receipt = round.locator("[data-question-answer-compact]");
+      const receipt = round.locator("[data-question-answer]");
       await receipt.waitFor();
       await expanded();
       assert.equal(await scroller.evaluate(el => el.scrollTop), top);
       assert.ok(Math.abs((await receipt.boundingBox()).y - y) <= 1);
-      assert.equal(await receipt.evaluate(el => el.open), false);
+      assert.equal(await receipt.locator("[data-user-message-bubble] [data-question-answer-value]").innerText(), "Side view");
+      assert.equal(await receipt.locator("[data-question-answer-question]").innerText(), question.question);
       assert.match(await receipt.innerText(), /Side view/);
       const next = { id: "next", type: "streaming", sessionId: chat.sessionId, clientTurnId: "next",
         parentTurnId: origin.turnId, createdAt: at(1000), phase: "waiting_for_model", text: "Reviewing the selected view." };

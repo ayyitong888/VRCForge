@@ -796,10 +796,9 @@ export function ContextUsageMeter({ usage, className = "", developerOptionsEnabl
   const progress = knownRatio ? Math.min(1, Math.max(0, usage.ratio)) * 100 : 0;
   const percent = Math.round(progress);
   const usageTone = !knownRatio ? "unknown" : percent >= 90 ? "high" : percent >= 60 ? "medium" : "low";
-  const percentLabel = knownRatio
-    ? i18n.t(estimated ? "chat.contextMeterEstimatedPercent" : "chat.contextMeterPercentUsed", { percent })
-    : i18n.t(hasUsage ? "chat.contextLimitUnknown" : "chat.contextMeterNoUsageYet");
-  const tokenDetail = i18n.t("chat.contextMeterTokenDetail", {
+  const contextLabel = i18n.t("chat.contextMeterTokenDetail", {
+    title: i18n.t(usage?.previousTurn ? "chat.contextMeterPreviousTurn" : "chat.contextMeterTitle"),
+    percent: knownRatio ? `${percent}%` : "—",
     used: hasUsage ? `${estimated ? "≈" : ""}${formatCount(usage.used)}` : "—",
     limit: usage?.limitKnown ? formatCount(usage.limit) : "—",
   });
@@ -820,9 +819,7 @@ export function ContextUsageMeter({ usage, className = "", developerOptionsEnabl
     return { ratio: window.cacheReadTokens / window.inputTokens, covered: window.coveredRequestCount, requests: window.requestCount };
   };
   const steadyCache = cacheWindowRate(cacheStats?.steady);
-  const recentCache = cacheWindowRate(cacheStats?.recent);
   const formatCachePercent = (ratio: number) => Number((ratio * 100).toFixed(2));
-  const cacheRequests = Array.isArray(cacheStats?.requests) ? cacheStats.requests : [];
   const steadyLabel = steadyCache
     ? steadyCache.covered === steadyCache.requests
       ? i18n.t("chat.contextCacheSteadyHitRate", { percent: formatCachePercent(steadyCache.ratio) })
@@ -831,50 +828,14 @@ export function ContextUsageMeter({ usage, className = "", developerOptionsEnabl
       })
     : i18n.t(cacheStats ? "chat.contextCacheSteadyHitRateIncomplete" : "chat.contextCacheSteadyHitRateUnknown");
   const steadyPercent = steadyCache ? `${formatCachePercent(steadyCache.ratio)}%` : "—";
-  const requestDetails = cacheStats ? (() => {
-    const known = cacheRequests.filter((request) => Number.isFinite(request.inputTokens) && request.inputTokens !== null
-      && request.inputTokens > 0 && Number.isFinite(request.cacheReadTokens) && request.cacheReadTokens !== null
-      && request.cacheReadTokens >= 0 && request.cacheReadTokens <= request.inputTokens);
-    const inputTokens = known.reduce((total, request) => total + request.inputTokens!, 0);
-    const cacheReadTokens = known.reduce((total, request) => total + request.cacheReadTokens!, 0);
-    const currentRate = inputTokens > 0 ? cacheReadTokens / inputTokens : undefined;
-    const currentTurn = currentRate === undefined
-      ? i18n.t("chat.contextCacheCurrentTurnUnknown")
-      : i18n.t("chat.contextCacheCurrentTurnRate", {
-        percent: formatCachePercent(currentRate), covered: known.length, requests: cacheRequests.length,
-      });
-    const recentLabel = recentCache
-      ? recentCache.covered === recentCache.requests
-        ? i18n.t("chat.contextCacheRecentHitRate", { percent: formatCachePercent(recentCache.ratio) })
-        : i18n.t("chat.contextCacheRecentHitRatePartial", {
-          percent: formatCachePercent(recentCache.ratio), covered: recentCache.covered, requests: recentCache.requests,
-        })
-      : i18n.t("chat.contextCacheRecentHitRateUnknown");
-    const rows = cacheRequests.map((request) => {
-      const valid = Number.isFinite(request.inputTokens) && request.inputTokens !== null && request.inputTokens > 0
-        && Number.isFinite(request.cacheReadTokens) && request.cacheReadTokens !== null
-        && request.cacheReadTokens >= 0 && request.cacheReadTokens <= request.inputTokens;
-      return i18n.t("chat.contextCacheRequestRate", {
-        ordinal: Number.isInteger(request.ordinal) ? request.ordinal : "?",
-        percent: valid ? `${formatCachePercent(request.cacheReadTokens! / request.inputTokens!)}%` : i18n.t("chat.contextCacheUnknownValue"),
-      });
-    });
-    return [recentLabel, currentTurn, ...rows];
-  })() : [];
-  const accessibleLabel = [
-    usage?.previousTurn ? `${percentLabel} (${i18n.t("chat.contextMeterPreviousTurn")})` : percentLabel,
-    tokenDetail,
-    cacheDetail,
-    ...(cacheStats ? [steadyLabel] : []),
-    ...requestDetails,
-  ].join("\n");
+  const cacheLabel = developerOptionsEnabled ? steadyLabel : cacheDetail;
   return (
     <div
       className={cn("flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
       tabIndex={0}
-      aria-label={accessibleLabel}
-      data-app-tooltip={accessibleLabel}
-      data-app-tooltip-heading={i18n.t("chat.contextMeterTitle")}
+      aria-label={`${contextLabel}\n${cacheLabel}`}
+      data-app-tooltip={cacheLabel}
+      data-app-tooltip-heading={contextLabel}
       data-context-meter="true"
       data-context-percent={knownRatio ? String(percent) : "unknown"}
       data-cache-hit-percent={steadyCache ? String(formatCachePercent(steadyCache.ratio)) : "unknown"}

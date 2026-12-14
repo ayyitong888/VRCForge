@@ -150,7 +150,7 @@ test("unknown windows and missing exact occupancy never auto-trigger", () => {
   });
 });
 
-test("provider metadata resolves a real limit and occupancy prefers peak then last then legacy", () => {
+test("occupancy follows the most recent measured input even after an earlier peak", () => {
   assert.deepEqual(policy.resolveContextLimit({ maxInputTokens: 64000 }), {
     limit: 64000,
     known: true,
@@ -161,8 +161,9 @@ test("provider metadata resolves a real limit and occupancy prefers peak then la
     usage: { exact: true, peakInputTokens: 860, lastInputTokens: 400, inputTokens: 999 },
     contextLimit: knownWindow(),
   });
-  assert.equal(peak.inputTokenSource, "peak");
-  assert.equal(peak.observedInputTokens, 860);
+  assert.equal(peak.inputTokenSource, "last");
+  assert.equal(peak.observedInputTokens, 400);
+  assert.equal(peak.shouldCompact, false);
 
   const last = policy.evaluateCompactionBudget({
     usage: { exact: true, lastInputTokens: 860, inputTokens: 999 },
@@ -176,6 +177,20 @@ test("provider metadata resolves a real limit and occupancy prefers peak then la
     contextLimit: knownWindow(),
   });
   assert.equal(legacy.inputTokenSource, "legacy");
+});
+
+test("a partially measured turn can use its precise last request, never the accumulated bill", () => {
+  const usage = { exact: false, requestCount: 3, cumulativeInputTokens: 2700, inputTokens: 2700,
+    peakInputTokens: 970, lastUsageExact: true, lastInputTokens: 400 };
+  assert.deepEqual(policy.resolveContextInputTokens(usage), { tokens: 400, source: "last" });
+  for (const missing of [
+    { ...usage, exact: true, lastUsageExact: false },
+    { ...usage, exact: true, lastInputTokens: undefined },
+    { exact: true, requestCount: 3, inputTokens: 2700 },
+    { exact: true, inputTokens: 2700, cumulativeInputTokens: 2700 },
+  ]) {
+    assert.equal(policy.resolveContextInputTokens(missing), undefined);
+  }
 });
 
 test("a user context setting takes precedence over the provider window", () => {

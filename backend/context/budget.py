@@ -72,6 +72,7 @@ def native_context_guard(
     request: Mapping[str, object],
     *,
     context_usage: Mapping[str, object] | None = None,
+    prior_measurement: Mapping[str, object] | None = None,
     handoff_snapshot: dict[str, Any] | None = None,
     resume_read_projection: Callable[..., dict[str, Any]] | None = None,
     related_context: Mapping[str, Any] | None = None,
@@ -103,6 +104,13 @@ def native_context_guard(
     previous_prompt_tokens = usage_int(usage.get("lastPromptEstimatedTokens"))
     usage_exact = bool(usage.get("lastUsageExact", usage.get("exact")))
     prior_guard = ensure_dict(usage.get("nativeContextGuard"))
+    # A saved receipt calibrates the next request only. It is never a usage accumulator.
+    restored = not prior_guard and bool(prior_measurement)
+    if restored:
+        prior_guard = prior_measurement
+        last_input_tokens = usage_int(prior_guard.get("observedInputTokens"))
+        previous_prompt_tokens = usage_int(prior_guard.get("requestTokens"))
+        usage_exact = bool(last_input_tokens and previous_prompt_tokens and prior_guard.get("providerRoute"))
     current_session = str(session_id or "").strip()
     prior_session = str(prior_guard.get("sessionId") or "").strip()
     changed_session = bool(current_session or prior_session) and current_session != prior_session
@@ -114,7 +122,7 @@ def native_context_guard(
     )
     provider_overhead = (
         max(0, last_input_tokens - previous_prompt_tokens)
-        if usage_exact and not changed_route and not changed_session
+        if not restored and usage_exact and not changed_route and not changed_session
         and last_input_tokens is not None and previous_prompt_tokens is not None
         else 0
     )
@@ -160,7 +168,7 @@ def native_context_guard(
         "workBudgetTokens": trigger_tokens if context_limit is None else None,
         "triggerTokens": trigger_tokens,
         "hardLimitTokens": hard_limit_tokens,
-        "usageExact": usage_exact and last_input_tokens is not None and previous_prompt_tokens is not None,
+        "usageExact": bool(same_scope) if restored else usage_exact and last_input_tokens is not None and previous_prompt_tokens is not None,
         "providerOverheadTokens": provider_overhead,
         "requestTokens": request_tokens,
         "effectiveRequestTokens": effective_request_tokens,

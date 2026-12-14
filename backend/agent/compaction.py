@@ -179,6 +179,8 @@ class NativeCompaction(native.NativeBudget):
                 selected=tools,
             ),
         )
+        if turn.compaction is None and trigger == "auto":
+            return {"ok": True, "status": "below_threshold", "summary": ""}
         audit = dict(turn.compaction or {})
         if audit.get("applied") is not True:
             return {"ok": False, "summary": "", **audit,

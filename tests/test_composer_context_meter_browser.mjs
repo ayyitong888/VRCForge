@@ -77,15 +77,13 @@ try {
   assert.equal(await meter.locator("[data-cache-hit-badge]").count(), 0);
   assert.equal(await meter.getAttribute("data-context-percent"), "49");
   assert.equal(await meter.locator("[data-context-value]").getAttribute("stroke-dasharray"), "49 100");
-  assert.match(await meter.getAttribute("aria-label"), /49% used/);
+  assert.match(await meter.getAttribute("aria-label"), /Context 49%/);
   await meter.hover();
-  const popup = page.getByRole("tooltip").filter({ hasText: "Context window" });
+  const popup = page.getByRole("tooltip").filter({ hasText: "Context 49%" });
   await popup.waitFor();
   assert.deepEqual((await popup.innerText()).split("\n"), [
-    "Context window",
-    "49% used",
-    "Used 133,280 / 272,000 tokens",
-    "Cache hit rate (all requests): 97.59%",
+    "Context 49% · 133,280/272,000",
+    "Overall cache hit rate: 97.59%",
   ]);
 
   await click("developer options");
@@ -93,15 +91,14 @@ try {
   assert.equal(await meter.getAttribute("data-cache-hit-percent"), "88.8");
   await meter.hover();
   await popup.waitFor();
-  assert.ok((await popup.innerText()).includes("Cache hit rate (steady): 88.8%"));
-  assert.match(await popup.innerText(), /Recent window: 50% \(reported for 3 of 4 requests\)/);
-  assert.match(await popup.innerText(), /This turn: 80% \(1 of 2 requests reported\)/);
-  assert.match(await popup.innerText(), /Request 9 cache hit: 80%/);
-  assert.match(await popup.innerText(), /Request 10 cache hit: unknown/);
+  assert.deepEqual((await popup.innerText()).split("\n"), [
+    "Context 49% · 133,280/272,000",
+    "Cache hit rate (steady): 88.8%",
+  ]);
   await click("regular options");
   await meter.hover();
   await popup.waitFor();
-  assert.doesNotMatch(await popup.innerText(), /Request 9/);
+  assert.equal(await popup.innerText(), "Context 49% · 133,280/272,000\nOverall cache hit rate: 97.59%");
   await click("developer options");
 
   await click("question mode");

@@ -658,7 +658,7 @@ try {
       if (!attempt) {
         await waiting.locator("input").fill("Applied manually");
         await waiting.locator("input").press("Enter");
-        await actionPage.locator("[data-question-answer-compact]").waitFor();
+        await actionPage.locator("[data-question-answer]").waitFor();
         assert.deepEqual(await actionPage.evaluate(() => window.answerCalls), [{ id: "action-q", option: "custom", value: "Applied manually" }]);
         assert.equal(await paused.count(), 0);
         assert.equal(await expanded(), "true");
@@ -674,7 +674,7 @@ try {
   assert.deepEqual(await actionPage.evaluate(() => window.answerCalls), [actionReplay.expectedAnswer]);
   assert.equal(await waiting.count(), 0, "the answered action stops waiting");
   if (!actionWaitReplay) {
-    const compact = actionPage.locator("[data-question-answer-compact]");
+    const compact = actionPage.locator("[data-question-answer]");
     assert.equal(await paused.count(), 0);
     assert.equal(await expanded(), "true");
     assert.ok(Math.abs((await compact.boundingBox()).y - actionY) < 2);

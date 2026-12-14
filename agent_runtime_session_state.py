@@ -22,7 +22,7 @@ from agent_native_handoff_blocks import (
     refresh_handoff_transactions, user_handoff_references,
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding
-from backend.sessions.history_format import merge_native_recoveries, recovery_identity
+from backend.sessions.history_format import merge_native_recoveries, native_window_fields, record_native_input, recovery_identity
 from backend.sessions.turn_signals import ProviderRequestScope, RuntimeTurnControl, RuntimeTurnSignals
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
 from agent_renderer_correction_history import retained_renderer_corrections
@@ -1099,7 +1099,7 @@ class AgentRuntimeSessionState:
         required = {"binding", "turnId", "messages", "activeTurnStart"}
         if not isinstance(snapshot, dict) or not required <= set(snapshot) or set(snapshot) - required - {
             "toolOrder", "compactionRecovery", "compactionPressureLimit", "handoffMessageSources", "toolBlockIds", "bindingToolDefinition",
-            "compactionRecoveryIndex", "compactionEpoch",
+            "compactionRecoveryIndex", "compactionEpoch", "inputMeasurement",
             "humanUserMessageIndices", "activeDispatchCallId", "activeParallelReadIds", "adoptedSubAgentTaskIds", "relayInputIds",
             "handoffArchive", "handoffLastReplyId", "handoffLastReplyIndex",
         }:
@@ -1232,6 +1232,7 @@ class AgentRuntimeSessionState:
             "binding": snapshot["binding"],
             "turnId": snapshot["turnId"],
             "messages": normalized_messages,
+            **native_window_fields(snapshot),
             "activeTurnStart": active_turn_start,
         }
         if "humanUserMessageIndices" in snapshot:
@@ -1255,16 +1256,6 @@ class AgentRuntimeSessionState:
             normalized["toolBlockIds"] = list(snapshot["toolBlockIds"])
         if "adoptedSubAgentTaskIds" in snapshot:
             normalized["adoptedSubAgentTaskIds"] = list(snapshot["adoptedSubAgentTaskIds"])
-        if "compactionPressureLimit" in snapshot:
-            limit = snapshot["compactionPressureLimit"]
-            if type(limit) is not int or limit < 0:
-                raise ValueError("Native compaction pressure window is invalid")
-            normalized["compactionPressureLimit"] = limit
-        epoch = snapshot.get("compactionEpoch", 0)
-        if type(epoch) is not int or epoch < 0:
-            raise ValueError("Native compaction epoch is invalid")
-        if epoch:
-            normalized["compactionEpoch"] = epoch
         if "compactionRecovery" in snapshot:
             normalized["compactionRecovery"] = merge_native_recoveries([], snapshot["compactionRecovery"])
         if "compactionRecoveryIndex" in snapshot:
@@ -1416,6 +1407,7 @@ class AgentRuntimeSessionState:
                                 segment[index] = _historical_native_user(originals[0])
                     if missing_prefix:
                         candidate["messages"][0:0] = missing_prefix
+                        candidate.pop("inputMeasurement", None)
                     offset = len(missing_prefix)
                     if "handoffLastReplyIndex" in candidate:
                         candidate["handoffLastReplyIndex"] += offset
@@ -2096,7 +2088,8 @@ class AgentRuntimeSessionState:
             normalized = self._validate_owned_native_snapshot(candidate, binding=binding)
             self._save_native(session_id, normalized)
 
-    def append_native_assistant(self, session_id: str, *, binding: str, message: dict[str, Any]) -> None:
+    def append_native_assistant(self, session_id: str, *, binding: str, message: dict[str, Any],
+                                input_guard: Mapping | None = None) -> None:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
         normalized = self._validate_native_assistant(message)
@@ -2111,6 +2104,7 @@ class AgentRuntimeSessionState:
                 raise ValueError("native call id is duplicate")
             candidate = copy.deepcopy(snapshot)
             candidate["messages"].append(normalized)
+            record_native_input(candidate, input_guard)
             self._native_size_ok(candidate)
             self._save_native(session_id, candidate)
 

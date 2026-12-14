@@ -48,12 +48,13 @@ function inOrder(html, words) {
   assert.ok(offsets.every((position, i) => position >= 0 && (!i || position > offsets[i-1])),
     "expected the question, answer and agent events in author order, got positions " + offsets);
 }
-function assertSingleVisualOwnerAnswer(html, prompt = "Which color?", value = "Blue") {
+function assertSingleVisualOwnerAnswer(html, prompt = "Which color?", value = "Blue", hasOriginal = true) {
   assert.equal(html.split("data-question-answer-value=").length - 1, 1, "one user answer");
   assert.equal(html.split("data-question-answer-anchor=").length - 1, 1, "one lightweight anchor inside the answer bubble");
-  assert.equal(html.split("data-question-answer-quote=").length - 1, 0, "no full quoted prompt duplicated inside the answer bubble");
-  assert.equal(html.split(prompt).length - 1, 1, "prompt appears strictly once across turn + answer");
-  inOrder(html, [prompt, "data-question-answer-anchor=", "data-question-answer-value=", value]);
+  const [work, reply] = html.split("data-question-answer-anchor=");
+  assert.equal(work.split(prompt).length - 1, hasOriginal ? 1 : 0, "only a known question can occupy a separate place in the timeline");
+  assert.equal(reply.split("data-question-answer-value=")[0].split(prompt).length - 1, 1, "one quote precedes the reply");
+  inOrder(html, ["data-question-answer-anchor=", "data-question-answer-value=", value]);
 }
 for (const item of [owner, {type:"streaming",id:"live",sessionId:"session",clientTurnId:"exact-owner",turnId:"owner-turn",text:"",timeline}]) {
   const html = render([answer,item],[question]);
@@ -102,7 +103,7 @@ const truncatedClientAnswer = {
   originClientTurnId: "exact-own",
   originTurnId: "owner-turn",
 };
-assertSingleVisualOwnerAnswer(render([owner, truncatedClientAnswer], []), "Which color?", "TurnId Fallback Blue");
+assertSingleVisualOwnerAnswer(render([owner, truncatedClientAnswer], []), "Which color?", "TurnId Fallback Blue", false);
 if (process.argv[2]) {
   const {chats:[chat]} = JSON.parse(readFileSync(process.argv[2], "utf8"));
   const {questions} = JSON.parse(readFileSync(process.argv[3], "utf8"));

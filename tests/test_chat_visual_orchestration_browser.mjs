@@ -509,7 +509,12 @@ try {
   await page.waitForFunction(id => window.__bench?.reveal(id), questionAnswer.id);
   await page.waitForSelector(`[data-question-answer="${questionAnswer.questionId}"]`);
 
-  const sampleAText = await page.locator("#root").innerText();
+  const workText = () => page.locator("#root").evaluate(root => {
+    const copy = root.cloneNode(true);
+    copy.querySelectorAll("[data-question-answer-anchor]").forEach(node => node.remove());
+    return copy.textContent;
+  });
+  const sampleAText = await workText();
   // Sample A: visual review question and answer
   assert.equal(
     countOccurrences(sampleAText, sampleAPrompt),
@@ -518,20 +523,21 @@ try {
   );
   const sampleACard = page.locator(`[data-question-answer="${questionAnswer.questionId}"]`);
   const sampleAAnchorText = await sampleACard.locator("[data-question-answer-anchor]").innerText();
-  assert.ok(sampleAAnchorText.includes(questionAnswer.header), `Expected Sample A anchor header, got: ${sampleAAnchorText}`);
+  const quotedQuestion = visibleMarkdownText(questionAnswer.question || questionAnswer.header);
+  assert.ok(sampleAAnchorText.includes(quotedQuestion), `Expected Sample A question quote, got: ${sampleAAnchorText}`);
   const sampleAValueText = await sampleACard.locator("[data-question-answer-value]").innerText();
   assert.ok(sampleAValueText.includes(questionAnswer.text), `Expected Sample A value, got: ${sampleAValueText}`);
   const sampleABubbleText = await sampleACard.locator("[data-user-message-bubble]").innerText();
   assert.equal(
-    sampleABubbleText.includes(sampleAPrompt),
-    false,
-    "Sample A answer bubble must not duplicate the full question prompt",
+    countOccurrences(sampleABubbleText, quotedQuestion),
+    1,
+    "Sample A answer bubble quotes its question once",
   );
 
   // Sample B: four-angle review + shared process round container
   await page.waitForFunction(id => window.__bench.reveal(id), rootSegment.id);
   await page.locator('[data-conversation-item-id="' + rootSegment.id + '"]').waitFor({ state: "attached" });
-  const benchText = await page.locator("#root").innerText();
+  const benchText = await workText();
   const [sampleBPrompt1, sampleBPrompt2] = processPrompts;
   assert.equal(
     countOccurrences(benchText, sampleBPrompt1),
@@ -663,22 +669,26 @@ try {
     "StreamingPhaseStatus must not duplicate outside the turn card",
   );
 
-  // Heartbeat retreats when Dock question is active
+  // A blocking question replaces live activity with one untimed waiting label.
   await page.evaluate((cid) => {
     window.__bench.setQuestions([{
       questionId: "q-dock-1",
       status: "pending",
+      blocking: true,
       originClientTurnId: cid,
       question: "Dock question: keep current collider setup?",
       options: [{ id: "yes", label: "Keep" }, { id: "no", label: "Adjust" }],
     }]);
   }, streamingTurnId);
   await page.locator("[data-chat-question-dock]").waitFor();
-  assert.equal(
-    await turnCard.locator("[data-chat-current-activity]").count(),
-    0,
-    "Streaming heartbeat must retreat when Dock question card owns the screen",
-  );
+  const assertWaiting = async () => {
+    const status = page.locator("[data-chat-current-activity]");
+    await page.locator('[data-vrcforge-streaming-phase="waiting_for_user"]').waitFor({ timeout: 5000 });
+    assert.equal(await status.count(), 1);
+    assert.equal(await status.getAttribute("data-vrcforge-streaming-phase"), "waiting_for_user");
+    assert.equal(await status.locator("[data-chat-phase-elapsed]").count(), 0);
+  };
+  await assertWaiting();
 
   // Heartbeat also retreats when inline manual action question card is active
   await page.evaluate((cid) => {
@@ -686,16 +696,19 @@ try {
       questionId: "q-inline-1",
       status: "pending",
       originClientTurnId: cid,
+      sourceTool: "call_user",
+      kind: "decision",
       needsUserAction: true,
-      userActionSummary: "Pause and check Unity scene before continuing.",
+      userActionSummary: {
+        completedWork: "Prepared the scene.",
+        userAction: "Pause and check Unity scene before continuing.",
+        afterUserAction: "Verify the settings.",
+      },
       question: "Inline check: ready to continue?",
     }]);
   }, streamingTurnId);
-  assert.equal(
-    await turnCard.locator("[data-chat-current-activity]").count(),
-    0,
-    "Streaming heartbeat must retreat when an inline question action card is active",
-  );
+  await page.locator("[data-chat-user-action]").first().waitFor({ timeout: 5000 });
+  await assertWaiting();
 
   // Clear questions -> heartbeat returns while still streaming
   await page.evaluate(() => window.__bench.setQuestions([]));

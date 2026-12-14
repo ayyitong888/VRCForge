@@ -276,6 +276,11 @@ export function useContextCompactionController({
         realContextLimit: contextLimit.known ? contextLimit.limit : undefined,
       });
       compactionResponseReceived = true;
+      if (payload.status === "below_threshold") {
+        updateChat(request.chatId, (chat) => chat.compaction?.generation === generation
+          ? { ...chat, compaction: snapshot.compaction } : chat);
+        return { status: "skipped", chat: getChatById(request.chatId) };
+      }
       compactionProviderUsage = mergeCompactionProviderUsage(compactionProviderUsage, payload.providerUsage);
       if (payload.status === "no_content") {
         markLatestGeneration(request.chatId, generation, "idle", "no_content", t("compact.noContent"));

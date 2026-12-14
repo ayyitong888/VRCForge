@@ -51,6 +51,7 @@ const legacy=questionAnswerItem(questionReceipt,'Skipped');
 const normal=questionAnswerItem({...questionReceipt,selectedOptionId:'custom'},'Keep the navy outfit.',[
   {id:'avatar-review',type:'image/png',name:'review.png',dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j05kAAAAASUVORK5CYII='},
 ]);
+const longReply=questionAnswerItem({...questionReceipt,header:'Review',question:'Review the avatar from all angles. '.repeat(6).trim()},'Keep every detail visible. '.repeat(10).trim());
 const withPlannerStep={id:'planner-step',type:'agent',response:{plan:{nextStep:'failed',reply:'Legacy unproven text.',businessStatus:{code:'project_not_selected',message:'Choose a project to continue.'}},steps:[{kind:'planner',status:'failed',summary:'Internal planner output'}]}};
 const transitionTimeline=[e('transition-call',0,'tool_call',{actionId:'transition-action',tool:'vrcforge_read_text_file',status:'started'}),e('transition-result',1,'tool_result',{actionId:'transition-action',tool:'vrcforge_read_text_file',status:'ok'})];
 function RunningToTerminal(){const [terminal,setTerminal]=useState(false); const current=terminal
@@ -104,7 +105,7 @@ truncationRoot.id='truncated-output';
 document.getElementById('root').after(truncationRoot);
 const ready=initializeI18n();
 void ready.then(()=>createRoot(truncationRoot).render(<TruncatedTurn/>));
-void ready.then(()=>createRoot(document.getElementById('root')).render(<><section id="paginated"><PaginatedTurn/></section><section id="unknown-page-count"><ConversationCard item={{id:'unknown-page-count',type:'streaming',clientTurnId:'unknown-page-turn',text:'',timeline:[unknownPage]}}/></section><section id="transition"><RunningToTerminal/></section><section id="active-agent"><ConversationCard item={recoveredAgent} runtimeActive={true}/></section><section id="history"><ConversationCard item={item} developerOptionsEnabled/></section><section id="pending"><ConversationCard item={pending}/></section><section id="interrupted"><ConversationCard item={interrupted}/></section><section id="question-interrupted"><ConversationCard item={questionInterrupted}/></section><section id="planner-step"><ConversationCard item={withPlannerStep}/></section>{[skipped,typed,legacy,normal].map((answer,index)=><section key={index} id={'review-'+index}><ConversationCard item={answer}/></section>)}<section id="recovered"><ConversationCard item={recovered}/></section><section id="duration-59m59s"><ConversationCard item={durationItem('duration-59m59s',3599)}/></section><section id="duration-1h"><ConversationCard item={durationItem('duration-1h',3600)}/></section><section id="duration-1h10m45s"><ConversationCard item={durationItem('duration-1h10m45s',4245)}/></section>{[5,6].map(count=><section key={count} id={'tool-list-'+count}><ConversationCard item={toolListItem(count)}/></section>)}</>));
+void ready.then(()=>createRoot(document.getElementById('root')).render(<><section id="paginated"><PaginatedTurn/></section><section id="unknown-page-count"><ConversationCard item={{id:'unknown-page-count',type:'streaming',clientTurnId:'unknown-page-turn',text:'',timeline:[unknownPage]}}/></section><section id="transition"><RunningToTerminal/></section><section id="active-agent"><ConversationCard item={recoveredAgent} runtimeActive={true}/></section><section id="history"><ConversationCard item={item} developerOptionsEnabled/></section><section id="pending"><ConversationCard item={pending}/></section><section id="interrupted"><ConversationCard item={interrupted}/></section><section id="question-interrupted"><ConversationCard item={questionInterrupted}/></section><section id="planner-step"><ConversationCard item={withPlannerStep}/></section>{[skipped,typed,legacy,normal,longReply].map((answer,index)=><section key={index} id={'review-'+index}><ConversationCard item={answer}/></section>)}<section id="recovered"><ConversationCard item={recovered}/></section><section id="duration-59m59s"><ConversationCard item={durationItem('duration-59m59s',3599)}/></section><section id="duration-1h"><ConversationCard item={durationItem('duration-1h',3600)}/></section><section id="duration-1h10m45s"><ConversationCard item={durationItem('duration-1h10m45s',4245)}/></section>{[5,6].map(count=><section key={count} id={'tool-list-'+count}><ConversationCard item={toolListItem(count)}/></section>)}</>));
 ` }, bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic", plugins: baseline ? [{name:'frozen-timeline-baseline',setup(plugin){plugin.onLoad({filter:/conversation-timeline\.tsx$/},()=>({loader:'tsx',contents:execFileSync('git',['show',baseline+':src/components/chat/conversation-timeline.tsx'],{encoding:'utf8'})}));}}] : [] });
 const server = createServer((_, response) => { response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end(`<style>${css}</style><div id="root" style="width:720px"></div><script>${result.outputFiles[0].text.replaceAll("</script", "<\\/script")}</script>`); });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -162,11 +163,21 @@ try {
     assert.equal(await originalQuestion.isVisible(), true, 'saved answers always show the original question');
     const bubble = item.locator('[data-user-message-bubble]');
     const prompt = item.locator('[data-chat-question-prompt]');
-    assert.ok((await bubble.boundingBox()).x > (await prompt.boundingBox()).x, 'the reply is aligned to the right');
-    assert.notEqual(await bubble.locator('[data-question-answer-anchor]').evaluate(el => getComputedStyle(el).color), await bubble.evaluate(el => getComputedStyle(el.querySelector('[data-question-answer-value] .chat-markdown')).color), 'the question reference in the answer is muted');
+    assert.equal(await bubble.locator('[data-chat-question-prompt]').count(), 1);
+    const bounds = await bubble.boundingBox();
+    const row = await item.boundingBox();
+    assert.ok(Math.abs(bounds.x + bounds.width - row.x - row.width) < 1, 'the reply is aligned to the right');
+    assert.ok((await prompt.boundingBox()).y < (await item.locator('[data-question-answer-value]').boundingBox()).y);
+    assert.notEqual(await bubble.locator('[data-question-answer-anchor] .chat-markdown').evaluate(el => getComputedStyle(el).color), await bubble.evaluate(el => getComputedStyle(el.querySelector('[data-question-answer-value] .chat-markdown')).color), 'the question reference in the answer is muted');
     assert.equal(await originalQuestion.innerText(), 'Review the avatar from the front.');
   }
 
+  const longBubble = page.locator('#review-4 [data-user-message-bubble]');
+  const quote = longBubble.locator('details');
+  assert.equal(await quote.evaluate(el => el.open), false);
+  assert.equal(await longBubble.locator('[data-question-answer-value]').innerText(), 'Keep every detail visible. '.repeat(10).trim());
+  await quote.locator('summary').click();
+  assert.equal(await quote.locator('.chat-markdown').innerText(), 'Review the avatar from all angles. '.repeat(6).trim());
   assert.equal(await page.locator('#review-3 [data-chat-quote-content][data-question-answer-value]').count(), 1, 'saved reply remains selectable as a chat quote');
   await page.locator('#review-3').getByRole('button', {name:'Image preview'}).click();
   await page.locator('dialog[open]').getByAltText('review.png').waitFor();

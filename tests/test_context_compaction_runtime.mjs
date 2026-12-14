@@ -182,6 +182,20 @@ function request() {
   return { chatId: "chat-1", endpoint: "http://test", trigger: "manual", phase: "standalone", provider: "test", model: "test" };
 }
 
+test("a native session under budget sends the pending message even if the UI estimated a hard limit", async () => {
+  const chat = makeChat();
+  const before = structuredClone(chat);
+  const h = makeHarness(chat, async () => {});
+  h.compactAgentHistoryState.promise = async () => ({ ok: true, status: "below_threshold", summary: "" });
+  const result = await h.render().prepareTurnContext({
+    chatId: chat.id, endpoint: "http://test",
+    turn: { provider: "test", model: "test", contextLimit: 1000, text: "continue", attachments: [] },
+  });
+  assert.equal(result.sessionId, before.sessionId);
+  assert.deepEqual(result.baseItems, before.items);
+  assert.deepEqual(chat.compaction, before.compaction);
+});
+
 test("native compaction at 85% keeps the session writable and allows another manual compact", async () => {
   const chat = makeChat();
   let calls = 0;

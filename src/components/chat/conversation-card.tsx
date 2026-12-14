@@ -282,10 +282,10 @@ function ConversationCardView({
     return {
       id: answer.id, timestamp,
       row: <div data-chat-nav-anchor={answer.id}>
-        <ConversationCard item={answer} attachmentPayloads={attachmentPayloads} questionAlreadyShown />
+        <ConversationCard item={answer} attachmentPayloads={attachmentPayloads} questionAlreadyShown onCopyItem={onCopyItem} />
       </div>,
     };
-  }), [timelineQuestions, item, pendingQuestionId, attachmentPayloads]);
+  }), [timelineQuestions, item, pendingQuestionId, attachmentPayloads, onCopyItem]);
   const rowActions = useRef({ onOpenSubAgent, onOpenChatById, onModifyApproval, onCopyItem });
   rowActions.current = { onOpenSubAgent, onOpenChatById, onModifyApproval, onCopyItem };
   const openChild = useCallback((id: string) => rowActions.current.onOpenSubAgent?.(id), []);
@@ -490,21 +490,20 @@ function ConversationCardView({
   }
 
   if (item.type === "question_answer") {
-    const attachments = resolveAttachmentPayloadReferences(item.attachments || [], attachmentPayloads);
-    const skipped = item.selectedOptionId === "skip" && !attachments.length;
-    if (skipped) {
+    const prompt = item.question?.trim() || item.header?.trim();
+    if (item.selectedOptionId === "skip" && !restoredAttachments.length) {
       return (
-        <div className="min-w-0 max-w-2xl border-l border-border px-3 py-1 text-xs text-muted-foreground"
+        <div className="ml-auto w-fit min-w-0 max-w-[78%] rounded-2xl bg-primary/[0.14] px-4 py-2 text-sm text-muted-foreground dark:bg-primary/20"
           data-question-answer={item.questionId} data-question-continuation-input data-question-skipped>
-          {item.question ? (
+          {prompt ? (
             <details>
-              <summary className="w-fit cursor-pointer rounded-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("questionCard.skippedConfirmation")}</summary>
-              <div className="mt-1.5 border-l border-border pl-3 [&_.chat-markdown]:[overflow-wrap:anywhere]" data-chat-quote-content>
-                <ChatMarkdown text={item.question} />
+              <summary className="cursor-pointer focus-visible:outline-ring">{t("questionCard.skippedConfirmation")}</summary>
+              <div className="mt-1.5 [&_.chat-markdown]:[overflow-wrap:anywhere]" data-chat-quote-content>
+                <ChatMarkdown text={prompt} className="text-muted-foreground" />
               </div>
             </details>
           ) : (
-            <span className="inline-flex items-center gap-1.5 font-medium">
+            <span className="inline-flex items-center gap-1.5">
               <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
               {t("questionCard.skippedConfirmation")}
             </span>
@@ -512,38 +511,21 @@ function ConversationCardView({
         </div>
       );
     }
-    const images = attachments.filter((attachment) => attachment.dataUrl && attachment.type.startsWith("image/"));
-    const otherAttachments = attachments.filter((attachment) => !attachment.dataUrl || !attachment.type.startsWith("image/"));
-    if (questionAlreadyShown) {
-      const answerText = item.text || item.header?.trim() || t("questionCard.title");
-      return (
-        <details className="min-w-0 max-w-full text-xs" data-question-answer={item.questionId} data-question-continuation-input data-question-answer-compact>
-          <summary className="flex min-h-7 cursor-pointer list-none items-center gap-2 overflow-hidden rounded-lg border-l border-border bg-muted/30 px-2 py-1 text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-            <span className="max-w-[45%] truncate" data-question-answer-anchor={item.questionId}>{item.header?.trim() || t("questionCard.title")}</span>
-            <span className="min-w-0 flex-1 truncate text-foreground" data-question-answer-text data-question-answer-value title={answerText}>{answerText}</span>
-          </summary>
-          <div className="mt-1.5 space-y-2 pl-2">
-            {item.question ? <div data-chat-question-prompt={item.questionId}><ChatMarkdown text={item.question} /></div> : null}
-            {item.text ? <div data-chat-quote-content><ChatMarkdown text={item.text} /></div> : null}
-            {images.length ? <div className="flex gap-2 overflow-x-auto">{images.map(attachment => <UserImageAttachments key={attachment.id} messageId={item.id} attachments={[attachment]} />)}</div> : null}
-            {otherAttachments.length ? <AttachmentStrip attachments={otherAttachments} compact /> : null}
-          </div>
-        </details>
-      );
-    }
+    const images = restoredAttachments.filter(attachment => attachment.dataUrl && attachment.type.startsWith("image/"));
+    const otherAttachments = restoredAttachments.filter(attachment => !attachment.dataUrl || !attachment.type.startsWith("image/"));
     return (
-      <div className="min-w-0 space-y-3" data-question-answer={item.questionId} data-question-continuation-input>
-        {item.question && !questionAlreadyShown ? (
-          <div className="text-chat-body [&_.chat-markdown]:[overflow-wrap:anywhere]" data-chat-question-prompt={item.questionId} data-chat-quote-content>
-            <ChatMarkdown text={item.question} />
-          </div>
-        ) : null}
-        <div className="ml-auto flex w-fit min-w-0 max-w-[min(92%,42rem)] flex-col items-end gap-1.5">
-          {item.header || item.question || item.text ? (
+      <div className="group flex min-w-0 justify-end" data-question-answer={item.questionId} data-question-continuation-input>
+        <div className="flex min-w-0 max-w-[78%] flex-col items-end gap-1.5">
+          {prompt || item.text ? (
             <div className="min-w-0 max-w-full space-y-1 rounded-2xl bg-primary/[0.14] px-4 py-2 text-chat-body text-foreground dark:bg-primary/20 [&_.chat-markdown]:[overflow-wrap:anywhere]" data-user-message-bubble>
-              {item.header?.trim() || item.question ? (
-                <div className="flex items-center gap-1.5 text-2xs text-muted-foreground" data-question-answer-anchor={item.questionId}>
-                  <span className="truncate">{item.header?.trim() || t("questionCard.title")}</span>
+              {prompt ? (
+                <div className="text-muted-foreground" data-question-answer-anchor={item.questionId}
+                  data-chat-question-prompt={questionAlreadyShown ? undefined : item.questionId} data-question-answer-question data-chat-quote-content>
+                  <details className="group/prompt">
+                    <summary className="cursor-pointer list-none focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                      <ChatMarkdown text={prompt} className="line-clamp-1 text-muted-foreground group-open/prompt:line-clamp-none" />
+                    </summary>
+                  </details>
                 </div>
               ) : null}
               {item.text ? (
@@ -555,6 +537,8 @@ function ConversationCardView({
           ) : null}
           {images.length ? <UserImageAttachments messageId={item.id} attachments={images} /> : null}
           {otherAttachments.length ? <AttachmentStrip attachments={otherAttachments} compact /> : null}
+          {item.text && onCopyItem ? <MessageActions align="right" createdAt={item.updatedAt}
+            onCopy={() => onCopyItem({ type: "user", id: item.id, text: item.text })} /> : null}
         </div>
       </div>
     );

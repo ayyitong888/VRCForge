@@ -394,6 +394,7 @@ class RuntimePlannerService:
                     native_request = copy_native_request(native_request, {"messages": provider_messages})
                     native_guard = context_budget.native_context_guard(self.turn_scope.metadata, self.work_context_budget,
                         native_request, context_usage=context_usage, messages_projected=True,
+                        prior_measurement=getattr(native_turn, "input_measurement", None),
                         session_id=native_turn.session_id,
                     )
                     # Refresh only the private diagnostic provenance after
@@ -557,6 +558,8 @@ class RuntimePlannerService:
                     parse_diagnostics: dict[str, object] = {}
                     if native:
                         receipt = deepcopy(dict(raw_response.assistant_message))
+                        if queued_receipt is None:
+                            native_turn.response_guard = native_guard
                         if queued_receipt is None and metadata.provider_route:
                             receipt["providerRoute"] = metadata.provider_route
                         truncated = raw_response.finish_reason == "length"

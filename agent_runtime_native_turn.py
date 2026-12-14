@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from backend.context.native import retained_tool_definitions
 from backend.agent.responses import classify_queued_call
 from agent_native_handoff_blocks import handoff_block_messages
-from backend.sessions.history_format import recovery_identity
+from backend.sessions.history_format import native_input_measurement, recovery_identity
 from agent_task_loop import SUB_AGENT_TASK_TOOLS
 from agent_user_path_context import human_indices, human_user_projection
 from agent_runtime_input import RuntimeInputSource, classify_steer
@@ -183,6 +183,8 @@ class NativeRuntimeTurn:
         # Transport-only state belongs to this turn, never durable conversation history.
         self.provider_turn_state: dict[str, str] = {}
         self.provider_route = ""
+        self.input_measurement = None
+        self.response_guard = None
         from agent_output_truncation import OutputTruncation
         self.output_truncation = OutputTruncation(**dict((continuation_context or {}).get("_outputTruncation") or {}))
         self._loop_state = loop_state
@@ -557,6 +559,7 @@ class NativeRuntimeTurn:
                 expected_snapshot=expected_snapshot, summary=summary, recovery=recovery, current_context=current_context,
                 tail_from=tail_from, handoff_blocks=handoff_blocks, compaction_pressure_limit=compaction_pressure_limit,
             )
+            self.input_measurement = None
             if handoff_blocks is not None:
                 # Any steer already consumed by this history enters the handoff
                 # as source material; only future steers are bound as attachments.
@@ -577,7 +580,9 @@ class NativeRuntimeTurn:
         """Record one provider receipt before the dispatcher may admit any call."""
         if not self._binding:
             return
-        self._state.append_native_assistant(self._session_id, binding=self._binding, message=receipt)
+        self._state.append_native_assistant(self._session_id, binding=self._binding, message=receipt,
+                                            input_guard=self.response_guard)
+        self.response_guard = None
         self.subagent_batch_call_ids = ()
         # New receipt: nothing is dispatched yet; the marker proves queued
         # calls never launched until mark_native_dispatch fires.
@@ -1001,4 +1006,5 @@ class NativeRuntimeTurn:
             self._session_id,
             binding=self._binding,
         )
+        self.input_measurement = native_input_measurement(snapshot) if snapshot else None
         return (snapshot["messages"], snapshot["activeTurnStart"]) if snapshot else ([], 0)

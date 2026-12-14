@@ -32,6 +32,40 @@ def test_terminal_claim_preserves_unfinished_write_receipt(receipt_status):
     assert plan["task"]["status"] == ("paused" if receipt_status == "pending" else "failed")
 
 
+def test_scene_save_settlement_requires_the_same_scene_and_all_outstanding_assets():
+    target = {"projectPath": "D:/Project", "scenePath": "Assets/Main.unity"}
+    failed = {"path": "Assets/A.mat", "guid": "a" * 32}
+    skipped = {"path": "Assets/B.mat", "guid": "b" * 32}
+    receipt = {**target, "schema": "vrcforge.scene_save.v1", "operation": "scene_save_save",
+               "sceneSaved": True, "sceneVerified": True,
+               "readback": {"path": target["scenePath"], "guid": "c" * 32}}
+    loop = AgentTaskLoop("save")
+    tool = "vrcforge_scene_save"
+    loop.record_action(kind="write", tool=tool, action_id="old", arguments=target,
+                       raw_result={**receipt, "assetSaveErrors": [failed], "unattemptedAssets": [skipped]},
+                       outcome={"status": "partial", "errorCode": "asset_save_unverified", "checkpointId": "original"})
+    resumed = AgentTaskLoop("save")
+    resumed.resume_pending_task({"receipts": loop.pending_receipts()})
+    saved = [dict(row, dirty=False, bytes=120) for row in [failed, skipped]]
+    success = {**receipt, "readbackVerified": True, "savedAssets": saved, "remainingDirtyAssets": [],
+               "assetSaveErrors": [], "unattemptedAssets": []}
+    for i, change in enumerate([{"savedAssets": [], "remainingDirtyAssets": [failed]},
+                                {"savedAssets": saved[:1]}, {"projectPath": "D:/Other"},
+                                {"readback": {}}, {"readback": dict(receipt["readback"], guid="d" * 32)},
+                                {"sceneSaved": False}, {"readbackVerified": False}, {}]):
+        raw = {**success, **change}
+        result = resumed.record_action(kind="write", tool=tool, action_id=f"save-{i}",
+                                       arguments=dict(target, projectPath=raw["projectPath"]), raw_result=raw,
+                                       outcome={"status": "done", "committed": True, "persistenceState": "persisted"})
+        if change:
+            assert resumed.pending_receipts()[0]["actionId"] == "old"
+    assert resumed.pending_receipts() == []
+    assert result["correctedActionIds"] == ["old"]
+    original = resumed.snapshot()["actions"][0]
+    assert original["status"] == "superseded" and original["outcome"]["status"] == "partial"
+    assert original["outcome"]["checkpointId"] == "original"
+
+
 @pytest.mark.parametrize("continue_after", [True, False])
 def test_successful_approval_distinguishes_action_from_parent_continuation(continue_after):
     from backend.application.approvals import public_approval_http_payload

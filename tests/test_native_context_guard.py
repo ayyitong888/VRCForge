@@ -191,3 +191,85 @@ def test_native_guard_does_not_compact_calibrated_133k_input_just_because_it_has
         133_000 + guard["requestTokens"] - previous["requestTokens"] + NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
     )
     assert guard["beforeTokens"] < guard["triggerTokens"] and guard["blocked"] is False
+
+
+def test_native_input_calibration_survives_restart_without_carrying_billing(tmp_path):
+    from threading import RLock
+    from types import SimpleNamespace
+    from agent_native_history_store import NativeHistoryStore
+    from agent_runtime_native_turn import NativeRuntimeTurn
+    from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
+
+    metadata = PlannerTurnMetadata(verified_context_limit=272_000, provider="fixture",
+                                   model="vision", provider_route="a" * 64)
+    model = _NativeModel(usage={"exact": True, "inputTokens": 145_000, "outputTokens": 3})
+    planner = RuntimePlannerService(catalog=_Catalog(), desktop=_Desktop(), model=model, turn=_Turn(metadata))
+
+    def restart():
+        return AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(RLock(), NativeHistoryStore(tmp_path)))
+
+    def run(state, turn_id):
+        turn = NativeRuntimeTurn(state, planner.projection.observe_result, "session", turn_id, "project",
+                                 "continue", [], None, None, None)
+        usage = {}
+        with planner.turn_scope.bind({}):
+            planner.plan_agent_turn("continue", {}, {}, context_usage=usage, native_turn=turn)
+        return turn, usage
+
+    state = restart()
+    state.begin_native_turn("session", binding="project", turn_id="old", message="inspect")
+    state.append_native_assistant("session", binding="project", message={"role": "assistant", "content": "x" * 820_000})
+    _, first = run(state, "first")
+    assert first["lastInputTokens"] == 145_000
+    state.append_native_user("session", binding="project", message="y" * 225_000, human=False)
+    with planner.turn_scope.bind({}):
+        def pre_turn(trigger):
+            return planner.native_compaction.compact_session(
+                "session", "", binding="project", state=restart(), projection=planner.projection,
+                progress=SimpleNamespace(model_context=lambda *_: {"activeTodo": []}),
+                global_instructions=None, trigger=trigger, phase="pre_turn", record_provider_usage=None,
+            )
+
+        assert pre_turn("auto")["status"] == "below_threshold"
+        assert pre_turn("manual")["failureClass"] == "compactor_unavailable"
+    model.usage = {"exact": True, "outputTokens": 4}
+    turn, second = run(restart(), "second")
+    guard = second["nativeContextGuard"]
+    assert guard["requestTokens"] > guard["hardLimitTokens"]
+    assert turn.compaction is None and len(model.requests) == 2
+    assert guard["beforeTokens"] == 145_000 + guard["requestTokens"] - first["lastPromptEstimatedTokens"]
+    assert second["requestCount"] == 1 and second["outputTokens"] == 4
+    assert "lastInputTokens" not in second and "observedInputTokens" not in guard
+    assert "inputMeasurement" not in json.dumps(model.requests[-1])
+
+    turn.replace_compacted_history(turn.snapshot(), "Summary of the previous requests")
+    assert "inputMeasurement" not in turn.snapshot()
+
+
+def test_saved_measurement_respects_scope_and_real_pressure():
+    from dataclasses import replace
+    from backend.sessions.history_format import native_input_measurement, record_native_input
+
+    metadata = PlannerTurnMetadata(verified_context_limit=272_000, provider="fixture",
+                                   model="vision", provider_route="route")
+    messages = [{"role": "user", "content": "inspect"}, {"role": "assistant", "content": "done"}]
+    snapshot = {"messages": messages, "binding": "project"}
+    request = {"messages": messages}
+    measured = context_budget.native_context_guard(metadata, 0, request, session_id="session")
+    record_native_input(snapshot, {**measured, "observedProvider": metadata.provider,
+                                   "observedModel": metadata.model, "observedInputTokens": 265_000})
+    prior = native_input_measurement(snapshot)
+
+    def guard(route=metadata, session="session", rows=messages):
+        return context_budget.native_context_guard(route, 0, {"messages": rows}, session_id=session,
+                                                   prior_measurement=prior)
+
+    assert guard()["blocked"] and guard()["beforeTokens"] == 265_000
+    assert not guard(session="another")["blocked"]
+    assert not guard(replace(metadata, provider_route="another"))["blocked"]
+    assert not guard(replace(metadata, model="another"))["blocked"]
+    assert not guard(replace(metadata, verified_context_limit=250_000))["blocked"]
+    assert not guard(rows=messages[:1])["blocked"]
+    assert native_input_measurement({**snapshot, "binding": "another"}) is None
+    assert native_input_measurement({**snapshot, "compactionEpoch": 1}) is None
+    assert native_input_measurement({**snapshot, "messages": messages[:1]}) is None
