@@ -18,10 +18,7 @@
   }
 
   .app-tooltip.app-tooltip-context {
-    @apply w-max rounded-2xl border-0 px-5 py-1.5 text-center text-sm font-medium leading-5;
-    background: #1b1e20;
-    color: #a6a6a6;
-    box-shadow: 0 8px 20px rgb(0 0 0 / 18%);
+    @apply w-max rounded-2xl border-0 px-5 py-1.5 text-center text-sm font-medium leading-5 text-muted-foreground shadow-floating;
   }
 
   .app-tooltip.app-tooltip-context > div {
@@ -30,7 +27,7 @@
   }
 
   .app-tooltip.app-tooltip-context > div:nth-last-child(2) {
-    color: #fafafa;
+    color: hsl(var(--primary));
   }
 
   .desktop-titlebar {
