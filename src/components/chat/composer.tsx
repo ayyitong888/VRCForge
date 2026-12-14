@@ -786,6 +786,8 @@ export function Composer({
 
 
 
+const compactTokens = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 0 });
+
 export function ContextUsageMeter({ usage, className = "", developerOptionsEnabled = false }: {
   usage?: ContextUsage; className?: string; developerOptionsEnabled?: boolean;
 }) {
@@ -829,13 +831,21 @@ export function ContextUsageMeter({ usage, className = "", developerOptionsEnabl
     : i18n.t(cacheStats ? "chat.contextCacheSteadyHitRateIncomplete" : "chat.contextCacheSteadyHitRateUnknown");
   const steadyPercent = steadyCache ? `${formatCachePercent(steadyCache.ratio)}%` : "—";
   const cacheLabel = developerOptionsEnabled ? steadyLabel : cacheDetail;
+  const tooltip = [
+    i18n.t("chat.contextMeterUsed", { value: knownRatio ? `${percent}%` : "—" }),
+    i18n.t("chat.contextMeterTokens", {
+      used: hasUsage ? `${estimated ? "≈" : ""}${compactTokens.format(usage.used).toLowerCase()}` : "—",
+      limit: usage?.limitKnown ? compactTokens.format(usage.limit).toLowerCase() : "—",
+    }),
+    cacheLabel,
+  ].join("\n");
   return (
     <div
       className={cn("flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
       tabIndex={0}
       aria-label={`${contextLabel}\n${cacheLabel}`}
-      data-app-tooltip={cacheLabel}
-      data-app-tooltip-heading={contextLabel}
+      data-app-tooltip={tooltip}
+      data-app-tooltip-heading={i18n.t("chat.contextMeterWindow")}
       data-context-meter="true"
       data-context-percent={knownRatio ? String(percent) : "unknown"}
       data-cache-hit-percent={steadyCache ? String(formatCachePercent(steadyCache.ratio)) : "unknown"}

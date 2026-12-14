@@ -1061,7 +1061,9 @@
       "bottom": "底面",
       "face": "顔の拡大"
     },
+    "contextMeterWindow": "コンテキストウィンドウ：",
     "contextMeterUsed": "{{value}} 使用済み",
+    "contextMeterTokens": "全 {{limit}} トークン中 {{used}} 使用済み",
     "contextMeterTokenDetail": "{{title}} {{percent}} · {{used}}/{{limit}}",
     "contextMeterLastInput": "直近の完了リクエスト: 入力 {{used}} トークン",
     "contextMeterPreviousTurn": "前回",

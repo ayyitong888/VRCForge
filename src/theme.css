@@ -17,6 +17,22 @@
     @apply w-52 rounded-lg bg-card px-3 py-2 text-center leading-4 text-foreground shadow-panel;
   }
 
+  .app-tooltip.app-tooltip-context {
+    @apply w-max rounded-2xl border-0 px-5 py-1.5 text-center text-sm font-medium leading-5;
+    background: #1b1e20;
+    color: #a6a6a6;
+    box-shadow: 0 8px 20px rgb(0 0 0 / 18%);
+  }
+
+  .app-tooltip.app-tooltip-context > div {
+    margin: 0;
+    color: inherit;
+  }
+
+  .app-tooltip.app-tooltip-context > div:nth-last-child(2) {
+    color: #fafafa;
+  }
+
   .desktop-titlebar {
     display: flex;
     align-items: center;

@@ -110,6 +110,7 @@ export function AppTooltipLayer() {
       hide();
       active = target;
       cursor = position;
+      tooltip.classList.toggle("app-tooltip-context", target.hasAttribute("data-context-meter"));
       // A native modal lives above the app's stacking contexts.
       (target.closest("dialog:modal") || document.body).append(tooltip);
       refresh();

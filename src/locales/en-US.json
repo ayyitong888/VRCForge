@@ -1063,7 +1063,9 @@
       "bottom": "Bottom view",
       "face": "Face close-up"
     },
+    "contextMeterWindow": "Context window:",
     "contextMeterUsed": "{{value}} used",
+    "contextMeterTokens": "{{used}} tokens used, {{limit}} total",
     "contextMeterTokenDetail": "{{title}} {{percent}} · {{used}}/{{limit}}",
     "contextMeterLastInput": "Last completed request: {{used}} input tokens",
     "contextMeterPreviousTurn": "Last turn",

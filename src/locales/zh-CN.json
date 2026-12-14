@@ -1061,7 +1061,9 @@
       "bottom": "底部图",
       "face": "脸部特写"
     },
-    "contextMeterUsed": "已用 {{value}}",
+    "contextMeterWindow": "背景信息窗口：",
+    "contextMeterUsed": "{{value}} 已用",
+    "contextMeterTokens": "已用 {{used}} 标记，共 {{limit}}",
     "contextMeterTokenDetail": "{{title}} {{percent}} · {{used}}/{{limit}}",
     "contextMeterLastInput": "最近完成的请求：输入 {{used}} token",
     "contextMeterPreviousTurn": "上轮",

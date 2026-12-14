@@ -79,10 +79,10 @@ try {
   assert.equal(await meter.locator("[data-context-value]").getAttribute("stroke-dasharray"), "49 100");
   assert.match(await meter.getAttribute("aria-label"), /Context 49%/);
   await meter.hover();
-  const popup = page.getByRole("tooltip").filter({ hasText: "Context 49%" });
+  const popup = page.getByRole("tooltip").filter({ hasText: "Context window" });
   await popup.waitFor();
   assert.deepEqual((await popup.innerText()).split("\n"), [
-    "Context 49% · 133,280/272,000",
+    "Context window:", "49% used", "133k tokens used, 272k total",
     "Overall cache hit rate: 97.59%",
   ]);
 
@@ -92,13 +92,15 @@ try {
   await meter.hover();
   await popup.waitFor();
   assert.deepEqual((await popup.innerText()).split("\n"), [
-    "Context 49% · 133,280/272,000",
+    "Context window:", "49% used", "133k tokens used, 272k total",
     "Cache hit rate (steady): 88.8%",
   ]);
   await click("regular options");
   await meter.hover();
   await popup.waitFor();
-  assert.equal(await popup.innerText(), "Context 49% · 133,280/272,000\nOverall cache hit rate: 97.59%");
+  assert.deepEqual((await popup.innerText()).split("\n"), [
+    "Context window:", "49% used", "133k tokens used, 272k total", "Overall cache hit rate: 97.59%",
+  ]);
   await click("developer options");
 
   await click("question mode");

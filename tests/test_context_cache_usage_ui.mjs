@@ -154,7 +154,9 @@ test("steady cache badge uses weighted session stats and exposes partial coverag
     "Steady cache hit: 90% (4/5)",
   ]);
   const plain = exports.ContextUsageMeter({ usage, developerOptionsEnabled: false });
-  assert.equal(plain.props["data-app-tooltip"], "Overall cache hit rate: 25%");
+  assert.deepEqual(plain.props["data-app-tooltip"].split("\n"), [
+    "20% used", "400 tokens used, 2k total", "Overall cache hit rate: 25%",
+  ]);
   assert.equal(nodes(plain).some((node) => "data-cache-hit-badge" in node.props), false);
 });
 
@@ -173,7 +175,7 @@ test("cache statistics preserve real zero and unknown values without manufacturi
   } }, "fixture", "fixture", undefined, t, 2000);
   const missingMeter = exports.ContextUsageMeter({ usage: missing, developerOptionsEnabled: true });
   assert.equal(missingMeter.props["data-cache-hit-percent"], "unknown");
-  assert.equal(missingMeter.props["data-app-tooltip"], "Cache hit rate (steady): incomplete data");
+  assert.equal(missingMeter.props["data-app-tooltip"].split("\n").at(-1), "Cache hit rate (steady): incomplete data");
 });
 
 test("cache rate preserves up to two decimal places", () => {
