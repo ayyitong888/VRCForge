@@ -1093,11 +1093,6 @@ def approval_task_context(
         if seeded_tool and isinstance(seed.get("requestedArguments"), Mapping)
         else _action_identity_arguments(arguments)
     )
-    computed_action_id = canonical_action_id(
-        requested_kind,
-        requested_tool,
-        requested_arguments,
-    )
     seeded_action_id = _bounded_text(seed.get("requestedActionId"), 80)
     prior_requirements = [
         bounded
@@ -1114,11 +1109,14 @@ def approval_task_context(
             for requirement in prior_requirements
         )
     )
-    requested_action_id = (
-        seeded_action_id
-        if seeded_action_matches_requirement or seeded_action_id == computed_action_id
-        else computed_action_id
-    )
+    # The private native child seed already carries the dispatch occurrence.
+    if seeded_action_matches_requirement or (
+        seeded_action_id and requested_kind == "skill"
+        and requested_tool in SUB_AGENT_TASK_TOOLS and seed.get("_nativeCallId")
+    ):
+        requested_action_id = seeded_action_id
+    else:
+        requested_action_id = canonical_action_id(requested_kind, requested_tool, requested_arguments)
     context = {
         "schema": TASK_APPROVAL_CONTEXT_SCHEMA,
         **({"_modelOverrideBase": base} if (base := _bounded_snapshot_digest(seed.get("_modelOverrideBase"))) else {}),

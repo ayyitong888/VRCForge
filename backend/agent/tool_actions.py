@@ -472,12 +472,6 @@ class TurnToolDispatch:
             # back-reference the arguments used for action identity.
             step_params = deepcopy(execution_arguments)
             action_arguments = deepcopy(step_params)
-            task_loop.require_action(
-                kind="skill",
-                tool=step_tool,
-                arguments=action_arguments,
-                action_id=occurrence_id,
-            )
             step_params["_runtimeSessionId"] = self.session_id
             step_params["_runtimeClientTurnId"] = self.client_turn_id
             step_params["_runtimeTaskLinkAuthority"] = _RUNTIME_TASK_LINK_AUTHORITY

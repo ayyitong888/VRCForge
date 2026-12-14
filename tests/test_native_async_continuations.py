@@ -164,6 +164,45 @@ def test_subagent_waits_are_recoverable_activity_until_the_parent_finishes(tmp_p
     assert gateway.runtime_runs.list_runtime_continuations()[-1] == project_runtime_turn_event(final)
 
 
+@pytest.mark.parametrize("tool,arguments", [
+    ("vrcforge_delegate_subagent", {"task": "Inspect the fixture."}),
+    ("vrcforge_resume_subagent", {"taskId": "child", "task": "Continue the inspection."}),
+])
+def test_parent_finishes_read_after_child_pauses(tmp_path, tool, arguments):
+    gateway, model, reads = setup_gateway(tmp_path, [
+        call("inspect", tool, arguments),
+        call("parent-read", "vrcforge_read_text_file", {"path": "sample.txt"}),
+        finish,
+    ])
+    seeds = []
+
+    def dispatch(params):
+        seeds.append(params["_taskSeed"])
+        return {"ok": True, "status": "running", "subAgentTaskId": "child"}
+
+    gateway.register_tool(tool, "When to use: inspect. When NOT to use: write.",
+                          "plan/preview", dispatch, effect="session")
+    first = gateway.turns.run_turn({
+        "sessionId": "parent", "clientTurnId": "inspect-turn", "projectRoot": str(tmp_path),
+        "message": "Inspect the fixture.",
+    })
+    assert first["plan"]["nextStep"] == "waiting_for_tool"
+    assert not reads
+    resumed = gateway.continuations.resume_runtime_task_after_sub_agent({
+        "parentSessionId": "parent", "subAgentTaskId": "child", "taskSeed": seeds[0],
+        "status": "paused", "summary": "Inspection paused.",
+        "result": {"ok": False, "status": "paused", "reason": "model_turn_budget_exhausted",
+                   "resumable": True, "finalReport": "Only the header was checked."},
+    })
+    assert "Only the header was checked." in json.dumps(model.requests[1], default=str)
+    assert [read["path"] for read in reads] == ["sample.txt"]
+    task = resumed["plan"]["task"]
+    child = next(action for action in task["actions"] if action["tool"] == tool)
+    assert child["status"] == "paused"
+    assert child["actionId"] == seeds[0]["requestedActionId"]
+    assert task["status"] == "completed"
+
+
 @pytest.mark.parametrize("child_status", ["failed", "paused"])
 def test_child_result_then_second_delegation_preserves_wait_without_fabricating_write(tmp_path, child_status):
     gateway, model, _ = setup_gateway(tmp_path, [
