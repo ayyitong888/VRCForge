@@ -29,7 +29,6 @@ from backend.host.settings import configure_paths
 from dashboard_api_models import AgentApprovalRevisionRequest, AvatarBlendshapeListRequest
 from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_parameter_request
 from unity_execution_plans_workflows import build_workflow_execution_plan
-from backend.application import supervised_writes
 from backend.unity import approved_writes, backup, checkpoint_footprint, checkpoint_io
 import asyncio
 import hashlib
@@ -19033,10 +19032,17 @@ namespace VRCForge.Editor
             registration.checkpoint_prepare_handler,
             checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
         )
-        self.assertIs(
-            registration.request_preparer,
-            supervised_writes.prepare_avatar_scoped_tuning_write_request,
-        )
+        args = {"avatar_path": "MyAvatar", "items": [{"displayName": "Jacket"}]}
+        with patch("backend.host.composition.load_dashboard_settings", return_value=SimpleNamespace()):
+            prepared, preview = registration.request_preparer(args, None)
+        self.assertEqual(prepared["avatarPath"], "MyAvatar")
+        self.assertTrue(preview.result["dryRun"])
+        self.assertIn("Jacket", preview.result["applyPayload"])
+        prepared, preview = registration.request_preparer({**args, "dryRun": False}, None)
+        self.assertIsNone(preview)
+        self.assertEqual(registration.approved_execution_plan_builder(prepared), [
+            ("vrc_apply_clothing_fx", {"avatarPath": "MyAvatar", "items": args["items"]}),
+        ])
 
     def test_registered_clothing_fx_live_uses_fixed_lower_port_once(self) -> None:
         settings = SimpleNamespace()
@@ -19283,7 +19289,8 @@ namespace VRCForge.Editor
         payload = response.json()
         self.assertTrue(payload["ok"])
         self.assertTrue(payload["dryRun"])
-        self.assertEqual(payload["appliedCount"], 1)
+        self.assertEqual(payload["appliedCount"], 0)
+        self.assertEqual(payload["proposedCount"], 1)
         self.assertEqual(payload["diff"][0]["name"], "IsWearing")
         self.assertEqual(payload["diff"][0]["from"], "Int")
         self.assertEqual(payload["diff"][0]["to"], "Bool")

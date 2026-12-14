@@ -23,7 +23,7 @@ from external_tool_result_contract import (
 )
 from mcp_tool_descriptor import execution_target_recovery
 from operation_context import public_tool_receipt
-from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION
+from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, before_write_facts
 from backend.external.catalog import external_mcp_visible_value
 from backend.common.values import ensure_dict
 
@@ -346,13 +346,8 @@ class ExternalMcpApproval:
             ),
             operation_kind="write",
             tool=tool,
-            tool_routing_started=False,
-            mutation_started=False,
-            committed=False,
-            commit_state="not_started",
+            **before_write_facts(exception),
             retryable=False,
-            checkpoint_recovery_required=False,
-            temporary_cleanup_required=False,
             exception=None if error_code_override else exception,
             details=(
                 {

@@ -35,7 +35,7 @@ from backend.workspace import (
     selection as workspace_selection,
 )
 from backend.workspace.connection import build_agent_connection_request
-from dashboard_api_models import ParameterApplyOptimizationRequest
+from dashboard_api_models import ClothingApplyFxRequest, ParameterApplyOptimizationRequest
 from generated_asset_relocation import (
     TOOL_NAME as GENERATED_ASSET_RELOCATION_TOOL,
     build_execution_plan as build_generated_asset_relocation_execution_plan,
@@ -138,7 +138,6 @@ def bind_write_handler(
                 )
             )
         if name in TUNING_EXECUTION_PLAN_TARGETS:
-            metadata["request_preparer"] = supervised_writes.prepare_avatar_scoped_tuning_write_request
             metadata["approved_execution_plan_builder"] = (
                 lambda arguments, exact_target=name: build_tuning_execution_plan(
                     exact_target,
@@ -212,6 +211,27 @@ def register_user_unity_tools(
     )
 
 
+def register_tuning_writes(register_write_handler, apply_clothing_fx, preview_clothing_fx):
+    register_write_handler(
+        "vrcforge_apply_clothing_fx",
+        "When to use: create simple clothing toggle FX after approval. For a new layer, omit the item's writeDefaults to inherit a uniform controller convention, or supply an explicit boolean if mixed. When NOT to use: do not normalize existing states or replace their controllers. Negative example: do not use this to turn Write Defaults off across an avatar.",
+        "high",
+        apply_clothing_fx,
+        request_preparer=partial(supervised_writes.prepare_avatar_scoped_tuning_write_request,
+                                 request_type=ClothingApplyFxRequest, preview_callback=preview_clothing_fx),
+    )
+    register_write_handler(
+        "vrcforge_apply_parameter_optimization",
+        "When to use: preview selected parameter optimizations, or request an approved write with dry_run=false. "
+        "When NOT to use: do not apply suggestions to an unverified avatar.",
+        "high",
+        lambda params: unity_parameters.apply_parameter_optimization_sync(ParameterApplyOptimizationRequest(**params)),
+        request_preparer=partial(supervised_writes.prepare_avatar_scoped_tuning_write_request,
+                                 request_type=ParameterApplyOptimizationRequest,
+                                 preview_callback=unity_parameters.preview_parameter_optimization),
+    )
+
+
 def register_writes(
     *,
     approvals,
@@ -249,6 +269,7 @@ def register_writes(
     restore_shader_material_plan_approved_sync,
     skill_packages,
     unity_console_completion_verifier,
+    preview_clothing_fx,
     wardrobe_outfit_approved_writes,
     wardrobe_outfit_workflows,
 ) -> None:
@@ -690,18 +711,7 @@ def register_writes(
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
     )
-    register_write_handler(
-        "vrcforge_apply_clothing_fx",
-        "When to use: create simple clothing toggle FX after approval. For a new layer, omit the item's writeDefaults to inherit a uniform controller convention, or supply an explicit boolean if mixed. When NOT to use: do not normalize existing states or replace their controllers. Negative example: do not use this to turn Write Defaults off across an avatar.",
-        "high",
-        wardrobe_outfit_approved_writes.apply_clothing_fx,
-    )
-    register_write_handler(
-        "vrcforge_apply_parameter_optimization",
-        "Apply avatar parameter optimization through VRCForge.",
-        "high",
-        lambda params: unity_parameters.apply_parameter_optimization_sync(ParameterApplyOptimizationRequest(**params)),
-    )
+    register_tuning_writes(register_write_handler, wardrobe_outfit_approved_writes.apply_clothing_fx, preview_clothing_fx)
     register_write_handler(
         "vrcforge_rollback_parameters",
         "Rollback avatar parameter optimization through VRCForge.",

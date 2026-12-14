@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import AfterValidator, AliasChoices, BaseModel, Field, SecretStr, field_validator, model_validator
 
 from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH
@@ -492,7 +492,7 @@ class VisionAuditRequest(ConnectionRequest):
 class ClothingApplyFxRequest(AvatarScopedConnectionRequest):
     """Trigger full FX asset authoring for detected clothing objects."""
     items: list[dict] = Field(default_factory=list, description="Clothing items from /api/clothes/scan or /api/clothes/generate-fx.")
-    dry_run: bool = Field(default=True, description="If true return the MCP apply payload without executing in Unity.")
+    dry_run: bool = Field(default=True, validation_alias=AliasChoices("dry_run", "dryRun"), description="If true return the MCP apply payload without executing in Unity.")
 
 
 class ParameterApplyOptimizationRequest(AvatarScopedConnectionRequest):

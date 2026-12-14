@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from backend.approval.transactions import AgentApprovalTransactionService
 from backend.common.values import ensure_dict
-from backend.tools.contracts import AgentGatewayError
+from backend.tools.contracts import AgentGatewayError, PreparedWritePreview
 from backend.unity import tuning as avatar_tuning
 from backend.workspace import selection as workspace_selection
 
@@ -52,6 +52,9 @@ def build_supervised_unity_write_arguments(request: Any, extra_arguments: dict[s
 def prepare_avatar_scoped_tuning_write_request(
     arguments: dict[str, Any],
     caller_preview: Any,
+    *,
+    request_type: type[BaseModel],
+    preview_callback: Callable[[Any], dict[str, Any]],
 ) -> tuple[dict[str, Any], Any]:
     """Freeze the avatar fallback before approval for deterministic tuning writes."""
     prepared = copy.deepcopy(arguments or {})
@@ -72,6 +75,14 @@ def prepare_avatar_scoped_tuning_write_request(
         )
     prepared.pop("avatar_path", None)
     prepared["avatarPath"] = avatar_path
+    request = request_type(**prepared)
+    if "dry_run" in prepared:
+        prepared.pop("dryRun", None)
+    if is_unity_write_preview_request(request, allow_mock_execute=False):
+        result = preview_callback(request)
+        if result.get("ok") is not True:
+            raise AgentGatewayError(str(result.get("error") or "Preview failed."), details=result)
+        return prepared, PreparedWritePreview(result)
     return prepared, caller_preview
 
 

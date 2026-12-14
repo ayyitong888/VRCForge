@@ -33,6 +33,41 @@ ApprovedUnityExecutionPlanBuilder = Callable[
 PreWriteCheckpointPolicy = bool | Callable[[Mapping[str, Any]], bool]
 
 
+@dataclass(frozen=True)
+class PreparedWritePreview:
+    """Only a registered request preparer can produce a completed dry run."""
+    result: dict[str, Any]
+
+    def receipt(self) -> dict[str, Any]:
+        return {
+            "ok": True, "status": "done", "summary": "Preview generated. No write was sent.",
+            "nonWrite": True, "persistent": False, "changed": False, "requestSent": False,
+            "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
+            "commitState": "not_started", "result": self.result,
+        }
+
+
+def before_write_facts(exc: BaseException | None) -> dict[str, Any]:
+    """Supply pre-dispatch facts only when no execution receipt would be overwritten."""
+    facts = getattr(exc, "external_error", None) or {}
+    details = facts.get("details") or {}
+    if getattr(exc, "commit_state", ""):
+        return {"commit_state": exc.commit_state}
+    if (
+        getattr(exc, "raw_result", None) or facts.get("rawResult")
+        or facts.get("toolRoutingStarted") is True or facts.get("requestSent") is True
+        or details.get("requestSent") is True
+        or facts.get("mutationStarted") is not None or facts.get("committed") is not None
+        or facts.get("checkpointId") or facts.get("recoveryId")
+    ):
+        return {}
+    return {
+        "tool_routing_started": False, "mutation_started": False, "committed": False,
+        "commit_state": "not_started", "checkpoint_recovery_required": False,
+        "temporary_cleanup_required": False,
+    }
+
+
 class AgentGatewayError(RuntimeError):
     def __init__(
         self,
@@ -58,6 +93,7 @@ class AgentGatewayError(RuntimeError):
         self.failure_layer = failure_layer
         self.failure_phase = failure_phase
         self.retryable = retryable
+        self.commit_state = commit_state
         self.external_error = build_external_tool_error(
             error=message,
             error_code=cause_code,

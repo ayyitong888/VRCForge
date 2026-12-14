@@ -1664,6 +1664,7 @@ def register_agent_gateway_tools() -> None:
         restore_shader_material_plan_approved_sync=unity_shaders.restore_shader_material_plan_approved_sync,
         skill_packages=SKILL_PACKAGES,
         unity_console_completion_verifier=UNITY_CONSOLE_COMPLETION_VERIFIER,
+        preview_clothing_fx=CLOTHING_FX_READ.preview_apply_clothing_fx,
         wardrobe_outfit_approved_writes=WARDROBE_OUTFIT_APPROVED_WRITES,
         wardrobe_outfit_workflows=WARDROBE_OUTFIT_WORKFLOWS,
     )

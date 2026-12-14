@@ -66,24 +66,36 @@ def optimize_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> d
         raise to_http_exception(exc) from exc
 
 
+def parameter_optimization_proposal(avatar_path: str | None, suggestions: list[dict]) -> dict[str, Any]:
+    if not suggestions:
+        raise RuntimeError("No optimization suggestions provided. Run /api/parameters/optimize first.")
+    return {
+        "avatarPath": avatar_path,
+        "applyPayload": build_parameter_apply_optimization_preview(avatar_path, suggestions),
+        "diff": [
+            {"name": s.get("name", ""), "from": s.get("currentType", "Int"), "to": s.get("suggestedType", "Bool")}
+            for s in suggestions
+        ],
+    }
+
+
+def preview_parameter_optimization(request: ParameterApplyOptimizationRequest) -> dict[str, Any]:
+    avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
+    return {"ok": True, "dryRun": True, "appliedCount": 0, "proposedCount": len(request.suggestions),
+            **parameter_optimization_proposal(avatar_path, request.suggestions)}
+
+
 def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest) -> dict[str, Any]:
     try:
         settings = load_dashboard_settings(request)
         avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
         suggestions = request.suggestions
-        if not suggestions:
-            raise RuntimeError("No optimization suggestions provided. Run /api/parameters/optimize first.")
-
-        apply_payload = build_parameter_apply_optimization_preview(avatar_path, suggestions)
-        diff = [
-            {"name": s.get("name", ""), "from": s.get("currentType", "Int"), "to": s.get("suggestedType", "Bool")}
-            for s in suggestions
-        ]
-
         if request.dry_run:
+            preview = preview_parameter_optimization(request)
             emit_log("info", "parameter", "Parameter optimization payload generated (dry-run).", {"avatarPath": avatar_path, "count": len(suggestions)})
-            return {"ok": True, "avatarPath": avatar_path, "dryRun": True, "applyPayload": apply_payload, "diff": diff, "appliedCount": len(suggestions)}
+            return preview
 
+        proposal = parameter_optimization_proposal(avatar_path, suggestions)
         snapshot_payload = outfits.scan_avatar_parameters_direct(
             settings, avatar_path, reconcile_suggestions=reconcile_parameter_optimization_suggestions_with_controls,
         )
@@ -143,10 +155,8 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
         emit_log("success", "parameter", "Parameter optimization applied in Unity.", {"avatarPath": avatar_path, "count": len(suggestions)})
         return {
             "ok": True,
-            "avatarPath": avatar_path,
+            **proposal,
             "dryRun": False,
-            "applyPayload": apply_payload,
-            "diff": diff,
             "appliedCount": applied_count,
             "snapshotPath": snapshot_info["snapshotPath"],
             "snapshotUrl": snapshot_info["snapshotUrl"],

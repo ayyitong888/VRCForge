@@ -34,6 +34,8 @@ def resolve_write_risk(
         return base, base
     try:
         resolved = str(handler.risk_level_resolver(dict(arguments)) or "").strip().lower()
+    except AgentGatewayError:
+        raise
     except Exception as exc:
         raise AgentGatewayError(
             f"{type(exc).__name__}: {exc} "

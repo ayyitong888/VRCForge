@@ -33,6 +33,8 @@ from backend.common.values import (
 from backend.tools.contracts import (
     AgentGatewayError,
     AgentWriteHandler,
+    PreparedWritePreview,
+    before_write_facts,
     ApprovedUnityExecutionPlanBuilder,
     CheckpointPrepareHandler,
     CompletionVerificationFinalizeHandler,
@@ -194,6 +196,55 @@ def _checkpoint_archive_files_for_write(target_tool: str, arguments: Mapping[str
         and Path(path).as_posix() == path
     ]
     return sorted(valid) if len(valid) == len(paths) else []
+
+
+def _write_rejection(tool: str, message: str, status_code: int = 400) -> AgentGatewayError:
+    return AgentGatewayError(
+        message, status_code=status_code, tool=tool, operation_kind="write",
+        tool_routing_started=False, mutation_started=False, committed=False, commit_state="not_started",
+    )
+
+
+@contextmanager
+def _write_preparation(tool: str, phase: str, message: str, status_code: int = 500, *, external: bool = False):
+    """Scope only to pre-dispatch validation, never to approval or execution."""
+    try:
+        yield
+    except Exception as exc:
+        error = exc if isinstance(exc, AgentGatewayError) else AgentGatewayError(
+            f"{type(exc).__name__}: {exc} ({message} for {tool}.)",
+            status_code=status_code, cause_code="agent_gateway_rejected" if external else "write_request_preparation_failed",
+        )
+        error.external_error = build_external_tool_error(
+            exception=exc, error=str(error), tool=tool, operation_kind="write",
+            failure_layer="write_preparation" if external else "write_request_preparation", failure_phase=phase,
+            **before_write_facts(exc),
+        )
+        if error is exc:
+            raise
+        raise error from exc
+
+
+def _write_policy(handler: AgentWriteHandler, arguments: dict[str, Any], preview: Any, *, external=False):
+    reason = ""
+    with _write_preparation(handler.name, "manual_approval_resolver", "Could not determine the manual approval policy", external=external):
+        if handler.manual_approval_resolver is not None:
+            reason = str(handler.manual_approval_resolver(dict(arguments), preview) or "").strip()
+    with _write_preparation(handler.name, "risk_level_resolver", "Could not determine write risk", external=external):
+        return reason, *resolve_write_risk(handler, arguments)
+
+
+def _prepare_write_arguments(handler: AgentWriteHandler, arguments: dict[str, Any], preview: Any, *, external=False):
+    with _write_preparation(handler.name, "request_preparer", "Could not prepare the supervised write request", external=external):
+        locks = _explicit_write_preconditions(arguments)
+        prepared, preview = handler.request_preparer(dict(arguments), preview)
+        if not isinstance(prepared, dict):
+            raise AgentGatewayError(
+                f"Write request preparation returned invalid arguments for {handler.name}.",
+                status_code=500, cause_code="write_request_preparation_failed",
+            )
+        _verify_prepared_write_preconditions(locks, prepared)
+        return prepared, preview
 
 
 def _explicit_write_preconditions(arguments: Mapping[str, Any]) -> dict[str, str | Path]:
@@ -1851,7 +1902,7 @@ class AgentApprovalTransactionService:
                 outcome = self._ports.call_tool(tool_name, params, agent_name=agent_name)
         except AgentGatewayError as exc:
             error_details = build_external_tool_error(
-                error=str(exc), exception=exc, tool=tool_name, operation_kind="write",
+                error=str(exc), exception=exc, tool=tool_name, operation_kind="write", commit_state=exc.commit_state,
             )
             outcome = {
                 "status": error_details["status"], "error": str(exc),
@@ -2043,24 +2094,23 @@ class AgentApprovalTransactionService:
         config = self._ports.ensure_config()
         target_tool = str(params.get("target_tool") or params.get("targetTool") or "").strip()
         if not target_tool:
-            raise AgentGatewayError("target_tool is required.")
+            raise _write_rejection(target_tool, "target_tool is required.")
         if target_tool in WRAPPER_ONLY_WRITE_TARGETS and not internal_wrapper:
-            raise AgentGatewayError(
+            raise _write_rejection(target_tool,
                 f"{target_tool} can only be requested through its dedicated VRCForge request tool.",
-                status_code=403, operation_kind="write", tool=target_tool, tool_routing_started=False,
-                mutation_started=False, committed=False, commit_state="not_started",
+                status_code=403,
             )
 
         write_handler = self._ports.state.write_handlers.get(target_tool)
         if not write_handler or not self._ports.write_handler_visible(write_handler, config):
-            raise AgentGatewayError(f"Unknown or unavailable write target: {target_tool}", status_code=404)
+            raise _write_rejection(target_tool, f"Unknown or unavailable write target: {target_tool}", status_code=404)
 
         arguments = ensure_dict(params.get("arguments") or params.get("params") or {})
         arguments.pop("_vrcforge_incident_restore_auto", None)
         arguments.pop(OWNED_ROLLBACK_ARGUMENT, None)
         arguments.pop("_restorePrepareForRecovery", None)
         if write_handler.requires_approved_execution_context and arguments.get("preview") is True:
-            raise AgentGatewayError(
+            raise _write_rejection(target_tool,
                 f"{target_tool} is an execution entry that performs the requested change; "
                 "use the available read-only preview tool, or omit preview / set preview=false when executing.",
                 status_code=400,
@@ -2076,65 +2126,19 @@ class AgentApprovalTransactionService:
             )
         preview = params.get("preview")
         if write_handler.request_preparer is not None:
-            explicit_preconditions = _explicit_write_preconditions(arguments)
-            try:
-                prepared_arguments, prepared_preview = write_handler.request_preparer(
-                    dict(arguments),
-                    preview,
-                )
-            except AgentGatewayError as exc:
-                if (exc.external_error.get("mutationStarted") is None
-                        and exc.external_error.get("committed") is None and not getattr(exc, "raw_result", None)):
-                    exc.external_error = build_external_tool_error(
-                        exception=exc, tool=target_tool, operation_kind="write",
-                        failure_layer="write_request_preparation", failure_phase="request_preparer",
-                        tool_routing_started=False, mutation_started=False, committed=False,
-                        commit_state="not_started", checkpoint_recovery_required=False,
-                    )
-                raise
-            except Exception as exc:  # noqa: BLE001 - a failed authoritative preview must block the request.
-                raise AgentGatewayError(
-                    f"{type(exc).__name__}: {exc} "
-                    f"(Could not prepare the supervised write request for {target_tool}.)",
-                    status_code=500,
-                    cause_code="write_request_preparation_failed",
-                    failure_layer="write_request_preparation",
-                    failure_phase="request_preparer", operation_kind="write", tool=target_tool,
-                    tool_routing_started=False, mutation_started=False, committed=False,
-                    commit_state="not_started",
-                ) from exc
-            if not isinstance(prepared_arguments, dict):
-                raise AgentGatewayError(
-                    f"Write request preparation returned invalid arguments for {target_tool}.",
-                    status_code=500,
-                    cause_code="write_request_preparation_failed",
-                    failure_layer="write_request_preparation",
-                    failure_phase="request_preparer", operation_kind="write", tool=target_tool,
-                    tool_routing_started=False, mutation_started=False, committed=False,
-                    commit_state="not_started",
-                )
-            _verify_prepared_write_preconditions(explicit_preconditions, prepared_arguments)
-            arguments = prepared_arguments
-            preview = prepared_preview
+            arguments, preview = _prepare_write_arguments(write_handler, arguments, preview)
+            if isinstance(preview, PreparedWritePreview):
+                self._ports.append_audit({"event": "write_preview_completed", "targetTool": target_tool})
+                return {**preview.receipt(), **({"settledRecoveries": settled_recoveries} if settled_recoveries else {})}
             from renderer_material_slot_assignment import observed_no_change
 
             unchanged = observed_no_change(target_tool, arguments, preview)
             if unchanged is not None:
                 self._ports.append_audit({"event": "renderer_material_slots_already_satisfied", "targetTool": target_tool})
                 return {**unchanged, "result": unchanged, **({"settledRecoveries": settled_recoveries} if settled_recoveries else {})}
-        mandatory_manual_approval_reason = ""
-        if write_handler.manual_approval_resolver is not None:
-            try:
-                mandatory_manual_approval_reason = str(
-                    write_handler.manual_approval_resolver(dict(arguments), preview) or ""
-                ).strip()
-            except Exception as exc:  # noqa: BLE001 - policy failures must block the request.
-                raise AgentGatewayError(
-                    f"{type(exc).__name__}: {exc} "
-                    f"(Could not determine the manual approval policy for {target_tool}.)",
-                    status_code=500,
-                ) from exc
-        base_risk_level, effective_risk_level = resolve_write_risk(write_handler, arguments)
+        mandatory_manual_approval_reason, base_risk_level, effective_risk_level = _write_policy(
+            write_handler, arguments, preview,
+        )
         risk_escalation_reason = (
             f"These arguments elevate the request from {base_risk_level} to "
             f"{effective_risk_level} risk and require manual approval in Auto Approve mode."
@@ -2179,22 +2183,14 @@ class AgentApprovalTransactionService:
             }
         approved_execution_plan: dict[str, Any] | None = None
         if write_handler.requires_approved_execution_context:
-            if write_handler.approved_execution_plan_builder is None:
-                raise AgentGatewayError(
-                    f"Unity write target is not yet bound to an exact Core execution plan: {target_tool}",
-                    status_code=409,
-                )
-            try:
+            with _write_preparation(target_tool, "approved_execution_plan_builder", "Could not prepare the Core execution plan", 409):
+                if write_handler.approved_execution_plan_builder is None:
+                    raise AgentGatewayError(
+                        f"Unity write target is not yet bound to an exact Core execution plan: {target_tool}",
+                        status_code=409,
+                    )
                 planned_calls = write_handler.approved_execution_plan_builder(dict(arguments))
                 approved_execution_plan = build_approved_unity_execution_plan(planned_calls)
-            except AgentGatewayError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - malformed plans must fail before approval exists.
-                raise AgentGatewayError(
-                    f"{type(exc).__name__}: {exc} "
-                    f"(Could not prepare the Core execution plan for {target_tool}.)",
-                    status_code=409,
-                ) from exc
         if normalized_task_context is not None and isinstance(
             normalized_task_context.get("checkpointUserPolicy"), Mapping
         ):
@@ -6192,10 +6188,10 @@ class AgentApprovalTransactionService:
         config = self._ports.ensure_config()
         normalized_target = str(target_tool or "").strip()
         if not normalized_target:
-            raise AgentGatewayError("A write target is required.")
+            raise _write_rejection(normalized_target, "A write target is required.")
         write_handler = self._ports.state.write_handlers.get(normalized_target)
         if write_handler is None:
-            raise AgentGatewayError(
+            raise _write_rejection(normalized_target,
                 f"Unknown or unavailable write target: {normalized_target}",
                 status_code=404,
             )
@@ -6203,7 +6199,7 @@ class AgentApprovalTransactionService:
             normalized_target in WRAPPER_ONLY_WRITE_TARGETS
             and not external_mcp_typed_wrapper_allowed(write_handler)
         ):
-            raise AgentGatewayError(
+            raise _write_rejection(normalized_target,
                 f"{normalized_target} is not exposed as an external MCP write tool.",
                 status_code=403,
             )
@@ -6215,13 +6211,13 @@ class AgentApprovalTransactionService:
             "checkpointUserPolicy", "_checkpointUserPolicy", "checkpointSkipAuthority",
         }
         if forbidden_skip_fields.intersection(arguments):
-            raise AgentGatewayError(
+            raise _write_rejection(normalized_target,
                 "Use checkpointChoice with the user's explicit opt-out quote; private checkpoint flags are not accepted.",
                 status_code=400,
             )
         checkpoint_choice = arguments.pop("checkpointChoice", None)
         if has_checkpoint_choice and checkpoint_choice is None:
-            raise AgentGatewayError("checkpointChoice must contain mode=skip and the user's quote.", status_code=400)
+            raise _write_rejection(normalized_target, "checkpointChoice must contain mode=skip and the user's quote.", status_code=400)
         arguments.pop("_vrcforge_incident_restore_auto", None)
         arguments.pop(OWNED_ROLLBACK_ARGUMENT, None)
         arguments.pop("_restorePrepareForRecovery", None)
@@ -6237,49 +6233,19 @@ class AgentApprovalTransactionService:
             )
         preview: Any = None
         if write_handler.request_preparer is not None:
-            explicit_preconditions = _explicit_write_preconditions(arguments)
-            try:
-                prepared_arguments, preview = write_handler.request_preparer(dict(arguments), None)
-            except AgentGatewayError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - authoritative preparation fails closed.
-                raise AgentGatewayError(
-                    f"{type(exc).__name__}: {exc} "
-                    f"(Could not prepare the external MCP write for {normalized_target}.)",
-                    status_code=500,
-                ) from exc
-            if not isinstance(prepared_arguments, dict):
-                raise AgentGatewayError(
-                    f"Write request preparation returned invalid arguments for {normalized_target}.",
-                    status_code=500,
-                )
-            _verify_prepared_write_preconditions(explicit_preconditions, prepared_arguments)
-            arguments = prepared_arguments
+            arguments, preview = _prepare_write_arguments(write_handler, arguments, None, external=True)
 
-        authoritative_preview_only = bool(
-            caller_requested_preview
-            and write_handler.request_preparer is not None
-            and preview is not None
+        authoritative_preview_only = isinstance(preview, PreparedWritePreview) or bool(
+            caller_requested_preview and write_handler.request_preparer is not None and preview is not None
         )
         from renderer_material_slot_assignment import observed_no_change
 
         authoritative_no_change = None if authoritative_preview_only else observed_no_change(normalized_target, arguments, preview)
         observation_only = authoritative_preview_only or authoritative_no_change is not None
 
-        mandatory_confirmation_reason = ""
-        if write_handler.manual_approval_resolver is not None:
-            try:
-                mandatory_confirmation_reason = str(
-                    write_handler.manual_approval_resolver(dict(arguments), preview) or ""
-                ).strip()
-            except Exception as exc:  # noqa: BLE001 - safety policy failures fail closed.
-                raise AgentGatewayError(
-                    f"{type(exc).__name__}: {exc} "
-                    f"(Could not determine the external confirmation policy for {normalized_target}.)",
-                    status_code=500,
-                ) from exc
-
-        base_risk_level, effective_risk_level = resolve_write_risk(write_handler, arguments)
+        mandatory_confirmation_reason, base_risk_level, effective_risk_level = _write_policy(
+            write_handler, arguments, preview, external=True,
+        )
 
         destructive_reason = self._write_auto_manual_approval_reason(
             normalized_target,
@@ -6317,18 +6283,10 @@ class AgentApprovalTransactionService:
             write_handler.requires_approved_execution_context
             and not observation_only
         ):
-            try:
+            with _write_preparation(normalized_target, "approved_execution_plan_builder", "Could not prepare the Core execution plan", 409, external=True):
                 approved_execution_plan = build_approved_unity_execution_plan(
                     self._external_mcp_planned_calls(write_handler, arguments)
                 )
-            except AgentGatewayError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - malformed plans fail before any write.
-                raise AgentGatewayError(
-                    f"{type(exc).__name__}: {exc} "
-                    f"(Could not prepare the Core execution plan for {normalized_target}.)",
-                    status_code=409,
-                ) from exc
 
         operation_id = f"mcpwrite_{secrets.token_hex(16)}"
         prepared = {
@@ -6354,7 +6312,7 @@ class AgentApprovalTransactionService:
                     tool=normalized_target, operation_id=operation_id,
                 )
             except ValueError as exc:
-                raise AgentGatewayError(str(exc), status_code=400) from exc
+                raise _write_rejection(normalized_target, str(exc)) from exc
             if _requires_pre_write_checkpoint(write_handler, arguments) and not observation_only:
                 prepared["checkpointUserPolicy"] = checkpoint_policy
         if execution_mode == "auto" and not confirmation_reason and not observation_only:
@@ -6548,14 +6506,6 @@ class AgentApprovalTransactionService:
                 f"mcppreview_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_"
                 f"{secrets.token_hex(4)}"
             )
-            preview_value = prepared.get("preview")
-            preview_result = (
-                dict(preview_value)
-                if isinstance(preview_value, Mapping)
-                else {"data": preview_value}
-            )
-            preview_result.setdefault("ok", True)
-            preview_result.setdefault("preview", True)
             self._ports.append_audit(
                 {
                     "event": "external_mcp_preview_completed",
@@ -6564,6 +6514,16 @@ class AgentApprovalTransactionService:
                     "projectRoot": str(extract_project_root(arguments) or ""),
                 }
             )
+            preview_value = prepared.get("preview")
+            if isinstance(preview_value, PreparedWritePreview):
+                return {**preview_value.receipt(), "operationId": operation_id, "result": redact_sensitive(preview_value.result)}
+            preview_result = (
+                dict(preview_value)
+                if isinstance(preview_value, Mapping)
+                else {"data": preview_value}
+            )
+            preview_result.setdefault("ok", True)
+            preview_result.setdefault("preview", True)
             return {
                 "ok": True,
                 "status": "preview",
