@@ -1185,7 +1185,7 @@ class AgentShellService:
                     inspect(active_cwd / value)
                 previous = token
                 arguments.append(value)
-            if words[0].casefold() in {"cd", "chdir", "set-location", "pushd", "push-location"}:
+            if words[0].casefold() in {"cd", "chdir", "set-location", "sl", "pushd", "push-location"}:
                 locations = [value for value in arguments if value and not value.startswith("-")]
                 if len(locations) == 1:
                     active_cwd /= locations[0]
@@ -1225,12 +1225,45 @@ class AgentShellService:
             "measure-object", "sort-object", "format-list", "format-table", "out-string",
         }:
             return True
-        if command_name == "rg":
-            return not any(
-                arg in {"--pre", "--pre-glob", "--output"}
-                or arg.startswith(("--pre=", "--pre-glob=", "--output="))
-                for arg in args
-            )
+        if command_name in {"set-location", "cd", "chdir", "sl"}:
+            locations: list[str] = []
+            expect_path = False
+            for arg in args:
+                if arg in {"-path", "-literalpath"}:
+                    if expect_path:
+                        return False
+                    expect_path = True
+                elif arg == "-passthru":
+                    if expect_path:
+                        return False
+                elif arg.startswith(("-path:", "-literalpath:")):
+                    if expect_path:
+                        return False
+                    locations.append(arg.split(":", 1)[1])
+                elif arg.startswith("-"):
+                    return False
+                else:
+                    expect_path = False
+                    locations.append(arg)
+            if expect_path or len(locations) != 1 or not locations[0]:
+                return False
+            target = locations[0]
+            if ":" in target:
+                drive = target.split(":", 1)[0]
+                if len(drive) != 1 or not drive.isalpha():
+                    return False
+            return True
+        if command_name in {"rg", "rg.exe"}:
+            if any(key.upper() == "RIPGREP_CONFIG_PATH" for key in environment):
+                return False
+            for arg in args:
+                if arg == "--":
+                    break
+                if (arg in {"--pre", "--pre-glob", "--output", "--search-zip", "--hostname-bin"}
+                        or arg.startswith(("--pre=", "--pre-glob=", "--output=", "--search-zip=", "--hostname-bin="))
+                        or (arg.startswith("-") and not arg.startswith("--") and "z" in arg[1:])):
+                    return False
+            return True
         if command_name in {"python", "node", "npm", "uv", "git", "git.exe"} and args in (["--version"], ["-v"]):
             return True
         if command_name in {"node", "node.exe"} and len(args) == 2 and args[0] in {"--check", "-c"}:

@@ -54,11 +54,13 @@ def general_read_continuation(result: dict[str, Any], tool: str, raw: dict[str, 
         return
     # Replay only public read parameters. Authorization roots are injected
     # afresh by the caller boundary, never included in a model cursor.
-    names = {"path", "projectPath", "pattern", "query", "maxDepth", "max_depth",
-             "maxCount", "max_count", "maxFileBytes", "max_file_bytes", "caseSensitive", "case_sensitive"}
+    names = {"path", "projectPath", "pattern", "query", "queries", "regex", "contextLines", "context_lines",
+             "maxDepth", "max_depth", "maxCount", "max_count", "maxFileBytes", "max_file_bytes",
+             "caseSensitive", "case_sensitive"}
     arguments = {key: value for key, value in raw.items() if key in names}
     for legacy, canonical in (("max_depth", "maxDepth"), ("max_count", "maxCount"),
-                              ("max_file_bytes", "maxFileBytes"), ("case_sensitive", "caseSensitive")):
+                              ("max_file_bytes", "maxFileBytes"), ("case_sensitive", "caseSensitive"),
+                              ("context_lines", "contextLines")):
         if legacy in arguments:
             arguments.setdefault(canonical, arguments.pop(legacy))
     arguments["offset"] = result["nextOffset"]
@@ -202,9 +204,9 @@ def general_find_files_tool(params: object) -> dict[str, Any]:
 def general_search_text_tool(params: object) -> dict[str, Any]:
     raw = general_params(params)
     allowed_roots = raw.pop("_generalAllowedRoots", [])
-    case_sensitive = raw.get("caseSensitive", raw.get("case_sensitive", True))
-    if isinstance(case_sensitive, str):
-        case_sensitive = case_sensitive.strip().lower() not in {"", "0", "false", "no", "off"}
+    case_sensitive = normalize_bool(raw.get("caseSensitive", raw.get("case_sensitive")), True)
+    regex = normalize_bool(raw.get("regex"), False)
+    context_lines = bounded_int(raw.get("contextLines", raw.get("context_lines", 0)), 0, 10)
     result = general_search_text(
         raw.get("path", ""),
         str(raw.get("query", "")),
@@ -213,13 +215,21 @@ def general_search_text_tool(params: object) -> dict[str, Any]:
         max_depth=bounded_int(raw.get("maxDepth", raw.get("max_depth", 8)), 8, 8),
         max_count=bounded_int(raw.get("maxCount", raw.get("max_count", 200)), 200, 200),
         max_file_bytes=bounded_int(raw.get("maxFileBytes", raw.get("max_file_bytes", 1_048_576)), 1_048_576, GENERAL_MAX_READ_BYTES),
-        case_sensitive=bool(case_sensitive),
+        case_sensitive=case_sensitive,
         offset=raw.get("offset", 0),
+        queries=raw.get("queries"),
+        regex=regex,
+        context_lines=context_lines,
     )
     general_read_continuation(result, "vrcforge_search_text", raw)
     result["summary"] = json.dumps(
         [
-            {"file": Path(str(item.get("path") or "")).name, "line": item.get("line"), "text": item.get("text")}
+            {
+                "file": Path(str(item.get("path") or "")).name,
+                "line": item.get("line"),
+                "text": item.get("text"),
+                **({"before": item["before"], "after": item["after"]} if "before" in item else {}),
+            }
             for item in result.get("matches", [])
         ],
         ensure_ascii=False,
@@ -325,7 +335,7 @@ def register_general_tools(register_tool, register_write_handler) -> None:
     )
     register_tool(
         "vrcforge_search_text",
-        "when-to-use: search bounded UTF-8 text files for a requested string during read-only planning. when-NOT-to-use: do not use for binary files, writes, secrets, or Unity project changes. Negative example: do not call it for general questions unrelated to local evidence.",
+        "when-to-use: search bounded UTF-8 text files by literal text, optional regex, multi-keyword queries (OR), and optional contextLines during read-only planning. when-NOT-to-use: do not use for binary files, writes, secrets, or Unity project changes. Negative example: do not call it for general questions unrelated to local evidence.",
         "read/debug",
         general_search_text_tool,
         write=False,

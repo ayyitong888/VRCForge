@@ -25,6 +25,7 @@ _EXCLUDED_KEYS = {name.casefold() for name in SHELL_EXCLUDED_ROOTS}
 _MANIFEST = "manifest.json"
 _DIRECTORIES = "directories.json"
 _STEP_BEFORE = "step-before.json"
+_STAT_BEFORE = "stat-before.json"
 GIT_INDEX_MEMBER = "git-index-before"
 _INTENT_TO_ADD = b" intent-to-add"
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
@@ -62,10 +63,15 @@ def _entries(project: Path, extra_excluded: str):
                 yield relative, path, False
 
 
-def _read_content(path: Path, out: BinaryIO | None = None) -> tuple[str, int]:
-    before = path.stat(follow_symlinks=False)
-    if not stat.S_ISREG(before.st_mode) or _path_is_link_like(path):
+def _file_stat_key(path: Path) -> tuple[int, int, int, int]:
+    info = path.stat(follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or _path_is_link_like(path):
         raise ValueError(f"Shell checkpoint path is not a regular file: {path.name}")
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _read_content_with_stat(path: Path, out: BinaryIO | None = None) -> tuple[str, int, tuple[int, int, int, int]]:
+    before_key = _file_stat_key(path)
     digest = hashlib.sha256()
     count = 0
     with path.open("rb") as source:
@@ -74,12 +80,15 @@ def _read_content(path: Path, out: BinaryIO | None = None) -> tuple[str, int]:
             count += len(chunk)
             if out is not None:
                 out.write(chunk)
-    after = path.stat(follow_symlinks=False)
-    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns,
-    ) or count != before.st_size:
+    after_key = _file_stat_key(path)
+    if before_key != after_key or count != before_key[2]:
         raise ValueError(f"File changed during checkpoint capture: {path.name}")
-    return digest.hexdigest(), count
+    return digest.hexdigest(), count, before_key
+
+
+def _read_content(path: Path, out: BinaryIO | None = None) -> tuple[str, int]:
+    digest, count, _ = _read_content_with_stat(path, out)
+    return digest, count
 
 
 def write_shell_baseline(
@@ -90,6 +99,7 @@ def write_shell_baseline(
     files = {}
     directories = []
     step_before = {}
+    stat_before = {}
     references = {}
     uncompressed = 0
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
@@ -98,11 +108,14 @@ def write_shell_baseline(
                 directories.append(name)
                 continue
             if originals is not None and name in originals:
-                step_before[name] = _read_content(path)[0]
+                digest, _, stat_key = _read_content_with_stat(path)
+                step_before[name] = digest
+                stat_before[name] = list(stat_key)
                 continue
             with archive.open("before/" + name, "w", force_zip64=True) as destination:
-                digest, size = _read_content(path, destination)
+                digest, size, stat_key = _read_content_with_stat(path, destination)
             files[name] = digest
+            stat_before[name] = list(stat_key)
             uncompressed += size
         for name, (checkpoint_id, source_archive, member, original) in (originals or {}).items():
             if not shell_checkpoint_path(name, extra_excluded):
@@ -121,6 +134,7 @@ def write_shell_baseline(
             references[name] = checkpoint_id
         archive.writestr(_MANIFEST, json.dumps(files, ensure_ascii=False, separators=(",", ":")))
         archive.writestr(_DIRECTORIES, json.dumps(directories, ensure_ascii=False, separators=(",", ":")))
+        archive.writestr(_STAT_BEFORE, json.dumps(stat_before, ensure_ascii=False, separators=(",", ":")))
         if step_before:
             archive.writestr(_STEP_BEFORE, json.dumps(step_before, ensure_ascii=False, separators=(",", ":")))
         if git_index is not None:
@@ -142,11 +156,26 @@ def read_shell_baseline(
     expected = {_MANIFEST, _DIRECTORIES, *("before/" + name for name in files if name not in references)}
     if _STEP_BEFORE in names:
         expected.add(_STEP_BEFORE)
+    if _STAT_BEFORE in names:
+        expected.add(_STAT_BEFORE)
     if GIT_INDEX_MEMBER in names:
         expected.add(GIT_INDEX_MEMBER)
     if len(names) != len(expected) or set(names) != expected:
         raise ValueError("Shell checkpoint manifest and archive contents differ.")
     return files
+
+
+def _load_stat_before(archive: zipfile.ZipFile, before: Mapping[str, str]) -> dict[str, tuple[int, int, int, int]]:
+    if _STAT_BEFORE not in archive.NameToInfo:
+        return {}
+    raw = json.loads(archive.read(_STAT_BEFORE))
+    if not isinstance(raw, dict) or any(
+        name not in before or not isinstance(row, list) or len(row) != 4
+        or any(type(value) is not int for value in row)
+        for name, row in raw.items()
+    ):
+        raise ValueError("Shell checkpoint contains an invalid file stat manifest.")
+    return {name: (row[0], row[1], row[2], row[3]) for name, row in raw.items()}
 
 
 def _asset_group(name: str) -> str:
@@ -179,12 +208,18 @@ def shell_file_changes(
         baseline_state if baseline_state is not None
         else load_shell_baseline_state(archive, extra_excluded, references)
     )
+    stat_before = _load_stat_before(archive, before)
     after_directories, after = set(), {}
     for name, path, is_directory in _entries(project, extra_excluded):
         if is_directory:
             after_directories.add(name)
         else:
-            after[name] = _read_content(path)[0]
+            expected_digest = step_before.get(name, before.get(name))
+            expected_stat = stat_before.get(name)
+            if expected_digest is not None and expected_stat is not None and _file_stat_key(path) == expected_stat:
+                after[name] = expected_digest
+            else:
+                after[name] = _read_content(path)[0]
     names = set(before) | set(after)
     changed_directories = before_directories ^ after_directories
     immediate_groups = {

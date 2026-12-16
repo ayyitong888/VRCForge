@@ -21,6 +21,8 @@ MAX_DEPTH = 32
 MAX_COUNT = 2_000
 MAX_READ_BYTES = 4 * 1024 * 1024
 MAX_OUTPUT_CHARS = 1_000_000
+MAX_CONTEXT_LINES = 10
+MAX_SEARCH_QUERIES = 16
 WEB_DEFAULT_TIMEOUT = 10.0
 WEB_MAX_TIMEOUT = 30.0
 WEB_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -444,10 +446,26 @@ def search_text(
     max_file_bytes: int = 1_048_576,
     case_sensitive: bool = True,
     offset: int = 0,
+    queries: Iterable[str] | None = None,
+    regex: bool = False,
+    context_lines: int = 0,
 ) -> dict[str, Any]:
     """Search an authorized UTF-8 file or directory and return bounded line matches."""
     if not isinstance(query, str) or not query:
         raise ValueError("query must be a non-empty string")
+    if isinstance(context_lines, bool) or not isinstance(context_lines, int) or not 0 <= context_lines <= MAX_CONTEXT_LINES:
+        raise ValueError(f"context_lines must be an integer between 0 and {MAX_CONTEXT_LINES}")
+    terms: list[str] = [query]
+    if queries is not None:
+        if isinstance(queries, (str, bytes)) or not isinstance(queries, Iterable):
+            raise ValueError("queries must be a list of non-empty strings")
+        for extra in queries:
+            if not isinstance(extra, str) or not extra:
+                raise ValueError("queries must contain only non-empty strings")
+            if extra not in terms:
+                terms.append(extra)
+    if len(terms) > MAX_SEARCH_QUERIES:
+        raise ValueError(f"queries exceeds the maximum of {MAX_SEARCH_QUERIES} patterns")
     max_count = _limit(max_count, "max_count", MAX_COUNT)
     max_file_bytes = _limit(max_file_bytes, "max_file_bytes", MAX_READ_BYTES)
     max_depth = _limit(max_depth, "max_depth", MAX_DEPTH)
@@ -459,7 +477,17 @@ def search_text(
         files = iter([target] if target.match(pattern) else [])
     else:
         files = (candidate for candidate in _iter_files(target, max_depth) if candidate.match(pattern))
-    needle = query if case_sensitive else query.casefold()
+    compiled: list[re.Pattern[str]] = []
+    needles: list[str] = []
+    if regex:
+        flags = 0 if case_sensitive else re.IGNORECASE
+        for term in terms:
+            try:
+                compiled.append(re.compile(term, flags))
+            except re.error as exc:
+                raise ValueError(f"invalid regex pattern {term!r}: {exc}") from exc
+    else:
+        needles = [term if case_sensitive else term.casefold() for term in terms]
     skipped = {"skipped_binary": 0, "skipped_resource_limit": 0}
     def rows() -> Iterator[dict[str, Any]]:
         for candidate in files:
@@ -471,10 +499,19 @@ def search_text(
             except (PermissionError, ValueError):
                 skipped["skipped_binary"] += 1
                 continue
-            for number, line in enumerate(payload["text"].splitlines(), 1):
-                haystack = line if case_sensitive else line.casefold()
-                if needle in haystack:
-                    yield {"path": str(candidate), "line": number, "text": line}
+            lines = payload["text"].splitlines()
+            for idx, line in enumerate(lines):
+                if compiled:
+                    matched = any(pat.search(line) is not None for pat in compiled)
+                else:
+                    haystack = line if case_sensitive else line.casefold()
+                    matched = any(needle in haystack for needle in needles)
+                if matched:
+                    row: dict[str, Any] = {"path": str(candidate), "line": idx + 1, "text": line}
+                    if context_lines > 0:
+                        row["before"] = [{"line": j + 1, "text": lines[j]} for j in range(max(0, idx - context_lines), idx)]
+                        row["after"] = [{"line": j + 1, "text": lines[j]} for j in range(idx + 1, min(len(lines), idx + 1 + context_lines))]
+                    yield row
     matches, page = _result_page(rows(), offset=offset, max_count=max_count)
     return {"path": str(target), "matches": matches,
             "truncated": page["hasMore"] or skipped["skipped_resource_limit"] > 0, **skipped, **page}

@@ -530,3 +530,62 @@ def test_shell_git_restore_recovers_a_non_tip_stash_drop(tmp_path):
     result = service.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
     assert result["status"] == "restored", result
     assert _git(project, "stash", "list", "--format=%H%x09%gs") == stash_before
+
+
+def test_shell_diff_skips_unchanged_files_and_reads_size_or_mtime_changes(tmp_path, monkeypatch):
+    import os
+    import zipfile
+    import shell_operation_checkpoint as soc
+
+    project, gateway = _project(tmp_path)
+    unchanged = project / "Assets/unchanged.txt"
+    size_changed = project / "Assets/size_changed.txt"
+    mtime_changed = project / "Assets/mtime_changed.txt"
+    unchanged.write_bytes(b"static-content-1234")
+    size_changed.write_bytes(b"short")
+    mtime_changed.write_bytes(b"same-len-A")
+    orig_size_stat = size_changed.stat()
+    orig_mtime_stat = mtime_changed.stat()
+
+    ckpt = _checkpoint(gateway, project)
+    service = gateway.checkpoint_recovery
+
+    read_paths: list[Path] = []
+    real_read = soc._read_content
+
+    def spy_read(path: Path, out=None):
+        read_paths.append(path.resolve())
+        return real_read(path, out)
+
+    monkeypatch.setattr(soc, "_read_content", spy_read)
+
+    # 1. When size and mtime match, skip reading all unchanged files.
+    settled_clean = service.settle_shell_operation_checkpoint(ckpt)
+    assert settled_clean["shellChanges"] == {}
+    assert read_paths == []
+
+    # 2. Size changed with mtime forced back to original -> must re-read and detect change.
+    # 3. Same size with newer mtime -> must re-read and detect change.
+    size_changed.write_bytes(b"longer-bytes")
+    os.utime(size_changed, ns=(orig_size_stat.st_atime_ns, orig_size_stat.st_mtime_ns))
+    mtime_changed.write_bytes(b"same-len-B")
+    os.utime(mtime_changed, ns=(orig_mtime_stat.st_atime_ns, orig_mtime_stat.st_mtime_ns + 2_000_000_000))
+
+    read_paths.clear()
+    with zipfile.ZipFile(ckpt["archivePath"]) as archive:
+        changes, _, _ = soc.shell_file_changes(project, archive, ckpt.get("shellStoragePath", ""), {})
+    assert unchanged.resolve() not in read_paths
+    assert size_changed.resolve() in read_paths
+    assert mtime_changed.resolve() in read_paths
+    assert set(changes) == {"Assets/size_changed.txt", "Assets/mtime_changed.txt"}
+
+    # 4. Legacy archive without stat-before.json falls back to full content read.
+    legacy_zip = tmp_path / "legacy-shell.zip"
+    with zipfile.ZipFile(ckpt["archivePath"]) as src, zipfile.ZipFile(legacy_zip, "w") as dst:
+        for info in src.infolist():
+            if info.filename != soc._STAT_BEFORE:
+                dst.writestr(info, src.read(info.filename))
+    read_paths.clear()
+    with zipfile.ZipFile(legacy_zip) as archive:
+        soc.shell_file_changes(project, archive, ckpt.get("shellStoragePath", ""), {})
+    assert unchanged.resolve() in read_paths

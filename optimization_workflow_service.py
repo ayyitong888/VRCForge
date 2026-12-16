@@ -53,29 +53,38 @@ class OptimizationWorkflowService:
     def _build_validation_context(
         self,
         params: dict[str, Any],
+        *,
+        sources: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
-        return self._ports.build_validation_report(
-            {
-                "avatarPath": str(
-                    params.get("avatar_path") or params.get("avatarPath") or ""
-                ).strip(),
-                "projectPath": str(
-                    params.get("project_path")
-                    or params.get("projectPath")
-                    or self._ports.selected_project_path()
-                    or ""
-                ).strip(),
-                "includeQuest": bool(
-                    params.get("include_quest", params.get("includeQuest", True))
-                ),
-                "includeSources": True,
-                "includeReadiness": True,
-                "gateBuild": False,
-                "maxErrors": int(
-                    params.get("max_errors") or params.get("maxErrors") or 50
-                ),
-            }
-        )
+        payload: dict[str, Any] = {
+            "avatarPath": str(
+                params.get("avatar_path") or params.get("avatarPath") or ""
+            ).strip(),
+            "projectPath": str(
+                params.get("project_path")
+                or params.get("projectPath")
+                or self._ports.selected_project_path()
+                or ""
+            ).strip(),
+            "includeQuest": (
+                "performance_quest" in sources
+                if sources is not None
+                else bool(params.get("include_quest", params.get("includeQuest", True)))
+            ),
+            "includeSources": True,
+            "includeReadiness": (
+                bool(set(sources) & {"dependencies", "environment", "package_manager", "avatar_items", "generated_residue"})
+                if sources is not None
+                else True
+            ),
+            "gateBuild": False,
+            "maxErrors": int(
+                params.get("max_errors") or params.get("maxErrors") or 50
+            ),
+        }
+        if sources is not None:
+            payload["sources"] = list(sources)
+        return self._ports.build_validation_report(payload)
 
     def build_plan(self, params: dict[str, Any]) -> dict[str, Any]:
         normalized = params or {}
@@ -83,12 +92,16 @@ class OptimizationWorkflowService:
         return self._ports.build_report(normalized, validation)
 
     def build_tool(self, tool_name: str, params: dict[str, Any]) -> dict[str, Any]:
+        from optimization_service import required_validation_sources_for_tool
+
         normalized = params or {}
         external_name = self._ports.normalize_tool_name(tool_name)
-        if external_name in {"optimization.target.profile", "optimization.dependency.doctor"}:
+        include_quest = bool(normalized.get("include_quest", normalized.get("includeQuest", True)))
+        scoped_sources = required_validation_sources_for_tool(external_name, include_quest=include_quest)
+        if scoped_sources == ():
             validation: dict[str, Any] = {}
         else:
-            validation = self._build_validation_context(normalized)
+            validation = self._build_validation_context(normalized, sources=scoped_sources)
         return self._ports.build_tool_result(external_name, normalized, validation)
 
     def build_apply_preview(self, params: dict[str, Any]) -> dict[str, Any]:

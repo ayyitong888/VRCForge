@@ -827,6 +827,59 @@ def build_optimization_report(params: dict[str, Any], validation_report: dict[st
     }
 
 
+_NO_VALIDATION_TOOLS = frozenset({
+    "optimization.target.profile",
+    "optimization.dependency.doctor",
+    "optimization.visual-regression.plan",
+})
+_TOOL_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
+    "optimization.parameter.inventory": ("parameters",),
+    "optimization.parameter-budget-audit": ("parameters",),
+    "optimization.parameter.menu-map": ("menu",),
+    "optimization.parameter.animator-usage": ("parameters", "menu", "fx", "animation_bindings"),
+    "optimization.parameter.compressibility-plan": ("parameters", "menu", "fx"),
+    "optimization.parameter.vrcfury-compressor-plan": ("parameters", "menu", "fx"),
+    "optimization.parameter.behavior-regression": ("parameters", "menu", "fx", "animation_bindings"),
+    "optimization.parameter.path-to-skill": ("parameters", "menu", "fx"),
+    "optimization.texture-vram-audit": ("materials",),
+    "optimization.lac.profile-plan": ("materials",),
+    "optimization.material-slot-audit": ("materials",),
+    "optimization.ttt.atlas-plan": ("materials",),
+    "optimization.shader.adapter-registry": ("materials",),
+    "optimization.mesh.triangle-audit": ("avatar_items", "performance_pc"),
+    "optimization.meshia.simplify-plan": ("avatar_items", "performance_pc"),
+    "optimization.physbone.audit": ("avatar_items", "performance_pc", "performance_quest"),
+    "optimization.physbone.reduce-plan": ("avatar_items", "performance_pc", "performance_quest"),
+    "optimization.aao.trace-plan": ("avatar_items",),
+    "optimization.aao.hidden-body-cut-plan": ("avatar_items",),
+    "optimization.vrcfury.compatibility-report": ("fx",),
+    "optimization.ma-responsive-layer-audit": ("fx",),
+    "optimization.ma2bt.convertibility-plan": ("fx",),
+    "optimization.ma2bt.skipped-reasons": ("fx",),
+    "optimization.performance-tools.report": ("performance_pc", "materials"),
+}
+_TOOL_COLLECTION_EXTRA_SOURCES = {
+    "optimization.parameter.compressibility-plan": ("animation_bindings",),
+    "optimization.parameter.vrcfury-compressor-plan": ("animation_bindings",),
+    "optimization.parameter.path-to-skill": ("animation_bindings",),
+}
+
+
+def required_validation_sources_for_tool(tool_name: str, *, include_quest: bool = True) -> tuple[str, ...] | None:
+    """Return the exact validation sources needed by one optimization tool, or None for full validation."""
+    try:
+        external_name = normalize_tool_name(tool_name)
+    except ValueError:
+        return None
+    if external_name in _NO_VALIDATION_TOOLS:
+        return ()
+    sources = _TOOL_REQUIRED_SOURCES.get(external_name)
+    if sources is None:
+        return None
+    combined = sources + _TOOL_COLLECTION_EXTRA_SOURCES.get(external_name, ())
+    return combined if include_quest else tuple(name for name in combined if name != "performance_quest")
+
+
 def build_optimization_tool_result(
     tool_name: str,
     params: dict[str, Any],
@@ -836,28 +889,8 @@ def build_optimization_tool_result(
     definition = OPTIMIZATION_TOOL_BY_EXTERNAL[external_name]
     validation = validation_report if isinstance(validation_report, dict) else {}
     required_sources = {
-        "optimization.parameter.inventory": ("parameters",),
-        "optimization.parameter-budget-audit": ("parameters",),
-        "optimization.parameter.menu-map": ("menu",),
-        "optimization.parameter.animator-usage": ("parameters", "menu", "fx", "animation_bindings"),
-        "optimization.parameter.compressibility-plan": ("parameters", "menu", "fx"),
-        "optimization.parameter.vrcfury-compressor-plan": ("parameters", "menu", "fx"),
-        "optimization.parameter.behavior-regression": ("parameters", "menu", "fx", "animation_bindings"),
-        "optimization.parameter.path-to-skill": ("parameters", "menu", "fx"),
-        "optimization.texture-vram-audit": ("materials",),
-        "optimization.lac.profile-plan": ("materials",),
-        "optimization.mesh.triangle-audit": ("avatar_items", "performance_pc"),
-        "optimization.meshia.simplify-plan": ("avatar_items", "performance_pc"),
-        "optimization.physbone.audit": ("avatar_items", "performance_pc", "performance_quest"),
-        "optimization.physbone.reduce-plan": ("avatar_items", "performance_pc", "performance_quest"),
-        "optimization.ttt.atlas-plan": ("materials",),
-        "optimization.aao.trace-plan": ("avatar_items",),
-        "optimization.aao.hidden-body-cut-plan": ("avatar_items",),
-        "optimization.vrcfury.compatibility-report": ("fx",),
-        "optimization.ma-responsive-layer-audit": ("fx",),
-        "optimization.ma2bt.convertibility-plan": ("fx",),
-        "optimization.ma2bt.skipped-reasons": ("fx",),
-        "optimization.performance-tools.report": ("performance_pc", "materials"),
+        key: value for key, value in _TOOL_REQUIRED_SOURCES.items()
+        if key not in {"optimization.material-slot-audit", "optimization.shader.adapter-registry"}
     }
     for source_name in required_sources.get(external_name, ()):
         source = _validation_sources(validation).get(source_name)

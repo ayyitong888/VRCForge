@@ -1241,7 +1241,9 @@ for _general_read_tool, _general_read_properties in {
     'vrcforge_search_text': {
         'path': {'type': 'string', 'description': 'Text file or directory to search. ' + _GENERAL_READ_PATH_FORMAT},
         'projectPath': {'type': 'string', 'description': 'Absolute existing source workspace root; required for external MCP calls.'},
-        'query': {'type': 'string', 'description': 'Literal text to find. Supply quotes and backslashes as part of the decoded search text.'},
+        'query': {'type': 'string', 'description': 'Text or regex pattern to find.'},
+        'queries': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional additional OR patterns.'},
+        'regex': {'type': 'boolean'}, 'contextLines': {'type': 'integer', 'minimum': 0, 'maximum': 10},
         'pattern': {'type': 'string'}, 'maxDepth': {'type': 'integer'},
         'maxCount': {'type': 'integer'}, 'maxFileBytes': {'type': 'integer'}, 'caseSensitive': {'type': 'boolean'},
     },

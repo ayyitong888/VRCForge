@@ -334,3 +334,79 @@ def test_proof_store_rejects_unbound_ids_stages_and_images(tmp_path: Path) -> No
         store.screenshot_path("run-1", "../before")
     with pytest.raises(PermissionError):
         store.screenshot_path("run-1", "before")
+
+
+def test_scoped_optimization_tools_only_run_required_unity_scanners(monkeypatch) -> None:
+    from dataclasses import replace
+
+    from backend.host import composition
+    from backend.unity import (
+        animation as unity_animation,
+        backup as unity_backup,
+        build as unity_build,
+        inspection as unity_inspection,
+        job_status as unity_job_status,
+        validation as unity_validation,
+    )
+
+    called: list[str] = []
+
+    def track(name: str, payload: dict[str, Any]):
+        def _fn(*_args, **_kwargs):
+            called.append(name)
+            return dict(payload)
+        return _fn
+
+    monkeypatch.setattr(unity_job_status, "read_agent_compile_errors", track("compile", {"ok": True}))
+    monkeypatch.setattr(unity_build, "read_vrchat_sdk_builder_alerts_sync", track("sdk_panel_alerts", {"ok": True, "alerts": []}))
+    monkeypatch.setattr(unity_animation, "scan_avatar_parameters_gateway_sync", track("parameters", {"ok": True, "parameters": []}))
+    monkeypatch.setattr(composition.WARDROBE_ARTIFACT_READ, "scan_avatar_controls", track("menu", {"ok": True, "controls": []}))
+    monkeypatch.setattr(unity_inspection, "scan_fx_animator_sync", track("fx", {"ok": True}))
+    monkeypatch.setattr(unity_inspection, "scan_animation_bindings_sync", track("animation_bindings", {"ok": True}))
+    monkeypatch.setattr(composition.SHADER_VISION_PROTECTION, "scan_shader_materials", track("materials", {"ok": True, "materials": []}))
+    monkeypatch.setattr(composition.WARDROBE_ARTIFACT_READ, "scan_wardrobe", track("wardrobe", {"ok": True}))
+    monkeypatch.setattr(unity_backup, "scan_avatar_performance_sync", lambda params: called.append(
+        "performance_quest" if params.get("isMobile") else "performance_pc"
+    ) or {"ok": True})
+    monkeypatch.setattr(composition.VALIDATION_DIAGNOSTICS, "validation_dependency_status_sync", track("dependencies", {"ok": True}))
+    monkeypatch.setattr(composition.VALIDATION_DIAGNOSTICS, "validation_environment_status_sync", track("environment", {"ok": True}))
+    monkeypatch.setattr(composition.PACKAGE_INSTALL_WORKFLOWS, "package_manager_status", track("package_manager", {"ok": True}))
+    monkeypatch.setattr(composition.WARDROBE_ARTIFACT_READ, "scan_avatar_items", track("avatar_items", {"ok": True}))
+    monkeypatch.setattr(unity_validation, "scan_generated_asset_residue_sync", track("generated_residue", {"ok": True}))
+
+    orig_ports = composition.OPTIMIZATION._ports
+    monkeypatch.setattr(
+        composition.OPTIMIZATION,
+        "_ports",
+        replace(orig_ports, build_validation_report=composition.VALIDATION_DIAGNOSTICS.build_validation_report_sync),
+    )
+
+    for tool in ("optimization.parameter.inventory", "optimization.parameter-budget-audit"):
+        called.clear()
+        res = composition.OPTIMIZATION.build_tool(tool, {"projectPath": "P", "avatarPath": "Avatar"})
+        assert res["ok"] is True
+        assert called == ["parameters"]
+
+    called.clear()
+    assert composition.OPTIMIZATION.build_tool("optimization.visual-regression.plan", {"projectPath": "P"})["ok"] is True
+    assert called == []
+
+    called.clear()
+    assert composition.OPTIMIZATION.build_tool("optimization.texture-vram-audit", {"projectPath": "P", "avatarPath": "Avatar"})["ok"] is True
+    assert called == ["materials"]
+
+    called.clear()
+    assert composition.OPTIMIZATION.build_tool("optimization.vrcfury.compatibility-report", {"projectPath": "P", "avatarPath": "Avatar"})["ok"] is True
+    assert called == ["fx"]
+
+    # Batch sharing reuses previously scanned sources and only fetches missing ones.
+    called.clear()
+    with unity_validation.bind_validation_batch({}):
+        assert composition.OPTIMIZATION.build_tool("optimization.parameter.inventory", {"projectPath": "P", "avatarPath": "Avatar"})["ok"] is True
+        assert composition.OPTIMIZATION.build_tool("optimization.parameter.animator-usage", {"projectPath": "P", "avatarPath": "Avatar"})["ok"] is True
+    assert called == ["parameters", "menu", "fx", "animation_bindings"]
+
+    # Full baseline scan still collects the full validation report.
+    called.clear()
+    assert composition.OPTIMIZATION.build_tool("optimization.baseline.scan", {"projectPath": "P", "avatarPath": "Avatar"})["ok"] is True
+    assert "performance_quest" in called and "materials" in called and len(called) == 15

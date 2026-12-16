@@ -50,22 +50,26 @@ $commands = @(foreach ($c in $ast.FindAll({param($a)
     ,$words
 })
 $readPipeline = !$ast.BeginBlock -and !$ast.ProcessBlock -and !$ast.DynamicParamBlock -and
-    !$ast.CleanBlock -and !$ast.ParamBlock -and $ast.EndBlock.Statements.Count -eq 1
+    !$ast.CleanBlock -and !$ast.ParamBlock -and !$ast.EndBlock.Traps.Count -and
+    $ast.EndBlock.Statements.Count -ge 1
 if ($readPipeline) {
-    $pipeline = $ast.EndBlock.Statements[0]
-    $readPipeline = $pipeline -is [Management.Automation.Language.PipelineAst] -and
-        $pipeline.PipelineElements.Count -eq $commands.Count
-    if ($readPipeline) {
-        foreach ($item in $pipeline.PipelineElements) {
+    $elementCount = 0
+    foreach ($stmt in $ast.EndBlock.Statements) {
+        if ($stmt -isnot [Management.Automation.Language.PipelineAst]) { $readPipeline = $false; break }
+        $elementCount += $stmt.PipelineElements.Count
+        foreach ($item in $stmt.PipelineElements) {
             if ($item -isnot [Management.Automation.Language.CommandAst] -or $item.Redirections.Count -or
                 $item.InvocationOperator -ne [Management.Automation.Language.TokenKind]::Unknown -or
+                $item.Extent.Text.IndexOfAny([char[]]@('{', '}')) -ge 0 -or
                 ($item.CommandElements | Where-Object {
                     $_ -isnot [Management.Automation.Language.ConstantExpressionAst] -and
                     ($_ -isnot [Management.Automation.Language.CommandParameterAst] -or
                       ($_.Argument -and $_.Argument -isnot [Management.Automation.Language.ConstantExpressionAst]))
                 })) { $readPipeline = $false; break }
         }
+        if (!$readPipeline) { break }
     }
+    if ($readPipeline -and $elementCount -ne $commands.Count) { $readPipeline = $false }
 }
 @{error = ($errors | Select-Object -First 1 -ExpandProperty Message)
   commands = $commands

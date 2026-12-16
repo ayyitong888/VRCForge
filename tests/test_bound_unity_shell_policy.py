@@ -522,3 +522,76 @@ def test_shell_tool_schema_and_description_advertise_direct_user_requested_irrev
     assert "git reset --hard" in registered.description
     assert "refs/tags" in registered.description and "refs/stash" in registered.description
     assert "do not ask the user again and do not refuse" in registered.description
+
+
+@pytest.mark.parametrize("command", [
+    'Set-Location "{root}"; Select-String -Path "Assets\\a.txt" -Pattern "needle"',
+    'cd "{root}"; Select-String -LiteralPath "Assets\\a.txt" -Pattern "needle" | Select-Object -First 2',
+    'Set-Location -LiteralPath "{root}" -PassThru; Get-Content "Assets\\a.txt"',
+])
+def test_set_location_select_string_skips_backup_and_blocks_cross_project(bound_shell, command):
+    shell, root, other, _, approvals, processes = bound_shell
+    (root / "Assets" / "a.txt").write_text("needle\n", encoding="utf-8")
+    rendered = command.format(root=root)
+    classified = shell.classify({"command": rendered, "cwd": str(root)}, bound_project_root=root)
+    assert classified["readOnly"] is True and classified["risk"] == "low"
+    assert classified["requiresApproval"] is False
+    result = shell.execute({"command": rendered, "cwd": str(root)}, bound_project_root=root)
+    assert result["ok"] is True
+    assert not approvals.requests and len(processes.spawn_calls) == 1
+
+    crossed = shell.classify({"command": command.format(root=other), "cwd": str(root)}, bound_project_root=root)
+    assert crossed["risk"] == "reject"
+
+
+@pytest.mark.parametrize("command", [
+    "rg --pre cat needle Assets",
+    "rg --pre=cat needle Assets",
+    "rg --pre-glob *.txt --pre cat needle Assets",
+    "rg -z needle Assets",
+    "rg --search-zip needle Assets",
+    "rg -iz needle Assets",
+    "rg --hostname-bin cmd.exe needle Assets",
+    "rg --hostname-bin=cmd.exe needle Assets",
+    'Set-Location "{root}"; rg --pre cat needle Assets',
+])
+def test_rg_with_external_command_flags_requires_backup(bound_shell, command):
+    shell, root, _, _, approvals, _ = bound_shell
+    rendered = command.format(root=root)
+    classified = shell.classify({"command": rendered, "cwd": str(root)}, bound_project_root=root)
+    assert classified["readOnly"] is False and classified["risk"] == "high"
+    assert classified["requiresApproval"] is True
+    res = shell.execute({"command": rendered, "cwd": str(root)}, bound_project_root=root)
+    assert res["status"] == "pending_approval"
+    assert len(approvals.requests) == 1
+
+
+def test_rg_with_config_env_requires_backup_while_plain_rg_is_readonly(bound_shell):
+    shell, root, _, _, _, _ = bound_shell
+    with_env = shell.classify(
+        {"command": "rg needle Assets", "cwd": str(root), "env": {"RIPGREP_CONFIG_PATH": "rg.conf"}},
+        bound_project_root=root,
+    )
+    assert with_env["readOnly"] is False and with_env["risk"] == "high"
+    for safe_cmd in ("rg needle Assets", 'rg -i -n --glob "*.txt" needle Assets', "rg -- -z Assets"):
+        safe = shell.classify({"command": safe_cmd, "cwd": str(root)}, bound_project_root=root)
+        assert safe["readOnly"] is True and safe["risk"] == "low"
+
+
+@pytest.mark.parametrize("command", [
+    "Select-String -Path Assets\\a.txt -Pattern foo | ForEach-Object { $_.Line }",
+    "{ Select-String -Path Assets\\a.txt -Pattern foo }",
+    'Select-String -Path Assets\\a.txt -Pattern "{foo}"',
+    "Select-String -Path Assets\\a.txt -Pattern $(whoami)",
+    'Select-String -Path Assets\\a.txt -Pattern "$(whoami)"',
+    'Set-Location "{root}"; Select-String -Path Assets\\a.txt -Pattern "$(Remove-Item Assets\\a.txt)"',
+])
+def test_commands_with_braces_or_subexpressions_require_backup(bound_shell, command):
+    shell, root, _, _, approvals, _ = bound_shell
+    rendered = command.replace("{root}", str(root))
+    classified = shell.classify({"command": rendered, "cwd": str(root)}, bound_project_root=root)
+    assert classified["readOnly"] is False and classified["risk"] == "high"
+    assert classified["requiresApproval"] is True
+    res = shell.execute({"command": rendered, "cwd": str(root)}, bound_project_root=root)
+    assert res["status"] == "pending_approval"
+    assert len(approvals.requests) == 1

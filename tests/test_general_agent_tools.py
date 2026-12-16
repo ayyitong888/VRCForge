@@ -176,3 +176,50 @@ def test_relative_filename_resolves_exact_file_grant_without_sibling_access(tmp_
         read_text_file("private.txt", allowed_roots=[target])
     with pytest.raises(PermissionError):
         read_text_file("../private.txt", allowed_roots=[target])
+
+
+def test_search_text_supports_regex_queries_and_context_lines(tmp_path: Path) -> None:
+    target = tmp_path / "Avatar.prefab"
+    target.write_text(
+        "line1 alpha\nline2 middle\nline3 bone_chest_01\nline4 tail\nline5 BETA\n",
+        encoding="utf-8",
+    )
+
+    regex_res = search_text(
+        target,
+        r"bone_\w+_\d+",
+        allowed_roots=[tmp_path],
+        regex=True,
+        context_lines=1,
+    )
+    assert regex_res["matches"] == [
+        {
+            "path": str(target.resolve()),
+            "line": 3,
+            "text": "line3 bone_chest_01",
+            "before": [{"line": 2, "text": "line2 middle"}],
+            "after": [{"line": 4, "text": "line4 tail"}],
+        }
+    ]
+
+    multi_res = search_text(
+        target,
+        "alpha",
+        queries=["beta"],
+        case_sensitive=False,
+        allowed_roots=[tmp_path],
+        context_lines=1,
+    )
+    assert [m["line"] for m in multi_res["matches"]] == [1, 5]
+    assert multi_res["matches"][0]["before"] == []
+    assert multi_res["matches"][0]["after"] == [{"line": 2, "text": "line2 middle"}]
+    assert multi_res["matches"][1]["before"] == [{"line": 4, "text": "line4 tail"}]
+    assert multi_res["matches"][1]["after"] == []
+
+    plain = search_text(target, "alpha", allowed_roots=[tmp_path])
+    assert set(plain["matches"][0]) == {"path", "line", "text"}
+
+    with pytest.raises(ValueError, match="invalid regex"):
+        search_text(target, "[unclosed", allowed_roots=[tmp_path], regex=True)
+    with pytest.raises(ValueError, match="context_lines"):
+        search_text(target, "alpha", allowed_roots=[tmp_path], context_lines=99)

@@ -19,6 +19,13 @@ from outfit_import_planner import build_post_import_outfit_validation, detect_ma
 
 
 _BATCH_SOURCES: ContextVar[dict | None] = ContextVar("validation_batch_sources", default=None)
+_BASE_VALIDATION_SOURCES = frozenset({
+    "compile", "sdk_panel_alerts", "parameters", "menu", "fx",
+    "animation_bindings", "materials", "wardrobe", "performance_pc",
+})
+_READINESS_VALIDATION_SOURCES = frozenset({
+    "dependencies", "environment", "package_manager", "avatar_items", "generated_residue",
+})
 
 
 @contextmanager
@@ -30,15 +37,26 @@ def bind_validation_batch(samples):
         _BATCH_SOURCES.reset(token)
 
 
-def read_validation_sources(collect, params, include_readiness, include_quest):
+def read_validation_sources(collect, params, include_readiness, include_quest, requested_sources=None):
     """Share observations only. Each consumer projects its own findings and build gate."""
     samples = _BATCH_SOURCES.get()
     if samples is None:
-        return collect(params, include_readiness, include_quest)
-    key = (params["projectPath"], params["avatarPath"], params["maxErrors"], include_readiness, include_quest)
-    if key not in samples:
-        samples[key] = collect(params, include_readiness, include_quest)
-    return samples[key]
+        return collect(params, include_readiness, include_quest, requested_sources=requested_sources)
+    needed = (
+        frozenset(requested_sources)
+        if requested_sources is not None
+        else (
+            _BASE_VALIDATION_SOURCES
+            | (_READINESS_VALIDATION_SOURCES if include_readiness else frozenset())
+            | (frozenset({"performance_quest"}) if include_quest else frozenset())
+        )
+    )
+    key = (params["projectPath"], params["avatarPath"], params["maxErrors"])
+    pool = samples.setdefault(key, {})
+    missing = needed - pool.keys()
+    if missing:
+        pool.update(collect(params, include_readiness, include_quest, requested_sources=missing))
+    return {name: pool[name] for name in pool if name in needed}
 
 
 def scan_thry_avatar_performance_sync(params: dict[str, Any]) -> dict[str, Any]:

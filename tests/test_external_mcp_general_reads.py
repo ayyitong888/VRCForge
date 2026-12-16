@@ -186,3 +186,38 @@ def test_external_read_keeps_observed_progress_and_followup(tmp_path, state):
     assert "readbackState" not in reply
     assert reply["result"]["operationStatus"] == state and reply["result"]["completionKnown"] is False
     assert reply["nextAction"] == reply["nextRequest"] == continuation
+
+
+def test_external_mcp_search_text_preserves_regex_queries_and_context_across_pagination(tmp_path: Path) -> None:
+    gateway = _gateway(tmp_path)
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "Sample.cs").write_text(
+        "using UnityEngine;\n// HitA_1\nvar x = 1;\n// HitB_2\nreturn;\n",
+        encoding="utf-8",
+    )
+    first = gateway.external_tools.call_external_mcp_tool(
+        "vrcforge_search_text",
+        {
+            "projectPath": str(root.resolve()),
+            "path": ".",
+            "query": r"HitA_\d+",
+            "queries": [r"HitB_\d+"],
+            "regex": True,
+            "contextLines": 1,
+            "maxCount": 1,
+        },
+    )
+    assert first["status"] == "truncated"
+    first_match = first["result"]["matches"][0]
+    assert first_match["line"] == 2
+    assert first_match["before"] == [{"line": 1, "text": "using UnityEngine;"}]
+    assert first_match["after"] == [{"line": 3, "text": "var x = 1;"}]
+
+    next_args = first["result"]["nextRequest"]["arguments"]
+    assert next_args["regex"] is True
+    assert next_args["queries"] == [r"HitB_\d+"]
+    assert next_args["contextLines"] == 1
+    second = gateway.external_tools.call_external_mcp_tool("vrcforge_search_text", next_args)
+    assert second["status"] == "ok"
+    assert second["result"]["matches"][0]["line"] == 4

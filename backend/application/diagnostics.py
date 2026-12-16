@@ -1392,54 +1392,37 @@ class ValidationDiagnostics:
         }
 
 
-    def _collect_validation_sources(self, base_params, include_readiness, include_quest):
+    def _collect_validation_sources(self, base_params, include_readiness, include_quest, requested_sources=None):
         avatar_path = base_params["avatarPath"]
-        sources: dict[str, dict[str, Any]] = {
-            "compile": unity_validation._run_validation_source("compile", lambda: unity_job_status.read_agent_compile_errors(base_params)),
-            "sdk_panel_alerts": unity_validation._run_validation_source(
-                "sdk_panel_alerts",
-                lambda: unity_build.read_vrchat_sdk_builder_alerts_sync(base_params) if avatar_path else {
-                    "ok": True, "available": False, "reasonCode": "avatar_path_required", "alerts": [],
-                },
-            ),
-            "parameters": unity_validation._run_validation_source("parameters", lambda: unity_animation.scan_avatar_parameters_gateway_sync(base_params)),
-            "menu": unity_validation._run_validation_source(
-                "menu",
-                lambda: self.wardrobe.scan_avatar_controls(base_params),
-            ),
-            "fx": unity_validation._run_validation_source("fx", lambda: unity_inspection.scan_fx_animator_sync(base_params)),
-            "animation_bindings": unity_validation._run_validation_source("animation_bindings", lambda: unity_inspection.scan_animation_bindings_sync(base_params)),
-            "materials": unity_validation._run_validation_source(
-                "materials",
-                lambda: self.shaders.scan_shader_materials(
-                    ShaderMaterialScanRequest(**base_params)
-                ),
-            ),
-            "wardrobe": unity_validation._run_validation_source(
-                "wardrobe",
-                lambda: self.wardrobe.scan_wardrobe(base_params),
-            ),
-            "performance_pc": unity_validation._run_validation_source("performance_pc", lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": False})),
+        collectors: dict[str, Callable[[], dict[str, Any]]] = {
+            "compile": lambda: unity_job_status.read_agent_compile_errors(base_params),
+            "sdk_panel_alerts": lambda: unity_build.read_vrchat_sdk_builder_alerts_sync(base_params) if avatar_path else {
+                "ok": True, "available": False, "reasonCode": "avatar_path_required", "alerts": [],
+            },
+            "parameters": lambda: unity_animation.scan_avatar_parameters_gateway_sync(base_params),
+            "menu": lambda: self.wardrobe.scan_avatar_controls(base_params),
+            "fx": lambda: unity_inspection.scan_fx_animator_sync(base_params),
+            "animation_bindings": lambda: unity_inspection.scan_animation_bindings_sync(base_params),
+            "materials": lambda: self.shaders.scan_shader_materials(ShaderMaterialScanRequest(**base_params)),
+            "wardrobe": lambda: self.wardrobe.scan_wardrobe(base_params),
+            "performance_pc": lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": False}),
+            "dependencies": lambda: self.validation_dependency_status_sync(base_params),
+            "environment": lambda: self.validation_environment_status_sync(base_params),
+            "package_manager": lambda: self.package_install.package_manager_status(base_params),
+            "avatar_items": lambda: self.wardrobe.scan_avatar_items(base_params),
+            "generated_residue": lambda: unity_validation.scan_generated_asset_residue_sync(base_params),
+            "performance_quest": lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": True}),
         }
-        if include_readiness:
-            sources.update(
-                {
-                    "dependencies": unity_validation._run_validation_source("dependencies", lambda: self.validation_dependency_status_sync(base_params)),
-                    "environment": unity_validation._run_validation_source("environment", lambda: self.validation_environment_status_sync(base_params)),
-                    "package_manager": unity_validation._run_validation_source("package_manager", lambda: self.package_install.package_manager_status(base_params)),
-                    "avatar_items": unity_validation._run_validation_source(
-                        "avatar_items",
-                        lambda: self.wardrobe.scan_avatar_items(base_params),
-                    ),
-                    "generated_residue": unity_validation._run_validation_source("generated_residue", lambda: unity_validation.scan_generated_asset_residue_sync(base_params)),
-                }
-            )
-        if include_quest:
-            sources["performance_quest"] = unity_validation._run_validation_source(
-                "performance_quest",
-                lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": True}),
-            )
-        return sources
+        if requested_sources is not None:
+            selected = [name for name in collectors if name in requested_sources]
+        else:
+            selected = [
+                name for name in collectors
+                if name in unity_validation._BASE_VALIDATION_SOURCES
+                or (include_readiness and name in unity_validation._READINESS_VALIDATION_SOURCES)
+                or (include_quest and name == "performance_quest")
+            ]
+        return {name: unity_validation._run_validation_source(name, collectors[name]) for name in selected}
 
     def build_validation_report_sync(self, params: dict[str, Any]) -> dict[str, Any]:
         params = params or {}
@@ -1450,6 +1433,12 @@ class ValidationDiagnostics:
         include_readiness = bool(params.get("include_readiness", params.get("includeReadiness", True)))
         gate_build = bool(params.get("gate_build", params.get("gateBuild", True)))
         max_errors = int(params.get("max_errors") or params.get("maxErrors") or 50)
+        raw_sources = params.get("sources")
+        requested_sources = (
+            frozenset(str(item).strip() for item in raw_sources if str(item).strip())
+            if isinstance(raw_sources, (list, tuple, set, frozenset))
+            else None
+        ) or None
         base_params = {
             "avatarPath": avatar_path,
             "projectPath": project_path,
@@ -1459,28 +1448,35 @@ class ValidationDiagnostics:
 
         sources = unity_validation.read_validation_sources(
             self._collect_validation_sources, base_params, include_readiness, include_quest,
+            requested_sources=requested_sources,
         )
         findings: list[dict[str, Any]] = []
-        unity_validation._compile_validation(findings, sources["compile"])
+        if "compile" in sources:
+            unity_validation._compile_validation(findings, sources["compile"])
         if avatar_path:
             unity_validation._validation_add_finding(findings, "Selected avatar", "Info", "Avatar path selected", "Validation ran against the selected avatar path.", "selected_avatar", {"avatarPath": avatar_path})
         else:
             unity_validation._validation_add_finding(findings, "Selected avatar", "Warning", "No avatar path selected", "Validation could not confirm a selected avatar path. Some scanners may fall back to the current Unity selection or all avatars.", "selected_avatar")
-        if include_readiness:
-            unity_validation._dependency_validation(findings, sources["dependencies"])
-            unity_validation._environment_validation(findings, sources["environment"])
-            unity_validation._package_manager_validation(findings, sources["package_manager"])
-            unity_validation._hierarchy_validation(findings, sources["avatar_items"])
-            unity_validation._generated_residue_validation(findings, sources["generated_residue"])
+        for key, fn in (
+            ("dependencies", unity_validation._dependency_validation),
+            ("environment", unity_validation._environment_validation),
+            ("package_manager", unity_validation._package_manager_validation),
+            ("avatar_items", unity_validation._hierarchy_validation),
+            ("generated_residue", unity_validation._generated_residue_validation),
+            ("parameters", unity_validation._parameters_validation),
+            ("menu", unity_validation._menu_validation),
+            ("fx", unity_validation._fx_validation),
+            ("animation_bindings", unity_validation._binding_validation),
+            ("materials", unity_validation._material_validation),
+            ("wardrobe", unity_validation._wardrobe_validation),
+        ):
+            if key in sources:
+                fn(findings, sources[key])
+        if include_readiness and requested_sources is None:
             unity_validation._coverage_gap_validation(findings)
-        unity_validation._parameters_validation(findings, sources["parameters"])
-        unity_validation._menu_validation(findings, sources["menu"])
-        unity_validation._fx_validation(findings, sources["fx"])
-        unity_validation._binding_validation(findings, sources["animation_bindings"])
-        unity_validation._material_validation(findings, sources["materials"])
-        unity_validation._wardrobe_validation(findings, sources["wardrobe"])
-        unity_validation._performance_validation(findings, sources["performance_pc"], "Performance PC", "performance_pc")
-        if include_quest:
+        if "performance_pc" in sources:
+            unity_validation._performance_validation(findings, sources["performance_pc"], "Performance PC", "performance_pc")
+        if include_quest and "performance_quest" in sources:
             unity_validation._performance_validation(findings, sources["performance_quest"], "Performance Quest", "performance_quest")
 
         source_summaries = {
@@ -1515,7 +1511,7 @@ class ValidationDiagnostics:
             else {}
         )
         sdk_alert_coverage, sdk_findings = sdk_panel_alert_report(
-            sources["sdk_panel_alerts"].get("payload"),
+            sources["sdk_panel_alerts"].get("payload") if "sdk_panel_alerts" in sources else None,
             sdk_version=str(vrchat_sdk.get("version") or "") if isinstance(vrchat_sdk, dict) else "",
         )
         for finding in sdk_findings:
