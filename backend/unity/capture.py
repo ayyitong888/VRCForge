@@ -18,6 +18,7 @@ from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
 from backend.unity import results as unity_results, shaders, tuning as avatar_tuning, vision_audit
 from backend.unity.capture_angles import ANGLE_CAMERA_ROTATIONS, normalize_capture_angles
+from backend.unity.capture_visibility import verify_temporary_hidden_renderers_readback
 from backend.unity.results import UnityOperationRejected
 from camera_evidence_contract import validate_camera_evidence
 from dashboard_api_models import (
@@ -41,6 +42,12 @@ class _ToolCaptureRequest(VisionCaptureRequest):
             raise ValueError("Automatic focus requires framed cameraMode and avatar captureScope.")
         if self.focus_renderer_path is not None and not self.focus_renderer_path.strip().strip("/\\"):
             raise ValueError("focusRendererPath must identify a Renderer.")
+        if self.focus_renderer_path and self.hide_renderer_paths:
+            focus = self.focus_renderer_path.strip().replace("\\", "/").strip("/")
+            avatar = (self.avatar_path or "").strip().replace("\\", "/").strip("/")
+            candidates = {focus, f"{avatar}/{focus}"} if avatar else {focus}
+            if candidates & set(self.hide_renderer_paths):
+                raise ValueError("hideRendererPaths cannot include focusRendererPath.")
         return self
 
     def focus_arguments(self) -> dict[str, str]:
@@ -128,6 +135,7 @@ def _scene_view_capture_call(
         "captureMode": request.capture_mode,
         "cameraMode": getattr(request, "camera_mode", "framed"),
         **focus,
+        **({"hideRendererPaths": list(request.hide_renderer_paths)} if getattr(request, "hide_renderer_paths", None) else {}),
         **({
             "cameraPosition": request.camera_position.model_dump(),
             "targetPosition": request.target_position.model_dump(),
@@ -144,17 +152,11 @@ def _scene_view_capture_call(
 
 def _prepared_capture_base(request: VisionCaptureRequest | VisionCaptureMultiRequest) -> dict[str, Any]:
     prepared: dict[str, Any] = {
-        "settings_path": request.settings_path,
-        "unity_host": request.unity_host,
-        "unity_port": request.unity_port,
-        "unity_instance": request.unity_instance,
-        "project_path": request.project_path,
-        "avatar_path": request.avatar_path,
-        "framing": request.framing,
-        "width": request.width,
-        "height": request.height,
-        "require_play_mode": request.require_play_mode,
-        "capture_mode": request.capture_mode,
+        "settings_path": request.settings_path, "unity_host": request.unity_host,
+        "unity_port": request.unity_port, "unity_instance": request.unity_instance,
+        "project_path": request.project_path, "avatar_path": request.avatar_path,
+        "framing": request.framing, "width": request.width, "height": request.height,
+        "require_play_mode": request.require_play_mode, "capture_mode": request.capture_mode,
         "camera_mode": getattr(request, "camera_mode", "framed"),
         "camera_position": getattr(request, "camera_position", None).model_dump() if getattr(request, "camera_position", None) else None,
         "target_position": getattr(request, "target_position", None).model_dump() if getattr(request, "target_position", None) else None,
@@ -162,15 +164,12 @@ def _prepared_capture_base(request: VisionCaptureRequest | VisionCaptureMultiReq
         "projection": getattr(request, "projection", None),
         "orthographic_size": getattr(request, "orthographic_size", None),
         "field_of_view": getattr(request, "field_of_view", None),
+        **({"hide_renderer_paths": list(request.hide_renderer_paths)} if getattr(request, "hide_renderer_paths", None) else {}),
     }
     if isinstance(request, _ToolCaptureRequest):
         prepared.update({
-            "angle": request.angle,
-            "capture_scope": request.capture_scope,
-            **request.focus_arguments(),
-            "pitch": request.pitch,
-            "yaw": request.yaw,
-            "roll": request.roll,
+            "angle": request.angle, "capture_scope": request.capture_scope,
+            **request.focus_arguments(), "pitch": request.pitch, "yaw": request.yaw, "roll": request.roll,
         })
     return prepared
 
@@ -446,6 +445,7 @@ def _execute_prepared_scene_view_capture(
         if reported_scope != expected_arguments["captureScope"]:
             raise RuntimeError("Unity returned a screenshot scope outside the approved capture plan.")
         camera_evidence = _require_camera_evidence(payload, expected_arguments)
+        hidden_receipt = verify_temporary_hidden_renderers_readback(payload, expected_arguments)
         framing = vision_audit.capture_framing_metadata(payload)
         expected_region = expected_arguments.get("focusRegion")
         expected_renderer = expected_arguments.get("focusRendererPath")
@@ -457,15 +457,13 @@ def _execute_prepared_scene_view_capture(
                     or requested_path and not (observed_path == requested_path or observed_path.endswith("/" + requested_path))):
                 raise RuntimeError("Unity did not verify the approved close-up focus.")
         capture = {
-            "imagePath": image_path,
-            "imageUrl": to_artifact_url(image_path, unity_results.DASHBOARD_ARTIFACTS_DIR),
-            "capture": payload,
-            "rotation": reported_rotation,
-            "captureScope": reported_scope,
-            **framing,
+            "imagePath": image_path, "imageUrl": to_artifact_url(image_path, unity_results.DASHBOARD_ARTIFACTS_DIR),
+            "capture": payload, "rotation": reported_rotation, "captureScope": reported_scope, **framing,
         }
         if camera_evidence is not None:
             capture["cameraEvidence"] = camera_evidence
+        if hidden_receipt is not None:
+            capture["temporaryHiddenRenderers"] = hidden_receipt
         if angles:
             angle = angles[index]
             capture["angle"] = angle

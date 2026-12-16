@@ -1,7 +1,10 @@
+using System.IO;
 using System.Reflection;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using VRCForge.Core.MCP;
 using VRCForge.Editor;
 
 namespace VRCForge.Tests.EditMode
@@ -106,6 +109,124 @@ namespace VRCForge.Tests.EditMode
             Assert.Greater(NamedAngleCameraPosition("front").z, 0f, "front must film the avatar's face");
             Assert.Less(NamedAngleCameraPosition("back").z, 0f, "back must film the avatar's back");
             Assert.Less(NamedAngleCameraPosition("bottom").y, 0f, "bottom must film from underneath");
+        }
+
+        private sealed class ActiveLifecycleProbe : MonoBehaviour
+        {
+            public int DisableCount;
+            private void OnDisable() => DisableCount++;
+        }
+
+        [Test]
+        public void TemporaryHideRendererPathsDisablesRendererWithoutDeactivatingGameObjectAndRestores()
+        {
+            var avatar = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            avatar.name = "CaptureAvatar";
+            var outfit = new GameObject("Outfit");
+            outfit.transform.SetParent(avatar.transform, false);
+
+            var jacket = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            jacket.name = "Jacket";
+            jacket.transform.SetParent(outfit.transform, false);
+            var jacketWatcher = jacket.AddComponent<ActiveLifecycleProbe>();
+            var jacketRenderer = jacket.GetComponent<Renderer>();
+            jacketRenderer.enabled = true;
+
+            var hiddenByUser = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            hiddenByUser.name = "AlreadyDisabled";
+            hiddenByUser.transform.SetParent(outfit.transform, false);
+            var disabledRenderer = hiddenByUser.GetComponent<Renderer>();
+            disabledRenderer.enabled = false;
+
+            var outside = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            outside.name = "OutsideProp";
+
+            var tempPng = Path.Combine(Path.GetTempPath(), $"vrcforge_hide_test_{System.Guid.NewGuid():N}.png");
+            try
+            {
+                var result = (VRCForgeToolResult)SceneViewCaptureTool.HandleCommand(new JObject
+                {
+                    ["avatarPath"] = "CaptureAvatar",
+                    ["angle"] = "front",
+                    ["captureScope"] = "avatar",
+                    ["captureMode"] = "scene_view",
+                    ["outputPath"] = tempPng,
+                    ["width"] = 256,
+                    ["height"] = 256,
+                    ["hideRendererPaths"] = new JArray
+                    {
+                        "CaptureAvatar/Outfit/Jacket",
+                        "CaptureAvatar/Outfit/AlreadyDisabled",
+                    },
+                });
+                Assert.IsTrue(result.IsSuccessful, result.Message);
+                Assert.IsTrue(File.Exists(tempPng));
+
+                Assert.IsTrue(jacket.activeSelf);
+                Assert.IsTrue(jacketRenderer.enabled);
+                Assert.IsFalse(disabledRenderer.enabled);
+                Assert.AreEqual(0, jacketWatcher.DisableCount);
+
+                var payload = JObject.FromObject(result.Payload);
+                var receipt = payload["temporaryHiddenRenderers"] as JObject;
+                Assert.NotNull(receipt);
+                Assert.IsTrue(receipt.Value<bool>("allRestored"));
+                Assert.IsTrue(receipt.Value<bool>("gameObjectsKeptActive"));
+                Assert.IsTrue(receipt.Value<bool>("componentsUntouched"));
+                Assert.IsFalse(receipt.Value<bool>("sceneDirtyChanged"));
+                var rows = (JArray)receipt["renderers"];
+                Assert.AreEqual(2, rows.Count);
+                Assert.IsTrue(rows[0].Value<bool>("beforeEnabled"));
+                Assert.IsFalse(rows[0].Value<bool>("duringCaptureEnabled"));
+                Assert.IsTrue(rows[0].Value<bool>("afterEnabled"));
+                Assert.IsTrue(rows[0].Value<bool>("activeSelfUnchanged"));
+                Assert.IsFalse(rows[1].Value<bool>("beforeEnabled"));
+                Assert.IsFalse(rows[1].Value<bool>("afterEnabled"));
+
+                // Reject parent without Renderer before mutation and surface candidateRendererPaths.
+                var noRenderer = (VRCForgeToolResult)SceneViewCaptureTool.HandleCommand(new JObject
+                {
+                    ["avatarPath"] = "CaptureAvatar",
+                    ["angle"] = "front",
+                    ["captureScope"] = "avatar",
+                    ["captureMode"] = "scene_view",
+                    ["outputPath"] = tempPng,
+                    ["hideRendererPaths"] = new JArray { "CaptureAvatar/Outfit" },
+                });
+                Assert.IsFalse(noRenderer.IsSuccessful);
+                Assert.AreEqual("capture_hide_renderer_missing", noRenderer.ErrorCode);
+
+                // Reject outside avatar.
+                var outsideRejected = (VRCForgeToolResult)SceneViewCaptureTool.HandleCommand(new JObject
+                {
+                    ["avatarPath"] = "CaptureAvatar",
+                    ["angle"] = "front",
+                    ["captureScope"] = "avatar",
+                    ["captureMode"] = "scene_view",
+                    ["outputPath"] = tempPng,
+                    ["hideRendererPaths"] = new JArray { "OutsideProp" },
+                });
+                Assert.IsFalse(outsideRejected.IsSuccessful);
+                Assert.AreEqual("capture_hide_renderer_outside_avatar", outsideRejected.ErrorCode);
+
+                // Reject conflict with focusRendererPath.
+                var conflict = (VRCForgeToolResult)SceneViewCaptureTool.HandleCommand(new JObject
+                {
+                    ["avatarPath"] = "CaptureAvatar",
+                    ["angle"] = "front",
+                    ["captureScope"] = "avatar",
+                    ["captureMode"] = "scene_view",
+                    ["outputPath"] = tempPng,
+                    ["focusRendererPath"] = "CaptureAvatar/Outfit/Jacket",
+                    ["hideRendererPaths"] = new JArray { "CaptureAvatar/Outfit/Jacket" },
+                });
+                Assert.IsFalse(conflict.IsSuccessful);
+                Assert.AreEqual("capture_hide_renderer_conflict", conflict.ErrorCode);
+            }
+            finally
+            {
+                if (File.Exists(tempPng)) File.Delete(tempPng);
+            }
         }
     }
 }

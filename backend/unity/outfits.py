@@ -77,6 +77,26 @@ def toggle_scene_object_direct(settings: Settings, object_path: str, active: boo
     )
 
 
+def toggle_scene_objects_batch_direct(
+    settings: Settings,
+    items: list[dict[str, Any]],
+    *,
+    save_assets: bool = False,
+    edit_mode_preview: bool = True,
+) -> Any:
+    return backend_values.extract_tool_result_payload(
+        invoke_unity_mcp(
+            settings,
+            "vrc_toggle_scene_object",
+            {
+                "items": items,
+                "saveAssets": save_assets,
+                "editModePreview": edit_mode_preview,
+            },
+        )
+    )
+
+
 def scan_avatar_parameters_direct(
     settings: Settings,
     avatar_path: str | None,

@@ -13352,6 +13352,10 @@
               "enum": ["auto", "scene_view", "game_view"],
               "title": "Capturemode",
               "default": "auto"
+            },
+            "hideRendererPaths": {
+              "anyOf": [{"items": {"type": "string"}, "type": "array", "maxItems": 32, "minItems": 1}, {"type": "null"}],
+              "title": "Hiderendererpaths"
             }
           },
           "type": "object",
@@ -13407,6 +13411,10 @@
               "enum": ["auto", "scene_view", "game_view"],
               "title": "Capturemode",
               "default": "auto"
+            },
+            "hideRendererPaths": {
+              "anyOf": [{"items": {"type": "string"}, "type": "array", "maxItems": 32, "minItems": 1}, {"type": "null"}],
+              "title": "Hiderendererpaths"
             }
           },
           "additionalProperties": false,

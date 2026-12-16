@@ -114,7 +114,35 @@ def restore_safe_backup_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def toggle_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
+    from backend.unity.visibility_batch import build_toggle_scene_object_core_request
+
     params = params or {}
+    if params.get("items") is not None:
+        try:
+            request = build_toggle_scene_object_core_request(params)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        settings = load_dashboard_settings(build_agent_connection_request(params))
+        payload = unity_outfits.toggle_scene_objects_batch_direct(
+            settings,
+            request["items"],
+            save_assets=request["saveAssets"],
+            edit_mode_preview=request["editModePreview"],
+        )
+        DASHBOARD_LOGS.emit_log(
+            "info",
+            "wardrobe",
+            "Scene objects batch-toggled.",
+            {"itemCount": len(request["items"]), "saveAssets": request["saveAssets"], "editModePreview": request["editModePreview"]},
+        )
+        return {
+            **ensure_dict_payload(payload, "scene object toggle"),
+            "ok": True,
+            "batch": True,
+            "saveAssets": request["saveAssets"],
+            "editModePreview": request["editModePreview"],
+            "result": payload,
+        }
     object_path = str(params.get("object_path") or params.get("objectPath") or "")
     if not object_path:
         return {"ok": False, "error": "objectPath is required."}

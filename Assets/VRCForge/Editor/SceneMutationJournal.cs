@@ -615,6 +615,29 @@ namespace VRCForge.Editor
                 new GameObjectActiveRecord(target, beforeActive, agentWrittenActive));
         }
 
+        public static string RecordGameObjectActiveBatch(
+            string toolId,
+            string operationName,
+            Scene scene,
+            IEnumerable<GameObjectActiveChange> changes)
+        {
+            var records = new List<MutationRecord>();
+            if (changes != null)
+            {
+                foreach (var change in changes)
+                {
+                    if (change.Target != null && change.BeforeActive != change.AgentWrittenActive)
+                    {
+                        records.Add(new GameObjectActiveRecord(
+                            change.Target,
+                            change.BeforeActive,
+                            change.AgentWrittenActive));
+                    }
+                }
+            }
+            return records.Count == 0 ? string.Empty : CommitRecords(toolId, operationName, scene, records);
+        }
+
         public static string RecordGameObjectParent(
             string toolId,
             string operationName,
@@ -1402,6 +1425,13 @@ namespace VRCForge.Editor
         // ------------------------------------------------------------------
         // Supporting Data Structures & Subtree Baseline
         // ------------------------------------------------------------------
+
+        public struct GameObjectActiveChange
+        {
+            public GameObject Target;
+            public bool BeforeActive;
+            public bool AgentWrittenActive;
+        }
 
         public struct BlendshapeWeightChange
         {

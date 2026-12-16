@@ -19,7 +19,12 @@ namespace VRCForge.Editor
         {
             return region switch
             {
-                "chest" => new[] { (HumanBodyBones.Chest, HumanBodyBones.Neck), (HumanBodyBones.UpperChest, HumanBodyBones.Neck) },
+                "chest" => new[]
+                {
+                    (HumanBodyBones.Chest, HumanBodyBones.Neck),
+                    (HumanBodyBones.UpperChest, HumanBodyBones.Neck),
+                    (HumanBodyBones.Spine, HumanBodyBones.Chest)
+                },
                 "upper_torso" => new[] { (HumanBodyBones.Spine, HumanBodyBones.Chest) },
                 "waist_hip" => new[] { (HumanBodyBones.Hips, HumanBodyBones.Spine) },
                 "upper_arm_left" => new[] { (HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm) },
@@ -113,35 +118,91 @@ namespace VRCForge.Editor
             var bones = renderer.bones;
             var poses = renderer.sharedMesh.bindposes;
             var toLocal = renderer.transform.worldToLocalMatrix;
-            var frames = new Dictionary<int, (Vector3 restCenter, Vector3 restAxis, Vector3 bakedCenter, Vector3 bakedAxis)>();
+            var humanoidBones = MappedHumanoidBones(animator);
+            var primaryFrames = new Dictionary<int, (Vector3 restCenter, Vector3 restAxis, Vector3 bakedCenter, Vector3 bakedAxis)>();
+            var auxiliaryFrames = new Dictionary<int, (Vector3 restCenter, Vector3 restAxis, Vector3 bakedCenter, Vector3 bakedAxis)>();
+            var auxiliaryBoneIndices = new HashSet<int>();
+            var boneNames = new Dictionary<int, string>();
             foreach (var (human, end) in axes)
             {
                 var bone = animator.GetBoneTransform(human);
                 if (bone == null) continue;
                 var next = animator.GetBoneTransform(end) ?? bone.parent;
                 if (next == null) continue;
+                var boneIndex = Array.IndexOf(bones, bone);
                 var nextIndex = Array.IndexOf(bones, next);
+                var bakedCenter = toLocal.MultiplyPoint3x4(bone.position);
+                var bakedAxis = toLocal.MultiplyVector(next.position - bone.position).normalized;
+                var segmentBones = CollectSegmentBones(bone, humanoidBones);
                 for (var index = 0; index < bones.Length && index < poses.Length; index++)
                 {
-                    if (bones[index] != bone) continue;
-                    var bindToRest = poses[index].inverse;
-                    var center = bindToRest.MultiplyPoint3x4(Vector3.zero);
-                    var axis = nextIndex >= 0 && nextIndex < poses.Length
-                        ? poses[nextIndex].inverse.MultiplyPoint3x4(Vector3.zero) - center
-                        : bindToRest.MultiplyVector(bone.InverseTransformPoint(next.position));
-                    frames[index] = (center, axis.normalized, toLocal.MultiplyPoint3x4(bone.position),
-                        toLocal.MultiplyVector(next.position - bone.position).normalized);
+                    var candidate = bones[index];
+                    if (candidate == null || !segmentBones.Contains(candidate)) continue;
+                    if (candidate == bone)
+                    {
+                        if (primaryFrames.ContainsKey(index)) continue;
+                        var bindToRest = poses[index].inverse;
+                        var center = bindToRest.MultiplyPoint3x4(Vector3.zero);
+                        var axis = nextIndex >= 0 && nextIndex < poses.Length
+                            ? poses[nextIndex].inverse.MultiplyPoint3x4(Vector3.zero) - center
+                            : bindToRest.MultiplyVector(bone.InverseTransformPoint(next.position));
+                        primaryFrames[index] = (center, axis.normalized, bakedCenter, bakedAxis);
+                        boneNames[index] = candidate.name;
+                    }
+                    else if (!primaryFrames.ContainsKey(index) && !auxiliaryFrames.ContainsKey(index))
+                    {
+                        Vector3 center;
+                        Vector3 axis;
+                        if (boneIndex >= 0 && boneIndex < poses.Length)
+                        {
+                            var parentBindToRest = poses[boneIndex].inverse;
+                            center = parentBindToRest.MultiplyPoint3x4(Vector3.zero);
+                            axis = nextIndex >= 0 && nextIndex < poses.Length
+                                ? poses[nextIndex].inverse.MultiplyPoint3x4(Vector3.zero) - center
+                                : parentBindToRest.MultiplyVector(bone.InverseTransformPoint(next.position));
+                        }
+                        else
+                        {
+                            var auxBindToRest = poses[index].inverse;
+                            center = auxBindToRest.MultiplyPoint3x4(candidate.InverseTransformPoint(bone.position));
+                            var endPoint = auxBindToRest.MultiplyPoint3x4(candidate.InverseTransformPoint(next.position));
+                            axis = endPoint - center;
+                            if (axis.sqrMagnitude <= 1e-12f)
+                            {
+                                axis = auxBindToRest.MultiplyVector(candidate.InverseTransformDirection(next.position - bone.position));
+                            }
+                        }
+                        auxiliaryFrames[index] = (center, axis.normalized, bakedCenter, bakedAxis);
+                        auxiliaryBoneIndices.Add(index);
+                        boneNames[index] = candidate.name;
+                    }
+                }
+            }
+
+            var hasPrimaryDominantVertex = options.clothingRendererPaths != null && Enumerable.Range(0, rest.Length)
+                .Any(i => primaryFrames.ContainsKey(DominantBone(weights[i])));
+            var frames = new Dictionary<int, (Vector3 restCenter, Vector3 restAxis, Vector3 bakedCenter, Vector3 bakedAxis)>(primaryFrames);
+            if (!hasPrimaryDominantVertex)
+            {
+                foreach (var pair in auxiliaryFrames)
+                {
+                    if (!frames.ContainsKey(pair.Key))
+                    {
+                        frames[pair.Key] = pair.Value;
+                    }
                 }
             }
 
             // Mesh.vertices retains unused importer/build vertices. Only indexed triangles provide a surface.
             var covered = TriangleVertexCoverage(renderer.sharedMesh);
             var scope = axes.SelectMany(axis => new[] { axis.bone, axis.end }).Distinct().ToArray();
-            var regionMask = InfluencedVertices(renderer, animator, scope);
+            var regionMask = RegionScopeMask(renderer, animator, axes, humanoidBones);
             var topologyVertexCount = regionMask.Count(inScope => inScope);
             var orphanedVertices = Enumerable.Range(0, covered.Length).Where(index => regionMask[index] && !covered[index]);
             var orphans = orphanedVertices.Count();
             var selected = new List<int>();
+            var matchedBones = new HashSet<string>(StringComparer.Ordinal);
+            var matchedAuxiliaryBones = new HashSet<string>(StringComparer.Ordinal);
             var restFinite = 0;
             var bakedFinite = 0;
             var surfaceFinite = 0;
@@ -167,6 +228,11 @@ namespace VRCForge.Editor
                 if (structural)
                 {
                     selected.Add(i);
+                    if (boneNames.TryGetValue(dominant, out var boneName))
+                    {
+                        matchedBones.Add(boneName);
+                        if (auxiliaryBoneIndices.Contains(dominant)) matchedAuxiliaryBones.Add(boneName);
+                    }
                     if (haveBaked) bakedFinite++;
                 }
                 if (!covered[i]) continue;
@@ -207,7 +273,7 @@ namespace VRCForge.Editor
 
             (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose = default;
             var reference = string.IsNullOrWhiteSpace(options.referenceGameObjectPath) ? null : CompareReference(
-                renderer, animator, scope, componentIndex, options.referenceGameObjectPath, rest, baked,
+                renderer, animator, axes, componentIndex, options.referenceGameObjectPath, rest, baked,
                 selected, regionMask, covered, out referencePose);
             if (selected.Count == 0 && reference == null)
                 return VRCForgeToolResult.Failed($"No vertices have dominant weights in boneRegion '{region}'.");
@@ -259,6 +325,8 @@ namespace VRCForge.Editor
                 regionReferencedFiniteVertexCount = surfaceFinite,
                 limbCoveringRendererPaths = limbCovers?.Select(cover => ComponentCrudCore.GetHierarchyPath(cover.transform)).ToArray(),
                 limbRestDiameterMm = restRadii == null ? null : LimbRestDiameterMm(restRadii),
+                matchedBoneNames = matchedBones.OrderBy(name => name, StringComparer.Ordinal).ToArray(),
+                includedAuxiliaryBoneNames = matchedAuxiliaryBones.OrderBy(name => name, StringComparer.Ordinal).ToArray(),
                 limbFitSampleScope = fitVertices == null ? null :
                     "Finite, triangle-referenced, non-collapsed vertices dominated by the Humanoid limb bone or its non-Humanoid descendants before the next mapped bone.",
                 regionRestAabb = restFinite > 0 ? BoundsPayload(restBounds) : null,
@@ -323,7 +391,7 @@ namespace VRCForge.Editor
         }
 
         private static ReferenceGeometry CompareReference(SkinnedMeshRenderer current, Animator currentAvatar,
-            HumanBodyBones[] scope, int componentIndex, string path, Vector3[] rest, Vector3[] baked, List<int> selected,
+            (HumanBodyBones bone, HumanBodyBones end)[] axes, int componentIndex, string path, Vector3[] rest, Vector3[] baked, List<int> selected,
             bool[] currentMask, bool[] currentCovered,
             out (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose)
         {
@@ -337,7 +405,7 @@ namespace VRCForge.Editor
                 throw new ArgumentException("referenceGameObjectPath requires a reference Humanoid Animator.");
 
             // Include the joint at the far end so seams contributing to this segment stay in scope.
-            var referenceMask = InfluencedVertices(reference, referenceAvatar, scope);
+            var referenceMask = RegionScopeMask(reference, referenceAvatar, axes, MappedHumanoidBones(referenceAvatar));
             var referenceCovered = TriangleVertexCoverage(reference.sharedMesh);
             var currentTriangles = RegionTriangles(current.sharedMesh, currentMask);
             var referenceTriangles = RegionTriangles(reference.sharedMesh, referenceMask);
@@ -425,18 +493,16 @@ namespace VRCForge.Editor
             return (worldRadii[(worldRadii.Count - 1) / 2] + worldRadii[worldRadii.Count / 2]) * 1000f;
         }
 
-        private static HashSet<Transform> LimbSegmentBones(Animator avatar, HumanBodyBones segment)
+        private static HashSet<Transform> MappedHumanoidBones(Animator avatar)
         {
-            if (segment is not (HumanBodyBones.LeftUpperArm or HumanBodyBones.RightUpperArm
-                or HumanBodyBones.LeftLowerArm or HumanBodyBones.RightLowerArm
-                or HumanBodyBones.LeftUpperLeg or HumanBodyBones.RightUpperLeg
-                or HumanBodyBones.LeftLowerLeg or HumanBodyBones.RightLowerLeg))
-                throw new ArgumentException("clothingRendererPaths requires a sided upper arm, forearm, thigh, or calf region.");
-            var segmentBone = avatar.GetBoneTransform(segment);
-            if (segmentBone == null) throw new ArgumentException("The requested Humanoid limb bone is missing.");
-            var humanoidBones = new HashSet<Transform>(Enumerable.Range(0, (int)HumanBodyBones.LastBone)
+            return new HashSet<Transform>(Enumerable.Range(0, (int)HumanBodyBones.LastBone)
                 .Select(index => avatar.GetBoneTransform((HumanBodyBones)index)).Where(bone => bone != null));
+        }
+
+        private static HashSet<Transform> CollectSegmentBones(Transform segmentBone, HashSet<Transform> humanoidBones)
+        {
             var bones = new HashSet<Transform>();
+            if (segmentBone == null) return bones;
             var pending = new Stack<Transform>();
             pending.Push(segmentBone);
             while (pending.Count > 0)
@@ -450,6 +516,38 @@ namespace VRCForge.Editor
                 }
             }
             return bones;
+        }
+
+        private static bool[] RegionScopeMask(SkinnedMeshRenderer renderer, Animator avatar,
+            (HumanBodyBones bone, HumanBodyBones end)[] axes, HashSet<Transform> humanoidBones)
+        {
+            var regionBones = new HashSet<Transform>();
+            foreach (var (boneId, endId) in axes)
+            {
+                var bone = avatar.GetBoneTransform(boneId);
+                if (bone != null)
+                {
+                    foreach (var segmentBone in CollectSegmentBones(bone, humanoidBones))
+                    {
+                        regionBones.Add(segmentBone);
+                    }
+                }
+                var end = avatar.GetBoneTransform(endId);
+                if (end != null) regionBones.Add(end);
+            }
+            return InfluencedVertices(renderer, regionBones.Contains);
+        }
+
+        private static HashSet<Transform> LimbSegmentBones(Animator avatar, HumanBodyBones segment)
+        {
+            if (segment is not (HumanBodyBones.LeftUpperArm or HumanBodyBones.RightUpperArm
+                or HumanBodyBones.LeftLowerArm or HumanBodyBones.RightLowerArm
+                or HumanBodyBones.LeftUpperLeg or HumanBodyBones.RightUpperLeg
+                or HumanBodyBones.LeftLowerLeg or HumanBodyBones.RightLowerLeg))
+                throw new ArgumentException("clothingRendererPaths requires a sided upper arm, forearm, thigh, or calf region.");
+            var segmentBone = avatar.GetBoneTransform(segment);
+            if (segmentBone == null) throw new ArgumentException("The requested Humanoid limb bone is missing.");
+            return CollectSegmentBones(segmentBone, MappedHumanoidBones(avatar));
         }
 
         private static SkinnedMeshRenderer[] FindLimbCoveringClothing(SkinnedMeshRenderer body, Animator avatar,
@@ -765,15 +863,19 @@ namespace VRCForge.Editor
         {
             var foot = avatar.GetBoneTransform(footBone);
             var toes = avatar.GetBoneTransform(toeBone);
+            var humanoidBones = MappedHumanoidBones(avatar);
+            var footBones = new HashSet<Transform>();
+            foreach (var item in CollectSegmentBones(foot, humanoidBones)) footBones.Add(item);
+            foreach (var item in CollectSegmentBones(toes, humanoidBones)) footBones.Add(item);
             var bones = body.bones;
             var weights = body.sharedMesh.boneWeights;
             return SurfaceVertices(body.sharedMesh, baked, body.transform).Where(sample =>
-                sample.index < weights.Length && IsFootBone(DominantBone(weights[sample.index]), bones, foot, toes))
+                sample.index < weights.Length && IsFootBone(DominantBone(weights[sample.index]), bones, footBones))
                 .ToDictionary(sample => sample.index, sample => sample.point);
         }
 
-        private static bool IsFootBone(int index, Transform[] bones, Transform foot, Transform toes) =>
-            index >= 0 && index < bones.Length && bones[index] != null && (bones[index] == foot || bones[index] == toes);
+        private static bool IsFootBone(int index, Transform[] bones, HashSet<Transform> footBones) =>
+            index >= 0 && index < bones.Length && bones[index] != null && footBones.Contains(bones[index]);
 
         private static IEnumerable<(int index, Vector3 point)> SurfaceVertices(Mesh mesh, Vector3[] vertices, Transform transform)
         {

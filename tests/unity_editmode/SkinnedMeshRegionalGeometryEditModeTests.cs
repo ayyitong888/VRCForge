@@ -653,5 +653,131 @@ namespace VRCForge.Tests.EditMode
                 UnityEngine.Object.DestroyImmediate(mesh);
             }
         }
+
+        [Test]
+        public void ChestRegionCoversSpineAndAuxiliaryBreastBonesWithoutFalseCollapse()
+        {
+            WithChestSource(renderer =>
+            {
+                var animator = renderer.GetComponent<Animator>();
+                var spine = animator.GetBoneTransform(HumanBodyBones.Spine);
+                var chest = animator.GetBoneTransform(HumanBodyBones.Chest);
+                var breastL = new GameObject("Breast_L").transform;
+                breastL.SetParent(chest, false);
+                breastL.localPosition = new Vector3(-0.08f, 0.02f, 0.08f);
+
+                // 1) Spine-only weighted mesh (Chest/UpperChest absent from renderer.bones).
+                var mesh = renderer.sharedMesh;
+                mesh.Clear();
+                mesh.vertices = new[]
+                {
+                    new Vector3(-0.10f, 1.30f, 0.12f), new Vector3(0.10f, 1.30f, 0.12f), new Vector3(0.00f, 1.38f, 0.12f),
+                };
+                mesh.triangles = new[] { 0, 1, 2 };
+                mesh.bindposes = new[] { spine.worldToLocalMatrix * renderer.localToWorldMatrix };
+                mesh.boneWeights = Enumerable.Repeat(new BoneWeight { boneIndex0 = 0, weight0 = 1f }, 3).ToArray();
+                renderer.bones = new[] { spine };
+                renderer.rootBone = spine;
+
+                var spineResult = SkinnedMeshRegionInspection.Measure(renderer, 0,
+                    new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
+                    {
+                        boneRegion = "chest", measureChestShape = false, includeSuspectBlendshapes = false
+                    }, mesh.vertices, mesh.vertices, null);
+                Assert.That(spineResult.IsSuccessful, Is.True, spineResult.Message);
+                var spinePayload = JObject.FromObject(spineResult.Payload);
+                Assert.That((int)spinePayload["regionMeasuredVertexCount"], Is.EqualTo(3));
+                CollectionAssert.Contains(spinePayload["matchedBoneNames"].Values<string>().ToArray(), "Spine");
+                Assert.That((float)spinePayload["collapsedVertexRatio"], Is.EqualTo(0f));
+
+                // 2) Auxiliary child bone (Breast_L) without Chest in renderer.bones; rigid chest rotation must not collapse.
+                var auxVerts = new[]
+                {
+                    new Vector3(-0.10f, 1.46f, 0.14f), new Vector3(-0.06f, 1.46f, 0.14f), new Vector3(-0.08f, 1.50f, 0.14f),
+                };
+                mesh.Clear();
+                mesh.vertices = auxVerts;
+                mesh.triangles = new[] { 0, 1, 2 };
+                mesh.bindposes = new[] { breastL.worldToLocalMatrix * renderer.localToWorldMatrix };
+                mesh.boneWeights = Enumerable.Repeat(new BoneWeight { boneIndex0 = 0, weight0 = 1f }, 3).ToArray();
+                renderer.bones = new[] { breastL };
+                renderer.rootBone = breastL;
+
+                chest.localRotation = Quaternion.Euler(15f, -20f, 0f);
+                var bakedRigid = SkinnedMeshRegionInspection.BakeVertices(renderer, auxVerts);
+                var auxResult = SkinnedMeshRegionInspection.Measure(renderer, 0,
+                    new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
+                    {
+                        boneRegion = "chest", measureChestShape = false, includeSuspectBlendshapes = false
+                    }, auxVerts, bakedRigid, null);
+                Assert.That(auxResult.IsSuccessful, Is.True, auxResult.Message);
+                var auxPayload = JObject.FromObject(auxResult.Payload);
+                Assert.That((int)auxPayload["regionMeasuredVertexCount"], Is.EqualTo(3));
+                Assert.That((float)auxPayload["collapsedVertexRatio"], Is.EqualTo(0f));
+                CollectionAssert.AreEquivalent(new[] { "Breast_L" }, auxPayload["includedAuxiliaryBoneNames"].Values<string>().ToArray());
+
+                // 3) Collapsed auxiliary vertices toward chest axis trigger regional_vertices_collapsed.
+                chest.localRotation = Quaternion.identity;
+                var collapsed = new[] { chest.position, chest.position, chest.position };
+                var collapsedResult = SkinnedMeshRegionInspection.Measure(renderer, 0,
+                    new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
+                    {
+                        boneRegion = "chest", measureChestShape = false, includeSuspectBlendshapes = false
+                    }, auxVerts, collapsed, null);
+                Assert.That(collapsedResult.IsSuccessful, Is.True, collapsedResult.Message);
+                var findings = (JArray)JObject.FromObject(collapsedResult.Payload)["geometryFindings"];
+                Assert.That(findings.Values<string>("code"), Does.Contain("regional_vertices_collapsed"));
+            });
+        }
+
+        [Test]
+        public void LimbRegionCoversNonHumanoidAuxiliaryDescendantBonesWhenParentIsOmitted()
+        {
+            WithChestSource(renderer =>
+            {
+                var animator = renderer.GetComponent<Animator>();
+                var thigh = animator.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+                var calf = animator.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+                var skirtBone = new GameObject("Skirt_L").transform;
+                skirtBone.SetParent(thigh, false);
+                var kneeBone = new GameObject("Skirt_Knee").transform;
+                kneeBone.SetParent(calf, false);
+
+                var mesh = renderer.sharedMesh;
+                mesh.Clear();
+                mesh.vertices = new[]
+                {
+                    new Vector3(-0.16f, 0.80f, 0.06f), new Vector3(-0.14f, 0.80f, 0.08f), new Vector3(-0.15f, 0.72f, 0.07f),
+                    new Vector3(-0.16f, 0.40f, 0.06f), new Vector3(-0.14f, 0.40f, 0.08f), new Vector3(-0.15f, 0.35f, 0.07f),
+                };
+                mesh.triangles = new[] { 0, 1, 2, 3, 4, 5 };
+                mesh.bindposes = new[]
+                {
+                    skirtBone.worldToLocalMatrix * renderer.localToWorldMatrix,
+                    kneeBone.worldToLocalMatrix * renderer.localToWorldMatrix,
+                };
+                mesh.boneWeights = new[]
+                {
+                    new BoneWeight { boneIndex0 = 0, weight0 = 1f },
+                    new BoneWeight { boneIndex0 = 0, weight0 = 1f },
+                    new BoneWeight { boneIndex0 = 0, weight0 = 1f },
+                    new BoneWeight { boneIndex0 = 1, weight0 = 1f },
+                    new BoneWeight { boneIndex0 = 1, weight0 = 1f },
+                    new BoneWeight { boneIndex0 = 1, weight0 = 1f },
+                };
+                renderer.bones = new[] { skirtBone, kneeBone };
+                renderer.rootBone = skirtBone;
+
+                var result = SkinnedMeshRegionInspection.Measure(renderer, 0,
+                    new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
+                    {
+                        boneRegion = "thigh_left", includeSuspectBlendshapes = false
+                    }, mesh.vertices, mesh.vertices, null);
+                Assert.That(result.IsSuccessful, Is.True, result.Message);
+                var payload = JObject.FromObject(result.Payload);
+                Assert.That((int)payload["regionMeasuredVertexCount"], Is.EqualTo(3));
+                CollectionAssert.AreEquivalent(new[] { "Skirt_L" }, payload["includedAuxiliaryBoneNames"].Values<string>().ToArray());
+            });
+        }
     }
 }

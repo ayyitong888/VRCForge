@@ -111,6 +111,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Include all Gesture Manager runtime parameters in capture status.", IsRequired = false)] public bool? includeGestureManagerParameters { get; set; } = false;
             [VRCForgeInput("Exact Gesture Manager parameter names to include without returning the full parameter list.", IsRequired = false)] public string[] gestureManagerParameterNames { get; set; } = Array.Empty<string>();
             [VRCForgeInput("Gesture Manager parameter-name prefix to include without returning the full parameter list.", IsRequired = false)] public string gestureManagerParameterPrefix { get; set; } = "";
+            [VRCForgeInput("Optional exact scene hierarchy paths to Renderer GameObjects whose Renderer.enabled is temporarily set to false only during capture, keeping GameObjects and components active, and restored immediately after.", IsRequired = false)] public string[] hideRendererPaths { get; set; } = Array.Empty<string>();
         }
 
         public static object HandleCommand(JObject @params)
@@ -162,6 +163,16 @@ namespace VRCForge.Editor
                     .Take(128)
                     .ToArray() ?? Array.Empty<string>();
                 var gestureManagerParameterPrefix = (@params?["gestureManagerParameterPrefix"]?.ToString() ?? string.Empty).Trim();
+                var hideRendererPathsError = TryParseHideRendererPaths(@params?["hideRendererPaths"], out var requestedHideRendererPaths);
+                if (!string.IsNullOrEmpty(hideRendererPathsError))
+                {
+                    return VRCForgeToolResult.RejectedBeforeMutation("capture_hide_renderer_invalid", hideRendererPathsError, "unity_capture", "argument_validation");
+                }
+                if (requestedHideRendererPaths.Length > 0 && focusRendererPath.Length > 0
+                    && requestedHideRendererPaths.Contains(focusRendererPath, StringComparer.Ordinal))
+                {
+                    return VRCForgeToolResult.RejectedBeforeMutation("capture_hide_renderer_conflict", "hideRendererPaths cannot include focusRendererPath.", "unity_capture", "argument_validation");
+                }
                 var requestedCaptureMode = (@params?["captureMode"]?.ToString() ?? "auto").Trim().ToLowerInvariant();
                 var cameraMode = (@params?["cameraMode"]?.ToString() ?? "framed").Trim().ToLowerInvariant();
                 if (cameraMode != "framed" && cameraMode != "free")
@@ -248,6 +259,28 @@ namespace VRCForge.Editor
                         "argument_validation");
                 }
 
+                var hiddenRendererEntries = new List<HiddenRendererEntry>();
+                if (requestedHideRendererPaths.Length > 0)
+                {
+                    var resolveHideError = ResolveHiddenRenderers(
+                        requestedHideRendererPaths,
+                        avatarPath,
+                        focused ? focusAvatarPath : string.Empty,
+                        focused ? focusRendererPath : string.Empty,
+                        hiddenRendererEntries,
+                        out var hideErrorCode,
+                        out var hideErrorDetails);
+                    if (!string.IsNullOrEmpty(resolveHideError))
+                    {
+                        return VRCForgeToolResult.RejectedBeforeMutation(
+                            hideErrorCode,
+                            resolveHideError,
+                            "unity_capture",
+                            hideErrorCode == "capture_hide_renderer_conflict" ? "argument_validation" : "capture_precondition",
+                            details: hideErrorDetails);
+                    }
+                }
+
                 var isPlayMode = EditorApplication.isPlaying;
                 var captureMode = requestedCaptureMode == "auto"
                     ? (isPlayMode ? "game_view" : "scene_view")
@@ -290,6 +323,7 @@ namespace VRCForge.Editor
                             gestureManager = gestureManagerStatus,
                             activeGameCameraDetected = activeGameCamera != null,
                             activeGameCameraName = activeGameCamera != null ? activeGameCamera.name : string.Empty,
+                            hideRendererPaths = requestedHideRendererPaths,
                             warnings = warnings.ToArray(),
                             error = playModeNeeded && !isPlayMode ? PlayModeRequiredMessage : string.Empty
                         });
@@ -307,6 +341,10 @@ namespace VRCForge.Editor
                 {
                     return VRCForgeToolResult.RejectedBeforeMutation("capture_camera_unavailable", "Focused or named-angle Game View capture requires an active Game camera.", "unity_capture", "capture_precondition");
                 }
+                if (requestedHideRendererPaths.Length > 0 && captureMode == "game_view" && cameraMode != "free" && activeGameCamera == null)
+                {
+                    return VRCForgeToolResult.RejectedBeforeMutation("capture_camera_unavailable", "Temporarily hiding renderers in Game View capture requires an active Game camera.", "unity_capture", "capture_precondition");
+                }
 
                 var absolutePath = ResolveToAbsolutePath(outputPath);
                 var directory = Path.GetDirectoryName(absolutePath);
@@ -317,6 +355,17 @@ namespace VRCForge.Editor
 
                 Directory.CreateDirectory(directory);
 
+                // Resolve framed bounds before temporarily disabling renderers so clothed vs
+                // occluded-body captures keep identical framing.
+                if (cameraMode == "framed" && setRotation && (captureMode != "game_view" || activeGameCamera != null))
+                {
+                    TryGetTarget(out _, out _, out _);
+                }
+
+                var hideScope = requestedHideRendererPaths.Length > 0
+                    ? new TemporaryRendererHideScope(requestedHideRendererPaths, hiddenRendererEntries)
+                    : null;
+
                 if (captureMode == "game_view")
                 {
                     var playUsedOrbitCamera = false;
@@ -325,53 +374,85 @@ namespace VRCForge.Editor
                     var playCameraPosition = Vector3.zero;
                     var playOrthographicSize = 0f;
                     CameraObservation playCameraObservation = null;
+                    CameraObservation playFreeObservation = null;
 
                     TryShowGameView();
                     if (cameraMode == "free")
                     {
-                        var freeObservation = CaptureFreeCamera(activeGameCamera, absolutePath, width, height, freeCamera, avatarPath);
+                        hideScope?.Apply();
+                        try
+                        {
+                            playFreeObservation = CaptureFreeCamera(activeGameCamera, absolutePath, width, height, freeCamera, avatarPath);
+                        }
+                        finally
+                        {
+                            hideScope?.Restore();
+                        }
+                        if (hideScope != null && !hideScope.AllRestored)
+                        {
+                            return VRCForgeToolResult.FailedWithCode(
+                                "capture_renderer_restore_failed",
+                                "Failed to restore one or more temporarily hidden renderers after capture.",
+                                hideScope.Receipt);
+                        }
                         return VRCForgeToolResult.Completed($"Captured Game View screenshot: {absolutePath}", new
                         {
                             imagePath = absolutePath.Replace("\\", "/"), width, height, cameraMode, projection = freeCamera.ProjectionName,
                             cameraPosition = ToObject(freeCamera.Position), targetPosition = ToObject(freeCamera.Target), upVector = ToObject(freeCamera.Up),
-                            cameraBasis = freeObservation.Basis, cameraQuaternion = ToObject(freeObservation.Rotation), projectionMatrix = FlattenRowMajor(freeObservation.Projection),
-                            viewMatrix = FlattenRowMajor(freeObservation.View), cameraEvidence = BuildCameraEvidence(freeObservation),
+                            cameraBasis = playFreeObservation.Basis, cameraQuaternion = ToObject(playFreeObservation.Rotation), projectionMatrix = FlattenRowMajor(playFreeObservation.Projection),
+                            viewMatrix = FlattenRowMajor(playFreeObservation.View), cameraEvidence = BuildCameraEvidence(playFreeObservation),
+                            temporaryHiddenRenderers = hideScope?.Receipt,
                             warnings = warnings.ToArray(), captureMode, isPlayMode, framingKind = "scene"
                         });
                     }
-                    if (setRotation
-                        && activeGameCamera != null
-                        && TryGetTarget(
-                            out var playBounds,
-                            out var playBaseRotation,
-                            out playResolvedAvatarPath))
+                    hideScope?.Apply();
+                    try
                     {
-                        playCameraObservation = CaptureOrbitCamera(
-                            sceneCamera: activeGameCamera,
-                            absolutePath: absolutePath,
-                            width: width,
-                            height: height,
-                            pitch: pitch,
-                            yaw: yaw,
-                            roll: roll,
-                            bounds: playBounds,
-                            baseRotation: playBaseRotation,
-                            avatarPath: playResolvedAvatarPath,
-                            focused: focused,
-                            out playTargetCenter,
-                            out playCameraPosition,
-                            out playOrthographicSize);
-                        playUsedOrbitCamera = true;
-                        gameViewCaptureMethod = "play_mode_orbit_camera";
-                        warnings.Add("Play Mode avatar capture used a temporary orbit camera; the active Game camera and scene were not modified.");
-                    }
-                    else
-                    {
-                        if (setRotation)
+                        if (setRotation
+                            && activeGameCamera != null
+                            && TryGetTarget(
+                                out var playBounds,
+                                out var playBaseRotation,
+                                out playResolvedAvatarPath))
                         {
-                            warnings.Add("Play Mode avatar target could not be resolved for temporary framing; falling back to the active Game camera without modifying it.");
+                            playCameraObservation = CaptureOrbitCamera(
+                                sceneCamera: activeGameCamera,
+                                absolutePath: absolutePath,
+                                width: width,
+                                height: height,
+                                pitch: pitch,
+                                yaw: yaw,
+                                roll: roll,
+                                bounds: playBounds,
+                                baseRotation: playBaseRotation,
+                                avatarPath: playResolvedAvatarPath,
+                                focused: focused,
+                                out playTargetCenter,
+                                out playCameraPosition,
+                                out playOrthographicSize);
+                            playUsedOrbitCamera = true;
+                            gameViewCaptureMethod = "play_mode_orbit_camera";
+                            warnings.Add("Play Mode avatar capture used a temporary orbit camera; the active Game camera and scene were not modified.");
                         }
-                        gameViewCaptureMethod = CaptureGameViewToPng(absolutePath, width, height, warnings);
+                        else
+                        {
+                            if (setRotation)
+                            {
+                                warnings.Add("Play Mode avatar target could not be resolved for temporary framing; falling back to the active Game camera without modifying it.");
+                            }
+                            gameViewCaptureMethod = CaptureGameViewToPng(absolutePath, width, height, warnings);
+                        }
+                    }
+                    finally
+                    {
+                        hideScope?.Restore();
+                    }
+                    if (hideScope != null && !hideScope.AllRestored)
+                    {
+                        return VRCForgeToolResult.FailedWithCode(
+                            "capture_renderer_restore_failed",
+                            "Failed to restore one or more temporarily hidden renderers after capture.",
+                            hideScope.Receipt);
                     }
                     return VRCForgeToolResult.Completed(
                         $"Captured Game View screenshot: {absolutePath}",
@@ -401,6 +482,7 @@ namespace VRCForge.Editor
                             activeGameCameraDetected = activeGameCamera != null,
                             activeGameCameraName = activeGameCamera != null ? activeGameCamera.name : string.Empty,
                             gameViewCaptureMethod,
+                            temporaryHiddenRenderers = hideScope?.Receipt,
                             warnings = warnings.ToArray(),
                             targetCenter = new { x = playTargetCenter.x, y = playTargetCenter.y, z = playTargetCenter.z },
                             cameraPosition = new { x = playCameraPosition.x, y = playCameraPosition.y, z = playCameraPosition.z },
@@ -432,13 +514,30 @@ namespace VRCForge.Editor
 
                 if (cameraMode == "free")
                 {
-                    var freeObservation = CaptureFreeCamera(camera, absolutePath, width, height, freeCamera, avatarPath);
+                    CameraObservation freeObservation = null;
+                    hideScope?.Apply();
+                    try
+                    {
+                        freeObservation = CaptureFreeCamera(camera, absolutePath, width, height, freeCamera, avatarPath);
+                    }
+                    finally
+                    {
+                        hideScope?.Restore();
+                    }
+                    if (hideScope != null && !hideScope.AllRestored)
+                    {
+                        return VRCForgeToolResult.FailedWithCode(
+                            "capture_renderer_restore_failed",
+                            "Failed to restore one or more temporarily hidden renderers after capture.",
+                            hideScope.Receipt);
+                    }
                     return VRCForgeToolResult.Completed($"Captured SceneView screenshot: {absolutePath}", new
                     {
                         imagePath = absolutePath.Replace("\\", "/"), width, height, cameraMode, projection = freeCamera.ProjectionName,
                         cameraPosition = ToObject(freeCamera.Position), targetPosition = ToObject(freeCamera.Target), upVector = ToObject(freeCamera.Up),
                         cameraBasis = freeObservation.Basis, cameraQuaternion = ToObject(freeObservation.Rotation), projectionMatrix = FlattenRowMajor(freeObservation.Projection),
                         viewMatrix = FlattenRowMajor(freeObservation.View), cameraEvidence = BuildCameraEvidence(freeObservation),
+                        temporaryHiddenRenderers = hideScope?.Receipt,
                         warnings = warnings.ToArray(), captureMode, isPlayMode, framingKind = "scene"
                     });
                 }
@@ -450,46 +549,61 @@ namespace VRCForge.Editor
                 var orthographicSize = 0f;
                 CameraObservation cameraObservation = null;
 
-                if (setRotation && TryGetTarget(out var bounds, out var baseRotation, out resolvedAvatarPath))
+                hideScope?.Apply();
+                try
                 {
-                    cameraObservation = CaptureOrbitCamera(
-                        sceneCamera: camera,
-                        absolutePath: absolutePath,
-                        width: width,
-                        height: height,
-                        pitch: pitch,
-                        yaw: yaw,
-                        roll: roll,
-                        bounds: bounds,
-                        baseRotation: baseRotation,
-                        avatarPath: resolvedAvatarPath,
-                        focused: focused,
-                        out targetCenter,
-                        out cameraPosition,
-                        out orthographicSize);
-                    usedOrbitCamera = true;
-                }
-                else
-                {
-                    var previousRotation = sceneView.rotation;
-                    if (setRotation)
+                    if (setRotation && TryGetTarget(out var bounds, out var baseRotation, out resolvedAvatarPath))
                     {
-                        sceneView.rotation = Quaternion.Euler(pitch, yaw, roll);
+                        cameraObservation = CaptureOrbitCamera(
+                            sceneCamera: camera,
+                            absolutePath: absolutePath,
+                            width: width,
+                            height: height,
+                            pitch: pitch,
+                            yaw: yaw,
+                            roll: roll,
+                            bounds: bounds,
+                            baseRotation: baseRotation,
+                            avatarPath: resolvedAvatarPath,
+                            focused: focused,
+                            out targetCenter,
+                            out cameraPosition,
+                            out orthographicSize);
+                        usedOrbitCamera = true;
                     }
-
-                    sceneView.Repaint();
-                    try
+                    else
                     {
-                        CaptureCameraToPng(camera, absolutePath, width, height);
-                    }
-                    finally
-                    {
-                        if (setRotation && restoreView)
+                        var previousRotation = sceneView.rotation;
+                        if (setRotation)
                         {
-                            sceneView.rotation = previousRotation;
-                            sceneView.Repaint();
+                            sceneView.rotation = Quaternion.Euler(pitch, yaw, roll);
+                        }
+
+                        sceneView.Repaint();
+                        try
+                        {
+                            CaptureCameraToPng(camera, absolutePath, width, height);
+                        }
+                        finally
+                        {
+                            if (setRotation && restoreView)
+                            {
+                                sceneView.rotation = previousRotation;
+                                sceneView.Repaint();
+                            }
                         }
                     }
+                }
+                finally
+                {
+                    hideScope?.Restore();
+                }
+                if (hideScope != null && !hideScope.AllRestored)
+                {
+                    return VRCForgeToolResult.FailedWithCode(
+                        "capture_renderer_restore_failed",
+                        "Failed to restore one or more temporarily hidden renderers after capture.",
+                        hideScope.Receipt);
                 }
 
                 return VRCForgeToolResult.Completed(
@@ -516,6 +630,7 @@ namespace VRCForge.Editor
                         captureMode,
                         isPlayMode,
                         gestureManagerDetected,
+                        temporaryHiddenRenderers = hideScope?.Receipt,
                         warnings = warnings.ToArray(),
                         targetCenter = new { x = targetCenter.x, y = targetCenter.y, z = targetCenter.z },
                         cameraPosition = new { x = cameraPosition.x, y = cameraPosition.y, z = cameraPosition.z },
@@ -1443,6 +1558,222 @@ namespace VRCForge.Editor
             }
 
             return path;
+        }
+
+        private sealed class HiddenRendererEntry
+        {
+            public Renderer Renderer;
+            public string RendererPath;
+            public int ComponentIndex;
+            public string ComponentType;
+            public bool BeforeEnabled;
+            public bool BeforeActiveSelf;
+            public bool SceneWasDirty;
+        }
+
+        private sealed class TemporaryRendererHideScope
+        {
+            private readonly string[] _requestedPaths;
+            private readonly List<HiddenRendererEntry> _entries;
+            private bool _applied;
+
+            public bool AllRestored { get; private set; }
+            public object Receipt { get; private set; }
+
+            public TemporaryRendererHideScope(string[] requestedPaths, List<HiddenRendererEntry> entries)
+            {
+                _requestedPaths = requestedPaths ?? Array.Empty<string>();
+                _entries = entries ?? new List<HiddenRendererEntry>();
+            }
+
+            public void Apply()
+            {
+                if (_applied) return;
+                _applied = true;
+                foreach (var entry in _entries)
+                {
+                    entry.SceneWasDirty = entry.Renderer != null && entry.Renderer.gameObject.scene.IsValid() && entry.Renderer.gameObject.scene.isDirty;
+                    if (entry.Renderer != null)
+                    {
+                        entry.Renderer.enabled = false;
+                    }
+                }
+            }
+
+            public void Restore()
+            {
+                if (!_applied) return;
+                var allRestored = true;
+                var gameObjectsKeptActive = true;
+                var sceneDirtyChanged = false;
+                var rows = new List<object>(_entries.Count);
+                foreach (var entry in _entries)
+                {
+                    var restored = false;
+                    var afterEnabled = false;
+                    var activeSelfUnchanged = false;
+                    if (entry.Renderer != null)
+                    {
+                        try
+                        {
+                            entry.Renderer.enabled = entry.BeforeEnabled;
+                            afterEnabled = entry.Renderer.enabled;
+                            restored = afterEnabled == entry.BeforeEnabled;
+                            activeSelfUnchanged = entry.Renderer.gameObject.activeSelf == entry.BeforeActiveSelf;
+                            if (entry.Renderer.gameObject.scene.IsValid() && entry.Renderer.gameObject.scene.isDirty != entry.SceneWasDirty)
+                            {
+                                sceneDirtyChanged = true;
+                            }
+                        }
+                        catch
+                        {
+                            restored = false;
+                        }
+                    }
+                    if (!restored) allRestored = false;
+                    if (!activeSelfUnchanged) gameObjectsKeptActive = false;
+                    rows.Add(new
+                    {
+                        rendererPath = entry.RendererPath,
+                        componentIndex = entry.ComponentIndex,
+                        componentType = entry.ComponentType,
+                        beforeEnabled = entry.BeforeEnabled,
+                        duringCaptureEnabled = false,
+                        afterEnabled,
+                        activeSelfUnchanged,
+                        restored
+                    });
+                }
+                AllRestored = allRestored;
+                Receipt = new
+                {
+                    requestedPaths = _requestedPaths,
+                    gameObjectsKeptActive,
+                    componentsUntouched = true,
+                    sceneDirtyChanged,
+                    allRestored,
+                    renderers = rows.ToArray()
+                };
+            }
+        }
+
+        private static string TryParseHideRendererPaths(JToken token, out string[] paths)
+        {
+            paths = Array.Empty<string>();
+            if (token == null || token.Type == JTokenType.Null) return string.Empty;
+            if (!(token is JArray array) || array.Count == 0 || array.Count > 32)
+            {
+                return "hideRendererPaths must be a non-empty array of at most 32 exact scene hierarchy paths.";
+            }
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var list = new List<string>(array.Count);
+            foreach (var item in array)
+            {
+                if (item.Type != JTokenType.String)
+                {
+                    return "hideRendererPaths entries must be strings.";
+                }
+                var normalized = NormalizeTransformPath(item.Value<string>());
+                if (string.IsNullOrEmpty(normalized) || normalized.Split('/').Any(part => part == "" || part == "." || part == ".."))
+                {
+                    return "hideRendererPaths entries must be valid exact hierarchy paths.";
+                }
+                if (!seen.Add(normalized))
+                {
+                    return $"Duplicate entry in hideRendererPaths: '{normalized}'.";
+                }
+                list.Add(normalized);
+            }
+            paths = list.ToArray();
+            return string.Empty;
+        }
+
+        private static string ResolveHiddenRenderers(
+            string[] requestedPaths,
+            string avatarPath,
+            string resolvedFocusAvatarPath,
+            string focusRendererPath,
+            List<HiddenRendererEntry> entries,
+            out string errorCode,
+            out object errorDetails)
+        {
+            errorCode = string.Empty;
+            errorDetails = null;
+            Transform avatarRoot = null;
+            if (!string.IsNullOrEmpty(avatarPath))
+            {
+                avatarRoot = ResolveTransform(avatarPath);
+                if (avatarRoot == null)
+                {
+                    errorCode = "capture_target_not_found";
+                    return "The requested avatarPath could not be resolved; hideRendererPaths validation refused.";
+                }
+            }
+            else if (!string.IsNullOrEmpty(resolvedFocusAvatarPath))
+            {
+                avatarRoot = ResolveTransform(resolvedFocusAvatarPath);
+            }
+
+            foreach (var path in requestedPaths)
+            {
+                var exactMatches = new List<Transform>();
+                foreach (var transform in Resources.FindObjectsOfTypeAll<Transform>())
+                {
+                    if (transform == null || transform.gameObject == null || !IsSceneObject(transform.gameObject)) continue;
+                    if (string.Equals(NormalizeTransformPath(GetTransformPath(transform)), path, StringComparison.Ordinal))
+                    {
+                        exactMatches.Add(transform);
+                    }
+                }
+                if (exactMatches.Count == 0)
+                {
+                    errorCode = "capture_hide_renderer_missing";
+                    return $"Could not find exact scene object '{path}' for hideRendererPaths.";
+                }
+                if (exactMatches.Count > 1)
+                {
+                    errorCode = "capture_hide_renderer_ambiguous";
+                    return $"hideRendererPaths target '{path}' matched multiple scene objects.";
+                }
+                var target = exactMatches[0];
+                if (avatarRoot != null && !target.IsChildOf(avatarRoot))
+                {
+                    errorCode = "capture_hide_renderer_outside_avatar";
+                    return $"hideRendererPaths target '{path}' must belong to '{GetTransformPath(avatarRoot)}'.";
+                }
+                if (!string.IsNullOrEmpty(focusRendererPath)
+                    && string.Equals(NormalizeTransformPath(GetTransformPath(target)), focusRendererPath, StringComparison.Ordinal))
+                {
+                    errorCode = "capture_hide_renderer_conflict";
+                    return $"hideRendererPaths cannot include focusRendererPath '{focusRendererPath}'.";
+                }
+                var renderers = target.GetComponents<Renderer>();
+                if (renderers.Length == 0)
+                {
+                    var candidates = target.GetComponentsInChildren<Renderer>(true)
+                        .Select(r => NormalizeTransformPath(GetTransformPath(r.transform)))
+                        .Distinct(StringComparer.Ordinal)
+                        .Take(8)
+                        .ToArray();
+                    errorCode = "capture_hide_renderer_missing";
+                    errorDetails = new { path, candidateRendererPaths = candidates };
+                    return $"GameObject '{path}' has no Renderer component; pass exact child Renderer paths instead.";
+                }
+                for (var i = 0; i < renderers.Length; i++)
+                {
+                    var r = renderers[i];
+                    entries.Add(new HiddenRendererEntry
+                    {
+                        Renderer = r,
+                        RendererPath = path,
+                        ComponentIndex = i,
+                        ComponentType = r.GetType().Name,
+                        BeforeEnabled = r.enabled,
+                        BeforeActiveSelf = target.gameObject.activeSelf
+                    });
+                }
+            }
+            return string.Empty;
         }
 
         private static string ResolveToAbsolutePath(string requestedPath)

@@ -93,6 +93,43 @@ def _active_fact(step, data):
     return fact
 
 
+def _active_facts(step, data):
+    tool = step["tool"]
+    readback = _mapping(step.get("readback") or data.get("readback"))
+    if tool == _OBJECT_READ or not (data.get("batch") is True or readback.get("batch") is True):
+        if fact := _active_fact(step, data):
+            yield fact
+        return
+    if not (readback.get("verified") is True or data.get("readbackVerified") is True):
+        return
+    rb_data = _mapping(readback.get("data"))
+    items = data.get("items") if isinstance(data.get("items"), list) else rb_data.get("items") or readback.get("items")
+    if not isinstance(items, list):
+        return
+    scene = rb_data.get("scenePath") or readback.get("scenePath") or data.get("scenePath")
+    identity = normalized_receipt_path(scene)
+    if not (identity.startswith("assets/") and identity.endswith(".unity")):
+        return
+    guid = rb_data.get("sceneGuid") or readback.get("sceneGuid") or data.get("sceneGuid")
+    unsaved = (readback.get("inMemory") is True and readback.get("persisted") is False
+               and data.get("sceneSaved") is False)
+    for item in items:
+        row = _mapping(item)
+        owner = row.get("objectPath") or row.get("gameObjectPath")
+        active = row.get("active") if isinstance(row.get("active"), bool) else row.get("newActive")
+        if not (_label(owner) and (target := _hierarchy_path(owner)) and isinstance(active, bool)):
+            continue
+        fact = {"kind": "scene_object", "property": "activeSelf:" + identity, "target": target,
+                "scenePath": scene, "source": tool, "receiptId": step["receiptId"], "value": active}
+        if _label(guid):
+            fact["sceneGuid"] = guid.lower()
+        if unsaved:
+            fact["sceneSaved"] = False
+        if row.get("oldActive") is active:
+            fact["unchanged"] = True
+        yield fact
+
+
 def _renderer_fact(step, data, settled):
     component = data.get("componentType")
     if _label(component) and "." not in component:
@@ -206,6 +243,19 @@ def _uncertain_writes(step, raw):
         if not args.get("clipPath") and not args.get("clips"):
             yield from _curve_facts(step, raw, False)
         return
+    if tool in _ACTIVE_WRITES and isinstance(args.get("items"), list):
+        default_scene = raw.get("scenePath") or args.get("scenePath") or args.get("scene_path")
+        for item in _rows(args.get("items")):
+            item_owner = (item.get("gameObjectPath") or item.get("game_object_path")
+                          or item.get("objectPath") or item.get("object_path"))
+            item_scene = item.get("scenePath") or item.get("scene_path") or default_scene
+            item_identity = normalized_receipt_path(item_scene)
+            if _label(item_owner) and item_identity.startswith("assets/") and item_identity.endswith(".unity"):
+                fact = {"kind": "scene_object", "property": "activeSelf:" + item_identity,
+                        "target": _hierarchy_path(item_owner), "scenePath": item_scene,
+                        "source": tool, "receiptId": step["receiptId"], "value": None}
+                yield {**fact, "text": _object_text(fact)}
+        return
     owner = (raw.get("gameObjectPath") or raw.get("objectPath") or args.get("gameObjectPath")
              or args.get("game_object_path") or args.get("objectPath") or args.get("object_path"))
     scene = raw.get("scenePath") or args.get("scenePath") or args.get("scene_path")
@@ -272,14 +322,26 @@ def visibility_notice(step):
     if not data:
         raw = _mapping(step.get("result"))
         if _may_have_changed(step, raw):
-            facts = _uncertain_writes(step, raw)
+            facts = list(_uncertain_writes(step, raw))
             if tool == _CURVE:
                 return _curve_notice(facts)
-            fact = next(facts, None)
-            return fact["text"] if fact else None
+            if len(facts) > 1:
+                shown = [fact["text"] for fact in facts[:4]]
+                if len(facts) > 4:
+                    shown.append(f"{len(facts) - 4} more scene object(s) omitted.")
+                return " ".join(shown)
+            return facts[0]["text"] if facts else None
         return None
     if tool == _CURVE:
         return _curve_notice(_curve_facts(step, data, True))
+    if tool in _ACTIVE_WRITES and data.get("batch") is True:
+        facts = list(_active_facts(step, data))
+        if not facts:
+            return None
+        shown = [_object_text(fact) for fact in facts[:4]]
+        if len(facts) > 4:
+            shown.append(f"{len(facts) - 4} more scene object(s) omitted.")
+        return " ".join(shown)
     fact = _renderer_fact(step, data, True) if tool == _PROPERTY else _active_fact(step, data)
     if not fact:
         return None
@@ -354,24 +416,24 @@ def current_receipt_facts(prior, new, steps):
                     revised = {k: v for k, v in fact.items() if k not in ("sceneSaved", "unsavedReceiptId")}
                     latest[key] = {**revised, "text": _object_text(revised)}
         else:
-            if tool == _PROPERTY:
-                fact = _renderer_fact(step, data, True)
-            else:
-                fact = _active_fact(step, data) if data else None
-            if not fact:
-                continue
-            key = fact["target"], fact["property"]
-            if tool == _OBJECT_READ or fact.get("unchanged"):
-                previous = latest.get(key)
-                if previous is None and tool == _OBJECT_READ:
+            facts = ([_renderer_fact(step, data, True)] if tool == _PROPERTY
+                     else list(_active_facts(step, data)) if tool in _ACTIVE_WRITES
+                     else [_active_fact(step, data)] if data else [])
+            for fact in facts:
+                if not fact:
                     continue
-                previous = previous or {}
-                guid = previous.get("sceneGuid")
-                if guid:
-                    if fact.setdefault("sceneGuid", guid).lower() != guid.lower():
+                key = fact["target"], fact["property"]
+                if tool == _OBJECT_READ or fact.get("unchanged"):
+                    previous = latest.get(key)
+                    if previous is None and tool == _OBJECT_READ:
                         continue
-                if previous.get("sceneSaved") is False and previous["value"] == fact["value"]:
-                    fact.update(sceneSaved=False, unsavedReceiptId=previous.get("unsavedReceiptId") or previous["receiptId"])
-            latest.pop(key, None)
-            latest[key] = {**fact, "text": _object_text(fact)}
+                    previous = previous or {}
+                    guid = previous.get("sceneGuid")
+                    if guid:
+                        if fact.setdefault("sceneGuid", guid).lower() != guid.lower():
+                            continue
+                    if previous.get("sceneSaved") is False and previous["value"] == fact["value"]:
+                        fact.update(sceneSaved=False, unsavedReceiptId=previous.get("unsavedReceiptId") or previous["receiptId"])
+                latest.pop(key, None)
+                latest[key] = {**fact, "text": _object_text(fact)}
     return list(latest.values())

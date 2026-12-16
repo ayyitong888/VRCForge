@@ -974,7 +974,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_set_gameobject_active",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "when-to-use: set one exact loaded scene GameObject's active-self state using globalObjectId or hierarchy path and scenePath; previews and Undo are supported. when-NOT-to-use: do not toggle unrelated objects or use this for a temporary screenshot. Negative example: do not hide every Avatar body because one outfit covers it."
+        Summary = "when-to-use: set one or a batch of exact loaded scene GameObjects' active-self states using globalObjectId or hierarchy path and scenePath (single Undo group, optional editModePreview); previews and Undo are supported. when-NOT-to-use: do not toggle unrelated objects or hide garments with SetActive(false) when testing MA Shape Changer / occluded body (use capture hideRendererPaths instead). Negative example: do not hide every Avatar body because one outfit covers it."
     )]
     public static class SetGameObjectActiveTool
     {
@@ -991,16 +991,37 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact loaded scene GlobalObjectId. The hierarchy path may be omitted.", IsRequired = false)]
             public string globalObjectId { get; set; } = "";
 
-            [VRCForgeInput("Desired active-self state (true/false).", IsRequired = true)]
+            [VRCForgeInput("Desired active-self state (true/false) for a single target.", IsRequired = false)]
             public bool? active { get; set; }
+
+            [VRCForgeInput("Optional batch list of {gameObjectPath/globalObjectId/scenePath, active} entries executed in a single Undo group (1-64 items).", IsRequired = false)]
+            public JArray items { get; set; }
+
+            [VRCForgeInput("Mark this change as an edit-mode preview intended to be restored before saving.", IsRequired = false)]
+            public bool? editModePreview { get; set; }
 
             [VRCForgeInput("If true, only report what would happen without mutating the scene (default false).", IsRequired = false)]
             public bool? preview { get; set; } = false;
         }
 
+        private sealed class BatchActiveTarget
+        {
+            public GameObject Target;
+            public string GameObjectPath;
+            public string GlobalObjectId;
+            public bool OriginalActive;
+            public bool RequestedActive;
+        }
+
         public static object HandleCommand(JObject @params)
         {
-            var p = (@params ?? new JObject()).ToObject<SetGameObjectActiveParameters>() ?? new SetGameObjectActiveParameters();
+            var rawParams = @params ?? new JObject();
+            if (rawParams["items"] != null)
+            {
+                return HandleBatchCommand(rawParams);
+            }
+
+            var p = rawParams.ToObject<SetGameObjectActiveParameters>() ?? new SetGameObjectActiveParameters();
             var mutationStarted = false;
             var undoGroup = -1;
             SavedSceneSnapshot beforeScene = null;
@@ -1008,12 +1029,16 @@ namespace VRCForge.Editor
             var originalActive = false;
             try
             {
-                var rawParams = @params ?? new JObject();
-                if (rawParams["active"] == null)
+                if (rawParams["active"] == null || rawParams["active"].Type != JTokenType.Boolean)
                 {
                     return VRCForgeToolResult.Failed("Set active requires an 'active' boolean argument.");
                 }
+                if (rawParams["editModePreview"] != null && rawParams["editModePreview"].Type != JTokenType.Boolean)
+                {
+                    return VRCForgeToolResult.Failed("editModePreview must be a boolean.");
+                }
                 var active = rawParams["active"].ToObject<bool>();
+                var isEditModePreview = rawParams["editModePreview"]?.Value<bool>() ?? false;
 
                 target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
                 var goPath = ComponentCrudCore.GetHierarchyPath(target.transform);
@@ -1026,6 +1051,7 @@ namespace VRCForge.Editor
                     {
                         action = "set_gameobject_active",
                         preview = true,
+                        editModePreview = isEditModePreview,
                         gameObjectPath = goPath,
                         oldActive,
                         newActive = active
@@ -1040,7 +1066,8 @@ namespace VRCForge.Editor
 
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName("VRCForge: Set GameObject Active");
+                var groupName = isEditModePreview ? "VRCForge: Edit-Mode Visibility Preview" : "VRCForge: Set GameObject Active";
+                Undo.SetCurrentGroupName(groupName);
                 Undo.RecordObject(target, $"Set Active {target.name}");
                 target.SetActive(active);
                 mutationStarted = true;
@@ -1061,7 +1088,7 @@ namespace VRCForge.Editor
 
                 var journalEntryId = SceneMutationJournal.RecordGameObjectActive(
                     ToolName,
-                    "Set GameObject Active",
+                    groupName,
                     afterScene.Scene,
                     readback,
                     oldActive,
@@ -1071,11 +1098,14 @@ namespace VRCForge.Editor
                 {
                     action = "set_gameobject_active",
                     preview = false,
+                    editModePreview = isEditModePreview,
                     gameObjectPath = goPath,
                     oldActive,
                     newActive = readback.activeSelf,
                     activeInHierarchy = readback.activeInHierarchy,
                     scenePath = afterScene.Path,
+                    sceneGuid = afterScene.Guid,
+                    sceneHandle = afterScene.Handle,
                     sceneMutationJournalId = journalEntryId,
                     coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     sceneSaved = false,
@@ -1125,6 +1155,264 @@ namespace VRCForge.Editor
                     restored = false;
                 }
                 return VRCForgeToolResult.FailedWithException($"Set GameObject active failed: {ex.Message}",
+                    ex,
+                    new
+                    {
+                        mutationStarted,
+                        restored,
+                        cleanupVerified = restored,
+                        cleanupRequired = !restored,
+                        checkpointRecoveryRequired = !restored,
+                        operationState = restored ? "restored" : "checkpoint_restore_required"
+                    });
+            }
+        }
+
+        private static object HandleBatchCommand(JObject rawParams)
+        {
+            var p = rawParams.ToObject<SetGameObjectActiveParameters>() ?? new SetGameObjectActiveParameters();
+            var mutationStarted = false;
+            var undoGroup = -1;
+            SavedSceneSnapshot beforeScene = null;
+            var resolved = new List<BatchActiveTarget>();
+            var currentPath = string.Empty;
+            var currentScenePath = p.scenePath ?? string.Empty;
+            var currentGlobalId = string.Empty;
+            try
+            {
+                if (rawParams["gameObjectPath"] != null || rawParams["objectPath"] != null
+                    || rawParams["globalObjectId"] != null || rawParams["active"] != null || rawParams["isActive"] != null)
+                {
+                    return VRCForgeToolResult.Failed("Batch 'items' cannot be combined with top-level gameObjectPath, objectPath, globalObjectId, or active.");
+                }
+                if (!(rawParams["items"] is JArray itemsArray) || itemsArray.Count == 0 || itemsArray.Count > 64)
+                {
+                    return VRCForgeToolResult.Failed("Batch 'items' must be a non-empty array with at most 64 entries.");
+                }
+                if (rawParams["editModePreview"] != null && rawParams["editModePreview"].Type != JTokenType.Boolean)
+                {
+                    return VRCForgeToolResult.Failed("editModePreview must be a boolean.");
+                }
+                var isEditModePreview = rawParams["editModePreview"]?.Value<bool>() ?? false;
+
+                var seenIds = new HashSet<int>();
+                var targetScene = default(Scene);
+                for (var index = 0; index < itemsArray.Count; index++)
+                {
+                    if (!(itemsArray[index] is JObject itemObj))
+                    {
+                        return VRCForgeToolResult.Failed($"Batch item at index {index} must be an object.");
+                    }
+                    foreach (var prop in itemObj.Properties())
+                    {
+                        if (prop.Name != "gameObjectPath" && prop.Name != "objectPath"
+                            && prop.Name != "scenePath" && prop.Name != "globalObjectId" && prop.Name != "active")
+                        {
+                            return VRCForgeToolResult.Failed($"Unsupported field '{prop.Name}' in batch item at index {index}.");
+                        }
+                    }
+                    if (itemObj["active"] == null || itemObj["active"].Type != JTokenType.Boolean)
+                    {
+                        return VRCForgeToolResult.Failed($"Batch item at index {index} requires an explicit boolean 'active'.");
+                    }
+                    currentPath = (itemObj["gameObjectPath"] ?? itemObj["objectPath"])?.ToString() ?? string.Empty;
+                    currentScenePath = itemObj["scenePath"]?.ToString() ?? p.scenePath ?? string.Empty;
+                    currentGlobalId = itemObj["globalObjectId"]?.ToString() ?? string.Empty;
+                    if (string.IsNullOrWhiteSpace(currentPath) && string.IsNullOrWhiteSpace(currentGlobalId))
+                    {
+                        return VRCForgeToolResult.Failed($"Batch item at index {index} requires gameObjectPath or globalObjectId.");
+                    }
+                    var itemTarget = ComponentCrudCore.ResolveGameObject(currentPath, currentScenePath, currentGlobalId);
+                    var goPath = ComponentCrudCore.GetHierarchyPath(itemTarget.transform);
+                    if (!seenIds.Add(itemTarget.GetInstanceID()))
+                    {
+                        return VRCForgeToolResult.Failed($"Duplicate target GameObject in batch 'items': '{goPath}'.");
+                    }
+                    if (!targetScene.IsValid())
+                    {
+                        targetScene = itemTarget.scene;
+                    }
+                    else if (itemTarget.scene != targetScene)
+                    {
+                        return VRCForgeToolResult.Failed("All batch 'items' targets must belong to the same loaded scene.");
+                    }
+                    resolved.Add(new BatchActiveTarget
+                    {
+                        Target = itemTarget,
+                        GameObjectPath = goPath,
+                        GlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(itemTarget).ToString(),
+                        OriginalActive = itemTarget.activeSelf,
+                        RequestedActive = itemObj["active"].ToObject<bool>()
+                    });
+                }
+
+                var previewItems = resolved.Select(entry => new
+                {
+                    gameObjectPath = entry.GameObjectPath,
+                    objectPath = entry.GameObjectPath,
+                    globalObjectId = entry.GlobalObjectId,
+                    oldActive = entry.OriginalActive,
+                    newActive = entry.RequestedActive,
+                    active = entry.RequestedActive,
+                    changed = entry.OriginalActive != entry.RequestedActive
+                }).ToArray();
+                var restoreItems = resolved.Select(entry => new
+                {
+                    gameObjectPath = entry.GameObjectPath,
+                    objectPath = entry.GameObjectPath,
+                    active = entry.OriginalActive
+                }).ToArray();
+
+                if (p.preview ?? false)
+                {
+                    return VRCForgeToolResult.Completed(
+                        $"Preview: would set {resolved.Count} scene GameObjects in one Undo group.",
+                        new
+                        {
+                            action = "set_gameobject_active",
+                            batch = true,
+                            preview = true,
+                            editModePreview = isEditModePreview,
+                            itemCount = resolved.Count,
+                            changedCount = resolved.Count(entry => entry.OriginalActive != entry.RequestedActive),
+                            items = previewItems,
+                            restoreItems
+                        });
+                }
+
+                beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(targetScene, "target scene");
+                var groupName = isEditModePreview
+                    ? "VRCForge: Batch Edit-Mode Visibility Preview"
+                    : "VRCForge: Set GameObject Active Batch";
+
+                Undo.IncrementCurrentGroup();
+                undoGroup = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName(groupName);
+                Undo.RecordObjects(resolved.Select(entry => (UnityEngine.Object)entry.Target).ToArray(), groupName);
+                foreach (var entry in resolved)
+                {
+                    entry.Target.SetActive(entry.RequestedActive);
+                    mutationStarted = true;
+                    EditorUtility.SetDirty(entry.Target);
+                }
+                Undo.FlushUndoRecordObjects();
+                EditorSceneManager.MarkSceneDirty(targetScene);
+                Undo.CollapseUndoOperations(undoGroup);
+
+                var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
+                if (afterScene.Guid != beforeScene.Guid || afterScene.Handle != beforeScene.Handle)
+                {
+                    throw new InvalidOperationException("The target scene identity changed during batch visibility update.");
+                }
+
+                var journalChanges = new List<SceneMutationJournal.GameObjectActiveChange>(resolved.Count);
+                var resultItems = new List<object>(resolved.Count);
+                foreach (var entry in resolved)
+                {
+                    var readback = ComponentCrudCore.ResolveLiveGameObject(entry.Target.GetInstanceID(), afterScene);
+                    if (!ReferenceEquals(readback, entry.Target) || readback.activeSelf != entry.RequestedActive)
+                    {
+                        throw new InvalidOperationException($"The active state in-memory readback was not exact for '{entry.GameObjectPath}'.");
+                    }
+                    journalChanges.Add(new SceneMutationJournal.GameObjectActiveChange
+                    {
+                        Target = readback,
+                        BeforeActive = entry.OriginalActive,
+                        AgentWrittenActive = readback.activeSelf
+                    });
+                    resultItems.Add(new
+                    {
+                        gameObjectPath = entry.GameObjectPath,
+                        objectPath = entry.GameObjectPath,
+                        globalObjectId = entry.GlobalObjectId,
+                        oldActive = entry.OriginalActive,
+                        newActive = readback.activeSelf,
+                        active = readback.activeSelf,
+                        activeInHierarchy = readback.activeInHierarchy,
+                        changed = entry.OriginalActive != readback.activeSelf
+                    });
+                }
+
+                var journalEntryId = SceneMutationJournal.RecordGameObjectActiveBatch(
+                    ToolName,
+                    groupName,
+                    afterScene.Scene,
+                    journalChanges);
+                var changedCount = resolved.Count(entry => entry.OriginalActive != entry.RequestedActive);
+                var payload = new
+                {
+                    action = "set_gameobject_active",
+                    batch = true,
+                    preview = false,
+                    editModePreview = isEditModePreview,
+                    undoGroup,
+                    undoGroupName = groupName,
+                    singleUndoRestoreSupported = true,
+                    itemCount = resolved.Count,
+                    changedCount,
+                    items = resultItems.ToArray(),
+                    restoreItems,
+                    scenePath = afterScene.Path,
+                    sceneGuid = afterScene.Guid,
+                    sceneHandle = afterScene.Handle,
+                    sceneMutationJournalId = journalEntryId,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
+                    sceneSaved = false,
+                    saved = false,
+                    sceneDirty = afterScene.Scene.isDirty,
+                    inMemoryReadback = true,
+                    readbackVerified = true,
+                    persistedReadback = false,
+                    verified = true,
+                    committed = true,
+                    commitState = "committed",
+                    persistenceState = "in_memory",
+                    readbackState = "verified",
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                    note = SceneObjectCopyCore.SceneNotSavedNotice,
+                    readback = new
+                    {
+                        persisted = false,
+                        inMemory = true,
+                        verified = true,
+                        batch = true,
+                        items = resultItems.ToArray()
+                    }
+                };
+                return VRCForgeToolResult.Completed(
+                    $"Updated {resolved.Count} GameObjects in one Undo group ({changedCount} changed; {SceneObjectCopyCore.SceneNotSavedNotice}).",
+                    payload);
+            }
+            catch (ComponentCrudCore.GameObjectAmbiguousException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "set_gameobject_active", currentPath, currentScenePath, currentGlobalId);
+            }
+            catch (ComponentCrudCore.GameObjectNotFoundException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "set_gameobject_active", currentPath, currentScenePath, currentGlobalId);
+            }
+            catch (Exception ex)
+            {
+                var restored = !mutationStarted;
+                try
+                {
+                    if (mutationStarted && beforeScene != null && undoGroup >= 0)
+                    {
+                        Undo.FlushUndoRecordObjects();
+                        Undo.RevertAllDownToGroup(undoGroup);
+                        var cleanup = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(
+                            beforeScene.Scene,
+                            "restored target scene");
+                        restored = cleanup.Guid == beforeScene.Guid
+                            && cleanup.Handle == beforeScene.Handle
+                            && resolved.All(entry => entry.Target != null && entry.Target.activeSelf == entry.OriginalActive);
+                    }
+                }
+                catch
+                {
+                    restored = false;
+                }
+                return VRCForgeToolResult.FailedWithException($"Batch set GameObject active failed: {ex.Message}",
                     ex,
                     new
                     {

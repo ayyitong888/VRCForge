@@ -33,6 +33,12 @@ from unity_shared_input_schemas import (
     _GAME_OBJECT_PATH_PROPERTY,
 )
 from package_input_schemas import PACKAGE_INSTALL_INPUT_SCHEMA
+from backend.unity.capture_visibility import HIDE_RENDERER_PATHS_SCHEMA
+from backend.unity.visibility_batch import (
+    EDIT_MODE_PREVIEW_PROPERTY,
+    SET_GAMEOBJECT_ACTIVE_ITEMS_SCHEMA,
+    TOGGLE_SCENE_OBJECT_ITEMS_SCHEMA,
+)
 
 # Keep the FX write and preview projections aligned while retaining the shared
 # schema owner used by the public read-tool alias.
@@ -77,6 +83,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "objectPath": {"type": "string", "description": "Exact scene object hierarchy path."},
             "active": {"type": "boolean", "description": "Desired active state; send a JSON boolean."},
+            "items": TOGGLE_SCENE_OBJECT_ITEMS_SCHEMA,
+            "editModePreview": EDIT_MODE_PREVIEW_PROPERTY,
             "saveAssets": {"type": "boolean", "default": False, "description": "Retained for compatibility; toggles update the open Unity scene in memory without auto-saving."},
         },
     },
@@ -453,12 +461,17 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_set_gameobject_active": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "active"],
-        "anyOf": _SCENE_OBJECT_REQUIRED,
+        "required": ["projectPath"],
+        "oneOf": [
+            {"required": ["active"], "anyOf": _SCENE_OBJECT_REQUIRED, "not": {"required": ["items"]}},
+            {"required": ["items"], "not": {"anyOf": [{"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]}, {"required": ["active"]}]}},
+        ],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
             **_SCENE_OBJECT_SELECTOR,
             "active": {"type": "boolean"},
+            "items": SET_GAMEOBJECT_ACTIVE_ITEMS_SCHEMA,
+            "editModePreview": EDIT_MODE_PREVIEW_PROPERTY,
         },
     },
     "vrcforge_set_property": {
@@ -781,6 +794,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 "default": "auto",
                 "description": "scene_view captures the Unity Scene view even during Gesture Manager Play Mode.",
             },
+            "hideRendererPaths": HIDE_RENDERER_PATHS_SCHEMA,
         },
         "$defs": {"vector3": {"type": "object", "additionalProperties": False, "required": ["x", "y", "z"], "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}}}},
         "allOf": [
@@ -808,6 +822,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "height": {"type": "integer", "minimum": 256, "maximum": 2048, "default": 960},
             "requirePlayMode": {"type": "boolean", "default": False},
             "captureMode": {"type": "string", "enum": ["auto", "scene_view", "game_view"], "default": "auto", "description": "Requested Unity capture view. auto lets the runtime choose the view."},
+            "hideRendererPaths": HIDE_RENDERER_PATHS_SCHEMA,
         },
     },
     "vrcforge_restore_scene_view_shaded": {

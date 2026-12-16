@@ -14,6 +14,7 @@ from chat_attachment_limits import MAX_MESSAGE_ATTACHMENT_ITEMS, validate_messag
 from chat_attachment_vault import ARCHIVE_MAX_BYTES
 from backend.tools.avatar_arguments import consistent_avatar_path_argument
 from dashboard_foundation import runtime_settings_path
+from backend.unity.capture_visibility import normalize_hide_renderer_paths
 from unity_shared_input_schemas import ShaderMaterialCategory
 
 
@@ -456,8 +457,14 @@ class VisionCaptureRequest(ConnectionRequest):
     height: int = Field(default=960, ge=256, le=2048)
     require_play_mode: bool = Field(default=False, alias="requirePlayMode")
     capture_mode: Literal["auto", "scene_view", "game_view"] = Field(default="auto", alias="captureMode")
+    hide_renderer_paths: list[str] | None = Field(default=None, alias="hideRendererPaths", min_length=1, max_length=32)
 
     model_config = {"populate_by_name": True, "extra": "forbid"}
+
+    @field_validator("hide_renderer_paths")
+    @classmethod
+    def validate_hide_renderer_paths(cls, value: list[str] | None) -> list[str] | None:
+        return normalize_hide_renderer_paths(value)
 
     @model_validator(mode="after")
     def validate_camera_contract(self) -> "VisionCaptureRequest":
@@ -517,8 +524,14 @@ class VisionCaptureMultiRequest(ConnectionRequest):
     height: int = Field(default=960, ge=256, le=2048)
     require_play_mode: bool = Field(default=False, alias="requirePlayMode")
     capture_mode: Literal["auto", "scene_view", "game_view"] = Field(default="auto", alias="captureMode")
+    hide_renderer_paths: list[str] | None = Field(default=None, alias="hideRendererPaths", min_length=1, max_length=32)
 
     model_config = {"populate_by_name": True}
+
+    @field_validator("hide_renderer_paths")
+    @classmethod
+    def validate_hide_renderer_paths(cls, value: list[str] | None) -> list[str] | None:
+        return normalize_hide_renderer_paths(value)
 
 
 class VisionAuditMultiRequest(BaseModel):

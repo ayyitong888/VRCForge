@@ -44,6 +44,8 @@ namespace VRCForge.Tests.EditMode
                     Is.EqualTo(item.Command.Access == VRCForgeCommandAccess.ReadOnly), item.Command.ToolId);
             }
             var info = (JObject)server.GetMethod("CoreInfoResult", flags).Invoke(null, null);
+            Assert.That((string)info["coreIdentity"], Is.EqualTo("vrcforge.unity-core"));
+            Assert.That((string)info["toolContractVersion"], Is.EqualTo("205"));
             Assert.That((int)info["toolCount"], Is.EqualTo(rows.Count));
             Assert.That(rows.Any(row => (string)row["name"] == "section10_external_command"), Is.False);
         }
@@ -1276,6 +1278,90 @@ namespace VRCForge.Tests.EditMode
             var missPayload = JObject.FromObject(missing.Payload);
             Assert.AreEqual("not_executed", missPayload.Value<string>("status"));
             Assert.AreEqual("target_not_found", missPayload.Value<string>("reason"));
+        }
+
+        [Test]
+        public void BatchVisibilityToggleCollapsesIntoSingleUndoGroupAndSupportsRestoreItemsAndRollback()
+        {
+            var root = new GameObject("BatchAvatar");
+            var outfitA = new GameObject("OutfitA");
+            var outfitB = new GameObject("OutfitB");
+            var outfitC = new GameObject("OutfitC");
+            outfitA.transform.SetParent(root.transform, false);
+            outfitB.transform.SetParent(root.transform, false);
+            outfitC.transform.SetParent(root.transform, false);
+            outfitA.SetActive(true);
+            outfitB.SetActive(false);
+            outfitC.SetActive(true);
+
+            var batch = CallSuccess(SceneObjectToggler.HandleCommand, new JObject
+            {
+                ["items"] = new JArray
+                {
+                    new JObject { ["objectPath"] = "BatchAvatar/OutfitA", ["active"] = false },
+                    new JObject { ["objectPath"] = "BatchAvatar/OutfitB", ["active"] = true },
+                    new JObject { ["objectPath"] = "BatchAvatar/OutfitC", ["active"] = false },
+                }
+            });
+            Assert.IsTrue(batch.Value<bool>("batch"));
+            Assert.IsTrue(batch.Value<bool>("editModePreview"));
+            Assert.IsTrue(batch.Value<bool>("singleUndoRestoreSupported"));
+            Assert.AreEqual(3, batch.Value<int>("itemCount"));
+            Assert.AreEqual(3, batch.Value<int>("changedCount"));
+            Assert.AreEqual(3, ((JArray)batch["restoreItems"]).Count);
+            Assert.IsFalse(outfitA.activeSelf);
+            Assert.IsTrue(outfitB.activeSelf);
+            Assert.IsFalse(outfitC.activeSelf);
+
+            // A single Undo must restore the entire batch at once.
+            Undo.PerformUndo();
+            Assert.IsTrue(outfitA.activeSelf);
+            Assert.IsFalse(outfitB.activeSelf);
+            Assert.IsTrue(outfitC.activeSelf);
+
+            // Second batch via SetGameObjectActiveTool rolls back cleanly via SceneMutationJournal.
+            var journalBatch = CallSuccess(SetGameObjectActiveTool.HandleCommand, new JObject
+            {
+                ["editModePreview"] = true,
+                ["items"] = new JArray
+                {
+                    new JObject { ["gameObjectPath"] = "BatchAvatar/OutfitA", ["active"] = false },
+                    new JObject { ["gameObjectPath"] = "BatchAvatar/OutfitB", ["active"] = true },
+                }
+            });
+            Assert.IsFalse(outfitA.activeSelf);
+            Assert.IsTrue(outfitB.activeSelf);
+
+            var rb = Rollback(journalBatch.Value<string>("sceneMutationJournalId"));
+            Assert.IsTrue(rb.Value<bool>("ok"));
+            Assert.IsTrue(outfitA.activeSelf);
+            Assert.IsFalse(outfitB.activeSelf);
+
+            // Invalid/missing item in batch must fail before mutating any object.
+            var missing = SetGameObjectActiveTool.HandleCommand(new JObject
+            {
+                ["items"] = new JArray
+                {
+                    new JObject { ["gameObjectPath"] = "BatchAvatar/OutfitA", ["active"] = false },
+                    new JObject { ["gameObjectPath"] = "BatchAvatar/DoesNotExist", ["active"] = true },
+                }
+            }) as VRCForgeToolResult;
+            Assert.NotNull(missing);
+            Assert.IsFalse(missing.IsSuccessful);
+            Assert.IsTrue(outfitA.activeSelf);
+
+            // Duplicate resolved item must be rejected before mutation.
+            var dup = SetGameObjectActiveTool.HandleCommand(new JObject
+            {
+                ["items"] = new JArray
+                {
+                    new JObject { ["gameObjectPath"] = "BatchAvatar/OutfitA", ["active"] = false },
+                    new JObject { ["gameObjectPath"] = "BatchAvatar/OutfitA", ["active"] = true },
+                }
+            }) as VRCForgeToolResult;
+            Assert.NotNull(dup);
+            Assert.IsFalse(dup.IsSuccessful);
+            Assert.IsTrue(outfitA.activeSelf);
         }
     }
 }

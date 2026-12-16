@@ -16,6 +16,7 @@ allowed-tools:
   - vrcforge_get_gameobject
   - vrcforge_get_property
   - vrcforge_capture_screenshot
+  - vrcforge_capture_multi_screenshot
   - vrcforge_call_user
   - vrcforge_select_scene_object
   - vrcforge_preview_unpack_prefab
@@ -64,6 +65,7 @@ allowed-tools:
   - vrcforge_ensure_expression_menu_control
   - vrcforge_set_property
   - vrcforge_set_gameobject_active
+  - vrcforge_toggle_scene_object
   - vrcforge_delete_gameobject
   - vrcforge_gesture_manager_status
   - vrcforge_gesture_manager_enter_play_mode
@@ -91,8 +93,9 @@ support-files:
 
 ## 观察、验收与提问时机
 - 先拍编辑模式的默认衣柜状态，再在 Play 里用相同取景复查。外观不同就先查实际动画绑定、Modular Avatar 和 VRCFury 的驱动，再判断差异来源。
+- **试穿与显隐节奏**：有 Gesture Manager 且已批准运行观察时，优先用 `vrcforge_start_runtime_observation` 的 `parameterSteps` 一次提交原装 → 目标服装 → 切回原装的参数序列；无 Gesture Manager 时，对 `vrcforge_toggle_scene_object` / `vrcforge_set_gameobject_active` 传 `items` 与 `editModePreview=true` 批量切换编辑态预览（单 Undo 组），检查后按 `restoreItems` 或 Undo 一次恢复，不要逐件反复调用。
 - 值和截图对不上时，先查同一 Renderer 的同一键是否被其他层、Blend Tree、参数或生成动画写入。修改 NDMF 参与生成的源动画后，按已批准的运行方案退出并重进 Play，再读新生成的控制器和结果。
-- 整套切换用修复前后同构图的全身图复验。局部细节用 `vrcforge_capture_screenshot(focusRegion=…)` 对准问题部位。衣袖等挡住身体时用 `vrcforge_inspect_skinned_mesh_deformation(boneRegion=…)`，保留带 MA Shape Changer 的物体及其父级启用。见[遮挡部位复核](references/workflow.md#occluded_body_verification)。
+- 整套切换用修复前后同构图的全身图复验。局部细节用 `vrcforge_capture_screenshot(focusRegion=…)` 对准问题部位。衣袖等挡住身体时用 `vrcforge_inspect_skinned_mesh_deformation(boneRegion=…)`，保留带 MA Shape Changer 的物体及其父级启用；确需画面去遮挡时给 `vrcforge_capture_screenshot` / `vrcforge_capture_multi_screenshot` 传 `hideRendererPaths` 临时关闭服装 `Renderer.enabled`（保持物体激活并在截图后自动恢复与读回）。见[遮挡部位复核](references/workflow.md#occluded_body_verification)。
 - 几何回执有异常而当前图片看不清时，按 `locations.worldMeters` 或衣层交点的 `intersectionMeters` 把镜头对准实测位置，放大或转到侧面再看。
 - **核心验收**：左右上臂、前臂、大腿、小腿逐段看当前求值的网格，确认身体表面存在且未缩塌，对象启用状态只用于定位。衣物须在同一肢段有蒙皮权重且实际遮住表面才算覆盖，饰品不算。构建期永久删面须证实所有可达套装都遮住受影响表面。胸部用作者默认动画找键，再按实际几何和试穿核对素体与启用衣物的键值及共存。脚留在鞋内且不穿地或悬空。看到皮肤从衣料中露出先按穿模排查，确认实际开口后才能归为设计。核心通过后，已有服装控制调不掉的轻微局部版型穿出只提示并记录，禁止为消这些点克隆或改原衣网格。见[身体与衣服验收](references/workflow.md#wardrobe_fit_acceptance)。
 - 取景、验收和提问时机见[公共约定](references/common-avatar-rules.md#观察验收与提问时机)。

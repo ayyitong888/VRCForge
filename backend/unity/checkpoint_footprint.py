@@ -411,7 +411,17 @@ def prepare_authoritative_unity_checkpoint_sync(
                 "archiveScopeReason": "revalidated_native_component_scene_undo"}
     if checkpoint_target == "vrcforge_toggle_scene_object":
         direct = arguments.get("executionTarget") is None
-        object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
+        batch_items = None
+        if arguments.get("items") is not None:
+            from backend.unity.visibility_batch import normalize_toggle_batch_items
+
+            try:
+                batch_items = normalize_toggle_batch_items(arguments)
+            except ValueError as exc:
+                return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved", "error": str(exc)}
+            object_path = batch_items[0]["objectPath"]
+        else:
+            object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
         target = ensure_dict(arguments.get("executionTarget"))
         if direct:
             if not object_path:
@@ -421,6 +431,8 @@ def prepare_authoritative_unity_checkpoint_sync(
             if not target:
                 return checkpoint_io.prepare_unity_checkpoint_sync(project_root)
         obj = ensure_dict(target.get("object"))
+        avatar_section = ensure_dict(target.get("avatar"))
+        avatar_path = str(avatar_section.get("exactHierarchyPath") or "")
         scene_mapping = ensure_dict(target.get("scene"))
         scene_path = scene_mapping.get("assetPath")
         untitled_scene = is_untitled_scene_identity(scene_mapping)
@@ -430,19 +442,34 @@ def prepare_authoritative_unity_checkpoint_sync(
             and scene_path.lower().endswith(".unity") and "\\" not in scene_path
             and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
         )
+        batch_valid = (
+            batch_items is not None
+            and target.get("scope") in {"object", "avatar"}
+            and (obj.get("globalObjectId") or avatar_section.get("globalObjectId"))
+            and (not avatar_path or all(
+                item["objectPath"] == avatar_path or item["objectPath"].startswith(avatar_path + "/")
+                for item in batch_items
+            ))
+        )
+        single_valid = (
+            batch_items is None
+            and target.get("scope") in {"object", "avatar"}
+            and bool(obj.get("globalObjectId"))
+            and object_path == obj.get("exactHierarchyPath")
+        )
         if (target.get("schema") != "vrcforge.execution_target.v1"
-                or target.get("scope") not in {"object", "avatar"}
                 or target.get("ambiguous") is True or target.get("resolutionCandidateCount") != 1
-                or not obj.get("globalObjectId") or object_path != obj.get("exactHierarchyPath")
+                or not (batch_valid or single_valid)
                 or Path(str(project.get("root") or "")).resolve() != project_root.resolve()
                 or not (untitled_scene or valid_saved_scene_path)):
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved visibility write did not establish one exact scene target."}
         if not direct:
-            query = {"projectPath": str(project_root), "scope": target["scope"],
-                     "objectGlobalObjectId": obj["globalObjectId"]}
-            if ensure_dict(target.get("avatar")).get("globalObjectId"):
-                query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
+            query = {"projectPath": str(project_root), "scope": target["scope"]}
+            if obj.get("globalObjectId"):
+                query["objectGlobalObjectId"] = obj["globalObjectId"]
+            if avatar_section.get("globalObjectId"):
+                query["avatarGlobalObjectId"] = avatar_section["globalObjectId"]
             live = unity_editor.list_execution_targets_sync(query)
             targets = live.get("targets")
             if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1

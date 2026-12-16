@@ -383,7 +383,7 @@ def register_writes(
         "vrcforge_capture_screenshot",
         "Capture one fixed dashboard scene-view artifact through VRCForge approval. "
         "The only writable target is the managed dashboard latest PNG; no Unity project checkpoint or rollback is used. "
-        "When to use: capture one current view or named angle. Pass focusRegion or focusRendererPath for an automatic close-up; an external Agent may call this "
+        "When to use: capture one current view or named angle. Pass focusRegion or focusRendererPath for an automatic close-up, or hideRendererPaths to temporarily set Renderer.enabled=false during capture while keeping GameObjects/MA Shape Changer active. An external Agent may call this "
         "atomic tool once per angle while it owns the multi-angle audit loop. "
         "When NOT to use: do not treat one capture as complete multi-angle coverage, and do not request multiple "
         "images in one call.",
@@ -609,7 +609,7 @@ def register_writes(
         "vrcforge_capture_multi_screenshot",
         "Capture up to four fixed-angle dashboard scene-view artifacts through VRCForge approval. "
         "The only writable targets are the managed dashboard latest PNGs; no Unity project checkpoint or rollback is used. "
-        "When to use: the task asks for two or more named angles, full view coverage, comparison, or a multi-angle visual audit. "
+        "When to use: the task asks for two or more named angles, full view coverage, comparison, or a multi-angle visual audit (supports hideRendererPaths to temporarily hide clothing Renderers without deactivating GameObjects). "
         "When NOT to use: the task asks for only one current view or one screenshot.",
         "medium",
         capture_avatar_multi_screenshot_approved_sync,
@@ -953,9 +953,9 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_set_gameobject_active",
-        "When to use: change one exact GameObject's active-self state in the open scene with Unity Undo. The scene remains unsaved. "
-        "When NOT to use: do not use for temporary screenshot or Editor preview toggles; use "
-        "vrcforge_toggle_scene_object with saveAssets=false for that explicitly authorized ephemeral state.",
+        "When to use: change one or a batch (items) of exact GameObjects' active-self state in the open scene in a single Unity Undo group (supports editModePreview). The scene remains unsaved. "
+        "When NOT to use: do not use SetActive(false) to inspect occluded body parts under MA Shape Changer (use capture hideRendererPaths instead); use "
+        "vrcforge_toggle_scene_object with saveAssets=false for explicitly authorized ephemeral preview toggles.",
         "low",
         unity_scene.set_gameobject_active_sync,
         unity_undo_tool="vrc_set_gameobject_active",
@@ -1169,8 +1169,8 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_toggle_scene_object",
-        "When to use: toggle one exact scene object in memory with Unity Undo. "
-        "When NOT to use: this never saves the scene, even when saveAssets is supplied.",
+        "When to use: toggle one or a batch (items) of exact scene objects in memory within a single Unity Undo group (edit-mode preview; restore with restoreItems or Undo). "
+        "When NOT to use: this never saves the scene, even when saveAssets is supplied, and does not replace hideRendererPaths for MA Shape Changer occlusion checks.",
         "medium",
         unity_backup.toggle_scene_object_sync,
         unity_undo_tool="vrc_toggle_scene_object",

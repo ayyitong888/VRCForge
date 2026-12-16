@@ -428,10 +428,26 @@ def _selector_error(
             return "Component feature creation must select the exact bound host in one loaded scene."
         return ""
     if checkpoint_target == "vrcforge_set_gameobject_active":
+        if "items" in request:
+            items = request.get("items")
+            if (scope not in {"avatar", "object", "component"}
+                    or not isinstance(items, list) or not items
+                    or not set(request) <= {"items", "editModePreview", "preview"}
+                    or request.get("preview") is not False):
+                return "Batch visibility must bind the Avatar or scene target with valid items."
+            for item in items:
+                if not isinstance(item, dict) or type(item.get("active")) is not bool:
+                    return "Batch visibility items must each carry an explicit Boolean state."
+                item_path = _hierarchy_path(item.get("gameObjectPath"))
+                if avatar_path and item_path and not (item_path == avatar_path or item_path.startswith(avatar_path + "/")):
+                    return "Batch visibility targets must stay inside the freshly bound Avatar."
+                if item.get("scenePath") and scene_path and item["scenePath"] != scene_path:
+                    return "Batch visibility items must belong to the freshly bound scene."
+            return ""
         if (scope not in {"object", "component"}
                 or not exact_object
                 or (avatar_path and not (object_path == avatar_path or object_path.startswith(avatar_path + "/")))
-                or not set(request) <= {"gameObjectPath", "globalObjectId", "scenePath", "active", "preview"}
+                or not set(request) <= {"gameObjectPath", "globalObjectId", "scenePath", "active", "editModePreview", "preview"}
                 or type(request.get("active")) is not bool or request.get("preview") is not False):
             return "Visibility must select one exact freshly bound scene object with an explicit Boolean state."
         return ""

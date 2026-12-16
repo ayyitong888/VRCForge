@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 from animation_curve_input import expand_animation_curve_sets
+from backend.unity.visibility_batch import build_set_gameobject_active_core_request, build_toggle_scene_object_core_request
 
 
 SCENE_EXECUTION_PLAN_TARGETS = frozenset(
@@ -315,7 +316,10 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
                 "preview": False,
             },
         ),
-        "vrcforge_set_gameobject_active": ("vrc_set_gameobject_active", lambda: {**build_scene_object_selector(params), "active": bool(params.get("active", params.get("isActive"))), "preview": False}),
+        "vrcforge_set_gameobject_active": (
+            "vrc_set_gameobject_active",
+            lambda: build_set_gameobject_active_core_request(params, build_scene_object_selector(params), preview=False),
+        ),
         "vrcforge_unpack_prefab": ("vrc_unpack_prefab", lambda: build_unpack_prefab_request(params, preview=False)),
     }
     if target_name in gameobject_tools:
@@ -342,8 +346,7 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
         request.update({"preview": False, "saveScene": False, "overwrite": False})
         return [("vrc_duplicate_scene_object", request)]
     if target_name == "vrcforge_toggle_scene_object":
-        save_assets = params.get("save_assets", params.get("saveAssets", False))
-        return [("vrc_toggle_scene_object", {"objectPath": str(params.get("object_path") or params.get("objectPath") or ""), "active": bool(params.get("active")), "saveAssets": save_assets is True})]
+        return [("vrc_toggle_scene_object", build_toggle_scene_object_core_request(params))]
     if target_name == "vrcforge_remap_skinned_mesh_bone":
         return [("vrc_remap_skinned_mesh_bone", {
             "gameObjectPath": _gameobject_target(params),

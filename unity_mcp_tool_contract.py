@@ -7,7 +7,7 @@ from typing import Any
 CORE_IDENTITY = "vrcforge.unity-core"
 HANDSHAKE_PROTOCOL = "vrcforge.core-handshake.v1"
 PRODUCT_VERSION = "1.12.0-next.8"
-TOOL_CONTRACT_VERSION = "204"
+TOOL_CONTRACT_VERSION = "205"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
 CORE_UPDATE_REQUIRED_MESSAGE = "这是破坏性升级。请同步更新 Unity 插件，导入与当前 App 配套的 VRCForge.unitypackage。"
 CORE_UPDATE_REQUIRED_CAUSE = "unity_core_upgrade_required"
@@ -52,6 +52,8 @@ EXPECTED_TOOL_COUNT = len(EXPECTED_TOOL_NAMES)
 # BlendShape impact and driver reads. Revision 200 carries UnityPackage preview metadata.
 # Revision 203 adds event-based Build & Test completion, invocation Console receipts and pose evidence.
 # Revision 204 binds scene duplication to the source GUID without preview digests.
+# Revision 205 adds batch visibility toggles, temporary capture hideRendererPaths,
+# and Spine + auxiliary child bone coverage in skinned mesh region inspection.
 # Older revisions remain identifiable for upgrades.
 PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {"vrc_scan_avatar_reference_diagnostics", "vrc_move_asset", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_inspect_editor_ui"}

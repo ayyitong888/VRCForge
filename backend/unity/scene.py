@@ -294,16 +294,16 @@ def delete_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def set_gameobject_active_sync(params: dict[str, Any]) -> dict[str, Any]:
+    from backend.unity.visibility_batch import build_set_gameobject_active_core_request
+
     params = params or {}
     selector = build_scene_object_selector(params)
     go_path = selector["gameObjectPath"]
-    if not (go_path or selector.get("globalObjectId")):
-        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
-    if "active" not in params and "isActive" not in params:
-        return {"ok": False, "error": "active is required."}
-    active = bool(params.get("active", params.get("isActive")))
     preview = bool(params.get("preview", False))
-    request = {**selector, "active": active, "preview": preview}
+    try:
+        request = build_set_gameobject_active_core_request(params, selector, preview=preview)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_set_gameobject_active", request, preserve_tool_error=True)),
@@ -311,7 +311,12 @@ def set_gameobject_active_sync(params: dict[str, Any]) -> dict[str, Any]:
     )
     payload.setdefault("ok", True)
     if not preview and payload.get("ok") is not False:
-        emit_log("info", "gameobject", "GameObject active state set.", {"gameObjectPath": go_path, "active": active})
+        log_details = (
+            {"itemCount": len(request["items"]), "batch": True}
+            if "items" in request
+            else {"gameObjectPath": go_path, "active": request["active"]}
+        )
+        emit_log("info", "gameobject", "GameObject active state set.", log_details)
     return payload
 
 
