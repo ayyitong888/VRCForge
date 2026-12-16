@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import zipfile
 from base64 import b64decode, b64encode
 from bisect import bisect_left
@@ -16,6 +17,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PureWindowsPath
 from typing import Any, BinaryIO
 
+from backend.approval.checkpoint_timing import collect_shell_after_state, ms, read_and_hash_file_timed
 from backend.skills.catalog import _path_is_link_like
 from atomic_file_replace import replace_with_retry
 
@@ -71,19 +73,7 @@ def _file_stat_key(path: Path) -> tuple[int, int, int, int]:
 
 
 def _read_content_with_stat(path: Path, out: BinaryIO | None = None) -> tuple[str, int, tuple[int, int, int, int]]:
-    before_key = _file_stat_key(path)
-    digest = hashlib.sha256()
-    count = 0
-    with path.open("rb") as source:
-        while chunk := source.read(1024 * 1024):
-            digest.update(chunk)
-            count += len(chunk)
-            if out is not None:
-                out.write(chunk)
-    after_key = _file_stat_key(path)
-    if before_key != after_key or count != before_key[2]:
-        raise ValueError(f"File changed during checkpoint capture: {path.name}")
-    return digest.hexdigest(), count, before_key
+    return read_and_hash_file_timed(path, _file_stat_key, out)[:3]
 
 
 def _read_content(path: Path, out: BinaryIO | None = None) -> tuple[str, int]:
@@ -91,32 +81,41 @@ def _read_content(path: Path, out: BinaryIO | None = None) -> tuple[str, int]:
     return digest, count
 
 
+_DEFAULT_READ_CONTENT = _read_content
+
+
 def write_shell_baseline(
     project: Path, archive_path: Path, extra_excluded: str,
     originals: Mapping[str, tuple[str, zipfile.ZipFile, zipfile.ZipInfo, str | None]] | None = None,
-    *, git_index: bytes | None = None,
+    *, git_index: bytes | None = None, timings: dict[str, Any] | None = None,
 ) -> tuple[int, int, dict[str, str]]:
-    files = {}
-    directories = []
-    step_before = {}
-    stat_before = {}
-    references = {}
+    files, directories, step_before, stat_before, references = {}, [], {}, {}, {}
     uncompressed = 0
+    walk_s = read_s = hash_s = compress_s = 0.0
+    t_zip = time.perf_counter()
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        t_loop = time.perf_counter()
         for name, path, is_directory in _entries(project, extra_excluded):
             if is_directory:
                 directories.append(name)
                 continue
             if originals is not None and name in originals:
-                digest, _, stat_key = _read_content_with_stat(path)
+                digest, _, stat_key, w_s, r_s, h_s, _ = read_and_hash_file_timed(path, _file_stat_key)
+                walk_s, read_s, hash_s = walk_s + w_s, read_s + r_s, hash_s + h_s
                 step_before[name] = digest
                 stat_before[name] = list(stat_key)
                 continue
+            t_open = time.perf_counter()
             with archive.open("before/" + name, "w", force_zip64=True) as destination:
-                digest, size, stat_key = _read_content_with_stat(path, destination)
+                compress_s += time.perf_counter() - t_open
+                digest, size, stat_key, w_s, r_s, h_s, c_s = read_and_hash_file_timed(path, _file_stat_key, destination)
+                t_close = time.perf_counter()
+            compress_s += (time.perf_counter() - t_close) + c_s
+            walk_s, read_s, hash_s = walk_s + w_s, read_s + r_s, hash_s + h_s
             files[name] = digest
             stat_before[name] = list(stat_key)
             uncompressed += size
+        walk_s += max(0.0, (time.perf_counter() - t_loop) - (walk_s + read_s + hash_s + compress_s))
         for name, (checkpoint_id, source_archive, member, original) in (originals or {}).items():
             if not shell_checkpoint_path(name, extra_excluded):
                 continue
@@ -139,6 +138,9 @@ def write_shell_baseline(
             archive.writestr(_STEP_BEFORE, json.dumps(step_before, ensure_ascii=False, separators=(",", ":")))
         if git_index is not None:
             archive.writestr(GIT_INDEX_MEMBER, git_index)
+    compress_s += max(0.0, (time.perf_counter() - t_zip) - (walk_s + read_s + hash_s + compress_s))
+    if timings is not None:
+        timings.update({"walkMs": ms(walk_s), "readMs": ms(read_s), "hashMs": ms(hash_s), "compressMs": ms(compress_s)})
     return len(files), uncompressed, references
 
 
@@ -203,23 +205,23 @@ def load_shell_baseline_state(
 def shell_file_changes(
     project: Path, archive: zipfile.ZipFile, extra_excluded: str, references: Mapping[str, str] | None = None,
     *, baseline_state: tuple[dict[str, str], dict[str, str | None], set[str]] | None = None,
+    timings: dict[str, Any] | None = None,
 ) -> tuple[dict, dict, dict]:
     before, step_before, before_directories = (
         baseline_state if baseline_state is not None
         else load_shell_baseline_state(archive, extra_excluded, references)
     )
     stat_before = _load_stat_before(archive, before)
-    after_directories, after = set(), {}
-    for name, path, is_directory in _entries(project, extra_excluded):
-        if is_directory:
-            after_directories.add(name)
-        else:
-            expected_digest = step_before.get(name, before.get(name))
-            expected_stat = stat_before.get(name)
-            if expected_digest is not None and expected_stat is not None and _file_stat_key(path) == expected_stat:
-                after[name] = expected_digest
-            else:
-                after[name] = _read_content(path)[0]
+    after_directories, after = collect_shell_after_state(
+        _entries(project, extra_excluded),
+        before,
+        step_before,
+        stat_before,
+        stat_key_fn=_file_stat_key,
+        read_content_fn=_read_content,
+        is_default_reader=_read_content is _DEFAULT_READ_CONTENT,
+        timings=timings,
+    )
     names = set(before) | set(after)
     changed_directories = before_directories ^ after_directories
     immediate_groups = {

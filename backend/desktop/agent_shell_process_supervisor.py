@@ -704,7 +704,20 @@ class ShellProcessSupervisor:
                 self._pending_spawns -= 1
         assert session is not None
         if not background:
-            session.done.wait(max(0, min(int(yield_ms), 60_000)) / 1000)
+            yield_seconds = max(0, min(int(yield_ms), 60_000)) / 1000
+            session.done.wait(yield_seconds)
+            if not session.done.is_set() and yield_seconds > 0 and session.settle is not None:
+                with self._lock:
+                    settling = session.process_tree_idle or not self._session_is_alive(session)
+                if settling:
+                    grace_deadline = time.monotonic() + min(30.0, max(yield_seconds, 15.0))
+                    while not session.done.is_set():
+                        if cancel_requested is not None and cancel_requested():
+                            break
+                        remaining = grace_deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        session.done.wait(min(0.05, remaining))
         return self._execution_payload(session.session_id, owner, control_token=control_token)
 
     def _start_session_watchers(self, session: _ShellSession, *, separate_stderr: bool) -> None:
@@ -1261,6 +1274,7 @@ class ShellProcessSupervisor:
                 "terminationFailed": session.termination_failed,
                 "processTreeIdle": session.process_tree_idle,
                 "finishedAt": finished_at,
+                "executeElapsedMs": round(max(0.0, (finished_monotonic - session.started_monotonic) * 1000.0), 3),
                 "result": result,
             }
         settlement: dict[str, Any] = {}

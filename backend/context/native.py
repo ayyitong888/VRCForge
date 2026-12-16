@@ -561,6 +561,8 @@ def retained_tool_definitions(messages) -> dict[str, dict[str, Any]]:
                 and content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX))
         if not host and message.get("role") != "tool":
             continue
+        if not isinstance(content, str) or '"loadedToolDefinitions"' not in content:
+            continue
         try:
             payload = json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):] if host else content)
         except (ValueError, TypeError):

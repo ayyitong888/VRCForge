@@ -1201,3 +1201,162 @@ def test_real_windows_pty_executes_and_returns_output(tmp_path: Path) -> None:
     assert payload["status"] == "executed"
     assert payload["result"]["ok"] is True
     assert "vrcforge-pty-ok" in payload["result"]["stdout"]
+
+
+def test_fast_exit_waits_for_slow_settle_inline_and_reports_execute_elapsed(tmp_path: Path) -> None:
+    process = FakeManagedProcess(pid=4501)
+    job = FakeJobOwner()
+    supervisor = ShellProcessSupervisor(
+        ShellSessionPorts(
+            spawn_pipe=lambda _argv, _cwd, _env: process,
+            spawn_pty=lambda _argv, _cwd, _env: process,
+            create_job_owner=lambda: job,
+        )
+    )
+    settle_events: list[dict] = []
+
+    def _slow_settle(event: dict) -> dict:
+        settle_events.append(dict(event))
+        time.sleep(0.12)
+        return {"ok": True, "settled": True}
+
+    threading.Timer(0.01, lambda: process.finish(0)).start()
+    payload = supervisor.execute(
+        command="fast-exit",
+        argv=["fast-exit.exe"],
+        cwd=tmp_path,
+        environment={"PATH": "fixture"},
+        owner_id="turn-fast",
+        background=False,
+        yield_ms=50,
+        timeout_seconds=10,
+        pty=False,
+        settle=_slow_settle,
+    )
+    assert payload["status"] == "executed", payload
+    assert payload["result"]["settled"] is True
+    assert len(settle_events) == 1
+    assert isinstance(settle_events[0]["executeElapsedMs"], float)
+    assert settle_events[0]["executeElapsedMs"] >= 0.0
+
+
+def test_slow_command_past_yield_returns_running_without_grace_wait(tmp_path: Path) -> None:
+    process = FakeManagedProcess(pid=4502)
+    job = FakeJobOwner()
+    supervisor = ShellProcessSupervisor(
+        ShellSessionPorts(
+            spawn_pipe=lambda _argv, _cwd, _env: process,
+            spawn_pty=lambda _argv, _cwd, _env: process,
+            create_job_owner=lambda: job,
+        )
+    )
+    try:
+        payload = supervisor.execute(
+            command="still-running",
+            argv=["still-running.exe"],
+            cwd=tmp_path,
+            environment={"PATH": "fixture"},
+            owner_id="turn-slow",
+            background=False,
+            yield_ms=50,
+            timeout_seconds=10,
+            pty=False,
+            settle=lambda _event: {"ok": True},
+        )
+        assert payload["status"] == "running"
+    finally:
+        supervisor.control({"action": "kill", "sessionId": payload["sessionId"]}, owner_id="turn-slow")
+        wait_until(
+            lambda: supervisor.control({"action": "poll", "sessionId": payload["sessionId"]}, owner_id="turn-slow")[
+                "session"
+            ]["status"] != "running"
+        )
+
+
+def test_yield_zero_returns_running_immediately_with_slow_settle(tmp_path: Path) -> None:
+    process = FakeManagedProcess(pid=4503)
+    job = FakeJobOwner()
+    supervisor = ShellProcessSupervisor(
+        ShellSessionPorts(
+            spawn_pipe=lambda _argv, _cwd, _env: process,
+            spawn_pty=lambda _argv, _cwd, _env: process,
+            create_job_owner=lambda: job,
+        )
+    )
+    settle_release = threading.Event()
+    try:
+        def _slow_settle(_event: dict) -> dict:
+            settle_release.wait(2.0)
+            return {"ok": True}
+
+        process.finish(0)
+        started = time.monotonic()
+        payload = supervisor.execute(
+            command="yield-zero",
+            argv=["yield-zero.exe"],
+            cwd=tmp_path,
+            environment={"PATH": "fixture"},
+            owner_id="turn-y0",
+            background=False,
+            yield_ms=0,
+            timeout_seconds=10,
+            pty=False,
+            settle=_slow_settle,
+        )
+        assert time.monotonic() - started < 0.25
+        assert payload["status"] == "running"
+    finally:
+        settle_release.set()
+        wait_until(
+            lambda: supervisor.control({"action": "poll", "sessionId": payload["sessionId"]}, owner_id="turn-y0")[
+                "session"
+            ]["status"] != "running"
+        )
+
+
+def test_cancel_interrupts_post_exit_settle_grace_wait(tmp_path: Path) -> None:
+    process = FakeManagedProcess(pid=4504)
+    job = FakeJobOwner()
+    supervisor = ShellProcessSupervisor(
+        ShellSessionPorts(
+            spawn_pipe=lambda _argv, _cwd, _env: process,
+            spawn_pty=lambda _argv, _cwd, _env: process,
+            create_job_owner=lambda: job,
+        )
+    )
+    cancelled = threading.Event()
+    settle_release = threading.Event()
+    settle_entered = threading.Event()
+    try:
+        def _slow_settle(_event: dict) -> dict:
+            settle_entered.set()
+            threading.Timer(0.05, cancelled.set).start()
+            settle_release.wait(2.0)
+            return {"ok": True}
+
+        threading.Timer(0.01, lambda: process.finish(0)).start()
+        started = time.monotonic()
+        payload = supervisor.execute(
+            command="cancel-settle",
+            argv=["cancel-settle.exe"],
+            cwd=tmp_path,
+            environment={"PATH": "fixture"},
+            owner_id="turn-cancel",
+            background=False,
+            yield_ms=50,
+            timeout_seconds=10,
+            pty=False,
+            cancel_requested=cancelled.is_set,
+            settle=_slow_settle,
+        )
+        elapsed = time.monotonic() - started
+        assert settle_entered.is_set()
+        assert payload["status"] == "running"
+        assert elapsed < 0.5
+    finally:
+        settle_release.set()
+        wait_until(
+            lambda: supervisor.control({"action": "poll", "sessionId": payload["sessionId"]}, owner_id="turn-cancel")[
+                "session"
+            ]["status"] != "running"
+        )

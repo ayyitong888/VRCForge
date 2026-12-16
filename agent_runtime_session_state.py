@@ -7,7 +7,7 @@ import os
 import re
 import threading
 from collections.abc import Mapping
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Callable
@@ -22,6 +22,16 @@ from agent_native_handoff_blocks import (
     refresh_handoff_transactions, user_handoff_references,
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding
+from backend.agent.native_snapshot_ops import (
+    apply_tool_block_selection_update,
+    build_context_append_snapshot,
+    build_native_assistant_snapshot,
+    build_scan_policy_snapshot,
+    build_settled_native_snapshot,
+    clone_snapshot_for_append,
+    is_native_runtime_state_message,
+    native_messages_size_ok,
+)
 from backend.sessions.history_format import merge_native_recoveries, native_window_fields, record_native_input, recovery_identity
 from backend.sessions.turn_signals import ProviderRequestScope, RuntimeTurnControl, RuntimeTurnSignals
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
@@ -589,6 +599,8 @@ class AgentRuntimeSessionState:
         "_user_adjustments",
         "_native_loaded",
         "_native_compaction_attempts",
+        "_selection_flush_depth",
+        "_dirty_native_selections",
     )
 
     def __init__(self, ports: AgentRuntimeSessionStatePorts) -> None:
@@ -615,6 +627,8 @@ class AgentRuntimeSessionState:
         self._user_adjustments: dict[tuple[str, str], dict[str, Any]] = {}
         self._native_loaded: set[str] = set()
         self._native_compaction_attempts: dict[str, tuple[str, set[int]]] = {}
+        self._selection_flush_depth: dict[str, int] = {}
+        self._dirty_native_selections: set[str] = set()
 
     def _session_lock(self, session_id: str) -> AbstractContextManager[Any]:
         lock = self._session_locks.get(session_id)
@@ -734,12 +748,48 @@ class AgentRuntimeSessionState:
             store.save(session_id, candidate, {k: sorted(v) if v is not None else None for k, v in selections.items()})
         self._native_conversations[session_id] = candidate
         self._native_loaded.add(session_id)
+        self._dirty_native_selections.discard(session_id)
         return candidate
 
     def _save_native_selection(self, session_id: str) -> None:
+        if self._selection_flush_depth.get(session_id, 0) > 0:
+            self._dirty_native_selections.add(session_id)
+            return
         current = self._native_conversations.get(session_id)
         if current is not None:
             self._save_native(session_id, current)
+
+    @contextmanager
+    def defer_native_selection_flush(self, session_id: str):
+        sid = str(session_id or "").strip()
+        if not sid:
+            yield
+            return
+        with self._session_lock(sid):
+            self._selection_flush_depth[sid] = self._selection_flush_depth.get(sid, 0) + 1
+        try:
+            yield
+        finally:
+            with self._session_lock(sid):
+                depth = self._selection_flush_depth.get(sid, 0) - 1
+                if depth <= 0:
+                    self._selection_flush_depth.pop(sid, None)
+                    self.flush_native_selection(sid)
+                else:
+                    self._selection_flush_depth[sid] = depth
+
+    def flush_native_selection(self, session_id: str) -> None:
+        sid = str(session_id or "").strip()
+        if not sid:
+            return
+        with self._session_lock(sid):
+            if sid not in self._dirty_native_selections:
+                return
+            current = self._native_conversations.get(sid)
+            if current is None:
+                self._dirty_native_selections.discard(sid)
+                return
+            self._save_native(sid, current)
 
     @property
     def shared_state_lock(self) -> AbstractContextManager[Any]:
@@ -773,6 +823,8 @@ class AgentRuntimeSessionState:
             self._native_loaded.clear()
             self._native_compaction_attempts.clear()
             self._user_adjustments.clear()
+            self._selection_flush_depth.clear()
+            self._dirty_native_selections.clear()
 
     def user_adjustment(self, session_id: str, project_root: str) -> dict[str, Any] | None:
         with self._session_lock(session_id):
@@ -945,12 +997,7 @@ class AgentRuntimeSessionState:
     def _native_size_ok(cls, snapshot: dict[str, Any]) -> None:
         # Complete local history must remain saveable after a tool has run.
         # Do not conflate its serialized size with the model context window.
-        for message in snapshot.get("messages", []):
-            native_message = {key: value for key, value in message.items()
-                              if key not in {"handoffAttachments", "handoffSourceText", "handoffReferences"}}
-            encoded = json.dumps(native_message, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
-            if len(encoded) > cls.MAX_NATIVE_RESPONSE_BYTES:
-                raise ValueError("Individual native message exceeds the size limit")
+        native_messages_size_ok(snapshot.get("messages", []), max_bytes=cls.MAX_NATIVE_RESPONSE_BYTES)
 
     @staticmethod
     def _native_pending(snapshot: dict[str, Any]) -> set[str]:
@@ -1624,10 +1671,30 @@ class AgentRuntimeSessionState:
             order = [name for name in current.get("toolOrder", []) if name in visible]
             retained = set(order)
             order.extend(name for name in visible_names if name not in retained)
-            candidate = {**current, "toolOrder": order}
-            self._native_size_ok(candidate)
-            self._save_native(session_id, candidate)
+            if current.get("toolOrder") == order:
+                return list(order)
+            self._save_native(session_id, {**current, "toolOrder": order})
             return list(order)
+
+    def _read_native_bound(self, session_id: str, binding: str, default: Any, reader: Callable[[dict[str, Any]], Any]) -> Any:
+        if not session_id or not binding:
+            return default
+        with self._session_lock(session_id):
+            snapshot = self._native_conversations.get(session_id)
+            return default if snapshot is None or snapshot["binding"] != binding else reader(snapshot)
+
+    def native_pending_call_ids(self, session_id: str, *, binding: str) -> set[str]:
+        return self._read_native_bound(session_id, binding, set(), self._native_pending)
+
+    def native_retained_tool_definitions(self, session_id: str, *, binding: str) -> dict[str, dict[str, Any]]:
+        from backend.context.native import retained_tool_definitions
+
+        return self._read_native_bound(session_id, binding, {}, lambda s: retained_tool_definitions(s.get("messages", [])))
+
+    def native_is_parallel_read_marked(self, session_id: str, *, binding: str, call_id: str) -> bool:
+        return bool(call_id) and self._read_native_bound(
+            session_id, binding, False, lambda s: call_id in s.get("activeParallelReadIds", ()),
+        )
 
     def restore_native_conversation(
         self, session_id: str, *, binding: str, snapshot: dict[str, Any],
@@ -1978,7 +2045,7 @@ class AgentRuntimeSessionState:
             if human and input_id and (input_id in snapshot.get("handoffArchive", {}) or
                     any(item.get("messageId") == input_id for item in snapshot["messages"])):
                 return None
-            candidate = copy.deepcopy(snapshot)
+            candidate = clone_snapshot_for_append(snapshot, copy_archive=bool(human and not hidden))
             candidate["humanUserMessageIndices"] = human_indices(snapshot)
             if human and not hidden:
                 candidate["humanUserMessageIndices"].append(len(candidate["messages"]))
@@ -1996,7 +2063,7 @@ class AgentRuntimeSessionState:
                 candidate["relayInputIds"] = sorted([*candidate.get("relayInputIds", []), relay_id])
             if human and not hidden:
                 _archive_native_user_pastes(candidate, [index])
-            self._native_size_ok(candidate)
+            native_messages_size_ok([candidate["messages"][index]], max_bytes=self.MAX_NATIVE_RESPONSE_BYTES)
             self._save_native(session_id, candidate)
             return index
 
@@ -2011,45 +2078,9 @@ class AgentRuntimeSessionState:
 
     @staticmethod
     def _is_native_runtime_state_message(message: dict[str, Any]) -> bool:
-        if set(message) != {"role", "content"} or message.get("role") != "system":
-            return False
-        content = native_runtime_state_content(message)
-        if not content:
-            return False
-        try:
-            state = json.loads(content[len(NATIVE_RUNTIME_STATE_PREFIX):])
-        except (TypeError, ValueError):
-            return False
-        required = {"exposureLayer", "projectContextActive", "allowedRuntimeActions", "availableToolNames"}
-        optional = {"agentMode", "planMode", "modeConstraint", "projectPath", "loadedToolBlocks", "shellExecutor",
-                    "compactionRecoveryInformation", "checkpointChoice", "executionMode", "questionTask",
-                    "toolLoopReminder", "pendingApprovals"}
-        if not isinstance(state, dict) or not required <= state.keys() or state.keys() - required - optional:
-            return False
-        if not isinstance(state["exposureLayer"], str) or state["exposureLayer"] not in {"planning", "execution"} or not isinstance(state["projectContextActive"], bool):
-            return False
-        for key in ("allowedRuntimeActions", "availableToolNames", "loadedToolBlocks", "compactionRecoveryInformation"):
-            if key in state and (not isinstance(state[key], list) or any(not isinstance(item, str) for item in state[key])):
-                return False
-        return (all(isinstance(state[key], str) for key in ("modeConstraint", "projectPath") if key in state)
-                and ("agentMode" not in state or state["agentMode"] in ("execute", "plan", "orchestrator"))
-                and ("planMode" not in state or isinstance(state["planMode"], bool))
-                and ("executionMode" not in state or state["executionMode"] in ("approval", "auto", "roslyn_full_auto"))
-                and ("questionTask" not in state or isinstance(state["questionTask"], dict))
-                and ("toolLoopReminder" not in state or state["toolLoopReminder"] == LOOP_REMINDER)
-                and ("pendingApprovals" not in state or (
-                    isinstance(state["pendingApprovals"], list) and len(state["pendingApprovals"]) <= 8
-                    and all(isinstance(item, dict) and set(item) == {"approvalId", "tool", "status"}
-                            and item["status"] == "awaiting_user_decision"
-                            and all(isinstance(item[key], str) and item[key] for key in ("approvalId", "tool"))
-                            for item in state["pendingApprovals"])
-                ))
-                and ("checkpointChoice" not in state or (
-                    isinstance(state["checkpointChoice"], dict)
-                    and state["checkpointChoice"].get("mode") in {"skip", "require"}
-                    and set(state["checkpointChoice"]) == {"mode"}
-                ))
-                and ("shellExecutor" not in state or isinstance(state["shellExecutor"], dict)))
+        return is_native_runtime_state_message(
+            message, state_prefix=NATIVE_RUNTIME_STATE_PREFIX, loop_reminder=LOOP_REMINDER,
+        )
 
     def append_native_runtime_state(
         self, session_id: str, *, binding: str, message: dict[str, Any],
@@ -2071,10 +2102,11 @@ class AgentRuntimeSessionState:
                     if previous == message:
                         return
                     break
-            candidate = copy.deepcopy(snapshot)
-            candidate["messages"].append(copy.deepcopy(message))
-            normalized = self._validate_owned_native_snapshot(candidate, binding=binding)
-            self._save_native(session_id, normalized)
+            new_msg = copy.deepcopy(message)
+            candidate = clone_snapshot_for_append(snapshot)
+            candidate["messages"].append(new_msg)
+            native_messages_size_ok([new_msg], max_bytes=self.MAX_NATIVE_RESPONSE_BYTES)
+            self._save_native(session_id, candidate)
 
     def append_native_scan_result_policy_once(
         self, session_id: str, *, binding: str, message: dict[str, Any],
@@ -2089,15 +2121,34 @@ class AgentRuntimeSessionState:
                 raise ValueError("native conversation binding mismatch")
             if self._native_pending(snapshot):
                 raise ValueError("native conversation has pending tool calls")
-            if any(item == message for item in snapshot["messages"]):
-                return
-            candidate = copy.deepcopy(snapshot)
-            candidate["messages"].append(copy.deepcopy(message))
-            normalized = self._validate_owned_native_snapshot(candidate, binding=binding)
-            self._save_native(session_id, normalized)
+            if (candidate := build_scan_policy_snapshot(
+                snapshot, message, is_scan_policy=is_scan_result_policy_message,
+                v2_policy_content=SCAN_RESULT_CONTINUATION_POLICY_V2,
+                legacy_policy_content=SCAN_RESULT_CONTINUATION_POLICY, max_bytes=self.MAX_NATIVE_RESPONSE_BYTES,
+            )) is not None:
+                self._save_native(session_id, candidate)
+
+    def append_native_context_messages(
+        self, session_id: str, *, binding: str, new_messages: list[dict[str, Any]],
+        expected_prefix_of: list[dict[str, Any]] | None = None,
+    ) -> None:
+        session_id = self._native_required(session_id, "session id")
+        binding = self._native_required(binding, "binding")
+        with self._session_lock(session_id):
+            snapshot = self._native_conversations.get(session_id)
+            if snapshot is None or snapshot["binding"] != binding:
+                raise ValueError("native conversation binding mismatch")
+            if (candidate := build_context_append_snapshot(
+                snapshot, new_messages, expected_prefix_of=expected_prefix_of,
+                pending_fn=self._native_pending, is_scan_policy=is_scan_result_policy_message,
+                v2_policy_content=SCAN_RESULT_CONTINUATION_POLICY_V2,
+                legacy_policy_content=SCAN_RESULT_CONTINUATION_POLICY,
+                context_prefix=NATIVE_RUNTIME_CONTEXT_PREFIX, max_bytes=self.MAX_NATIVE_RESPONSE_BYTES,
+            )) is not None:
+                self._save_native(session_id, candidate)
 
     def append_native_assistant(self, session_id: str, *, binding: str, message: dict[str, Any],
-                                input_guard: Mapping | None = None) -> None:
+                                input_guard: Mapping | None = None, active_dispatch_call_id: str | None = None) -> None:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
         normalized = self._validate_native_assistant(message)
@@ -2107,14 +2158,10 @@ class AgentRuntimeSessionState:
                 raise ValueError("native conversation binding mismatch")
             if self._native_pending(snapshot):
                 raise ValueError("native conversation has pending tool calls")
-            existing_ids = {call["id"] for item in snapshot["messages"] for call in item.get("tool_calls", []) or []}
-            if existing_ids.intersection(call["id"] for call in normalized.get("tool_calls", []) or []):
-                raise ValueError("native call id is duplicate")
-            candidate = copy.deepcopy(snapshot)
-            candidate["messages"].append(normalized)
-            record_native_input(candidate, input_guard)
-            self._native_size_ok(candidate)
-            self._save_native(session_id, candidate)
+            self._save_native(session_id, build_native_assistant_snapshot(
+                snapshot, normalized, input_guard=input_guard, active_dispatch_call_id=active_dispatch_call_id,
+                record_input_fn=record_native_input, max_bytes=self.MAX_NATIVE_RESPONSE_BYTES,
+            ))
 
     def settle_stopped_dispatch(self, session_id: str, *, binding: str, turn_id: str,
                                 call_id: str, content: str) -> None:
@@ -2138,28 +2185,13 @@ class AgentRuntimeSessionState:
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
-            pending = self._native_pending(snapshot)
-            all_calls = {call["id"] for item in snapshot["messages"] for call in item.get("tool_calls", []) or []}
-            candidate = copy.deepcopy(snapshot)
-            for call_id, content in results.items():
-                call_id = self._native_required(call_id, "call id")
-                if not isinstance(content, str):
-                    raise ValueError("native tool content must be string")
-                if call_id in all_calls and call_id not in pending:
-                    raise ValueError("native call is already settled")
-                if call_id not in pending:
-                    raise ValueError("native call is unknown")
-                pending.remove(call_id)
-                candidate["messages"].append({"role": "tool", "tool_call_id": call_id, "content": content})
-                if candidate.get("activeDispatchCallId") == call_id:
-                    candidate["activeDispatchCallId"] = ""
-                if call_id in candidate.get("activeParallelReadIds", ()):
-                    candidate["activeParallelReadIds"].remove(call_id)
-            refresh_handoff_transactions(candidate)
-            self._native_size_ok(candidate)
-            self._save_native(session_id, candidate)
+            self._save_native(session_id, build_settled_native_snapshot(
+                snapshot, results, pending=self._native_pending(snapshot),
+                validate_id_fn=self._native_required, refresh_handoff_fn=refresh_handoff_transactions,
+                max_bytes=self.MAX_NATIVE_RESPONSE_BYTES,
+            ))
 
-    def mark_native_dispatch(self, session_id: str, *, binding: str, call_id: str) -> None:
+    def mark_native_dispatch(self, session_id: str, *, binding: str, call_id: str, persist: bool = True) -> None:
         """Persist which queued call is being dispatched right now.
 
         An empty ``call_id`` resets the marker. The marker survives crashes so
@@ -2168,12 +2200,17 @@ class AgentRuntimeSessionState:
         """
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
+        target = str(call_id or "")
         with self._session_lock(session_id):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
-            candidate = copy.deepcopy(snapshot)
-            candidate["activeDispatchCallId"] = str(call_id or "")
+            if "activeDispatchCallId" in snapshot and snapshot["activeDispatchCallId"] == target:
+                return
+            candidate = {**snapshot, "activeDispatchCallId": target}
+            if not persist and target and target in snapshot.get("activeParallelReadIds", ()):
+                self._native_conversations[session_id] = candidate
+                return
             self._save_native(session_id, candidate)
 
     def mark_native_parallel_reads(self, session_id: str, *, binding: str, call_ids: list[str]) -> None:
@@ -2186,9 +2223,7 @@ class AgentRuntimeSessionState:
                     or len(set(call_ids)) != len(call_ids) or not set(call_ids) <= self._native_pending(snapshot)
                     or snapshot.get("activeDispatchCallId") in call_ids):
                 raise ValueError("native parallel reads are not a pending batch")
-            candidate = copy.deepcopy(snapshot)
-            candidate["activeParallelReadIds"] = list(call_ids)
-            self._save_native(session_id, candidate)
+            self._save_native(session_id, {**snapshot, "activeParallelReadIds": list(call_ids)})
 
     def normalize_native_pending(self, session_id: str, *, binding: str) -> int:
         """Idempotently settle orphaned tool calls before a provider request.
@@ -2311,20 +2346,10 @@ class AgentRuntimeSessionState:
                 session_id,
                 {"id": session_id, "createdAt": "", "updatedAt": "", "turns": []},
             )
-            blocks = {"core", *(str(item) for item in session.get("internalToolBlocks", []))}
-            blocks.add(block)
-            session["internalToolBlocks"] = sorted(blocks)
-            selections = session.setdefault("internalToolSelections", {})
-            if tools is None:
-                selections[block] = None
-            elif block not in selections:
-                selections[block] = set(tools)
-            elif selections[block] is not None:
-                selections[block] = set(selections[block] or set()) | set(tools)
-            # A previously whole-loaded block is monotonic: a later subset
-            # request cannot hide tools already exposed in this session.
-            self._save_native_selection(session_id)
-            return frozenset(blocks)
+            result, changed = apply_tool_block_selection_update(session, block, load=True, tools=tools)
+            if changed:
+                self._save_native_selection(session_id)
+            return result
 
     def internal_tool_selections(self, session_id: str) -> dict[str, list[str] | None]:
         with self._session_lock(str(session_id or "").strip()):
@@ -2343,15 +2368,12 @@ class AgentRuntimeSessionState:
         with self._session_lock(session_id):
             self._load_native(session_id)
             session = self._sessions.get(session_id)
-            blocks = {"core", *(str(item) for item in (session or {}).get("internalToolBlocks", []))}
-            if block != "core":
-                blocks.discard(block)
-                if session is not None:
-                    (session.get("internalToolSelections") or {}).pop(block, None)
-            if session is not None:
-                session["internalToolBlocks"] = sorted(blocks)
+            if session is None:
+                return frozenset({"core"})
+            result, changed = apply_tool_block_selection_update(session, block, load=False)
+            if changed:
                 self._save_native_selection(session_id)
-            return frozenset(blocks)
+            return result
 
     def append_turn(self, session_id: str, *, now: str, updated_at: str, turn: dict[str, Any]) -> None:
         with self._session_lock(session_id):

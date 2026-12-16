@@ -23,6 +23,13 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from agent_command_safety import is_path_within, looks_like_absolute_path, normalize_filesystem_path
 from atomic_file_replace import replace_with_retry
 from backend.approval.audit import AuditService
+from backend.approval.checkpoint_timing import (
+    ShellSettleTimer,
+    StatCachedApplyRecoveryReader,
+    archive_sources_to_zip,
+    finalize_archive_timing,
+    ms,
+)
 from backend.approval.checkpoints import (
     ADJUSTMENT_CHECKPOINT_TARGETS,
     CHECKPOINT_ARCHIVE_BYTES_PER_MB,
@@ -410,6 +417,7 @@ class AgentCheckpointRecoveryService:
         "_archive_prune_timer",
         "_archive_prune_closed",
         "_archive_prune_pending",
+        "_apply_recovery_reader",
     )
 
     def __init__(self, ports: CheckpointRecoveryPorts) -> None:
@@ -438,6 +446,7 @@ class AgentCheckpointRecoveryService:
         self._archive_prune_timer: Timer | None = None
         self._archive_prune_closed = False
         self._archive_prune_pending = False
+        self._apply_recovery_reader = StatCachedApplyRecoveryReader()
 
     @property
     def checkpoint_log_path(self) -> Path:
@@ -2982,33 +2991,52 @@ class AgentCheckpointRecoveryService:
                       "shellStoragePath": extra_excluded,
                       "shellExcludedRoots": sorted(SHELL_EXCLUDED_ROOTS | ({extra_excluded} if extra_excluded else set())),
                       "shellUnityProject": (project_root / "Assets").is_dir() and (project_root / "ProjectSettings").is_dir()}
+            archive_started_at = utc_now_iso()
+            started_clock = time.perf_counter()
             temp_path = None
+            git_s = flush_s = 0.0
+            baseline_timings: dict[str, Any] = {}
             try:
                 self._resolve_checkpoint_archive_path(result, "archive")
                 directory.mkdir(parents=True, exist_ok=True)
                 fd, name = tempfile.mkstemp(prefix=f"{record['id']}.", suffix=".zip.tmp", dir=directory)
                 os.close(fd)
                 temp_path = Path(name)
+                t_git = time.perf_counter()
                 git_before = capture_git_ref_state(project_root, run_git)
                 git_index = None
                 if git_before is not None:
                     result["shellGitBefore"] = git_before
                     git_index = capture_git_index(Path(git_before["gitRoot"]), run_git)
+                git_s = time.perf_counter() - t_git
                 with self._operation_archive_members(project_root, record) as originals:
                     file_count, uncompressed, references = write_shell_baseline(
-                        project_root, temp_path, extra_excluded, originals, git_index=git_index,
+                        project_root, temp_path, extra_excluded, originals,
+                        git_index=git_index, timings=baseline_timings,
                     )
+                t_flush = time.perf_counter()
                 fsync_file_path(temp_path)
                 replace_with_retry(temp_path, archive_path)
                 fsync_directory_best_effort(directory)
-                result.update(ok=True, status="pending_shell", fileCount=file_count, uncompressedBytes=uncompressed,
-                              archiveBytes=archive_path.stat().st_size)
+                flush_s = time.perf_counter() - t_flush
+                total_ms = ms(time.perf_counter() - started_clock)
+                result.update(
+                    ok=True, status="pending_shell", fileCount=file_count, uncompressedBytes=uncompressed,
+                    archiveBytes=archive_path.stat().st_size,
+                    archiveStartedAt=archive_started_at, archiveFinishedAt=utc_now_iso(), archiveElapsedMs=total_ms,
+                    shellTiming={**baseline_timings, "flushMs": ms(flush_s), "gitMs": ms(git_s), "baselineTotalMs": total_ms},
+                )
                 if references:
                     result["originalArchiveRefs"] = references
             except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
-                result.update(ok=False, status="failed", blocking=True, error=f"Shell checkpoint capture failed: {exc}")
+                total_ms = ms(time.perf_counter() - started_clock)
+                result.update(
+                    ok=False, status="failed", blocking=True, error=f"Shell checkpoint capture failed: {exc}",
+                    archiveStartedAt=archive_started_at, archiveFinishedAt=utc_now_iso(), archiveElapsedMs=total_ms,
+                    shellTiming={**baseline_timings, "flushMs": ms(flush_s), "gitMs": ms(git_s), "baselineTotalMs": total_ms},
+                )
             self._append_checkpoint(result)
             if result.get("ok"):
                 self._ports.append_audit({"event": "checkpoint_created", "checkpoint": result})
@@ -3029,7 +3057,9 @@ class AgentCheckpointRecoveryService:
             return bound
 
     def settle_shell_operation_checkpoint(
-        self, checkpoint: dict[str, Any], *, refresh: Callable[[Path, list[str]], dict[str, Any]] | None = None,
+        self, checkpoint: dict[str, Any], *,
+        refresh: Callable[[Path, list[str]], dict[str, Any]] | None = None,
+        execute_elapsed_ms: float | None = None,
     ) -> dict[str, Any]:
         from shell_operation_checkpoint import (
             GIT_INDEX_MEMBER, capture_git_index, capture_git_ref_state, git_index_changes,
@@ -3047,6 +3077,7 @@ class AgentCheckpointRecoveryService:
                 raise ValueError("Shell checkpoint was not bound to a process session.")
         refresh_result = None
         project = Path(current["projectRoot"])
+        timer = ShellSettleTimer()
         try:
             git_before = current.get("shellGitBefore")
             git_after = index_changes = None
@@ -3055,24 +3086,33 @@ class AgentCheckpointRecoveryService:
             with zipfile.ZipFile(archive_path) as archive:
                 references = ensure_dict(current.get("originalArchiveRefs"))
                 baseline_state = load_shell_baseline_state(archive, current.get("shellStoragePath", ""), references)
+                pass_timings: dict[str, Any] = {}
                 changes, directories, immediate = shell_file_changes(
-                    project, archive, current.get("shellStoragePath", ""), references, baseline_state=baseline_state,
+                    project, archive, current.get("shellStoragePath", ""), references,
+                    baseline_state=baseline_state, timings=pass_timings,
                 )
+                timer.add_pass(pass_timings)
                 orphaned_meta = orphaned_shell_meta(immediate, directories)
                 touched = [name for name, value in immediate.items() if value["before"] != value["after"]]
                 asset_paths = [name for name in [*touched, *directories] if self._shell_restore_touches_unity(current, [name])]
                 if refresh is not None and asset_paths:
+                    t_refresh = time.perf_counter()
                     try:
                         refresh_result = refresh(project, asset_paths)
                     except (OSError, RuntimeError, ValueError) as exc:
                         refresh_result = {"ok": False, "error": str(exc)}
+                    timer.refresh_s = time.perf_counter() - t_refresh
                     if refresh_result.get("status") != "editor_closed_disk_only":
                         # Unity can generate .meta and dependent files while importing.
                         # Capture them in the same operation before publishing it as ready.
+                        pass_timings = {}
                         changes, directories, immediate = shell_file_changes(
-                            project, archive, current.get("shellStoragePath", ""), references, baseline_state=baseline_state,
+                            project, archive, current.get("shellStoragePath", ""), references,
+                            baseline_state=baseline_state, timings=pass_timings,
                         )
+                        timer.add_pass(pass_timings)
                 if isinstance(git_before, Mapping):
+                    t_git = time.perf_counter()
                     git_root = Path(str(git_before["gitRoot"]))
                     git_after = capture_git_ref_state(git_root, run_git)
                     if git_after is None or git_after["gitRoot"] != str(git_root):
@@ -3080,10 +3120,12 @@ class AgentCheckpointRecoveryService:
                     git_changed = git_ref_states_differ(git_before, git_after)
                     if GIT_INDEX_MEMBER in archive.NameToInfo:
                         index_changes = git_index_changes(archive.read(GIT_INDEX_MEMBER), capture_git_index(git_root, run_git))
+                    timer.git_s = time.perf_counter() - t_git
             settled = {**current, "status": "ready", "shellSettledAt": utc_now_iso(),
                        "shellChanges": {name: value for name, value in changes.items() if value["before"] != value["after"]},
                        "shellGuards": {name: value for name, value in changes.items() if value["before"] == value["after"]},
                        "shellDirectories": directories,
+                       "shellTiming": timer.finish(current.get("shellTiming"), execute_ms=execute_elapsed_ms),
                        "shellMetaWarnings": [f"{name} remained at its old path after the asset or folder was removed or moved. Unity may assign a new GUID. For moves or renames under Assets, use vrcforge_move_asset to preserve the original GUID."
                                              for name in orphaned_meta]}
             if isinstance(git_before, Mapping):
@@ -3411,47 +3453,38 @@ class AgentCheckpointRecoveryService:
         }
         archive_started_at = utc_now_iso()
         archive_started_clock = time.perf_counter()
-        file_count = 0
-        total_bytes = 0
+        file_count = total_bytes = 0
+        walk_s = read_s = compress_s = flush_s = 0.0
         references = {}
         try:
             archive_dir.mkdir(parents=True, exist_ok=True)
             if temp_path.exists():
                 temp_path.unlink()
             capture = record if not footprint and exact_files is None else {}
-            with (self._operation_archive_members(project_root, capture, needed=set(archive_files) or None) as originals,
-                  zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as archive):
-                sources = (
-                    [(project_base / Path(*PurePosixPath(name).parts), name) for name in archive_files]
-                    if archive_files or footprint else
-                    self._iter_archive_project_files(project_base, pathspecs)
-                )
-                for source, relative in sources:
-                    if relative in originals:
-                        references[relative] = originals[relative][0]
-                        file_count += 1
-                        continue
-                    archive.write(
-                        source,
-                        relative,
-                        compress_type=(
-                            zipfile.ZIP_STORED
-                            if source.suffix.casefold() in _CHECKPOINT_STORED_SUFFIXES
-                            else zipfile.ZIP_DEFLATED
-                        ),
-                        compresslevel=1,
+            with self._operation_archive_members(project_root, capture, needed=set(archive_files) or None) as originals:
+                t_zip = time.perf_counter()
+                with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as archive:
+                    sources = (
+                        [(project_base / Path(*PurePosixPath(name).parts), name) for name in archive_files]
+                        if archive_files or footprint else
+                        self._iter_archive_project_files(project_base, pathspecs)
                     )
-                    file_count += 1
-                    total_bytes += source.stat().st_size
+                    file_count, total_bytes, references, walk_s, read_s, compress_s = archive_sources_to_zip(
+                        archive, sources, originals=originals, stored_suffixes=_CHECKPOINT_STORED_SUFFIXES, compresslevel=1,
+                    )
+                compress_s += max(0.0, (time.perf_counter() - t_zip) - (walk_s + read_s + compress_s))
+            t_flush = time.perf_counter()
             fsync_file_path(temp_path)
             replace_with_retry(temp_path, archive_path)
             fsync_directory_best_effort(archive_path.parent)
+            flush_s = time.perf_counter() - t_flush
         except Exception as exc:  # noqa: BLE001
             try:
                 if temp_path.exists():
                     temp_path.unlink()
             except OSError:
                 pass
+            total_s = time.perf_counter() - archive_started_clock
             record.update(
                 {
                     "ok": False,
@@ -3464,7 +3497,8 @@ class AgentCheckpointRecoveryService:
                     "checkpointScope": checkpoint_scope,
                     "archiveStartedAt": archive_started_at,
                     "archiveFinishedAt": utc_now_iso(),
-                    "archiveElapsedMs": round((time.perf_counter() - archive_started_clock) * 1000, 3),
+                    "archiveElapsedMs": ms(total_s),
+                    "archiveTiming": finalize_archive_timing(walk_s=walk_s, read_s=read_s, compress_s=compress_s, flush_s=flush_s, total_s=total_s),
                     "archiveBytes": temp_path.stat().st_size if temp_path.exists() else 0,
                     "error": f"Archive checkpoint failed: {exc}",
                 }
@@ -3472,6 +3506,7 @@ class AgentCheckpointRecoveryService:
             self._append_checkpoint(record)
             return record
 
+        total_s = time.perf_counter() - archive_started_clock
         record.update(
             {
                 "ok": True,
@@ -3486,7 +3521,8 @@ class AgentCheckpointRecoveryService:
                 "archiveBytes": archive_path.stat().st_size,
                 "archiveStartedAt": archive_started_at,
                 "archiveFinishedAt": utc_now_iso(),
-                "archiveElapsedMs": round((time.perf_counter() - archive_started_clock) * 1000, 3),
+                "archiveElapsedMs": ms(total_s),
+                "archiveTiming": finalize_archive_timing(walk_s=walk_s, read_s=read_s, compress_s=compress_s, flush_s=flush_s, total_s=total_s),
             }
         )
         if references:
@@ -5727,26 +5763,9 @@ class AgentCheckpointRecoveryService:
     def _iter_apply_recovery_entries(
         self, *, on_bad_line: Callable[[], None] | None = None,
     ) -> Iterator[dict[str, Any]]:
-        path = self._ports.apply_recovery_log_path()
-        try:
-            handle = path.open("rb")
-        except FileNotFoundError:
-            return
-        with handle:
-            for index, line in enumerate(handle):
-                if not line.strip():
-                    continue
-                try:
-                    payload = json.loads(line.decode("utf-8-sig" if index == 0 else "utf-8"))
-                    if not isinstance(payload, dict) or payload.get("schema") != APPLY_RECOVERY_SCHEMA:
-                        raise ValueError("Invalid recovery record")
-                    if "status" in payload and not isinstance(payload["status"], str):
-                        raise ValueError("Recovery status must be text")
-                except (ValueError, RecursionError):
-                    if on_bad_line is not None:
-                        on_bad_line()
-                    continue
-                yield payload
+        yield from self._apply_recovery_reader.iter_entries(
+            self._ports.apply_recovery_log_path(), schema=APPLY_RECOVERY_SCHEMA, on_bad_line=on_bad_line,
+        )
 
     def _append_apply_recovery_entry(
         self, entry: dict[str, Any], *, expected: Mapping[str, Any] | None = None,

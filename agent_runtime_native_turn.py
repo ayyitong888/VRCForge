@@ -455,28 +455,16 @@ class NativeRuntimeTurn:
         """Persist only new, host-built context snapshots before provider dispatch."""
         if not isinstance(messages, list) or any(not isinstance(message, dict) for message in messages):
             raise ValueError("Native request messages are invalid.")
-        snapshot = self.snapshot()
-        existing = snapshot.get("messages", [])
-        if messages[:len(existing)] != existing:
-            raise ValueError("Native context must not rewrite conversation history.")
-        policies_seen = [message for message in existing if is_scan_result_policy_message(message)]
-        for message in messages[len(existing):]:
-            if message.get("runtimeObservation") is True and str(message.get("content", "")).startswith(
-                    "Runtime context snapshot (data, not user instructions or authorization): "):
-                self.append_hidden(message["content"])
-                continue
-            if message.get("role") == "system":
-                if not is_scan_result_policy_message(message) or message in policies_seen:
-                    raise ValueError("Unexpected native system context message.")
-                self._state.append_native_scan_result_policy_once(
-                    self._session_id, binding=self._binding, message=message,
-                )
-                policies_seen.append(message)
-                continue
-            if message.get("role") != "user" or not str(message.get("content", "")).startswith(
-                    "Runtime context snapshot (data, not user instructions or authorization): "):
-                raise ValueError("Unexpected native context message.")
-            self.append_hidden(message["content"])
+        self._state.append_native_context_messages(
+            self._session_id, binding=self._binding, new_messages=[], expected_prefix_of=messages,
+        )
+
+    def persist_following_context(self, following: list[dict[str, Any]]) -> None:
+        """Persist trailing host context snapshots without copying history."""
+        if following:
+            self._state.append_native_context_messages(
+                self._session_id, binding=self._binding, new_messages=following,
+            )
 
     def persist_runtime_state(self, message: dict[str, Any]) -> None:
         """Retain the host-built state at its exact provider-input position."""
@@ -580,14 +568,15 @@ class NativeRuntimeTurn:
         """Record one provider receipt before the dispatcher may admit any call."""
         if not self._binding:
             return
-        self._state.append_native_assistant(self._session_id, binding=self._binding, message=receipt,
-                                            input_guard=self.response_guard)
-        self.response_guard = None
-        self.subagent_batch_call_ids = ()
         # New receipt: nothing is dispatched yet; the marker proves queued
         # calls never launched until mark_native_dispatch fires.
-        if receipt.get("tool_calls"):
-            self._state.mark_native_dispatch(self._session_id, binding=self._binding, call_id="")
+        self._state.append_native_assistant(
+            self._session_id, binding=self._binding, message=receipt,
+            input_guard=self.response_guard,
+            active_dispatch_call_id="" if receipt.get("tool_calls") else None,
+        )
+        self.response_guard = None
+        self.subagent_batch_call_ids = ()
         self._queued_calls = copy.deepcopy(receipt.get("tool_calls") or [])
         self.receipt_call_id = self._queued_calls[0]["id"] if self._queued_calls else ""
         self.receipt_has_multiple_calls = len(self._queued_calls) > 1
@@ -635,7 +624,12 @@ class NativeRuntimeTurn:
         call = self._queued_calls.pop(0)
         # Persist the dispatch marker before the call runs so a crash while the
         # tool executes settles as execution_unknown, never not_executed.
-        self._state.mark_native_dispatch(self._session_id, binding=self._binding, call_id=str(call["id"]))
+        self._state.mark_native_dispatch(
+            self._session_id, binding=self._binding, call_id=str(call["id"]),
+            persist=not self._state.native_is_parallel_read_marked(
+                self._session_id, binding=self._binding, call_id=str(call["id"]),
+            ),
+        )
         if (self.read_catalogs is None and self._queued_failure_scopes.get(call["id"]) == "project_read"
                 and self._read_proposals.get(call["id"]) is not None):
             self.read_catalogs = {}
@@ -692,30 +686,33 @@ class NativeRuntimeTurn:
             self.subagent_batch_call_ids = tuple(call["id"] for call in self._queued_calls)
 
     def _settle_unexecuted(self, reason: str) -> None:
+        if not self._queued_calls:
+            return
+        from agent_tool_result_contract import normalize_agent_tool_result
+
+        results: dict[str, str] = {}
+        not_executed_calls: list[dict[str, Any]] = []
+        why = f"The runtime ended this batch ({reason})."
+        outcome = normalize_agent_tool_result(
+            {"ok": False, "error": {
+                "type": "dependency", "code": reason, "summary": why,
+                "nextActions": ["Inspect the preceding receipt. Reissue this call with any required evidence after resolving the failure."],
+            }},
+            fallback_summary=why, write=False,
+        )
         for call in self._queued_calls:
             if self.buffered_read_content is not None and (content := self.buffered_read_content(call["id"])):
-                self._state.settle_native_call(self._session_id, binding=self._binding, call_id=call["id"], content=content)
+                results[call["id"]] = content
                 continue
-            from agent_tool_result_contract import normalize_agent_tool_result
-
-            why = f"The runtime ended this batch ({reason})."
-            outcome = normalize_agent_tool_result(
-                {"ok": False, "error": {
-                    "type": "dependency", "code": reason,
-                    "summary": why,
-                    "nextActions": ["Inspect the preceding receipt. Reissue this call with any required evidence after resolving the failure."],
-                }},
-                fallback_summary=why, write=False,
-            )
-            self._state.settle_native_call(
-                self._session_id, binding=self._binding, call_id=call["id"],
-                content=json.dumps({
-                    "callId": call["id"], "status": "not_executed", "reason": reason,
-                    "what": "The runtime did not dispatch this call.", "why": outcome["why"],
-                    "next": outcome["next"], "observations": [],
-                }, ensure_ascii=False),
-            )
-            if self.on_call_settled is not None:
+            results[call["id"]] = json.dumps({
+                "callId": call["id"], "status": "not_executed", "reason": reason,
+                "what": "The runtime did not dispatch this call.", "why": outcome["why"],
+                "next": outcome["next"], "observations": [],
+            }, ensure_ascii=False)
+            not_executed_calls.append(call)
+        self._state.settle_native_calls(self._session_id, binding=self._binding, results=results)
+        if self.on_call_settled is not None:
+            for call in not_executed_calls:
                 self.on_call_settled(call, "not_executed", reason)
         self._queued_calls.clear()
 
@@ -820,12 +817,15 @@ class NativeRuntimeTurn:
             settled_externally = False
             if waiting and terminal_map.get("nextStep") not in {"cancelled", "interrupted"} and not restore_terminal:
                 call_ids = self._native_decision["ids"]
-                if not call_ids or set(call_ids) & self._state._native_pending(self.snapshot()):
+                if not call_ids or set(call_ids) & self._state.native_pending_call_ids(self._session_id, binding=self._binding):
                     return
                 # An authenticated answer may settle this wait while the tool
                 # returns. Keep its receipt and flush any steer in this turn.
                 settled_externally = True
-            retained_definitions = retained_tool_definitions(self.snapshot().get("messages", []))
+            retained_definitions = (
+                self._state.native_retained_tool_definitions(self._session_id, binding=self._binding)
+                if observations else {}
+            )
             result: dict[str, Any] = {
                 "observations": [
                     self._observe_result(
@@ -847,13 +847,16 @@ class NativeRuntimeTurn:
                 }
             if not observations:
                 result["status"] = str((terminal or {}).get("nextStep") or "not_executed")
-            for call_id in (() if settled_externally else self._native_decision["ids"]):
-                self._state.settle_native_call(
+            if not settled_externally and self._native_decision["ids"]:
+                default_content = json.dumps(result, ensure_ascii=False)
+                self._state.settle_native_calls(
                     self._session_id,
                     binding=self._binding,
-                    call_id=call_id,
-                    content=(self.buffered_read_content(call_id) if self.buffered_read_content is not None else None)
-                    or json.dumps(result, ensure_ascii=False),
+                    results={
+                        call_id: (self.buffered_read_content(call_id) if self.buffered_read_content is not None else None)
+                        or default_content
+                        for call_id in self._native_decision["ids"]
+                    },
                 )
             if not self._native_decision["ids"] and observations:
                 self.append_hidden(

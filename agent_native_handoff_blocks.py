@@ -471,10 +471,15 @@ def handoff_provider_messages(messages: list[dict[str, Any]]) -> list[dict[str, 
     return projected
 
 
-def refresh_handoff_transactions(snapshot: dict[str, Any]) -> None:
+def refresh_handoff_transactions(
+    snapshot: dict[str, Any], *, settled_call_ids: set[str] | frozenset[str] | None = None,
+) -> None:
     """Keep pointer-only call groups current as exact tool receipts settle."""
-    archive = snapshot.get("handoffArchive", {})
+    archive = snapshot.get("handoffArchive")
+    if not isinstance(archive, Mapping) or not any(key.startswith("transaction:") for key in archive):
+        return
     messages = snapshot["messages"]
+    copied_archive: dict[str, Any] | None = None
     for index, row in enumerate(messages):
         anchor = row.get("handoffOmittedCallId")
         if not anchor:
@@ -482,12 +487,20 @@ def refresh_handoff_transactions(snapshot: dict[str, Any]) -> None:
         transaction_id = _identity("transaction", anchor)
         if transaction_id not in archive or index + 1 == len(messages):
             continue
-        group = [messages[index + 1]]
+        group_head = messages[index + 1]
+        if settled_call_ids is not None:
+            group_ids = {call["id"] for call in (group_head.get("tool_calls") or ())}
+            if group_ids.isdisjoint(settled_call_ids):
+                continue
+        group = [group_head]
         for result in messages[index + 2:]:
             if result["role"] != "tool":
                 break
             group.append(result)
-        archive[transaction_id]["text"] = _transaction_text(group)
+        if copied_archive is None:
+            copied_archive = dict(archive)
+            snapshot["handoffArchive"] = copied_archive
+        copied_archive[transaction_id] = {**copied_archive[transaction_id], "text": _transaction_text(group)}
 
 
 def legacy_handoff_archive(history: Sequence[Mapping[str, Any]], message_id: str) -> dict[str, Any] | None:

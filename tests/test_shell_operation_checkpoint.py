@@ -589,3 +589,49 @@ def test_shell_diff_skips_unchanged_files_and_reads_size_or_mtime_changes(tmp_pa
     with zipfile.ZipFile(legacy_zip) as archive:
         soc.shell_file_changes(project, archive, ckpt.get("shellStoragePath", ""), {})
     assert unchanged.resolve() in read_paths
+
+
+def test_shell_checkpoint_records_segmented_baseline_and_settle_timings(tmp_path: Path) -> None:
+    project, gateway = _project(tmp_path)
+    (project / "Assets" / "unchanged.txt").write_bytes(b"keep-me-unchanged")
+    (project / "Assets" / "edited.txt").write_bytes(b"before-edit")
+
+    ckpt = _checkpoint(gateway, project)
+    assert isinstance(ckpt.get("archiveStartedAt"), str) and ckpt["archiveStartedAt"]
+    assert isinstance(ckpt.get("archiveFinishedAt"), str) and ckpt["archiveFinishedAt"]
+    assert isinstance(ckpt.get("archiveElapsedMs"), float) and ckpt["archiveElapsedMs"] >= 0.0
+    baseline_timing = ckpt["shellTiming"]
+    for key in ("walkMs", "readMs", "hashMs", "compressMs", "flushMs", "gitMs", "baselineTotalMs"):
+        assert isinstance(baseline_timing[key], float) and baseline_timing[key] >= 0.0
+
+    service = gateway.checkpoint_recovery
+    settled_clean = service.settle_shell_operation_checkpoint(ckpt, execute_elapsed_ms=12.5)
+    t_clean = settled_clean["shellTiming"]
+    assert t_clean["executeMs"] == 12.5
+    assert t_clean["postCheckPasses"] == 1
+    assert t_clean["postCheckHashedFileCount"] == 0
+    assert t_clean["postCheckSkippedUnchangedCount"] >= 2
+    for key in ("postCheckWalkMs", "postCheckReadMs", "postCheckHashMs", "unityRefreshMs", "postCheckGitMs", "postCheckTotalMs"):
+        assert isinstance(t_clean[key], float) and t_clean[key] >= 0.0
+
+    # Edit one file so pass 1 hashes it and triggers Unity refresh pass 2.
+    (project / "Assets" / "edited.txt").write_bytes(b"after-shell-edit")
+    ckpt2 = _checkpoint(gateway, project)
+    (project / "Assets" / "edited.txt").write_bytes(b"changed-content-now")
+    refresh_calls: list[list[str]] = []
+
+    def _refresh(_root: Path, asset_paths: list[str]) -> dict:
+        refresh_calls.append(list(asset_paths))
+        (project / "Assets" / "generated_by_unity.txt").write_bytes(b"meta-output")
+        return {"ok": True, "status": "refreshed"}
+
+    settled_changed = service.settle_shell_operation_checkpoint(
+        ckpt2, refresh=_refresh, execute_elapsed_ms=34.25,
+    )
+    t_changed = settled_changed["shellTiming"]
+    assert refresh_calls
+    assert t_changed["executeMs"] == 34.25
+    assert t_changed["postCheckPasses"] == 2
+    assert t_changed["postCheckHashedFileCount"] >= 2
+    assert t_changed["postCheckSkippedUnchangedCount"] >= 1
+    assert t_changed["unityRefreshMs"] >= 0.0

@@ -114,6 +114,7 @@ def prepare_authoritative_unity_checkpoint_sync(
 
     arguments = dict(arguments)
     checkpoint_target = arguments.pop("_checkpointTargetTool", "")
+    approval_preview = arguments.pop("_checkpointApprovalPreview", None)
     if checkpoint_target == "vrcforge_save_asset":
         nested = arguments.get("arguments")
         if not isinstance(nested, dict):
@@ -750,6 +751,10 @@ def prepare_authoritative_unity_checkpoint_sync(
             "ok": False,
             "error": "The approved Unity project changed before checkpointing.",
         }
+    if nested_tool == SCENE_SAVE_TOOL:
+        from backend.unity.scene_save_checkpoint import prepare_scene_save_checkpoint
+
+        return prepare_scene_save_checkpoint(project_root, arguments, approval_preview)
     execution_target = ensure_dict(arguments.get("executionTarget"))
     nested_args = ensure_dict(arguments.get("arguments"))
     scene_mapping = ensure_dict(execution_target.get("scene"))

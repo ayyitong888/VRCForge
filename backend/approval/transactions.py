@@ -3516,8 +3516,12 @@ class AgentApprovalTransactionService:
             try:
                 raw = ensure_dict(event.get("result"))
                 if checkpoint:
+                    exec_ms = event.get("executeElapsedMs")
+                    duration_s = raw.get("durationSeconds")
+                    if exec_ms is None and isinstance(duration_s, (int, float)) and not isinstance(duration_s, bool):
+                        exec_ms = float(duration_s) * 1000.0
                     checkpoint = self._ports.checkpoint.settle_shell_operation_checkpoint(
-                        checkpoint, refresh=self.shell_asset_refresh_handler,
+                        checkpoint, refresh=self.shell_asset_refresh_handler, execute_elapsed_ms=exec_ms,
                     )
                 after_known = checkpoint is None or checkpoint.get("status") == "ready"
                 snapshot = checkpoint or {}
@@ -4361,7 +4365,15 @@ class AgentApprovalTransactionService:
             with checkpoint_mutation as mutation:
                 try:
                     prepare_result = ensure_dict(
-                        dedicated_checkpoint_prepare(project_root, {**dict(arguments), "_checkpointTargetTool": target_tool})
+                        dedicated_checkpoint_prepare(
+                            project_root,
+                            {
+                                **dict(arguments),
+                                "_checkpointTargetTool": target_tool,
+                                **({"_checkpointApprovalPreview": approval["preview"]}
+                                   if isinstance(approval.get("preview"), Mapping) else {}),
+                            },
+                        )
                     )
                 except Exception as exc:  # noqa: BLE001 - preserve the bounded cause for agent correction.
                     try:

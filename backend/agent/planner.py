@@ -346,14 +346,15 @@ class RuntimePlannerService:
                     # text-only so a multimodal request cannot rewrite the
                     # stored user message.
                     state_index = native_context._latest_native_state_index(native_request["messages"], start=len(native_history_messages))
-                    persisted_messages = deepcopy(native_request["messages"][:state_index])
-                    # Restore only the current-user image projection before
-                    # comparing against append-only history. Other existing
-                    # multimodal history must remain byte-for-byte intact.
-                    for index, original in enumerate(native_history_messages):
-                        if index < len(persisted_messages):
-                            persisted_messages[index] = deepcopy(original)
-                    native_turn.persist_request_context(persisted_messages)
+                    if state_index > len(native_history_messages):
+                        persisted_messages = deepcopy(native_request["messages"][:state_index])
+                        # Restore only the current-user image projection before
+                        # comparing against append-only history. Other existing
+                        # multimodal history must remain byte-for-byte intact.
+                        for index, original in enumerate(native_history_messages):
+                            if index < len(persisted_messages):
+                                persisted_messages[index] = deepcopy(original)
+                        native_turn.persist_request_context(persisted_messages)
                     native_request = native_compaction.native_recovery_request(native_request, native_turn)
                     native_request = context_attachments._bind_steer_attachments(native_request, native_turn.steer_attachments)
                     from native_tool_images import bind_tool_images, collect_tool_images
@@ -441,7 +442,7 @@ class RuntimePlannerService:
                     # dispatch. Unchanged snapshots already belong to the prefix.
                     native_turn.persist_runtime_state(state_message)
                     if following_observations:
-                        native_turn.persist_request_context(native_turn.snapshot()["messages"] + following_observations)
+                        native_turn.persist_following_context(following_observations)
                 if not native and ensure_dict(observe.get("turn")).get("directImageInput") is True:
                     return planner_failures.planner_failure_plan(
                         cause_code="provider_image_transport_unsupported",
