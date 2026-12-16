@@ -44,7 +44,7 @@ from os.path import normcase, normpath
 from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
-from backend.agent import import_receipts, scene_save_receipts
+from backend.agent import import_receipts, menu_receipts, scene_save_receipts
 from backend.agent.shell_receipts import is_shell_process_observation, pending_shell_approvals, shell_not_executed
 from backend.skills.scope import tool_block_reason
 from checkpoint_unity_evidence import restore_failure_replan
@@ -930,14 +930,6 @@ def _invocation_window(raw_result):
                         and capture.get("processId", opened["processId"]) == opened["processId"]
                         for item in receipt.get("content") or ())):
             return {"processId": opened["processId"], "windowHandle": handle, "menuItemPath": receipt.get("menuItemPath")}
-
-
-def _record_menu_window(action):
-    if action["tool"] != "vrcforge_execute_unity_editor_menu" or action["status"] not in {"pending", "running"}:
-        return
-    window = action["outcome"].get("invocationWindow")
-    if window and window.get("menuItemPath") and window["menuItemPath"] == action.get("target", {}).get("menuItemPath"):
-        action["status"] = "completed"
 
 
 def apply_declared_verification(
@@ -1916,7 +1908,7 @@ class AgentTaskLoop:
             ),
             **({"target": current_target} if current_target else {}),
         }
-        _record_menu_window(current_seed)
+        menu_receipts.record_window(current_seed)
         if (current_seed["status"] == "running" and isinstance(completion_outcome, Mapping)
                 and completion_outcome.get("jobId")):
             current_seed["runtimeStatus"] = "polling"
@@ -1934,11 +1926,13 @@ class AgentTaskLoop:
             current_seed["writeTransaction"] = transaction
         current = _bounded_action(current_seed)
         if current is not None:
+            views = _mapping_views(execution)
             if current["tool"] in {import_receipts.IMPORT, import_receipts.REFRESH}:
-                import_receipts.observe_import(self._actions.values(), current, _mapping_views(execution))
+                import_receipts.observe_import(self._actions.values(), current, views)
             if current["tool"] == scene_save_receipts.TOOL:
-                corrected = scene_save_receipts.observe(self._actions.values(), current, _mapping_views(execution))
+                corrected = scene_save_receipts.observe(self._actions.values(), current, views)
                 self._supersede(corrected, current["actionId"])
+            menu_receipts.observe(self._actions.values(), current, views)
             self._actions[current["actionId"]] = current
             self._bind_opened_core_process(current)
             if (
@@ -2345,7 +2339,7 @@ class AgentTaskLoop:
                     and normcase(normpath(receipt["projectPath"])) == normcase(normpath(str(arguments.get("projectPath") or "")))
                     and (receipt.get("installedAt") or "") == (arguments.get("installedAt") or "")):
                 self._record_core_readiness(record, receipt)
-        _record_menu_window(record)
+        menu_receipts.record_window(record)
         if import_job or tool in {import_receipts.IMPORT, import_receipts.REFRESH}:
             views = () if import_job else _mapping_views(raw_result)
             import_receipts.observe_import(self._actions.values(), record, views, import_job)
@@ -2382,12 +2376,14 @@ class AgentTaskLoop:
                 page["sourceKey"] = continuation_source_key
             elif reader_target is not None or isinstance(page.get("nextRequest"), Mapping):
                 page["sourceKey"] = f"page:{action_id}"
+        views = _mapping_views(raw_result)
         corrected_ids = []
         if tool == scene_save_receipts.TOOL and kind == "write":
-            corrected_ids = scene_save_receipts.observe(self._actions.values(), record, _mapping_views(raw_result))
+            corrected_ids = scene_save_receipts.observe(self._actions.values(), record, views)
         elif lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
             corrected_ids = correction_candidates
         self._supersede(corrected_ids, action_id)
+        menu_receipts.observe(self._actions.values(), record, views)
         if tool == "vrcforge_capture_multi_screenshot" and lifecycle == "completed":
             self._remember_managed_visual_capture(action_id)
         result = dict(record)

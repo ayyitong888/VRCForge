@@ -150,3 +150,90 @@ def test_paged_observation_proves_job_completion_without_claiming_all_frames(tmp
     )], {}, [receipt])
     assert observed(avatarPath="Other") is observed(jobId="b" * 32) is None
     assert observed(verified=False) is observed(readback=None) is observed(status="running") is None
+
+
+def test_lean_projection_exposes_open_tool_checks_and_409_reports_index_and_quote_origin(tmp_path):
+    from backend.tasks.todo_gates import project_lean_active_todo
+
+    domain = _domain(tmp_path)
+    user_tool = {"tool": "capture_screenshot", "arguments": {"angle": "front"}, "userQuote": "正面截图"}
+    self_tool = {"tool": "capture_multi_screenshot", "arguments": {"requirePlayMode": True}}
+    turn = domain.turn.set(type("Turn", (), {
+        "session_id": SCOPE["sessionId"], "project_root": SCOPE["projectRoot"],
+        "user_inputs": [("msg-1", "请提供正面截图")], "completion_receipts": (), "compaction_epoch": 0,
+    })())
+    try:
+        _seed(domain, [
+            {"id": "blocked-tools", "title": "Inspect captures", "status": "blocked",
+             "completionChecks": [user_tool, self_tool]},
+            {"id": "pending-tools", "title": "Pending check", "status": "pending",
+             "completionChecks": [self_tool]},
+            {"id": "active-tools", "title": "Active check", "status": "in_progress",
+             "completionChecks": [self_tool]},
+        ])
+    finally:
+        domain.turn.reset(turn)
+
+    rows = domain.scoped_todos(SCOPE["sessionId"], SCOPE["projectRoot"])
+    projected = {row["progressId"]: row for row in project_lean_active_todo(rows)}
+    assert projected["blocked-tools"]["openChecksCount"] == 2
+    assert len(projected["blocked-tools"]["completionChecks"]) == 2
+    assert projected["pending-tools"]["openChecksCount"] == 1
+    assert projected["pending-tools"]["completionChecks"] == [{**self_tool, "result": {}}]
+    assert projected["active-tools"]["completionChecks"] == [{**self_tool, "result": {}}]
+
+    domain.advance(*SCOPE.values(), [{"id": "shot-1", "tool": "capture_screenshot",
+                                     "arguments": {"angle": "front"}, "result": {}}])
+    updated_rows = {row["progressId"]: row for row in project_lean_active_todo(
+        domain.scoped_todos(SCOPE["sessionId"], SCOPE["projectRoot"])
+    )}
+    assert updated_rows["blocked-tools"]["openChecksCount"] == 1
+    assert updated_rows["blocked-tools"]["completionChecks"] == [{**self_tool, "result": {}}]
+
+    with pytest.raises(AgentGatewayError) as exc_info:
+        domain.update("blocked-tools", {**SCOPE, "status": "completed"}, ProgressEvidence())
+    exc = exc_info.value
+    assert exc.status_code == 409
+    assert "[1]" in str(exc) and "capture_multi_screenshot" in str(exc) and "revisable" in str(exc)
+    missing = exc.external_error["details"]["unverifiedCompletionChecks"]
+    assert missing == [{
+        "checkIndex": 1, "check": {**self_tool, "result": {}},
+        "userSourced": False, "revisableWithoutUserQuote": True,
+    }]
+
+    with pytest.raises(AgentGatewayError) as user_exc_info:
+        domain.create({**SCOPE, "title": "New user card", "status": "completed",
+                       "completionChecks": [self_tool]}, ProgressEvidence())
+    assert user_exc_info.value.status_code == 409
+
+    # User-sourced check reports userSourced=True and revisableWithoutUserQuote=False.
+    turn2 = domain.turn.set(type("Turn", (), {
+        "session_id": SCOPE["sessionId"], "project_root": SCOPE["projectRoot"],
+        "user_inputs": [("msg-2", "请提供正面截图")], "completion_receipts": (), "compaction_epoch": 0,
+    })())
+    try:
+        domain.update("pending-tools", {**SCOPE, "completionChecks": [user_tool]}, ProgressEvidence())
+    finally:
+        domain.turn.reset(turn2)
+    with pytest.raises(AgentGatewayError) as quoted_exc:
+        domain.update("pending-tools", {**SCOPE, "status": "completed"}, ProgressEvidence())
+    assert "[0]" in str(quoted_exc.value) and "user-sourced" in str(quoted_exc.value)
+    assert quoted_exc.value.external_error["details"]["unverifiedCompletionChecks"][0]["userSourced"] is True
+    assert quoted_exc.value.external_error["details"]["unverifiedCompletionChecks"][0]["revisableWithoutUserQuote"] is False
+
+
+def test_evidence_contains_supports_numeric_and_windows_path_equivalence_without_relaxing_strings():
+    from agent_progress_evidence import _contains
+
+    assert _contains({"weight": 1, "zero": 0.0}, {"weight": 1.0, "zero": 0})
+    assert not _contains({"flag": True}, {"flag": 1})
+    assert not _contains({"flag": False}, {"flag": 0})
+    assert not _contains({"text": "1"}, {"text": 1})
+
+    assert _contains({"projectPath": r"E:\unity\test"}, {"projectPath": "E:/unity/test"})
+    assert _contains({"projectPath": "E:/unity/test/"}, {"projectPath": r"e:\Unity\Test"})
+    assert _contains({"projectPath": r"\\server\share\Proj"}, {"projectPath": "//SERVER/share/Proj"})
+    assert _contains({"assetPath": r"Assets\Scenes\Main.unity"}, {"assetPath": "Assets/Scenes/Main.unity"})
+
+    assert not _contains({"avatarPath": "Avatar/Body"}, {"avatarPath": "avatar/body"})
+    assert not _contains({"resolution": "pass"}, {"resolution": "PASS"})

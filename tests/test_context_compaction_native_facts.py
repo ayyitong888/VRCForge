@@ -39,6 +39,66 @@ def test_capability_needs_bound_runtime_and_matching_menu_not_old_todo_or_partia
     assert extract_receipt_facts([step])[0]["status"] == "invalidated"
 
 
+def test_capability_supports_vrcft_v2_osc_parameters_and_menu_toggles():
+    from backend.compaction.completion_facts import capability_state
+
+    def make_manager(*, params, menu_param, selection, total_count=None):
+        return {
+            "managerActive": True,
+            "moduleConnected": True,
+            "avatarPath": "Avatar",
+            "runtimeParameterSelection": selection,
+            "runtimeParameterCount": total_count if total_count is not None else len(params),
+            "returnedRuntimeParameterCount": len(params),
+            "runtimeParameters": [{"name": name} for name in params],
+            "menuTree": {"controls": [{"parameter": menu_param}]} if menu_param else {},
+        }
+
+    # Filtered FT/ query with VRCFT v2 OSC params + EyeTrackingEnable menu toggle
+    assert capability_state(make_manager(
+        params=["FT/v2/JawOpen"],
+        menu_param="EyeTrackingEnable",
+        selection={"prefix": "FT/"},
+        total_count=20,
+    )) == "completed"
+
+    # includeAll query with FT/v2/* + live MouthTrackingEnable menu toggle
+    assert capability_state(make_manager(
+        params=["FT/v2/JawOpen", "MouthTrackingEnable"],
+        menu_param="MouthTrackingEnable",
+        selection={"includeAll": True},
+    )) == "completed"
+
+    # Bare v2/ prefix param + menu toggle
+    assert capability_state(make_manager(
+        params=["v2/JawOpen"],
+        menu_param="MouthTrackingEnable",
+        selection={"prefix": "v2/"},
+    )) == "completed"
+
+    # includeAll=True proves EyeTrackingEnable is NOT live on avatar -> do not complete
+    assert capability_state(make_manager(
+        params=["FT/v2/JawOpen"],
+        menu_param="EyeTrackingEnable",
+        selection={"includeAll": True},
+    )) is None
+
+    # Menu toggle without any live FT runtime parameter -> do not complete
+    assert capability_state(make_manager(
+        params=["Clothes", "EyeTrackingEnable"],
+        menu_param="EyeTrackingEnable",
+        selection={"prefix": "Clothes"},
+    )) is None
+
+    # Empty v2/ filtered query must not falsely invalidate FT/v2/*
+    assert capability_state(make_manager(
+        params=[],
+        menu_param="",
+        selection={"prefix": "v2/", "exactNames": []},
+        total_count=12,
+    )) is None
+
+
 def test_verified_completion_survives_paging_two_incomplete_narratives_and_then_invalidation():
     from tests.test_runtime_planner_service import service
     from agent_handoff_graph import parse_handoff_graph

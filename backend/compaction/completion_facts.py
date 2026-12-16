@@ -33,25 +33,76 @@ def _menu_parameters(menu):
         yield from _menu_parameters(control.get("subMenu"))
 
 
+_FT_MENU_TOGGLE_EXACT = frozenset({
+    "eyetrackingenable",
+    "mouthtrackingenable",
+    "liptrackingenable",
+    "facetrackingenable",
+    "eyedilationenable",
+    "eyetrackingactive",
+    "liptrackingactive",
+    "mouthtrackingactive",
+    "facetrackingactive",
+    "visemesenable",
+    "facialexpressionsdisabled",
+})
+_FT_MENU_TOGGLE_SUBSTRINGS = ("eyetracking", "mouthtracking", "liptracking", "facetracking")
+
+
+def _is_ft_runtime_parameter(name: str) -> bool:
+    if name.startswith(("FT/", "v2/", "VRCFT/", "OSCm/Proxy/FT/")):
+        prefix = next(p for p in ("FT/", "v2/", "VRCFT/", "OSCm/Proxy/FT/") if name.startswith(p))
+        return len(name) > len(prefix)
+    return False
+
+
+def _is_ft_menu_parameter(name: str) -> bool:
+    lower = name.strip().lower()
+    if not lower:
+        return False
+    if lower in _FT_MENU_TOGGLE_EXACT:
+        return True
+    for prefix in ("ft/", "vrcft/", "v2/"):
+        if lower.startswith(prefix) and len(lower) > len(prefix):
+            return True
+    alnum = "".join(ch for ch in lower if ch.isalnum())
+    return any(token in alnum for token in _FT_MENU_TOGGLE_SUBSTRINGS)
+
+
 def capability_state(manager):
-    """An FT control must actually reference a live parameter on this bound avatar."""
+    """An FT control must actually reference a live parameter or VRCFT v2 toggle on this bound avatar."""
     if manager.get("moduleConnected") is not True or manager.get("managerActive") is not True:
         return None
     params = manager.get("runtimeParameters")
     if not isinstance(params, list):
         return None
-    live = {name for row in params if isinstance(row, Mapping)
-            and isinstance(name := row.get("name"), str) and name.startswith("FT/") and len(name) > 3}
-    if any(isinstance(name, str) and name in live for name in _menu_parameters(manager.get("menuTree"))):
-        return "completed"
+    all_live = {
+        name for row in params
+        if isinstance(row, Mapping) and isinstance(name := row.get("name"), str) and name
+    }
+    live_ft = {name for name in all_live if _is_ft_runtime_parameter(name)}
     selection = manager.get("runtimeParameterSelection")
+    all_parameters = (
+        isinstance(selection, Mapping)
+        and manager.get("returnedRuntimeParameterCount") == len(params)
+        and selection.get("includeAll") is True
+        and manager.get("runtimeParameterCount") == len(params)
+        and all(isinstance(row, Mapping) and isinstance(row.get("name"), str) for row in params)
+    )
+    menu_params = {
+        name for name in _menu_parameters(manager.get("menuTree"))
+        if isinstance(name, str) and name
+    }
+    if live_ft and (
+        bool(menu_params & live_ft)
+        or any(_is_ft_menu_parameter(name) and (not all_parameters or name in all_live) for name in menu_params)
+    ):
+        return "completed"
     if not isinstance(selection, Mapping) or manager.get("returnedRuntimeParameterCount") != len(params):
         return None
     # An empty filtered response to a different question is not evidence of removal.
     all_ft = selection.get("prefix") == "FT/" and not selection.get("exactNames") and not params
-    all_parameters = (selection.get("includeAll") is True and manager.get("runtimeParameterCount") == len(params)
-                      and all(isinstance(row, Mapping) and isinstance(row.get("name"), str) for row in params))
-    if not live and (all_ft or all_parameters):
+    if not live_ft and (all_ft or all_parameters):
         return "invalidated"
     return None
 

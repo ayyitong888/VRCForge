@@ -186,3 +186,95 @@ def test_captured_dispatch_closes_only_the_window_action(dispatch_case):
                                  outcome=result["outcome"])
         assert loop.action_blocks_completion(row["actionId"]) == (handle != 17 or process != 42)
         assert row["outcome"]["resultVerification"] == "pending"
+
+
+def test_windowless_menu_settles_after_matching_readback_or_verified_scene_save(dispatch_case):
+    _, _, args, *_ = dispatch_case
+    result = _execute(dispatch_case, "internal")
+    assert result["status"] == result["outcome"]["status"] == "pending"
+
+    resumed = AgentTaskLoop("Invoke silent menu then inspect.", session_id="menu-readback")
+    resumed.record_action(kind="write", tool=MENU, arguments=args, raw_result=_invoked_menu(), outcome=result["outcome"])
+    assert resumed.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["completionGate"]["reason"] == "write_readback_pending"
+
+    project_alt = args["projectPath"].replace("\\", "/").upper()
+    inspected = resumed.record_action(
+        kind="read", tool="vrcforge_get_gameobject",
+        arguments={"projectPath": project_alt, "gameObjectPath": "Avatar/Setup"},
+        raw_result={"ok": True, "componentTypes": ["Plugin.Setup"]},
+        outcome={"status": "ok", "summary": "Setup inspected."},
+    )
+    assert inspected["status"] == "completed"
+    assert not resumed.pending_receipts()
+    menu_action = next(a for a in resumed.snapshot()["actions"] if a["tool"] == MENU)
+    assert menu_action["status"] == "completed"
+    assert menu_action["outcome"]["resultVerification"] == "pending"
+    assert menu_action["actionId"] not in resumed.completed_action_ids()
+    assert not resumed.action_blocks_completion(menu_action["actionId"])
+    assert resumed.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["nextStep"] == "done"
+    resumed.require_action(kind="write", tool=MENU, arguments=args)
+    assert resumed.has_unmet_requirements()
+
+    # Approval-continuation menu (status="running", outcome.status="pending") also settles on matching readback.
+    approval_resumed = AgentTaskLoop.from_approval_context(result["approval"]["taskContext"], result["taskCompletion"])
+    approval_resumed.record_action(
+        kind="read", tool="vrcforge_get_gameobject",
+        arguments={"projectPath": project_alt, "gameObjectPath": "Avatar/Setup"},
+        raw_result={"ok": True, "componentTypes": ["Plugin.Setup"]},
+        outcome={"status": "ok", "summary": "Setup inspected."},
+    )
+    assert not approval_resumed.pending_receipts()
+    assert approval_resumed.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["nextStep"] == "done"
+
+    # Verified vrcforge_scene_save on the same project also settles a pending windowless menu.
+    save_loop = AgentTaskLoop("Invoke silent menu then save scene.", session_id="menu-save")
+    save_loop.record_action(kind="write", tool=MENU, arguments=args, raw_result=_invoked_menu(), outcome=result["outcome"])
+    save_args = {"projectPath": args["projectPath"], "scenePath": "Assets/Main.unity"}
+    save_raw = {
+        "operation": "scene_save_save", "schema": "vrcforge.scene_save.v1",
+        "projectPath": args["projectPath"], "scenePath": "Assets/Main.unity",
+        "sceneGuid": "a" * 32, "sceneSaved": True, "sceneVerified": True, "readbackVerified": True,
+        "assetSaveErrors": [], "unattemptedAssets": [], "savedAssets": [], "remainingDirtyAssets": [],
+    }
+    save_loop.record_action(
+        kind="write", tool="vrcforge_scene_save", arguments=save_args, raw_result=save_raw,
+        outcome={"status": "done", "persistenceState": "persisted", "committed": True},
+    )
+    assert not save_loop.pending_receipts()
+    assert save_loop.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["nextStep"] == "done"
+
+
+def test_windowless_menu_does_not_settle_on_mismatch_failure_subagent_or_recovery(dispatch_case):
+    _, _, args, *_ = dispatch_case
+    result = _execute(dispatch_case, "internal")
+    cases = [
+        ("read", "vrcforge_get_gameobject", {"projectPath": args["projectPath"] + "_other", "gameObjectPath": "Avatar"},
+         {"ok": True}, {"status": "ok"}),
+        ("read", "vrcforge_get_gameobject", {"projectPath": args["projectPath"], "gameObjectPath": "Avatar"},
+         {"ok": False}, {"status": "failed"}),
+        ("skill", "vrcforge_delegate_subagent", {"projectPath": args["projectPath"], "task": "check"},
+         {"ok": True}, {"status": "ok"}),
+        ("write", "vrcforge_scene_save", {"projectPath": args["projectPath"], "scenePath": "Assets/Main.unity"},
+         {"operation": "scene_save_save", "schema": "vrcforge.scene_save.v1",
+          "projectPath": args["projectPath"], "scenePath": "Assets/Main.unity",
+          "sceneGuid": "a" * 32, "sceneSaved": True, "sceneVerified": True, "readbackVerified": False,
+          "assetSaveErrors": [{"guid": "b" * 32}], "unattemptedAssets": [], "savedAssets": [], "remainingDirtyAssets": []},
+         {"status": "partial", "errorCode": "asset_save_unverified"}),
+    ]
+    for kind, tool, call_args, raw, outcome in cases:
+        loop = AgentTaskLoop("Check negative boundaries.", session_id="neg")
+        loop.record_action(kind="write", tool=MENU, arguments=args, raw_result=_invoked_menu(), outcome=result["outcome"])
+        loop.record_action(kind=kind, tool=tool, arguments=call_args, raw_result=raw, outcome=outcome)
+        assert loop.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["completionGate"]["reason"] == "write_readback_pending"
+
+    recovery_loop = AgentTaskLoop("Recovery required stays pending.", session_id="rec")
+    recovery_loop.record_action(
+        kind="write", tool=MENU, arguments=args, raw_result=_invoked_menu(),
+        outcome={**result["outcome"], "checkpointRecoveryRequired": True},
+    )
+    recovery_loop.record_action(
+        kind="read", tool="vrcforge_get_gameobject",
+        arguments={"projectPath": args["projectPath"], "gameObjectPath": "Avatar"},
+        raw_result={"ok": True}, outcome={"status": "ok"},
+    )
+    assert recovery_loop.pending_receipts()

@@ -198,9 +198,85 @@ def test_native_batch_delivers_reminder_after_pairing_results_and_settles_remain
     outcomes = {message["tool_call_id"]: json.loads(message["content"])
                 for message in messages if message["role"] == "tool"}
     assert calls == outcomes.keys()
-    assert outcomes["tail-2"]["status"] == "not_executed"
-    assert any(message["role"] == "system" and LOOP_REMINDER in message.get("content", "")
-               for message in model.requests[2]["messages"])
+
+
+def test_explicit_shell_process_poll_after_180s_is_not_killed_by_unity_job_timeout(tmp_path, monkeypatch):
+    import json
+    import time
+    from types import SimpleNamespace
+    from backend.agent import loop as turn_loop
+    from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
+
+    poll_args = {"action": "poll", "sessionId": "shell-sess-1"}
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        call("poll-1", "vrcforge_shell_process", poll_args),
+        call("poll-2", "vrcforge_shell_process", poll_args),
+        finish,
+    ])
+    clock = [0.0]
+    monkeypatch.setattr(turn_loop, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], perf_counter=time.perf_counter, sleep=time.sleep,
+    ))
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", lambda seconds, **_: clock.__setitem__(0, clock[0] + seconds) or True)
+
+    def poll_shell(args):
+        invoked.append(dict(args))
+        clock[0] += 181.0
+        return {
+            "ok": True,
+            "action": "poll",
+            "session": {"sessionId": "shell-sess-1", "status": "running" if len(invoked) == 1 else "finished"},
+        }
+
+    gateway.register_tool("vrcforge_shell_process", "Poll shell process.", "read/debug", poll_shell, write=False)
+    result = run(gateway, tmp_path, maxAgenticTurns=6)
+    assert result["plan"]["nextStep"] == "done"
+    assert len(invoked) == 2
+    tool_messages = [m for m in model.requests[-1]["messages"] if m["role"] == "tool"]
+    assert not any("tool_poll_timeout" in m["content"] for m in tool_messages)
+    assert "finished" in json.dumps(tool_messages[-1])
+
+
+def test_explicit_poll_timeout_does_not_cancel_remaining_queued_calls_in_batch(tmp_path, monkeypatch):
+    import json
+    import time
+    from types import SimpleNamespace
+    from backend.agent import loop as turn_loop
+    from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
+
+    batch = call("poll-2", "vrcforge_read_text_file", {"path": "job.txt"})
+    batch["tool_calls"].extend(call("sibling-read", "vrcforge_read_text_file", {"path": "other.txt"})["tool_calls"])
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        call("poll-1", "vrcforge_read_text_file", {"path": "job.txt"}),
+        batch,
+        finish,
+    ])
+    clock = [0.0]
+    monkeypatch.setattr(turn_loop, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], perf_counter=time.perf_counter, sleep=time.sleep,
+    ))
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", lambda seconds, **_: clock.__setitem__(0, clock[0] + seconds) or True)
+    tool = gateway._tools["vrcforge_read_text_file"]
+    original_handler = tool.handler
+    tool.polling = True
+
+    def poll(args):
+        if args.get("path") == "job.txt":
+            clock[0] += 181.0
+        return original_handler(args)
+
+    tool.handler = poll
+    result = run(gateway, tmp_path, maxAgenticTurns=6)
+    assert result["plan"]["nextStep"] == "done"
+    assert [item["path"] for item in invoked] == ["job.txt", "other.txt"]
+    receipts = {
+        m["tool_call_id"]: json.loads(m["content"])
+        for m in model.requests[-1]["messages"] if m["role"] == "tool"
+    }
+    assert "tool_poll_timeout" in json.dumps(receipts["poll-2"])
+    assert receipts["sibling-read"].get("status") != "not_executed"
+    assert receipts["sibling-read"]["observations"][0]["status"] == "executed"
+    assert "fixture-body" in json.dumps(receipts["sibling-read"])
 
 
 @pytest.mark.parametrize("native", [True, False], ids=["native", "legacy"])

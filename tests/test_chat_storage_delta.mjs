@@ -8,7 +8,7 @@ const bundle = await build({
   format: 'esm',
   platform: 'node',
 });
-const { buildChatStoragePatches } = await import(
+const { buildChatStoragePatches, buildChatStorageAcknowledgedBaseline } = await import(
   `data:text/javascript,${encodeURIComponent(bundle.outputFiles[0].text)}`,
 );
 
@@ -103,11 +103,62 @@ assert.ok(mixed['chat-1']);
 assert.equal(mixed['chat-new'], undefined, 'new chats without a server digest use the full snapshot');
 
 assert.throws(() => buildChatStoragePatches(
-  [{ ...baseline, items: [{ ...baseline.items[0] }, { ...baseline.items[0] }] }],
+  [{ ...baseline, items: [{ ...baseline.items[0] }, { id: '   ', type: 'user', text: 'blank' }] }],
   { 'chat-1': baseline },
   { 'chat-1': digest },
   { 'chat-1': shape },
 ), /unique stable item IDs/);
+
+{
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args);
+  try {
+    const duplicateCurrent = {
+      ...baseline,
+      items: [
+        { ...baseline.items[0], text: 'stale-copy' },
+        baseline.items[1],
+        { ...baseline.items[0], text: 'latest-copy' },
+        { id: 'user-3', type: 'user', text: 'new-item' },
+        { id: 'user-3', type: 'user', text: 'new-item-latest' },
+      ],
+    };
+    const dedupPatches = buildChatStoragePatches(
+      [duplicateCurrent],
+      { 'chat-1': baseline },
+      { 'chat-1': digest },
+      { 'chat-1': shape },
+      { 'chat-1': ['user-1', 'tool-1', 'user-1'] },
+    );
+    assert.deepEqual(dedupPatches['chat-1'].itemOrder, ['user-1', 'tool-1', 'user-3']);
+    assert.deepEqual(dedupPatches['chat-1'].itemPatches['user-1'], [
+      { op: 'replace', path: '/text', value: 'latest-copy' },
+    ]);
+    assert.deepEqual(dedupPatches['chat-1'].newItems, {
+      'user-3': { id: 'user-3', type: 'user', text: 'new-item-latest' },
+    });
+    assert.equal(warnings.length, 1);
+    assert.deepEqual(warnings[0][1].duplicateIds, ['user-1', 'user-3']);
+    const ack = buildChatStorageAcknowledgedBaseline(baseline, duplicateCurrent, dedupPatches['chat-1']);
+    assert.deepEqual(ack.items.map((item) => item.id), ['user-1', 'tool-1', 'user-3']);
+    assert.equal(ack.items[0].text, 'latest-copy');
+
+    const duplicateBaseline = {
+      ...baseline,
+      items: [baseline.items[0], baseline.items[1], { ...baseline.items[0], text: 'base-latest' }],
+    };
+    const baseDedup = buildChatStoragePatches(
+      [{ ...baseline, items: [{ ...baseline.items[0], text: 'base-latest' }, baseline.items[1]] }],
+      { 'chat-1': duplicateBaseline },
+      { 'chat-1': digest },
+      { 'chat-1': shape },
+    );
+    assert.deepEqual(baseDedup['chat-1'].itemPatches, {});
+  } finally {
+    console.warn = originalWarn;
+  }
+}
 assert.equal(buildChatStoragePatches(
   [baseline],
   { 'chat-1': baseline },

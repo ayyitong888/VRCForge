@@ -2103,7 +2103,7 @@ def run_turn_body(
             now = time.monotonic()
             started, previous = poll_times.get(poll_key, (now, now - 1.0))
             delay = max(0.0, previous + 1.0 - now)
-            if now + delay - started >= RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS:
+            if not process_poll and now + delay - started >= RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS:
                 poll_times.pop(poll_key, None)
                 timed_out_owned_polls.add(canonical_action_id("skill", planned_tool, execution_arguments))
                 row = {"kind": action_kind, "tool": planned_tool, "status": "not_executed",
@@ -2111,7 +2111,7 @@ def run_turn_body(
                        "outcome": timed_out_tool_observation({"status": "not_executed", "toolRoutingStarted": False})}
                 loop_state.append(row)
                 steps.append({**row, "index": len(steps)})
-                native_turn.settle_tool_poll_timeout()
+                native_turn.settle(flush_steers=False)
                 continue
             if delay and not wait_for_retry(delay):
                 stop.take()

@@ -5,6 +5,7 @@ from typing import Any
 
 from agent_tool_result_contract import paged_observation_status
 from backend.tasks.driver_scan_evidence import DRIVER_SCAN, record_driver_page
+from backend.tasks.evidence_matching import contains as _contains
 
 
 def investigation_refs(investigation):
@@ -50,18 +51,6 @@ def completion_checks(value: Any, *, allow_milestones: bool = False) -> list[dic
             raise ValueError("Each completion check requires a tool and nonempty arguments or result selectors.")
         checks.append({"tool": tool, **selectors})
     return checks
-
-
-def _contains(actual: Any, expected: Any) -> bool:
-    if isinstance(expected, dict):
-        return isinstance(actual, Mapping) and all(
-            key in actual and _contains(actual[key], value) for key, value in expected.items()
-        )
-    if isinstance(expected, list):
-        return isinstance(actual, list) and len(actual) == len(expected) and all(
-            _contains(left, right) for left, right in zip(actual, expected)
-        )
-    return type(actual) is type(expected) and actual == expected
 
 
 def visual_receipt_id(result: Any, turn_id: str, call_id: str) -> str:

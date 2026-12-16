@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from backend.common.values import ensure_dict
 from backend.tasks.asset_trials import investigation_observations
 from backend.tasks.driver_scan_evidence import DRIVER_SCAN as _DRIVER_SCAN
-from backend.tasks.todo_milestones import latest_facts, open_subtasks
+from backend.tasks.todo_milestones import latest_facts
 from backend.tasks.todo_regional_geometry import deformation_allows_completion
 from backend.tasks.todo_pointer import (
     WARDROBE_POINTER_ID, WARDROBE_SCAN_TOOL, pointer_stale, todo_avatar_path, todo_pointer_read_call, todo_refers_to_avatar,
@@ -75,15 +76,45 @@ def revoke_harness_visual_checks(entry, rejected: set[str]):
     return kept if len(kept) != len(checks) else None
 
 
+def open_completion_checks(
+    checks: Sequence[Any], evidence: Mapping[str, Any],
+) -> list[tuple[int, dict[str, Any]]]:
+    return [
+        (index, dict(check))
+        for index, check in enumerate(checks)
+        if isinstance(check, Mapping) and not evidence.get(str(index))
+    ]
+
+
 def require_no_open_terminal(entry: Mapping[str, Any]) -> None:
     evidence = ensure_dict(entry.get("completionEvidence"))
     checks = entry.get("completionChecks") or ()
-    if entry.get("status") == "completed" and checks and any(
-        not evidence.get(str(index)) for index in range(len(checks))
-    ):
+    missing = open_completion_checks(checks, evidence)
+    if entry.get("status") == "completed" and missing:
+        sources = ensure_dict(entry.get("completionCheckSources"))
+        details: list[dict[str, Any]] = []
+        parts: list[str] = []
+        for index, check in missing:
+            user_sourced = str(index) in sources
+            revisable = not user_sourced
+            selector = json.dumps(check, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+            details.append({
+                "checkIndex": index,
+                "check": check,
+                "userSourced": user_sourced,
+                "revisableWithoutUserQuote": revisable,
+            })
+            origin_note = (
+                "user-sourced (requires matched receipt or scopeChanges)"
+                if user_sourced
+                else "self-defined without userQuote (revisable via completionChecks)"
+            )
+            parts.append(f"[{index}] {selector} [{origin_note}]")
         raise AgentGatewayError(
-            f"TODO {entry['progressId']} still has unverified completionChecks. Keep its current status until each check has a matched receipt.",
+            f"TODO {entry['progressId']} still has unverified completionChecks: {'; '.join(parts)}. "
+            "Keep its current status until each check has a matched receipt or revise self-defined checks.",
             status_code=409,
+            details={"progressId": entry["progressId"], "unverifiedCompletionChecks": details},
         )
 
 
@@ -103,9 +134,9 @@ def project_lean_active_todo(
         if compact_milestones := latest_facts(item.get("milestones")):
             view["milestones"] = compact_milestones
         evidence = ensure_dict(item.get("completionEvidence"))
-        blockers = open_subtasks(item.get("completionChecks") or (), evidence)
-        if blockers:
-            view["completionChecks"] = blockers
+        open_checks = [check for _, check in open_completion_checks(item.get("completionChecks") or (), evidence)]
+        if open_checks:
+            view["completionChecks"] = open_checks
         if status == "completed":
             refs = [check["evidenceRef"] for check in _verified_history(item)]
             refs.extend(evidence.values())
@@ -113,7 +144,7 @@ def project_lean_active_todo(
         elif status in ACTIVE_STATUSES:
             view["pointerStale"] = pointer_stale(item, compaction_epoch)
         elif status in {"pending", "blocked"}:
-            view["openChecksCount"] = len(blockers)
+            view["openChecksCount"] = len(open_checks)
         projected.append(view)
     return projected
 
