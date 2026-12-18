@@ -8,6 +8,9 @@ from enum import Enum
 from backend.sessions.queue import AGENT_RELAY_INPUT_PREFIX
 
 
+PARENT_STEER_PREFIX = "parent-steer-"
+
+
 class RuntimeInputSource(str, Enum):
     USER = "user"
     PARENT_AGENT = "parent_agent"
@@ -36,6 +39,8 @@ def child_task_source(*, delegated: bool, retry_of: str) -> RuntimeInputSource:
 
 
 def classify_steer(input_id: str) -> RuntimeInputSource:
+    if input_id.startswith(PARENT_STEER_PREFIX):
+        return RuntimeInputSource.PARENT_AGENT
     if input_id.startswith(AGENT_RELAY_INPUT_PREFIX):
         return RuntimeInputSource.AGENT_RELAY
     if input_id.startswith("question-answer:"):

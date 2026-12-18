@@ -197,8 +197,8 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_resume_subagent",
-        "When to use: the child's result reports canResume=true and you have a new question. Supply its exact taskId to continue its retained conversation. "
-        "When NOT to use: start a new task, retry the original task, resume a running child, or request writes from a read-only role. Negative example: a single-run inspection with canResume=false has no conversation to continue.",
+        "When to use: send a follow-up to the exact taskId of a running child or a stopped child with canResume=true. A running child receives queued input at the next steering boundary. If it finishes before delivery, a new turn continues its conversation. "
+        "When NOT to use: start a new task, retry the original task, or request writes from a read-only role. Negative example: a single-run inspection with canResume=false has no conversation to continue.",
         "plan/preview", sub_agents.resume,
         effect="session",
         capabilities=("delegate",),

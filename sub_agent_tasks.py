@@ -18,7 +18,7 @@ from typing import Any, BinaryIO, Callable
 from backend.tasks.subagents import RUNNING_STATUSES, SubAgentTaskReads
 from backend.common.values import public_runtime_payload
 from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE, SubAgentRole
-from agent_command_safety import normalize_filesystem_path
+from backend.tasks.child_resume import ChildResume, RETRYABLE_STATUSES as _RETRYABLE_STATUSES
 from agent_runtime_input import child_task_source
 from request_usage_reconciliation import PROVIDER_TOKEN_FIELDS
 from agent_subagent_runtime import (
@@ -45,7 +45,6 @@ _RECOVERY_BOUNDARY_BYTES = 64
 logger = logging.getLogger(__name__)
 SUB_AGENT_MAX_CONCURRENT_HARD_LIMIT = 5
 _WORKER_WAIT_STATES = {"waiting_for_approval", "waiting_for_continuation"}
-_RETRYABLE_STATUSES = {"completed", "paused", "failed", "cancelled", "interrupted"}
 _PARENT_CONTINUATION_TERMINAL_STATUSES = _RETRYABLE_STATUSES
 _SETTLED_PARENT_DELIVERY = {"delivered", "cancelled"}
 # Handler watchdog: a hung sub-agent must eventually produce a terminal event
@@ -117,6 +116,7 @@ class SubAgentTask:
     def task_source(self) -> str:
         delegated = (
             isinstance(self.params.get("_taskSeed"), dict)
+            or self.params.get("_parentSteer") is True
             or self.parent_continuation_status in _SETTLED_PARENT_DELIVERY
         )
         return child_task_source(delegated=delegated, retry_of=self.retry_of).value
@@ -126,7 +126,7 @@ class SubAgentTask:
         return {"provider": self.provider, "model": self.model, "thinkingLevel": self.thinking_level}
 
 
-class SubAgentTaskRegistry(SubAgentTaskReads):
+class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
     """Durable sub-agent lifecycle registry.
 
     Lifecycle transitions are appended before the in-memory projection changes.
@@ -147,6 +147,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads):
         parent_delivery_settled: Callable[[], None] | None = None,
         wait_parent_idle: Callable[..., bool] | None = None,
         cancel_child_runtime: Callable[..., Any] | None = None,
+        child_steering: Any = None,
         defer_cancelled_parent_delivery: Callable[[Callable[[], None]], None] | None = None,
         defer_projection_load: bool = False,
         resolve_model_route: Callable[[str, str, str | None], tuple[str, str, str]] | None = None,
@@ -161,6 +162,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads):
         self._parent_delivery_settled = parent_delivery_settled
         self._wait_parent_idle = wait_parent_idle
         self._cancel_child_runtime = cancel_child_runtime
+        self._child_steering = child_steering
         self._defer_cancelled_parent_delivery = defer_cancelled_parent_delivery
         self._resolve_model_route = resolve_model_route
         self._tasks: dict[str, SubAgentTask] = {}
@@ -783,76 +785,6 @@ class SubAgentTaskRegistry(SubAgentTaskReads):
                 _previous_route=(task.provider, task.model, task.thinking_level),
             )
 
-    def resume_task(
-        self,
-        task_id: str,
-        *,
-        task: str,
-        display_name: str | None = None,
-        task_seed: dict[str, Any] | None = None,
-        general_read_roots: tuple[str, ...] | None = None,
-    ) -> dict[str, Any]:
-        """Start a new turn in a stopped LLM child, preserving its native session."""
-
-        new_task_text = str(task or "").strip()
-        if not new_task_text:
-            return {"ok": False, "error": "resume requires a new task message."}
-        if task_seed is not None and not isinstance(task_seed, dict):
-            return {"ok": False, "error": "resume task seed must be a trusted object."}
-        with self._lock:
-            source = self._tasks.get(str(task_id or "").strip())
-            if source is None:
-                return {"ok": False, "error": "sub-agent task was not found."}
-            if source.status not in _RETRYABLE_STATUSES:
-                return {"ok": False, "error": "only stopped sub-agent tasks can be resumed."}
-            if source.handler not in {"llm_readonly", "llm_worker"} or not source.child_session_id:
-                return {"ok": False, "error": "this sub-agent role does not support history resume."}
-            if not source.resumable:
-                return {"ok": False, "error": "this child has no resumable native history."}
-            if source.child_session_id in self._active_child_sessions:
-                return {"ok": False, "error": "this child session already has an active turn."}
-            if not self._is_resumable_tip_locked(source):
-                return {"ok": False, "error": "this turn has been replaced; resume the latest child turn."}
-            seed_session_id = str((task_seed or {}).get("sessionId") or "").strip()
-            if seed_session_id and seed_session_id != source.parent_session_id:
-                return {"ok": False, "error": "resume task seed belongs to a different parent session."}
-            if task_seed is not None and "projectRoot" in task_seed:
-                seed_project = str(task_seed["projectRoot"] or "")
-                if (bool(seed_project) != bool(source.project_path)
-                    or (seed_project and normalize_filesystem_path(seed_project) != normalize_filesystem_path(source.project_path))
-                ):
-                    return {"ok": False, "error": "This sub-agent belongs to a different parent project."}
-            role = self.roles.get(source.role)
-            if role is None or role.handler not in {"llm_readonly", "llm_worker"} or source.role not in self.handlers:
-                return {"ok": False, "error": "the original child role is unavailable."}
-
-            # A resumed turn must never dispatch the original task's automatic
-            # parent continuation a second time. The explicit resume request is
-            # the owner of this turn and its result stays on the child lineage.
-            params = copy.deepcopy(source.params)
-            params.pop("_taskSeed", None)
-            params.pop("taskSeed", None)
-            if source.provider:
-                params["provider"] = source.provider
-            if source.model:
-                params["model"] = source.model
-            if task_seed is not None:
-                params["_taskSeed"] = copy.deepcopy(task_seed)
-            resumed = self.create_task(
-                role=source.role,
-                task=new_task_text,
-                display_name=display_name or source.display_name,
-                parent_chat_id=source.parent_chat_id,
-                parent_session_id=source.parent_session_id,
-                project_path=source.project_path,
-                params=params,
-                general_read_roots=source.general_read_roots if general_read_roots is None else general_read_roots,
-                _child_session_id=source.child_session_id,
-                _resume_of=source.id,
-                _previous_route=(source.provider, source.model, source.thinking_level),
-            )
-            return resumed
-
     def acknowledge_handoff(self, task_id: str, *, expected_revision: int | None = None) -> dict[str, Any]:
         """Acknowledge that the stable result card was saved in the parent chat."""
 
@@ -1076,8 +1008,10 @@ class SubAgentTaskRegistry(SubAgentTaskReads):
     def _notify_task_finished(self, task_id: str) -> None:
         """Claim and deliver once after the parent yields and every sibling is terminal."""
 
-        with self._lock:
+        with self._child_input_boundary(), self._lock:
             task = self._tasks.get(task_id)
+            if task and self._continue_pending_steer_locked(task):
+                return
             if task is None or task.parent_continuation_status != "pending":
                 return
             session_id = task.parent_session_id

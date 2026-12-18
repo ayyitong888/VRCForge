@@ -807,6 +807,7 @@ SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
         task_status_changed=lambda payload: publish_sub_agent_task_status(EVENT_BUS.broadcast_from_sync, payload),
         parent_delivery_settled=CROSS_SESSION.notify_available,
         cancel_child_runtime=AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
+        child_steering=AGENT_GATEWAY.turns.steering,
         defer_cancelled_parent_delivery=partial(subagent_application.defer_cancelled_parent_delivery, EVENT_BUS.event_loop),
         defer_projection_load=True,
         resolve_model_route=partial(subagent_application.resolve_model_route, PROVIDER_CONFIGURATION),

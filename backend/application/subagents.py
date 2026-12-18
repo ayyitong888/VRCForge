@@ -110,7 +110,7 @@ class SubAgentActions:
             str(arguments.get("taskId") or ""), task=str(arguments.get("task") or ""),
             display_name=arguments.get("displayName"), task_seed=task_seed,
             general_read_roots=read_roots)
-        if not result.get("ok"):
+        if not result.get("ok") or result.get("mode") in {"steer", "followup"}:
             return result
         task = result["task"]
         return {"ok": True, "status": "running", "taskId": task["id"], "task": task,

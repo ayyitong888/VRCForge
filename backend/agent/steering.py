@@ -1,5 +1,6 @@
 """Project steering inputs into legacy conversation history."""
 import threading
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from backend.context import attachments as runtime_attachments
@@ -56,6 +57,12 @@ class RuntimeSteering:
     _lock: threading.RLock
     _runtime_followup_queue: AgentRuntimeFollowupQueue
     _runtime_session_state: AgentRuntimeSessionState
+
+    @contextmanager
+    def child_input_boundary(self):
+        """Serialize mailbox handoff with turn admission, before the child registry lock."""
+        with self._lock:
+            yield
 
     def submit_runtime_steer(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = dict(params or {})
