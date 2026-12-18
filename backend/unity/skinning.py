@@ -151,12 +151,27 @@ def _canonical_remap_failure(
 
 
 def remap_skinned_mesh_bone_sync(params: dict[str, Any]) -> dict[str, Any]:
-    """Forward one exact bone-slot remap to the same Unity atomic Core tool."""
+    """Forward an exact slot or chain remap to the same Unity atomic Core tool."""
     params = params or {}
     required = (
         "projectPath", "gameObjectPath", "componentIndex", "boneIndex",
         "expectedCurrentBonePath", "targetBonePath", "expectedMeshName", "preview",
     )
+    slot_keys = ("boneIndex", "expectedCurrentBonePath", "targetBonePath")
+    if "items" in params:
+        required = tuple(key for key in required if key not in slot_keys)
+        items = params["items"]
+        if (any(key in params for key in slot_keys) or not isinstance(items, list) or not items
+                or any(not isinstance(item, dict) or set(item) != set(slot_keys)
+                       or type(item["boneIndex"]) is not int or item["boneIndex"] < 0
+                       or any(not isinstance(item[k], str) or not item[k].strip() for k in slot_keys[1:])
+                       for item in items)
+                or len({item["boneIndex"] for item in items}) != len(items)):
+            return _canonical_remap_failure(
+                error_code="remap_skinned_mesh_bone_items_invalid",
+                error="Use either a single slot or items with distinct bone indices and exact paths.",
+                failure_layer="external_tool_arguments", failure_phase="argument_validation",
+            )
     missing = [key for key in required if key not in params]
     if missing:
         return _canonical_remap_failure(
@@ -167,7 +182,7 @@ def remap_skinned_mesh_bone_sync(params: dict[str, Any]) -> dict[str, Any]:
         )
     if any(
         isinstance(params[key], bool) or not isinstance(params[key], int)
-        for key in ("componentIndex", "boneIndex")
+        for key in ("componentIndex", "boneIndex") if key in params
     ):
         return _canonical_remap_failure(
             error_code="remap_skinned_mesh_bone_index_invalid",
@@ -176,7 +191,7 @@ def remap_skinned_mesh_bone_sync(params: dict[str, Any]) -> dict[str, Any]:
             failure_phase="argument_validation",
         )
     component_index = params["componentIndex"]
-    bone_index = params["boneIndex"]
+    bone_index = params.get("boneIndex", 0)
     if component_index < 0 or bone_index < 0:
         return _canonical_remap_failure(
             error_code="remap_skinned_mesh_bone_index_invalid",
@@ -187,9 +202,7 @@ def remap_skinned_mesh_bone_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = {
         "gameObjectPath": str(params["gameObjectPath"]),
         "componentIndex": component_index,
-        "boneIndex": bone_index,
-        "expectedCurrentBonePath": str(params["expectedCurrentBonePath"]),
-        "targetBonePath": str(params["targetBonePath"]),
+        **({"items": params["items"]} if "items" in params else {key: params[key] for key in slot_keys}),
         "expectedMeshName": str(params["expectedMeshName"]).strip(),
         "preview": bool(params["preview"]),
     }

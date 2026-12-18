@@ -595,3 +595,31 @@ def test_commands_with_braces_or_subexpressions_require_backup(bound_shell, comm
     res = shell.execute({"command": rendered, "cwd": str(root)}, bound_project_root=root)
     assert res["status"] == "pending_approval"
     assert len(approvals.requests) == 1
+
+@pytest.mark.parametrize("command, allowed", [
+    ("$p='Assets/a.txt'; Set-Content -Path $p hi", True),
+    ("$p='Assets/a.txt'; [IO.File]::WriteAllText($P, 'hi')", True),
+    ("$p='Assets/a.txt'; Write-Output hi > $p", True),
+    ("$p='Assets/a.txt'; $P='Assets/b.txt'; Set-Content $p hi", False),
+    ('$p="Assets/a.txt"; Set-Content $p hi', False),
+    ('$p="Assets/$name"; Set-Content $p hi', False),
+    ("$p='Assets/a.txt'; $p += '.tmp'; Set-Content $p hi", False),
+    ("$p='Assets/a.txt'; Set-Variable p 'Assets/b.txt'; Set-Content $p hi", False),
+    ("Set-Content $p hi; $p='Assets/a.txt'", False),
+    ("$p='../outside.txt'; Set-Content $p hi", False),
+])
+def test_unity_shell_constant_write_target(bound_shell, command, allowed):
+    shell, root, *_ = bound_shell
+    params = {"command": command, "cwd": str(root)}
+    result = shell.classify(params, bound_project_root=root, unity_project_access=True)
+    assert result["risk"] == ("high" if allowed else "reject"), result
+    if allowed:
+        assert result["requiresApproval"] and not result["readOnly"]
+        assert shell.classify(params, bound_project_root=root)["risk"] == "reject"
+
+
+def test_packaged_shell_starts_in_user_home(monkeypatch, tmp_path):
+    from backend.desktop.shell import default_workspace_root
+
+    monkeypatch.setenv("VRCFORGE_APP_DIR", str(tmp_path / "Program Files"))
+    assert default_workspace_root() == Path.home().resolve()

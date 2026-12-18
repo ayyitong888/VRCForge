@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 def default_workspace_root() -> Path:
     app_dir = os.environ.get("VRCFORGE_APP_DIR", "").strip()
-    return Path(app_dir).resolve() if app_dir else Path.cwd().resolve()
+    return Path.home().resolve() if app_dir else Path.cwd().resolve()
 
 def runtime_shell_owner(turn_id: str, client_turn_id: str, session_id: str) -> str:
     scope = session_id or client_turn_id or turn_id or "runtime"

@@ -365,11 +365,10 @@ def build_native_plan_request(
     # new tool result. Permission-dependent core definitions stay out of the
     # fixed prefix, so Plan never introduces write/activation-only schemas.
     resident_names = {definition["name"] for definition in resident_definitions}
-    child_project_reads = tool_selection.child_project_reads(observe, project_context_active)
     activated = [{"name": tool.name,
                   "description": observations.planner_tool_usage_description(tool.name, tool.description, write=tool.write),
                   "parameters": deepcopy(dict(tool.input_schema))}
-                 for tool in selected if (tool.block == "core" or tool.runtime_name in child_project_reads
+                 for tool in selected if (tool.block == "core" or tool_selection.child_read_tool(observe, tool)
                                           or inputs.catalog.allowed is not None)
                  and tool.name not in resident_names
                  and tool.runtime_name not in {"vrcforge_list_internal_tool_blocks", "vrcforge_load_internal_tool_block",

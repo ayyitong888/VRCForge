@@ -18,11 +18,12 @@ from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, FX_SCAN, PA
 from backend.tools.contracts import AgentGatewayError
 
 
+_WARDROBE_REMINDER = "衣柜扫描已过期，不影响写入。不带过滤参数再扫一次就能消掉。"
 _POINTER_FIELDS = ("pointerId", "pointerReadCall", "readEpoch")
 ACTIVE_STATUSES = frozenset({"in_progress", "running"})
 UNCHECKED_TODO_STATUSES = ACTIVE_STATUSES | {"pending", "blocked"}
 _SYSTEM_OWNED_FIELDS = {
-    *_POINTER_FIELDS, "harnessChecks", "milestones", "pendingTrial", "completionCheckSources",
+    *_POINTER_FIELDS, "userAcceptance", "harnessChecks", "milestones", "pendingTrial", "completionCheckSources",
 }
 
 
@@ -67,7 +68,7 @@ def require_model_editable(values: Mapping[str, Any]) -> None:
 
 
 def retain_progress_state(entry: dict[str, Any], previous: Mapping[str, Any]) -> None:
-    entry.update({key: previous[key] for key in (*_POINTER_FIELDS, "pendingTrial", "harnessChecks") if key in previous})
+    entry.update({key: previous[key] for key in (*_POINTER_FIELDS, "userAcceptance", "pendingTrial", "harnessChecks") if key in previous})
 
 
 def revoke_harness_visual_checks(entry, rejected: set[str]):
@@ -143,6 +144,8 @@ def project_lean_active_todo(
             view["evidence"] = list(dict.fromkeys(ref for ref in refs if ref))
         elif status in ACTIVE_STATUSES:
             view["pointerStale"] = pointer_stale(item, compaction_epoch)
+            if view["pointerStale"] and pointer == WARDROBE_POINTER_ID:
+                view["pointerReminder"] = _WARDROBE_REMINDER
         elif status in {"pending", "blocked"}:
             view["openChecksCount"] = len(open_checks)
         projected.append(view)
@@ -157,7 +160,8 @@ def mark_pointer_stale_on_compaction(items, previous, epoch: int) -> list[dict[s
     previous = [dict(item) for item in previous]
     for item in previous:
         discard_retired_checks(item)
-    return [{**item, "pointerStale": True}
+    return [{**item, "pointerStale": True, **({"pointerReminder": _WARDROBE_REMINDER}
+            if item.get("pointerId") == WARDROBE_POINTER_ID else {})}
             if item.get("pointerId") and item.get("status") in ACTIVE_STATUSES else item
             for item in previous]
 

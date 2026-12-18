@@ -777,24 +777,15 @@ namespace VRCForge.Editor
             return records.Count == 0 ? string.Empty : CommitRecords(toolId, operationName, scene, records);
         }
 
-        public static string RecordSkinnedMeshBone(
-            string toolId,
-            string operationName,
-            Scene scene,
-            SkinnedMeshRenderer renderer,
-            int boneIndex,
-            Transform beforeBone,
-            Transform agentWrittenBone)
+        public static string RecordSkinnedMeshBones(
+            string toolId, string operationName, Scene scene, SkinnedMeshRenderer renderer,
+            Transform[] before, Transform[] written)
         {
-            if (renderer == null || beforeBone == agentWrittenBone)
-            {
-                return string.Empty;
-            }
-            return CommitSingleRecord(
-                toolId,
-                operationName,
-                scene,
-                new SkinnedMeshBoneRecord(renderer, boneIndex, beforeBone, agentWrittenBone));
+            var records = new List<MutationRecord>();
+            for (var i = 0; i < before.Length; i++)
+                if (before[i] != written[i])
+                    records.Add(new SkinnedMeshBoneRecord(renderer, i, before[i], written[i]));
+            return CommitRecords(toolId, operationName, scene, records);
         }
 
         public static string RecordComponentSerializedDiff(

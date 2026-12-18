@@ -390,17 +390,6 @@ def test_scene_save_precision_checkpoint_fail_closed_fallbacks(tmp_path: Path) -
         ),
         ("missing_approval_preview", base_args, None),
         (
-            "package_dirty_asset_requires_full_project",
-            {
-                **base_args,
-                "arguments": {**base_args["arguments"], "targetAssetGuids": [PKG_GUID]},
-            },
-            _approval_preview_payload(
-                project,
-                assets_to_save=[{"path": "Packages/LocalPkg/PkgMat.mat", "guid": PKG_GUID}],
-            ),
-        ),
-        (
             "dirty_asset_or_meta_unverified",
             {
                 **base_args,
@@ -429,3 +418,53 @@ def test_scene_save_precision_checkpoint_fail_closed_fallbacks(tmp_path: Path) -
 
         via_dispatch = prepare_authoritative_unity_checkpoint_sync(project, {**args, "_checkpointApprovalPreview": preview})
         assert via_dispatch == prepared
+
+
+@pytest.mark.parametrize("tool, schema, operation", [
+    ("vrc_scene_save", "vrcforge.scene_save_approval.v1", "scene_save_save"),
+    ("vrc_save_current_scene", "vrcforge.current_scene_save_approval.v1", "save_current_scene"),
+    ("vrc_save_new_scene", "vrcforge.scene_asset_save_approval.v1", "save_new_scene"),
+])
+def test_scene_entries_include_local_package_and_require_callback_evidence(tmp_path, tool, schema, operation):
+    project = _make_unity_project(tmp_path)
+    creating = tool == "vrc_save_new_scene"
+    path = "Assets/New.unity" if creating else "Assets/Main.unity"
+    package = "Packages/LocalPkg/PkgMat.mat"
+    preview = {**_approval_preview_payload(project, assets_to_save=[{"path": package, "guid": PKG_GUID}]),
+               "scenePath": path, "schema": schema, "operation": operation}
+    args = {"projectPath": str(project), "toolName": tool, "_checkpointApprovalPreview": preview,
+            "arguments": {"action": "save", "scenePath": path, "expectedSceneGuid": SCENE_GUID,
+                          "targetAssetGuids": [PKG_GUID]}}
+    prepared = prepare_authoritative_unity_checkpoint_sync(project, args)
+    if creating:
+        assert prepared["assetFootprint"]["archiveAbsentFiles"] == [path, path + ".meta"]
+        assert prepared["assetFootprint"]["archiveFiles"] == [package, package + ".meta"]
+    else:
+        assert prepared["archiveAssetPaths"] == [path, package]
+    preview["effect"].pop("saveCallbacksMayAffectOtherAssets")
+    assert prepare_authoritative_unity_checkpoint_sync(project, args)["archiveScopeReason"].endswith("uncertain_save_callbacks")
+
+
+def test_exact_archive_restores_package_and_settings_without_metadata(tmp_path):
+    project = _make_unity_project(tmp_path)
+    (project / "Packages/manifest.json").write_bytes(b"{}")
+    paths = ["Packages/manifest.json", "ProjectSettings/TagManager.asset", "Packages/LocalPkg/PkgMat.mat"]
+    original = {path: (project / path).read_bytes() for path in [*paths, paths[-1] + ".meta"]}
+    gw = AgentGateway(tmp_path / "app/config.json", tmp_path / "app/audit")
+    svc = gw.checkpoint_recovery
+    record = {"schema": "vrcforge.checkpoint.v1", "id": "ckpt-exact", "createdAt": "2026-12-16T00:00:00Z",
+              "targetTool": "vrcforge_write_probe", "actionId": "act-exact", "projectRoot": str(project),
+              "archiveFiles": paths}
+    ckpt = svc._create_archive_checkpoint(project, record)
+    assert ckpt["ok"], ckpt
+    with zipfile.ZipFile(ckpt["archivePath"]) as archive:
+        assert set(archive.namelist()) == set(original)
+    for name in original:
+        (project / name).write_bytes(b"changed")
+    (project / "Assets/Main.unity").write_bytes(b"unrelated")
+    svc.checkpoint_restore_prepare_handler = lambda *_a, **_k: {"ok": True}
+    svc.checkpoint_restore_handler = lambda *_a, **_k: {"ok": True}
+    restored = svc.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    assert restored["status"] == "restored", restored
+    assert all((project / name).read_bytes() == content for name, content in original.items())
+    assert (project / "Assets/Main.unity").read_bytes() == b"unrelated"

@@ -164,6 +164,18 @@ def scoped_completion_receipts(receipts, items, settles_question=""):
     return routed
 
 
+def bind_acceptance(entry, values, turn, items):
+    if "completionChecks" in values or values.get("scopeChanges"):
+        raise AgentGatewayError("Record acceptance separately from changes to the checks.", status_code=400)
+    latest = turn.user_inputs[-1:] if turn else ()
+    source = _quote_source(values["acceptanceQuote"], latest)
+    if values["acceptanceQuote"].strip() != latest[0][1].strip():
+        raise AgentGatewayError("Quote the full acceptance message verbatim, including its target and qualifications.", status_code=400)
+    if any(row["progressId"] != entry["progressId"] and row.get("userAcceptance") == source for row in items):
+        raise AgentGatewayError("This acceptance belongs to another TODO. Ask which item the user means.", status_code=409)
+    entry["userAcceptance"] = source
+
+
 def bind_checks(entry, values, previous, turn, graph):
     checks = previous.get("completionChecks")
     if "completionChecks" in values:
@@ -183,6 +195,13 @@ def bind_checks(entry, values, previous, turn, graph):
         evidence = {str(new): old_evidence[str(old)] for new, old in slots.items() if str(old) in old_evidence}
         old_pages = previous.get("completionPages") or {}
         pages = {str(new): old_pages[str(old)] for new, old in slots.items() if str(old) in old_pages}
+        for slot in entry.get("completionCheckSources", {}):
+            if evidence.get(slot, "").startswith("user-acceptance:"):
+                evidence.pop(slot)
+        if "acceptanceQuote" in values and entry.get("userAcceptance"):
+            for index in range(len(checks)):
+                if str(index) not in entry.get("completionCheckSources", {}):
+                    evidence.setdefault(str(index), "user-acceptance:" + entry["userAcceptance"]["inputId"])
         entry.update(completionChecks=checks, completionEvidence=evidence)
         if old_pages or pages:
             entry["completionPages"] = pages
@@ -224,6 +243,9 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
             entry["status"] = "blocked"
             return {"progressId": entry["progressId"],
                     "reason": "Unresolved subtasks: " + ", ".join(check["subtaskId"] for check in remaining)}
+        if ("acceptanceQuote" in values and entry["status"] == "completed"
+                and todo_gates.open_completion_checks(checks, evidence)):
+            entry["status"] = "in_progress"
         if (checks and not pending_reviews and entry["status"] not in {"cancelled", "deleted"}
                 and all(evidence.get(str(index)) for index in range(len(checks)))):
             entry["status"] = "completed"

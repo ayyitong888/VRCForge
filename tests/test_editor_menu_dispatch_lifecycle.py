@@ -211,6 +211,20 @@ def test_windowless_menu_settles_after_matching_readback_or_verified_scene_save(
     assert menu_action["outcome"]["resultVerification"] == "pending"
     assert menu_action["actionId"] not in resumed.completed_action_ids()
     assert not resumed.action_blocks_completion(menu_action["actionId"])
+    assert not resumed._action_completion_confirmed({
+        **menu_action, "outcome": {**menu_action["outcome"], "status": "ok"},
+    })
+    from backend.agent.settlement import settle_public_reply
+    from types import SimpleNamespace
+    messages = {"reply": {"id": "reply", "phase": "final_answer", "text": "Inspected."}}
+    delivered, _, _ = settle_public_reply(
+        {"nextStep": "done"}, handoff_terminal=None, task_loop=resumed, assess_task_terminal=lambda plan: plan,
+        native_binding=False, last_plan={}, params={}, native_turn=SimpleNamespace(settle=lambda plan: None),
+        turn_id="turn", model_messages=messages, iterations=1, budget_pause=None, vision_payload=None,
+        publish_model_messages=lambda *args, **kwargs: None,
+    )
+    assert "结果未验证" in delivered["reply"] and args["menuItemPath"] in delivered["reply"]
+    assert args["menuItemPath"] in delivered["publicMessages"][-1]["text"]
     assert resumed.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["nextStep"] == "done"
     resumed.require_action(kind="write", tool=MENU, arguments=args)
     assert resumed.has_unmet_requirements()

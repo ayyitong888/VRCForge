@@ -583,7 +583,7 @@ def test_shell_diff_skips_unchanged_files_and_reads_size_or_mtime_changes(tmp_pa
     legacy_zip = tmp_path / "legacy-shell.zip"
     with zipfile.ZipFile(ckpt["archivePath"]) as src, zipfile.ZipFile(legacy_zip, "w") as dst:
         for info in src.infolist():
-            if info.filename != soc._STAT_BEFORE:
+            if info.filename != soc.SHELL_STAT_BEFORE:
                 dst.writestr(info, src.read(info.filename))
     read_paths.clear()
     with zipfile.ZipFile(legacy_zip) as archive:
@@ -635,3 +635,41 @@ def test_shell_checkpoint_records_segmented_baseline_and_settle_timings(tmp_path
     assert t_changed["postCheckHashedFileCount"] >= 2
     assert t_changed["postCheckSkippedUnchangedCount"] >= 1
     assert t_changed["unityRefreshMs"] >= 0.0
+
+def test_shell_restore_compares_archived_content_even_when_settle_skipped_it(tmp_path):
+    import os
+
+    project, gateway = _project(tmp_path)
+    asset = project / "Assets/hidden.txt"
+    asset.write_bytes(b"abc")
+    before = asset.stat()
+    checkpoint = _checkpoint(gateway, project)
+    asset.write_bytes(b"xyz")
+    os.utime(asset, ns=(before.st_atime_ns, before.st_mtime_ns))
+    service = gateway.checkpoint_recovery
+    settled = service.settle_shell_operation_checkpoint(checkpoint)
+    assert settled["shellChanges"] == {}
+    target = {"checkpointId": checkpoint["id"]}
+    assert service.preview_restore_checkpoint(target)["changedFiles"] == ["Assets/hidden.txt"]
+    assert service.restore_checkpoint(target)["restoredFiles"] == ["Assets/hidden.txt"]
+    assert asset.read_bytes() == b"abc"
+
+def test_shell_restore_recovers_same_stat_edits_to_guarded_meta(tmp_path):
+    import os
+
+    project, gateway = _project(tmp_path)
+    asset = project / "Assets/pair.asset"
+    meta = project / "Assets/pair.asset.meta"
+    asset.write_bytes(b"first")
+    meta.write_bytes(b"guid: abc")
+    before = meta.stat()
+    checkpoint = _checkpoint(gateway, project)
+    asset.write_bytes(b"second")
+    meta.write_bytes(b"guid: xyz")
+    os.utime(meta, ns=(before.st_atime_ns, before.st_mtime_ns))
+    service = gateway.checkpoint_recovery
+    settled = service.settle_shell_operation_checkpoint(checkpoint)
+    assert "Assets/pair.asset.meta" in settled["shellGuards"]
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+    assert result["status"] == "restored", result
+    assert (asset.read_bytes(), meta.read_bytes()) == (b"first", b"guid: abc")

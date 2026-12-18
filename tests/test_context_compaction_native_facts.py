@@ -36,6 +36,8 @@ def test_capability_needs_bound_runtime_and_matching_menu_not_old_todo_or_partia
     manager.update(runtimeParameters=[], returnedRuntimeParameterCount=0, runtimeParameterSelection={"exactNames": ["Clothes"]})
     assert not extract_receipt_facts([step])
     manager.update(runtimeParameterSelection={"prefix": "FT/", "exactNames": []})
+    assert not extract_receipt_facts([step])  # FT/ alone cannot exclude nested protocol paths.
+    manager.update(runtimeParameterSelection={"includeAll": True}, runtimeParameterCount=0)
     assert extract_receipt_facts([step])[0]["status"] == "invalidated"
 
 
@@ -76,12 +78,17 @@ def test_capability_supports_vrcft_v2_osc_parameters_and_menu_toggles():
         selection={"prefix": "v2/"},
     )) == "completed"
 
-    # includeAll=True proves EyeTrackingEnable is NOT live on avatar -> do not complete
+    # VRCFT inputs do not require menu controls; their labels are not evidence.
     assert capability_state(make_manager(
         params=["FT/v2/JawOpen"],
         menu_param="EyeTrackingEnable",
         selection={"includeAll": True},
-    )) is None
+    )) == "completed"
+    for toggle in ("MyRig/Enable", ""):
+        assert capability_state(make_manager(params=["Rig/Nested/v2/JawOpen"],
+                                menu_param=toggle, selection={"includeAll": True})) == "completed"
+    assert capability_state(make_manager(params=["FT/Other"], menu_param="EyeTrackingEnable",
+                            selection={"prefix": "FT/"})) is None
 
     # Menu toggle without any live FT runtime parameter -> do not complete
     assert capability_state(make_manager(
@@ -134,7 +141,10 @@ def test_verified_completion_survives_paging_two_incomplete_narratives_and_then_
         assert audit["summarizerInputComplete"] is result["completeness"]["summarizerInputComplete"]
 
     read["harnessObservedAt"] = "2026-12-11T11:00:00+00:00"
-    read["result"]["managers"][0].update(runtimeParameters=[], returnedRuntimeParameterCount=0)
+    read["result"]["managers"][0].update(
+        runtimeParameters=[], returnedRuntimeParameterCount=0, runtimeParameterCount=0,
+        runtimeParameterSelection={"includeAll": True},
+    )
     removed = compress(transaction(read, "verified-removal"), second)
     assert '"status":"completed"' not in removed["summary"]
     assert removed["completionFactCount"] == 0

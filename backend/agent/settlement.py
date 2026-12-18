@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event, runtime_user_action_summary
 from agent_task_loop import AgentTaskLoop, merge_provider_usage, pending_question_plan
 from agent_tool_result_contract import completion_gate_plan
-from backend.agent import events as runtime_events
+from backend.agent import events as runtime_events, menu_receipts
 from backend.common import values as backend_values
 from backend.common.redaction import summarize_params
 from backend.common.values import ensure_dict, summarize_text, utc_now_iso
@@ -481,6 +481,13 @@ def settle_public_reply(
         top_plan["reply"] = final_message["text"] if final_message else (
             next(reversed(model_messages.values()))["text"] if model_messages else ""
         )
+    if not delegated_wait and not user_action_wait and top_plan.get("nextStep") == "done":
+        notice = menu_receipts.unverified_notice(task_loop.snapshot()["actions"])
+        if notice:
+            mid = f"{turn_id}:unverified-menus"
+            model_messages[mid] = {"id": mid, "phase": "final_answer", "text": notice}
+            top_plan["reply"] = (top_plan["reply"] + "\n\n" + notice).strip()
+            top_plan["summary"] = top_plan["reply"]
     top_plan.setdefault("summary", "")
     top_plan.setdefault("shellNeeded", False)
     if budget_pause is not None:

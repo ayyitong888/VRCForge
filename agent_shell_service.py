@@ -347,7 +347,7 @@ class AgentShellService:
         if (not tokens or len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command
                 or SHELL_NATIVE_BLOCK_PATTERN.search(command)):
             try:
-                syntax = parse_powershell(resolve_powershell_executable(), command, cwd)
+                syntax = parse_powershell(resolve_powershell_executable(), command, cwd, resolve_paths=unity_project_access)
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
                 return rejected(parser_failure(exc, cwd))
             if syntax.error:

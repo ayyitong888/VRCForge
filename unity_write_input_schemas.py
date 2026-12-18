@@ -413,8 +413,21 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_remap_skinned_mesh_bone": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "gameObjectPath", "componentIndex", "boneIndex", "expectedCurrentBonePath", "targetBonePath", "expectedMeshName", "preview"],
+        "required": ["projectPath", "gameObjectPath", "componentIndex", "expectedMeshName", "preview"],
+        "oneOf": [
+            {"required": ["boneIndex", "expectedCurrentBonePath", "targetBonePath"], "not": {"required": ["items"]}},
+            {"required": ["items"], "not": {"anyOf": [{"required": [key]} for key in ("boneIndex", "expectedCurrentBonePath", "targetBonePath")]}},
+        ],
         "properties": {
+            "items": {
+                "type": "array", "minItems": 1,
+                "description": "One renderer's complete chain of weighted slots. All slots are validated before one atomic replacement and Undo.",
+                "items": {"type": "object", "additionalProperties": False,
+                          "required": ["boneIndex", "expectedCurrentBonePath", "targetBonePath"],
+                          "properties": {"boneIndex": {"type": "integer", "minimum": 0},
+                                         "expectedCurrentBonePath": {"type": "string", "minLength": 1},
+                                         "targetBonePath": {"type": "string", "minLength": 1}}},
+            },
             "projectPath": {**_PROJECT_PATH_PROPERTY, "description": "Exact existing Unity project root."},
             "gameObjectPath": {"type": "string", "description": "Exact loaded-scene hierarchy path of the SkinnedMeshRenderer GameObject."},
             "componentIndex": {"type": "integer", "minimum": 0, "description": "Zero-based SkinnedMeshRenderer component index on that GameObject; take it from a fresh component read."},

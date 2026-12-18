@@ -18,7 +18,47 @@ _PARSE = r"""
 $source = [Console]::In.ReadToEnd()
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
+$constants = @{}
+if ($resolvePaths) {
+    # Resolve only plain, unconditional assignments. Never execute the supplied script.
+    $writes = @($ast.FindAll({param($a)
+        $a -is [Management.Automation.Language.AssignmentStatementAst] -or
+        $a -is [Management.Automation.Language.UnaryExpressionAst] -or
+        $a -is [Management.Automation.Language.ForEachStatementAst]
+    }, $true))
+    # A variable-provider command can change a value without an assignment AST.
+    $indirectWrite = $ast.Find({param($node)
+        $node -is [Management.Automation.Language.CommandAst] -and
+        (!$node.GetCommandName() -or $node.GetCommandName() -match '(^|\\)((Set|New|Clear|Remove)-Variable|sv|set|clv|rv)$' -or
+         $node.Extent.Text -match '(?i)variable:|-(Out|Pipeline|Error|Warning|Information)Variable\b')
+    }, $true)
+    foreach ($stmt in $ast.EndBlock.Statements) {
+        if ($indirectWrite -or $stmt -isnot [Management.Automation.Language.AssignmentStatementAst] -or
+            $stmt.Operator -ne 'Equals' -or
+            $stmt.Left -isnot [Management.Automation.Language.VariableExpressionAst] -or
+            !$stmt.Left.VariablePath.IsUnqualified) { continue }
+        $value = $stmt.Right.Expression
+        if ($value -isnot [Management.Automation.Language.StringConstantExpressionAst] -or
+            $value.StringConstantType -ne 'SingleQuoted' -or $value.Value.Contains('$') -or
+            $stmt.Right.Redirections.Count) { continue }
+        $name = $stmt.Left.VariablePath.UserPath
+        $otherWrite = $writes | Where-Object {
+            $target = if ($_.Left) { $_.Left } elseif ($_.Variable) { $_.Variable } else { $_.Child }
+            $_ -ne $stmt -and $target.Find({param($node)
+                $node -is [Management.Automation.Language.VariableExpressionAst] -and
+                $node.VariablePath.UserPath.Split(':')[-1] -eq $name
+            }, $true)
+        }
+        if (!$otherWrite) { $constants[$name] = $stmt }
+    }
+}
 function ReadElement($e) {
+    if ($e -is [Management.Automation.Language.VariableExpressionAst] -and !$e.Splatted) {
+        $binding = $constants[$e.VariablePath.UserPath]
+        if ($binding -and $binding.Extent.EndOffset -le $e.Extent.StartOffset) {
+            return $binding.Right.Expression.Value
+        }
+    }
     if ($e -is [Management.Automation.Language.StringConstantExpressionAst] -and
         !($e.StringConstantType -eq 'SingleQuoted' -and $e.Value.Contains('$'))) { $e.Value }
     else { $e.Extent.Text }
@@ -29,7 +69,7 @@ $commands = @(foreach ($c in $ast.FindAll({param($a)
     ($a -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $a.Static)
 }, $true)) {
     if ($c -is [Management.Automation.Language.FileRedirectionAst]) {
-        ,@("", ">", $c.Location.Extent.Text)
+        ,@("", ">", (ReadElement $c.Location))
         continue
     }
     if ($c -is [Management.Automation.Language.InvokeMemberExpressionAst]) {
@@ -84,9 +124,9 @@ class PowerShellSyntax:
     read_pipeline: bool = False
 
 
-def parse_powershell(executable: str, command: str, cwd: Path) -> PowerShellSyntax:
+def parse_powershell(executable: str, command: str, cwd: Path, *, resolve_paths: bool = False) -> PowerShellSyntax:
     completed = subprocess.run(
-        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _PARSE],
+        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", ("$resolvePaths=$true\n" if resolve_paths else "") + _PARSE],
         input=command, capture_output=True, encoding="utf-8", timeout=10, check=True,
         cwd=cwd, env=build_shell_environment(dict(os.environ), {}),
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,

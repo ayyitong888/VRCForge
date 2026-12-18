@@ -107,7 +107,8 @@ def settle_checks(checks, evidence, milestones) -> None:
     if not bindings:
         return
     for slot in bindings.values():
-        evidence.pop(slot, None)
+        if not evidence.get(slot, "").startswith("user-acceptance:"):
+            evidence.pop(slot, None)
     for fact in latest_facts(milestones):
         slot = bindings.get((fact.get("target"), fact["capability"]))
         if slot is not None and fact["status"] == "completed":

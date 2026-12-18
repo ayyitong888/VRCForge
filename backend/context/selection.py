@@ -13,10 +13,8 @@ from responses_native_protocol import public_assistant_messages
 from tool_effect import ToolEffect
 
 
-def child_project_reads(observe, project_context_active):
-    if project_context_active and observe.get("childReadOnly") is True:
-        return {"vrcforge_list_avatars", "vrcforge_get_gameobject", "vrcforge_get_property"}
-    return ()
+def child_read_tool(observe, tool):
+    return observe.get("childReadOnly") is True and tool.effective_effect is ToolEffect.READ
 
 
 def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context_active=False, preloaded=False):
@@ -32,7 +30,6 @@ def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context
     selections = {} if preloaded else ensure_dict(observe.get("internalToolSelections"))
     selected = []
     read_only = bool(context_instructions._read_only_runtime_constraint(observe))
-    project_reads = child_project_reads(observe, project_context_active)
     for tool in catalog.visible_tools:
         if tool.runtime_name == "vrcforge_list_internal_tool_blocks" and any(
             candidate.runtime_name == "vrcforge_load_internal_tool_block" for candidate in catalog.visible_tools
@@ -42,7 +39,7 @@ def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context
             continue
         if observe.get("childReadOnly") is True and tool.runtime_name in SUB_AGENT_TASK_TOOLS:
             continue
-        if tool.runtime_name not in project_reads:
+        if not child_read_tool(observe, tool):
             if selected_blocks is not None and tool.block not in selected_blocks:
                 continue
             selection = selections.get(tool.block)

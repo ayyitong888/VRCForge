@@ -43,7 +43,7 @@ def probe_remap_recovery_readback(
         for key in (
             "gameObjectPath", "componentIndex", "boneIndex", "expectedCurrentBonePath",
             "targetBonePath", "expectedMeshName", "scenePath", "globalObjectId",
-            "componentGlobalObjectId", "executionTarget",
+            "componentGlobalObjectId", "executionTarget", "items",
         ):
             if key in source and source[key] not in (None, ""):
                 receipt[key] = source[key]
@@ -64,23 +64,16 @@ def probe_remap_recovery_readback(
     ).strip()
     expected_scene_path = str(receipt.get("scenePath") or target_scene.get("assetPath") or "").strip()
     expected_object_id = str(receipt.get("globalObjectId") or target_object.get("globalObjectId") or "").strip()
-    expected_old = str(receipt.get("expectedCurrentBonePath") or "").strip()
-    expected_target = str(receipt.get("targetBonePath") or "").strip()
     expected_mesh = str(receipt.get("expectedMeshName") or "").strip()
+    mappings = receipt.get("items", [receipt])
     try:
         component_index = int(receipt.get("componentIndex"))
-        bone_index = int(receipt.get("boneIndex"))
     except (TypeError, ValueError):
-        component_index = bone_index = -1
-    if (
-        not game_object_path
-        or component_type != "UnityEngine.SkinnedMeshRenderer"
-        or component_index < 0
-        or bone_index < 0
-        or not expected_old
-        or not expected_target
-        or not expected_mesh
-    ):
+        component_index = -1
+    if (not game_object_path or component_type != "UnityEngine.SkinnedMeshRenderer"
+            or component_index < 0 or not expected_mesh or not isinstance(mappings, list) or not mappings
+            or any(not isinstance(row, Mapping) or type(row.get("boneIndex")) is not int or row["boneIndex"] < 0
+                   or not row.get("expectedCurrentBonePath") or not row.get("targetBonePath") for row in mappings)):
         return _unresolved("Remap recovery lacks a complete exact component, slot, mesh, or old/target path receipt.")
 
     try:
@@ -144,18 +137,21 @@ def probe_remap_recovery_readback(
     used_bones = usage.get("usedBones")
     if not isinstance(used_bones, list):
         return _unresolved("Remap audit omitted positively weighted bone slots.")
-    slot = next((item for item in used_bones if isinstance(item, Mapping) and item.get("index") == bone_index), None)
-    actual_path = str(slot.get("gameObjectPath") or "").strip() if isinstance(slot, Mapping) else ""
+    slots = {row.get("index"): row.get("gameObjectPath") for row in used_bones if isinstance(row, Mapping)}
+    rows = []
+    for item in mappings:
+        index = item["boneIndex"]
+        actual = str(slots.get(index) or "").strip()
+        rows.append({
+            "boneIndex": index, "currentBonePath": actual, "expectedCurrentBonePath": item["expectedCurrentBonePath"],
+            "targetBonePath": item["targetBonePath"], "slot": {"index": index, "gameObjectPath": actual},
+        })
     readback = {
         "gameObjectPath": game_object_path,
         "componentIndex": component_index,
         "component": {key: component[key] for key in ("type", "componentIndex", "globalObjectId") if key in component},
         "meshName": expected_mesh,
-        "boneIndex": bone_index,
-        "currentBonePath": actual_path,
-        "expectedCurrentBonePath": expected_old,
-        "targetBonePath": expected_target,
-        "slot": {"index": bone_index, "gameObjectPath": actual_path},
+        **({"items": rows} if "items" in receipt else rows[0]),
         "usage": {
             key: usage[key]
             for key in ("usedBoneCount", "allUsedBonesResolved")
@@ -164,9 +160,8 @@ def probe_remap_recovery_readback(
     }
     if target_scene:
         readback["sceneIdentity"] = dict(target_scene)
-    normalized_actual = _norm_path(actual_path)
-    if normalized_actual == _norm_path(expected_target):
+    if all(_norm_path(row["currentBonePath"]) == _norm_path(row["targetBonePath"]) for row in rows):
         return {"status": "done", "needsUserAttention": False, "readback": readback}
-    if normalized_actual == _norm_path(expected_old):
+    if all(_norm_path(row["currentBonePath"]) == _norm_path(row["expectedCurrentBonePath"]) for row in rows):
         return {"status": "not_executed", "needsUserAttention": False, "readback": readback}
     return _unresolved("Remap slot is neither the approved old nor target bone path.", readback=readback)

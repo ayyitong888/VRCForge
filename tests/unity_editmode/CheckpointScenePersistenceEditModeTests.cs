@@ -20,6 +20,29 @@ namespace VRCForge.Tests.EditMode
         private string stem;
         private bool setupDirectoryExisted;
 
+        private static class ExternalSaveProcessor
+        {
+            private static string[] OnWillSaveAssets(string[] paths) => paths;
+        }
+
+        [Test]
+        public void SaveScopeDistinguishesOwnedAndExternalSaveCallbacks()
+        {
+            Assert.IsFalse(NewSceneSaveAssets.HasExternalSaveCallbacks(new[] { typeof(NewSceneSaveAssets) }));
+            Assert.IsTrue(NewSceneSaveAssets.HasExternalSaveCallbacks(
+                new[] { typeof(NewSceneSaveAssets), typeof(ExternalSaveProcessor) }));
+        }
+
+        [Test]
+        public void ExactScopeIncludesPackageAndProjectSettingsFilesWithoutMetadata()
+        {
+            var paths = CheckpointPrepareTool.ExactFileScope(
+                new JArray("Packages/manifest.json", "ProjectSettings/ProjectSettings.asset"));
+            Assert.AreEqual(2, paths.Count);
+            Assert.Throws<InvalidOperationException>(() => CheckpointPrepareTool.ExactFileScope(
+                new JArray("Packages/../Library/secret")));
+        }
+
         [SetUp]
         public void SetUp()
         {

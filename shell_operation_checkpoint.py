@@ -17,7 +17,9 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PureWindowsPath
 from typing import Any, BinaryIO
 
-from backend.approval.checkpoint_timing import collect_shell_after_state, ms, read_and_hash_file_timed
+from backend.approval.checkpoint_timing import (
+    SHELL_STAT_BEFORE, collect_shell_after_state, ms, read_and_hash_file_timed, read_shell_stat_before,
+)
 from backend.skills.catalog import _path_is_link_like
 from atomic_file_replace import replace_with_retry
 
@@ -27,7 +29,6 @@ _EXCLUDED_KEYS = {name.casefold() for name in SHELL_EXCLUDED_ROOTS}
 _MANIFEST = "manifest.json"
 _DIRECTORIES = "directories.json"
 _STEP_BEFORE = "step-before.json"
-_STAT_BEFORE = "stat-before.json"
 GIT_INDEX_MEMBER = "git-index-before"
 _INTENT_TO_ADD = b" intent-to-add"
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
@@ -133,7 +134,7 @@ def write_shell_baseline(
             references[name] = checkpoint_id
         archive.writestr(_MANIFEST, json.dumps(files, ensure_ascii=False, separators=(",", ":")))
         archive.writestr(_DIRECTORIES, json.dumps(directories, ensure_ascii=False, separators=(",", ":")))
-        archive.writestr(_STAT_BEFORE, json.dumps(stat_before, ensure_ascii=False, separators=(",", ":")))
+        archive.writestr(SHELL_STAT_BEFORE, json.dumps(stat_before, ensure_ascii=False, separators=(",", ":")))
         if step_before:
             archive.writestr(_STEP_BEFORE, json.dumps(step_before, ensure_ascii=False, separators=(",", ":")))
         if git_index is not None:
@@ -158,26 +159,13 @@ def read_shell_baseline(
     expected = {_MANIFEST, _DIRECTORIES, *("before/" + name for name in files if name not in references)}
     if _STEP_BEFORE in names:
         expected.add(_STEP_BEFORE)
-    if _STAT_BEFORE in names:
-        expected.add(_STAT_BEFORE)
+    if SHELL_STAT_BEFORE in names:
+        expected.add(SHELL_STAT_BEFORE)
     if GIT_INDEX_MEMBER in names:
         expected.add(GIT_INDEX_MEMBER)
     if len(names) != len(expected) or set(names) != expected:
         raise ValueError("Shell checkpoint manifest and archive contents differ.")
     return files
-
-
-def _load_stat_before(archive: zipfile.ZipFile, before: Mapping[str, str]) -> dict[str, tuple[int, int, int, int]]:
-    if _STAT_BEFORE not in archive.NameToInfo:
-        return {}
-    raw = json.loads(archive.read(_STAT_BEFORE))
-    if not isinstance(raw, dict) or any(
-        name not in before or not isinstance(row, list) or len(row) != 4
-        or any(type(value) is not int for value in row)
-        for name, row in raw.items()
-    ):
-        raise ValueError("Shell checkpoint contains an invalid file stat manifest.")
-    return {name: (row[0], row[1], row[2], row[3]) for name, row in raw.items()}
 
 
 def _asset_group(name: str) -> str:
@@ -211,7 +199,7 @@ def shell_file_changes(
         baseline_state if baseline_state is not None
         else load_shell_baseline_state(archive, extra_excluded, references)
     )
-    stat_before = _load_stat_before(archive, before)
+    stat_before = read_shell_stat_before(archive, before)
     after_directories, after = collect_shell_after_state(
         _entries(project, extra_excluded),
         before,
@@ -279,7 +267,10 @@ def shell_directory_path(project: Path, name: str, extra_excluded: str) -> tuple
     return target, True
 
 
-def plan_shell_restore(project: Path, changes: dict, extra_excluded: str) -> tuple[dict, dict, list[str], list[dict[str, str]]]:
+def plan_shell_restore(
+    project: Path, changes: dict, extra_excluded: str, baseline: dict[str, str], step: dict[str, str | None],
+    stats: dict[str, tuple[int, int, int, int]],
+) -> tuple[dict, dict, list[str], list[dict[str, str]]]:
     by_asset: dict[str, list[tuple[str, dict]]] = {}
     for name, row in changes.items():
         if (not shell_checkpoint_path(name, extra_excluded) or not isinstance(row, dict)
@@ -287,6 +278,13 @@ def plan_shell_restore(project: Path, changes: dict, extra_excluded: str) -> tup
                 or not _HASH_RE.fullmatch(value)) for value in row.values())):
             raise ValueError("Shell checkpoint contains an invalid changed-file record.")
         by_asset.setdefault(os.path.normcase(_asset_group(name)), []).append((name, row))
+    # Stat equality at settle is a performance hint. Compare every archived
+    # file by content at restore, without claiming files created afterwards.
+    for name, digest in baseline.items():
+        if name not in changes:
+            by_asset.setdefault(os.path.normcase(_asset_group(name)), []).append(
+                (name, {"before": digest, "after": step.get(name, digest)})
+            )
     # An exact, uniquely moved .meta identifies both ends of the same asset.
     # Undoing only one end could duplicate the GUID if the other end drifted.
     removed_meta: dict[str, list[str]] = {}
@@ -313,10 +311,19 @@ def plan_shell_restore(project: Path, changes: dict, extra_excluded: str) -> tup
             try:
                 target, current = shell_current_file(project, name)
                 observed[name] = current
-                if current == row["before"]:
+                if name not in changes:
+                    # In a shared transaction the step can start later than the
+                    # original archive. Do not undo an untouched earlier step.
+                    if current not in (row["before"], row["after"]):
+                        chosen[name] = (target, row["before"], current)
+                elif current == row["before"]:
                     if row["before"] != row["after"]:
                         already.append(name)
-                elif current == row["after"]:
+                elif current == row["after"] or (
+                    # An unchanged companion can also hide a same-stat edit.
+                    # A changed stat on that guard is a later edit: preserve it.
+                    row["before"] == row["after"] and current is not None and stats.get(name) == _file_stat_key(target)
+                ):
                     chosen[name] = (target, row["before"], current)
                 else:
                     failed[name] = "current_content_changed"

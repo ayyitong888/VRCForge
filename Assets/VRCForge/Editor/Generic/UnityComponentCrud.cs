@@ -2054,7 +2054,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_remap_skinned_mesh_bone",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "Replace one explicitly weighted SkinnedMeshRenderer bone slot with an exact target Transform; preserves mesh, bindposes, and rootBone.")]
+        Summary = "Replace weighted slots of one SkinnedMeshRenderer with exact target Transforms in one Undo; preserves mesh, bindposes, and rootBone.")]
     public static class RemapSkinnedMeshBoneTool
     {
         public const string ToolName = "vrc_remap_skinned_mesh_bone";
@@ -2063,33 +2063,27 @@ namespace VRCForge.Editor
         {
             [VRCForgeInput("Full hierarchy path of the GameObject with the SkinnedMeshRenderer.", IsRequired = true)] public string gameObjectPath { get; set; } = "";
             [VRCForgeInput("Renderer component index (default 0).", IsRequired = false)] public int? componentIndex { get; set; } = 0;
-            [VRCForgeInput("Exact zero-based renderer bones[] index to replace.", IsRequired = true)] public int? boneIndex { get; set; }
+            [VRCForgeInput("Exact zero-based renderer bones[] index to replace.", IsRequired = false)] public int? boneIndex { get; set; }
             [VRCForgeInput("Exact sharedMesh.name expected on the renderer before replacement.", IsRequired = true)] public string expectedMeshName { get; set; } = "";
-            [VRCForgeInput("Exact current bone hierarchy path required before replacement.", IsRequired = true)] public string expectedCurrentBonePath { get; set; } = "";
-            [VRCForgeInput("Exact target Transform hierarchy path.", IsRequired = true)] public string targetBonePath { get; set; } = "";
+            [VRCForgeInput("Exact current bone hierarchy path required before replacement.", IsRequired = false)] public string expectedCurrentBonePath { get; set; } = "";
+            [VRCForgeInput("Exact target Transform hierarchy path.", IsRequired = false)] public string targetBonePath { get; set; } = "";
+            [VRCForgeInput("Array of exact boneIndex, expectedCurrentBonePath and targetBonePath mappings, instead of a single slot.", IsRequired = false)]
+            public JArray items { get; set; }
             [VRCForgeInput("Only validate and return the planned replacement.", IsRequired = false)] public bool? preview { get; set; } = false;
         }
 
-        private static bool HasPositiveWeightAt(Mesh mesh, int boneIndex)
+        private static HashSet<int> WeightedSlots(Mesh mesh)
         {
-            var bonesPerVertex = mesh.GetBonesPerVertex();
+            var slots = new HashSet<int>();
             var weights = mesh.GetAllBoneWeights();
             try
             {
-                var cursor = 0;
-                for (var vertex = 0; vertex < bonesPerVertex.Length; vertex++)
-                {
-                    for (var influence = 0; influence < bonesPerVertex[vertex]; influence++)
-                    {
-                        var weight = weights[cursor++];
-                        if (weight.boneIndex == boneIndex && weight.weight > 0f) return true;
-                    }
-                }
-                return false;
+                foreach (var weight in weights)
+                    if (weight.weight > 0f) slots.Add(weight.boneIndex);
+                return slots;
             }
             finally
             {
-                if (bonesPerVertex.IsCreated) bonesPerVertex.Dispose();
                 if (weights.IsCreated) weights.Dispose();
             }
         }
@@ -2168,21 +2162,20 @@ namespace VRCForge.Editor
             var failureStage = "validation";
             var rendererPath = string.Empty;
             SkinnedMeshRenderer renderer = null;
-            Transform oldBone = null;
-            Transform targetBone = null;
+            Transform[] bones = null;
             Matrix4x4[] originalBindposes = null;
             Transform originalRootBone = null;
             Mesh originalMesh = null;
             try
             {
                 rendererPath = ComponentCrudCore.NormalizePath(p.gameObjectPath);
-                if (string.IsNullOrWhiteSpace(rendererPath) || string.IsNullOrWhiteSpace(p.expectedMeshName) || string.IsNullOrWhiteSpace(p.expectedCurrentBonePath) || string.IsNullOrWhiteSpace(p.targetBonePath))
-                {
-                    return VRCForgeToolResult.RejectedBeforeMutation("skinned_bone_remap_argument_missing", "gameObjectPath, expectedMeshName, expectedCurrentBonePath, and targetBonePath are required.", "unity_editor_tool", "validation");
-                }
-                var index = p.boneIndex ?? -1;
+                if (string.IsNullOrWhiteSpace(rendererPath) || string.IsNullOrWhiteSpace(p.expectedMeshName))
+                    throw new InvalidOperationException("gameObjectPath and expectedMeshName are required.");
                 var componentIndex = p.componentIndex ?? 0;
-                if (index < 0 || componentIndex < 0) return VRCForgeToolResult.RejectedBeforeMutation("skinned_bone_remap_index_invalid", "boneIndex and componentIndex must be non-negative.", "unity_editor_tool", "validation");
+                if (componentIndex < 0) throw new InvalidOperationException("componentIndex must be non-negative.");
+                if (p.items != null && (p.items.Count == 0 || p.boneIndex.HasValue ||
+                    !string.IsNullOrEmpty(p.expectedCurrentBonePath) || !string.IsNullOrEmpty(p.targetBonePath)))
+                    throw new InvalidOperationException("Supply a single mapping or a non-empty items array, not both.");
                 var go = ComponentCrudCore.ResolveGameObject(rendererPath);
                 if (!string.Equals(ComponentCrudCore.GetHierarchyPath(go.transform), rendererPath, StringComparison.Ordinal))
                 {
@@ -2196,44 +2189,51 @@ namespace VRCForge.Editor
                 {
                     throw new InvalidOperationException($"expectedMeshName did not match the live sharedMesh.name ('{mesh.name}').");
                 }
-                var bones = renderer.bones ?? Array.Empty<Transform>();
-                var bindposes = mesh.bindposes ?? Array.Empty<Matrix4x4>();
-                if (index >= bones.Length) throw new InvalidOperationException($"boneIndex {index} is outside renderer bones[] length {bones.Length}.");
-                if (index >= bindposes.Length) throw new InvalidOperationException($"boneIndex {index} has no corresponding bindpose.");
-                if (!HasPositiveWeightAt(mesh, index)) throw new InvalidOperationException($"boneIndex {index} has no positive mesh weight; refusing an unused-slot remap.");
-                oldBone = bones[index];
-                var expectedPath = ComponentCrudCore.NormalizePath(p.expectedCurrentBonePath);
-                if (oldBone == null || !string.Equals(ComponentCrudCore.GetHierarchyPath(oldBone), expectedPath, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException($"expectedCurrentBonePath did not match the live bone at index {index}.");
-                }
-                var targetPath = ComponentCrudCore.NormalizePath(p.targetBonePath);
-                targetBone = ComponentCrudCore.ResolveGameObject(targetPath).transform;
-                if (!string.Equals(ComponentCrudCore.GetHierarchyPath(targetBone), targetPath, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException("targetBonePath must be the exact full hierarchy path; leaf-name fallback is not allowed.");
-                }
-                if (targetBone.gameObject.scene != go.scene)
-                {
-                    throw new InvalidOperationException("targetBonePath must resolve inside the renderer's loaded scene.");
-                }
-                if (targetBone == null || targetBone == oldBone) throw new InvalidOperationException("targetBonePath must resolve to a different Transform.");
+                bones = renderer.bones ?? Array.Empty<Transform>();
                 beforeScene = ComponentCrudCore.ResolveSavedSceneFor(go);
-                originalBindposes = bindposes.ToArray();
+                originalBindposes = mesh.bindposes;
                 originalRootBone = renderer.rootBone;
                 originalMesh = mesh;
-                if (p.preview ?? false)
+                var weighted = WeightedSlots(mesh);
+                var replacement = bones.ToArray();
+                var planned = new JArray();
+                var indices = new HashSet<int>();
+                var rows = p.items ?? new JArray(new JObject {
+                    ["boneIndex"] = p.boneIndex, ["expectedCurrentBonePath"] = p.expectedCurrentBonePath,
+                    ["targetBonePath"] = p.targetBonePath });
+                foreach (var row in rows)
                 {
-                    return VRCForgeToolResult.Completed("Preview: validated one positively weighted SkinnedMeshRenderer bone remap.", new
-                    {
-                        action = "remap_skinned_mesh_bone", preview = true, gameObjectPath = rendererPath, componentIndex,
-                        boneIndex = index, expectedMeshName = p.expectedMeshName.Trim(), expectedCurrentBonePath = expectedPath, targetBonePath = ComponentCrudCore.GetHierarchyPath(targetBone),
-                        meshName = mesh.name, bindposeCount = bindposes.Length, rendererBoneCount = bones.Length,
-                        currentSkinningMetrics = SkinningMetrics(renderer, oldBone, bindposes[index]),
-                        targetSkinningMetrics = SkinningMetrics(renderer, targetBone, bindposes[index]),
-                        preservesMesh = true, preservesBindposes = true, preservesRootBone = true
-                    });
+                    if (!(row is JObject item) || item["boneIndex"]?.Type != JTokenType.Integer ||
+                        item["expectedCurrentBonePath"]?.Type != JTokenType.String || item["targetBonePath"]?.Type != JTokenType.String)
+                        throw new InvalidOperationException("Each mapping requires an integer boneIndex and both exact paths.");
+                    var index = (int)item["boneIndex"];
+                    if (index < 0 || index >= bones.Length || index >= originalBindposes.Length || !indices.Add(index))
+                        throw new InvalidOperationException($"boneIndex {index} is duplicated or lacks a renderer slot or bindpose.");
+                    if (!weighted.Contains(index)) throw new InvalidOperationException($"boneIndex {index} has no positive mesh weight.");
+                    var oldBone = bones[index];
+                    var expectedPath = ComponentCrudCore.NormalizePath((string)item["expectedCurrentBonePath"]);
+                    if (oldBone == null || ComponentCrudCore.GetHierarchyPath(oldBone) != expectedPath)
+                        throw new InvalidOperationException($"expectedCurrentBonePath did not match the live bone at index {index}.");
+                    var targetPath = ComponentCrudCore.NormalizePath((string)item["targetBonePath"]);
+                    var targetBone = SceneObjectCopyCore.ResolveUniqueGameObject(beforeScene.Scene, targetPath, "target bone").transform;
+                    if (targetBone == oldBone || ComponentCrudCore.GetHierarchyPath(targetBone) != targetPath)
+                        throw new InvalidOperationException($"targetBonePath at {index} must identify a different exact Transform.");
+                    replacement[index] = targetBone;
+                    planned.Add(JObject.FromObject(new {
+                        boneIndex = index, expectedCurrentBonePath = expectedPath, targetBonePath = targetPath,
+                        currentSkinningMetrics = SkinningMetrics(renderer, oldBone, originalBindposes[index]),
+                        targetSkinningMetrics = SkinningMetrics(renderer, targetBone, originalBindposes[index])
+                    }));
                 }
+                var payload = JObject.FromObject(new {
+                    action = "remap_skinned_mesh_bone", preview = p.preview ?? false, gameObjectPath = rendererPath, componentIndex,
+                    expectedMeshName = mesh.name, meshName = mesh.name, bindposeCount = originalBindposes.Length,
+                    rendererBoneCount = bones.Length, preservesMesh = true, preservesBindposes = true, preservesRootBone = true
+                });
+                if (p.items == null) payload.Merge(planned[0]);
+                else payload["items"] = planned;
+                if (p.preview ?? false)
+                    return VRCForgeToolResult.Completed($"Preview: validated {planned.Count} weighted bone slots.", payload);
 
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
@@ -2241,8 +2241,6 @@ namespace VRCForge.Editor
                 Undo.RecordObject(renderer, "Remap SkinnedMeshRenderer bone");
                 mutationStarted = true;
                 failureStage = "unity_mutation";
-                var replacement = bones.ToArray();
-                replacement[index] = targetBone;
                 renderer.bones = replacement;
                 mutationApplied = true;
                 EditorUtility.SetDirty(renderer);
@@ -2252,32 +2250,24 @@ namespace VRCForge.Editor
                 var readbackObject = SceneObjectCopyCore.ResolveUniqueGameObject(afterScene.Scene, rendererPath, "skinned mesh bone remap target");
                 var readbackRenderer = ComponentCrudCore.ResolveComponent(readbackObject, typeof(SkinnedMeshRenderer), componentIndex) as SkinnedMeshRenderer;
                 var readbackBones = readbackRenderer.bones ?? Array.Empty<Transform>();
-                if (readbackBones.Length != bones.Length
-                    || ObjectId(readbackBones[index]) != ObjectId(targetBone)
+                if (!readbackBones.SequenceEqual(replacement)
                     || ObjectId(readbackRenderer.rootBone) != ObjectId(originalRootBone)
                     || ObjectId(readbackRenderer.sharedMesh) != ObjectId(originalMesh)
                     || !MatricesExactlyEqual(readbackRenderer.sharedMesh.bindposes, originalBindposes))
                 {
                     throw new InvalidOperationException("The remapped bone did not pass exact in-memory readback or an invariant changed.");
                 }
+                Undo.FlushUndoRecordObjects();
                 Undo.CollapseUndoOperations(undoGroup);
-                var journalEntryId = SceneMutationJournal.RecordSkinnedMeshBone(
-                    ToolName,
-                    "Remap SkinnedMeshRenderer Bone",
-                    afterScene.Scene,
-                    readbackRenderer,
-                    index,
-                    oldBone,
-                    readbackBones[index]);
-                return VRCForgeToolResult.Completed($"Remapped one positively weighted SkinnedMeshRenderer bone slot（{SceneObjectCopyCore.SceneNotSavedNotice}）.", new
-                {
-                    action = "remap_skinned_mesh_bone", preview = false, changed = true, gameObjectPath = rendererPath, componentIndex,
-                     boneIndex = index, expectedMeshName = p.expectedMeshName.Trim(), expectedCurrentBonePath = expectedPath, targetBonePath = ComponentCrudCore.GetHierarchyPath(targetBone),
-                     meshName = originalMesh.name, bindposeCount = originalBindposes.Length, rendererBoneCount = readbackBones.Length,
-                     currentSkinningMetrics = SkinningMetrics(renderer, oldBone, originalBindposes[index]),
-                     targetSkinningMetrics = SkinningMetrics(readbackRenderer, readbackBones[index], originalBindposes[index]),
-                     preservesMesh = true, preservesBindposes = true, preservesRootBone = true, scenePath = afterScene.Path,
-                     sceneMutationJournalId = journalEntryId, coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
+                var journalEntryId = SceneMutationJournal.RecordSkinnedMeshBones(
+                    ToolName, "Remap SkinnedMeshRenderer Bones", afterScene.Scene, readbackRenderer, bones, readbackBones);
+                var readback = new JObject { ["persisted"] = false, ["inMemory"] = true, ["gameObjectPath"] = rendererPath };
+                if (p.items == null) readback["targetBonePath"] = planned[0]["targetBonePath"];
+                else readback["items"] = new JArray(indices.Select(i => new JObject {
+                    ["boneIndex"] = i, ["targetBonePath"] = ComponentCrudCore.GetHierarchyPath(readbackBones[i]) }));
+                payload.Merge(JObject.FromObject(new {
+                    changed = true, scenePath = afterScene.Path, sceneMutationJournalId = journalEntryId,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     sceneSaved = false, saved = false, sceneDirty = afterScene.Scene.isDirty,
                     inMemoryReadback = true, readbackVerified = true, persistedReadback = false,
                     verified = true, mutationStarted = true, committed = true, commitState = "committed",
@@ -2285,8 +2275,9 @@ namespace VRCForge.Editor
                     checkpointRecoveryRequired = false,
                     sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
                     note = SceneObjectCopyCore.SceneNotSavedNotice,
-                    readback = new { persisted = false, inMemory = true, gameObjectPath = rendererPath, targetBonePath = ComponentCrudCore.GetHierarchyPath(targetBone) }
-                });
+                    readback
+                }));
+                return VRCForgeToolResult.Completed($"Remapped {planned.Count} weighted bone slots ({SceneObjectCopyCore.SceneNotSavedNotice}).", payload);
             }
             catch (Exception ex)
             {
@@ -2298,8 +2289,7 @@ namespace VRCForge.Editor
                         {
                             var restored = ComponentCrudCore.ResolveComponent(restoredObject, typeof(SkinnedMeshRenderer), p.componentIndex ?? 0) as SkinnedMeshRenderer;
                             var restoredBones = restored.bones ?? Array.Empty<Transform>();
-                            return restoredBones.Length > (p.boneIndex ?? -1)
-                                && ObjectId(restoredBones[p.boneIndex ?? -1]) == ObjectId(oldBone)
+                            return restoredBones.SequenceEqual(bones)
                                 && ObjectId(restored.rootBone) == ObjectId(originalRootBone)
                                 && ObjectId(restored.sharedMesh) == ObjectId(originalMesh)
                                 && MatricesExactlyEqual(restored.sharedMesh.bindposes, originalBindposes);

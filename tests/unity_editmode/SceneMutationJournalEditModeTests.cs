@@ -45,7 +45,7 @@ namespace VRCForge.Tests.EditMode
             }
             var info = (JObject)server.GetMethod("CoreInfoResult", flags).Invoke(null, null);
             Assert.That((string)info["coreIdentity"], Is.EqualTo("vrcforge.unity-core"));
-            Assert.That((string)info["toolContractVersion"], Is.EqualTo("205"));
+            Assert.That((string)info["toolContractVersion"], Is.EqualTo("206"));
             Assert.That((int)info["toolCount"], Is.EqualTo(rows.Count));
             Assert.That(rows.Any(row => (string)row["name"] == "section10_external_command"), Is.False);
         }
@@ -92,6 +92,56 @@ namespace VRCForge.Tests.EditMode
                 File.Delete(meta);
             }
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+        }
+
+        [Test]
+        public void WeightedChainValidatesAllSlotsAndRestoresInOneUndoOrJournalEntry()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var root = new GameObject("Body");
+            var renderer = root.AddComponent<SkinnedMeshRenderer>();
+            Transform[] Chain(string name)
+            {
+                var parent = new GameObject(name).transform;
+                parent.SetParent(root.transform);
+                var child = new GameObject("Tip").transform;
+                child.SetParent(parent);
+                return new[] { parent, child };
+            }
+            var old = Chain("Old");
+            var target = Chain("New");
+            var mesh = new Mesh {
+                name = "BodyMesh", vertices = new[] { Vector3.zero, Vector3.up },
+                bindposes = new[] { Matrix4x4.identity, Matrix4x4.identity },
+                boneWeights = new[] { new BoneWeight { boneIndex0 = 0, weight0 = 1f },
+                                      new BoneWeight { boneIndex0 = 1, weight0 = 1f } }
+            };
+            AssetDatabase.CreateAsset(mesh, _tempAssetDir + "/BodyMesh.asset");
+            renderer.sharedMesh = mesh;
+            renderer.bones = old;
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, _tempAssetDir + "/Chain.unity"));
+            var args = JObject.FromObject(new {
+                gameObjectPath = "Body", componentIndex = 0, expectedMeshName = "BodyMesh", preview = false,
+                items = new[] {
+                    new { boneIndex = 0, expectedCurrentBonePath = "Body/Old", targetBonePath = "Body/New" },
+                    new { boneIndex = 1, expectedCurrentBonePath = "Body/Stale", targetBonePath = "Body/New/Tip" }
+                }
+            });
+            Assert.IsFalse(((VRCForgeToolResult)RemapSkinnedMeshBoneTool.HandleCommand(args)).IsSuccessful);
+            CollectionAssert.AreEqual(old, renderer.bones);
+            args["items"][1]["expectedCurrentBonePath"] = "Body/Old/Tip";
+            args["preview"] = true;
+            CallSuccess(RemapSkinnedMeshBoneTool.HandleCommand, args);
+            CollectionAssert.AreEqual(old, renderer.bones);
+            args["preview"] = false;
+            CallSuccess(RemapSkinnedMeshBoneTool.HandleCommand, args);
+            CollectionAssert.AreEqual(target, renderer.bones);
+            Undo.PerformUndo();
+            CollectionAssert.AreEqual(old, renderer.bones);
+            var applied = CallSuccess(RemapSkinnedMeshBoneTool.HandleCommand, args);
+            CollectionAssert.AreEqual(target, renderer.bones);
+            Rollback(applied.Value<string>("sceneMutationJournalId"));
+            CollectionAssert.AreEqual(old, renderer.bones);
         }
 
         private static JObject CallSuccess(Func<JObject, object> handler, JObject args)
@@ -941,8 +991,8 @@ namespace VRCForge.Tests.EditMode
             StringAssert.Contains("快照已丢失", fail.Value<string>("message"));
         }
 
-        [Test]
-        public void ReadsWhileUnityIsCompiling_OvertakeQueuedWrite_ThenWriteCompletes()
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator ReadsWhileUnityIsCompiling_OvertakeQueuedWrite_ThenWriteCompletes()
         {
             var projectId = VRCForgeMcpCoreServer.CurrentProjectId;
             VRCForgeMcpCoreServer.Stop();
@@ -1044,10 +1094,16 @@ namespace VRCForge.Tests.EditMode
                 Assert.AreEqual(1, VRCForgeMcpCoreServer.PendingInvocationCountForTesting);
                 Assert.AreEqual(1f, light.intensity, 1e-4f);
 
-                // Compilation ends: next drain completes the write cleanly
+                // Release the simulated compile gate without blocking real editor updates.
                 VRCForgeMcpCoreServer.SimulateIsCompilingForTesting = false;
-                VRCForgeMcpCoreServer.DrainForTesting();
-                Assert.IsTrue(writeTask.Wait(TimeSpan.FromSeconds(5)), "Write should complete once compilation finishes");
+                // A real compilation or an active write can defer a drain. Let the editor advance.
+                var deadline = EditorApplication.timeSinceStartup + 5;
+                while (!writeTask.IsCompleted && EditorApplication.timeSinceStartup < deadline)
+                {
+                    VRCForgeMcpCoreServer.DrainForTesting();
+                    if (!writeTask.IsCompleted) yield return null;
+                }
+                Assert.IsTrue(writeTask.IsCompleted, "Write should complete once compilation finishes");
                 var resp = writeTask.Result;
                 Assert.IsFalse(resp["result"].Value<bool>("isError"), $"Unexpected error: {resp}");
                 Assert.AreEqual(9.5f, light.intensity, 1e-4f);
@@ -1060,8 +1116,8 @@ namespace VRCForge.Tests.EditMode
             }
         }
 
-        [Test]
-        public void ApprovedExecution_ExecutesCjkFloatAndNestedArrayPayloads_WithoutHashOrExpiry()
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator ApprovedExecution_ExecutesCjkFloatAndNestedArrayPayloads_WithoutHashOrExpiry()
         {
             VRCForgeMcpCoreServer.Stop();
             VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
@@ -1147,8 +1203,14 @@ namespace VRCForge.Tests.EditMode
                 Assert.IsTrue(
                     SpinWait.SpinUntil(() => VRCForgeMcpCoreServer.PendingInvocationCountForTesting > 0, TimeSpan.FromSeconds(5)),
                     "Write request should enter the write queue");
-                VRCForgeMcpCoreServer.DrainForTesting();
-                Assert.IsTrue(writeTask.Wait(TimeSpan.FromSeconds(5)), "Write should execute on main thread");
+                // A real compilation or an active write can defer a drain. Let the editor advance.
+                var deadline = EditorApplication.timeSinceStartup + 5;
+                while (!writeTask.IsCompleted && EditorApplication.timeSinceStartup < deadline)
+                {
+                    VRCForgeMcpCoreServer.DrainForTesting();
+                    if (!writeTask.IsCompleted) yield return null;
+                }
+                Assert.IsTrue(writeTask.IsCompleted, "Write should execute on main thread");
                 var resp = writeTask.Result;
                 Assert.IsFalse(resp["result"].Value<bool>("isError"), $"Unexpected error: {resp}");
                 Assert.AreEqual(0.125f, light.intensity, 1e-5f);

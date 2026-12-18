@@ -2548,8 +2548,10 @@ class AgentTaskLoop:
         if _status(action.get("status")) != "completed":
             return False
         if action.get("kind") == "write":
-            outcome_status = _status((action.get("outcome") or {}).get("status"))
-            return outcome_status in {"done", "ok", ""}
+            outcome = action.get("outcome") or {}
+            if action.get("tool") == menu_receipts.TOOL and outcome.get("resultVerification") == "pending":
+                return False
+            return _status(outcome.get("status")) in {"done", "ok", ""}
         return True
 
     def _requirement_matched(self, requirement: Mapping[str, Any], *, actions=None) -> bool:

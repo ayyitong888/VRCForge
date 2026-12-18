@@ -47,11 +47,6 @@ namespace VRCForge.Editor
         internal static HashSet<string> ExactFileScope(JToken token, bool allowEmpty = false)        {
             if (token == null) return null;
             if (!(token is JArray rows) || (!allowEmpty && rows.Count == 0)) throw new InvalidOperationException("Exact checkpoint file scope is empty.");
-            var packageRoots = new HashSet<string>(rows.OfType<JValue>()
-                .Where(row => row.Type == JTokenType.String).Select(row => (string)row)
-                .Where(path => System.Text.RegularExpressions.Regex.IsMatch(path,
-                    @"^Packages/(?![^/]*\.json/)[a-z0-9][a-z0-9._-]*/package\.json$"))
-                .Select(path => path.Substring(0, path.LastIndexOf('/'))), StringComparer.Ordinal);
             var paths = new HashSet<string>(StringComparer.Ordinal);
             foreach (var row in rows)
             {
@@ -59,7 +54,8 @@ namespace VRCForge.Editor
                 if (string.IsNullOrEmpty(path) || path.Contains("\\") || path.Contains(":")
                     || path.Split('/').Any(part => part == ".." || part == "." || part.Length == 0)
                     || (!path.StartsWith("Assets/", StringComparison.Ordinal)
-                        && !packageRoots.Any(root => path.StartsWith(root + "/", StringComparison.Ordinal))))
+                        && !path.StartsWith("Packages/", StringComparison.Ordinal)
+                        && !path.StartsWith("ProjectSettings/", StringComparison.Ordinal)))
                     throw new InvalidOperationException($"Invalid exact checkpoint file scope: {path}.");
                 paths.Add(path.EndsWith(".meta", StringComparison.Ordinal) ? path.Substring(0, path.Length - 5) : path);
             }

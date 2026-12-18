@@ -34,6 +34,26 @@ ADJUSTMENT_CHECKPOINT_TARGETS = {
 }
 
 
+def checkpoint_file_path(name: str) -> bool:
+    return (isinstance(name, str) and name.partition("/")[0] in UNITY_PROJECT_CHECKPOINT_SCOPE
+            and "/" in name and "\\" not in name and ":" not in name
+            and all(part not in ("", ".", "..") for part in name.split("/")))
+
+
+def checkpoint_file_members(root: Path, name: str, *, exact: bool = False) -> tuple[str, ...]:
+    if not checkpoint_file_path(name):
+        return ()
+    target = root / name
+    meta = root / (name + ".meta")
+    if not target.is_file() or target.resolve() != target:
+        return ()
+    if exact:
+        return (name,)
+    if not name.endswith(".meta") and os.path.lexists(meta):
+        return (name, name + ".meta") if meta.is_file() and meta.resolve() == meta else ()
+    return () if name.startswith("Assets/") else (name,)
+
+
 def checkpoint_failure_result(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
     """Keep the preparer's actual rejection visible at either execution boundary."""
     source = checkpoint.get("unityPrepare")

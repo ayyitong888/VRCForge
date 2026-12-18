@@ -1,4 +1,4 @@
-"""Exact checkpoint scope derivation for vrcforge_scene_save with fail-closed fallback."""
+"""Derive an exact checkpoint for scene saves with a full-project fallback."""
 from __future__ import annotations
 
 import os
@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import scene_asset_save
+import scene_asset_save_current
 from backend.common.values import ensure_dict
 from backend.unity.footprint import validate_asset_footprint
 from execution_target import is_lexical_path_within
@@ -32,7 +34,7 @@ def _is_link_like(path: Path) -> bool:
 
 
 def _canonical_assets_path(value: Any, *, require_unity_scene: bool = False) -> str | None:
-    if not isinstance(value, str) or not value.startswith("Assets/") or "\\" in value:
+    if not isinstance(value, str) or not value.startswith("Assets/" if require_unity_scene else ("Assets/", "Packages/")) or "\\" in value:
         return None
     if value.endswith(".meta"):
         return None
@@ -84,7 +86,6 @@ def _fallback(project_root: Path, reason: str) -> dict[str, Any]:
     return {
         "ok": True,
         "projectPath": str(project_root),
-        "toolName": "vrc_scene_save",
         "mode": "approved_checkpoint_scope",
         "archiveScopeReason": f"full_project_scene_save_fallback:{reason}",
     }
@@ -96,9 +97,28 @@ def prepare_scene_save_checkpoint(
     preview: Any,
 ) -> dict[str, Any]:
     """Derive exact file/footprint scope for vrcforge_scene_save or fall back safely."""
+    tool = arguments.get("toolName") or arguments.get("tool_name") or "vrc_scene_save"
+    result = _prepare_scope(project_root, arguments, preview, tool)
+    result["toolName"] = tool
+    return result
+
+
+def _prepare_scope(project_root: Path, arguments: Mapping[str, Any], preview: Any, tool: str) -> dict[str, Any]:
     if not isinstance(preview, Mapping):
         return _fallback(project_root, "missing_approval_preview")
-    if preview.get("schema") != "vrcforge.scene_save_approval.v1" or preview.get("requiresExplicitUserApproval") is not True:
+    nested = ensure_dict(arguments.get("arguments"))
+    scene_path = nested.get("scenePath")
+    if tool == scene_asset_save.TOOL_NAME:
+        schema, operation, action = scene_asset_save.APPROVAL_SCHEMA, scene_asset_save.OPERATION, "save_as"
+        destination = scene_path
+    elif tool == scene_asset_save_current.TOOL_NAME:
+        schema, operation, action = scene_asset_save_current.APPROVAL_SCHEMA, scene_asset_save_current.OPERATION, "save"
+        destination = None
+    else:
+        action = str(nested.get("action") or "").strip().lower()
+        schema, operation = "vrcforge.scene_save_approval.v1", f"scene_save_{action}"
+        destination = nested.get("destinationScenePath")
+    if preview.get("schema") != schema or preview.get("requiresExplicitUserApproval") is not True:
         return _fallback(project_root, "invalid_approval_preview")
     try:
         if Path(str(preview.get("projectPath") or "")).resolve() != project_root.resolve():
@@ -114,9 +134,9 @@ def prepare_scene_save_checkpoint(
     ):
         return _fallback(project_root, "uncertain_save_callbacks")
 
-    nested = ensure_dict(arguments.get("arguments"))
-    action = str(nested.get("action") or "").strip().lower()
-    if action not in {"save", "save_as"} or preview.get("operation") != f"scene_save_{action}":
+    if action not in {"save", "save_as"} or preview.get("operation") != operation:
+        return _fallback(project_root, "operation_mismatch")
+    if tool in {scene_asset_save.TOOL_NAME, scene_asset_save_current.TOOL_NAME} and preview.get("scenePath") != scene_path:
         return _fallback(project_root, "operation_mismatch")
 
     assets_to_save = preview.get("assetsToSave")
@@ -140,8 +160,6 @@ def prepare_scene_save_checkpoint(
             return _fallback(project_root, "protected_asset_in_save_list")
         raw_path = row.get("path")
         raw_guid = str(row.get("guid") or "").strip()
-        if isinstance(raw_path, str) and raw_path.startswith("Packages/"):
-            return _fallback(project_root, "package_dirty_asset_requires_full_project")
         asset_path = _canonical_assets_path(raw_path)
         if asset_path is None or not _GUID_RE.fullmatch(raw_guid.lower()):
             return _fallback(project_root, "non_canonical_dirty_asset")
@@ -165,13 +183,12 @@ def prepare_scene_save_checkpoint(
         return {
             "ok": True,
             "projectPath": str(project_root),
-            "toolName": "vrc_scene_save",
             "mode": "approved_checkpoint_scope",
             "archiveAssetPaths": scoped_paths,
             "archiveScopeReason": "approved_scene_save_exact_files",
         }
 
-    dest_path = _canonical_assets_path(nested.get("destinationScenePath"), require_unity_scene=True)
+    dest_path = _canonical_assets_path(destination, require_unity_scene=True)
     if dest_path is None:
         return _fallback(project_root, "save_as_destination_unverified")
     root_abs = Path(os.path.abspath(project_root))
@@ -202,7 +219,6 @@ def prepare_scene_save_checkpoint(
     return {
         "ok": True,
         "projectPath": str(project_root),
-        "toolName": "vrc_scene_save",
         "mode": "approved_checkpoint_scope",
         "assetFootprint": footprint,
         "archiveScopeReason": "approved_scene_save_as_exact_footprint",

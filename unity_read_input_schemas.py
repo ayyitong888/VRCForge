@@ -1322,6 +1322,8 @@ UNITY_READ_TOOL_INPUT_SCHEMAS.update({
         "type": "object", "additionalProperties": True,
         "properties": {
             **{name: schema for name, schema in _PROGRESS_ITEM_PROPERTIES.items() if name not in {"step", "content"}},
+            "acceptanceQuote": {"type": "string", "minLength": 1, "maxLength": 600,
+                                "description": "Quote the full latest user acceptance of this specific item verbatim. Ask if ambiguous."},
             "scopeChanges": SCOPE_CHANGES,
         },
         "anyOf": [{"required": ["progressId"]}, {"required": ["id"]}],

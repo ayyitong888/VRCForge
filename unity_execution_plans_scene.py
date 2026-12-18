@@ -348,6 +348,14 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
     if target_name == "vrcforge_toggle_scene_object":
         return [("vrc_toggle_scene_object", build_toggle_scene_object_core_request(params))]
     if target_name == "vrcforge_remap_skinned_mesh_bone":
+        if "items" in params:
+            return [("vrc_remap_skinned_mesh_bone", {
+                "gameObjectPath": _gameobject_target(params),
+                "componentIndex": params["componentIndex"],
+                "expectedMeshName": _text(params["expectedMeshName"]),
+                "items": [dict(item) for item in params["items"]],
+                "preview": False,
+            })]
         return [("vrc_remap_skinned_mesh_bone", {
             "gameObjectPath": _gameobject_target(params),
             "componentIndex": int(params.get("component_index", params.get("componentIndex", 0)) or 0),

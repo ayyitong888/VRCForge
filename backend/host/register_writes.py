@@ -1177,7 +1177,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_remap_skinned_mesh_bone",
-        "When to use: remap one exact SkinnedMeshRenderer bone slot after checking the expected current bone and mesh identity. When NOT to use: do not bulk-remap bones, guess a slot, or bypass the Unity atomic readback. Negative example: do not call this without a confirmed expectedCurrentBonePath and expectedMeshName.",
+        "When to use: remap one exact SkinnedMeshRenderer bone slot or a chain via items on one renderer with one Undo after explicit approval and its quote. When NOT to use: do not guess slots, mix renderers, or bypass atomic readback. Negative example: do not call this without a confirmed expectedCurrentBonePath and expectedMeshName.",
         "high",
         unity_skinning.remap_skinned_mesh_bone_sync,
         unity_undo_tool="vrc_remap_skinned_mesh_bone",

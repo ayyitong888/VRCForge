@@ -20,9 +20,10 @@ def test_remap_schema_is_shared_and_exposed_in_avatar_block() -> None:
     schema = unity_tool_schema_projection.canonical_unity_write_tool_input_schema("vrcforge_remap_skinned_mesh_bone")
     assert schema["additionalProperties"] is False
     assert schema["required"] == [
-        "projectPath", "gameObjectPath", "componentIndex", "boneIndex",
-        "expectedCurrentBonePath", "targetBonePath", "expectedMeshName", "preview",
+        "projectPath", "gameObjectPath", "componentIndex", "expectedMeshName", "preview",
     ]
+    assert schema["oneOf"][0]["required"] == ["boneIndex", "expectedCurrentBonePath", "targetBonePath"]
+    assert schema["oneOf"][1]["required"] == ["items"]
     assert set(source_schema["properties"]) < set(schema["properties"])
     assert set(schema["properties"]) - set(source_schema["properties"]) == {"checkpointChoice"}
     assert "vrcforge_remap_skinned_mesh_bone" in external_mcp_tool_blocks.EXTERNAL_MCP_WRITE_TOOL_BLOCKS["avatar"]
@@ -38,6 +39,9 @@ def test_remap_schema_is_shared_and_exposed_in_avatar_block() -> None:
         "vrc_move_asset",
         "vrc_get_scene_view_display",
         "vrc_restore_scene_view_shaded",
+        "vrc_inspect_editor_ui",
+        "vrc_inspect_blendshape_impact",
+        "vrc_scan_blendshape_drivers",
     }
     assert "vrc_inspect_skinned_mesh_deformation" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
     assert "vrc_set_material_texture" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
@@ -380,3 +384,36 @@ def test_legacy_terminal_row_rehydrates_original_remap_receipt_for_refresh_probe
     active = gateway.checkpoint_recovery._active_apply_recoveries()  # noqa: SLF001
     assert active[0]["argumentsSummary"]["boneIndex"] == 183
     assert active[0]["readbackHint"]["componentIndex"] == 0
+
+
+def test_chain_is_one_frozen_call_and_recovery_requires_every_weighted_slot(monkeypatch, tmp_path):
+    from skinned_mesh_recovery import probe_remap_recovery_readback
+
+    tool = "vrcforge_remap_skinned_mesh_bone"
+    items = [{"boneIndex": i, "expectedCurrentBonePath": "A" + suffix, "targetBonePath": "B" + suffix}
+             for i, suffix in enumerate(("", "/Tip"))]
+    args = dict(projectPath=str(tmp_path), gameObjectPath="Body", componentIndex=0,
+                expectedMeshName="BodyMesh", preview=True, items=items)
+    calls = build_scene_execution_plan(tool, args)
+    assert len(calls) == 1 and calls[0][1]["items"] == items and calls[0][1]["preview"] is False
+    assert calls[0][1]["items"][0] is not items[0]
+    sent = []
+    monkeypatch.setattr(unity_skinning, "load_dashboard_settings", lambda request: SimpleNamespace())
+    monkeypatch.setattr(unity_skinning, "invoke_unity_mcp", lambda settings, name, request, **kwargs:
+                        sent.append((name, request)) or SimpleNamespace(exit_code=0, payload={"structuredContent": {"ok": True}}))
+    assert unity_skinning.remap_skinned_mesh_bone_sync(args)["ok"]
+    assert sent == [(calls[0][0], {**calls[0][1], "preview": True})]
+    for invalid in (dict(items=[]), dict(items=[items[0], items[0]]), dict(boneIndex=0)):
+        assert not unity_skinning.remap_skinned_mesh_bone_sync({**args, **invalid})["ok"]
+    assert len(sent) == 1
+    hint = _build_recovery_readback_hint(tool, args)
+    assert hint["items"] == items
+    for paths, expected in [(("A", "A/Tip"), "not_executed"), (("B", "A/Tip"), "unknown"), (("B", "B/Tip"), "done")]:
+        result = probe_remap_recovery_readback(
+            {"readbackHint": hint}, project_root=str(tmp_path),
+            read_gameobject=lambda request: dict(ok=True, gameObjectPath="Body", componentIdentities=[
+                dict(type="UnityEngine.SkinnedMeshRenderer", componentIndex=0)]),
+            inspect_usage=lambda request: dict(ok=True, gameObjectPath="Body", componentIndex=0,
+                meshName="BodyMesh", usedBones=[dict(index=i, gameObjectPath=path) for i, path in enumerate(paths)]),
+        )
+        assert result["status"] == expected, result

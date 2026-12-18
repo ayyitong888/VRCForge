@@ -322,6 +322,8 @@ class AgentProgressDomain:
         todo_gates.retain_progress_state(event, existing)
         self._bind_todo_investigation(event, params, evidence, existing)
         turn = self._completion_turn(event["sessionId"], event["projectRoot"])
+        if "acceptanceQuote" in params:
+            todo_progress_state.bind_acceptance(event, params, turn, self.scoped_todos(event["sessionId"], event["projectRoot"]))
         pending = self._bind_completion(event, params, existing, evidence, turn)
         requested_requirements = todo_progress_state.bind_requirements(event, params, existing)
         if requested_requirements:

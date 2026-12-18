@@ -89,3 +89,16 @@ def observe(actions, current: Mapping, views: tuple[Mapping, ...]) -> list[str]:
             prior["completionReadActionId"] = current["actionId"]
             settled.append(prior["actionId"])
     return settled
+
+
+def unverified_notice(actions) -> str:
+    paths = []
+    for action in actions:
+        if action.get("tool") != TOOL or action.get("status") != "completed":
+            continue
+        outcome = action.get("outcome") or {}
+        if outcome.get("resultVerification") == "pending":
+            paths.append((action.get("target") or {}).get("menuItemPath") or action["actionId"])
+    if not paths:
+        return ""
+    return "以下 Unity 菜单操作已触发，结果未验证，不计入已验证项。\n" + "\n".join(f"- {path}" for path in paths)

@@ -186,7 +186,12 @@ def test_wardrobe_pointer_only_warns_about_compaction_and_guards_the_target(prog
             tool="vrcforge_apply_blendshapes", arguments={"avatarPath": target})
     assert decision(AVATAR) is None
     assert decision("Other")["outcome"]["reason"] == "todo_avatar_target_mismatch"
-    _record(domain, step(call["tool"], "optional-read", {"wardrobes": []}), turn=turn, arguments=call["arguments"])
+    assert "不带过滤参数再扫一次就能消掉" in project_lean_active_todo([item], compaction_epoch=1)[0]["pointerReminder"]
+    _record(domain, step(call["tool"], "partial-read", {"wardrobes": [], "filtered": True}),
+            turn=turn, arguments=call["arguments"])
+    assert project_lean_active_todo(domain.scoped_todos(*scope), compaction_epoch=1)[0]["pointerStale"]
+    _record(domain, step(call["tool"], "optional-read", {"wardrobes": []}),
+            turn=turn, arguments={**call["arguments"], "outputPath": ""})
     assert not project_lean_active_todo(domain.scoped_todos(*scope), compaction_epoch=1)[0]["pointerStale"]
     assert attempt(domain, owner, [wardrobe])["status"] == "completed"
 

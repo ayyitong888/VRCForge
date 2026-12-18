@@ -77,6 +77,7 @@ from tool_usage_contract import tool_usage_description
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
 from backend.memory.instructions import UserConstraintsSnapshot
 from backend.approval.checkpoints import (
+    checkpoint_file_path, checkpoint_file_members,
     CHECKPOINT_RECORD_SCHEMA, LOCAL_STATE_CHECKPOINT_SCOPE, LOCAL_STATE_CHECKPOINT_TARGETS,
     PROJECT_CHAT_CHECKPOINT_MEMBER, PROJECT_CHAT_CHECKPOINT_TARGET, ROLLBACK_COVERAGE_AUDIT_SCHEMA,
     UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_failure_result, checkpoint_pathspecs, import_progress_writer, is_unity_project_root, run_git,
@@ -193,13 +194,7 @@ def _checkpoint_archive_files_for_write(target_tool: str, arguments: Mapping[str
         paths.add(texture_path)
     if not paths:
         return []
-    valid = [
-        path for path in paths
-        if path.startswith("Assets/")
-        and "\\" not in path
-        and ".." not in Path(path).parts
-        and Path(path).as_posix() == path
-    ]
+    valid = [path for path in paths if checkpoint_file_path(path)]
     return sorted(valid) if len(valid) == len(paths) else []
 
 
@@ -304,8 +299,7 @@ def _verify_prepared_write_preconditions(locks: Mapping[str, str | Path], prepar
 def _existing_checkpoint_archive_files(project_root: Path, target_tool: str, arguments: Mapping[str, Any]) -> list[str]:
     paths = _checkpoint_archive_files_for_write(target_tool, arguments)
     return paths if all(
-        is_path_within((project_root / path).resolve(), project_root)
-        and (project_root / path).is_file() and (project_root / (path + ".meta")).is_file()
+        checkpoint_file_members(project_root, path)
         for path in paths
     ) else []
 
@@ -950,6 +944,8 @@ def _build_recovery_readback_hint(target_tool: str, arguments: Mapping[str, Any]
         val = merged[key]
         if isinstance(val, (str, bool, int, float)):
             hint[key] = val[:400] if isinstance(val, str) else val
+    if target_tool == "vrcforge_remap_skinned_mesh_bone" and "items" in merged:
+        hint["items"] = copy.deepcopy(merged["items"])
     expected_assets = merged.get("expectedAssetPaths")
     if isinstance(expected_assets, list):
         hint["expectedAssetPaths"] = [str(item)[:300] for item in expected_assets[:50] if isinstance(item, str) and item.strip()]
@@ -4491,14 +4487,7 @@ class AgentApprovalTransactionService:
                 ]
 
         if isinstance(archive_files, list) and archive_files and all(
-            isinstance(path, str)
-            and path.startswith("Assets/")
-            and "\\" not in path
-            and ".." not in Path(path).parts
-            and Path(path).as_posix() == path
-            and is_path_within((project_root / Path(path)).resolve(), project_root)
-            and (project_root / Path(path)).is_file()
-            and (project_root / Path(path + ".meta")).is_file()
+            checkpoint_file_members(project_root, path)
             for path in archive_files
         ):
             record["archiveFiles"] = archive_files

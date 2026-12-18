@@ -23,13 +23,14 @@ def is_asset_footprint(record: dict[str, Any]) -> bool:
             or isinstance(record.get("checkpointScope"), dict) and record["checkpointScope"].get("kind") == KIND)
 
 
-def _paths(value: Any, label: str, *, nonempty: bool = False, package_roots=None) -> list[str]:
+def _paths(value: Any, label: str, *, nonempty: bool = False, package_roots=None, existing: bool = False) -> list[str]:
     if not isinstance(value, list) or len(value) > MAX_PATHS or (nonempty and not value):
         raise ValueError(f"{label} must be an explicit bounded path list.")
+    roots = ("Assets/", "Packages/", "ProjectSettings/") if existing else ("Assets/",)
     seen: set[str] = set()
     for name in value:
         if (not isinstance(name, str)
-                or not ("/".join(name.split("/")[:2]) in package_roots if package_roots else name.startswith("Assets/"))
+                or not ("/".join(name.split("/")[:2]) in package_roots if package_roots else name.startswith(roots))
                 or "\\" in name
                 or ":" in name or any(part in {"", ".", ".."} for part in name.split("/"))
                 or str(PurePosixPath(name)) != name
@@ -47,8 +48,8 @@ def _regular_path(project: Path, name: str, *, directory: bool = False) -> Path:
     project_norm = os.path.normcase(project_abs)
     project_path = Path(project_abs)
     target = project_path.joinpath(*PurePosixPath(name).parts)
-    if name.startswith("Packages/") and target.resolve() != target:
-        raise ValueError(f"Embedded package checkpoint target crosses a filesystem link: {name}")
+    if name.startswith(("Packages/", "ProjectSettings/")) and target.resolve() != target:
+        raise ValueError(f"Project checkpoint target crosses a filesystem link: {name}")
     target_norm = os.path.normcase(os.path.abspath(target))
     try:
         within = os.path.commonpath([project_norm, target_norm]) == project_norm
@@ -79,7 +80,7 @@ def validate_asset_footprint(project_root: Path, record: dict[str, Any], *, prep
         package_roots = embedded_package_roots([*(record.get("archiveFiles") or []), *(record.get("archiveAbsentFiles") or [])])
         if not package_roots or marker["embeddedPackageRoots"] != sorted(package_roots):
             raise ValueError("Embedded package checkpoint roots differ from the exact package manifests.")
-    existing = _paths(record.get("archiveFiles"), "archiveFiles", package_roots=package_roots)
+    existing = _paths(record.get("archiveFiles"), "archiveFiles", package_roots=package_roots, existing=True)
     absent = _paths(record.get("archiveAbsentFiles"), "archiveAbsentFiles", package_roots=package_roots)
     directories = _paths(record.get("archiveAbsentDirectories", []), "archiveAbsentDirectories", package_roots=package_roots)
     if package_roots and package_roots.intersection([*existing, *absent]):
@@ -108,7 +109,8 @@ def validate_asset_footprint(project_root: Path, record: dict[str, Any], *, prep
         target = _regular_path(project, name, directory=True)
         if preparing and os.path.lexists(target):
             raise ValueError(f"Checkpoint absent directory already exists: {name}")
-    scope = {"kind": KIND, "pathspecs": ["Packages" if package_roots else "Assets"], "archiveFiles": existing,
+    roots = sorted({name.split("/", 1)[0] for name in [*existing, *absent, *directories]})
+    scope = {"kind": KIND, "pathspecs": roots, "archiveFiles": existing,
              "archiveAbsentFiles": absent, "archiveAbsentDirectories": directories}
     if isinstance(marker, dict) and any(key in marker and marker[key] != scope[key]
                                        for key in ("archiveFiles", "archiveAbsentFiles", "archiveAbsentDirectories")):

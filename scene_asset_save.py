@@ -94,7 +94,10 @@ def bind_authoritative_preview(
         "sceneWasDirty": scene_was_dirty,
         "rootObjectCount": root_count,
         "saveScope": result.get("saveScope"),
+        "effect": {"saveScope": "scene_and_approved_assets",
+                   "saveCallbacksMayAffectOtherAssets": result.get("saveCallbacksMayAffectOtherAssets")},
         "dirtyAssets": result.get("dirtyAssets", []),
+        "requiresExplicitUserApproval": True,
         "createNew": True,
         "overwrite": False,
     }

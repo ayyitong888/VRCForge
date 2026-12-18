@@ -86,6 +86,8 @@ def bind_authoritative_preview(
         "rootObjectCount": root_count,
         "sceneGuid": scene_guid,
         "persistsExistingMemoryState": True,
+        "effect": {"saveScope": "scene_and_approved_assets",
+                   "saveCallbacksMayAffectOtherAssets": result.get("saveCallbacksMayAffectOtherAssets")},
         "dirtyAssets": result.get("dirtyAssets", []),
         "preSaveCheckpointAvailable": False,
         "requiresExplicitUserApproval": True,

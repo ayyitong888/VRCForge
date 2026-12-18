@@ -21,7 +21,7 @@ from backend.tasks.todo_pointer import (
     WARDROBE_POINTER_ID, WARDROBE_SCAN_TOOL, todo_avatar_path, todo_pointer_read_call,
 )
 from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, receipt_avatar_path
-from backend.tools.avatar_arguments import AVATAR_ARGUMENTS, AVATAR_PATH, avatar_path_argument
+from backend.tools.avatar_arguments import AVATAR_PATH, avatar_path_argument
 from backend.tools.contracts import resolve_catalog_tool
 from credential_redaction import redact_credential_text
 
@@ -311,7 +311,7 @@ def after_tool_result(progress, native_turn, session_id, project_root, step, rec
         requested_avatar = avatar_path_argument(requested_arguments)
         project_keys = ("projectPath", "project_path")
         if (requested_avatar and receipt_avatar_path({**receipt, "arguments": {}}) == requested_avatar
-                and not requested_arguments.keys() - {*AVATAR_ARGUMENTS, *project_keys}
+                and not receipt["result"].get("truncated") and not receipt["result"].get("filtered")
                 and all(ntpath.normcase(ntpath.normpath(str(requested_arguments[k]))) ==
                         ntpath.normcase(ntpath.normpath(str(project_root))) for k in project_keys if k in requested_arguments)):
             observed_avatar = requested_avatar

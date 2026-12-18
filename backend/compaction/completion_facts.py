@@ -33,44 +33,14 @@ def _menu_parameters(menu):
         yield from _menu_parameters(control.get("subMenu"))
 
 
-_FT_MENU_TOGGLE_EXACT = frozenset({
-    "eyetrackingenable",
-    "mouthtrackingenable",
-    "liptrackingenable",
-    "facetrackingenable",
-    "eyedilationenable",
-    "eyetrackingactive",
-    "liptrackingactive",
-    "mouthtrackingactive",
-    "facetrackingactive",
-    "visemesenable",
-    "facialexpressionsdisabled",
-})
-_FT_MENU_TOGGLE_SUBSTRINGS = ("eyetracking", "mouthtracking", "liptracking", "facetracking")
-
-
-def _is_ft_runtime_parameter(name: str) -> bool:
-    if name.startswith(("FT/", "v2/", "VRCFT/", "OSCm/Proxy/FT/")):
-        prefix = next(p for p in ("FT/", "v2/", "VRCFT/", "OSCm/Proxy/FT/") if name.startswith(p))
-        return len(name) > len(prefix)
-    return False
-
-
-def _is_ft_menu_parameter(name: str) -> bool:
-    lower = name.strip().lower()
-    if not lower:
-        return False
-    if lower in _FT_MENU_TOGGLE_EXACT:
-        return True
-    for prefix in ("ft/", "vrcft/", "v2/"):
-        if lower.startswith(prefix) and len(lower) > len(prefix):
-            return True
-    alnum = "".join(ch for ch in lower if ch.isalnum())
-    return any(token in alnum for token in _FT_MENU_TOGGLE_SUBSTRINGS)
+def _unified_expression(name: str) -> bool:
+    # VRCFT allows an arbitrary namespace before the v2 segment.
+    namespace, _, channel = name.rpartition("/")
+    return namespace.split("/")[-1] == "v2" and bool(channel.strip())
 
 
 def capability_state(manager):
-    """An FT control must actually reference a live parameter or VRCFT v2 toggle on this bound avatar."""
+    """Identify live tracking inputs independently of template-specific menu toggles."""
     if manager.get("moduleConnected") is not True or manager.get("managerActive") is not True:
         return None
     params = manager.get("runtimeParameters")
@@ -80,7 +50,11 @@ def capability_state(manager):
         name for row in params
         if isinstance(row, Mapping) and isinstance(name := row.get("name"), str) and name
     }
-    live_ft = {name for name in all_live if _is_ft_runtime_parameter(name)}
+    if any(_unified_expression(name) for name in all_live):
+        return "completed"
+    # Legacy templates without the versioned protocol need a real menu binding.
+    live_ft = {name for name in all_live if name.startswith(("FT/", "VRCFT/", "OSCm/Proxy/FT/"))
+               and name.rsplit("/", 1)[-1]}
     selection = manager.get("runtimeParameterSelection")
     all_parameters = (
         isinstance(selection, Mapping)
@@ -93,16 +67,12 @@ def capability_state(manager):
         name for name in _menu_parameters(manager.get("menuTree"))
         if isinstance(name, str) and name
     }
-    if live_ft and (
-        bool(menu_params & live_ft)
-        or any(_is_ft_menu_parameter(name) and (not all_parameters or name in all_live) for name in menu_params)
-    ):
+    if menu_params & live_ft:
         return "completed"
     if not isinstance(selection, Mapping) or manager.get("returnedRuntimeParameterCount") != len(params):
         return None
     # An empty filtered response to a different question is not evidence of removal.
-    all_ft = selection.get("prefix") == "FT/" and not selection.get("exactNames") and not params
-    if not live_ft and (all_ft or all_parameters):
+    if not live_ft and all_parameters:
         return "invalidated"
     return None
 

@@ -537,7 +537,7 @@ def test_missing_parser_workdir_retains_os_error_and_rewrite(tmp_path):
 @pytest.mark.parametrize("scenario, rule", [
     ("variable_backup", "shell_write_target_unresolved"),
     ("missing_stage_cwd", "shell_working_directory_unavailable"),
-    ("variable_external_stage", "shell_write_target_unresolved"),
+    ("variable_external_stage", "shell_write_target_outside_checkpoint"),
 ])
 def test_shell_denial_rewrite_executes_under_checkpoint(tmp_path, scenario, rule):
     # The two staging requests in the replay used the same script and different cwd.
@@ -573,11 +573,12 @@ def test_shell_denial_rewrite_executes_under_checkpoint(tmp_path, scenario, rule
     if scenario == "missing_stage_cwd":
         assert denied["facts"]["cwdIsDirectory"] is False and denied["facts"]["exception"]["message"]
     else:
-        assert denied["facts"]["target"] == variable
+        assert denied["facts"]["target"] == ("$dest" if backup else str(original_target))
     assert not gateway.approval_transactions.list_approvals() and not original_target.exists()
     destination = project / ("Backup" if backup else "Staging")
     corrected = (f"New-Item -ItemType Directory -Path '{destination}' -Force | Out-Null\n"
-                 f"[IO.File]::WriteAllText('{destination / 'Patcher.cs'}', "
+                 f"$p = '{destination / 'Patcher.cs'}'\n"
+                 f"[IO.File]::WriteAllText($p, "
                  f"[IO.File]::ReadAllText('{source}').Replace('original','corrected'))")
     pending = submit(corrected, project)
     assert pending["status"] == "pending_approval" and not destination.exists()

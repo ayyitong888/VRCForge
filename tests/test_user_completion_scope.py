@@ -139,3 +139,27 @@ def test_tool_calls_bind_only_the_authenticated_input_and_return_the_change(tmp_
     assert "scopeChange" not in changes[1]
     sent = [m["content"] for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "clear"]
     assert len(sent) == 1 and "取消外观验收" in json.dumps(json.loads(sent[0]), ensure_ascii=False)
+
+
+def test_acceptance_is_bound_to_one_item_and_does_not_replace_user_checks(tmp_path):
+    d = _domain(tmp_path)
+    with user_input(d, "确认左眼"):
+        _seed(d, [row("a", [tool_check("extra"), {**tool_check("user"), "userQuote": "确认左眼"}, MILESTONE]),
+                  row("b", [tool_check("other")])])
+    with user_input(d, "通过", "approval"):
+        accepted = d.update("a", {**SCOPE, "acceptanceQuote": "通过", "status": "completed"}, ProgressEvidence())["progress"]
+        assert accepted["userAcceptance"] == {"inputId": "approval", "quote": "通过"}
+        assert set(accepted["completionEvidence"]) == {"0", "2"}
+        assert accepted["status"] != "completed"
+        assert not d.find("b", SCOPE)["completionEvidence"]
+        with pytest.raises(AgentGatewayError, match="another TODO"):
+            d.update("b", {**SCOPE, "acceptanceQuote": "通过"}, ProgressEvidence())
+        with pytest.raises(AgentGatewayError, match="verbatim"):
+            d.update("b", {**SCOPE, "acceptanceQuote": "另一套通过"}, ProgressEvidence())
+    assert _domain(tmp_path).find("a", SCOPE)["userAcceptance"]["quote"] == "通过"
+    with user_input(d, "不通过", "negative"):
+        with pytest.raises(AgentGatewayError, match="verbatim"):
+            d.update("b", {**SCOPE, "acceptanceQuote": "通过"}, ProgressEvidence())
+    with user_input(d, "第二套也通过", "second"):
+        result = d.update("b", {**SCOPE, "acceptanceQuote": "第二套也通过"}, ProgressEvidence())
+        assert result["progress"]["status"] == "completed"

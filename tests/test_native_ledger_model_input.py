@@ -217,7 +217,10 @@ def _seed(gateway, project, binding):
     earlier["actionId"] = "spare-ft-active"
     latest = _runtime_readback("Avatar/Spare")
     latest.update(actionId="spare-ft-removed", harnessObservedAt="2026-12-11T11:00:00+00:00")
-    latest["result"]["managers"][0].update(runtimeParameters=[], returnedRuntimeParameterCount=0)
+    latest["result"]["managers"][0].update(
+        runtimeParameters=[], returnedRuntimeParameterCount=0, runtimeParameterCount=0,
+        runtimeParameterSelection={"includeAll": True},
+    )
     hidden = _write_receipt("vrcforge_toggle_scene_object", "toggle-clasp", {
         "schema": "vrcforge.scene_object_active.v1", "ok": True, "objectPath": HIDDEN, "gameObjectPath": HIDDEN,
         "oldActive": True, "newActive": False, "before": True, "after": False, "active": False,

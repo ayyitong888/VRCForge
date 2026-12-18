@@ -163,6 +163,22 @@ def read_and_hash_file_timed(
     return hexdigest, count, before_key, walk_stat_s, read_s, hash_s, compress_s
 
 
+SHELL_STAT_BEFORE = "stat-before.json"
+
+
+def read_shell_stat_before(archive: zipfile.ZipFile, before: Mapping[str, str]) -> dict[str, tuple[int, int, int, int]]:
+    if SHELL_STAT_BEFORE not in archive.NameToInfo:
+        return {}
+    raw = json.loads(archive.read(SHELL_STAT_BEFORE))
+    if not isinstance(raw, dict) or any(
+        name not in before or not isinstance(row, list) or len(row) != 4
+        or any(type(value) is not int for value in row)
+        for name, row in raw.items()
+    ):
+        raise ValueError("Shell checkpoint contains an invalid file stat manifest.")
+    return {name: (row[0], row[1], row[2], row[3]) for name, row in raw.items()}
+
+
 def collect_shell_after_state(
     entries: Iterable[tuple[str, Path, bool]],
     before: Mapping[str, str],

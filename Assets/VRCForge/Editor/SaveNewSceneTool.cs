@@ -15,6 +15,28 @@ namespace VRCForge.Editor
 {
     internal class NewSceneSaveAssets : AssetModificationProcessor
     {
+        internal static bool SaveCallbacksMayAffectOtherAssets()
+        {
+            try
+            {
+                return HasExternalSaveCallbacks(TypeCache.GetTypesDerivedFrom<AssetModificationProcessor>());
+            }
+            catch (Exception)
+            {
+                // Incomplete type discovery cannot prove a bounded disk write.
+                return true;
+            }
+        }
+
+        internal static bool HasExternalSaveCallbacks(IEnumerable<Type> processors)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static
+                | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
+                | System.Reflection.BindingFlags.DeclaredOnly;
+            return processors.Any(type => type != typeof(NewSceneSaveAssets)
+                && type.GetMethods(flags).Any(method => method.Name == nameof(OnWillSaveAssets)));
+        }
+
         [ThreadStatic] private static string targetPath;
 
         [ThreadStatic] private static Predicate<string> allowedOutput;
@@ -471,6 +493,7 @@ namespace VRCForge.Editor
                     sceneWasDirty = SceneWasDirty,
                     rootObjectCount = RootObjectCount,
                     saveScope = "scene_and_approved_assets",
+                    saveCallbacksMayAffectOtherAssets = NewSceneSaveAssets.SaveCallbacksMayAffectOtherAssets(),
                     dirtyAssets = NewSceneSaveAssets.RemainingDirtyAssets(),
                     targetExists = false,
                     targetMetaExists = false
@@ -683,6 +706,7 @@ namespace VRCForge.Editor
             {
                 return new
                 {
+                    saveCallbacksMayAffectOtherAssets = NewSceneSaveAssets.SaveCallbacksMayAffectOtherAssets(),
                     dirtyAssets = NewSceneSaveAssets.RemainingDirtyAssets(),
                     schema = ResultSchema,
                     operation = Operation,

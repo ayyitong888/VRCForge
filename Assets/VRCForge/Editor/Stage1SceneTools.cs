@@ -192,7 +192,7 @@ namespace VRCForge.Editor
             return new { schema = Stage1SceneToolCore.SaveSchema, operation = "scene_save_" + action, ok = true, preview = !changed && !noChange, verified = true, changed, mutationStarted = changed, commitState = changed ? "committed" : noChange ? "no_change" : "not_started", projectPath = project, applyBinding = Stage1SceneToolCore.Binding(binding), readback = new { path = actual, guid = evidence.Guid, scene = Stage1SceneToolCore.Readback(scene) }, scenePath, destinationScenePath = destination, cleanNoChange = noChange,
                 dirtyAssets = !changed && !noChange ? NewSceneSaveAssets.RemainingDirtyAssets() : null,
                 effect = new { savesActiveScene = true, saveScope = "scene_and_approved_assets",
-                    saveCallbacksMayAffectOtherAssets = false, snapshotIncludesUnsavedState = false },
+                    saveCallbacksMayAffectOtherAssets = NewSceneSaveAssets.SaveCallbacksMayAffectOtherAssets(), snapshotIncludesUnsavedState = false },
                 message = noChange ? "no change" : "verified" };
         }
     }

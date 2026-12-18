@@ -31,6 +31,7 @@ from backend.approval.checkpoint_timing import (
     ms,
 )
 from backend.approval.checkpoints import (
+    checkpoint_file_path, checkpoint_file_members,
     ADJUSTMENT_CHECKPOINT_TARGETS,
     CHECKPOINT_ARCHIVE_BYTES_PER_MB,
     LOCAL_STATE_CHECKPOINT_SCOPE,
@@ -1997,10 +1998,7 @@ class AgentCheckpointRecoveryService:
         pathspecs = ensure_string_list(checkpoint.get("pathspecs"))
         archive_files = ensure_string_list(checkpoint.get("archiveFiles"))
         if archive_files and any(
-            not name.startswith("Assets/")
-            or "\\" in name
-            or ".." in PurePosixPath(name).parts
-            or str(PurePosixPath(name)) != name
+            not checkpoint_file_path(name)
             for name in archive_files
         ):
             return self._checkpoint_unavailable(
@@ -3150,10 +3148,15 @@ class AgentCheckpointRecoveryService:
         return bool(checkpoint.get("shellUnityProject") and any(name.split("/", 1)[0] in UNITY_PROJECT_CHECKPOINT_SCOPE for name in files))
 
     def _plan_shell_operation_restore(self, checkpoint: dict[str, Any]):
-        from shell_operation_checkpoint import plan_shell_restore
+        from shell_operation_checkpoint import load_shell_baseline_state, plan_shell_restore
+        from backend.approval.checkpoint_timing import read_shell_stat_before
 
+        excluded = checkpoint.get("shellStoragePath", "")
+        with zipfile.ZipFile(self._resolve_checkpoint_archive_path(checkpoint, "archive")) as archive:
+            baseline, step, _ = load_shell_baseline_state(archive, excluded, checkpoint.get("originalArchiveRefs"))
+            stats = read_shell_stat_before(archive, baseline)
         return plan_shell_restore(Path(checkpoint["projectRoot"]), {**checkpoint.get("shellGuards", {}), **checkpoint["shellChanges"]},
-                                  checkpoint.get("shellStoragePath", ""))
+                                  excluded, baseline, step, stats)
 
     def _preview_shell_operation(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
         from shell_operation_checkpoint import plan_git_index_restore, plan_git_ref_restore
@@ -3178,9 +3181,10 @@ class AgentCheckpointRecoveryService:
                 elif (git_changed and "shellGitIndexChanges" not in checkpoint
                       and git_before["headCommit"] != git_after["headCommit"]):
                     conflicts.append({"path": ".git/index", "reason": "git_index_state_unavailable"})
-        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, zipfile.BadZipFile) as exc:
             return {"ok": False, "checkpoint": checkpoint, "error": str(exc)}
         return {"ok": True, "checkpoint": checkpoint, "strategy": "archive", "rollbackScope": "shell_operation",
+                "warning": "Restoring archived files can overwrite later edits to files not listed in the Shell change summary.",
                 "changedFiles": list(actionable), "changedDirectories": list(ensure_dict(checkpoint.get("shellDirectories"))),
                 "alreadyRestoredFiles": already, "conflicts": conflicts, "workingTreeStatus": [],
                 "unityRefreshPending": bool(checkpoint.get("shellPendingUnityRefresh")),
@@ -3190,7 +3194,7 @@ class AgentCheckpointRecoveryService:
     def _restore_shell_operation(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
         try:
             plan = self._plan_shell_operation_restore(checkpoint)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, zipfile.BadZipFile) as exc:
             return {"ok": False, "checkpoint": checkpoint, "status": "not_executed", "error": str(exc)}
         if (self._shell_restore_touches_unity(checkpoint, plan[0]) and self._checkpoint_restore_prepare_handler is not None
                 and self._checkpoint_restore_handler is None):
@@ -3416,24 +3420,13 @@ class AgentCheckpointRecoveryService:
         if footprint_scope is not None:
             archive_files = list(footprint_scope["archiveFiles"])
         elif requested_files:
-            expected_files: list[str] = []
             for name in requested_files:
-                normalized = str(PurePosixPath(name.replace("\\", "/")))
-                target = Path(os.path.abspath(project_base.joinpath(*PurePosixPath(normalized).parts)))
-                if (not normalized.startswith("Assets/") or normalized != name.replace("\\", "/")
-                        or ".." in PurePosixPath(normalized).parts or not is_lexical_path_within(target, project_base)):
+                members = checkpoint_file_members(project_base, name, exact=exact_files is not None)
+                if not members:
                     archive_files = []
                     break
-                meta = Path(str(target) + ".meta")
-                if not target.is_file() or (exact_files is None and not meta.is_file()):
-                    archive_files = []
-                    break
-                members = (normalized, normalized + ".meta") if exact_files is None else (normalized,)
-                expected_files.extend(members)
                 archive_files.extend(members)
             archive_files = list(dict.fromkeys(archive_files))
-            if set(archive_files) != set(expected_files):
-                archive_files = []
         if exact_files is not None and not archive_files:
             record.update({
                 "ok": False, "blocking": True, "status": "failed", "strategy": "archive",
@@ -4220,7 +4213,7 @@ class AgentCheckpointRecoveryService:
                 elif archive_files:
                     for name in archive_files:
                         target = Path(os.path.abspath(project_root.joinpath(*PurePosixPath(name).parts)))
-                        if (not name.startswith("Assets/") or ".." in PurePosixPath(name).parts
+                        if (not checkpoint_file_path(name)
                                 or not is_lexical_path_within(target, project_root)):
                             raise ValueError(f"Unsafe restore target: {target}")
                         if target.is_file():
@@ -5351,10 +5344,7 @@ class AgentCheckpointRecoveryService:
         pathspecs = ensure_string_list(checkpoint.get("pathspecs"))
         archive_files = ensure_string_list(checkpoint.get("archiveFiles"))
         if archive_files and not is_asset_footprint(checkpoint) and any(
-            not name.startswith("Assets/")
-            or "\\" in name
-            or ".." in PurePosixPath(name).parts
-            or str(PurePosixPath(name)) != name
+            not checkpoint_file_path(name)
             for name in archive_files
         ):
             return self._checkpoint_unavailable(

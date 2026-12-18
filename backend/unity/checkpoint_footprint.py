@@ -778,7 +778,7 @@ def prepare_authoritative_unity_checkpoint_sync(
             "ok": False,
             "error": "The approved Unity project changed before checkpointing.",
         }
-    if nested_tool == SCENE_SAVE_TOOL:
+    if nested_tool in {SCENE_SAVE_TOOL, SAVE_CURRENT_SCENE_TOOL, SAVE_NEW_SCENE_TOOL}:
         from backend.unity.scene_save_checkpoint import prepare_scene_save_checkpoint
 
         return prepare_scene_save_checkpoint(project_root, arguments, approval_preview)

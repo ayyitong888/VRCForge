@@ -74,11 +74,15 @@ def test_unknown_or_invalid_registered_plan_never_prepares(project,monkeypatch):
     assert calls==[]
 
 
-def test_remap_uses_native_bones_property_owner_without_whole_project(property_case):
+@pytest.mark.parametrize('chain', [False, True])
+def test_remap_uses_native_bones_property_owner_without_whole_project(property_case, chain):
     root,target,args,scope,calls=property_case
     target['component']['type']=scope['componentType']='UnityEngine.SkinnedMeshRenderer'
     scope['propertyPath']='bones'
     request={'projectPath':str(root),'executionTarget':target,'gameObjectPath':target['object']['exactHierarchyPath'],'componentIndex':0,'boneIndex':1,'expectedCurrentBonePath':'Avatar/A','targetBonePath':'Avatar/B','expectedMeshName':'Body'}
+    if chain:
+        request['items'] = [{key: request.pop(key) for key in ('boneIndex','expectedCurrentBonePath','targetBonePath')},
+                            {'boneIndex':2,'expectedCurrentBonePath':'Avatar/A/Tip','targetBonePath':'Avatar/B/Tip'}]
     result=checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root,{**request,'_checkpointTargetTool':'vrcforge_remap_skinned_mesh_bone'})
     assert result['ok'] is True,result
     assert result['checkpointStrategy']=='unity_undo'
