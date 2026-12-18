@@ -200,21 +200,23 @@ try {
   const page = await browser.newPage();
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  await page.goto(`http://127.0.0.1:${server.address().port}`);
-  await page.locator("#hook-mounted").waitFor({ state: "attached" });
-  await page.evaluate(() => window.__startFixture({agentMode: "orchestrator", subAgentRoute: {model: "A"}}));
-  await page.waitForFunction(() => window.__providerStarted);
-  for (const [id, model, shouldSteer] of [["same", "A", true], ["changed", "B", false], ["inherited", undefined, false]]) {
-    const payload = await page.evaluate(async ({id, model}) => {
-      await window.__controller.submitTurn({
-        id, text: id, attachments: [], provider: "fixture", providerLabel: "Fixture", model: "main",
-        sessionId: "session-fixture", agentMode: "orchestrator", subAgentRoute: model ? {model} : undefined,
-      });
-      return window.__queueRequests.at(-1);
-    }, {id, model});
-    assert.equal(payload.targetClientTurnId, shouldSteer ? "active-turn-fixture" : undefined);
-    assert.equal(payload.agentMode, "orchestrator");
-    assert.deepEqual(payload.subAgentRoute, model ? {model} : undefined);
+  for (const agentMode of ["execute", "orchestrator"]) {
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.locator("#hook-mounted").waitFor({ state: "attached" });
+    await page.evaluate(agentMode => window.__startFixture({agentMode, subAgentRoute: {model: "A"}}), agentMode);
+    await page.waitForFunction(() => window.__providerStarted);
+    for (const [id, model, shouldSteer] of [["same", "A", true], ["changed", "B", false], ["inherited", undefined, false]]) {
+      const payload = await page.evaluate(async ({id, model, agentMode}) => {
+        await window.__controller.submitTurn({
+          id, text: id, attachments: [], provider: "fixture", providerLabel: "Fixture", model: "main",
+          sessionId: "session-fixture", agentMode, subAgentRoute: model ? {model} : undefined,
+        });
+        return window.__queueRequests.at(-1);
+      }, {id, model, agentMode});
+      assert.equal(payload.targetClientTurnId, shouldSteer ? "active-turn-fixture" : undefined);
+      assert.equal(payload.agentMode, agentMode);
+      assert.deepEqual(payload.subAgentRoute, model ? {model} : undefined);
+    }
   }
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.locator("#hook-mounted").waitFor({ state: "attached" });

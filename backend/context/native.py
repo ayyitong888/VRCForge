@@ -345,7 +345,9 @@ def build_native_plan_request(
         )
     else:
         instructions += context_instructions.RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION + context_instructions.RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION
-    instructions += "\nWorkspace tools\n" + context_instructions.build_runtime_scope_instruction(project_context_active, native=True)
+    instructions += "\nWorkspace tools\n" + context_instructions.build_runtime_scope_instruction(
+        project_context_active, native=True, orchestrator=observe.get("agentMode") == "orchestrator",
+    )
     if "projectPath" in state and not child_read_only:
         instructions += "\n" + context_instructions.RUNTIME_UNITY_CORE_SETUP_INSTRUCTION
     for block in (
@@ -438,13 +440,15 @@ def build_native_plan_request(
         projected_messages.append(native_runtime_observation(stable_context_message))
         stable_position = len(projected_messages) - 1
     prior_turn = context_instructions._merged_slot_context(projected_messages, "runtimeContextTurn")
+    if observe.get("resumableSubagents") or "resumableSubagents" in prior_turn:
+        turn_context["resumableSubagents"] = observe.get("resumableSubagents", [])
     if "activeTodo" in observe:
         active_todo = values.ensure_list(observe["activeTodo"])
         if active_todo or "activeTodo" in prior_turn or any(
             model_handoff_payload(row) is not None for row in projected_messages
         ):
             turn_context["activeTodo"] = project_lean_active_todo(active_todo, compaction_epoch=observe.get("compactionEpoch", 0))
-    has_turn_context = "activeTodo" in turn_context or any(turn_context.values())
+    has_turn_context = "activeTodo" in turn_context or "resumableSubagents" in turn_context or any(turn_context.values())
     turn_context_message = ""
     turn_added = False
     turn_position = None

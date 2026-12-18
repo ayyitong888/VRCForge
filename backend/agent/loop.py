@@ -716,7 +716,9 @@ def run_turn_body(
         seed = native_turn.approval_seed(task_loop.approval_seed(**kwargs))
         seed["clientTurnId"] = client_turn_id
         seed["agentMode"] = mode
-        for key in ("subAgentRoute", "thinkingLevel", "_executionWorker", "_pinnedSubAgentRoute"):
+        if sub_agent_route is not None:
+            seed["subAgentRoute"] = deepcopy(sub_agent_route)
+        for key in ("thinkingLevel", "_executionWorker", "_pinnedSubAgentRoute"):
             if key in params:
                 seed[key] = deepcopy(params[key])
         route = self.runtime_planner.turn_scope.metadata
@@ -765,6 +767,8 @@ def run_turn_body(
     observe["compactionRecoveryInformation"] = timed_preparation(turn_id, "compaction_restore", turn_recovery.restore,
         params.get("compactionRecovery", []), params.get("compactionRecoveryRefs"),
     )
+    if self.recent_resumable_tasks and not child_read_only:
+        observe["resumableSubagents"] = self.recent_resumable_tasks(session_id, project_root)
     if is_child and params.get("_subAgentSelectedMaterials"):
         observe["turn"] = {**ensure_dict(observe.get("turn")),
                            "childSelectedMaterials": params["_subAgentSelectedMaterials"]}

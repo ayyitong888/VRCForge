@@ -30,7 +30,7 @@ export async function submitComposerTurn(
       id: nextClientTurnId,
       chatId: ownerChatId,
       agentMode,
-      subAgentRoute: agentMode === "orchestrator" ? owner?.subAgentRoute : undefined,
+      subAgentRoute: agentMode === "plan" ? undefined : owner?.subAgentRoute,
       planMode: agentMode === "plan",
       text: message,
     }, { deliveryMode });

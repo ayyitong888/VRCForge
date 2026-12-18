@@ -176,9 +176,8 @@ RUNTIME_TROUBLESHOOTING_INSTRUCTION = (
     "Fix the demonstrated cause within authorized scope and verify the original case and related callers sharing it. "
     "Inspect the latest state before retrying a failed call or a possibly completed write. "
 )
-RUNTIME_SCOPE_UNITY_INSTRUCTION = (
-    "A Unity project is explicitly bound to this turn. Use its exact projectPath. When available, actively use "
-    "delegate_subagent for distinct independent outcomes in multi-step Unity work. Advance independent work meanwhile. "
+_UNITY_SCOPE = "A Unity project is explicitly bound to this turn. Use its exact projectPath. "
+_UNITY_WORKFLOW = (
     "Use findings before dependent steps. Serialize Unity writes. "
     "Inspect the current scene, component bindings, or Avatar behavior with relevant Unity tools. Use filesystem readers "
     "for file contents or locations. Confirm the author's required base Scene or Prefab before dependent edits. Verify "
@@ -202,6 +201,20 @@ RUNTIME_SCOPE_UNITY_INSTRUCTION = (
     "available. If authorized implementation needs a missing VRChat Curated dependency (e.g. Gesture Manager), use "
     "unity_package_install_request directly with the same target and options in Full Permission. In other modes follow "
     "the actual approval receipt."
+)
+RUNTIME_SCOPE_UNITY_INSTRUCTION = (
+    _UNITY_SCOPE
+    + "Prefer doing the work yourself. Delegate only for worthwhile independent parallel work, an independent review, "
+    "or a large investigation where you need only the conclusions. Keep bulky intermediate evidence in the child "
+    "conversation to avoid filling and repeatedly compacting the main context. If the next step must wait for a "
+    "routine lookup, do it yourself. Prefer resume_subagent for related work in an existing conversation. "
+    + _UNITY_WORKFLOW
+)
+_ORCHESTRATOR_UNITY_SCOPE = (
+    _UNITY_SCOPE
+    + "When available, actively use delegate_subagent for distinct independent outcomes in multi-step Unity work. "
+    "Advance independent work meanwhile. "
+    + _UNITY_WORKFLOW
 )
 RUNTIME_UNITY_CORE_SETUP_INSTRUCTION = (
     "Start with the Unity tool that answers the task. On a bridge or Core mismatch, use unity_core_upgrade_status "
@@ -232,8 +245,10 @@ RUNTIME_WORKSPACE_TOOL_ROUTING = (
 )
 
 
-def build_runtime_scope_instruction(project_context_active: bool, *, native: bool = False) -> str:
-    scope = RUNTIME_SCOPE_UNITY_INSTRUCTION if project_context_active else RUNTIME_SCOPE_GENERAL_INSTRUCTION
+def build_runtime_scope_instruction(project_context_active: bool, *, native: bool = False, orchestrator: bool = False) -> str:
+    scope = RUNTIME_SCOPE_GENERAL_INSTRUCTION
+    if project_context_active:
+        scope = _ORCHESTRATOR_UNITY_SCOPE if orchestrator else RUNTIME_SCOPE_UNITY_INSTRUCTION
     return scope + "\n" + ("" if native else RUNTIME_LEGACY_WEB_ROUTING) + RUNTIME_WORKSPACE_TOOL_ROUTING
 
 

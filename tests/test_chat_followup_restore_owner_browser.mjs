@@ -8,6 +8,7 @@ const other={id:'active-other',sessionId:'runtime-other',title:'Other visible ch
 const entry={queueId:'queued-answer',sequence:1,sessionId:'runtime-owner',runtimeSessionId:'runtime-owner',targetClientTurnId:'parent',clientTurnId:'opaque-input',message:'Original full task prompt',status:'claimed'};
 const scenarios=[
  {name:'orchestrator-route',chats:[owner,other],entries:[{...entry,agentMode:'orchestrator',subAgentRoute:{model:'worker',thinkingLevel:'high'}}],expectedOwner:'opaque-owner'},
+ {name:'execute-dispatch',chats:[owner,other],entries:[{...entry,status:'pending',agentMode:'execute',subAgentRoute:{model:'worker'}}],expectedOwner:'opaque-owner'},
  {name:'orchestrator-dispatch',chats:[owner,other],entries:[{...entry,status:'pending',agentMode:'orchestrator',subAgentRoute:{model:'worker'}}],expectedOwner:'opaque-owner'},
  {name:'legacy-plan-route',chats:[owner,other],entries:[{...entry,planMode:true}],expectedOwner:'opaque-owner'},
  {name:'runtime-owner',chats:[owner,other],entries:[entry],expectedOwner:'opaque-owner'},
@@ -70,9 +71,9 @@ try{await new Promise(r=>server.listen(0,'127.0.0.1',r));browser=await chromium.
  console.log('PASS '+s.name);
  continue;
 }
-if (s.name === 'orchestrator-dispatch') {
+if (['orchestrator-dispatch', 'execute-dispatch'].includes(s.name)) {
  await page.waitForFunction(() => window.sends.length === 1);
- assert.deepEqual(await page.evaluate(() => window.sentRouting), {agentMode:'orchestrator', subAgentRoute:{model:'worker'}});
+ assert.deepEqual(await page.evaluate(() => window.sentRouting), {agentMode:s.entries[0].agentMode, subAgentRoute:{model:'worker'}});
  console.log('PASS '+s.name);
  continue;
 }

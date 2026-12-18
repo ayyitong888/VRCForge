@@ -921,7 +921,7 @@ class CrossSessionConversationService:
     def _queued_routing(source: Mapping[str, Any]) -> dict[str, Any]:
         mode = source.get("agentMode") or ("plan" if source.get("planMode") is True else "execute")
         routing = {"agentMode": mode, "planMode": mode == "plan"}
-        if mode == "orchestrator" and source.get("subAgentRoute"):
+        if mode != "plan" and source.get("subAgentRoute"):
             routing["subAgentRoute"] = copy.deepcopy(source["subAgentRoute"])
         return routing
 

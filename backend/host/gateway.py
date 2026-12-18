@@ -789,6 +789,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         role_catalog: Sequence[Any] | None = None,
         worker_turn_settled: Callable[[str, dict[str, Any]], None] | None = None,
         parent_delivery_pending: Callable[[str], bool] | None = None,
+        recent_resumable_tasks: Callable[[str, str], list[dict[str, str]]] | None = None,
     ) -> None:
         """Bind the app-owned cooperative sub-agent cancellation port."""
 
@@ -799,6 +800,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         self.external_catalog.roles = role_catalog
         self.turns._worker_turn_settled = worker_turn_settled
         self.turns._runtime_subagent_parent_delivery_pending = parent_delivery_pending
+        self.turns.recent_resumable_tasks = recent_resumable_tasks
 
     def bind_runtime_subagent_adoption(self, get_task: Callable[[str], dict[str, Any]]) -> None:
         self.turns._runtime_subagent_adopted_task = get_task

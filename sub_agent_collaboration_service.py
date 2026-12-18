@@ -121,6 +121,9 @@ class SubAgentCollaborationService:
     ) -> dict[str, Any]:
         return self._registry.list_tasks(include_events=include_events, limit=limit, parent_chat_id=parent_chat_id)
 
+    def recent_resumable_tasks(self, session_id: str, project_path: str) -> list[dict[str, str]]:
+        return self._registry.recent_resumable_tasks(session_id, project_path)
+
     def list_desktop_tasks(
         self, *, include_events: bool = False, limit: int = 50, parent_chat_id: str | None = None
     ) -> dict[str, Any]:

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent_command_safety import normalize_filesystem_path
+from backend.common.values import summarize_text
+
 
 RUNNING_STATUSES = {"queued", "running", "cancelling"}
 SUB_AGENT_LIST_SCHEMA = "vrcforge.sub_agent_tasks.v2"
@@ -10,6 +13,27 @@ SUB_AGENT_LIST_SCHEMA = "vrcforge.sub_agent_tasks.v2"
 
 class SubAgentTaskReads:
     """Reads share the registry's lock, live records and archive readers."""
+
+    def recent_resumable_tasks(self, session_id: str, project_path: str) -> list[dict[str, str]]:
+        """Project only live lineage tips the parent can address, without loading reports."""
+        if not session_id:
+            return []
+        with self._lock:
+            candidates = [task for task in self._tasks.values()
+                          if task.parent_session_id == session_id and self._can_resume(task)
+                          and task.role in self.handlers and task.role in self.roles]
+        rows = []
+        for task in sorted(candidates, key=lambda item: item.created_at, reverse=True):
+            if task.project_path != project_path and (
+                not task.project_path or not project_path
+                or normalize_filesystem_path(task.project_path) != normalize_filesystem_path(project_path)
+            ):
+                continue
+            rows.append({"taskId": task.id, "status": task.status, "role": task.role,
+                         "task": summarize_text(task.task, 100), "summary": summarize_text(task.summary, 100)})
+            if len(rows) == 5:
+                break
+        return rows
 
     def list_tasks(
         self,

@@ -18,6 +18,31 @@ from sub_agent_tasks import (
 )
 
 
+def test_recent_resumable_tasks_scope_latest_turn_and_bound_context(tmp_path):
+    role = SubAgentRole("reader", "Reader", "Inspect", handler="llm_readonly")
+    registry = SubAgentTaskRegistry(tmp_path, [role], {role.id: lambda payload, _: {
+        "ok": True, "resumable": payload["task"] != "single-use", "summaryText": "Verified body bindings.",
+    }})
+
+    def create(task, session="parent", project="A"):
+        row = registry.create_task(role=role.id, task=task, parent_session_id=session, project_path=project)["task"]
+        registry._threads[row["id"]].join(2)
+        return row["id"]
+
+    ids = [create(f"Review {n}") for n in range(6)]
+    resumed = registry.resume_task(ids[-1], task="Follow up " + "x" * 200)["task"]
+    registry._threads[resumed["id"]].join(2)
+    create("another parent", session="other")
+    create("another project", project="B")
+    create("unbound", project="")
+    create("single-use")
+    rows = registry.recent_resumable_tasks("parent", "A")
+    assert [row["taskId"] for row in rows] == [resumed["id"], *reversed(ids[1:5])]
+    assert rows[0]["status"] == "completed"
+    assert rows[0]["task"].startswith("Follow up") and len(rows[0]["task"]) <= 100
+    assert rows[0]["summary"] == "Verified body bindings."
+
+
 def test_sub_agent_registry_runs_records_and_retries(tmp_path):
     calls: list[dict[str, object]] = []
 

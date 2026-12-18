@@ -209,6 +209,8 @@ def test_orchestrator_provider_directory_and_control_schema():
         request, _ = native_context.build_native_plan_request(planner.projection, [], observe={"agentMode": "orchestrator"},
             exposure_layer="planning", project_context_active=True, project_path="", internal_tool_blocks=None,
             global_instructions="", project_instructions="")
+        assert "actively use delegate_subagent" in request["instructions"]
+        assert "Prefer doing the work yourself" not in request["instructions"]
         control = next(t["function"]["parameters"]["properties"] for t in request["tools"]
                        if t["function"]["name"] == "vrcforge_runtime_action")
         assert set(control["action"]["enum"]) == {"correct", "reply"}

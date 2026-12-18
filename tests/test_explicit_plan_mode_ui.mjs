@@ -31,6 +31,18 @@ assert.equal(requests.at(-1).planMode, true);
 await api.recordAgentRunQueued("http://fixture.invalid", queuedRoute);
 assert.deepEqual(requests.at(-1), {command: "record_agent_run_queued", ...queuedRoute, timeoutMs: 30000});
 
+const submitBundle = await build({ entryPoints: ["src/features/chat/turns/submit-composer-turn.ts"], bundle: true, write: false, format: "esm", platform: "node" });
+const { submitComposerTurn } = await import("data:text/javascript;base64," + Buffer.from(submitBundle.outputFiles[0].text).toString("base64"));
+const selectedRoute = {provider: "fixture", model: "worker", thinkingLevel: "high"};
+for (const agentMode of ["execute", "orchestrator", "plan"]) {
+  let sent;
+  await submitComposerTurn({ ownerChatId: "chat", owner: {agentMode, subAgentRoute: selectedRoute}, message: "inspect", deliveryMode: "queue" }, {
+    submitTurn: async turn => { sent = turn; return "started"; },
+    getChatById: () => undefined, finishSubmission: () => {}, reportFailure: error => { throw error; },
+  });
+  assert.deepEqual(sent.subAgentRoute, agentMode === "plan" ? undefined : selectedRoute);
+}
+
 // Execute the real retry function against an unrelated active composer mode.
 const app = readFileSync("src/App.tsx", "utf8");
 const edit = readFileSync("src/hooks/use-message-edit.ts", "utf8");
@@ -38,7 +50,7 @@ assert.match(edit, /const editAgentMode = resolveAgentMode\(item\.agentMode, ite
 const retrySource = edit.slice(edit.indexOf("  async function saveMessageEdit("), edit.indexOf("  return {\n    editingMessage,"));
 const retryJs = ts.transpileModule(retrySource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 for (const [originalMode, agentMode, sourceRoute] of [
-  [true], [false], [undefined], [false, "orchestrator", {model: "original-worker"}], [false, "orchestrator"],
+  [true], [false], [undefined], [false, "execute", {model: "original-worker"}], [false, "orchestrator", {model: "original-worker"}], [false, "orchestrator"],
 ]) {
   const chat = { id: "a", agentMode: "execute", planMode: !originalMode, subAgentRoute: { model: "new-worker" },
     items: [{ id: "u", type: "user", text: "original", planMode: originalMode, agentMode, subAgentRoute: sourceRoute }] };

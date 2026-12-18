@@ -2637,7 +2637,7 @@ class AgentRuntimeSessionState:
             self._active_turns[key] = turn_id
             reason = self._consume_reserved_cancel(session_id, turn_id, client_turn_id)
             mode = agent_mode or ("plan" if plan_mode else "execute")
-            self._active_turn_routing[key] = (mode, _steer_route(sub_agent_route) if mode == "orchestrator" else {})
+            self._active_turn_routing[key] = (mode, _steer_route(sub_agent_route) if mode != "plan" else {})
             parent = self._subagent_parent_turns.get(key)
             if parent is not None:
                 reason = reason or self.consume_cancel_reason(session_id=parent[0], turn_id=parent[1], client_turn_id=parent[2])
@@ -2863,7 +2863,7 @@ class AgentRuntimeSessionState:
             if plan_mode is not None and plan_mode != (owner_mode == "plan"):
                 return {"accepted": False, "mode": "followup", "reason": "plan_mode_mismatch"}
             if agent_mode and (agent_mode != owner_mode or (
-                agent_mode == "orchestrator" and _steer_route(sub_agent_route) != owner_route
+                agent_mode != "plan" and _steer_route(sub_agent_route) != owner_route
             )):
                 return {"accepted": False, "mode": "followup", "reason": "turn_routing_changed"}
             # Keep the hot same-turn mailbox bounded. Overflow is not dropped:

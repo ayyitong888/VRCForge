@@ -188,7 +188,7 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_delegate_subagent",
-        "When to use: delegate a scoped task to a named VRCForge sub-agent role. Use llm_worker for supervised execution and a read-only role for inspection. The child uses the current turn's project and read scope. Provide small verified excerpts in selectedMaterials when needed. "
+        "When to use: delegate a scoped task to a named VRCForge sub-agent role. For related work in the same area, prefer resume_subagent with the existing taskId. Use llm_worker for supervised execution and a read-only role for inspection. The child uses the current turn's project and read scope. Provide small verified excerpts in selectedMaterials when needed. "
         "When NOT to use: trivial one-step reads, direct Unity writes, work outside the current scope, or parent resultRef values the child cannot read.",
         "plan/preview",
         sub_agents.delegate,

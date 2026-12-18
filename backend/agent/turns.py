@@ -163,6 +163,7 @@ class TurnEngine:
     publish_question_update: Callable[[str], None]
     _runtime_planner: TurnPlannerPort | None = None
     vision_analyze_fn: Callable | None = None
+    recent_resumable_tasks: Callable[[str, str], list[dict[str, str]]] | None = None
     _runtime_subagent_adopted_task: Callable | None = None
     _worker_turn_settled: Callable | None = None
     _runtime_subagent_parent_delivery_pending: Callable | None = None

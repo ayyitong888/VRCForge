@@ -66,7 +66,9 @@ def test_partial_child_route_precedence_and_retry_resume_keep_dispatch_route(tmp
 
     global_config.update(provider="changed", model="changed-model", thinkingLevel="low")
     prior_calls = list(captures)
-    for launch in (lambda: registry.retry_task(task["id"]), lambda: registry.resume_task(task["id"], task="verify")):
+    for launch in (lambda: registry.retry_task(task["id"]), lambda: registry.resume_task(
+        task["id"], task="verify", task_seed={"agentMode": "execute", "subAgentRoute": global_config},
+    )):
         next_task = launch()["task"]
         registry._threads[next_task["id"]].join(5)
         assert next_task["providerRoute"] == task["providerRoute"]

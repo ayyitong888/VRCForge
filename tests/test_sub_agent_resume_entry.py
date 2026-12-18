@@ -177,6 +177,10 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
     assert foreign_project_resume["ok"] is False
     assert "different parent project" in foreign_project_resume["error"]
 
+    gateway.bind_runtime_subagent_control(
+        active_parent_task_ids=service.active_parent_task_ids, cancel_task=service.cancel_task,
+        recent_resumable_tasks=service.recent_resumable_tasks,
+    )
     model = NativeResumeToolModel(source["id"])
     gateway.turns.runtime_planner._model = model
     gateway.register_tool(
@@ -201,6 +205,9 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
             "planMode": plan_mode,
         })
         assert parent_result["ok"] is True
+        first_request = json.dumps(model._messages(model.requests[0]))
+        assert "resumableSubagents" in first_request
+        assert source["id"] in first_request and "Original child task" in first_request
         deadline = time.monotonic() + 6
         resumed_task = None
         while time.monotonic() < deadline:

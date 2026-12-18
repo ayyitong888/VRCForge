@@ -790,7 +790,7 @@ export function useChatRunController({
           item.type === "user" && item.clientTurnId === originId,
       ) : undefined;
       const ownerModeMatches = resolveAgentMode(ownerTurn?.agentMode, ownerTurn?.planMode) === requestedMode;
-      const routeMatches = requestedMode !== "orchestrator" || sameSubAgentRoute(ownerTurn?.subAgentRoute, turn.subAgentRoute);
+      const routeMatches = requestedMode === "plan" || sameSubAgentRoute(ownerTurn?.subAgentRoute, turn.subAgentRoute);
       const targetClientTurnId = target && ownerModeMatches && routeMatches ? target.clientTurnId : undefined;
       const queueEndpoint = localOwner?.endpoint || endpoint;
       const stoppingOwner = () => lane.stopping
@@ -1455,9 +1455,9 @@ export function useChatRunController({
         lane.dispatched = owner;
       }
       const resolvedMode = resolveAgentMode(turn.agentMode, turn.planMode);
-      const effectiveSubAgentRoute = resolvedMode === "orchestrator"
-        ? normalizeSubAgentRoute(turn.subAgentRoute)
-        : undefined;
+      const effectiveSubAgentRoute = resolvedMode === "plan"
+        ? undefined
+        : normalizeSubAgentRoute(turn.subAgentRoute);
       const response = await sendAgentMessage(targetEndpoint, messageForModel, chatSessionId || undefined, history, chatAgentName, {
         signal: abortController.signal,
         agentMode: resolvedMode,

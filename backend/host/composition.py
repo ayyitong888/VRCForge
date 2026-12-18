@@ -819,6 +819,7 @@ AGENT_GATEWAY.bind_runtime_subagent_control(
     role_catalog=_SUB_AGENT_ROLES,
     worker_turn_settled=SUB_AGENT_COLLABORATION.settle_worker_turn,
     parent_delivery_pending=SUB_AGENT_COLLABORATION.parent_delivery_pending,
+    recent_resumable_tasks=SUB_AGENT_COLLABORATION.recent_resumable_tasks,
 )
 AGENT_GATEWAY.bind_runtime_subagent_adoption(
     lambda task_id: SUB_AGENT_COLLABORATION.get_task(task_id, include_events=False)

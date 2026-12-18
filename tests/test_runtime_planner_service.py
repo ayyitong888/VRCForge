@@ -528,6 +528,8 @@ def test_native_request_reuses_unity_scope_routing_rules_and_general_exception()
         global_instructions="", project_instructions="",
     )
     assert guidance.RUNTIME_SCOPE_UNITY_INSTRUCTION in project_request["instructions"]
+    assert "only the conclusions" in project_request["instructions"]
+    assert "actively use delegate_subagent" not in project_request["instructions"]
     assert guidance.RUNTIME_SCOPE_GENERAL_INSTRUCTION not in project_request["instructions"]
     assert native_runtime_state(project_request)["projectPath"] == "D:/Avatar"
 

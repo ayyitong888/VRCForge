@@ -217,7 +217,7 @@ class AppTurns:
             runtime_params["planMode"] = mode == "plan"
             if queued.get("agentMode") or mode != "orchestrator":
                 runtime_params.pop("subAgentRoute", None)
-            if mode == "orchestrator" and queued.get("subAgentRoute"):
+            if mode != "plan" and queued.get("subAgentRoute"):
                 runtime_params["subAgentRoute"] = queued["subAgentRoute"]
             if wake_chain:
                 runtime_params["message"] = queued["message"]

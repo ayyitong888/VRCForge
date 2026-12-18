@@ -137,7 +137,8 @@ def test_plan_queue_envelope_survives_reload(tmp_path):
 
 
 @pytest.mark.parametrize("route", [{"provider": "custom", "model": "worker", "thinkingLevel": "high"}, None])
-def test_queue_admission_reload_and_dispatch_retain_orchestrator_route(tmp_path, monkeypatch, route, queue_routes):
+@pytest.mark.parametrize("mode", ["execute", "orchestrator"])
+def test_queue_admission_reload_and_dispatch_retain_child_route(tmp_path, monkeypatch, route, queue_routes, mode):
     from unittest.mock import Mock
     from backend.host import composition as host
 
@@ -147,24 +148,25 @@ def test_queue_admission_reload_and_dispatch_retain_orchestrator_route(tmp_path,
     monkeypatch.setattr(host.RUNTIME_QUEUE_PORT, "_callbacks", gateway.turns.steering)
     result = asyncio.run(queue_routes["POST"](AgentRuntimeQueueRequest(
         sessionId="session", laneId="chat", targetClientTurnId="finished", clientTurnId="next",
-        message="Continue", agentMode="orchestrator", subAgentRoute=route,
+        message="Continue", agentMode=mode, subAgentRoute=route,
     )))
     restarted, _, _ = setup_gateway(tmp_path, [])
     monkeypatch.setattr(host, "AGENT_GATEWAY", restarted)
     bind_app_turns(monkeypatch, host, restarted)
     monkeypatch.setattr(host.RUNTIME_QUEUE_PORT, "_callbacks", restarted.turns.steering)
     [entry] = queue_routes["GET"](sessionId="chat")["items"]
-    assert (entry.get("agentMode"), entry.get("subAgentRoute")) == ("orchestrator", route)
+    assert (entry.get("agentMode"), entry.get("subAgentRoute")) == (mode, route)
     restarted.turns.run_turn = Mock(return_value={"ok": True, "sessionId": "session", "plan": {"nextStep": "done"}})
     asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
         session_id="session", clientTurnId="next", message="Continue", followupLaneId="chat",
         followupQueueId=result["queueId"], agentMode="execute", subAgentRoute={"model": "changed"},
     )))
     dispatched = restarted.turns.run_turn.call_args.args[0]
-    assert (dispatched["agentMode"], dispatched.get("subAgentRoute"), dispatched["planMode"]) == ("orchestrator", route, False)
+    assert (dispatched["agentMode"], dispatched.get("subAgentRoute"), dispatched["planMode"]) == (mode, route, False)
 
 
-def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypatch, queue_routes):
+@pytest.mark.parametrize("mode", ["execute", "orchestrator"])
+def test_queue_steers_only_matching_active_child_route(tmp_path, monkeypatch, queue_routes, mode):
     from backend.host import composition as host
 
     entered, release = threading.Event(), threading.Event()
@@ -179,14 +181,14 @@ def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypa
     monkeypatch.setattr(host.RUNTIME_QUEUE_PORT, "_callbacks", gateway.turns.steering)
     with_route = {"provider": "custom", "model": "worker", "thinkingLevel": "high"}
     worker = threading.Thread(target=run, args=(gateway, tmp_path),
-                              kwargs={"agentMode": "orchestrator", "subAgentRoute": with_route})
+                              kwargs={"agentMode": mode, "subAgentRoute": with_route})
     worker.start()
     try:
         assert entered.wait(5)
         for input_id, route in [("same", with_route), ("changed", {**with_route, "thinkingLevel": "low"}), ("follow-main", None)]:
             receipt = asyncio.run(queue_routes["POST"](AgentRuntimeQueueRequest(
                 sessionId="native-session", clientTurnId=input_id, targetClientTurnId="native-turn",
-                message="Continue", agentMode="orchestrator", subAgentRoute=route,
+                message="Continue", agentMode=mode, subAgentRoute=route,
             )))
             assert receipt["accepted"]
             assert (receipt.get("mode") == "steer") == (input_id == "same")

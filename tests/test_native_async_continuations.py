@@ -196,11 +196,13 @@ def test_subagent_waits_are_recoverable_activity_until_the_parent_finishes(tmp_p
             "result": {"ok": True, "summaryText": f"Finding {n}"},
         })
 
+    route = {"provider": "fixture", "model": "worker", "thinkingLevel": "high"}
     first = gateway.turns.run_turn({
         "sessionId": "parent", "clientTurnId": "user-turn", "projectRoot": str(tmp_path),
-        "message": "Read two fixtures using specialists.",
+        "message": "Read two fixtures using specialists.", "agentMode": "execute", "subAgentRoute": route,
     })
     second = child_finished(1)
+    assert [seed["subAgentRoute"] for seed in seeds] == [route, route]
     for waiting in (first, second):
         assert waiting["turnStatus"]["status"] == "running"
         assert waiting["plan"]["nextStep"] == "waiting_for_tool"
