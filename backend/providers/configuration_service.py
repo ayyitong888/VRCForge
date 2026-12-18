@@ -145,6 +145,7 @@ class ProviderConfigurationPolicyPorts:
     provider_config_descriptor: Callable[[ProviderApiConfig], dict[str, Any]]
     catalog_reasoning_efforts: Callable[[str, str, str, str], list[str] | None] | None = None
     official_context_window: Callable[[ProviderApiConfig], int | None] | None = None
+    child_catalog_efforts: Callable[[ProviderApiConfig], list[str] | None] | None = None
 
 
 class ProviderConfigurationBusyError(RuntimeError):
@@ -324,6 +325,13 @@ class ProviderConfigurationService:
                                         gateway=gateway,
                                         thinking_level=current.thinking_level if thinking_level is not None else "")
         return self.resolve_api_request(request)
+
+    def child_reasoning_efforts(self, config: ProviderApiConfig) -> list[str]:
+        if self._policy.child_catalog_efforts is not None:
+            levels = self._policy.child_catalog_efforts(config)
+            if levels is not None:
+                return levels
+        return self._policy.reasoning_effort_variants(config.provider, config.model, config.api_type)
 
     def current_vision_config(self) -> ProviderVisionConfig:
         with self._lock:

@@ -24,6 +24,7 @@ class ChildResume:
         task: str,
         display_name: str | None = None,
         task_seed: dict[str, Any] | None = None,
+        thinking_level: str | None = None,
         general_read_roots: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         """Steer an active child or continue a stopped child in its original conversation."""
@@ -33,7 +34,7 @@ class ChildResume:
             return {"ok": False, "error": "resume requires a new task message."}
         if task_seed is not None and not isinstance(task_seed, dict):
             return {"ok": False, "error": "resume task seed must be a trusted object."}
-        with self._child_input_boundary(), self._lock:
+        with self._lock:
             source = self._tasks.get(str(task_id or "").strip())
             if source is None:
                 return {"ok": False, "error": "sub-agent task was not found."}
@@ -46,12 +47,26 @@ class ChildResume:
                     or (seed_project and normalize_filesystem_path(seed_project) != normalize_filesystem_path(source.project_path))
                 ):
                     return {"ok": False, "error": "This sub-agent belongs to a different parent project."}
+        # Resolving provider capabilities can require I/O. Never hold the mailbox or registry lock here.
+        level = source.thinking_level
+        if task_seed:
+            route = task_seed.get("subAgentRoute") or {}
+            configured = source.params.get("_configuredThinkingLevel")
+            if (route.get("provider") in (None, "", source.provider)
+                    and route.get("model") in (None, "", source.model)):
+                configured = route.get("thinkingLevel") or configured
+            requested = configured or thinking_level
+            level = requested or task_seed.get("thinkingLevel", level)
+            if level != source.thinking_level and self._resolve_model_route:
+                _, _, level = self._resolve_model_route(source.provider, source.model, level, not requested)
+        with self._child_input_boundary(), self._lock:
+            source = self._tasks[source.id]
             if (task_seed and self._child_steering and source.status in {"queued", "running"}
                     and source.handler in {"llm_worker", "llm_readonly"} and not source.cancel_requested
                     and seed_session_id and self._is_resumable_tip_locked(source)):
                 if task_seed.get("planMode") and source.tool_profile != "read-only":
                     return {"ok": False, "error": "Cannot steer an execution worker from plan mode."}
-                return self._steer_child_locked(source, new_task_text)
+                return self._steer_child_locked(source, new_task_text, level)
             if source.status not in RETRYABLE_STATUSES:
                 return {"ok": False, "error": "only stopped sub-agent tasks can be resumed."}
             if source.handler not in {"llm_readonly", "llm_worker"} or not source.child_session_id:
@@ -79,9 +94,9 @@ class ChildResume:
                 params["model"] = source.model
             if task_seed is not None:
                 params["_taskSeed"] = copy.deepcopy(task_seed)
-            return self._start_child_turn(source, new_task_text, params, display_name, general_read_roots)
+            return self._start_child_turn(source, new_task_text, params, level, display_name, general_read_roots)
 
-    def _start_child_turn(self, source, new_task_text, params, display_name=None, general_read_roots=None):
+    def _start_child_turn(self, source, new_task_text, params, level, display_name=None, general_read_roots=None):
         return self.create_task(
             role=source.role,
             task=new_task_text,
@@ -93,13 +108,14 @@ class ChildResume:
             general_read_roots=source.general_read_roots if general_read_roots is None else general_read_roots,
             _child_session_id=source.child_session_id,
             _resume_of=source.id,
-            _previous_route=(source.provider, source.model, source.thinking_level),
+            _previous_route=(source.provider, source.model, level),
         )
 
-    def _steer_child_locked(self, source, message):
+    def _steer_child_locked(self, source, message, level):
         steering = self._child_steering
         request = {
             "sessionId": source.child_session_id, "targetClientTurnId": source.id,
+            "subAgentRoute": {"thinkingLevel": level},
             "clientTurnId": PARENT_STEER_PREFIX + secrets.token_hex(16), "message": message,
         }
         receipt = steering.submit_runtime_steer(request)
@@ -139,7 +155,7 @@ class ChildResume:
             # Continue the original delegation, including its parent callback,
             # without making an extra user instruction out of the parent note.
             params = {**task.params, "_parentSteer": True}
-            self._start_child_turn(task, entry["message"], params)
+            self._start_child_turn(task, entry["message"], params, entry.get("subAgentRoute", {}).get("thinkingLevel", task.thinking_level))
         except (RuntimeError, OSError, ValueError) as error:
             steering.release_runtime_followup(*lease)
             if task.parent_continuation_status == "pending":

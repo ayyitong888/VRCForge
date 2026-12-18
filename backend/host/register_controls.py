@@ -13,6 +13,14 @@ from cross_session_conversation_service import CrossSessionConversationService
 from general_agent_tools import GENERAL_AGENT_WEB_TOOL_METADATA
 
 
+_CHILD_EFFORT = (
+    "For a new child turn, choose thinkingLevel by difficulty using only levels supported by the child model. "
+    "Use a low level for file, version or package ID lookups. Keep a high level for comparing skeletons, "
+    "analyzing animation drivers or judging whether a mesh can bind to a rig. If unsure, omit thinkingLevel "
+    "to inherit the parent's level when supported. The user's configured child level takes priority. "
+)
+
+
 def register_observation_tools(register_tool, *, turns, goals) -> None:
     register_tool(
         "vrcforge_web_fetch",
@@ -189,7 +197,8 @@ def register_runtime_controls(
     register_tool(
         "vrcforge_delegate_subagent",
         "When to use: delegate a scoped task to a named VRCForge sub-agent role. For related work in the same area, prefer resume_subagent with the existing taskId. Use llm_worker for supervised execution and a read-only role for inspection. The child uses the current turn's project and read scope. Provide small verified excerpts in selectedMaterials when needed. "
-        "When NOT to use: trivial one-step reads, direct Unity writes, work outside the current scope, or parent resultRef values the child cannot read.",
+        + _CHILD_EFFORT
+        + "When NOT to use: trivial one-step reads, direct Unity writes, work outside the current scope, or parent resultRef values the child cannot read.",
         "plan/preview",
         sub_agents.delegate,
         effect="session",
@@ -198,6 +207,8 @@ def register_runtime_controls(
     register_tool(
         "vrcforge_resume_subagent",
         "When to use: send a follow-up to the exact taskId of a running child or a stopped child with canResume=true. A running child receives queued input at the next steering boundary. If it finishes before delivery, a new turn continues its conversation. "
+        + _CHILD_EFFORT
+        + "A message delivered within an active turn keeps that turn's level. "
         "When NOT to use: start a new task, retry the original task, or request writes from a read-only role. Negative example: a single-run inspection with canResume=false has no conversation to continue.",
         "plan/preview", sub_agents.resume,
         effect="session",

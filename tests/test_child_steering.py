@@ -63,7 +63,7 @@ def test_parent_input_reaches_child_once_across_retirement(tmp_path, monkeypatch
         assert entered.wait(5)
         for foreign in ({"sessionId": "other"}, {"projectRoot": "other"}):
             assert not registry.resume_task(source["id"], task="Forbidden", task_seed={**seed, **foreign})["ok"]
-        result = registry.resume_task(source["id"], task="FOLLOW_UP_SENTINEL", task_seed=seed)
+        result = registry.resume_task(source["id"], task="FOLLOW_UP_SENTINEL", task_seed=seed, thinking_level="high")
         assert result["mode"] == ("followup" if phase == "retired" else "steer")
         assert result["taskId"] == source["id"]
     finally:
@@ -73,6 +73,7 @@ def test_parent_input_reaches_child_once_across_retirement(tmp_path, monkeypatch
     registry._threads[latest["id"]].join(5)
     assert latest["childSessionId"] == source["childSessionId"]
     assert latest["resumeOf"] == (source["id"] if late else "")
+    assert latest["thinkingLevel"] == ("high" if late else source["thinkingLevel"])
     assert len(events) == 1 and events[0]["subAgentTaskId"] == latest["id"]
     assert len(model.requests) == (3 if late else 2)
     messages = json.dumps(model.requests[-1]["messages"])

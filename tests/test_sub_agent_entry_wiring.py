@@ -21,7 +21,9 @@ def test_http_child_records_configured_route_even_when_worker_fails_before_provi
     def fail(_payload, _cancel):
         raise PermissionError("The read target is outside the authorized roots.")
 
+    monkeypatch.setattr(server.PROVIDER_CONFIGURATION, "current_api_config", lambda: SimpleNamespace(thinking_level=""))
     monkeypatch.setattr(server.PROVIDER_CONFIGURATION, "resolve_session_config", resolve)
+    monkeypatch.setattr(server.PROVIDER_CONFIGURATION, "child_reasoning_efforts", lambda _: ["high"])
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
         artifact_dir=tmp_path / "children", gateway=object(), lane_budget=RuntimeLaneBudget(),
         build_roles=lambda: [SubAgentRole("llm_readonly", "Read-only research", "Inspect evidence.", handler="llm_readonly")],

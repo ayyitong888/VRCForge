@@ -99,8 +99,11 @@ class RuntimePlannerProviderTurnBinding:
             provider=str(requested.get("provider") or ""),
             model=str(requested.get("model") or ""),
             inherit_reasoning=("thinkingLevel" not in requested and "thinking_level" not in requested),
-            thinking_level=(requested.get("thinkingLevel") if "thinkingLevel" in requested else requested.get("thinking_level")),
+            thinking_level=None if isinstance(pinned, Mapping) else requested.get("thinkingLevel", requested.get("thinking_level")),
         ) as config:
+            if isinstance(pinned, Mapping):
+                # The child route was validated against its own catalog at creation.
+                config = replace(config, thinking_level=model_sdk.normalize_reasoning_effort(pinned.get("thinkingLevel")))
             metadata = self._resolve_metadata(config)
             if (requested.get("provider") or requested.get("model")) and (config.provider, config.model) != (saved.provider, saved.model):
                 metadata = replace(metadata, override_base=saved.native_binding())
@@ -121,9 +124,7 @@ class RuntimePlannerProviderTurnBinding:
         saved = self.configuration.current_api_config()
         if saved is not selection.saved:
             if selection.route_pinned:
-                # A child owns its resolved provider/model/effort for the
-                # whole retry/resume lifecycle. Refresh the lease bookkeeping
-                # without replacing the pinned route with the global default.
+                # Keep the child route fixed for this turn, including retries.
                 selection = replace(selection, saved=saved)
                 self._selection.set(selection)
                 return selection.metadata

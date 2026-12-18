@@ -143,6 +143,57 @@ def test_catalog_rejects_invalid_stored_choice_without_selecting_default(tmp_pat
         _owner(tmp_path / "unknown.json", policy=policy).resolve_api_request(ApiRequest(provider="deepseek", thinking_level="not-a-level"))
 
 
+def test_child_route_uses_account_catalog_even_for_same_model_and_binds_pinned_effort(tmp_path, monkeypatch):
+    from functools import partial
+    from types import SimpleNamespace
+    from backend.application.subagents import resolve_model_route
+    from backend.providers.configuration import child_catalog_efforts
+    from backend.providers.turn_model import RuntimePlannerProviderTurnBinding
+    from chatgpt_integration import service
+    from tests.test_provider_model_catalog_service import _service
+
+    calls = []
+    account = SimpleNamespace(model_reasoning_efforts=lambda key, model: calls.append((key, model)) or {"high", "medium"})
+    monkeypatch.setattr(service, "get_chatgpt_auth_service", lambda: account)
+    catalog = _service()
+    policy = replace(_real_provider_policy(), child_catalog_efforts=partial(child_catalog_efforts, catalog))
+    owner = _owner(tmp_path / "account.json", policy=policy)
+    saved = ProviderApiConfig("chatgpt", "account", "https://chatgpt.com/backend-api/codex", "fixture", thinking_level="high")
+    monkeypatch.setattr(owner, "current_api_config", lambda: saved)
+    with pytest.raises(ValueError, match="supported: high, medium"):
+        resolve_model_route(owner, "chatgpt", "fixture", "max")
+    assert resolve_model_route(owner, "chatgpt", "fixture", "max", True)[2] == ""
+    assert resolve_model_route(owner, "chatgpt", "fixture", "default")[2] == ""
+    assert calls == [("account", "fixture")] * 2
+    route = resolve_model_route(owner, "chatgpt", "other", "medium")
+    assert route == ("chatgpt", "other", "medium")
+    binding = RuntimePlannerProviderTurnBinding(owner, catalog)
+    monkeypatch.setattr(catalog, "resolve_context_limit", lambda *args, **kwargs: 1024)
+    with binding.bind({"_pinnedSubAgentRoute": dict(zip(("provider", "model", "thinkingLevel"), route))}) as metadata:
+        assert binding.current_config().thinking_level == metadata.thinking_level == "medium"
+        assert owner.current_api_config() == saved
+    assert calls[2:] == [("account", "other")]
+
+
+def test_child_route_uses_cached_provider_efforts_and_static_rules_without_unrelated_fetch(tmp_path):
+    from functools import partial
+    from backend.application.subagents import resolve_model_route
+    from backend.providers.configuration import child_catalog_efforts
+    from tests.test_provider_model_catalog_service import _service
+
+    calls = []
+    catalog = _service(calls=calls, response={"data": [{"id": "selected-model", "effort": {"supported_levels": ["max"]}}]})
+    policy = replace(_policy(), child_catalog_efforts=partial(child_catalog_efforts, catalog))
+    owner = _owner(tmp_path / "providers.json", policy=policy)
+    assert resolve_model_route(owner, "openai", "fixture", "high")[2] == "high"
+    assert not calls
+    owner.save_api_config(ProviderApiConfig("deepseek", "saved-key", "https://catalog.example/v1", "selected-model"))
+    assert resolve_model_route(owner, "deepseek", "selected-model", "max")[2] == "max"
+    with pytest.raises(ValueError, match="supported: none, max"):
+        resolve_model_route(owner, "deepseek", "selected-model", "high")
+    assert len([call for call in calls if call[0] == "openai"]) == 1
+
+
 def test_native_binding_is_explicit_stable_and_credential_bound() -> None:
     config = ProviderApiConfig(
         provider="custom",

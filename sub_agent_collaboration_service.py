@@ -40,7 +40,7 @@ class SubAgentCollaborationPorts:
     child_steering: Any = None
     cancel_child_runtime: Callable[..., dict[str, Any]] | None = None
     defer_cancelled_parent_delivery: Callable[[Callable[[], None]], None] | None = None
-    resolve_model_route: Callable[[str, str, str | None], tuple[str, str, str]] | None = None
+    resolve_model_route: Callable[[str, str, str | None, bool], tuple[str, str, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -182,10 +182,12 @@ class SubAgentCollaborationService:
         task: str,
         display_name: str | None = None,
         task_seed: dict[str, Any] | None = None,
+        thinking_level: str | None = None,
         general_read_roots: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         return self._registry.resume_task(
-            task_id, task=task, display_name=display_name, task_seed=task_seed, general_read_roots=general_read_roots,
+            task_id, task=task, display_name=display_name, task_seed=task_seed, thinking_level=thinking_level,
+            general_read_roots=general_read_roots,
         )
 
     def merge_task(

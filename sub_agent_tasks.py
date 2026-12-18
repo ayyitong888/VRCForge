@@ -150,7 +150,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         child_steering: Any = None,
         defer_cancelled_parent_delivery: Callable[[Callable[[], None]], None] | None = None,
         defer_projection_load: bool = False,
-        resolve_model_route: Callable[[str, str, str | None], tuple[str, str, str]] | None = None,
+        resolve_model_route: Callable[[str, str, str | None, bool], tuple[str, str, str]] | None = None,
     ) -> None:
         self.artifact_dir = Path(artifact_dir)
         self.roles = {role.id: role for role in roles}
@@ -564,14 +564,17 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         defaults = parent.get("subAgentRoute") or {}
         provider = task_params.get("provider") or defaults.get("provider") or parent.get("provider") or ""
         model = task_params.get("model") or defaults.get("model") or role_spec.model or parent.get("model") or ""
-        thinking_level = next((value for value in (
-            task_params.get("thinkingLevel"), defaults.get("thinkingLevel"), parent.get("thinkingLevel"),
-        ) if value is not None), None)
+        configured = defaults.get("thinkingLevel")
+        requested = configured or task_params.get("thinkingLevel")
+        thinking_level = requested or parent.get("thinkingLevel")
         conversational = role_spec.handler in {"llm_readonly", "llm_worker"}
         if _previous_route is not None:
             provider, model, thinking_level = _previous_route
-        elif conversational and self._resolve_model_route is not None:
-            provider, model, thinking_level = self._resolve_model_route(provider, model, thinking_level)
+        elif conversational:
+            if configured or (not parent and requested):
+                task_params["_configuredThinkingLevel"] = requested
+            if self._resolve_model_route is not None:
+                provider, model, thinking_level = self._resolve_model_route(provider, model, thinking_level, not requested)
         thinking_level = thinking_level or ""
         if conversational:
             task_params.update(provider=provider, model=model, thinkingLevel=thinking_level)

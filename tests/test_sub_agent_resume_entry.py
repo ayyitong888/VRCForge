@@ -137,7 +137,7 @@ class NativeResumeToolModel:
         elif "PARENT_RESUME_TOOL_SENTINEL" in wire and not self.resume_tool_called:
             self.resume_tool_called = True
             receipt = call("native-resume-call", "vrcforge_resume_subagent", {
-                "taskId": self.source_task_id,
+                "taskId": self.source_task_id, "thinkingLevel": "low",
                 "task": "CHILD_RESUME_TASK_SENTINEL continue the same child.",
             })
         else:
@@ -219,6 +219,7 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
         assert resumed_task is not None, "native resume tool did not create a resumed task"
         assert resumed_task["status"] == "completed", resumed_task
         assert resumed_task["childSessionId"] == source_task["childSessionId"]
+        assert resumed_task["thinkingLevel"] == "low"
         deadline = time.monotonic() + 3
         while not continuation_results and time.monotonic() < deadline:
             time.sleep(0.01)

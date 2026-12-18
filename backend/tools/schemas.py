@@ -17,6 +17,12 @@ from general_agent_write_tools import GENERAL_AGENT_WRITE_INPUT_PROPERTIES
 from provider_runtime_adapters import SHELL_COMMAND_FORMAT_DESCRIPTION, SHELL_CWD_FORMAT_DESCRIPTION
 
 
+_CHILD_THINKING_LEVEL = {
+    "type": "string",
+    "description": "Optional supported effort for this child turn. User settings win. Omit to inherit the parent level.",
+}
+
+
 _PLANNER_SCHEMA_ANNOTATION_KEYS = frozenset({"description", "title", "examples"})
 
 
@@ -187,6 +193,7 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
         from dashboard_api_models import SubAgentResumeRequest
         schema = SubAgentResumeRequest.model_json_schema(by_alias=True)
         schema["properties"]["taskId"] = {"type": "string", "minLength": 1}
+        schema["properties"]["thinkingLevel"] = dict(_CHILD_THINKING_LEVEL)
         schema["required"] = [*schema.get("required", []), "taskId"]
         return bounded_planner_tool_schema(schema)
     if name in {"vrcforge_vision_audit", "vrcforge_vision_audit_multi"}:
@@ -356,7 +363,7 @@ def build_sub_agent_input_schema(
             "task": {"type": "string", "description": "Bounded task for the selected role. Use actual line breaks for multiline instructions."},
             "provider": {"type": "string", "description": "Optional provider override; takes precedence over legacy params.provider."},
             "model": {"type": "string", "description": "Optional provider model override; defaults to the configured provider model."},
-            "thinkingLevel": {"type": "string", "description": "Optional reasoning level; takes precedence over legacy params.thinkingLevel."},
+            "thinkingLevel": dict(_CHILD_THINKING_LEVEL),
             "systemPrompt": {"type": "string", "description": "Optional role instructions for this child session. Preserve actual line breaks and indentation."},
             "maxSteps": {"type": "integer", "minimum": 1,
                          "description": "Optional model request budget. Omit to run until completion. Reaching an explicit budget pauses the child."},

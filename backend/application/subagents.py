@@ -108,7 +108,7 @@ class SubAgentActions:
         read_roots = self.scope.runtime_subagent_read_roots()
         result = self.tasks.resume_task(
             str(arguments.get("taskId") or ""), task=str(arguments.get("task") or ""),
-            display_name=arguments.get("displayName"), task_seed=task_seed,
+            display_name=arguments.get("displayName"), task_seed=task_seed, thinking_level=arguments.get("thinkingLevel"),
             general_read_roots=read_roots)
         if not result.get("ok") or result.get("mode") in {"steer", "followup"}:
             return result
@@ -222,11 +222,24 @@ async def replay_sub_agent_parent_continuations(
     return recovered
 
 
-def resolve_model_route(configuration: ProviderConfigurationService, provider: str, model: str, thinking_level: str | None = None) -> tuple[str, str, str]:
+def resolve_model_route(
+    configuration: ProviderConfigurationService, provider: str, model: str,
+    thinking_level: str | None = None, inherited: bool = False,
+) -> tuple[str, str, str]:
+    # Resolve the destination credentials before checking its own model catalog.
     config = configuration.resolve_session_config(
-        provider=provider, model=model, inherit_reasoning=thinking_level is None, thinking_level=thinking_level,
+        provider=provider, model=model, inherit_reasoning=False, thinking_level=None,
     )
-    return config.provider, config.model, config.thinking_level
+    level = (thinking_level if thinking_level is not None else configuration.current_api_config().thinking_level).strip().lower()
+    if level in {"", "default", "off"}:
+        return config.provider, config.model, ""
+    supported = configuration.child_reasoning_efforts(config)
+    if level not in supported:
+        if inherited or thinking_level is None:
+            return config.provider, config.model, ""
+        choices = ", ".join(supported) or "provider default only"
+        raise ValueError(f"Reasoning variant '{level}' is not supported by {config.provider}/{config.model}; supported: {choices}.")
+    return config.provider, config.model, level
 
 
 def defer_cancelled_parent_delivery(event_loop: Callable[[], asyncio.AbstractEventLoop | None], deliver: Callable[[], None]) -> None:

@@ -458,7 +458,7 @@ def test_create_stamps_role_name_route_budget_and_full_parent_identity(tmp_path,
     worker_payloads = []
     parent_client_id = "parent-" + "x" * 260
 
-    def route(provider, model, thinking_level):
+    def route(provider, model, thinking_level, inherited):
         route_requests.append((provider, model))
         return provider or "fixture-provider", model, thinking_level or ""
 

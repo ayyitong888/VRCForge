@@ -19,7 +19,7 @@ def test_worker_route_is_persisted_and_reused_for_payload(tmp_path):
         }
 
     registry = SubAgentTaskRegistry(
-        tmp_path, [role], {"worker": handler}, resolve_model_route=lambda p, m, t: (p or "p", m or "m", t),
+        tmp_path, [role], {"worker": handler}, resolve_model_route=lambda p, m, t, inherited: (p or "p", m or "m", t),
     )
     created = registry.create_task(
         role="worker", task="inspect", params={
@@ -39,7 +39,7 @@ def test_partial_child_route_precedence_and_retry_resume_keep_dispatch_route(tmp
     global_config = {"provider": "saved", "model": "saved-model", "thinkingLevel": "low"}
     captures = []
 
-    def resolve(provider, model, level):
+    def resolve(provider, model, level, inherited):
         captures.append((provider, model, level))
         return provider or global_config["provider"], model or global_config["model"], (
             level if level is not None else global_config["thinkingLevel"])
@@ -73,3 +73,23 @@ def test_partial_child_route_precedence_and_retry_resume_keep_dispatch_route(tmp
         registry._threads[next_task["id"]].join(5)
         assert next_task["providerRoute"] == task["providerRoute"]
     assert captures == prior_calls
+
+
+def test_child_effort_is_per_turn_unless_user_configured(tmp_path):
+    role = SubAgentRole("reader", "Reader", "Inspect.", handler="llm_readonly")
+    registry = SubAgentTaskRegistry(tmp_path, [role], {role.id: lambda *_: {"ok": True, "resumable": True}})
+    for configured in ("", "medium"):
+        seed = {"thinkingLevel": "high", "subAgentRoute": {"thinkingLevel": configured}}
+        task = registry.create_task(role=role.id, task="Find package ID", params={
+            "_taskSeed": seed, "thinkingLevel": "low",
+        })["task"]
+        registry._threads[task["id"]].join(5)
+        assert task["thinkingLevel"] == (configured or "low")
+        for requested, parent in [("high", "low"), (None, "medium"), ("low", "high")]:
+            resumed = registry.resume_task(
+                task["id"], task="Continue", task_seed={"thinkingLevel": parent}, thinking_level=requested,
+            )["task"]
+            registry._threads[resumed["id"]].join(5)
+            assert resumed["childSessionId"] == task["childSessionId"]
+            assert resumed["thinkingLevel"] == (configured or requested or parent)
+            task = resumed
