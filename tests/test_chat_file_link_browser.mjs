@@ -7,4 +7,9 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));const require=createRequire
 try{const page=await browser.newPage();await page.goto('http://127.0.0.1:'+server.address().port);const context={endpoint:'fixture',chatId:'chat',projectPath:'E:/Project',sessionId:'session',clientTurnId:'turn'};
 await page.evaluate(c=>window.mount('[Report](E:/Project/my%20report.json)\n\n[Bad](javascript:alert(1))\n\n[Network](file://server/share/a.exe)',c),context);
 await page.getByRole('link',{name:'Report'}).click();const calls=await page.evaluate(()=>window.calls);assert.equal(calls.length,1);assert.equal(calls[0].command,'open_chat_file');assert.equal(calls[0].args.request.path,'E:/Project/my report.json');assert.equal(calls[0].args.request.clientTurnId,'turn');assert.equal(await page.getByRole('link',{name:'Bad'}).count(),0);assert.equal(await page.getByRole('link',{name:'Network'}).count(),0);assert.match(await page.getByRole('link',{name:'Report'}).getAttribute('class'),/\btext-primary\b.*\bunderline\b/);
+const barePath = String.raw`D:\Clothes\_Outfit\.preview\#blue`;
+await page.evaluate(({path, context}) => window.mount('打开' + path + '\n\n\\_plain\\_ and `' + path + '`', context), {path:barePath, context});
+await page.locator('code').waitFor();
+assert.equal(await page.locator('p').first().textContent(), '打开' + barePath);
+assert.equal(await page.locator('p').last().textContent(), '_plain_ and ' + barePath);
 await page.evaluate(()=>window.mount('[Report](E:/Project/my%20report.json)',null));await page.waitForTimeout(50);assert.equal(await page.getByRole('link',{name:'Report'}).count(),0);console.log('PASS local file click uses scoped native handler; unsafe URLs/contextless paths inert');}finally{await browser.close();server.close();}

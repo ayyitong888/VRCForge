@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Code2, Loader2, RefreshCw } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { fetchAgentRunTimeline, fetchSubAgent, type AgentRuntimeRun, type AgentRuntimeResponse, type SubAgentTask } from "../../lib/api";
+import { fetchSubAgent, type AgentRuntimeResponse, type SubAgentTask } from "../../lib/api";
+import { readChildTimeline, type TurnTimeline } from "../../features/subagents/child-timeline";
 import { ApiError } from "../../lib/api/http";
-import type { ChatTimelineEvent, ConversationItem } from "../../lib/chat-types";
+import type { ConversationItem } from "../../lib/chat-types";
 import { normalizeAgentRuntimePhase, normalizeRuntimePauseStatus } from "../../lib/chat-streaming";
 import { projectConversationSteeringMessages } from "../../lib/chat-steering-projection";
 import { isFinalAssistantTimelineEvent, materializeRuntimeTimeline, mergeConversationTimelineItems, mergeRuntimeTimelines, projectRuntimeResponseForDisplay, runtimeTerminalStatusKey } from "../../lib/chat-timeline-presentation";
@@ -18,13 +19,6 @@ import { Button } from "../ui/button";
 import { OutputBlock } from "../ui/output-block";
 import { OutfitInspectionEvidence, subAgentInspectionConclusion, subAgentInspectionResult } from "./sub-agent-inspection-report";
 
-type TurnTimeline = {
-  events: ChatTimelineEvent[];
-  nextSequence: number;
-  run?: AgentRuntimeRun | null;
-  detail?: SubAgentTask;
-  detailChecked?: string;
-};
 export type SubAgentTimelineCache = Map<string, TurnTimeline>;
 type ReadTurnDialogue = { model: string; copyItem?: ConversationItem };
 const RUNNING = new Set(["queued", "running", "cancelling"]);
@@ -218,19 +212,9 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
             }
             current.detailChecked = key;
           }
-          async function readTimeline() {
-            if (!sessionId) return;
-            let more: boolean;
-            do {
-              const page = await fetchAgentRunTimeline(endpoint, sessionId, turn.id, current.nextSequence, controller.signal);
-              if (page.hasMore && page.nextSequence <= current.nextSequence) throw new Error("Timeline page did not advance.");
-              current.events = mergeRuntimeTimelines(current.events, page.events);
-              current.nextSequence = page.nextSequence;
-              current.run = page.run;
-              more = page.hasMore;
-            } while (more && !controller.signal.aborted);
-          }
-          const outcomes = await Promise.allSettled([readTimeline(), readDetail()]);
+          const outcomes = await Promise.allSettled([
+            readChildTimeline(endpoint, sessionId, turn.id, controller.signal, current), readDetail(),
+          ]);
           if (controller.signal.aborted) return;
           loaded[turn.id] = current;
           cache.set(turn.id, current);

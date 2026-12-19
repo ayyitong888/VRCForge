@@ -74,7 +74,7 @@
     },
     "faceTrackingAcceptance": {
       "serializedInstallAndConfiguration": "independent_edit_mode_readback",
-      "playRuntimeAndVisualAcceptance": "separate_explicitly_approved_bounded_observation",
+      "playRuntimeAndVisualAcceptance": "separate_bounded_local_observation_under_current_task_permissions",
       "configurationDoesNotProveRuntime": true,
       "runtimeEvidenceDoesNotRewriteConfiguration": true
     }

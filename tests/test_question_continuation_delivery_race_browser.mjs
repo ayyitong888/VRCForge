@@ -41,7 +41,10 @@ function Harness() {
     queued: [{chatId: initial.id, sessionId: initial.sessionId}, {chatId: initial.id},
       {chatId: other.id, sessionId: other.sessionId, queueStatus: "waiting_for_resources"}],
     chats: [initial, other], runtimeRuns: [],
-    agentQuestions: pending ? [{ questionId: "pending", sessionId: initial.sessionId, status: "pending" }] : [],
+    agentQuestions: [
+      { questionId: "optional", sessionId: initial.sessionId, status: "pending", blocking: false, needsUserAction: true },
+      ...(pending ? [{ questionId: "pending", sessionId: initial.sessionId, status: "pending" }] : []),
+    ],
     resumeQueuedTurns: (manual, id) => { window.resumed.push([manual,id]); },
   });
   const latest = useRef(initial);

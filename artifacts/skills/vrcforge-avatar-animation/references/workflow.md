@@ -35,7 +35,7 @@
 - 仅在现场证据支持时区分原服装、内衣、袜子、兽尾、胸型和高跟；未证明的补偿一律不写。
 - 给衣柜相关状态列同一组已核实的体型绑定，包括胸型、缩体和身材。逐套在对应 Motion 中完整记录该套确认值，默认和退出有各自的恢复值。作者映射与默认动画只作线索，实际值按试穿及求值网格确认。脸、表情、口型、面捕的键和驱动保持原样。
 - 值和截图对不上，先对齐同一头像、状态、姿势和帧，再按 Renderer 和属性查哪些层、Blend Tree、参数及 MA/VRCFury 生成动画写同一个键。即使作者的 `Breast size` 之类参数没有菜单入口，也沿实际绑定追到写入层。判断身体部位是否存在，用 `vrcforge_inspect_skinned_mesh_deformation` 查看求值后的表面和塌缩，`activeSelf` 和 Renderer 启用状态只用于定位。皮肤从衣料里露出先查穿模，结合多视角或局部网格交叠证据确认是否为实际开口。
-- 使用 NDMF Apply On Play 时，修改源 clip 或 Controller 后，按已批准的运行方案退出并重进 Play，让 NDMF 为新运行生成控制器。绑定新运行实例后再切换测试，读实际动画、键值、网格和截图。[MA Manual Processing](https://modular-avatar.nadena.dev/docs/manual-processing)
+- 使用 NDMF Apply On Play 时，修改源 clip 或 Controller 后，在任务权限范围内退出并重进 Play，让 NDMF 为新运行生成控制器。绑定新运行实例后再切换测试，读实际动画、键值、网格和截图。[MA Manual Processing](https://modular-avatar.nadena.dev/docs/manual-processing)
 
 ## 3. 精确原子与写入边界
 - 需要 state 时先用 `vrcforge_preview_ensure_animator_state`，批准后调用 `vrcforge_ensure_animator_state`。只有目标行为和条件由证据确定且批准后，才用 `vrcforge_preview_manage_fx_animator` / `vrcforge_manage_fx_animator` 精确调整现有 controller。
@@ -45,7 +45,7 @@
 
 ### 替换同一功能
 - 仅在用户批准替换本功能时使用：列出旧/新驱动的 controller/层/MA 组件、目标 bindings、enable/default 参数和 neutral 状态。若须临时共存，写清验证方法、结束条件与待退役的精确项；新组件已挂载不等于替换完成，共存也不能单独证明运行冲突。
-- 新链路验证后，按批准的 preview/checkpoint 精确停用或移除旧驱动及不再需要的 bindings，不改无关层、参数域或源资产（删除资产仍需单独批准）。回读实际绑定和启用状态，再核对 neutral、开/关及受影响的手势/表情。运行控制仍需批准、有限预算与原 Play 状态恢复；缺运行证据就保留未验证项。
+- 新链路验证后，按批准的 preview/checkpoint 精确停用或移除旧驱动及不再需要的 bindings，不改无关层、参数域或源资产（删除资产仍需单独批准）。回读实际绑定和启用状态，再核对 neutral、开/关及受影响的手势/表情。运行控制遵循当前权限策略，限定预算并恢复原 Play 状态。完全权限下，已授权任务所需的常规本地验收无须另行询问。缺运行证据就保留未验证项。
 
 ### 同控制器批量删层
 - 仅在实际 schema 明确支持这些 action 时合批：`edits` 支持状态/转换编辑及按唯一 `layerName` 的 `delete_layer`；多个删层使用一个有序批次，先删除同步依赖层再删目标层。剩余同步索引由工具校正，共享 state machine、motion、clip 等子资产保留；任一项缺失、重名或依赖不合法则整批失败，重新扫描修正计划，不拆并发写入。

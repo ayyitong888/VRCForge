@@ -97,6 +97,10 @@ const identifiedFailures = [
   ["question-public", publicFailure({ ...response, continuationSource: "question_answered",
     turnId: "interrupted:question:fixture", plan: { nextStep: "needs_user_action" } }, true),
   messages.chat.runtimeTerminal.questionContinuationInterruptedMessage],
+  ["question-typed", publicFailure({ ...response, continuationSource: "question_answered",
+    turnId: "interrupted:question:typed", plan: { nextStep: "needs_user_action",
+      businessStatus: { code: "runtime_continuation_interrupted", message: "Raw question interruption" } } }),
+  messages.chat.runtimeTerminal.questionContinuationInterruptedMessage],
 ];
 const waitStatus = {
   code: "tool_observation_unavailable",

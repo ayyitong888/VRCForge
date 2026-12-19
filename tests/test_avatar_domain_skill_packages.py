@@ -253,6 +253,18 @@ def test_new_wardrobe_guidance_requires_reference_and_bounded_delivery_checks() 
     assert "从零新建" in body and "从零新建" in guide
 
 
+def test_wardrobe_guidance_distinguishes_default_outfits_and_local_verification(tmp_path: Path) -> None:
+    root = ARTIFACTS / "vrcforge-avatar-wardrobe"
+    _projection(tmp_path / "skills").project_installed(root, _json(root / "manifest.json"))
+    installed = tmp_path / "skills" / root.name
+    body = (installed / "SKILL.md").read_text(encoding="utf-8")
+    guide = (installed / "references/workflow.md").read_text(encoding="utf-8")
+    assert "整套互斥" in body and "单件" in body and "混搭" in body
+    for text in (body, guide):
+        assert "完全权限" in text and "Gesture Manager" in text
+        assert "观察需另行明确批准" not in text and "仅在用户批准运行方案后启动" not in text
+
+
 def test_wardrobe_physbone_reference_preserves_author_initialization_boundary() -> None:
     root = ARTIFACTS / "vrcforge-avatar-wardrobe"
     body = (root / "SKILL.md").read_text(encoding="utf-8")
@@ -280,7 +292,7 @@ def test_animation_replacement_guidance_requires_driver_retirement_and_runtime_c
         assert boundary in guide
     assert "schema 明确支持" in guide and "delete_layer" in guide
     assert "不改无关层、参数域或源资产" in guide
-    assert "运行控制仍需批准" in guide
+    assert "当前权限策略" in guide and "限定预算" in guide and "恢复原 Play 状态" in guide
 
 
 @pytest.mark.parametrize("slug,package_id,title,read_only", CASES, ids=[case[0] for case in CASES])

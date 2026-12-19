@@ -5,7 +5,7 @@ import { normalizeGoalTriggerItems } from "../lib/chat-relay-presentation";
 import { agentReplyPreviewText, latestConversationItemId, isRetryableConversationItem } from "../lib/conversation-utils";
 import { responseWithItemTimeline } from "../lib/chat-timeline-presentation";
 import { isStoredChat, normalizeAgentItemTimeline } from "../lib/chat-thread";
-import type { ChatThread } from "../lib/chat-types";
+import type { ChatThread, ConversationItem } from "../lib/chat-types";
 import { referencedAttachmentPayloadVault } from "../lib/attachment-payloads";
 
 const PAGE_SIZE = 12;
@@ -371,8 +371,10 @@ export function useChatHistoryPages(
   const visibleActionIds = useMemo(() => {
     const tail = pages?.at(-1)?.lastActionable;
     const choose = (serverId: string | undefined, predicate: Parameters<typeof latestConversationItemId>[1]) => {
-      if (!hasNewer) return latestConversationItemId(chat?.items ?? [], predicate);
-      const localId = latestConversationItemId(owner?.items ?? [], predicate);
+      const actionable = (item: ConversationItem) => !(item.type === "user" && item.queueStatus === "cancelled")
+        && predicate(item);
+      if (!hasNewer) return latestConversationItemId(chat?.items ?? [], actionable);
+      const localId = latestConversationItemId(owner?.items ?? [], actionable);
       if (local || !serverId) return localId;
       if (!partialOwnerOrder || !localId) return serverId;
       return partialOwnerOrder.lastIndexOf(localId) > partialOwnerOrder.lastIndexOf(serverId) ? localId : serverId;

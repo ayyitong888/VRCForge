@@ -402,6 +402,10 @@ function runtimeBusinessNoticeText(
   const upstream = providerNoticeText(status.detail, translate, undefined, response);
   if (upstream) return upstream;
   switch (status.code) {
+    case "runtime_continuation_interrupted":
+      return response.continuationSource === "question_answered"
+        ? translate("chat.runtimeTerminal.questionContinuationInterruptedMessage")
+        : status.message || "";
     case "write_readback_pending":
     case "tool_poll_required":
     case "tool_observation_unavailable":

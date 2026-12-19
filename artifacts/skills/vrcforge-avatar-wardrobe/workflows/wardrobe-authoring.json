@@ -340,7 +340,7 @@
     },
     "runtimeEvidence": {
       "onReadbackVisualMismatch": "trace_all_layers_motions_parameters_and_generated_drivers_on_the_same_renderer_property_before_editing",
-      "ndmfApplyOnPlayAfterSourceEdit": "exit_and_reenter_within_approved_runtime_plan_then_rebind_and_test_the_new_generated_controller",
+      "ndmfApplyOnPlayAfterSourceEdit": "exit_and_reenter_within_current_task_permissions_then_rebind_and_test_the_new_generated_controller",
       "completeFramesRequired": true,
       "stateResourcePageChainRequired": true,
       "stateIdentityFields": [
@@ -356,12 +356,12 @@
         "requiresFiniteDurationAndFrameBudget": true,
         "pendingAction": "read_original_job_id_without_restart",
         "completedDoesNotMeanVisualAcceptance": true,
-        "cleanup": "restore_user_approved_play_state_and_read_back"
+        "cleanup": "restore_original_play_state_and_read_back"
       }
     },
     "faceTrackingAcceptance": {
       "serializedInstallAndConfiguration": "independent_edit_mode_readback",
-      "playRuntimeAndVisualAcceptance": "separate_explicitly_approved_bounded_observation",
+      "playRuntimeAndVisualAcceptance": "separate_bounded_local_observation_under_current_task_permissions",
       "configurationDoesNotProveRuntime": true,
       "runtimeEvidenceDoesNotRewriteConfiguration": true
     },
@@ -583,7 +583,7 @@
       "optional": true
     },
     {
-      "name": "start_user_approved_bounded_runtime_observation_after_gm_ready",
+      "name": "start_bounded_runtime_observation_after_gm_ready",
       "tool": "vrcforge_gesture_manager_enter_play_mode",
       "tools": [
         "vrcforge_gesture_manager_set_parameter",
@@ -592,7 +592,8 @@
       "writes": true,
       "runtimePermissionGateRequired": true,
       "runtimeApprovalRequired": true,
-      "conditional": "user_approved_runtime_plan_and_exact_identity_and_gm_ready",
+      "conditional": "runtime_observation_authorized_and_exact_identity_and_gm_ready",
+      "guidance": "In full permission mode, an authorized wardrobe edit includes necessary bounded local Play tests. Do not request a separate user decision for these checks. Respect the task scope, explicit restrictions and normal tool permission checks.",
       "optional": true
     },
     {
@@ -614,7 +615,7 @@
       "optional": true
     },
     {
-      "name": "restore_user_approved_play_state_after_runtime_observation",
+      "name": "restore_original_play_state_after_runtime_observation",
       "tool": "vrcforge_set_play_mode",
       "tools": [
         "vrcforge_gesture_manager_status"

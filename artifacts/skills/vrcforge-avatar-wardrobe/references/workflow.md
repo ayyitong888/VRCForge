@@ -89,7 +89,7 @@
 - 方案碰到新效果时按需求查官方文档。渐变或定时换装查 Unity 状态与转换，材质和粒子查 VRChat FX，简单的显隐、遮体或换材质可查项目已装版本的 MA Reactive Components。静态组合与带时间线的动画各自按需求选择，并核对工具能否编辑目标绑定。[Unity Animation States](https://docs.unity3d.com/2022.3/Documentation/Manual/class-State.html) · [Unity Animation Transitions](https://docs.unity3d.com/2022.3/Documentation/Manual/class-Transition.html) · [VRChat Playable Layers](https://creators.vrchat.com/avatars/playable-layers/#fx) · [MA Reactive Components](https://modular-avatar.nadena.dev/docs/reference/reaction)
 
 ## 6. 运行观察与面捕边界
-- 仅在用户批准运行方案后启动，设有限 `duration`/`frame` 预算并保留 `jobId`；pending 或超时只续读原 job 分页。有 Gesture Manager 时优先复用 `vrcforge_start_runtime_observation` 的 `parameterSteps`（可配 `rendererProbes`）在单次运行观察内依次切换原装、目标服装与切回原装并采样画面及形态键，避免重复进出 Play 或逐件切换场景对象。`completed` 不等于视觉通过；结束或失败后恢复用户批准的 Play 状态并独立读回。
+- 完全权限下，用户已授权的衣柜制作/修复包含其必要的有限本地运行验收，可自行进入 Play 并启动 Gesture Manager 观察，无须为常规换装往返、恢复原装或面捕冲突检查另行提问。其他权限模式仍遵守对应审批边界。设有限 `duration`/`frame` 预算并保留 `jobId`；pending 或超时只续读原 job 分页。有 Gesture Manager 时优先复用 `vrcforge_start_runtime_observation` 的 `parameterSteps`（可配 `rendererProbes`）在单次运行观察内依次切换原装、目标服装与切回原装并采样画面及形态键，避免重复进出 Play 或逐件切换场景对象。`completed` 不等于视觉通过；结束或失败后恢复原 Play 状态并独立读回。
 - 使用 NDMF Apply On Play 时，进入 Play 才为该次运行处理头像和生成合并控制器。改完源 clip 或 Controller 后，退出并重新进入 Play，再绑定新运行实例，复测状态、键值、求值网格和截图。仍在旧 Play 实例中的读数不用于验收这次源改动。[MA Manual Processing](https://modular-avatar.nadena.dev/docs/manual-processing)
 - 普通面捕的编辑态安装与配置读回独立于 Play/视觉运行验收，互不冒充或阻塞。
 
@@ -97,7 +97,7 @@
 
 ## 7. 从零新建与个人偏好
 仅在用户明确要求从零新建、且确认范围内无须保留已有衣柜时进入（检查/扩展/修复或读取失败不进此分支）。
-- **设计来源**：采用当前用户明确确认的新建习惯，或由 Agent 结合项目实际给出清晰方案经 preview 批准后执行，不把某个参考工程的参数表或菜单结构当作通用默认。
+- **设计来源**：保留用户已确认的默认整套互斥方案和初始选择；用户未明确要求更改时沿用，不额外询问偏好或主动变更。用户明确提出套内单件开关、跨套混搭或命名预设时，再根据现有参数、动画绑定和部件依赖组合实现。预设可由 Animator Parameter Driver 批量设置部件参数，之后允许单独调整。参数类型、互斥关系、可组合性、身体形态联动和菜单布局由现场证据及用户意图确定。新建写入仍经 preview、审批和 checkpoint。
 - **Int 骨架与原子路线**：
   - 仅批准 Int 选择器时使用 `vrcforge_create_wardrobe`。`wardrobeStage="skeleton"` 只证明 Int 默认 0、FX Equals 0 与菜单骨架，原装服装未自动接入，也不满足 `manageWardrobe=true` 所需的多值 strict 识别。勿重复创建；首套可用 `add_outfit(manageWardrobe=false)` 后经 `preview_add_wardrobe_outfit` / `add_wardrobe_outfit` 显式传批准值衔接，再在默认态和受影响套装补齐完整互斥曲线并 `vrcforge_scan_wardrobe`。
   - Bool、Float 或其他批准拓扑直接走 `ensure_expression_parameter`、`ensure_animator_state`、`manage_fx_animator`、`write_animation_curve`、`ensure_expression_menu_control` 原子路线。

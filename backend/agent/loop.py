@@ -906,7 +906,9 @@ def run_turn_body(
         str(ensure_dict(task_continuation).get("approvalId") or "").strip()
         if continuation_source in {"approval_finished", "approval_revision_requested"} else ""
     )
-    approval_id = resumed_approval_id
+    # The response-level approvalId describes a live approval boundary only.
+    # Keep completed approvals in the step history and resumedApprovalId field.
+    approval_id = ""
     if continuation_context and continued_execution:
         completed_action_id = str(
             continuation_context.get("requestedActionId") or ""
@@ -966,11 +968,20 @@ def run_turn_body(
     if required_memory_tool and not orchestrator:
         task_loop.require_action(kind="write", tool=required_memory_tool)
 
+    answer_owner = continuation.get("questionId") if continuation_source == "question_answered" else None
+    returning_parent = None
+    if subagent_parent_turn:
+        returning_parent = {
+            "sessionId": session_id, "projectRoot": continuation_context.get("projectRoot"),
+            "originTurnId": parent_turn_id, "originClientTurnId": parent_client_id,
+            "runtimeTaskId": continuation_context.get("taskId"),
+        }
+
     def drain_inputs(*, take_siblings: bool) -> list[dict[str, Any]]:
         items = self.steering._drain_runtime_steers(session_id, turn_id, client_turn_id)
-        if take_siblings and continuation_source == "question_answered" and continuation.get("questionId"):
-            items.extend(self.questions.claim_sibling_answers(
-                continuation["questionId"], session_id=session_id, project_root=project_root,
+        if take_siblings and (answer_owner or returning_parent):
+            items.extend(self.questions.claim_related_answers(
+                answer_owner or "", parent=returning_parent, session_id=session_id, project_root=project_root,
                 client_turn_id=client_turn_id, turn_id=turn_id,
             ))
         return items
@@ -1340,7 +1351,7 @@ def run_turn_body(
                     iterations += 1
                     break
             # Pick up inputs that arrived during the tool batch before sampling again.
-            if step_index > 0 or continuation_source == "question_answered":
+            if step_index > 0 or answer_owner or returning_parent:
                 steer_inputs = drain_inputs(take_siblings=not native_turn.has_queued_calls)
                 if steer_inputs:
                     record_consumed_steers(steer_inputs)
@@ -2796,9 +2807,8 @@ def run_turn_body(
                     and str(step_payload.get("status") or "").casefold()
                     in {"approval_pending", "pending", "pending_approval", "awaiting_approval"}
                 )
-            if step_approval:
-                approval_id = step_approval if step_waits_for_approval else (approval_id or step_approval)
             if step_waits_for_approval:
+                approval_id = step_approval
                 # Preserve the live approval boundary as the current terminal.
                 # Older failures remain in the task ledger and must not replace
                 # a real pending approval merely because they were recorded first.

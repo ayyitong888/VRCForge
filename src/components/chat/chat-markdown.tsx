@@ -213,8 +213,19 @@ function buildChatMarkdownComponents(inverted: boolean, allowImages: boolean): C
 }
 
 function remarkChatFileLinks() {
-  return (tree: { children?: Array<Record<string, unknown>> }) => {
+  return (tree: { children?: Array<Record<string, unknown>> }, file: { value: unknown }) => {
+    const source = String(file.value);
     walkMarkdownTree(tree, node => {
+      // In bare drive paths a separator before punctuation is literal, even though
+      // Markdown decodes it as an escape. Preserve other Markdown transformations.
+      if (node.type === "text" && typeof node.value === "string" && /[a-z]:/i.test(node.value)) {
+        const pos = node.position as { start: { offset: number }; end: { offset: number } } | undefined;
+        if (pos) {
+          const raw = source.slice(pos.start.offset, pos.end.offset);
+          const decoded = raw.replace(/[a-z]:\\[^\s<>:"|?*]*/gi, path => path.replace(/\\([!-/:-@[-\x60{-~])/g, "$1"));
+          if (decoded === node.value) node.value = raw;
+        }
+      }
       if (node.type === "link" && typeof node.url === "string") {
         const href = chatFileHref(node.url);
         if (href) node.url = href;

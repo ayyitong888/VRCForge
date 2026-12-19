@@ -631,7 +631,7 @@ export function buildDurableTimelineRows(
     if (entry.type === "assistant") {
       flushToolCalls();
       if (!includeAssistant) continue;
-      if (entry.id === finalAssistant?.id) {
+      if (entry.phase === "final_answer" || entry.id === finalAssistant?.id) {
         rows.push(renderFinalAssistantRow(entry, options.renderQuestionActions?.(entry.text)));
       } else {
         processRows.push(

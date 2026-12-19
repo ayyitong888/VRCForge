@@ -90,7 +90,8 @@ def test_successful_runtime_is_consumed_even_if_response_projection_fails(tmp_pa
     assert gateway.turns.steering.list_runtime_followups(session_id="lane")[0]["status"] == "acked"
 
 
-def test_queued_user_turn_waits_for_child_delivery_before_native_history_advances(tmp_path, monkeypatch):
+@pytest.mark.parametrize("answer", [False, True])
+def test_queued_user_turn_waits_for_child_delivery_before_native_history_advances(tmp_path, monkeypatch, answer):
     from sub_agent_tasks import SubAgentTaskRegistry
     from sub_agent_roles import SubAgentRole
     from tests.test_native_runtime_gateway import call, finish, setup_gateway
@@ -120,7 +121,7 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
         tmp_path / "tasks", roles=[SubAgentRole("fixture", "Fixture", "Read the fixture.")],
         handlers={"fixture": worker}, task_finished=deliver,
         wait_parent_idle=gateway.continuations.wait_runtime_session_idle,
-        parent_delivery_settled=host.CROSS_SESSION.notify_available,
+        parent_delivery_settled=host._parent_delivery_settled,
     )
     gateway.bind_runtime_subagent_control(
         active_parent_task_ids=registry.active_parent_task_ids, cancel_task=registry.cancel_task,
@@ -128,6 +129,11 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
     )
 
     def delegate(params):
+        if answer:
+            gateway.questions.create({
+                "sessionId": "parent", "projectRoot": str(tmp_path), "question": "Which outfit?", "blocking": False,
+                "_runtimeTaskSeed": {**params["_taskSeed"], "requestedTool": "vrcforge_ask_user"},
+            })
         created = registry.create_task(
             role="fixture", task="Read", display_name="Reader", parent_session_id="parent",
             params={"_taskSeed": params["_taskSeed"]},
@@ -143,6 +149,9 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
     parent = {"sessionId": "parent", "clientTurnId": "initial", "projectRoot": str(tmp_path)}
     assert gateway.turns.run_turn({**parent, "message": "Read using the specialist."})["plan"]["reason"] == "sub_agent_pending"
     task_id = registry.list_tasks()["tasks"][0]["id"]
+    if answer:
+        question = gateway.questions.list(session_id="parent")["questions"][0]["questionId"]
+        gateway.questions.answer(question, {"sessionId": "parent", "answer": "Original dress"})
     queued = gateway.turns.steering.enqueue_runtime_followup({"sessionId": "lane", "clientTurnId": "queued", "message": "Next input"})
     request = AgentRuntimeMessageRequest(
         message="Next input", session_id="parent", clientTurnId="queued", project_root=str(tmp_path),
@@ -179,6 +188,10 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
     assert sent["plan"]["reply"] == "Queued input handled after the report."
     assert gateway.turns.steering.list_runtime_followups(session_id="lane")[0]["status"] == "acked"
     assert len(model.requests) == 3
+    if answer:
+        assert gateway.questions.get_public(question)["runtimeContinuationStatus"] == "delivered"
+        messages = model.requests[-2]["messages"]
+        assert sum(item.get("role") == "user" and item.get("content") == "Original dress" for item in messages) == 1
 
 def test_foreground_dispatch_keeps_queued_agent_relay_attributed(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")

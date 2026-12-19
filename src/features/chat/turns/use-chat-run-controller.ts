@@ -3,7 +3,7 @@ import { settleSteerQueue } from "./steer-queue";
 import { failTurn, interruptTurn } from "./turn-failure";
 import { applyRuntimeResponseToChat, classifySteerReceipt } from "./turn-receipt";
 import { prepareTurnRequest } from "./prepare-turn-request";
-import { followsChatSession, identifyTurnReceipt, resolveFollowupRestoreOwner } from "./turn-ownership";
+import { followsChatSession, identifyTurnReceipt, questionHoldsFollowups, resolveFollowupRestoreOwner } from "./turn-ownership";
 import type { QueuedTurn, CurrentTurn, SubmitTurnOptions, RunSingleTurnOptions, InternalRunSingleTurnOptions, PrepareTurnContextInput, PreparedTurnContext, SubmitTurnResult } from "./turn-types";
 import { chatTurnFields } from "../../../lib/chat-timeline-presentation";
 import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../../../lib/live-chat-turn";
@@ -566,12 +566,7 @@ export function useChatRunController({
       });
       return result.questions.some((question) => {
         if ((question.runtimeContinuation?.sessionId || question.sessionId) !== targetSessionId) return false;
-        const continuation = question.runtimeContinuation;
-        const status = continuation?.status || question.runtimeContinuationStatus || "";
-        const active = ["running", "claimed", "cancelling"].includes(status)
-          || (status === "queued" && Boolean(continuation?.clientTurnId || continuation?.turnId
-            || question.runtimeContinuationClientTurnId || question.runtimeContinuationTurnId));
-        return active || (question.status === "pending" && (question.blocking !== false || question.needsUserAction === true));
+        return questionHoldsFollowups(question);
       });
     } catch {
       // Do not start another native turn when question state cannot be verified.

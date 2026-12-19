@@ -1171,6 +1171,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(applied["taskCompletion"]["status"], "completed")
         self.assertIsNotNone(continuation)
         self.assertEqual(continuation["resumedApprovalId"], approval_id)
+        self.assertNotIn("approvalId", continuation)
         self.assertEqual(continuation["sessionId"], "shell-approval-loop-session")
         self.assertEqual(continuation["task"]["taskId"], initial["task"]["taskId"])
         self.assertEqual(continuation["task"]["actions"][0]["kind"], "shell")

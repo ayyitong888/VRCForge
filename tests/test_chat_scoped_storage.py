@@ -529,6 +529,17 @@ def test_cancelled_send_now_retries_do_not_push_conversation_out_of_history(chat
     assert full["chats"][0]["items"] == items
 
 
+def test_cancelled_queue_receipt_is_visible_but_not_actionable(chat_store):
+    client, _, _, project, project_path, _ = chat_store
+    cancelled = {**user("cancelled"), "clientTurnId": "followup", "queuedFrom": True, "composerQueued": True,
+                 "queueStatus": "cancelled", "queueEnvelope": {"queueId": "followup_02"}}
+    items = [user("sent"), cancelled]
+    write_store(project_path, [{"id": "selected", "title": "Selected", "items": items}])
+    page = client.get("/api/app/chats", params={"chatId": "selected", "chatProjectPath": str(project)}).json()
+    assert page["chats"][0]["items"] == items
+    assert page["lastActionable"] == {"editableUser": "sent", "retry": "sent"}
+
+
 def test_create_registers_new_project_and_rejects_cross_scope_duplicate(chat_store):
     client, app_path, index_path, project, project_path, archive_reads = chat_store
     body = {"chatId": "new", "projectPath": str(project), "chat": {

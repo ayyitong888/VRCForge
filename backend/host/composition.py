@@ -792,6 +792,13 @@ SUB_AGENT_COMPLETION = subagent_application.SubAgentCompletion(
     resume_parent=AGENT_GATEWAY.continuations.resume_runtime_task_after_sub_agent, publish=TURN_COMPLETION.publish,
     interrupt=AGENT_GATEWAY.continuations.record_interrupted_runtime_task, emit_log=DASHBOARD_LOGS.emit_log,
 )
+
+
+def _parent_delivery_settled() -> None:
+    AGENT_GATEWAY.turns.notify_parent_delivery_settled()
+    CROSS_SESSION.notify_available()
+
+
 _SUB_AGENT_ROLES = build_sub_agent_roles()
 SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
     SubAgentCollaborationPorts(
@@ -806,7 +813,7 @@ SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
         build_handlers=lambda gateway: build_sub_agent_role_handlers(gateway, _SUB_AGENT_ROLES),
         task_finished=SUB_AGENT_COMPLETION.task_finished,
         task_status_changed=lambda payload: publish_sub_agent_task_status(EVENT_BUS.broadcast_from_sync, payload),
-        parent_delivery_settled=CROSS_SESSION.notify_available,
+        parent_delivery_settled=_parent_delivery_settled,
         cancel_child_runtime=AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
         child_steering=AGENT_GATEWAY.turns.steering,
         defer_cancelled_parent_delivery=partial(subagent_application.defer_cancelled_parent_delivery, EVENT_BUS.event_loop),

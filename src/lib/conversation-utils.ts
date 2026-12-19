@@ -251,6 +251,7 @@ export function buildChatHistory(items: ConversationItem[], t: TFunction, source
     ...before.filter((item) => !isUser(item) && item !== lastPublic), ...items.slice(boundary + 1),
   ];
   for (const item of orderedItems) {
+    if (item.type === "user" && item.queueStatus === "cancelled") continue;
     if (summarizedItemIds.has(item.id) && !(keepUserStatements && isUser(item))) {
       continue;
     }

@@ -63,7 +63,7 @@ def test_face_tracking_configuration_and_play_acceptance_are_separate() -> None:
     ):
         split = load(skill, workflow)[contract_key]["faceTrackingAcceptance"]
         assert split["serializedInstallAndConfiguration"] == "independent_edit_mode_readback"
-        assert split["playRuntimeAndVisualAcceptance"] == "separate_explicitly_approved_bounded_observation"
+        assert split["playRuntimeAndVisualAcceptance"] == "separate_bounded_local_observation_under_current_task_permissions"
         assert split["configurationDoesNotProveRuntime"] is True
 
 

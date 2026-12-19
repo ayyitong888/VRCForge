@@ -239,7 +239,8 @@ class RuntimeContinuations:
             try:
                 with self._runtime_continuation_condition:
                     self._runtime_continuation_condition.wait_for(lambda: (
-                        not self.turns._runtime_continuation_accepting or not self._runtime_session_state.session_busy(session_id)
+                        not self.turns._runtime_continuation_accepting
+                        or self.turns.question_slot_available(session_id)
                         or (self.questions.get_public(stable_id) or {}).get("runtimeContinuationStatus") in {"cancelled", "delivered", "interrupted"}
                     ))
                     if not self.turns._runtime_continuation_accepting:
@@ -285,6 +286,9 @@ class RuntimeContinuations:
                 except Exception:  # noqa: BLE001 - the durable turn is replayed on reconnect.
                     pass
             except Exception as exc:  # noqa: BLE001 - durable failure marker for bounded recovery.
+                if isinstance(exc, AgentGatewayError) and exc.cause_code == "sub_agent_parent_delivery_pending":
+                    self.questions.record_runtime_continuation(stable_id, "queued", runtimeContinuationTurnId="")
+                    return
                 self.questions.record_runtime_continuation(stable_id, "interrupted", error=summarize_text(str(exc), 500))
                 self.turns.publish_question_update(stable_id)
                 self.record_interrupted_runtime_task(
@@ -298,9 +302,7 @@ class RuntimeContinuations:
                     self._question_continuations_inflight.discard(stable_id)
                     self._runtime_continuation_condition.notify_all()
                     retry_queued_question = self.turns._runtime_continuation_accepting
-                # If the user answered the same visual checkpoint while the
-                # prior provider turn was unwinding, its durable queued marker
-                # must be drained after this worker releases its ownership.
+                # Drain a deferred answer or newer visual feedback only after releasing ownership.
                 if retry_queued_question:
                     try:
                         self.questions.reconcile_runtime_continuation(stable_id)

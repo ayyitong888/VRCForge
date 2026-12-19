@@ -952,22 +952,23 @@ class AgentQuestionService:
             self.record_runtime_continuation(question_id, "claimed", runtimeContinuesParent=continues_parent, **identity)
             return True
 
-    def claim_sibling_answers(self, question_id: str, *, session_id: str, project_root: str,
-                              turn_id: str, client_turn_id: str) -> list[dict[str, object]]:
-        """Take ordinary answers from the same originating task into its active answer turn."""
+    def claim_related_answers(self, question_id: str, *, session_id: str, project_root: str,
+                              turn_id: str, client_turn_id: str, parent: Mapping | None = None) -> list[dict[str, object]]:
+        """Claim matching queued decisions for an answer turn or the returning parent."""
         with _locked(self._persistence.shared_state_lock):
             questions = self._project(include_answered=True)
-            owner = questions.get(question_id, {})
+            owner = questions.get(question_id, {}) if question_id else parent or {}
             if (owner.get("sessionId") != session_id or owner.get("projectRoot") != project_root
                     or not owner.get("originTurnId") or not owner.get("runtimeTaskId")
-                    or owner.get("runtimeContinuationStatus") != "claimed"
-                    or owner.get("runtimeContinuationClientTurnId") != client_turn_id):
+                    or (question_id and (owner.get("runtimeContinuationStatus") != "claimed"
+                        or owner.get("runtimeContinuationClientTurnId") != client_turn_id))):
                 return []
             items = []
             for sibling_id, row in questions.items():
                 if (sibling_id == question_id or row.get("runtimeContinuationStatus") != "queued"
                         or not row.get("runtimeContinuationClientTurnId") or row.get("runtimeContinuationTurnId")
                         or row.get("kind") != "decision" or row.get("status") != "answered"
+                        or (not question_id and row.get("blocking") is not False)
                         or any(row.get(key) != owner.get(key) for key in (
                             "sessionId", "projectRoot", "originTurnId", "originClientTurnId", "runtimeTaskId"))
                         or (row.get("runtimeTaskSeed") or {}).get("requestedTool") not in {"vrcforge_ask_user", "vrcforge_call_user"}):

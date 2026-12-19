@@ -96,7 +96,9 @@ function useChatPresentation({
     runtimeSessionId, resourceProjectPath);
   const itemProjections = useMemo(() => new WeakMap<ConversationItem, ConversationItem>(), [sessionHandoffSourceChatId]);
   const steeringProjection = useMemo(() => projectConversationSteeringMessages(mergeConversationTimelineItems(conversation.filter(
-    (item) => item.type !== "user" || item.id === editingItemId || !(item.composerQueued || (
+    (item) => item.type !== "user" || item.id === editingItemId
+      || (item.queueStatus === "cancelled" && item.queueEnvelope?.queueId)
+      || !(item.composerQueued || (
       item.queuedFrom && (item.queueStatus === "queued" || item.queueStatus === "waiting_for_resources"
         || item.queueStatus === "paused" || item.queueStatus === "cancelled")
     )),

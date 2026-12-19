@@ -559,6 +559,16 @@ class TurnEngine:
             with self._lock:
                 self._runtime_continuation_condition.notify_all()
 
+    def notify_parent_delivery_settled(self) -> None:
+        with self._runtime_continuation_condition:
+            self._runtime_continuation_condition.notify_all()
+
+    def question_slot_available(self, session_id: str) -> bool:
+        if self._runtime_session_state.session_busy(session_id):
+            return False
+        pending = self._runtime_subagent_parent_delivery_pending
+        return not (pending and pending(session_id))
+
     def _admit_runtime_turn(
         self, *, session_id: str, turn_id: str, client_turn_id: str,
         is_continuation: bool = False, plan_mode: bool = False,

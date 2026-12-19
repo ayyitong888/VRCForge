@@ -15,6 +15,60 @@ from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgent
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from tests.test_native_approval_success import _project, _setup_write, _write_replies
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
+from agent_subagent_runtime import child_terminal_result
+from sub_agent_tasks import SubAgentTask, SubAgentTaskRegistry, summarize_worker_result
+
+
+def test_blocked_worker_preserves_report_after_its_approval_has_finished():
+    report = (
+        "The imported fixture package is ready but has not been applied. "
+        "The child cannot operate the Unity window. The parent must select the avatar "
+        "in window 42 and run Apply Fixture Addon."
+    )
+    raw = {
+        "approvalId": "already-applied-approval",
+        "plan": {"nextStep": "done", "reply": report},
+        "write": {"status": "pending"},
+        "steps": [
+            {"tool": "vrcforge_agent_desktop_action", "status": "failed",
+             "issues": [{"code": "tool_not_visible"}]},
+        ],
+    }
+
+    result = child_terminal_result(raw, raw["plan"], "blocked", execution_worker=True)
+
+    assert result["status"] == "blocked"
+    assert result["finalReport"] == report
+    assert result["summaryText"] == report
+    task = SubAgentTask(
+        id="worker-blocked", role="llm_worker", display_name="Execution worker",
+        task="Apply the face-tracking package.", handler="llm_worker", status="running",
+    )
+    delivered = SubAgentTaskRegistry._terminal_task_from_result(
+        task, result, summarize_worker_result(result),
+    )
+    assert delivered.status == "failed"
+    assert delivered.result_available
+    assert delivered.result["finalReport"] == report
+
+
+def test_live_worker_approval_and_user_question_keep_their_wait_states():
+    approval = child_terminal_result(
+        {"approvalId": "live-approval"},
+        {"nextStep": "needs_user_action", "completionGate": {"reason": "approval_pending"}},
+        "blocked",
+        execution_worker=True,
+    )
+    assert approval["status"] == "waiting_for_approval"
+
+    question = child_terminal_result(
+        {"approvalId": "old-approval"},
+        {"nextStep": "needs_user_action",
+         "completionGate": {"reason": "question_pending"}},
+        "blocked",
+        execution_worker=True,
+    )
+    assert question["status"] == "waiting_for_continuation"
 
 
 def test_orchestrator_reads_delegates_and_worker_settles_after_checkpoint(tmp_path, monkeypatch):

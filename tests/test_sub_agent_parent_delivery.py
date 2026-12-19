@@ -19,6 +19,7 @@ from sub_agent_collaboration_service import (
 )
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from tests.test_native_runtime_gateway import call, setup_gateway
+from agent_subagent_runtime import child_terminal_result
 
 
 class ParentChildFixtureModel:
@@ -222,6 +223,104 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
         assert "Parent final: SPECIALIST_REPORT confirms the two scans agree." in json.dumps(
             continuation_results[0], ensure_ascii=False
         )
+    finally:
+        parent_returned.set()
+        service.shutdown(timeout_seconds=8)
+
+
+def test_blocked_worker_full_report_tail_reaches_parent_model(tmp_path, monkeypatch):
+    gateway, _original_model, _invoked = setup_gateway(tmp_path / "parent", [])
+    report_tail = "PARENT_TAKEOVER_TAIL_MARKER: select the avatar and apply the prepared add-on."
+    report = "BLOCKED_WORKER_REPORT_START: " + ("verified fixture detail; " * 120) + report_tail
+    model_requests = []
+
+    class BlockedWorkerParentModel:
+        def plan_native(self, request):
+            model_requests.append(deepcopy(request))
+            wire = json.dumps(request["messages"], ensure_ascii=False)
+            if "PARENT_TAKEOVER_TAIL_MARKER" in wire:
+                return PlannerModelResult(
+                    "", assistant_message={"role": "assistant", "content": "I can read the takeover instruction."},
+                    finish_reason="stop",
+                )
+            if len(model_requests) == 1:
+                return PlannerModelResult(
+                    "", assistant_message=call("delegate-blocked-worker", "vrcforge_delegate_subagent", {
+                        "role": "llm_worker", "task": "Apply the prepared fixture add-on.",
+                    }), finish_reason="tool_calls",
+                )
+            if len(model_requests) == 2:
+                return PlannerModelResult(
+                    "", assistant_message={"role": "assistant", "content": "The worker is still running."},
+                    finish_reason="stop",
+                )
+            raise AssertionError("parent model did not receive the blocked worker report tail")
+
+    gateway.turns.runtime_planner._model = BlockedWorkerParentModel()
+    parent_returned = threading.Event()
+    raw = {
+        "approvalId": "already-applied-fixture-approval",
+        "plan": {"nextStep": "done", "reply": report},
+        "write": {"status": "pending"},
+        "steps": [{"tool": "vrcforge_agent_desktop_action", "status": "failed",
+                    "issues": [{"code": "tool_not_visible"}]}],
+    }
+    blocked_result = child_terminal_result(raw, raw["plan"], "blocked", execution_worker=True)
+    completed_parent = threading.Event()
+    parent_results = []
+
+    def resume_parent(event):
+        parent_results.append(gateway.continuations.resume_runtime_task_after_sub_agent(event))
+        completed_parent.set()
+        return parent_results[-1]
+
+    def run_blocked_worker(**_kwargs):
+        assert parent_returned.wait(5), "parent turn did not yield before the worker report"
+        return blocked_result
+
+    service = SubAgentCollaborationService(SubAgentCollaborationPorts(
+        artifact_dir=tmp_path / "sub-agents",
+        gateway=SubAgentExecutionPorts(
+            execute=gateway.runtime_skills.execute,
+            run_sub_agent_llm=run_blocked_worker,
+            wait_runtime_session_idle=gateway.continuations.wait_runtime_session_idle,
+        ),
+        lane_budget=RuntimeLaneBudget(),
+        build_roles=build_sub_agent_roles,
+        build_handlers=build_sub_agent_role_handlers,
+        task_finished=resume_parent,
+    ))
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", gateway.turns.scope)
+    gateway.register_tool(
+        "vrcforge_delegate_subagent", "When to use: delegate one bounded task. When NOT to use: delegate an unrelated task.",
+        "plan/preview", server.SUB_AGENT_ACTIONS.delegate, effect="session",
+    )
+    try:
+        parent_turn = gateway.turns.run_turn({
+            "message": "Apply the fixture add-on and report the result.",
+            "sessionId": "blocked-report-parent-session",
+            "clientTurnId": "blocked-report-parent-turn",
+            "chatId": "blocked-report-parent-chat",
+            "projectRoot": str(tmp_path),
+            "model": "fixture-parent-model",
+            "maxAgenticTurns": 5,
+        })
+        parent_returned.set()
+        tasks = service.list_tasks()["tasks"]
+        assert len(tasks) == 1, (tasks, parent_turn.get("plan"), model_requests)
+        task_id = tasks[0]["id"]
+        service._registry._threads[task_id].join(8)
+        assert completed_parent.wait(8), "parent continuation did not consume the blocked result"
+        task = service.get_task(task_id)["task"]
+        assert task["status"] == "failed"
+        assert task["result"]["finalReport"] == report
+        assert len(model_requests) >= 2
+        parent_messages = model_requests[-1]["messages"]
+        assert len(report) > 1600
+        assert report in json.dumps(parent_messages, ensure_ascii=False)
+        assert parent_results and parent_results[0]
     finally:
         parent_returned.set()
         service.shutdown(timeout_seconds=8)

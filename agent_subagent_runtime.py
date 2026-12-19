@@ -320,11 +320,12 @@ def child_run_status(raw: dict[str, Any]) -> str:
 
 def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status: str, *, execution_worker: bool = False) -> dict[str, Any]:
     if execution_worker:
-        if run_status == "blocked" and raw.get("approvalId"):
-            return {"ok": True, "status": "waiting_for_approval", "finalReport": "", "summaryText": "Awaiting approval."}
         if run_status == "parked" or (run_status == "blocked" and
                 (plan.get("completionGate") or {}).get("reason") in {"question_pending", "visual_checkpoint_pending"}):
             return {"ok": True, "status": "waiting_for_continuation", "finalReport": "", "summaryText": "Awaiting continuation."}
+        if (run_status == "blocked" and raw.get("approvalId")
+                and (plan.get("completionGate") or {}).get("reason") == "approval_pending"):
+            return {"ok": True, "status": "waiting_for_approval", "finalReport": "", "summaryText": "Awaiting approval."}
     report = str(plan.get("reply") or "")
     notice = plan.get("hardError") or plan.get("businessStatus") or {}
     gate = plan.get("completionGate") or {}
@@ -349,7 +350,9 @@ def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status:
         str(reason or next_step or "sub_agent_task_failed"), message=redact_public_evidence(error),
         detail=redact_public_evidence(notice.get("detail")), retryable=notice.get("retryable"),
     )
+    delivered_blocker_report = report if run_status == "blocked" else ""
     return {"ok": False, "status": "failed" if run_status == "completed" else run_status,
-            "finalReport": "", "summaryText": runtime_failure["message"], "error": runtime_failure["message"],
+            "finalReport": delivered_blocker_report,
+            "summaryText": delivered_blocker_report or runtime_failure["message"], "error": runtime_failure["message"],
             "errorCode": runtime_failure["code"], "runtimeError": runtime_failure,
             **({"reason": runtime_failure["code"]} if reason else {})}

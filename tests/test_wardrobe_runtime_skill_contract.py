@@ -41,5 +41,5 @@ def test_observation_workflow_reads_original_job_then_restores_approved_play_sta
     assert lifecycle["pendingAction"] == "read_original_job_id_without_restart"
     assert lifecycle["requiresFiniteDurationAndFrameBudget"] is True
     assert lifecycle["completedDoesNotMeanVisualAcceptance"] is True
-    assert lifecycle["cleanup"] == "restore_user_approved_play_state_and_read_back"
+    assert lifecycle["cleanup"] == "restore_original_play_state_and_read_back"
     assert workflow["recognitionLoop"]["writesAllowed"] is False

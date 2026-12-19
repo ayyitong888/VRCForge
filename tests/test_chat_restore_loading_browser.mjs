@@ -41,7 +41,8 @@ function Fixture() {
   window.setReminderFixture = setReminder;
   const conversation = scenario === "warm" || scenario === "ready"
     ? [{ id: "warm-user", type: "user", text: "Original cached conversation body" }]
-    : [];
+    : scenario === "cancelled" ? [{ id: "cancelled", type: "user", text: "Withdrawn input", queuedFrom: true,
+        composerQueued: true, queueStatus: "cancelled", queueEnvelope: { queueId: "followup_02" } }] : [];
   window.getModelHistory = () => buildChatHistory(conversation, (key) => key);
   const pending = scenario === "cold" || scenario === "warm";
   return <ChatPresentation
@@ -124,6 +125,10 @@ try {
   assert.equal(await composer.inputValue(), "unsent draft survives transcript changes", "draft survives rendering the cached transcript");
   assert.equal(await composer.isEditable(), true, "the local draft stays editable while the transcript is a read-only preview");
   const initialModelHistory = await page.evaluate(() => window.getModelHistory());
+
+  await page.evaluate(() => window.setChatScenario("cancelled"));
+  await page.locator('[data-conversation-item-id="cancelled"] [data-user-message-status="cancelled"]').waitFor({timeout: 3000});
+  assert.deepEqual(await page.evaluate(() => window.getModelHistory()), []);
 
   await page.evaluate(() => window.setChatScenario("new"));
   await welcome.waitFor();

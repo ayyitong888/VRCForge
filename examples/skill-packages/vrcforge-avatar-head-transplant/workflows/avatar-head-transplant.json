@@ -45,7 +45,7 @@
     },
     "faceTrackingAcceptance": {
       "serializedInstallAndConfiguration": "edit_mode_persisted_readback",
-      "playRuntimeAndVisualAcceptance": "separate_explicitly_approved_bounded_observation",
+      "playRuntimeAndVisualAcceptance": "separate_bounded_local_observation_under_current_task_permissions",
       "configurationDoesNotProveRuntime": true,
       "runtimeEvidenceDoesNotRewriteConfiguration": true
     },
@@ -423,7 +423,7 @@
       "writes": false,
       "conditional": "face_tracked_branch",
       "acceptance": "edit_mode_serialized_configuration_readback_only",
-      "runtimeAcceptance": "separate_explicitly_approved_bounded_play_observation"
+      "runtimeAcceptance": "separate_bounded_local_play_observation_under_current_task_permissions"
     },
     {
       "name": "read_rest_delta_and_gate_single_slot_remap",

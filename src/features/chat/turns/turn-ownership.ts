@@ -52,6 +52,16 @@ export function followsChatSession(chat: ChatThread, queuedSessionId?: string): 
   return !queuedSessionId || queuedSessionId === chat.sessionId || isUnstartedChat(chat);
 }
 
+export function questionHoldsFollowups(question: AgentQuestion): boolean {
+  const continuation = question.runtimeContinuation;
+  const status = continuation?.status || question.runtimeContinuationStatus || "";
+  if (["running", "claimed", "cancelling"].includes(status)) return true;
+  if (status === "queued" && (continuation?.clientTurnId || continuation?.turnId
+    || question.runtimeContinuationClientTurnId || question.runtimeContinuationTurnId)) return true;
+  // A non-blocking prompt can still request the user's attention while independent work proceeds.
+  return question.status === "pending" && question.blocking !== false;
+}
+
 type TurnWork = RuntimeScope & {
   chatId: string;
   agentApprovals: readonly AgentApproval[] | null;

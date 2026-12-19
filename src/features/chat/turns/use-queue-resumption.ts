@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef } from "react";
-import { projectAgentQuestionContinuation, questionContinuationDisplay } from "../../../hooks/use-runtime-turn-continuation";
+import { projectAgentQuestionContinuation } from "../../../hooks/use-runtime-turn-continuation";
 import type { AgentQuestion, AgentRuntimeRun } from "../../../lib/api";
 import type { SubAgentTask } from "../../../lib/api/sub-agents";
 import type { ChatThread } from "../../../lib/chat-types";
 import { isParentDeliveryPending } from "../../../lib/subagent-merge";
+import { questionHoldsFollowups } from "./turn-ownership";
 import type { QueuedTurn } from "./turn-types";
 
 // A snapshot can precede the restored queue. Reconcile again when that queue arrives.
@@ -35,9 +36,8 @@ export function useQueueResumption({
     )),
     ...agentQuestions.flatMap((question) => {
       const projected = projectAgentQuestionContinuation(question, runtimeRuns);
-      const status = questionContinuationDisplay(projected);
       const questionSessionId = projected.runtimeContinuation?.sessionId || projected.sessionId || "";
-      return questionSessionId && status !== "settled" ? [questionSessionId] : [];
+      return questionSessionId && questionHoldsFollowups(projected) ? [questionSessionId] : [];
     }),
   ]), [agentQuestions, runtimeRuns, tasks]);
   const previousPendingParentWorkSessionIdsRef = useRef(new Set<string>());

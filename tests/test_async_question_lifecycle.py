@@ -244,7 +244,8 @@ def test_async_resume_claim_excludes_other_session_writers_through_finalization(
     assert state.begin_turn(session_id="s", client_turn_id="other", turn_id="t3")
 
 
-def test_answer_after_async_round_finishes_starts_one_new_turn(tmp_path):
+@pytest.mark.parametrize("late_child", [False, True])
+def test_answer_after_async_round_finishes_starts_one_new_turn(tmp_path, late_child):
     gateway, model = _write_gateway(tmp_path, [
         call("async-ask", "vrcforge_ask_user", {"question": "Which outfit next?", "blocking": False}),
         call("independent-read", "vrcforge_fixture_read", {}),
@@ -261,11 +262,31 @@ def test_answer_after_async_round_finishes_starts_one_new_turn(tmp_path):
     latest_seed = gateway.questions._project(include_answered=True)[question["questionId"]]["runtimeTaskSeed"]
     independent_actions = [a for a in latest_seed["actions"] if a["tool"] == "vrcforge_fixture_read"]
     assert len(independent_actions) == 1 and independent_actions[0]["status"] == "completed"
+    # A child can start between the answer's idle check and turn admission.
+    waiting, settled = threading.Event(), threading.Event()
+    if late_child:
+        first_check = True
+
+        def pending(session_id):
+            nonlocal first_check
+            if first_check:
+                first_check = False
+                return False
+            if settled.is_set():
+                return False
+            waiting.set()
+            return True
+
+        gateway.turns._runtime_subagent_parent_delivery_pending = pending
     completed = threading.Event()
     gateway.turns._runtime_turn_completed = lambda _result: completed.set()
     answer = gateway.questions.answer(question["questionId"], {"sessionId": "native-continuation-session", "answer": "Example Outfit"})
     assert answer["runtimeContinuation"]["status"] == "queued"
     assert answer["question"]["answer"] == "Example Outfit"
+    if late_child:
+        assert waiting.wait(5)
+        settled.set()
+        gateway.turns.notify_parent_delivery_settled()
     assert completed.wait(5)
     assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     assert gateway.turns.steering.list_runtime_followups(session_id="native-continuation-session") == []

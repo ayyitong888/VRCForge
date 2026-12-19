@@ -23,7 +23,9 @@ const scenarios=[
  {name:'recovered',chats:[{...owner,items:[...owner.items,restoredUser]},other],entries:[]},
  {name:'questions-race',chats:[withNext,other],entries:[]},
  {name:'queue-race',chats:[withNext,other],entries:[]},
- {name:'waiting-child',chats:[owner,other],entries:[pending]},
+ {name:'waiting-child',chats:[owner,other],entries:[pending],questions:[
+   {sessionId:owner.sessionId,status:'pending',blocking:false,needsUserAction:true},
+ ]},
  {name:'unseen-child-http',chats:[owner,other],entries:[]},
  {name:'unseen-child-ipc',chats:[owner,other],entries:[]},
  {name:'child-already-delivered',chats:[owner,other],entries:[]},

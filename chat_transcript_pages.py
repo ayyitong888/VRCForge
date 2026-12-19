@@ -92,11 +92,11 @@ def packed_chat_page(chat: dict[str, Any], boundary: int, *, forward: bool = Fal
     limit = len(items) if forward else 0
     while cursor != limit:
         item = items[cursor if forward else cursor - 1]
-        # The conversation UI hides retired queue entries. Keep their receipts
-        # in the complete record without spending a history slot on them.
-        if item["type"] == "user" and item.get("queueStatus") == "cancelled" and (
-            item.get("composerQueued") or item.get("queuedFrom")
-        ):
+        # Keep a durable queue cancellation visible. Local superseded drafts
+        # without a queue receipt still do not occupy a history slot.
+        if (item["type"] == "user" and item.get("queueStatus") == "cancelled"
+                and (item.get("composerQueued") or item.get("queuedFrom"))
+                and not (item.get("queueEnvelope") or {}).get("queueId")):
             cursor += step
             continue
         if len(tail) >= PAGE_ITEMS:

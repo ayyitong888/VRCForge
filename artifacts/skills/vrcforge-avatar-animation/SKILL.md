@@ -55,7 +55,7 @@ support-files:
 
 **一个控件可以触发多种效果**。沿菜单参数、Animator 转换条件、状态的 Motion 找到实际动画。同一 clip 可同时绑定对象显隐、BlendShape、材质槽、Shader 属性和粒子等可动画属性。按需求选择状态保持的值或随时间播放的曲线，见[参数、状态和曲线](references/workflow.md#menu-driven-motion)。
 
-**换装体型和运行复验**。逐套 Motion 完整写入经试穿确认的胸型、缩体和身材键，保留脸、表情、口型和面捕。读值与截图不一致先查同键驱动。身体完整性看求值网格，皮肤从衣料露出先查穿模。NDMF 源动画改完后按已批准方案重进 Play，再复测。见[体型补偿与换装复验](references/workflow.md#outfit-animation-verification)。
+**换装体型和运行复验**。逐套 Motion 完整写入经试穿确认的胸型、缩体和身材键，保留脸、表情、口型和面捕。读值与截图不一致先查同键驱动。身体完整性看求值网格，皮肤从衣料露出先查穿模。NDMF 源动画改完后在任务权限范围内重进 Play，再复测。见[体型补偿与换装复验](references/workflow.md#outfit-animation-verification)。
 
 1. **局部精读**：修改已有衣柜少量曲线时，按 [局部精读步骤](references/workflow.md#existing-clip-targeted-read) 用 `vrcforge_scan_animation_bindings` 的 `clipPaths` 与 `bindingSelectors` 精读指定绑定，不展开整个 FX 或面捕。
 2. **替换同一功能**：先读 `references/workflow.md` 的替换分支，列清旧/新驱动、目标 bindings、参数及临时共存结束条件；新组件存在不证明替换完成或运行冲突。新链路验证后精确退役旧驱动，核对 neutral、开/关及受影响手势/表情。
