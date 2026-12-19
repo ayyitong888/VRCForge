@@ -6,15 +6,17 @@ import type { ChatTimelineEvent } from "../../lib/chat-types";
 import { isFinalAssistantTimelineEvent } from "../../lib/chat-timeline-presentation";
 import { ChatMarkdown } from "../chat/chat-markdown";
 
-// A worker can have a durable final reply even if its registry entry is still waiting.
+// A blocked worker's original report remains relevant after startup corrects its waiting state.
 // Keep these reads outside the virtualized rows, scoped to the displayed parent chat.
 export function useWaitingChildReports(
   endpoint?: string, chatId?: string, sessionId?: string, tasks?: SubAgentTask[],
 ) {
   const { t } = useTranslation();
   const pending = (tasks || []).filter(task => task.parentChatId === chatId && task.parentSessionId === sessionId
-    && task.childSessionId && task.parentClientTurnId && !task.resultAvailable && !task.result
-    && (task.status === "waiting_for_approval" || task.status === "waiting_for_continuation"));
+    && task.childSessionId && task.parentClientTurnId
+    && ((task.status === "failed" && task.reason === "recovered_blocked_worker")
+      || (!task.resultAvailable && !task.result
+        && (task.status === "waiting_for_approval" || task.status === "waiting_for_continuation"))));
   const scope = JSON.stringify([endpoint, chatId, sessionId, pending.map(task => [task.id, task.childSessionId, task.revision])]);
   const [reports, setReports] = useState<{ scope: string; parts: Record<string, ChatTimelineEvent[] | null> }>();
   useEffect(() => {

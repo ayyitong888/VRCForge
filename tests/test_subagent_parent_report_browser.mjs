@@ -19,8 +19,14 @@ const { chat, tasks, pages } = replay ? JSON.parse(await readFile(replay, "utf8"
   tasks: [task],
   pages: { child: { run: { sessionId: task.childSessionId, clientTurnId: task.id, turnId: "report", status: "blocked" }, events } },
 };
-const waiting = tasks.find(t => t.status === "waiting_for_approval");
-const actualWait = { ...waiting, id: "still-waiting", childSessionId: "approval" };
+const waiting = tasks.find(t => t.status === "waiting_for_approval" || t.reason === "recovered_blocked_worker");
+const actualWait = { ...task, parentChatId: chat.id, parentSessionId: chat.sessionId, parentClientTurnId: waiting.parentClientTurnId,
+  id: "still-waiting", childSessionId: "approval", startedAt: new Date(Date.now() - 5000).toISOString() };
+const recovered = waiting.reason === "recovered_blocked_worker" ? waiting : {
+  ...waiting, status: "failed", reason: "recovered_blocked_worker", errorCode: "tool_not_visible", resultAvailable: true,
+  revision: waiting.revision + 1, startedAt: waiting.startedAt || "2025-12-31T23:59:32Z",
+  stoppedAt: pages[waiting.id].run.updatedAt || events[0].timestamp,
+};
 pages[actualWait.id] = { run: { sessionId: actualWait.childSessionId, clientTurnId: actualWait.id,
   turnId: "approval-request", status: "blocked" }, events: [{ ...events[0], payload: { phase: "commentary", summary: "Checking" } }] };
 const bundle = await build({ stdin: { loader: "tsx", resolveDir: process.cwd(), contents: `
@@ -31,13 +37,14 @@ import { ChatPresentation } from "./src/components/chat/chat-presentation";
 import { ChatHistory } from "./src/components/chat/chat-history";
 import { ChatMarkdown } from "./src/components/chat/chat-markdown";
 import { SubAgentConversation } from "./src/components/subagents/sub-agent-conversation";
-const { chat, tasks, pages, actualWait } = window.fixture;
+import { SubAgentSidebar } from "./src/components/subagents/sub-agent-sidebar";
+const { chat, tasks, pages, actualWait, recovered } = window.fixture;
 const noop = () => {};
 function App() {
   const ref = useRef(null);
   const [revision, update] = useState(0);
   window.refreshList = () => update(r => r + 1);
-  const list = [...tasks, actualWait].map(t => ({ ...t }));
+  const list = [...tasks, actualWait].map(t => revision >= 2 && t.id === recovered.id ? recovered : { ...t });
   return <>
     <main data-revision={revision}><ChatPresentation conversation={chat.items} runtimeSessionId={chat.sessionId}
       resourceChatId={chat.id} resourceImageEndpoint={location.origin} subAgentTasks={list} runtimeRuns={[]}
@@ -47,6 +54,7 @@ function App() {
           onBackgroundGoalProviderWarningsRendered={noop} onBeginReading={noop} pendingApprovalForResponse={() => null}
           approvalActions={{}} onCopyItem={noop} />}
     </ChatPresentation></main>
+    <SubAgentSidebar tasks={list} busyTaskIds={new Set()} openThread={false} onSelect={noop} onCancel={noop} />
     {[...new Set(tasks.map(t => t.childSessionId))].map(session =>
       <SubAgentConversation key={session} endpoint={location.origin} turns={tasks.filter(t => t.childSessionId === session)} onCopyItem={noop} />)}
     {tasks.map(t => <div hidden key={t.id} data-reference={t.id}>{pages[t.id].events.filter(e => e.payload.phase === "final_answer").map(e =>
@@ -80,7 +88,7 @@ try {
     return route.fulfill({ json: { ok: true, questions: [] } });
   });
   await page.goto("http://fixture.test/");
-  await page.evaluate(data => { window.fixture = data; }, { chat, tasks, pages, actualWait });
+  await page.evaluate(data => { window.fixture = data; }, { chat, tasks, pages, actualWait, recovered });
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   await page.waitForFunction(() => document.querySelector("main [data-subagent-report]") && window.fixture.tasks.every(t =>
     document.querySelector('[data-subagent-conversation-turn="' + t.id + '"] [data-vrcforge-final-reply]')),
@@ -103,6 +111,18 @@ try {
   assert.deepEqual(parent, turns[tasks.indexOf(waiting)].expected, "show only the blocked report with every part in order");
   for (const turn of turns) assert.deepEqual(turn.actual, turn.expected, "each child keeps its own full report outside the process fold");
   assert.equal(reads.filter(([id, after]) => id === actualWait.id && !after).length, 1, "refreshing the same task must not restart the read");
+  await page.evaluate(() => window.refreshList());
+  const elapsed = (section, session) => page.locator('[data-vrcforge-subagent-section="' + section + '"] '
+    + '[data-vrcforge-subagent-thread-row="' + session + '"] .tabular-nums');
+  const stopped = elapsed("done", recovered.childSessionId);
+  const active = elapsed("active", actualWait.childSessionId);
+  const atStop = await stopped.innerText({ timeout: 4000 });
+  const live = await active.innerText({ timeout: 4000 });
+  await page.waitForFunction(value => document.querySelector('[data-vrcforge-subagent-section="active"] .tabular-nums')?.innerText !== value,
+    live, { timeout: 4000 });
+  assert.equal(await stopped.innerText(), atStop, "a historical failure uses its recorded end time");
+  assert.deepEqual((await snapshot()).parent, parent, "recovering a blocked worker retains the full parent report once");
+  assert.deepEqual(errors, []);
 } finally {
   await browser.close();
 }

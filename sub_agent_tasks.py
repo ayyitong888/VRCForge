@@ -150,6 +150,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         child_steering: Any = None,
         defer_cancelled_parent_delivery: Callable[[Callable[[], None]], None] | None = None,
         defer_projection_load: bool = False,
+        recover_blocked_worker: Callable[[str, str], dict[str, Any] | None] | None = None,
         resolve_model_route: Callable[[str, str, str | None, bool], tuple[str, str, str]] | None = None,
     ) -> None:
         self.artifact_dir = Path(artifact_dir)
@@ -165,6 +166,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         self._child_steering = child_steering
         self._defer_cancelled_parent_delivery = defer_cancelled_parent_delivery
         self._resolve_model_route = resolve_model_route
+        self._recover_blocked_worker = recover_blocked_worker
         self._tasks: dict[str, SubAgentTask] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._threads: dict[str, threading.Thread] = {}
@@ -226,11 +228,37 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
                 for task in self._tasks.values()
                 if task.parent_continuation_status == "pending"
             ]
+            waiting = [t for t in self._tasks.values() if t.handler == "llm_worker"
+                       and t.status == "waiting_for_approval" and t.child_session_id and not t.cancel_requested]
             self._startup_reconciled = True
             self._accepting = True
+        # Read the runtime and approval stores outside the registry lock.
+        if self._recover_blocked_worker:
+            for task in waiting:
+                try:
+                    evidence = self._recover_blocked_worker(task.child_session_id, task.id)
+                    if evidence:
+                        self._restore_blocked_worker(task, evidence)
+                except Exception:
+                    logger.warning("Could not reconcile worker %s against its saved turn", task.id, exc_info=True)
         if replay_parent_continuations:
             self.replay_parent_continuations(pending_continuations)
         return True
+
+    def _restore_blocked_worker(self, task: SubAgentTask, evidence: dict[str, Any]) -> None:
+        with self._lock:
+            if self._shutdown or self._tasks.get(task.id) is not task:
+                return
+            result = child_terminal_result({}, evidence["plan"], "blocked", execution_worker=True)
+            result.update(role=task.role, readOnly=False, schema="vrcforge.sub_agent.llm_worker.v1",
+                          childSessionId=task.child_session_id, resumable=task.resumable)
+            restored = self._terminal_task_from_result(task, result, summarize_worker_result(result))
+            restored.reason = "recovered_blocked_worker"
+            restored.stopped_at = evidence["updatedAt"]
+            # The historical parent may already have moved on. Never replay its actions at startup.
+            restored.parent_continuation_status = "cancelled"
+            self._commit_task_event_locked(task, restored, "recovered", {"previousStatus": task.status,
+                                           "terminalStatus": restored.status}, result=restored.result)
 
     def replay_parent_continuations(self, task_ids: list[str] | None = None) -> int:
         """Replay staged parent continuations outside startup's critical path."""

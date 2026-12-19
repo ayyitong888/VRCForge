@@ -18,6 +18,40 @@ from sub_agent_tasks import (
 )
 
 
+def test_restart_reconciles_only_a_finished_worker_without_live_approval(tmp_path):
+    from functools import partial
+    from backend.application.subagents import recover_blocked_worker
+
+    role = SubAgentRole("worker", "Worker", "Inspect", handler="llm_worker")
+    handler = lambda *_: {"ok": True, "status": "waiting_for_approval", "resumable": True}
+    original = SubAgentTaskRegistry(tmp_path, [role], {role.id: handler})
+    task = original.create_task(role=role.id, task="Inspect", parent_session_id="parent",
+                                params={"_taskSeed": {"taskId": "original"}})["task"]
+    original._threads[task["id"]].join(3)
+    row = {"event": "runtime_turn_completed", "status": "blocked", "approvalIds": ["a"],
+           "updatedAt": "2026-01-01T00:03:00Z", "steps": [{"status": "failed", "issues": [{"code": "tool_not_visible"}]}],
+           "chatTurnFields": {"plan": {"nextStep": "done", "reply": "Partial result. Parent must take over."}}}
+    approvals = [{"id": "a", "status": "pending"}]
+    events = []
+
+    def read_events(*, session_id, client_turn_id, predicate, limit):
+        assert (session_id, client_turn_id) == (task["childSessionId"], task["id"])
+        return [row] if predicate(row) else []
+
+    def restart():
+        registry = SubAgentTaskRegistry(tmp_path, [role], {role.id: handler}, task_finished=events.append,
+            recover_blocked_worker=partial(recover_blocked_worker, read_events, lambda: approvals))
+        return registry.get_task(task["id"])["task"]
+
+    assert restart()["status"] == "waiting_for_approval"
+    approvals.clear()
+    restored = restart()
+    assert restored["status"] == "failed" and restored["canResume"]
+    assert restored["errorCode"] == "tool_not_visible" and restored["stoppedAt"] == row["updatedAt"]
+    assert restored["result"]["finalReport"] == row["chatTurnFields"]["plan"]["reply"]
+    assert restart()["revision"] == restored["revision"] and not events
+
+
 def test_recent_resumable_tasks_scope_latest_turn_and_bound_context(tmp_path):
     role = SubAgentRole("reader", "Reader", "Inspect", handler="llm_readonly")
     registry = SubAgentTaskRegistry(tmp_path, [role], {role.id: lambda payload, _: {

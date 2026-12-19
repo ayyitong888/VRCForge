@@ -17,6 +17,31 @@ if TYPE_CHECKING:
     from backend.providers.configuration_service import ProviderConfigurationService
 
 
+def recover_blocked_worker(read_events: Callable, list_approvals: Callable,
+                           session_id: str, task_id: str) -> dict[str, Any] | None:
+    """Recover a final report mistaken for a wait because of a past approval ID."""
+    rows = read_events(session_id=session_id, client_turn_id=task_id, limit=1,
+                       predicate=lambda row: row.get("event") in {
+                           "runtime_turn_started", "runtime_turn_completed", "runtime_turn_parked",
+                           "runtime_turn_waiting_user"})
+    if not rows:
+        return None
+    row = rows[0]
+    plan = ensure_dict(ensure_dict(row.get("chatTurnFields")).get("plan"))
+    if (row.get("event") != "runtime_turn_completed" or row.get("status") != "blocked"
+            or plan.get("nextStep") != "done" or not isinstance(plan.get("reply"), str) or not plan["reply"].strip()
+            or plan.get("completionGate") or not row.get("updatedAt") or not row.get("approvalIds")):
+        return None
+    if any(a.get("id") in row["approvalIds"] and a.get("status") in {"pending", "approved", "applying"}
+           for a in list_approvals()):
+        return None
+    failure = next((issue for step in reversed(row.get("steps") or []) if step.get("status") == "failed"
+                    for issue in step.get("issues") or [] if issue.get("code")), None)
+    code = failure["code"] if failure else "sub_agent_blocked"
+    return {"updatedAt": row["updatedAt"], "plan": {"reply": plan["reply"],
+            "hardError": {"code": code, "message": (failure or {}).get("message") or code}}}
+
+
 def create_task(tasks: SubAgentCollaborationService, request: SubAgentCreateRequest) -> dict[str, Any]:
     worker_params = {**request.params, **request.model_dump(
         include={"provider", "model", "thinking_level",

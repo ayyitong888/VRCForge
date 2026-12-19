@@ -35,6 +35,7 @@ class SubAgentCollaborationPorts:
     build_handlers: Callable[[Any], dict[str, SubAgentHandler]]
     task_finished: Callable[[dict[str, Any]], None] = lambda _event: None
     defer_projection_load: bool = False
+    recover_blocked_worker: Callable[[str, str], dict[str, Any] | None] | None = None
     task_status_changed: Callable[[dict[str, Any]], None] | None = None
     parent_delivery_settled: Callable[[], None] | None = None
     child_steering: Any = None
@@ -81,6 +82,7 @@ class SubAgentCollaborationService:
             child_steering=ports.child_steering,
             defer_cancelled_parent_delivery=ports.defer_cancelled_parent_delivery,
             defer_projection_load=ports.defer_projection_load,
+            recover_blocked_worker=ports.recover_blocked_worker,
             resolve_model_route=ports.resolve_model_route,
         )
 
