@@ -566,14 +566,18 @@ export function buildDurableTimelineRows(
     const invocations = calls.map(call => call.invocation);
     const issue = invocations.find(item => !item.recoveredBy && stepStatusTone(item.status) === "danger")
       || invocations.find(item => !item.recoveredBy && outcomeLabel(item));
-    const statusLabel = issue ? outcomeLabel(issue) : invocations.some(item => item.recoveredBy)
-      ? i18n.t("agent.timeline.recovered") : "";
+    const failures = invocations.filter(item => !item.recoveredBy && ["failed", "error"].includes(item.status));
+    const statusLabel = issue && failures.includes(issue) ? historicalFailureLabel(failures)
+      : issue ? outcomeLabel(issue) : invocations.some(item => item.recoveredBy) ? i18n.t("agent.timeline.recovered") : "";
+    const titles = calls.map(({ invocation, detail }) => [
+      invocationOperationTitle(invocation, i18n.t, true), invocation.targetLabel || invocationTarget(detail),
+    ].filter(Boolean).join(" · "));
+    const title = issue?.commandTitle || [...new Set(titles)].slice(0, 2).join(" · ");
     processRows.push(
       <div key={`tools-${calls[0].invocation.id}`} data-agent-tool-call-group>
         <WorkSegmentRow
           kind="tool"
-          title={[invocationOperationTitle(invocations[0], i18n.t, true),
-            ...new Set(calls.map(({ invocation, detail }) => invocation.targetLabel || invocationTarget(detail)).filter(Boolean).slice(0, 2))].join(" · ")}
+          title={title}
           summaryMeta={calls.length > 1 ? i18n.t("agent.timeline.callTools", { count: calls.length }) : undefined}
           hasMoreResults={calls.some(({ invocation }) => invocation.pagination?.hasMore)}
           statusLabel={statusLabel}
@@ -676,7 +680,6 @@ export function buildDurableTimelineRows(
         processRows.push(row);
         if (unresolved) collapsedRows.push(row);
       } else {
-        if (pendingCalls.length && pendingCalls[0].invocation.label !== invocation.label) flushToolCalls();
         pendingCalls.push({ invocation, detail });
       }
     }
@@ -953,6 +956,7 @@ function invocationTarget(detail: unknown): string {
 }
 
 function invocationOperationTitle(invocation: TimelineInvocation, t: typeof i18n.t, compact = false): string {
+  if (invocation.commandTitle) return invocation.commandTitle;
   if (invocation.label === OUTFIT_INSPECTION_TOOL) return t("subagent.inspection.scanActivity");
   const publicName = runtimeToolDisplayNameKey(invocation.label);
   if (publicName) return t(publicName);
@@ -982,7 +986,7 @@ function invocationOperationTitle(invocation: TimelineInvocation, t: typeof i18n
     case "apply_patch": return t("agent.timeline.applyPatch");
     case "execute_shell": return t("agent.timeline.runCommand");
     case "delegate_subagent": return t("agent.timeline.runSubagent");
-    default: return compact ? tool.replace(/^unity_/, "").replace(/_/g, " ") : t("agent.timeline.callTool", { tool });
+    default: return compact ? t("agent.callTool") : t("agent.timeline.callTool", { tool });
   }
 }
 

@@ -324,6 +324,9 @@ function Build-TauriDesktopApp {
 
     $nodeExe = Join-Path (Split-Path -Parent $npmExe) "node.exe"
     foreach ($regression in @(
+        "test_chat_live_failure_continuation_browser.mjs",
+        "test_chat_interleaved_timeline_browser.mjs",
+        "test_chat_work_summary_browser.mjs",
         "test_chatgpt_oauth_buttons_browser.mjs",
         "test_chatgpt_oauth_logout_browser.mjs",
         "test_chatgpt_oauth_ui_browser.mjs",
@@ -333,7 +336,7 @@ function Build-TauriDesktopApp {
     )) {
         & $nodeExe (Join-Path $repoRoot "tests\$regression")
         if ($LASTEXITCODE -ne 0) {
-            throw "Account UI regression gate failed: $regression. Configure the existing Playwright test environment before packaging."
+            throw "Desktop UI regression gate failed: $regression (exit $LASTEXITCODE)."
         }
     }
 

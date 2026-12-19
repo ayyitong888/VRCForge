@@ -83,8 +83,7 @@ try {
   await page.evaluate(() => window.reads[0].finish("stale-result"));
   await tool("first").click();
   const groups = page.locator("[data-agent-tool-call-group]");
-  assert.equal(await groups.count(), 2, "different operations have separate headings");
-  await groups.nth(1).locator("button").first().click();
+  assert.equal(await groups.count(), 1, "switching tools keeps one open group");
   await tool("second").click();
   await page.waitForFunction(() => window.reads.length === 3);
   const began = performance.now();

@@ -52,6 +52,20 @@ const streamingItem = {
   text: "still processing after recoverable tool errors",
   timeline,
 };
+const connection = [
+  ["vrcforge_read_installed_skill", "ok"],
+  ["vrcforge_load_internal_tool_block", "ok"],
+  ["vrcforge_progress_replace", "ok"],
+  ["vrcforge_install_unity_core", "done"],
+  ["shell", "failed"],
+].flatMap(([tool, status], index) => {
+  const id = "connect-" + index;
+  return [
+    event(id, index * 2, "tool_call", { actionId: id, tool, status: index < 3 ? "started" : "prepared",
+      label: tool === "shell" ? "Run command" : tool, summary: tool === "shell" ? "检查编辑器运行状态" : "" }),
+    event(id + "-result", index * 2 + 1, "tool_result", { actionId: id, callEventId: id, tool, status, summary: "result-" + index }),
+  ];
+});
 const terminalFailureItem = {
   id: "terminal-failure-stays-visible",
   type: "agent",
@@ -70,6 +84,10 @@ void i18n.use(initReactI18next).init({
   resources: { "zh-CN": { translation: zhCN } },
 }).then(() => root.render(
   <>
+    <section id="connect"><ConversationCard item={{ ...streamingItem, timeline: connection }} streamingStatus={{}} /></section>
+    <section id="reopened"><ConversationCard item={JSON.parse(JSON.stringify({
+      ...terminalFailureItem, response: { timeline: connection, plan: { reply: "Finished" } },
+    }))} /></section>
     <section id="running"><ConversationCard item={streamingItem} streamingStatus={{}} /></section>
     <section id="terminal-failure"><ConversationCard item={terminalFailureItem} /></section>
   </>,
@@ -99,6 +117,30 @@ try {
   const running = page.locator("#running");
   await running.locator("[data-agent-turn-process-group]").waitFor();
 
+  for (const id of ["connect", "reopened"]) {
+    const turn = page.locator("#" + id);
+    const outer = turn.locator("[data-agent-turn-process-group] button").first();
+    if (id === "reopened") await outer.click();
+    const group = turn.locator("[data-agent-tool-call-group]");
+    assert.equal(await group.count(), 1, id + ": five consecutive operations must occupy one row");
+    const toggle = group.locator("button").first();
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(await group.locator("[data-agent-process-content]").count(), 0);
+    const heading = await toggle.innerText();
+    assert.match(heading, /调用了 5 个工具/);
+    assert.match(heading, /检查编辑器运行状态/);
+    assert.match(heading, /失败/);
+    assert.doesNotMatch(heading, /read installed skill|progress replace|install unity core|Run command|vrcforge_/i);
+    await toggle.click();
+    const rows = group.locator('[class~="group/run"]');
+    assert.equal(await rows.count(), 5);
+    assert.match(await rows.last().innerText(), /检查编辑器运行状态.*失败/s);
+    await rows.last().click();
+    await group.getByText("result-4", { exact: true }).waitFor({ timeout: 2500 });
+    await toggle.click();
+    assert.equal(await group.locator("[data-agent-process-content]").count(), 0);
+  }
+
   const processGroup = running.locator("[data-agent-turn-process-group]");
   assert.equal(await running.locator("[data-conversation-streaming-turn]").count(), 1, "raw turn remains streaming after later successful tools");
   assert.equal(await running.locator('[data-vrcforge-streaming-phase="waiting_for_model"]').count(), 1);
@@ -106,12 +148,10 @@ try {
   const collapsedSummary = await processGroup.locator("button").first().innerText();
   assert.match(collapsedSummary, /2 次失败记录/, "show the two historical issues without ending the turn");
   const toolGroups = running.locator("[data-agent-tool-call-group]");
-  assert.equal(await toolGroups.count(), 6, "six distinct operations remain in order");
-  for (const [index, group] of (await toolGroups.all()).entries()) {
-    const button = group.locator("button").first();
-    assert.equal((await button.innerText()).includes("失败"), index === 0 || index === 3);
-    await button.click();
-  }
+  assert.equal(await toolGroups.count(), 1, "mixed calls stay together across intermediate failures");
+  const groupButton = toolGroups.locator("button").first();
+  assert.match(await groupButton.innerText(), /2 次失败记录/);
+  await groupButton.click();
   const firstFailure = toolGroups.nth(0).locator("button.group\\/run").first();
   const firstFailureText = await firstFailure.innerText();
   assert.match(firstFailureText, /unity_get_gameobject/, "expanded failure row keeps its tool identity");

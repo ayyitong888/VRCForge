@@ -11,6 +11,7 @@ export type TimelineInvocation = {
   detailRef?: ChatTimelineEvent["payload"]["detailRef"];
   actionId?: string;
   targetLabel?: string;
+  commandTitle?: string;
   correctionForActionId?: string;
   recoveredBy?: string;
   attempts?: string[];
@@ -553,19 +554,19 @@ export function sortAndDedupeTimelineEvents(events: ChatTimelineEvent[] = []): C
     byId.set(event.id, previous ? { ...previous, ...event, payload: { ...previous.payload, ...event.payload } } : event);
   }
   const uniqueEvents = [...byId.values()];
-  const projectedAssistantIds = new Set<string>();
+  // Live and durable rows can have different event IDs for the same public message.
+  // Keep the latest concrete row ahead of any reconstructed public projection.
+  const messages = new Map<string, ChatTimelineEvent>();
   for (const event of uniqueEvents) {
-    const messageId = event.payload?.messageId;
-    if (event.kind === "assistant" && messageId && event.payload.summary?.trim()
-      && !isRuntimeAssistantEvent(event) && event.id !== `public-${messageId}`) {
-      projectedAssistantIds.add(`public-${messageId}`);
-    }
+    const id = event.payload?.messageId;
+    if (event.kind !== "assistant" || !id || !event.payload.summary?.trim() || isRuntimeAssistantEvent(event)) continue;
+    if (!messages.has(id) || event.id !== `public-${id}`) messages.set(id, event);
   }
-  // A bounded response may reconstruct a public message whose original row
-  // is still present in the durable conversation timeline.
-  const visible = projectedAssistantIds.size
-    ? uniqueEvents.filter(event => event.kind !== "assistant" || !projectedAssistantIds.has(event.id))
-    : uniqueEvents;
+  const visible = uniqueEvents.filter(event => {
+    const id = event.payload?.messageId;
+    return event.kind !== "assistant" || !id || isRuntimeAssistantEvent(event)
+      || !messages.has(id) || messages.get(id) === event;
+  });
   for (let i = 1; i < visible.length; i++) {
     if (compareTimelineEvents(visible[i - 1], visible[i]) > 0) return visible.sort(compareTimelineEvents);
   }
@@ -750,6 +751,8 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
         ...(firstPayload.actionId ? { actionId: firstPayload.actionId } : {}),
         kind: isSubAgentTimelineTool(firstPayload.tool || firstPayload.label) ? "subagent" : batchKind(first),
         label: firstPayload.label || firstPayload.tool || firstPayload.phase || first.kind,
+        ...((firstPayload.tool === "shell" || firstPayload.tool === "unity_shell") && first.kind === "tool_call"
+          ? { commandTitle: firstPayload.summary?.trim() } : {}),
         summary: lastPayload.summary || firstPayload.summary || "",
         status: lastPayload.status || firstPayload.status || last.kind,
         ...(page ? { pagination: { ...page, hasMore: page.hasMore
