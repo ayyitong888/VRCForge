@@ -16,6 +16,19 @@ def read_alcom_litedb_projects(
     return _run_helper(database_path, helper_path, [], timeout_seconds)
 
 
+def add_alcom_litedb_project_to_copy(
+    database_path: Path, project: Path, version: str, *, helper_path: Path,
+) -> dict[str, Any]:
+    manifest = project / "Packages" / "vpm-manifest.json"
+    packages = json.loads(manifest.read_text(encoding="utf-8-sig")) if manifest.is_file() else {}
+    if not isinstance(packages, dict) or not all(isinstance(packages.get(key, {}), dict) for key in ("locked", "dependencies")):
+        raise ValueError("Invalid VPM project manifest.")
+    names = packages.get("locked", {}).keys() | packages.get("dependencies", {}).keys()
+    # VPM project type values stored in the shared projects collection.
+    kind = 8 if "com.vrchat.avatars" in names else 7 if "com.vrchat.worlds" in names else 9 if names else 0
+    return _run_helper(database_path, helper_path, ["--add-project", str(project), version, str(kind)], 10.0)
+
+
 def remove_alcom_litedb_projects_from_copy(
     database_path: Path,
     paths: list[str],

@@ -1469,6 +1469,13 @@
       "submit": "建立專案",
       "creating": "正在建立專案…",
       "unconfirmed": "無法確認專案是否已建立。",
+      "created": "專案已建立，部分登錄尚未確認",
+      "registered": "已登錄",
+      "exitHub": "請從系統匣完全退出 Unity Hub 後重試。",
+      "exitCompanions": "請完全退出 VCC 和 ALCOM（包含系統匣）後重試。",
+      "registrationUnconfirmed": "登錄結果尚未確認，請先查看管理器的專案清單再重試。",
+      "retryRegistration": "只重試登錄",
+      "enterProject": "進入專案",
       "pathExists": "目標資料夾已存在。如果裡面有 Unity 專案，可以返回上一步選取它。若要建立新專案，請更換儲存位置或專案名稱。"
     },
     "generalProject": "一般專案",

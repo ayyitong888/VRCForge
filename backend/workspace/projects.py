@@ -219,7 +219,7 @@ def scan_project_index_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def register_desktop_project_managers(project: Path, locate_managers: ManagerLocator) -> list[dict[str, Any]]:
     with _DESKTOP_MANAGER_REGISTRATION_LOCK:
-        return register_project_managers(project, package_managers=locate_managers())
+        return register_project_managers(project, package_managers=locate_managers(), catalogs=PROJECT_CATALOG_REGISTRATIONS)
 
 
 class DesktopProjectRequestError(Exception):

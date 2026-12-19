@@ -1469,6 +1469,13 @@
       "submit": "プロジェクトを作成",
       "creating": "プロジェクトを作成中…",
       "unconfirmed": "プロジェクトが作成されたか確認できませんでした。",
+      "created": "プロジェクトを作成しました。一部の登録を確認できません",
+      "registered": "登録済み",
+      "exitHub": "タスクトレイから Unity Hub を完全に終了してから再試行してください。",
+      "exitCompanions": "VCC と ALCOM をタスクトレイから完全に終了してから再試行してください。",
+      "registrationUnconfirmed": "登録を確認できません。再試行の前にプロジェクト一覧を確認してください。",
+      "retryRegistration": "登録のみ再試行",
+      "enterProject": "プロジェクトを開く",
       "pathExists": "保存先のフォルダーは既に存在します。Unity プロジェクトがある場合は、前の画面に戻って選択してください。新規作成する場合は、保存先またはプロジェクト名を変更してください。"
     },
     "generalProject": "一般プロジェクト",

@@ -49,6 +49,12 @@ const fixture = await build({
           }
           if (command === "plugin:event|unlisten") return;
           if (command === "select_folder") return window.projectParentPath;
+          if (command === "register_unity_project_managers") {
+            window.retryPath = args.request.projectPath;
+            return { ok: true, projectPath: window.retryPath, catalogs: [
+              { catalog: "unityHub", status: "already_registered" }, { catalog: "vcc", status: "registered" },
+            ] };
+          }
           if (command === "create_unity_project") {
             return new Promise((resolve, reject) => { window.creationResponse = { requestId: args.request.requestId, resolve, reject }; });
           }
@@ -221,9 +227,14 @@ try {
   await page.evaluate((path) => window.creationResponse.resolve({
     ok: true, projectPath: path, catalogs: [
       { catalog: "unityHub", status: "registered" },
-      { catalog: "vcc", status: "failed" },
+      { catalog: "vcc", status: "manual_required", reason: "manager_running" },
     ],
   }), projectPath);
+  await page.getByText("Unity Hub · Registered").waitFor({ timeout: 2500 });
+  assert.ok(await page.getByText(/VCC.*Exit/).isVisible());
+  assert.equal(await create.count(), 0);
+  await page.getByRole("button", { name: "Retry registration" }).click();
+  assert.equal(await page.evaluate(() => window.retryPath), projectPath);
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await emit(currentId, "failed");
   assert.equal(await bar.count(), 0);

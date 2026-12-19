@@ -1,4 +1,4 @@
-"""Register an existing Unity project through each manager's documented CLI."""
+"""Register an existing Unity project through manager commands or verified local catalogues."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from backend.workspace.package_progress import PackageProgress
 from bounded_process import BoundedProcessResult, run_bounded_process
+from project_catalog_registration_service import ProjectCatalogRegistrationService
 from project_lifecycle_service import ProjectLifecycleError
 
 
@@ -247,6 +248,7 @@ def register_project_managers(
     project: Path,
     *,
     package_managers: Iterable[Mapping[str, Any]] = (),
+    catalogs: ProjectCatalogRegistrationService | None = None,
 ) -> list[dict[str, str]]:
     """Register the approved project path and report the result for each manager."""
     manager_entries = tuple(package_managers)
@@ -271,7 +273,8 @@ def register_project_managers(
     )
     results: list[dict[str, str]] = []
     for catalog, register, executable, app_present in specs:
-        if not app_present:
+        shared_db = catalog == "alcom" and catalogs and any(path.is_file() for path in catalogs.alcom_database_paths)
+        if not app_present and not shared_db:
             continue
         if executable is None:
             status, reason = "manual_required", "official_cli_missing"
@@ -282,6 +285,18 @@ def register_project_managers(
                 status, reason = "failed", "command_timeout"
             except OSError:
                 status, reason = "failed", "command_failed"
+        if status == "manual_required" and catalogs:
+            try:
+                result = catalogs.register({"catalog": catalog, "projectPath": str(project)})
+                status = "already_registered" if result["commitState"] == "no_change" else "registered"
+                row = {"catalog": catalog, "status": status}
+                if result["rollback"]["available"]:
+                    row["receiptId"] = result["rollback"]["receiptId"]
+                results.append(row)
+                continue
+            except (OSError, RuntimeError, ValueError) as exc:
+                status = "manual_required" if str(exc) == "manager_running" else "failed"
+                reason = str(exc)
         row = {"catalog": catalog, "status": status}
         if reason:
             row["reason"] = reason

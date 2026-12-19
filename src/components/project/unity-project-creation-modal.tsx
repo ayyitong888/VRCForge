@@ -3,6 +3,7 @@ import { ArrowLeft, Folder, FolderPlus, Loader2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { UnityProjectCreateRequest, UnityProjectCreateResult, UnityProjectTemplate } from "../../lib/api";
+import { registerUnityProjectManagers } from "../../lib/api/project";
 import { ApiError } from "../../lib/api/http";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -30,6 +31,7 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
   const [pickingFolder, setPickingFolder] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [created, setCreated] = useState<UnityProjectCreateResult | null>(null);
   const [progress, setProgress] = useState<PackageProgress | null>(null);
   const activeRequest = useRef<string | null>(null);
   useEffect(() => {
@@ -67,6 +69,26 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
     }
   }
 
+  function finish(result: UnityProjectCreateResult) {
+    if (result.catalogs?.some(row => row.status !== "registered" && row.status !== "already_registered")) {
+      setCreated(result);
+    } else {
+      creation.select(result.projectPath);
+    }
+  }
+
+  async function retryRegistration(projectPath: string) {
+    setSubmitting(true);
+    setError("");
+    try {
+      finish(await registerUnityProjectManagers(projectPath));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function save() {
     if (submitting || pickingFolder || loading || !destination || !selectedTemplate) return;
     const requestId = crypto.randomUUID();
@@ -75,8 +97,8 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
     setSubmitting(true);
     setError("");
     try {
-      const { projectPath } = await creation.create({ name: name.trim(), parentPath, templatePath: selectedTemplate.path, requestId });
-      if (activeRequest.current === requestId) creation.select(projectPath);
+      const result = await creation.create({ name: name.trim(), parentPath, templatePath: selectedTemplate.path, requestId });
+      if (activeRequest.current === requestId) finish(result);
     } catch (cause) {
       setError(cause instanceof ApiError && cause.code === "project_path_exists"
         ? t("project.creation.pathExists")
@@ -86,6 +108,32 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
       setProgress(null);
       setSubmitting(false);
     }
+  }
+
+  if (created) {
+    const enter = () => creation.select(created.projectPath);
+    const names = { unityHub: "Unity Hub", vcc: "VCC", alcom: "ALCOM / VCC" };
+    return (
+      <ModalShell open labelledBy="registration-title" canDismiss={!submitting} onClose={enter} className="space-y-4 p-6">
+        <h2 id="registration-title" className="text-lg font-semibold">{t("project.creation.created")}</h2>
+        <p className="break-all text-sm text-muted-foreground">{created.projectPath}</p>
+        <ul className="space-y-2 text-sm" aria-live="polite">
+          {created.catalogs.map(row => {
+            const done = row.status === "registered" || row.status === "already_registered";
+            const message = done ? "registered" : row.reason === "manager_running"
+              ? row.catalog === "unityHub" ? "exitHub" : "exitCompanions" : "registrationUnconfirmed";
+            return <li key={row.catalog} className={done ? "" : "font-medium"}>{names[row.catalog]} · {t(`project.creation.${message}`)}</li>;
+          })}
+        </ul>
+        {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" disabled={submitting} onClick={() => void retryRegistration(created.projectPath)}>
+            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}{t("project.creation.retryRegistration")}
+          </Button>
+          <Button disabled={submitting} onClick={enter}>{t("project.creation.enterProject")}</Button>
+        </div>
+      </ModalShell>
+    );
   }
 
   return (

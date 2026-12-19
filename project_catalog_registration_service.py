@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Callable, Iterable, Mapping
 
-from alcom_litedb_reader import read_alcom_litedb_projects, remove_alcom_litedb_projects_from_copy
+from alcom_litedb_reader import add_alcom_litedb_project_to_copy, read_alcom_litedb_projects, remove_alcom_litedb_projects_from_copy
 
 
 PROJECT_CATALOG_RECEIPT_SCHEMA = "vrcforge.project_catalog_registration_receipt.v1"
@@ -68,6 +68,7 @@ class ProjectCatalogRegistrationService:
         catalog_paths: Mapping[str, Iterable[Path]],
         alcom_database_paths: Iterable[Path] = (),
         alcom_helper_path: Path | None = None,
+        manager_busy: Callable[[str], bool] | None = None,
     ) -> None:
         self.receipts_dir = Path(receipts_dir)
         self.catalog_paths = {
@@ -76,6 +77,7 @@ class ProjectCatalogRegistrationService:
         }
         self.alcom_database_paths = tuple(Path(path) for path in alcom_database_paths)
         self.alcom_helper_path = alcom_helper_path
+        self.manager_busy = manager_busy
         self._mutation_lock = RLock()
 
     def remove_project_from_catalogs(
@@ -111,7 +113,7 @@ class ProjectCatalogRegistrationService:
                 if not unregister_only:
                     self._check_litedb_journal(target)
                 before = self._read_bytes(target)
-                after = self._prepare_litedb_removal(before, target_project)
+                after = self._prepare_litedb_change(before, target_project, remove=True)
                 if after is not None:
                     changes.append(("alcom", target, before, after))
 
@@ -224,7 +226,7 @@ class ProjectCatalogRegistrationService:
             changed = True
         return changed
 
-    def _prepare_litedb_removal(self, original: bytes, project: Path) -> bytes | None:
+    def _prepare_litedb_change(self, original: bytes, project: Path, *, remove: bool) -> bytes | None:
         helper = self.alcom_helper_path
         if helper is None or not helper.is_file():
             raise ProjectCatalogRegistrationError("Cannot verify ALCOM/VCC project database: the bundled helper is unavailable.")
@@ -235,17 +237,39 @@ class ProjectCatalogRegistrationService:
             if before["status"] == "error":
                 raise ProjectCatalogRegistrationError(f"Cannot read the ALCOM/VCC project database: {before['error']}")
             matching = [path for path in before["projects"] if self._matches_project(path, project)]
-            if not matching:
+            if remove != bool(matching):
                 return None
-            result = remove_alcom_litedb_projects_from_copy(snapshot, list(dict.fromkeys(matching)), helper_path=helper)
+            if remove:
+                result = remove_alcom_litedb_projects_from_copy(snapshot, list(dict.fromkeys(matching)), helper_path=helper)
+            else:
+                result = add_alcom_litedb_project_to_copy(snapshot, project, _read_project_version(project)[0], helper_path=helper)
             if result["status"] == "error":
                 raise ProjectCatalogRegistrationError(f"Cannot update the ALCOM/VCC project database: {result['error']}")
             self._check_litedb_journal(snapshot)
             after = read_alcom_litedb_projects(snapshot, helper_path=helper)
             expected = Counter(path for path in before["projects"] if path not in matching)
+            if not remove:
+                expected[str(project)] += 1
             if after["status"] == "error" or Counter(after["projects"]) != expected:
-                raise ProjectCatalogRegistrationError("ALCOM/VCC database readback did not match the requested removal.")
+                raise ProjectCatalogRegistrationError("ALCOM/VCC database readback did not match the requested change.")
             return self._read_bytes(snapshot)
+
+    def _catalog_payload(self, target: Path, raw: bytes) -> dict[str, Any]:
+        if target.suffix.lower() != ".litedb":
+            return self._decode_payload(target, raw)
+        self._check_litedb_journal(target)
+        if not self.alcom_helper_path:
+            raise ProjectCatalogRegistrationError("Database reader unavailable.")
+        result = read_alcom_litedb_projects(target, helper_path=self.alcom_helper_path)
+        if result["status"] == "error":
+            raise ProjectCatalogRegistrationError(result["error"])
+        return {"projects": result["projects"]}
+
+    def _require_idle(self, catalog: str, target: Path) -> None:
+        if self.manager_busy and self.manager_busy(catalog):
+            raise ProjectCatalogRegistrationError("manager_running")
+        if target.suffix.lower() == ".litedb":
+            self._check_litedb_journal(target)
 
     def status(self, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         values = dict(arguments or {})
@@ -268,7 +292,7 @@ class ProjectCatalogRegistrationService:
             else:
                 item["settingsPath"] = str(target)
                 try:
-                    payload = self._read_payload(target)
+                    payload = self._catalog_payload(target, self._read_bytes(target))
                     self._validate_schema(catalog, payload)
                     item["supported"] = True
                     item["reason"] = "ready"
@@ -299,7 +323,7 @@ class ProjectCatalogRegistrationService:
         )
         target = self._required_catalog_path(catalog)
         before_bytes = self._read_bytes(target)
-        payload = self._decode_payload(target, before_bytes)
+        payload = self._catalog_payload(target, before_bytes)
         self._validate_schema(catalog, payload)
         already_registered = self._contains_project(catalog, payload, project)
         prepared = {
@@ -333,19 +357,19 @@ class ProjectCatalogRegistrationService:
     def _register(self, arguments: dict[str, Any]) -> dict[str, Any]:
         values = dict(arguments or {})
         evidence = values.get(_PREPARED_KEY)
-        if not isinstance(evidence, dict):
-            values, _preview = self.prepare_register(values, None)
-            evidence = values[_PREPARED_KEY]
-        catalog = self._catalog_name(evidence.get("catalog"))
-        project = self._project_path(str(evidence.get("projectPath") or ""))
-        target = Path(str(evidence.get("settingsPath") or ""))
-        if target != self._required_catalog_path(catalog):
+        if _PREPARED_KEY in values and not isinstance(evidence, dict):
+            raise ProjectCatalogRegistrationError("Invalid prepared catalogue evidence.")
+        source = evidence if evidence is not None else values
+        catalog = self._catalog_name(source.get("catalog"))
+        project = self._project_path(str(source.get("projectPath") or source.get("projectRoot") or "").strip())
+        target = self._required_catalog_path(catalog)
+        if evidence is not None and target != Path(str(evidence.get("settingsPath") or "")):
             raise ProjectCatalogRegistrationError("Catalogue path changed after preparation.")
         before_bytes = self._read_bytes(target)
         before_sha = _sha256(before_bytes)
-        if before_sha != evidence.get("settingsBeforeSha256"):
+        if evidence is not None and before_sha != evidence.get("settingsBeforeSha256"):
             raise ProjectCatalogRegistrationError("Catalogue changed after preparation; registration refused.")
-        payload = self._decode_payload(target, before_bytes)
+        payload = self._catalog_payload(target, before_bytes)
         self._validate_schema(catalog, payload)
         if self._contains_project(catalog, payload, project):
             return {
@@ -362,9 +386,14 @@ class ProjectCatalogRegistrationService:
                 "reloadRequired": False,
                 "rollback": {"available": False, "reason": "already_registered"},
             }
-        after_payload = json.loads(json.dumps(payload, ensure_ascii=False))
-        self._append_project(catalog, after_payload, project)
-        after_bytes = self._encode_payload(after_payload)
+        self._require_idle(catalog, target)
+        if target.suffix.lower() == ".litedb":
+            after_bytes = self._prepare_litedb_change(before_bytes, project, remove=False)
+            if after_bytes is None:
+                raise ProjectCatalogRegistrationError("Inconsistent project database snapshot.")
+        else:
+            self._append_project(catalog, payload, project)
+            after_bytes = self._encode_payload(payload)
         receipt_id = (
             f"catalog_{catalog}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_"
             f"{uuid.uuid4().hex[:8]}"
@@ -381,6 +410,10 @@ class ProjectCatalogRegistrationService:
             "settingsBeforeSha256": before_sha,
             "settingsAfterSha256": _sha256(after_bytes),
         }
+        if target.suffix.lower() == ".litedb":
+            self._require_idle(catalog, target)
+        if self._read_bytes(target) != before_bytes:
+            raise ProjectCatalogRegistrationError("Catalogue changed during registration.")
         try:
             self._atomic_write_bytes(target, after_bytes)
             if self._read_bytes(target) != after_bytes:
@@ -435,6 +468,7 @@ class ProjectCatalogRegistrationService:
         target = Path(str(receipt.get("settingsPath") or ""))
         if target != self._required_catalog_path(catalog):
             raise ProjectCatalogRegistrationError("Catalogue path no longer matches the receipt.")
+        self._require_idle(catalog, target)
         current = self._read_bytes(target)
         if _sha256(current) != receipt.get("settingsAfterSha256"):
             raise ProjectCatalogRegistrationError("Catalogue changed after registration; rollback refused.")
@@ -476,7 +510,10 @@ class ProjectCatalogRegistrationService:
         }
 
     def _first_existing_path(self, catalog: str) -> Path | None:
-        for candidate in self.catalog_paths.get(catalog, ()):
+        candidates = self.catalog_paths.get(catalog, ())
+        if catalog == "alcom":
+            candidates = self.alcom_database_paths + candidates
+        for candidate in candidates:
             if candidate.is_file():
                 return candidate.resolve(strict=True)
         return None
@@ -523,14 +560,13 @@ class ProjectCatalogRegistrationService:
 
     @staticmethod
     def _contains_project(catalog: str, payload: dict[str, Any], project: Path) -> bool:
-        expected = str(project).casefold()
         if catalog == "vcc":
             paths = payload["userProjects"]
         elif catalog == "alcom":
             paths = [item if isinstance(item, str) else item.get("path", "") for item in payload["projects"] if isinstance(item, (str, dict))]
         else:
             paths = [value.get("path") or key for key, value in payload["data"].items() if isinstance(value, dict)]
-        return any(str(path or "").casefold() == expected for path in paths)
+        return any(ProjectCatalogRegistrationService._matches_project(path, project) for path in paths)
 
     @staticmethod
     def _append_project(catalog: str, payload: dict[str, Any], project: Path) -> None:

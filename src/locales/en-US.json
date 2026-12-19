@@ -1472,6 +1472,13 @@
       "submit": "Create Project",
       "creating": "Creating project…",
       "unconfirmed": "VRCForge could not confirm that the project was created.",
+      "created": "Project created · Registration incomplete",
+      "registered": "Registered",
+      "exitHub": "Exit Unity Hub, including the system tray, then retry.",
+      "exitCompanions": "Exit VCC and ALCOM, including the system tray, then retry.",
+      "registrationUnconfirmed": "Registration unconfirmed. Check the project list before retrying.",
+      "retryRegistration": "Retry registration",
+      "enterProject": "Open project",
       "pathExists": "This folder already exists. If it contains a Unity project, go back and select it. To create a new project, choose a different folder or name."
     },
     "generalProject": "General project",

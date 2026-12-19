@@ -1240,6 +1240,7 @@ workspace_projects.PROJECT_LIFECYCLES = ProjectLifecycleService(
 workspace_projects.PROJECT_CATALOG_REGISTRATIONS = ProjectCatalogRegistrationService(
     receipts_dir=unity_results.DASHBOARD_ARTIFACTS_DIR / "project-catalog-registration-receipts",
     catalog_paths=workspace_projects.project_catalog_registration_paths(),
+    manager_busy=projects_application.project_manager_busy,
     alcom_database_paths=workspace_projects.PROJECT_CATALOG_DISCOVERY.discover_alcom_database_paths(),
     alcom_helper_path=TOOLS_DIR / "alcom_litedb_reader" / "vrcforge_alcom_litedb_reader.exe",
 )

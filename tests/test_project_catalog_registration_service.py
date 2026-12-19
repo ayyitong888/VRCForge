@@ -182,7 +182,7 @@ def test_removal_restores_exact_json_and_litedb_bytes_if_commit_fails(tmp_path: 
     service.alcom_database_paths = (db,)
     paths["vcc"].write_text(json.dumps({"userProjects": [str(project)]}), encoding="utf-8-sig")
     before = {p: p.read_bytes() for p in (*paths.values(), db)}
-    monkeypatch.setattr(service, "_prepare_litedb_removal", lambda data, selected: b"after-db")
+    monkeypatch.setattr(service, "_prepare_litedb_change", lambda data, selected, *, remove: b"after-db")
 
     def fail() -> None:
         assert json.loads(paths["vcc"].read_bytes())["userProjects"] == []
@@ -217,3 +217,46 @@ def test_pending_litedb_journal_prevents_filesystem_commit(tmp_path: Path) -> No
 
     with pytest.raises(ProjectCatalogRegistrationError, match="finish pending writes"):
         service.remove_project_from_catalogs(project, lambda: pytest.fail("Must not remove project"))
+
+
+def test_desktop_registration_without_cli_retries_only_missing_entries(tmp_path, monkeypatch):
+    import project_manager_registration as managers
+    import project_catalog_registration_service as catalog_service
+    from backend.workspace import projects
+
+    service, paths = _service(tmp_path)
+    project = _project(tmp_path / "Avatar Project")
+    db = tmp_path / "vcc.liteDb"
+    db.write_bytes(b"[]")
+    service.alcom_database_paths = (db,)
+    service.alcom_helper_path = tmp_path / "reader.exe"
+    service.alcom_helper_path.touch()
+    service.manager_busy = lambda name: name == "unityHub"
+    monkeypatch.setattr(projects, "PROJECT_CATALOG_REGISTRATIONS", service, raising=False)
+    monkeypatch.setattr(managers, "_executable", lambda *args: None)
+    monkeypatch.setattr(managers, "_unity_hub_installed", lambda _: True)
+
+    def read(path, *, helper_path):
+        return {"status": "ready", "projects": json.loads(path.read_bytes())}
+
+    def add(path, selected, version, *, helper_path):
+        assert path.name == "vcc-copy.liteDb" and selected == project and version == "2022.3.22f1"
+        path.write_text(json.dumps([str(selected)]), encoding="utf-8")
+        return read(path, helper_path=helper_path)
+
+    monkeypatch.setattr(catalog_service, "read_alcom_litedb_projects", read)
+    monkeypatch.setattr(catalog_service, "add_alcom_litedb_project_to_copy", add)
+
+    def register():
+        return projects.register_desktop_project_managers(project, lambda: [{"name": "vcc"}])
+
+    first = register()
+    assert first[0] == {"catalog": "unityHub", "status": "manual_required", "reason": "manager_running"}
+    assert json.loads(paths["unityHub"].read_bytes())["data"] == {}
+    assert [row["status"] for row in first[1:]] == ["registered", "registered"]
+    assert json.loads(paths["vcc"].read_bytes())["userProjects"] == [str(project)]
+    assert json.loads(db.read_bytes()) == [str(project)]
+    service.manager_busy = lambda _: False
+    assert [row["status"] for row in register()] == ["registered", "already_registered", "already_registered"]
+    service.rollback({"receiptId": first[2]["receiptId"]})
+    assert db.read_bytes() == b"[]"

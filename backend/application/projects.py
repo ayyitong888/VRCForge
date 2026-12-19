@@ -37,6 +37,14 @@ _PROJECT_MANAGER_PROCESS_NAMES = {
 }
 
 
+def project_manager_busy(catalog: str) -> bool:
+    names = _PROJECT_MANAGER_PROCESS_NAMES["unityHub"] if catalog == "unityHub" else (
+        _PROJECT_MANAGER_PROCESS_NAMES["vcc"] | _PROJECT_MANAGER_PROCESS_NAMES["alcom"]
+    )
+    rows = workspace_processes._enumerate_windows_process_names(require_discovery_evidence=True)
+    return any(row["name"].casefold() in names for row in rows)
+
+
 def registered_project_paths() -> dict[str, str]:
     prefs = workspace_projects.load_project_prefs(project_index.state_root() / workspace_projects.PROJECT_PREFS_FILENAME)
     custom_projects = prefs.get("customProjects", [])
