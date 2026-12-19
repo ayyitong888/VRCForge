@@ -7,7 +7,7 @@ import type { ConversationItem } from "../../lib/chat-types";
 import { questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { BackgroundGoalCatchUpCard } from "./background-goal-catch-up-card";
 import { ChatPackageProgress } from "./chat-package-progress";
-import { useWaitingChildReports } from "../subagents/sub-agent-report";
+import { useChildReports } from "../subagents/sub-agent-report";
 import { ConversationCard, MessageDateSeparator } from "./conversation-card";
 import { approvalReceiptStatus, SharedTurnProcessHeader, type SharedTurnProcess } from "./conversation-timeline";
 import { SessionHandoffCard } from "./session-handoff-card";
@@ -170,8 +170,8 @@ export function ChatHistory({
     turnOrigins, isLiveTurn, questionOwnership, pendingQuestionsByOrigin,
     inlineActionQuestionIds, blockingQuestionIds, renderQuestionEntry, approvalsByOrigin, approvalReveal,
   } = view;
-  const waitingChildReports = useWaitingChildReports(
-    readOnlyHistory ? undefined : resourceImageEndpoint, resourceChatId, runtimeSessionId, subAgentTasks,
+  const childReports = useChildReports(
+    readOnlyHistory ? undefined : resourceImageEndpoint, resourceChatId, runtimeSessionId, subAgentTasks, onOpenSubAgent,
   );
   const sharedRounds = useMemo(() => new WeakMap<ChatProcessRound, {
     header: SharedTurnProcess; segments: SharedTurnProcess[];
@@ -420,7 +420,7 @@ export function ChatHistory({
             saveOperationTool={capturedOperation?.tool}
             onSaveOperationAsSkill={onSaveOperationAsSkill}
           />
-          {!item.forkInherited && turnId && turnOrigins.get(turnId) === item && waitingChildReports(turnId)}
+          {!item.forkInherited && turnId && turnOrigins.get(turnId) === item && childReports(turnId)}
           {decision ? <div className="mt-3 truncate rounded-lg bg-muted/30 px-2 py-1 text-xs text-muted-foreground" data-chat-approval-decision={approvalId}>
             {t("approval.requestTitle")} · {t(decision)}
           </div> : null}

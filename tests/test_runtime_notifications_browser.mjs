@@ -52,7 +52,8 @@ try {
   const response={...identity,plan:{completionGate:{status:'needs_user_action',reason:'question_pending'}}};
   const childRuns = process.env.VRCFORGE_CHILD_NOTIFICATION_REPLAY
     ? JSON.parse(await readFile(process.env.VRCFORGE_CHILD_NOTIFICATION_REPLAY, 'utf8'))
-    : [{...run, agent:'sub-agent',status:'failed'},{...run, agent:'sub-agent',status:'completed'}];
+    : ['sub-agent', 'sub-agent-worker'].flatMap(agent => ['failed', 'completed', 'blocked'].map(status =>
+      ({...run, sessionId:agent + '-' + status, agent, status})));
   const pending = await open({sessionId:identity.sessionId, snapshot:{runs:{runs:childRuns}}});
   await pending.waitForFunction(() => window.calls.some(call => call.ledger));
   const final = {...run, agent:'desktop-agent', continuationSource:'sub_agent_finished', status:'completed'};

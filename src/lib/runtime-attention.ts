@@ -24,7 +24,9 @@ function attentionStatus(status: string | undefined): RuntimeAttentionStatus | n
 const STORAGE_KEY = "vrcforge.runtime-attention.notifications.v1";
 
 function runAttentionStatus(run: AgentRuntimeRun): RuntimeAttentionStatus | null {
-  if (run.agent === "sub-agent" || (run.status === "blocked" && isAutomaticToolWait(run, run.shellStatus))) return null;
+  // Child results belong to the parent conversation. Questions and approvals have their own observers.
+  if (run.agent === "sub-agent" || run.agent === "sub-agent-worker") return null;
+  if (run.status === "blocked" && isAutomaticToolWait(run, run.shellStatus)) return null;
   const status = attentionStatus(run.status);
   const cancellationReason = run.cancellationReason || run.reason;
   if ((status === "cancelled" || status === "stopped")

@@ -44,14 +44,14 @@ function App() {
   const ref = useRef(null);
   const [revision, update] = useState(0);
   window.refreshList = () => update(r => r + 1);
-  const list = [...tasks, actualWait].map(t => revision >= 2 && t.id === recovered.id ? recovered : { ...t });
+  const list = [...tasks, ...(revision === 1 ? [] : [actualWait])].map(t => revision >= 2 && t.id === recovered.id ? recovered : { ...t });
   return <>
     <main data-revision={revision}><ChatPresentation conversation={chat.items} runtimeSessionId={chat.sessionId}
       resourceChatId={chat.id} resourceImageEndpoint={location.origin} subAgentTasks={list} runtimeRuns={[]}
       agentQuestions={[]} sessionHandoffSourceChatId={chat.id} editingItemId="" onAnswerQuestion={noop}>
       {({history}) => <ChatHistory view={history} conversationEndRef={ref} onConversationScroll={noop}
           backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
-          onBackgroundGoalProviderWarningsRendered={noop} onBeginReading={noop} pendingApprovalForResponse={() => null}
+          onBackgroundGoalProviderWarningsRendered={noop} onBeginReading={noop} onOpenSubAgent={id => window.selectedTask = id} pendingApprovalForResponse={() => null}
           approvalActions={{}} onCopyItem={noop} />}
     </ChatPresentation></main>
     <SubAgentSidebar tasks={list} busyTaskIds={new Set()} openThread={false} onSelect={noop} onCancel={noop} />
@@ -93,6 +93,13 @@ try {
   await page.waitForFunction(() => document.querySelector("main [data-subagent-report]") && window.fixture.tasks.every(t =>
     document.querySelector('[data-subagent-conversation-turn="' + t.id + '"] [data-vrcforge-final-reply]')),
   undefined, { timeout: 5000 });
+  const report = page.locator("main [data-subagent-report]");
+  const toggle = report.locator("button[aria-expanded]");
+  assert.equal(await report.locator("[data-chat-quote-content]").count(), 0, "a long child report starts as a summary");
+  await report.locator("button:not([aria-expanded])").click({ timeout: 3000 });
+  assert.equal(await page.evaluate(() => window.selectedTask), waiting.id);
+  await toggle.click({ timeout: 3000 });
+  await report.locator("[data-chat-quote-content]").first().waitFor();
   const snapshot = () => page.evaluate(() => {
     const texts = selector => [...document.querySelectorAll(selector)].map(node => node.textContent.trim());
     return {
@@ -122,6 +129,10 @@ try {
     live, { timeout: 4000 });
   assert.equal(await stopped.innerText(), atStop, "a historical failure uses its recorded end time");
   assert.deepEqual((await snapshot()).parent, parent, "recovering a blocked worker retains the full parent report once");
+  assert.equal(reads.filter(([id, after]) => id === waiting.id && !after).length, 2,
+    "the child panel and parent read once each, unrelated task changes never reload the report");
+  await toggle.click();
+  assert.equal(await report.locator("[data-chat-quote-content]").count(), 0);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
