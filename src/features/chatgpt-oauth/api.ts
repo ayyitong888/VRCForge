@@ -18,6 +18,9 @@ export type ChatGptOAuthStatus = {
 };
 
 export type ChatGptOAuthModel = {
+  contextWindow?: number;
+  inputTokenLimit?: number;
+  maxInputTokens?: number;
   id: string;
   name: string;
   supportedReasoningLevels?: Array<{ effort: string; description?: string }>;

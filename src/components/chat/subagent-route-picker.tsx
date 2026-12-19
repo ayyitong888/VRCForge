@@ -7,6 +7,7 @@ import {
   getCachedChatGptOAuthComposerCatalog,
 } from "../../features/chatgpt-oauth/api";
 import { fetchProviderModels, fetchReasoningVariants, type SubAgentRoute } from "../../lib/api";
+import { catalogReasoningOptions } from "../../lib/provider-protocol-options";
 import { normalizeSubAgentRoute, SUB_AGENT_PROVIDERS } from "../../lib/agent-mode";
 import { formatSubAgentRouteLabel } from "../../lib/subagent-ui";
 import { cn } from "../../lib/utils";
@@ -137,7 +138,7 @@ export function SubAgentRoutePicker({
         return (payload.models || []).map((item) => ({
           id: item.id,
           label: item.label || item.id,
-          reasoningEfforts: item.reasoningEfforts?.filter(Boolean),
+          reasoningEfforts: catalogReasoningOptions(item),
         }));
       } catch {
         return [];
@@ -159,14 +160,14 @@ export function SubAgentRoutePicker({
     () => models.find((item) => item.id === effectiveModel),
     [models, effectiveModel],
   );
-  const catalogEfforts = selectedModelInfo?.reasoningEfforts || [];
+  const catalogEfforts = selectedModelInfo?.reasoningEfforts;
 
   useEffect(() => {
-    if (!open || !endpoint || !effectiveProvider || effectiveProvider === "chatgpt" || !effectiveModel || catalogEfforts.length > 0) {
+    if (!open || !endpoint || !effectiveProvider || effectiveProvider === "chatgpt" || !effectiveModel || catalogEfforts !== undefined) {
       setVariantLevels([]);
       return;
     }
-    const key = JSON.stringify([endpoint, effectiveProvider, effectiveModel]);
+    const key = JSON.stringify([scopeKey, effectiveModel]);
     const cached = reasoningCache.get(key);
     if (cached) {
       setVariantLevels(cached);
@@ -188,10 +189,10 @@ export function SubAgentRoutePicker({
     return () => {
       cancelled = true;
     };
-  }, [open, endpoint, effectiveProvider, effectiveModel, catalogEfforts.length]);
+  }, [open, endpoint, effectiveProvider, effectiveModel, catalogEfforts, scopeKey]);
 
   const thinkingOptions = useMemo(() => {
-    const merged = catalogEfforts.length ? catalogEfforts : variantLevels;
+    const merged = catalogEfforts ?? variantLevels;
     return [...new Set(merged.filter(Boolean))];
   }, [catalogEfforts, variantLevels]);
 
@@ -218,7 +219,7 @@ export function SubAgentRoutePicker({
   const thinkingSelectOptions = useMemo(() => [
     {
       value: "",
-      label: thinkingOptions.length ? t("subagent.routeThinkingDefault") : t("subagent.routeThinkingUnsupported"),
+      label: thinkingOptions.length || catalogEfforts === undefined ? t("subagent.routeThinkingDefault") : t("subagent.routeThinkingUnsupported"),
     },
     ...(normalizedRoute?.thinkingLevel && !thinkingOptions.includes(normalizedRoute.thinkingLevel)
       ? [{
@@ -230,7 +231,7 @@ export function SubAgentRoutePicker({
       value: level,
       label: t(`provider.reasoning_${level}`, level),
     })),
-  ], [thinkingOptions, normalizedRoute?.thinkingLevel, t]);
+  ], [thinkingOptions, catalogEfforts, normalizedRoute?.thinkingLevel, t]);
 
   const updateRoute = (patch: Partial<SubAgentRoute>) => {
     onChange(normalizeSubAgentRoute({
@@ -309,8 +310,8 @@ export function SubAgentRoutePicker({
                   options={modelOptions}
                   onValueChange={(value) => {
                     const nextModelInfo = models.find((item) => item.id === value);
-                    const nextSupported = nextModelInfo?.reasoningEfforts || [];
-                    const keepThinking = !nextSupported.length || (normalizedRoute?.thinkingLevel && nextSupported.includes(normalizedRoute.thinkingLevel));
+                    const nextSupported = nextModelInfo?.reasoningEfforts;
+                    const keepThinking = nextSupported === undefined || (normalizedRoute?.thinkingLevel && nextSupported.includes(normalizedRoute.thinkingLevel));
                     updateRoute({
                       model: value || undefined,
                       thinkingLevel: keepThinking ? normalizedRoute?.thinkingLevel : undefined,

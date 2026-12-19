@@ -204,10 +204,10 @@ def test_reasoning_variants_are_provider_and_model_aware():
     assert reasoning_effort_variants("openai", "gpt-5.2-chat-latest") == []
     assert reasoning_effort_variants("deepseek", "deepseek-reasoner") == ["none", "high"]
     assert reasoning_effort_variants("deepseek", "deepseek-v4-flash", "responses") == [
-        "none", "low", "medium", "high", "xhigh", "max"
+        "none", "low", "high", "max"
     ]
     assert reasoning_effort_variants("deepseek", "deepseek-v4-pro", "messages") == [
-        "none", "low", "medium", "high", "xhigh", "max"
+        "none", "low", "high", "max"
     ]
     assert reasoning_effort_variants("deepseek", "deepseek-v4-flash", "chat_completions") == ["none", "low", "high", "max"]
     assert reasoning_effort_variants("deepseek", "deepseek-v4-pro", "chat_completions") == ["none", "low", "high", "max"]
@@ -251,7 +251,7 @@ def test_flash_responses_reasoning_descriptor_is_transport_specific():
     assert descriptor["transport"] == "deepseek_responses"
     assert descriptor["resolvedApiType"] == "responses"
     assert [variant["key"] for variant in descriptor["variants"]] == [
-        "none", "low", "medium", "high", "xhigh", "max"
+        "none", "low", "high", "max"
     ]
 
 
@@ -274,6 +274,8 @@ def test_deepseek_payload_uses_thinking_switch_and_supported_effort():
         make_settings("deepseek", model="deepseek-reasoner", thinking_level="none"), "hello"
     )
     assert none["extra_body"] == {"thinking": {"type": "disabled"}}
+    disabled = build_anthropic_request_payload(make_settings("deepseek", "deepseek-flash", "none"), "hello")
+    assert disabled["thinking"] == {"type": "disabled"} and "output_config" not in disabled
     assert "reasoning_effort" not in none
 
 
@@ -288,6 +290,8 @@ def test_openrouter_payload_uses_unified_reasoning_object():
 def test_catalog_validated_efforts_reach_request_builders_without_static_refilter():
     router = build_openai_compatible_request_payload(make_settings("openrouter", "router/new-model", "max"), "hello")
     assert router["extra_body"] == {"reasoning": {"effort": "max"}}
+    anthropic = make_settings("anthropic", "claude-fixture", "xhigh")
+    assert build_anthropic_request_payload(anthropic, "hello")["output_config"] == {"effort": "xhigh"}
     configured = make_settings("deepseek", "deepseek-new-catalog-model", "max")
     assert build_openai_compatible_request_payload(configured, "hello")["reasoning_effort"] == "max"
     assert _responses_reasoning_effort(configured) == "max"
@@ -419,7 +423,7 @@ def test_deepseek_anthropic_payload_maps_product_effort_to_documented_values(
     assert payload["output_config"] == {"effort": sent}
 
 
-def test_deepseek_anthropic_payload_keeps_explicit_canonical_choice():
+def test_deepseek_anthropic_payload_uses_low_for_minimal_alias():
     configured = make_settings(
         "deepseek", model="deepseek-v4-pro", thinking_level="minimal"
     )
@@ -427,10 +431,8 @@ def test_deepseek_anthropic_payload_keeps_explicit_canonical_choice():
 
     payload = build_anthropic_request_payload(configured, "hello")
 
-    # Capability validation belongs to the catalog/configuration boundary;
-    # the request builder must not repeat a stale model-name capability table.
     assert payload["thinking"] == {"type": "enabled"}
-    assert payload["output_config"] == {"effort": "minimal"}
+    assert payload["output_config"] == {"effort": "low"}
 
 
 def test_anthropic_adaptive_payload_raises_response_budget_per_level():
@@ -575,8 +577,8 @@ def test_resolve_anthropic_reasoning_uses_server_catalog_capabilities(tmp_path: 
     catalog_calls = []
     owner._policy = replace(
         owner._policy,
-        catalog_reasoning_efforts=lambda provider, key, base_url, model: (
-            catalog_calls.append((provider, key, base_url, model)) or ["low", "xhigh"]
+        catalog_reasoning_efforts=lambda config: (
+            catalog_calls.append((config.provider, config.api_key, config.base_url, config.model)) or ["low", "xhigh"]
         ),
     )
     request = ApiConfigRequest(
@@ -737,3 +739,11 @@ def test_load_initial_dashboard_api_config_preserves_explicit_off(tmp_path: Path
     )
     loaded = owner.current_api_config()
     assert loaded.thinking_level == ""
+
+
+@pytest.mark.parametrize(("alias", "actual"), [("minimal", "low"), ("medium", "high"), ("xhigh", "high")])
+def test_deepseek_compatible_levels_match_across_request_protocols(alias, actual):
+    settings = make_settings("deepseek", "deepseek-flash", alias)
+    assert build_openai_compatible_request_payload(settings, "hello")["reasoning_effort"] == actual
+    assert _responses_reasoning_effort(settings) == actual
+    assert build_anthropic_request_payload(settings, "hello")["output_config"]["effort"] == actual

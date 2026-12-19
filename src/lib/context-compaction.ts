@@ -387,12 +387,7 @@ export function resolveContextLimit(
   if (userLimit !== undefined) {
     return { limit: userLimit, known: true, source: "user" };
   }
-  const providerLimit = firstPositiveNumber(
-    modelInfo?.modelContextWindow,
-    modelInfo?.inputTokenLimit,
-    modelInfo?.contextWindow,
-    modelInfo?.maxInputTokens,
-  );
+  const providerLimit = advertisedContextWindow(modelInfo) ?? positiveNumber(modelInfo?.modelContextWindow);
   if (providerLimit !== undefined) {
     return { limit: providerLimit, known: true, source: "provider" };
   }
@@ -751,14 +746,10 @@ function normalizeModelId(model: string): string {
   return value.replace(/^models\//, "");
 }
 
-function firstPositiveNumber(...values: unknown[]): number | undefined {
-  for (const value of values) {
-    const number = positiveNumber(value);
-    if (number !== undefined) {
-      return number;
-    }
-  }
-  return undefined;
+export function advertisedContextWindow(model?: ContextModelInfo): number | undefined {
+  const limits = [model?.contextWindow, model?.inputTokenLimit, model?.maxInputTokens]
+    .map(positiveNumber).filter((value): value is number => value !== undefined);
+  return limits.length ? Math.min(...limits) : undefined;
 }
 
 function positiveNumber(value: unknown): number | undefined {

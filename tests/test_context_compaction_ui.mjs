@@ -208,7 +208,7 @@ test("a user context setting takes precedence over the provider window", () => {
   );
   assert.deepEqual(
     policy.resolveContextLimit({ contextWindow: 128_000, modelContextWindow: 1_000_000 }),
-    { limit: 1_000_000, known: true, source: "provider" },
+    { limit: 128_000, known: true, source: "provider" },
   );
   assert.deepEqual(
     policy.resolveContextLimit(undefined, 64_000),

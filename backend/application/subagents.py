@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from backend.common.values import ensure_dict
 from dashboard_api_models import SubAgentCreateRequest, SubAgentHandoffAckRequest, SubAgentMergeRequest
 from general_agent_tools import extract_explicit_local_roots
+from provider_protocol_negotiation import effective_reasoning_effort
 from sub_agent_collaboration_service import SubAgentCollaborationService
 
 
@@ -258,7 +259,8 @@ def resolve_model_route(
     level = (thinking_level if thinking_level is not None else configuration.current_api_config().thinking_level).strip().lower()
     if level in {"", "default", "off"}:
         return config.provider, config.model, ""
-    supported = configuration.child_reasoning_efforts(config)
+    level = effective_reasoning_effort(config.provider, config.model, level)
+    supported = configuration.supported_reasoning_efforts(config)
     if level not in supported:
         if inherited or thinking_level is None:
             return config.provider, config.model, ""

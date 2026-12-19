@@ -337,7 +337,7 @@ from backend.common.paths import path_is_reparse_or_link
 from backend.workspace import projects as workspace_projects, selection as workspace_selection
 from backend.workspace.snapshot_selection_service import ProjectSnapshotSelectionPorts, ProjectSnapshotSelectionService
 from backend.providers import accounts, probe as provider_probe, vision as provider_vision
-from backend.providers.configuration import child_catalog_efforts, provider_auth_label, resolve_vertex_project_location
+from backend.providers.configuration import catalog_reasoning_efforts, provider_auth_label, resolve_vertex_project_location
 from backend.providers.model_catalog_service import (
     ProviderModelCatalogPolicyPorts,
     ProviderModelCatalogService,
@@ -528,18 +528,7 @@ PROVIDER_CONFIGURATION = ProviderConfigurationService(
         provider_requires_api_key=provider_requires_api_key,
         provider_config_descriptor=PROVIDER_MODEL_CATALOG.provider_config_descriptor,
         official_context_window=lambda config: PROVIDER_MODEL_CATALOG.official_context_window(config),
-        child_catalog_efforts=partial(child_catalog_efforts, PROVIDER_MODEL_CATALOG),
-        catalog_reasoning_efforts=lambda provider, api_key, base_url, model: (
-            PROVIDER_MODEL_CATALOG.supported_reasoning_efforts(
-                ProviderApiConfig(
-                    provider=provider,
-                    api_key=api_key,
-                    base_url=base_url,
-                    model=model,
-                    api_type="messages",
-                )
-            )
-        ),
+        catalog_reasoning_efforts=partial(catalog_reasoning_efforts, PROVIDER_MODEL_CATALOG),
     ),
     CONFIG_DOCUMENT_LOCK,
 )

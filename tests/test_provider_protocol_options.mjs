@@ -3,7 +3,10 @@ import {readFileSync} from 'node:fs';
 import {transform} from 'esbuild';
 const source=readFileSync('src/lib/provider-protocol-options.ts','utf8');
 const {code}=await transform(source,{loader:'ts',format:'esm'});
-const {supportedApiTypeOptions}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const {supportedApiTypeOptions, catalogReasoningOptions}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+assert.deepEqual(catalogReasoningOptions({reasoningEfforts:["low","high","max"],reasoningDisabledSupported:true}),["none","low","high","max"]);
+assert.deepEqual(catalogReasoningOptions({reasoningEfforts:[]}),[]);
+assert.equal(catalogReasoningOptions({}),undefined);
 for(const model of ['deepseek-flash','deepseek-v4-flash','deepseek-v4-pro']) {
  assert.deepEqual(supportedApiTypeOptions('deepseek',model),['auto','responses','messages','chat_completions'],model);
 }

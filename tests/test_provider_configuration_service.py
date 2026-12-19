@@ -114,11 +114,11 @@ def _owner(
 @pytest.mark.parametrize("provider", ["deepseek", "openrouter", "anthropic"])
 def test_save_validates_provider_catalog_after_restoring_key(tmp_path, provider) -> None:
     calls = []
-    policy = replace(_policy(), catalog_reasoning_efforts=lambda *args: calls.append(args) or ["low", "max"])
+    policy = replace(_policy(), catalog_reasoning_efforts=lambda config: calls.append(config) or ["low", "max"])
     owner = _owner(tmp_path / "config.json", policy=policy)
     owner.save_api_config(ProviderApiConfig(provider, "saved-key", "https://catalog.example/v1", "model"))
     assert owner.resolve_api_request(ApiRequest(provider=provider, model="model", thinking_level="max")).thinking_level == "max"
-    assert calls[-1][1] == "saved-key"
+    assert calls[-1].api_key == "saved-key"
     with pytest.raises(ValueError, match="not supported"):
         owner.resolve_api_request(ApiRequest(provider=provider, model="model", thinking_level="high"))
 
@@ -147,7 +147,7 @@ def test_child_route_uses_account_catalog_even_for_same_model_and_binds_pinned_e
     from functools import partial
     from types import SimpleNamespace
     from backend.application.subagents import resolve_model_route
-    from backend.providers.configuration import child_catalog_efforts
+    from backend.providers.configuration import catalog_reasoning_efforts
     from backend.providers.turn_model import RuntimePlannerProviderTurnBinding
     from chatgpt_integration import service
     from tests.test_provider_model_catalog_service import _service
@@ -156,10 +156,13 @@ def test_child_route_uses_account_catalog_even_for_same_model_and_binds_pinned_e
     account = SimpleNamespace(model_reasoning_efforts=lambda key, model: calls.append((key, model)) or {"high", "medium"})
     monkeypatch.setattr(service, "get_chatgpt_auth_service", lambda: account)
     catalog = _service()
-    policy = replace(_real_provider_policy(), child_catalog_efforts=partial(child_catalog_efforts, catalog))
+    policy = replace(_real_provider_policy(), catalog_reasoning_efforts=partial(catalog_reasoning_efforts, catalog))
     owner = _owner(tmp_path / "account.json", policy=policy)
     saved = ProviderApiConfig("chatgpt", "account", "https://chatgpt.com/backend-api/codex", "fixture", thinking_level="high")
     monkeypatch.setattr(owner, "current_api_config", lambda: saved)
+    assert owner.resolve_api_request(ApiRequest(provider="chatgpt", model="fixture", api_type="responses",
+        api_key="account", thinking_level="medium")).thinking_level == "medium"
+    assert calls.pop() == ("account", "fixture")
     with pytest.raises(ValueError, match="supported: high, medium"):
         resolve_model_route(owner, "chatgpt", "fixture", "max")
     assert resolve_model_route(owner, "chatgpt", "fixture", "max", True)[2] == ""
@@ -178,12 +181,12 @@ def test_child_route_uses_account_catalog_even_for_same_model_and_binds_pinned_e
 def test_child_route_uses_cached_provider_efforts_and_static_rules_without_unrelated_fetch(tmp_path):
     from functools import partial
     from backend.application.subagents import resolve_model_route
-    from backend.providers.configuration import child_catalog_efforts
+    from backend.providers.configuration import catalog_reasoning_efforts
     from tests.test_provider_model_catalog_service import _service
 
     calls = []
     catalog = _service(calls=calls, response={"data": [{"id": "selected-model", "effort": {"supported_levels": ["max"]}}]})
-    policy = replace(_policy(), child_catalog_efforts=partial(child_catalog_efforts, catalog))
+    policy = replace(_policy(), catalog_reasoning_efforts=partial(catalog_reasoning_efforts, catalog))
     owner = _owner(tmp_path / "providers.json", policy=policy)
     assert resolve_model_route(owner, "openai", "fixture", "high")[2] == "high"
     assert not calls

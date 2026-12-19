@@ -3,6 +3,7 @@ import { ChevronDown, Eye, Sparkles } from "lucide-react";
 import type { ProviderEditor } from "./use-provider-settings";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { catalogReasoningOptions } from "../../lib/provider-protocol-options";
 import { fetchReasoningVariants } from "../../lib/api";
 import { cn } from "../../lib/utils";
 import { Badge } from "../../components/ui/badge";
@@ -46,7 +47,7 @@ export function ModelsSettingsSection({
     ? activeChatGptModels.map(({ id, name }) => ({ id, label: name }))
     : inputPredictionModelOptions;
   const completionApiModel = inputPredictionModelOptions.find(({ id }) => id === effectiveInputPredictionModel);
-  const completionCatalogEfforts = completionApiModel?.reasoningEfforts;
+  const completionCatalogEfforts = catalogReasoningOptions(completionApiModel);
   const completionReasoningScope = JSON.stringify([endpoint, completionProvider, effectiveInputPredictionModel, inputPredictionApiType]);
   const [completionVariants, setCompletionVariants] = useState<{ scope: string; efforts: string[] }>();
   useEffect(() => {
@@ -64,7 +65,7 @@ export function ModelsSettingsSection({
   const completionReasoningOptions = completionProvider === "chatgpt"
     ? activeChatGptModels.find(({ id }) => id === effectiveInputPredictionModel)?.supportedReasoningLevels?.map(({ effort }) => effort) ?? []
     : completionCatalogEfforts !== undefined
-      ? [...new Set([...(completionApiModel?.reasoningDisabledSupported ? ["none"] : []), ...completionCatalogEfforts])]
+      ? completionCatalogEfforts
       : completionVariants?.scope === completionReasoningScope ? completionVariants.efforts : [];
   if (!active) return null;
   return (

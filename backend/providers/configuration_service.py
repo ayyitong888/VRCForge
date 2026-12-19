@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping, Protocol
 from backend.providers.vertex_account import vertex_account_status, vertex_fingerprint
 from backend.providers.gateway import Gateway
 from backend.providers.credentials import provider_key_maps, request_gateway
-from provider_protocol_negotiation import require_explicit_provider_model
+from provider_protocol_negotiation import effective_reasoning_effort, require_explicit_provider_model
 
 
 class ReentrantLockPort(Protocol):
@@ -143,9 +143,8 @@ class ProviderConfigurationPolicyPorts:
     provider_auth_label: Callable[[str], str]
     provider_requires_api_key: Callable[[str], bool]
     provider_config_descriptor: Callable[[ProviderApiConfig], dict[str, Any]]
-    catalog_reasoning_efforts: Callable[[str, str, str, str], list[str] | None] | None = None
     official_context_window: Callable[[ProviderApiConfig], int | None] | None = None
-    child_catalog_efforts: Callable[[ProviderApiConfig], list[str] | None] | None = None
+    catalog_reasoning_efforts: Callable[[ProviderApiConfig], list[str] | None] | None = None
 
 
 class ProviderConfigurationBusyError(RuntimeError):
@@ -312,6 +311,9 @@ class ProviderConfigurationService:
         selected_model = str(model or "").strip()
         same_provider = selected_provider == current.provider
         if same_provider and (not selected_model or selected_model == current.model):
+            if thinking_level is not None and current.thinking_level:
+                level = effective_reasoning_effort(current.provider, current.model, current.thinking_level)
+                current = replace(current, thinking_level=level)
             return current
         if same_provider:
             request = replace(current, model=selected_model,
@@ -326,12 +328,12 @@ class ProviderConfigurationService:
                                         thinking_level=current.thinking_level if thinking_level is not None else "")
         return self.resolve_api_request(request)
 
-    def child_reasoning_efforts(self, config: ProviderApiConfig) -> list[str]:
-        if self._policy.child_catalog_efforts is not None:
-            levels = self._policy.child_catalog_efforts(config)
+    def supported_reasoning_efforts(self, config: ProviderApiConfig) -> list[str]:
+        if self._policy.catalog_reasoning_efforts is not None:
+            levels = self._policy.catalog_reasoning_efforts(config)
             if levels is not None:
                 return levels
-        return self._policy.reasoning_effort_variants(config.provider, config.model, config.api_type)
+        return self._policy.reasoning_effort_variants("openai" if config.provider == "chatgpt" else config.provider, config.model, config.api_type)
 
     def current_vision_config(self) -> ProviderVisionConfig:
         with self._lock:
@@ -404,7 +406,7 @@ class ProviderConfigurationService:
                     model,
                     section.get("api_type"),
                 )[0],
-                thinking_level=self._policy.normalize_reasoning_effort(raw_thinking_level),
+                thinking_level=effective_reasoning_effort(provider, model, self._policy.normalize_reasoning_effort(raw_thinking_level)),
                 chatgpt_fast_mode=provider == "chatgpt" and bool(api_key) and section.get("chatgpt_fast_mode") is True,
                 context_window=self._context_windows_locked(config_document).get(provider, {}).get(model, 0),
                 gateway=gateway,
@@ -490,22 +492,18 @@ class ProviderConfigurationService:
         if raw_thinking_level and raw_thinking_level.lower() not in {"off", "default"}:
             if not thinking_level:
                 raise ValueError(f"Reasoning variant '{raw_thinking_level}' is not recognized; select a supported variant.")
-            reasoning_provider = "openai" if provider == "chatgpt" else provider
-            supported = self._policy.reasoning_effort_variants(
-                reasoning_provider,
-                model,
-                "responses" if provider == "chatgpt" else request.api_type,
-            )
-            # Provider catalog capabilities are checked in resolve_api_request,
-            # after the saved credential has been restored. Keep this pure
-            # normalizer network-free for callers and tests.
-            catalog_validation_deferred = provider in {"anthropic", "deepseek", "openrouter"} and self._policy.catalog_reasoning_efforts is not None
-            if not catalog_validation_deferred and (not thinking_level or thinking_level not in supported):
-                supported_text = ", ".join(supported) if supported else "provider default only"
-                raise ValueError(
-                    f"Reasoning variant '{raw_thinking_level}' is not supported by "
-                    f"{provider}/{model}; supported: {supported_text}."
+            thinking_level = effective_reasoning_effort(provider, model, thinking_level)
+            # Catalog validation requires the resolved credential and endpoint.
+            if self._policy.catalog_reasoning_efforts is None:
+                supported = self._policy.reasoning_effort_variants(
+                    "openai" if provider == "chatgpt" else provider, model, requested_api_type,
                 )
+                if thinking_level not in supported:
+                    supported_text = ", ".join(supported) if supported else "provider default only"
+                    raise ValueError(
+                        f"Reasoning variant '{raw_thinking_level}' is not supported by "
+                        f"{provider}/{model}; supported: {supported_text}."
+                    )
         gateway = Gateway()
         if provider == "custom":
             with self._lock:
@@ -585,27 +583,8 @@ class ProviderConfigurationService:
             if saved_key:
                 config = replace(config, api_key=saved_key)
         self._policy.validate_provider_api_key(config.api_key)
-        if (
-            config.provider in {"anthropic", "deepseek", "openrouter"}
-            and config.thinking_level
-            and self._policy.catalog_reasoning_efforts is not None
-        ):
-            try:
-                catalog_supported = self._policy.catalog_reasoning_efforts(
-                    config.provider,
-                    config.api_key,
-                    config.base_url,
-                    config.model,
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise ValueError(
-                    f"Could not verify {self._policy.provider_display_name(config.provider)} reasoning support for {config.model} from the provider model catalog."
-                ) from exc
-            supported = catalog_supported
-            if supported is None:
-                supported = self._policy.reasoning_effort_variants(
-                    config.provider, config.model, config.api_type
-                )
+        if config.thinking_level and self._policy.catalog_reasoning_efforts is not None:
+            supported = self.supported_reasoning_efforts(config)
             if config.thinking_level not in supported:
                 supported_text = ", ".join(supported) if supported else "provider default only"
                 raise ValueError(

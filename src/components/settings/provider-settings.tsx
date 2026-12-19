@@ -1,6 +1,6 @@
 import { Card } from "../ui/card";
 import { connectionPresets, providerChoice } from "../../features/providers/connection-presets";
-import { hasExplicitProviderModel, supportedApiTypeOptions } from "../../lib/provider-protocol-options";
+import { catalogReasoningOptions, hasExplicitProviderModel, supportedApiTypeOptions } from "../../lib/provider-protocol-options";
 import { Check, Eye, Loader2, MessageSquare, RefreshCw } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import i18n from "../../i18n";
@@ -178,10 +178,7 @@ export function ProviderSetup({
   const incomplete = provider === "custom" && /[{}]/.test(baseUrl);
   const requiresBaseUrl = PROVIDERS_REQUIRING_BASE_URL.includes(provider);
   const selectedModelInfo = models.find((item) => item.id === model);
-  const catalogEfforts = selectedModelInfo?.reasoningEfforts;
-  const catalogChoices = catalogEfforts === undefined ? undefined
-    : selectedModelInfo?.reasoningDisabledSupported && !catalogEfforts.includes("none")
-      ? ["none", ...catalogEfforts] : catalogEfforts;
+  const catalogChoices = catalogReasoningOptions(selectedModelInfo);
   const supportedReasoningVariants = catalogChoices !== undefined
     ? catalogChoices.map((level) => ({
       key: level,
@@ -196,12 +193,12 @@ export function ProviderSetup({
     : reasoningVariants?.variants ?? [];
   const supportsReasoning = supportedReasoningVariants.length > 0;
   const hasUnsupportedReasoningVariant =
-    thinkingLevel !== "default" && !supportedReasoningVariants.some((variant) => variant.key === thinkingLevel);
+    (catalogChoices !== undefined || reasoningVariants !== null) && thinkingLevel !== "default" && !supportedReasoningVariants.some((variant) => variant.key === thinkingLevel);
   const protocolAutoNegotiation = apiType === "auto";
   const modelChoices = models.filter((item) => hasExplicitProviderModel(provider, item.id));
   const hasModelList = modelChoices.length > 0;
   const missingModel = !hasExplicitProviderModel(provider, model);
-  const testingBlocked = incomplete || !runtimeConnected || saving || Boolean(testingProvider) || ((provider === "deepseek" || provider === "custom") && missingModel);
+  const testingBlocked = hasUnsupportedReasoningVariant || incomplete || !runtimeConnected || saving || Boolean(testingProvider) || ((provider === "deepseek" || provider === "custom") && missingModel);
   const readyForModel = Boolean(apiKey.trim() || keySaved || !providerNeedsApiKey(provider)
     || (provider === "custom" && gateway.mode === "none"));
   const saveHint = missingModel && readyForModel ? i18n.t("provider.chooseModelToSave")

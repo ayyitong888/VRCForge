@@ -24,6 +24,7 @@ from model_provider_adapters import normalize_provider_api_type, validate_provid
 from provider_endpoint_policy import custom_gemini_http_options, endpoint_for_protocol, normalize_provider_endpoint
 from provider_protocol_negotiation import (
     DEEPSEEK_FLASH_MODELS,
+    effective_reasoning_effort,
     DEEPSEEK_PRO_MODEL,
     ProviderProtocolCandidate,
 )
@@ -2309,11 +2310,7 @@ def _responses_reasoning_effort(settings: Settings) -> str:
         return level if level in reasoning_effort_variants(provider, settings.llm_model, "responses") else ""
     # The configuration boundary validates catalog support. Model-name tables
     # here would silently discard newly advertised, explicitly chosen efforts.
-    return _deepseek_documented_effort(level)
-
-
-def _deepseek_documented_effort(level: str) -> str:
-    return "high" if level in {"medium", "xhigh"} else level
+    return effective_reasoning_effort(provider, settings.llm_model, level)
 
 
 def llm_system_instruction(settings: Settings) -> str:
@@ -2808,14 +2805,9 @@ def _openai_reasoning_variants(model_id: str) -> list[str]:
     return ["minimal", "low", "medium", "high"]
 
 
-def _deepseek_reasoning_variants(model_id: str, resolved_api_type: str = "chat_completions") -> list[str]:
-    # DeepSeek exposes a native thinking on/off switch, not a graded effort
-    # enum. `high` is VRCForge's semantic label for enabled thinking.
+def _deepseek_reasoning_variants(model_id: str) -> list[str]:
     if re.match(r"^deepseek-(?:chat|reasoner)(?:[-.]|$)", model_id):
         return ["none", "high"]
-    if (model_id in DEEPSEEK_FLASH_MODELS or model_id == DEEPSEEK_PRO_MODEL) and resolved_api_type in {"responses", "messages"}:
-        return ["none", "low", "medium", "high", "xhigh", "max"]
-    # Chat Completion V4 models use the safe common semantic subset.
     if model_id in DEEPSEEK_FLASH_MODELS or model_id == DEEPSEEK_PRO_MODEL:
         return ["none", "low", "high", "max"]
     return []
@@ -2869,9 +2861,6 @@ def reasoning_effort_variants(provider: str, model: str, api_type: object = None
     if not model_id:
         return []
     provider_id = normalize_provider_name(provider)
-    if provider_id == "deepseek":
-        _requested, resolved = normalize_provider_api_type(provider_id, model, api_type)
-        return _deepseek_reasoning_variants(model_id, resolved)
     resolver = REASONING_PROVIDER_VARIANT_RESOLVERS.get(provider_id, _no_reasoning_variants)
     return resolver(model_id)
 
@@ -3030,7 +3019,7 @@ def build_openai_compatible_request_payload(
         payload["extra_body"] = {"thinking": {"type": "disabled" if active_level == "none" else "enabled"}}
         # Legacy chat/reasoner expose an on/off switch without an effort field.
         if not re.match(r"^deepseek-(?:chat|reasoner)(?:[-.]|$)", bare_provider_model_id(settings.llm_model)) and active_level != "none":
-            payload["reasoning_effort"] = active_level
+            payload["reasoning_effort"] = effective_reasoning_effort(provider, settings.llm_model, active_level)
     elif active_level and provider == "openrouter":
         payload["extra_body"] = {"reasoning": {"effort": active_level}}
     return payload
@@ -3047,13 +3036,18 @@ def build_anthropic_request_payload(settings: Settings, user_content: Any) -> di
     }
     if normalize_provider_name(settings.llm_provider) == "deepseek":
         level = normalize_reasoning_effort(settings.gemini_thinking_level)
-        if level and level != "none":
+        if level == "none":
+            payload["thinking"] = {"type": "disabled"}
+        elif level:
             payload["thinking"] = {"type": "enabled"}
-            payload["output_config"] = {"effort": _deepseek_documented_effort(level)}
+            payload["output_config"] = {"effort": effective_reasoning_effort("deepseek", settings.llm_model, level)}
         return payload
     level = normalize_reasoning_effort(settings.gemini_thinking_level)
-    if level not in reasoning_effort_variants("anthropic", payload["model"]):
-        level = ""
+    if level and level not in reasoning_effort_variants("anthropic", payload["model"]):
+        # A catalog-validated effort can precede recognition of a new model family.
+        if settings.llm_provider == "anthropic" and level != "none":
+            payload["output_config"] = {"effort": level}
+        return payload
     budget = reasoning_thinking_budget(level)
     if budget is not None:
         explicit_limit = llm_max_output_tokens(settings)

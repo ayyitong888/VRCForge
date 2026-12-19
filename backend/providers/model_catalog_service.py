@@ -171,6 +171,10 @@ class ProviderModelCatalogService:
                 )
             else:
                 models = self.fetch_openai_compatible_models(config)
+        if config.provider not in {"deepseek", "openrouter", "anthropic"}:
+            for item in models:
+                item.pop("reasoningEfforts", None)
+                item.pop("reasoningDisabledSupported", None)
         advertised = {item["id"]: tokens for item in models
                       if (tokens := self._advertised_context_window(item)) is not None}
         with self._context_lock:
@@ -277,24 +281,18 @@ class ProviderModelCatalogService:
 
     def supported_reasoning_efforts(self, config: ProviderApiConfig) -> list[str] | None:
         """Return catalog effort support, or None when metadata is unavailable."""
-        if config.provider not in {"anthropic", "deepseek", "openrouter"}:
-            return None
-        return self._catalog_reasoning_efforts(self.fetch_provider_models(config), config.model)
+        if config.provider in {"anthropic", "deepseek", "openrouter"} and self._model_cache_key(config) not in self._model_cache:
+            self.fetch_provider_models(config)
+        return self.cached_reasoning_efforts(config)
 
     def cached_reasoning_efforts(self, config: ProviderApiConfig) -> list[str] | None:
-        """Read the configured model's previously fetched reasoning capabilities."""
-        return self._catalog_reasoning_efforts(self._model_cache.get(self._model_cache_key(config), []), config.model)
-
-    @staticmethod
-    def _catalog_reasoning_efforts(models: list[dict[str, Any]], model_id: str) -> list[str] | None:
+        models = self._model_cache.get(self._model_cache_key(config), [])
         for model in models:
-            if model.get("id") == model_id:
-                if "reasoningEfforts" in model:
-                    efforts = list(model["reasoningEfforts"])
-                    if model.get("reasoningDisabledSupported") and "none" not in efforts:
-                        efforts.insert(0, "none")
-                    return efforts
-                return None
+            if model.get("id") == config.model and "reasoningEfforts" in model:
+                efforts = list(model["reasoningEfforts"])
+                if model.get("reasoningDisabledSupported") and "none" not in efforts:
+                    efforts.insert(0, "none")
+                return efforts
         return None
 
     def fetch_openai_compatible_models(
@@ -306,7 +304,10 @@ class ProviderModelCatalogService:
             raise RuntimeError(
                 "Base URL is empty. Enter a provider API endpoint before loading models."
             )
-        base_url = endpoint_for_protocol(config.base_url, config.api_type or "chat_completions", provider=config.provider)
+        # This SDK always lists models on the OpenAI-compatible base, even
+        # when generation uses the separate DeepSeek Messages endpoint.
+        protocol = "chat_completions" if config.provider == "deepseek" else config.api_type or "chat_completions"
+        base_url = endpoint_for_protocol(config.base_url, protocol, provider=config.provider)
         label = self._policy.provider_display_name(config.provider)
         client = self._sdk.openai_client(
             config.api_key if config.provider == "custom" else config.api_key or "ollama",
@@ -491,7 +492,7 @@ class ProviderModelCatalogService:
                 if str(level).strip()
                 and self.read_model_attr(capability, "supported") is True
             )
-            if supported_efforts:
+            if supported_efforts or self.read_model_attr(effort, "supported") is False:
                 info["reasoningEfforts"] = supported_efforts
         thinking = self.read_model_attr(capabilities, "thinking")
         thinking_types = self.read_model_attr(thinking, "types")

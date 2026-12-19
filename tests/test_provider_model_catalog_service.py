@@ -316,6 +316,20 @@ def test_catalog_validation_reads_non_anthropic_advertised_efforts() -> None:
     assert service.supported_reasoning_efforts(replace(_config("deepseek"))) == ["none", "low", "max"]
 
 
+def test_messages_generation_reuses_openai_format_directory_per_credential():
+    calls = []
+    service = _service(calls=calls, response={"data": [{"id": "deepseek-flash", "context_window": 1048576,
+        "effort": {"supported_levels": ["low", "high", "max"]}}]})
+    config = replace(_config("deepseek"), model="deepseek-flash", api_type="messages")
+    assert service.supported_reasoning_efforts(config) == ["none", "low", "high", "max"]
+    assert service.resolve_context_limit(config) == 1048576
+    assert service.supported_reasoning_efforts(replace(config, api_type="responses"))[-1] == "max"
+    service.supported_reasoning_efforts(replace(config, api_key="second"))
+    assert [call[1:3] for call in calls if call[0] == "openai"] == [
+        (config.api_key, config.base_url), ("second", config.base_url),
+    ]
+
+
 def test_catalog_reads_sdk_attribute_objects_for_reasoning_capabilities() -> None:
     item = SimpleNamespace(
         id="claude-sdk-fixture",

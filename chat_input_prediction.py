@@ -19,6 +19,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from backend.providers.configuration_service import ProviderApiConfig, ProviderConfigurationService
+from provider_protocol_negotiation import effective_reasoning_effort
 from provider_endpoint_policy import custom_gemini_http_options, endpoint_for_protocol
 from vrchat_blendshape_agent import (
     Settings,
@@ -99,7 +100,7 @@ async def prediction_reasoning_effort(
         )
 
     if requested:
-        selected = normalize_reasoning_effort(requested)
+        selected = effective_reasoning_effort(config.provider, config.model, normalize_reasoning_effort(requested))
         return selected if selected and selected in supported else None
     return next((effort for effort in _REASONING_ORDER if effort in supported), "")
 

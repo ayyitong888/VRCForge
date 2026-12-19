@@ -24,6 +24,16 @@ DEEPSEEK_FLASH_MODELS = frozenset({DEEPSEEK_FLASH_MODEL, DEEPSEEK_CURRENT_FLASH_
 DEEPSEEK_PRO_MODEL = "deepseek-v4-pro"
 
 
+def effective_reasoning_effort(provider: str, model: str, level: str) -> str:
+    """Canonicalize documented wire aliases only for the models that accept them."""
+    if provider == "deepseek" and model in DEEPSEEK_FLASH_MODELS | {DEEPSEEK_PRO_MODEL}:
+        if level == "minimal":
+            return "low"
+        if level in {"medium", "xhigh"}:
+            return "high"
+    return level
+
+
 def require_explicit_provider_model(provider: str, model: str) -> None:
     if provider.strip().lower() == "deepseek" and model.strip() == DEEPSEEK_AUTO_MODEL:
         raise ValueError(

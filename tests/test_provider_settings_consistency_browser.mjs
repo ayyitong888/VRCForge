@@ -10,7 +10,7 @@ const saved = {
   model: "deepseek-v4-pro", api_type: "responses", resolvedApiType: "responses",
 };
 let savedVision;
-let catalog = [{ id: "deepseek-v4-pro" }, { id: "deepseek-chat" }];
+let catalog = [{ id: "deepseek-v4-pro", contextWindow: 1048576, modelContextWindow: 1000000 }, { id: "deepseek-chat" }];
 let pendingCatalog;
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
@@ -90,7 +90,7 @@ const server = createServer(async (req, res) => {
       modelOverrides.set(`${provider}:${model}`, payload.contextWindow);
     }
     const userContextWindow = modelOverrides.get(`${provider}:${model}`) ?? null;
-    const official = provider === "deepseek" && model === "deepseek-v4-pro" ? "272001" : null;
+    const official = null;
     sendJson(res, { provider, model, contextWindow: userContextWindow ?? official ?? "128000",
       contextWindowSource: userContextWindow ? "user" : official ? "official" : "default", userContextWindow });
   } else if (req.url === "/api/config/vertex-account") {
@@ -140,8 +140,8 @@ try {
   const capacity = api.getByRole("textbox", { name: "Context window in tokens" });
   const apiSaveWindow = api.getByRole("button", { name: "Save context window" });
   const apiResetWindow = api.getByRole("button", { name: "Restore automatic window" });
-  await api.getByText("272001 tokens (provider capacity)", { exact: true }).waitFor();
-  assert.equal(await capacity.inputValue(), "272001", "official values retain exact tokens");
+  await api.getByText("1048576 tokens (provider capacity)", { exact: true }).waitFor({ timeout: 3500 });
+  assert.equal(await capacity.inputValue(), "1048576", "official values retain exact tokens");
   await capacity.fill("90071992547409931231");
   await apiSaveWindow.click();
   await api.getByText("90071992547409931231 tokens (user setting)", { exact: true }).waitFor();
@@ -166,7 +166,7 @@ try {
   await page.getByRole("option", { name: "deepseek-v4-pro" }).click();
   await api.getByText("90071992547409931231 tokens (user setting)", { exact: true }).waitFor();
   await apiResetWindow.click();
-  await api.getByText("272001 tokens (provider capacity)", { exact: true }).waitFor();
+  await api.getByText("1048576 tokens (provider capacity)", { exact: true }).waitFor();
   assert.deepEqual(capacityWrites[1], { provider: "deepseek", model: "deepseek-v4-pro", contextWindow: null });
   await model.click();
   await page.getByRole("option", { name: "deepseek-chat" }).click();
@@ -301,6 +301,21 @@ try {
   await api.getByRole("button", { name: "Remove imported credential" }).click();
   await api.getByText(/No service account imported/).waitFor();
   assert.equal(await project(api).inputValue(), "target-project");
+  for (const [provider, protocol, capacity] of [
+    ["openai", "responses", { contextWindow: 333001 }],
+    ["anthropic", "messages", { maxInputTokens: 333002 }],
+    ["gemini", "generate_content", { inputTokenLimit: 333003 }],
+    ["vertexai", "generate_content", { inputTokenLimit: 333004 }],
+    ["openrouter", "chat_completions", { contextWindow: 333005 }],
+    ["ollama", "chat_completions", { contextWindow: 333006 }],
+    ["custom", "chat_completions", { contextWindow: 333007 }],
+  ]) {
+    Object.assign(saved, { provider, model: "model-fixture", api_type: protocol, resolvedApiType: protocol,
+      base_url: provider === "vertexai" ? "project=target-project;location=asia-east1" : "https://fixture.invalid/v1" });
+    catalog = [{ id: saved.model, ...capacity }];
+    await page.reload();
+    await api.getByText(`${Object.values(capacity)[0]} tokens (provider capacity)`, {exact:true}).waitFor({timeout:5000});
+  }
   console.log("PASS Vertex import, failed replacement, independent project drafts, reopen and ADC");
   console.log("PASS off-catalog main and vision IDs survive empty and delayed lists, probe, save and reopen");
   console.log("PASS provider protocol and vision blank save, reload, explicit activation, and model clearing");

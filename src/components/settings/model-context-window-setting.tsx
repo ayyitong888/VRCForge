@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fetchModelContextWindow, updateModelContextWindow, type ModelContextWindow } from "../../lib/api";
+import { advertisedContextWindow, type ContextModelInfo } from "../../lib/context-compaction";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 
@@ -10,7 +11,7 @@ type ModelContextWindowSettingProps = {
   model: string;
   runtimeConnected: boolean;
   refreshKey?: string;
-  catalogItem?: object;
+  catalogItem?: ContextModelInfo;
 };
 
 export function ModelContextWindowSetting(props: ModelContextWindowSettingProps) {
@@ -61,6 +62,11 @@ function ModelContextWindowEditor({ endpoint, provider, model, runtimeConnected,
     }
   }
 
+  // The loaded catalog belongs to the current editor credentials. The status
+  // endpoint only knows the saved connection and per-model user override.
+  const advertised = advertisedContextWindow(catalogItem);
+  const display = advertised && saved && saved.userContextWindow == null
+    ? { contextWindow: String(advertised), contextWindowSource: "official" } : saved;
   const value = draft?.trim() ?? "";
   const valid = /^0*[1-9][0-9]*$/.test(value);
   const canSave = connected && !saving && draft !== null && valid && value !== saved?.userContextWindow;
@@ -72,7 +78,7 @@ function ModelContextWindowEditor({ endpoint, provider, model, runtimeConnected,
           type="text"
           inputMode="numeric"
           spellCheck={false}
-          value={draft ?? saved?.contextWindow ?? ""}
+          value={draft ?? display?.contextWindow ?? ""}
           aria-label={t("provider.contextWindowInput")}
           aria-invalid={draft !== null && !valid || undefined}
           disabled={!connected || saving}
@@ -94,8 +100,8 @@ function ModelContextWindowEditor({ endpoint, provider, model, runtimeConnected,
         </Button>
       </div>
       <div className="text-xs text-muted-foreground" role="status">
-        {saved ? t("provider.contextWindowHint", {
-          value: saved.contextWindow, source: t(`provider.contextWindowSource_${saved.contextWindowSource}`),
+        {display ? t("provider.contextWindowHint", {
+          value: display.contextWindow, source: t(`provider.contextWindowSource_${display.contextWindowSource}`),
         }) : !error && connected ? t("common.loading") : t("provider.contextWindowUnknown")}
       </div>
       {draft !== null && !valid ? <div className="text-xs text-destructive" role="alert">{t("provider.contextWindowInvalid")}</div> : null}

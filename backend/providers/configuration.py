@@ -89,16 +89,15 @@ def save_model_context_window(
     configuration.save_model_context_window(provider, model, tokens)
 
 
-def child_catalog_efforts(catalog: ProviderModelCatalogService, config: ProviderApiConfig) -> list[str] | None:
-    """Resolve model-specific capabilities using the same account and endpoint as the child."""
+def catalog_reasoning_efforts(catalog: ProviderModelCatalogService, config: ProviderApiConfig) -> list[str] | None:
+    """Resolve model-specific capabilities using the same account and endpoint as the request."""
     try:
         if config.provider == "chatgpt":
             from chatgpt_integration.service import get_chatgpt_auth_service
 
             levels = get_chatgpt_auth_service().model_reasoning_efforts(config.api_key, config.model)
             return sorted(levels) if levels is not None else None
-        cached = catalog.cached_reasoning_efforts(config)
-        return cached if cached is not None else catalog.supported_reasoning_efforts(config)
+        return catalog.supported_reasoning_efforts(config)
     except Exception as exc:
         raise ValueError(f"Could not verify reasoning support for {config.provider}/{config.model} from the model catalog.") from exc
 

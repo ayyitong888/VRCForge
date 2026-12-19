@@ -153,7 +153,7 @@ import {
   pendingConversationRetry,
 } from "./lib/conversation-utils";
 import { useComposerAttachments } from "./hooks/use-composer-attachments";
-import { resolveContextLimit } from "./lib/context-compaction";
+import { advertisedContextWindow, resolveContextLimit } from "./lib/context-compaction";
 import { applyContextPressureReceipt } from "./lib/chat-compaction-state";
 import { thinkingTraceLabel } from "./lib/provider-ui";
 import { questionAnswerHistory } from "./features/chat/turns/question-answer-history";
@@ -1129,9 +1129,11 @@ export default function App() {
     openQuestionReview, showChat: () => setActiveView("chat"),
     applyApprovals: setAgentApprovals, openPendingApprovalOwner, setError, actionErrorMessage,
   });
-  const fallbackContextModel = apiConfig?.contextWindowSource ? undefined : currentModelInfo;
-  const fallbackContextWindow = apiConfig?.contextWindowSource === "default"
-    ? undefined : apiConfig?.effectiveContextWindow ?? apiConfig?.contextWindow;
+  const modelCapacity = advertisedContextWindow(currentModelInfo);
+  const fallbackContextModel = apiConfig?.contextWindowSource && !modelCapacity ? undefined : currentModelInfo;
+  const fallbackContextWindow = apiConfig?.contextWindowSource === "official" && modelCapacity
+    ? undefined : apiConfig?.contextWindowSource === "default"
+      ? undefined : apiConfig?.effectiveContextWindow ?? apiConfig?.contextWindow;
   const selectedContextWindow = resolveContextLimit(fallbackContextModel, fallbackContextWindow);
   // A reopened chat may have only persisted metadata until its first edit.
   const contextFacts = activeChat ?? displayChat;

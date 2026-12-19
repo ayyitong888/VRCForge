@@ -145,10 +145,13 @@ export function useProviderSettings({
     setProviderTestEndpoint("");
   }, [endpoint, runtimeConnected]);
 
+  const draftCredentials = Boolean(apiKey.trim()) || apiProvider === "custom" && (
+    apiGateway.headers.some(row => Boolean(row.value)) || publicGatewayScope(apiGateway) !== publicGatewayScope(apiConfig?.gateway)
+  );
   useEffect(() => {
-    if (!runtimeConnected || !apiConfig?.configured || apiConfig.provider === "chatgpt" || apiProvider !== apiConfig.provider
+    if (draftCredentials || !runtimeConnected || !apiConfig?.configured || apiConfig.provider === "chatgpt" || apiProvider !== apiConfig.provider
         || apiModel !== apiConfig.model
-        || (apiProvider === "custom" && apiBaseUrl.trim() !== (apiConfig.base_url || ""))) return;
+        || apiBaseUrl.trim() !== (apiConfig.base_url || "").trim()) return;
     const generation = modelLoadGeneration.current;
     let active = true;
     // Capacity is metadata, not a generation probe. Load it for the saved model
@@ -163,7 +166,7 @@ export function useProviderSettings({
     }).catch(() => { /* Unavailable metadata remains unknown; never invent a cap. */ });
     return () => { active = false; };
   }, [endpoint, runtimeConnected, apiConfig?.configured, apiConfig?.provider, apiConfig?.model,
-    apiConfig?.base_url, apiConfig?.api_type, apiConfig?.apiType, apiConfig?.credentialFingerprint, apiProvider, apiModel, apiBaseUrl]);
+    apiConfig?.base_url, apiConfig?.api_type, apiConfig?.apiType, apiConfig?.credentialFingerprint, apiProvider, apiModel, apiBaseUrl, draftCredentials]);
 
   useEffect(() => {
     let cancelled = false;
@@ -173,6 +176,7 @@ export function useProviderSettings({
         cancelled = true;
       };
     }
+    setReasoningVariants(null);
     void fetchReasoningVariants(endpoint, { provider: apiProvider, model: apiModel.trim(), api_type: apiType })
       .then((descriptor) => {
         if (cancelled) {
@@ -256,10 +260,9 @@ export function useProviderSettings({
     };
   }
 
-  const editorModels = apiProvider !== "custom" || (
-    modelOptionsScope?.provider === apiProvider && modelOptionsScope.baseUrl.trim() === apiBaseUrl.trim()
-    && modelOptionsScope.apiType === apiType
-  ) ? modelOptions : [];
+  const editorModels = modelOptionsScope?.provider === apiProvider
+    && (apiProvider !== "custom" || (modelOptionsScope.baseUrl.trim() === apiBaseUrl.trim()
+      && modelOptionsScope.apiType === apiType)) ? modelOptions : [];
   const selectedModelInfo = editorModels.find((item) => item.id === apiModel);
   const selectedModelCapabilities = selectedModelInfo?.capabilities ??
     (matchesSavedApi && apiConfig?.model === apiModel ? apiConfig.capabilities : undefined);
@@ -409,6 +412,7 @@ export function useProviderSettings({
 
   function handleApiKeyChange(value: string) {
     setApiKey(value);
+    setModelOptionsScope(null);
     invalidateProviderTest();
   }
 
@@ -418,6 +422,7 @@ export function useProviderSettings({
       setApiGateway({ mode: "default", headers: [] });
     }
     setApiBaseUrl(value);
+    setModelOptionsScope(null);
     invalidateProviderTest();
   }
 
@@ -561,8 +566,7 @@ export function useProviderSettings({
       setModelOptions(models);
       setModelOptionsScope({
         provider: payload.provider || apiProvider, baseUrl: payload.baseUrl || apiBaseUrl.trim(), apiType,
-        draftCredentials: apiProvider === "custom" && Boolean(apiKey.trim() || apiGateway.headers.some((row) => row.value)
-          || publicGatewayScope(apiGateway) !== publicGatewayScope(apiConfig?.gateway)),
+        draftCredentials,
       });
       if (models.length === 0) {
         setModelsError(t("provider.noModelsReturned"));
@@ -738,5 +742,5 @@ function maskGatewayValues(gateway: ProviderGatewayConfig): ProviderGatewayConfi
 }
 
 function publicGatewayScope(gateway?: ProviderGatewayConfig): string {
-  return gateway ? [gateway.mode, ...gateway.headers.map(({ name }) => name)].join("\u001f") : "";
+  return gateway ? [gateway.mode, ...gateway.headers.map(({ name }) => name)].join("\u001f") : "default";
 }

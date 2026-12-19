@@ -1,4 +1,11 @@
-import type { ProviderApiType } from "./api";
+import type { ProviderApiType, ProviderModelInfo } from "./api";
+
+/** An explicit empty list excludes all grades. Missing metadata uses protocol variants. */
+export function catalogReasoningOptions(model?: ProviderModelInfo): string[] | undefined {
+  const levels = model?.reasoningEfforts;
+  if (levels === undefined) return undefined;
+  return model?.reasoningDisabledSupported && !levels.includes("none") ? ["none", ...levels] : levels;
+}
 
 export function hasExplicitProviderModel(provider: string, model: string): boolean {
   const modelId = model.trim();
