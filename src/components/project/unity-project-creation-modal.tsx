@@ -120,8 +120,7 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
         <ul className="space-y-2 text-sm" aria-live="polite">
           {created.catalogs.map(row => {
             const done = row.status === "registered" || row.status === "already_registered";
-            const message = done ? "registered" : row.reason === "manager_running"
-              ? row.catalog === "unityHub" ? "exitHub" : "exitCompanions" : "registrationUnconfirmed";
+            const message = done ? "registered" : "registrationUnconfirmed";
             return <li key={row.catalog} className={done ? "" : "font-medium"}>{names[row.catalog]} · {t(`project.creation.${message}`)}</li>;
           })}
         </ul>

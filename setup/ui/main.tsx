@@ -104,9 +104,10 @@ function Setup() {
   void appWindow.onScaleChanged(()=>void fit()).then(stop=>{if(cancelled)stop();else stopScale=stop;});
   return()=>{cancelled=true;observer.disconnect();stopScale?.();};
  },[]);
- const perform=async()=>{
+ const perform=async(closeRunning=false)=>{
   setError("");setProgress({stage:"prepare",percent:0});transition("progress");
   try {
+   if(closeRunning)await invoke("close_running_app",{path:installDir});
    const value=uninstall
     ? await invoke<Result>("begin_uninstall",{request:{keepData:keep}})
     : await invoke<Result>("begin_install",{request:{installDir,fresh,desktopShortcut:desktop,startMenu}});
@@ -119,9 +120,6 @@ function Setup() {
    if(await invoke<boolean>("is_app_running",{path:installDir})){transition("running");return;}
    await perform();
   }catch(cause){report(cause);}
- };
- const closeAndContinue=async()=>{
-  try{await invoke("close_running_app",{path:installDir});await perform();}catch(cause){report(cause);}
  };
  const browse=async()=>{
   try{const path=await invoke<string|null>("choose_install_dir");if(path)setInstallDir(path);}catch(cause){setError(String(cause));}
@@ -153,7 +151,7 @@ function Setup() {
    {screen==="loading"?<Loader2 className="animate-spin"/>:busy?<div className="progress-copy"><div className="flex items-center justify-between"><span className="flex items-center gap-2"><Loader2 size={14} className="animate-spin"/>{uninstall?t.uninstalling:t.installing}</span><span>{progress.percent}%</span></div><Progress value={progress.percent}/><div className="text-xs">{e[progress.stage as keyof typeof e]||e.prepare}</div></div>
     :done?<><Button className="hero-button" onClick={uninstall?close:()=>void invoke("launch_installed_app").then(close).catch(cause=>setError(String(cause)))}>{uninstall?t.finish:t.launch}</Button>{!uninstall?<Button variant="ghost" className="h-7 text-xs text-primary" onClick={()=>void openDocument()}>{t.guide}<ExternalLink size={12}/></Button>:result?.dataCleared?<span className="data-location">{result.dataDir}</span>:null}</>
     :failed?<><Button className="hero-button" onClick={()=>{if(info)void start();else window.location.reload();}}>{t.retry}</Button><Button variant="ghost" className="h-7 text-xs text-primary" onClick={()=>void exportLogs()}><Download size={12}/>{t.export}</Button></>
-    :screen==="running"?<Button className="hero-button" onClick={()=>void closeAndContinue()}>{t.closeContinue}</Button>
+    :screen==="running"?<Button className="hero-button" onClick={()=>void perform(true)}>{t.closeContinue}</Button>
     :screen==="fresh-confirm"?<><Button className="hero-button" disabled={!agreed} onClick={()=>{setFresh(true);transition("ready");}}>{t.clearInstall}</Button><Button variant="ghost" onClick={()=>{setFresh(false);transition("detect");}}>{t.keepUpgrade}</Button></>
     :screen==="detect"?<><div className="upgrade-options">
      <Card className="upgrade-option selected"><Button variant="ghost" className="upgrade-choice" aria-pressed={true} onClick={()=>setFresh(false)}><span className="choice-indicator" aria-hidden="true"><Check size={12}/></span><span>{t.upgrade}</span></Button></Card>

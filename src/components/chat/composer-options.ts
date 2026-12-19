@@ -1,3 +1,4 @@
+import { updateApiConfig } from "../../lib/api";
 import type { AppBootstrap, AgentMode, SubAgentRoute } from "../../lib/api";
 import type { ChatThread } from "../../lib/chat-types";
 import { normalizeSubAgentRoute, resolveAgentMode } from "../../lib/agent-mode";
@@ -24,6 +25,18 @@ export function composerProvider(endpoint: string, { provider, model }: Provider
     model, mainProvider: provider, savedProviderBaseUrls: config?.savedProviderBaseUrls,
     subAgentRouteEndpoint: endpoint,
     providerReasoningEndpoint: provider === "chatgpt" ? endpoint : undefined,
+    apiReasoning: provider !== "chatgpt" && config?.configured && model ? {
+      efforts: config.reasoningEfforts ?? [],
+      disabled: Boolean(config.runtimeLocked),
+      save: async (level: string) => {
+        await updateApiConfig(endpoint, {
+          provider, model, api_key: "", base_url: config.base_url,
+          api_type: config.api_type || config.apiType || "auto",
+          thinking_level: level === "default" ? "" : level,
+        });
+        await refresh(endpoint);
+      },
+    } : undefined,
     providerReasoningCredentialFingerprint: config?.credentialFingerprint,
     providerReasoningLevel: config?.thinking_level || "",
     onProviderReasoningActivated: () => refresh(endpoint),

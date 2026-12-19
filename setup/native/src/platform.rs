@@ -18,7 +18,7 @@ use windows::{
     core::{BSTR, Interface, GUID, PCWSTR, PWSTR},
     Win32::{
         Foundation::{CloseHandle, GetLastError, HANDLE, HLOCAL, HWND, LPARAM, LocalFree,
-            SetLastError, WPARAM, ERROR_ACCESS_DENIED, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS},
+            SetLastError, STILL_ACTIVE, WPARAM, ERROR_ACCESS_DENIED, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS},
         Globalization::GetUserDefaultUILanguage,
         Security::{
             Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -38,7 +38,7 @@ use windows::{
                 COINIT_APARTMENTTHREADED, STGM_READ},
             Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW,
                 PROCESSENTRY32W, TH32CS_SNAPPROCESS},
-            Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcess,
+            Threading::{GetExitCodeProcess, GetCurrentProcess, GetCurrentProcessId, OpenProcess,
                 OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
                 WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
                 PROCESS_TERMINATE, PROCESS_SYNCHRONIZE},
@@ -267,7 +267,12 @@ pub fn check_writable(path: &Path) -> Result<(), String> {
     written.map_err(|error| io_error("This folder cannot be written to", parent, error))
 }
 
-pub fn running_processes(install: &Path) -> Result<Vec<u32>, String> {
+pub struct RunningProcess {
+    pid: u32,
+    handle: OwnedHandle,
+}
+
+pub fn running_processes(install: &Path) -> Result<Vec<RunningProcess>, String> {
     unsafe {
         let snapshot = OwnedHandle::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
             .map_err(|error| win_error("Could not inspect running applications", error))?);
@@ -288,7 +293,7 @@ pub fn running_processes(install: &Path) -> Result<Vec<u32>, String> {
                         let image = PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize]));
                         if image.parent().is_some_and(|parent| parent.eq_ignore_ascii_case(install))
                             || image.parent().and_then(Path::parent).is_some_and(|parent| parent.eq_ignore_ascii_case(install))
-                        { found.push(entry.th32ProcessID); }
+                        { found.push(RunningProcess { pid: entry.th32ProcessID, handle: process }); }
                     }
                 }
             }
@@ -308,17 +313,17 @@ impl WindowsPathEq for Path {
 }
 
 unsafe extern "system" fn close_app_window(window: HWND, context: LPARAM) -> windows::core::BOOL {
-    let targets = unsafe { &*(context.0 as *const Vec<u32>) };
+    let targets = unsafe { &*(context.0 as *const Vec<RunningProcess>) };
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)); }
-    if targets.contains(&pid) { unsafe { let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)); } }
+    if targets.iter().any(|target| target.pid == pid) { unsafe { let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)); } }
     true.into()
 }
 
 pub fn close_running(install: &Path) -> Result<(), String> {
     let targets = running_processes(install)?;
     if targets.is_empty() { return Ok(()); }
-    unsafe { EnumWindows(Some(close_app_window), LPARAM(&targets as *const Vec<u32> as isize)) }
+    unsafe { EnumWindows(Some(close_app_window), LPARAM(&targets as *const Vec<RunningProcess> as isize)) }
         .map_err(|error| win_error("Could not ask VRCForge to close", error))?;
     let deadline = Instant::now() + Duration::from_secs(4);
     while Instant::now() < deadline {
@@ -326,17 +331,31 @@ pub fn close_running(install: &Path) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(100));
     }
     // Re-enumerate the selected installation, never kill a different App/profile.
-    for pid in running_processes(install)? {
-        unsafe {
-            let process = OwnedHandle::new(OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid)
-                .map_err(|error| win_error("VRCForge could not be closed", error))?);
-            TerminateProcess(process.get(), 0).map_err(|error| win_error("VRCForge could not be closed", error))?;
-            if WaitForSingleObject(process.get(), 5000).0 != 0 {
-                return Err(format!("VRCForge process {pid} has not exited. Close it and retry."));
+    for RunningProcess { pid, handle } in running_processes(install)? {
+        // Retain the verified process object while opening it for termination.
+        let process = match unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) } {
+            Ok(process) => OwnedHandle::new(process),
+            Err(error) => {
+                let mut code = 0;
+                if unsafe { GetExitCodeProcess(handle.get(), &mut code) }.is_ok() && code != STILL_ACTIVE.0 as u32 {
+                    continue;
+                }
+                return Err(win_error(&format!("Could not open VRCForge process {pid} for shutdown"), error));
             }
-        }
+        };
+        terminate_and_wait(process.get(), pid, 5000)?;
     }
     Ok(())
+}
+
+fn terminate_and_wait(process: HANDLE, pid: u32, timeout: u32) -> Result<(), String> {
+    // Windows can deny TerminateProcess when the app has already exited.
+    let result = unsafe { TerminateProcess(process, 0) };
+    if unsafe { WaitForSingleObject(process, timeout) }.0 == 0 {
+        return Ok(());
+    }
+    result.map_err(|error| win_error(&format!("Could not terminate VRCForge process {pid}"), error))?;
+    Err(format!("VRCForge process {pid} has not exited. Close it and retry."))
 }
 
 struct ComScope(bool);
@@ -886,4 +905,28 @@ pub fn restore_registration(_user: &UserContext, snapshot: &RegistrationSnapshot
     }
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None); }
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use std::{os::windows::{io::AsRawHandle, process::CommandExt}, process::{Command, Stdio}};
+
+    #[test]
+    fn accepts_exit_between_enumeration_and_termination() {
+        let mut child = Command::new("cmd.exe").args(["/d", "/c", "exit 0"])
+            .creation_flags(0x08000000).spawn().unwrap();
+        child.wait().unwrap();
+        terminate_and_wait(HANDLE(child.as_raw_handle()), child.id(), 0).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_continue_when_access_denied_and_still_running() {
+        let mut child = Command::new("cmd.exe").args(["/d", "/c", "set /p input="])
+            .stdin(Stdio::piped()).creation_flags(0x08000000).spawn().unwrap();
+        let process = OwnedHandle::new(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, child.id()) }.unwrap());
+        let result = terminate_and_wait(process.get(), child.id(), 0);
+        child.wait().unwrap();
+        assert!(result.is_err());
+    }
 }

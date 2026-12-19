@@ -16,7 +16,7 @@ import type { AgentContextUsageCacheStatsWindow, AgentGoal, AgentMode, Execution
 import { AGENT_MODES, resolveAgentMode } from "../../lib/agent-mode";
 import { Button } from "../ui/button";
 import { hasTauriInternals } from "../../lib/api/http";
-import { ChatGptOAuthComposerReasoningControl } from "../../features/chatgpt-oauth/composer-reasoning-control";
+import { ChatGptOAuthComposerReasoningControl, ComposerReasoningMenu } from "../../features/chatgpt-oauth/composer-reasoning-control";
 import { ComposerLinkInput } from "./composer-link-input";
 import { ComposerToolLabel } from "./composer-tool-label";
 import { SubAgentRoutePicker } from "./subagent-route-picker";
@@ -93,6 +93,7 @@ export function Composer({
   contextUsage,
   developerOptionsEnabled = false,
   model,
+  apiReasoning,
   providerReasoningEndpoint,
   providerReasoningCredentialFingerprint = "",
   providerReasoningLevel,
@@ -145,6 +146,7 @@ export function Composer({
   contextUsage?: ContextUsage;
   developerOptionsEnabled?: boolean;
   model?: string;
+  apiReasoning?: { efforts: string[]; disabled: boolean; save: (level: string) => Promise<void> };
   providerReasoningEndpoint?: string;
   providerReasoningCredentialFingerprint?: string;
   providerReasoningLevel?: string;
@@ -748,7 +750,15 @@ export function Composer({
                   {modelName}
                 </button>
               ) : <span data-app-tooltip={modelName} className="min-w-0 truncate text-sm text-muted-foreground">{modelName}</span>}
-              {providerReasoningEndpoint && onProviderReasoningActivated ? (
+              {apiReasoning ? (
+                <ComposerReasoningMenu
+                  key={JSON.stringify([mainProvider, model, providerReasoningCredentialFingerprint])}
+                  levels={["default", ...apiReasoning.efforts].map(effort => ({ effort }))}
+                  thinkingLevel={providerReasoningLevel || "default"}
+                  disabled={editing || apiReasoning.disabled}
+                  onSelect={apiReasoning.save}
+                />
+              ) : providerReasoningEndpoint && onProviderReasoningActivated ? (
                 <ChatGptOAuthComposerReasoningControl
                   key={JSON.stringify([providerReasoningEndpoint, providerReasoningCredentialFingerprint, model])}
                   endpoint={providerReasoningEndpoint}

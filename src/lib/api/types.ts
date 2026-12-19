@@ -145,6 +145,7 @@ export type ProviderApiType = "auto" | "chat_completions" | "responses" | "gener
 export type ProviderCapabilityKey = "text" | "structured_json" | "vision" | "reasoning" | "tools";
 
 export type ApiConfig = {
+  reasoningEfforts?: string[];
   gateway?: ProviderGatewayConfig;
   vertexAccount?: import("../vertex-account").VertexAccount;
   runtimeLocked?: boolean;

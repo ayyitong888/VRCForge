@@ -752,3 +752,12 @@ def test_real_policy_cross_provider_still_requires_a_supported_model(tmp_path: P
 @pytest.mark.parametrize("api_type", ["auto", "chat_completions", "responses", "messages", "generate_content"])
 def test_native_binding_for_supported_protocols(api_type):
     assert ProviderApiConfig("custom", "secret", "https://provider.example/v1", "model", api_type=api_type).native_binding()
+
+
+@pytest.mark.parametrize("cached, expected", [(None, ["none", "low", "high", "max"]), ([], []), (["high"], ["high"])])
+def test_composer_uses_saved_connection_reasoning_without_fetching(tmp_path, cached, expected):
+    policy = replace(_real_provider_policy(), cached_reasoning_efforts=lambda config: cached,
+                     catalog_reasoning_efforts=lambda config: pytest.fail("unexpected network discovery"))
+    owner = _owner(tmp_path / "providers.json", policy=policy)
+    owner.save_api_config(ProviderApiConfig("deepseek", "fixture-key", "https://example.invalid", "deepseek-flash"))
+    assert owner.serialize_api_config(False)["reasoningEfforts"] == expected

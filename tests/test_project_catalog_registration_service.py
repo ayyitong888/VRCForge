@@ -219,7 +219,7 @@ def test_pending_litedb_journal_prevents_filesystem_commit(tmp_path: Path) -> No
         service.remove_project_from_catalogs(project, lambda: pytest.fail("Must not remove project"))
 
 
-def test_desktop_registration_without_cli_retries_only_missing_entries(tmp_path, monkeypatch):
+def test_desktop_registration_with_running_managers_is_idempotent(tmp_path, monkeypatch):
     import project_manager_registration as managers
     import project_catalog_registration_service as catalog_service
     from backend.workspace import projects
@@ -231,7 +231,7 @@ def test_desktop_registration_without_cli_retries_only_missing_entries(tmp_path,
     service.alcom_database_paths = (db,)
     service.alcom_helper_path = tmp_path / "reader.exe"
     service.alcom_helper_path.touch()
-    service.manager_busy = lambda name: name == "unityHub"
+    service.manager_busy = lambda name: True
     monkeypatch.setattr(projects, "PROJECT_CATALOG_REGISTRATIONS", service, raising=False)
     monkeypatch.setattr(managers, "_executable", lambda *args: None)
     monkeypatch.setattr(managers, "_unity_hub_installed", lambda _: True)
@@ -251,12 +251,11 @@ def test_desktop_registration_without_cli_retries_only_missing_entries(tmp_path,
         return projects.register_desktop_project_managers(project, lambda: [{"name": "vcc"}])
 
     first = register()
-    assert first[0] == {"catalog": "unityHub", "status": "manual_required", "reason": "manager_running"}
-    assert json.loads(paths["unityHub"].read_bytes())["data"] == {}
-    assert [row["status"] for row in first[1:]] == ["registered", "registered"]
+    assert [row["status"] for row in first] == ["registered"] * 3
+    assert list(json.loads(paths["unityHub"].read_bytes())["data"]) == [str(project)]
     assert json.loads(paths["vcc"].read_bytes())["userProjects"] == [str(project)]
     assert json.loads(db.read_bytes()) == [str(project)]
+    assert [row["status"] for row in register()] == ["already_registered"] * 3
     service.manager_busy = lambda _: False
-    assert [row["status"] for row in register()] == ["registered", "already_registered", "already_registered"]
     service.rollback({"receiptId": first[2]["receiptId"]})
     assert db.read_bytes() == b"[]"

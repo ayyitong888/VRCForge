@@ -144,6 +144,7 @@ class ProviderConfigurationPolicyPorts:
     provider_requires_api_key: Callable[[str], bool]
     provider_config_descriptor: Callable[[ProviderApiConfig], dict[str, Any]]
     official_context_window: Callable[[ProviderApiConfig], int | None] | None = None
+    cached_reasoning_efforts: Callable[[ProviderApiConfig], list[str] | None] | None = None
     catalog_reasoning_efforts: Callable[[ProviderApiConfig], list[str] | None] | None = None
 
 
@@ -832,6 +833,12 @@ class ProviderConfigurationService:
 
     def serialize_api_config(self, include_secret: bool, *, include_context_window: bool = True) -> dict[str, Any]:
         config = self.current_api_config()
+        efforts = None
+        if config.provider != "chatgpt" and config.model:
+            if self._policy.cached_reasoning_efforts:
+                efforts = self._policy.cached_reasoning_efforts(config)
+            if efforts is None:
+                efforts = self._policy.reasoning_effort_variants(config.provider, config.model, config.api_type)
         requires_key = self._policy.provider_requires_api_key(config.provider)
         api_key_required = requires_key and not (config.provider == "custom" and config.gateway.mode == "none")
         vertex = vertex_account_status()
@@ -850,6 +857,7 @@ class ProviderConfigurationService:
             "model": config.model,
             **self._policy.provider_config_descriptor(config),
             "thinking_level": config.thinking_level,
+            **({"reasoningEfforts": efforts} if efforts is not None else {}),
             **({"chatgpt_fast_mode": True} if config.chatgpt_fast_mode else {}),
             **(self._context_window_projection(config) if include_context_window else {}),
             "usesBaseUrl": config.provider not in {"anthropic", "gemini"},

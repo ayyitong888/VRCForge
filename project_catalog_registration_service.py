@@ -386,7 +386,6 @@ class ProjectCatalogRegistrationService:
                 "reloadRequired": False,
                 "rollback": {"available": False, "reason": "already_registered"},
             }
-        self._require_idle(catalog, target)
         if target.suffix.lower() == ".litedb":
             after_bytes = self._prepare_litedb_change(before_bytes, project, remove=False)
             if after_bytes is None:
@@ -411,7 +410,7 @@ class ProjectCatalogRegistrationService:
             "settingsAfterSha256": _sha256(after_bytes),
         }
         if target.suffix.lower() == ".litedb":
-            self._require_idle(catalog, target)
+            self._check_litedb_journal(target)
         if self._read_bytes(target) != before_bytes:
             raise ProjectCatalogRegistrationError("Catalogue changed during registration.")
         try:

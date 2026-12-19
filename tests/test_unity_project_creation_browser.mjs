@@ -227,11 +227,11 @@ try {
   await page.evaluate((path) => window.creationResponse.resolve({
     ok: true, projectPath: path, catalogs: [
       { catalog: "unityHub", status: "registered" },
-      { catalog: "vcc", status: "manual_required", reason: "manager_running" },
+      { catalog: "vcc", status: "failed", reason: "readback_failed" },
     ],
   }), projectPath);
   await page.getByText("Unity Hub · Registered").waitFor({ timeout: 2500 });
-  assert.ok(await page.getByText(/VCC.*Exit/).isVisible());
+  assert.ok(await page.getByText(/VCC.*Registration unconfirmed/).isVisible());
   assert.equal(await create.count(), 0);
   await page.getByRole("button", { name: "Retry registration" }).click();
   assert.equal(await page.evaluate(() => window.retryPath), projectPath);

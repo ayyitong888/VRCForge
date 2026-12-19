@@ -295,7 +295,7 @@ def register_project_managers(
                 results.append(row)
                 continue
             except (OSError, RuntimeError, ValueError) as exc:
-                status = "manual_required" if str(exc) == "manager_running" else "failed"
+                status = "failed"
                 reason = str(exc)
         row = {"catalog": catalog, "status": status}
         if reason:

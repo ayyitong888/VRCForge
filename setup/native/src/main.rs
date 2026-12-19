@@ -89,8 +89,13 @@ fn is_app_running(path: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn close_running_app(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || platform::close_running(Path::new(&path))).await.map_err(|error| error.to_string())?
+async fn close_running_app(runtime: tauri::State<'_, Arc<Runtime>>, path: String) -> Result<(), String> {
+    let result = tauri::async_runtime::spawn_blocking(move || platform::close_running(Path::new(&path)))
+        .await.map_err(|error| error.to_string())?;
+    if let Err(message) = &result {
+        engine::log(user(&runtime)?, message);
+    }
+    result
 }
 
 #[tauri::command]

@@ -528,6 +528,7 @@ PROVIDER_CONFIGURATION = ProviderConfigurationService(
         provider_requires_api_key=provider_requires_api_key,
         provider_config_descriptor=PROVIDER_MODEL_CATALOG.provider_config_descriptor,
         official_context_window=lambda config: PROVIDER_MODEL_CATALOG.official_context_window(config),
+        cached_reasoning_efforts=PROVIDER_MODEL_CATALOG.cached_reasoning_efforts,
         catalog_reasoning_efforts=partial(catalog_reasoning_efforts, PROVIDER_MODEL_CATALOG),
     ),
     CONFIG_DOCUMENT_LOCK,

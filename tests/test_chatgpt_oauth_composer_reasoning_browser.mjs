@@ -18,10 +18,13 @@ const fixtureSource = `
   import i18n from "i18next";
   import { initReactI18next } from "react-i18next";
   import en from "./src/locales/en-US.json";
+  import { composerProvider } from "./src/components/chat/composer-options";
   import { Composer } from "./src/components/chat/composer";
   import { AppUpdatePopup } from "./src/components/ui/app-update-popup";
   i18n.use(initReactI18next).init({ lng: "en-US", resources: { "en-US": { translation: en } } });
   function Fixture() {
+    const [api, setApi] = useState(null);
+    window.switchToApi = setApi;
     const [level, setLevel] = useState("");
     const [draft, setDraft] = useState("");
     const [settingsOpen, setSettingsOpen] = useState(false);
@@ -36,7 +39,10 @@ const fixtureSource = `
         providerReasoningEndpoint={location.origin} providerReasoningCredentialFingerprint={credentialFingerprint} providerReasoningLevel={level} onProviderReasoningActivated={async () => {
           const status = await fetch('/api/chatgpt/status').then(r => r.json());
           setLevel(status.activeThinkingLevel);
-        }} />}
+        }} {...(api ? composerProvider(location.origin, api, api, async () => {
+          const updated = await fetch("/api/config").then(r => r.json());
+          setApi(updated.apiConfig);
+        }) : {})} />}
       <AppUpdatePopup prompt={updatePrompt} automaticCheckEnabled onAutomaticCheckEnabledChange={() => {}} onDismiss={() => setUpdatePrompt(null)} />
     </main>;
   }
@@ -52,6 +58,8 @@ const bundle = await build({
 });
 
 const activations = [];
+let apiConfig = { provider: "deepseek", configured: true, model: "deepseek-flash", api_type: "auto",
+  reasoningEfforts: ["none", "low", "high", "max"], base_url: "https://example.invalid" };
 let activeLevel = "";
 let activeAccountId = "oauth-a";
 let catalogRequests = 0;
@@ -72,6 +80,13 @@ const server = createServer((req, res) => {
       activations.push(JSON.parse(body));
       activeLevel = JSON.parse(body).thinking_level;
       res.end(JSON.stringify({ ok: true }));
+    });
+  } else if (req.url === "/api/config") {
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => {
+      if (body) apiConfig = { ...apiConfig, ...JSON.parse(body) };
+      res.end(JSON.stringify({ apiConfig }));
     });
   } else if (req.url === "/fixture.js") {
     res.setHeader("Content-Type", "text/javascript");
@@ -168,6 +183,19 @@ try {
   await menu.getByRole("menuitemradio", { name: "Low" }).click();
   await wait(() => activations.length === 2, "changed account accepts explicit effort selection");
   assert.equal(activations[1].account_id, "oauth-b");
+  await page.evaluate(config => window.switchToApi(config), apiConfig);
+  await page.getByText("deepseek-flash", { exact: true }).waitFor({ timeout: 2500 });
+  const apiTrigger = page.locator("[data-reasoning-value=default]");
+  await apiTrigger.click({ timeout: 2500 });
+  assert.equal(await menu.getByRole("menuitemradio").count(), 5);
+  await menu.getByRole("menuitemradio", { name: "High" }).click();
+  await page.locator("[data-reasoning-value=high]").waitFor({ timeout: 2500 });
+  assert.equal(apiConfig.thinking_level, "high");
+  assert.equal(apiConfig.model, "deepseek-flash");
+  assert.equal(activations.length, 2);
+  await page.evaluate(config => window.switchToApi(config), { ...apiConfig, model: "fixture", thinking_level: "", reasoningEfforts: [] });
+  await apiTrigger.waitFor({ timeout: 2500 });
+  assert.equal(await apiTrigger.isDisabled(), true);
   console.log("ChatGPT OAuth composer reasoning: cached on return, preserved saved effort, isolated account catalogs and explicit activation");
 } finally {
   if (browser) await browser.close();

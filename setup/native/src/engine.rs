@@ -13,7 +13,7 @@ pub fn setup_log_path(_user: &platform::UserContext) -> PathBuf {
     std::env::temp_dir().join(format!("VRCForge-setup-{}.log", std::process::id()))
 }
 
-fn log(user: &platform::UserContext, message: &str) {
+pub(crate) fn log(user: &platform::UserContext, message: &str) {
     if let Ok(mut output) = OpenOptions::new().create(true).append(true).open(setup_log_path(user)) {
         let _ = writeln!(output, "{message}");
     }
