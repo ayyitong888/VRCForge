@@ -96,14 +96,13 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     if (!node.clientHeight || !node.clientWidth) return;
     if (scroll.navigation && !scroll.navigation.aborted) return;
     if (scroll.restoring && !edge) return;
-    if (scroll.pinned && !edge && (selectingLatest.current || scroll.height !== node.scrollHeight || scroll.viewport !== node.clientHeight)) {
-      // Virtual row measurement can change both the range and the position
-      // before the browser sends its scroll event. Keep following the tail.
+    const remaining = Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop);
+    const delta = readerMovement(scroll, remaining);
+    // Upward movement takes precedence over measurements in the same frame.
+    if (scroll.pinned && !edge && delta >= 0 && (selectingLatest.current || scroll.height !== node.scrollHeight || scroll.viewport !== node.clientHeight)) {
       moveScroll(scroll, node.scrollHeight);
       return;
     }
-    const remaining = Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop);
-    const delta = readerMovement(scroll, remaining);
     // Virtuoso compensates a prepend and subsequent size estimates with a
     // scrollBy equal to the range change. Keep the reader's original anchor
     // until ResizeObserver can measure it against the committed layout.
@@ -127,7 +126,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     void load(token).then(release, release);
   }, [chatKey, loadOlder, loadNewer, captureReadingPosition]);
 
-  const reconcile = (scroll: ActiveScroll, pageCommitted = false) => {
+  const reconcile = (scroll: ActiveScroll, pageCommitted = false, measured = false) => {
     // A native scroll can move the viewport before its scroll event runs. Read
     // the movement before a parent layout pass or ResizeObserver corrects it.
     if (!scroll.node.clientHeight || !scroll.node.clientWidth) {
@@ -137,7 +136,10 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     // Virtual list corrections during a jump belong to the selected turn,
     // not to the outgoing window's saved anchor or a new paging gesture.
     if (scroll.navigation && !scroll.navigation.aborted) return;
-    if (!pageCommitted) onScroll(scroll.node);
+    // Virtuoso can scrollBy the full row growth during measurement, even
+    // when that growth is below the reader. Restore the visible anchor
+    // before the resulting scroll event can replace it.
+    if (!pageCommitted && (!measured || scroll.pinned)) onScroll(scroll.node);
     const { node } = scroll;
     if (scroll.pinned) {
       moveScroll(scroll, node.scrollHeight);
@@ -217,7 +219,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       if (end?.parentElement) observer.current.observe(end.parentElement);
     }
     resize.current = () => {
-      if (active.current === scroll) reconcile(scroll);
+      if (active.current === scroll) reconcile(scroll, false, true);
     };
     const pageCommitted = pageCommit !== undefined && pending.current === pageCommit;
     reconcile(scroll, pageCommitted);

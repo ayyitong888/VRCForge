@@ -325,18 +325,6 @@ def apply_completion_gates(
     top_plan, *, pending_question, unresolved_completion_outcomes,
     task_loop, pending_approval_outcome, native_binding, loop_state,
 ):
-    # An asynchronous decision must not hide a later provider failure.
-    pending_question_boundary = bool(pending_question) and not (
-        top_plan.get("plannerFailed") is True
-        and str(top_plan.get("nextStep") or "").strip() == "planner_failed"
-        and ensure_dict(
-            ensure_dict(pending_question.get("result")).get("question")
-        ).get("blocking", True) is False
-    ) and str(
-        top_plan.get("nextStep") or ""
-    ).strip() not in {
-        "cancelled", "context_compaction_required", "loop_suppressed", "paused",
-    }
     terminal_status = str(top_plan.get("nextStep") or "").strip()
     # Re-evaluate after all actions: later requirements can make an earlier
     # observation mandatory. Unknown receipts remain conservative blockers.
@@ -348,6 +336,17 @@ def apply_completion_gates(
     terminal_planner_failure = (
         top_plan.get("plannerFailed") is True
         and terminal_status == "planner_failed"
+    )
+    question = ensure_dict(ensure_dict(pending_question.get("result")).get("question")) if pending_question else {}
+    # A non-blocking question stays answerable while the parent waits for a
+    # child. At this stage the raw plan still describes the dispatch itself.
+    pending_question_boundary = bool(pending_question) and terminal_status not in {
+        "cancelled", "context_compaction_required", "loop_suppressed", "paused",
+    } and not (
+        question.get("blocking") is False and (
+            terminal_planner_failure
+            or (task_loop.has_running_actions() and is_sub_agent_wait(task_loop.gate_terminal(top_plan)))
+        )
     )
     if (
         pending_approval_outcome is not None
@@ -414,7 +413,6 @@ def apply_completion_gates(
             }
             break
     if pending_question_boundary:
-        question = ensure_dict(ensure_dict(pending_question.get("result")).get("question"))
         prompt = str(question.get("question") or "").strip()
         top_plan = pending_question_plan(
             top_plan, prompt, str(question.get("questionId") or ""),

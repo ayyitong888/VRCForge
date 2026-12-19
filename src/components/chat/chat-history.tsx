@@ -470,7 +470,11 @@ export function ChatHistory({
           </div>
           {roundPendingQuestions.length || roundApprovals.length || roundHeaderProcess.waitingForApproval || roundHeaderProcess.waitingForUser ? (
             <div className="space-y-1" data-chat-round-pending-actions
-              onClickCapture={event => reserveAnswerSpace(block.round.key, event.currentTarget)}
+              onClickCapture={event => {
+                // Opening the composer leaves the question in place.
+                if ((event.target as Element).closest("[data-chat-answer-question]")) return;
+                reserveAnswerSpace(block.round.key, event.currentTarget);
+              }}
               onSubmitCapture={event => reserveAnswerSpace(block.round.key, event.currentTarget)}>
               {roundPendingQuestions.map(question => renderQuestionEntry(question, true))}
               <ChatApproval approvalBlocks={roundApprovals} approvalActions={approvalActions}

@@ -348,6 +348,13 @@ try {
         options: [{ id: "side", label: "Side view", value: "Side view" }] };
       const wait = { type: "agent", id: "wait", timeline, elapsedSeconds: 6, response: { ...origin,
         plan: { nextStep: "needs_user_action", completionGate: { reason: "question_pending", questionId: question.questionId } } } };
+      await page.evaluate(([item, q]) => window.showDecision([item], [q], []), [wait, { ...question, blocking: false }]);
+      const reopen = page.locator("[data-chat-answer-question]");
+      await reopen.waitFor({ timeout: 3000 });
+      await page.locator("[data-chat-history-scroll]").evaluate(el => el.scrollTop = el.scrollHeight);
+      await reopen.click();
+      assert.equal(await page.locator("[data-chat-process-round]").evaluate(el => el.style.minHeight), "",
+        "opening a question in the composer must not freeze the height of the entire process");
       await page.evaluate(([item, q]) => window.showDecision([item], [q], []), [wait, question]);
       const round = page.locator("[data-chat-process-round]");
       const tail = round.locator("[data-chat-round-pending-actions]");

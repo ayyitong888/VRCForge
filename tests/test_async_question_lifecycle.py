@@ -536,6 +536,31 @@ def test_blocking_question_continuation_retains_chat_followup_lane(tmp_path):
     assert saved["originClientTurnId"].endswith(":question:" + first["questionId"])
 
 
+@pytest.mark.parametrize("tool, arguments", [
+    ("vrcforge_delegate_subagent", {"role": "project_index_review", "task": "Inspect the files."}),
+    ("vrcforge_resume_subagent", {"taskId": "child", "task": "Continue the inspection."}),
+])
+def test_async_question_keeps_parent_parked_for_running_child(tmp_path, tool, arguments):
+    gateway, _ = _write_gateway(tmp_path, [
+        call("ask", "vrcforge_ask_user", {"question": "Which outfit?", "blocking": False}),
+        call("inspect", tool, arguments),
+    ], [])
+    gateway.register_tool(
+        "vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.",
+        "plan/preview", gateway.continuations.create_runtime_question, effect="session",
+    )
+    gateway.register_tool(
+        tool, "When to use: inspect. When NOT to use: write.", "plan/preview",
+        lambda _params: {"ok": True, "status": "running", "taskId": "child"}, effect="session",
+    )
+    parent = _run(gateway, tmp_path, message="Ask about the outfit and inspect independently.")
+    assert parent["plan"]["nextStep"] == "waiting_for_tool"
+    run = gateway.runtime_runs.list_runs(session_id=parent["sessionId"])["runs"][0]
+    assert (run["status"], run["reason"]) == ("parked", "sub_agent_pending")
+    question, = gateway.questions.list(session_id=parent["sessionId"])["questions"]
+    assert question["status"] == "pending" and question["blocking"] is False
+
+
 def test_blocking_question_continuation_preserves_chat_owner_for_later_delegate(tmp_path, monkeypatch):
     gateway, model = _write_gateway(tmp_path, [
         call("ask-before-delegate", "vrcforge_ask_user", {"question": "Which outfit next?"}),

@@ -63,5 +63,15 @@ try {
   await page.locator('#bottom').click();await page.waitForFunction(()=>document.getElementById('pinned').textContent==='true');
   await page.evaluate(()=>window.lateGrow());await page.waitForTimeout(100);
   m=await metrics();assert.ok(m.max-m.top<2,'late image/layout height changes must follow bottom');
+  const reading = await scroller.evaluate(e => {
+    e.scrollTop -= 115;
+    const top = e.scrollTop;
+    document.getElementById("late-size").style.height = "675px";
+    e.dispatchEvent(new Event("scroll"));
+    return top;
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal((await metrics()).top, reading, "upward reading wins over a concurrent resize");
+  assert.equal(await page.locator("#pinned").textContent(), "false");
   assert.deepEqual(errors,[]);console.log('PASS: actual ConversationCard same-stream growth, manual reading, chat return, bottom action and late layout growth.');
 } finally {await browser?.close();await new Promise(r=>server.close(r));}
