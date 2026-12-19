@@ -5,7 +5,7 @@ import { chromium } from "playwright";
 const run = { sessionId: "session", clientTurnId: "client", turnId: "turn", status: "completed" };
 const events = Array.from({ length: 410 }, (_, sequence) => ({
   id: "event-" + sequence, sequence, timestamp: new Date(1700000000000 + sequence * 1000).toISOString(),
-  kind: "tool_result", payload: { actionId: "action-" + sequence, tool: "tool_" + sequence, status: "completed" },
+  kind: "tool_result", payload: { actionId: "action-" + sequence, tool: "vrcforge_read_text_file", targetLabel: "tool_" + sequence, status: "completed" },
 }));
 for (const sequence of [1, 201]) {
   events[sequence] = { ...events[sequence], kind: "context_compaction", payload: { status: "completed" } };

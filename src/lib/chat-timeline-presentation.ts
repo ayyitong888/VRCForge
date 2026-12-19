@@ -2,7 +2,7 @@ import { subAgentReportedModel } from "./subagent-state";
 import type { SubAgentTask } from "./api/sub-agents";
 import type { AgentApproval, AgentRuntimeResponse, RuntimeBusinessStatus, RuntimeProviderDetail, RuntimeToolPagination } from "./api/types";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
-import { normalizeRuntimeToolPagination, normalizeSubAgentTimelineMetadata, normalizeTimelineAuthorRole, normalizeTimelineCaptures } from "./chat-streaming";
+import { timelineCallFields, normalizeRuntimeToolPagination, normalizeSubAgentTimelineMetadata, normalizeTimelineAuthorRole, normalizeTimelineCaptures } from "./chat-streaming";
 
 export type TimelineBatchKind = "command" | "tool" | "file_edit" | "subagent" | "process";
 
@@ -10,6 +10,10 @@ export type TimelineInvocation = {
   id: string;
   detailRef?: ChatTimelineEvent["payload"]["detailRef"];
   actionId?: string;
+  targetLabel?: string;
+  correctionForActionId?: string;
+  recoveredBy?: string;
+  attempts?: string[];
   kind: TimelineBatchKind;
   label: string;
   summary: string;
@@ -596,11 +600,13 @@ export function subAgentLifecycleItems(task: SubAgentTask, fallbackLabel: string
       "completed", "paused", "failed", "cancel_requested", "cancelled", "interrupted",
     ].includes(String(event.event || "")))
     .sort((left, right) => Number(left.revision || 0) - Number(right.revision || 0));
-  if (!publicEvents.length && Number(task.revision || 0) > 0) {
+  const status = task.status === "queued" ? "created" : task.status === "running" ? "started"
+    : task.status === "cancelling" ? "cancel_requested" : task.status;
+  if (publicEvents.at(-1)?.event !== status && Number(task.revision || 0) > 0) {
     publicEvents.push({
       timestamp: task.updatedAt || task.createdAt,
       taskId: task.id,
-      event: task.status === "queued" ? "created" : task.status === "running" ? "started" : task.status === "cancelling" ? "cancel_requested" : task.status,
+      event: status,
       revision: task.revision,
       data: {},
     });
@@ -612,10 +618,11 @@ export function subAgentLifecycleItems(task: SubAgentTask, fallbackLabel: string
     const timestamp = String(event.timestamp || task.updatedAt || task.createdAt || new Date().toISOString());
     const eventData = event.data && typeof event.data === "object" ? event.data : {};
     const summary = String(
-      eventData.summary
+      (event === publicEvents.at(-1) && ["failed", "paused"].includes(status) && task.error)
+      || eventData.summary
       || eventData.error
       || (eventName === "created" ? task.task : "")
-      || (eventName === "completed" ? task.summary : "")
+      || (["completed", "paused"].includes(eventName) ? task.summary : "")
       || (["failed", "cancelled", "interrupted"].includes(eventName) ? task.error : "")
       || "",
     );
@@ -668,11 +675,24 @@ function invocationIdentity(event: ChatTimelineEvent): string {
 function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation[] {
   const invocations: Array<{ first: ChatTimelineEvent; last: ChatTimelineEvent }> = [];
   const openToolCalls = new Map<string, number[]>();
+  const byCall = new Map<string, number>();
+  const retries = new Map<string, string[]>();
   const latestPageBySource = new Map<string, ChatTimelineEvent>();
   for (const event of events) {
     // Transport lifecycle phases belong to the single live status row. Once a
     // turn is durable they are neither Agent commentary nor user-meaningful
     // work, so do not replay them as four plain-text conversation messages.
+    if (event.kind === "phase" && event.payload.phase === "provider_retry" && event.payload.actionId) {
+      const id = event.payload.actionId;
+      const index = byCall.get(id);
+      if (index === undefined) {
+        byCall.set(id, invocations.length);
+        invocations.push({ first: event, last: event });
+        retries.set(id, []);
+      } else invocations[index].last = event;
+      if (event.payload.summary) retries.get(id)?.push([event.payload.summary, event.payload.label].join(" · "));
+      continue;
+    }
     if (["assistant", "phase", "context_compaction", "subagent"].includes(event.kind)) continue;
     const identity = invocationIdentity(event);
 
@@ -682,6 +702,7 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
     if (event.kind === "tool_call"
       || ((event.kind === "file_edit" || event.kind === "command") && event.payload?.actionId)) {
       const index = invocations.push({ first: event, last: event }) - 1;
+      byCall.set(event.id, index);
       openToolCalls.set(identity, [...(openToolCalls.get(identity) || []), index]);
       continue;
     }
@@ -692,11 +713,16 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
       // covers cursor/text pages whose successor is not an item offset.
       if (page?.sourceKey) latestPageBySource.set(page.sourceKey, event);
       const pending = openToolCalls.get(identity) || [];
-      const index = pending.shift();
+      const callId = event.payload.callEventId;
+      const index = callId ? byCall.get(callId) : pending.shift();
+      if (callId && index !== undefined && pending.includes(index)) pending.splice(pending.indexOf(index), 1);
       if (pending.length) openToolCalls.set(identity, pending);
       else openToolCalls.delete(identity);
       if (index !== undefined) invocations[index].last = event;
-      else invocations.push({ first: event, last: event });
+      else {
+        if (callId) byCall.set(callId, invocations.length);
+        invocations.push({ first: event, last: event });
+      }
       continue;
     }
 
@@ -704,6 +730,12 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
   }
   // The first event is appended in presentation order. Matching a later
   // result updates only the invocation's last event.
+  const corrected = new Map<string, string>();
+  for (const { last } of invocations) {
+    if (last.payload.correctionForActionId && ["ok", "done", "completed", "executed"].includes(last.payload.status || "")) {
+      corrected.set(last.payload.correctionForActionId, last.id);
+    }
+  }
   return invocations
     .map(({ first, last }) => {
       const firstPayload = first.payload || {};
@@ -712,6 +744,9 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
       return {
         id: isSubAgentTimelineTool(firstPayload.tool || firstPayload.label) ? last.id : first.id,
         detailRef: lastPayload.detailRef ?? firstPayload.detailRef,
+        ...timelineCallFields({ ...firstPayload, ...lastPayload }),
+        ...(firstPayload.actionId && corrected.has(firstPayload.actionId) ? { recoveredBy: corrected.get(firstPayload.actionId) } : {}),
+        ...(firstPayload.actionId && retries.has(firstPayload.actionId) ? { attempts: retries.get(firstPayload.actionId) } : {}),
         ...(firstPayload.actionId ? { actionId: firstPayload.actionId } : {}),
         kind: isSubAgentTimelineTool(firstPayload.tool || firstPayload.label) ? "subagent" : batchKind(first),
         label: firstPayload.label || firstPayload.tool || firstPayload.phase || first.kind,
@@ -730,9 +765,13 @@ function interleavedTimelineEntries(
   invocations: TimelineInvocation[],
 ): TimelinePresentationEntry[] {
   const entries: TimelinePresentationEntry[] = [];
-  const startedTaskIds = new Set(ordered
-    .filter((event) => (event.payload.status || event.payload.subagentStatus) === "started")
-    .map(subAgentTimelineTaskId).filter(Boolean));
+  const latest = new Map<string, ChatTimelineEvent>();
+  for (const event of ordered) {
+    const taskId = subAgentTimelineTaskId(event);
+    if (!taskId) continue;
+    const prior = latest.get(taskId);
+    if (!prior || Number(event.id.split("-").at(-1)) >= Number(prior.id.split("-").at(-1))) latest.set(taskId, event);
+  }
   const invocationsByFirstEvent = new Map(invocations.map((invocation) => [invocation.id, invocation]));
   let currentBatch: Extract<TimelinePresentationEntry, { type: "batch" }> | undefined;
   const flushBatch = () => {
@@ -741,10 +780,12 @@ function interleavedTimelineEntries(
   };
   for (const event of ordered) {
     if (event.kind === "subagent") {
-      const status = event.payload.status || event.payload.subagentStatus;
-      if (status === "created" && startedTaskIds.has(subAgentTimelineTaskId(event))) continue;
+      const taskId = subAgentTimelineTaskId(event);
+      const current = taskId ? latest.get(taskId) : event;
+      if (!current) continue;
+      if (taskId) latest.delete(taskId);
       flushBatch();
-      entries.push({ type: "subagent", id: event.id, startedAt: event.timestamp, event });
+      entries.push({ type: "subagent", id: event.id, startedAt: event.timestamp, event: current });
       continue;
     }
     if (event.kind === "context_compaction") {
@@ -868,6 +909,7 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
         ...(captures.length ? { captures } : {}),
         ...(payload.subagentStatus ? { subagentStatus: payload.subagentStatus } : {}),
         ...(kind === "subagent" && payload.dispatchBatchId ? { dispatchBatchId: payload.dispatchBatchId } : {}),
+        ...timelineCallFields(payload),
         ...normalizeSubAgentTimelineMetadata(payload),
       },
     } satisfies ChatTimelineEvent];
@@ -919,10 +961,8 @@ export function mergeConversationTimelineItems(
   registryLifecycle: Extract<ConversationItem, { type: "timeline_event" }>[] = [],
   displayCache?: WeakMap<ConversationItem, ConversationItem>,
 ): ConversationItem[] {
-  const storedIds = new Set(items.flatMap((item) => item.type === "timeline_event" ? [item.event.id]
-    : item.type === "agent" ? [...(item.timeline || []), ...(item.response.timeline || [])].map((event) => event.id)
-    : item.type === "streaming" ? (item.timeline || []).map((event) => event.id) : []));
-  const lifecycleItems = items.concat(registryLifecycle.filter((item) => !storedIds.has(item.event.id) || item.event.payload.dispatchBatchId))
+  // The registry can reproject a terminal receipt without mutating its archived revision.
+  const lifecycleItems = items.concat(registryLifecycle)
     .map((item, index) => ({ item, index }))
     .filter((entry): entry is { item: Extract<ConversationItem, { type: "timeline_event" }>; index: number } => entry.item.type === "timeline_event");
   const claimedLifecycleIds = new Set<string>();

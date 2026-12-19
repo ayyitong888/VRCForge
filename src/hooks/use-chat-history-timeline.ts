@@ -131,7 +131,9 @@ function createTimelinePage(
       if (!page?.started || item.type !== "agent") return item;
       const preview = item.timeline || materializeRuntimeTimeline(item.response);
       const pageIds = new Set(page.events.map(event => event.id));
-      const visible = preview.filter(event => pageIds.has(event.id) || isFinalAssistantTimelineEvent(event));
+      const visible = preview.filter(event => event.kind === "subagent" || pageIds.has(event.id)
+        || isFinalAssistantTimelineEvent(event) || event.payload.correctionForActionId
+        || ["unknown", "partial", "rollback_failed", "blocked"].includes(event.payload.status || ""));
       const timeline = sortAndDedupeTimelineEvents([...visible, ...page.events]);
       const { timeline: _legacy, ...response } = item.response;
       return { ...item, response, timeline };

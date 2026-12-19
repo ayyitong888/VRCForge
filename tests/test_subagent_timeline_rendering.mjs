@@ -73,6 +73,7 @@ const compiled = await build({
         streaming:renderToStaticMarkup(render({id:"stream",type:"streaming",clientTurnId:"turn",text:"",timeline:[event]})),
         streamingMixed:renderToStaticMarkup(render({id:"stream-mixed",type:"streaming",clientTurnId:"request",text:"",timeline:response.timeline})),
         completedOpen:renderToStaticMarkup(render(agent,true)),
+        activity:[started, another, event],
         entries:buildTimelinePresentation(response.timeline).entries,
         storedOwner:merged.find(item=>item.response?.timeline?.some(e=>e.id===event.id))?.id,
         sidebar:renderToStaticMarkup(<SubAgentPanel tasks={[task]} loading={false} error="" onOpen={()=>{}}/>),
@@ -88,14 +89,14 @@ const filename=fileURLToPath(new URL("./subagent-render-fixture.cjs",import.meta
 const module=new Module(filename);module.paths=Module._nodeModulePaths(process.cwd());
 module._compile(compiled.outputFiles[0].text,filename);
 const result=module.exports.run();
-const activity = result.entries.filter(entry => entry.type === "subagent").map(entry => entry.event);
+const activity = result.activity;
 const [firstStart, secondStart, firstTerminal] = activity;
 const parallelStarts = [firstStart, secondStart].map(event => ({
   ...event, payload: { ...event.payload, dispatchBatchId: "same-dispatch" },
 }));
 for (const streaming of [false, true]) {
   const render = events => module.exports.renderLifecycle(events, new Map(), { streaming });
-  const grouped = render([...parallelStarts, firstTerminal]);
+  const grouped = render(parallelStarts);
   assert.match(grouped, /data-subagent-start-group/);
   assert.deepEqual([...grouped.matchAll(/<button[^>]*data-subagent-activity="([^"]+)"/g)].map(match => match[1]), ["task-a", "task-b"]);
   assert.doesNotMatch(render([firstStart, secondStart]), /data-subagent-start-group/);
@@ -108,7 +109,7 @@ const currentRetry = new Map([[secondStart.id, "running"]]);
 for (const streaming of [false, true]) {
   const html = module.exports.renderLifecycle(retryTimeline, currentRetry, {streaming});
   assert.equal((html.match(/subagent\.statusRunningOne/g) || []).length, 1, "only the currently executing attempt says running");
-  assert.equal((html.match(/subagent\.statusStarted/g) || []).length, 1, "the failed attempt retains its start in the history");
+  assert.equal((html.match(/subagent\.statusStarted/g) || []).length, 0, "the failed attempt replaces its own start");
   assert.doesNotMatch(html, /data-agent-waiting-for-subagent/, "the visible active attempt already explains the wait");
 }
 const withHistoryOnly = module.exports.renderLifecycle(retryTimeline, new Map());
@@ -122,6 +123,10 @@ const pausedAttempt = module.exports.renderRegistry([{id:"paused-child", parentS
   parentClientTurnId:"request", status:"paused", events:[{event:"started", revision:1}, {event:"paused", revision:2}]}]);
 assert.match(pausedAttempt, /subagent\.statusPaused/);
 assert.doesNotMatch(pausedAttempt, /subagent\.statusRunningOne/);
+const unverified = module.exports.renderRegistry([{id:"pending-child", parentSessionId:"session", parentTurnId:"parent",
+  parentClientTurnId:"request", status:"paused", revision:3, reason:"write_readback_pending", errorCode:"tool_failed",
+  error:"Shell exited with code 1.", summary:"No writes repeated.", parentContinuationStatus:"delivered"}]);
+assert.match(unverified, /agent\.timeline\.writePending · Shell exited with code 1. · No writes repeated. · agent\.timeline\.delivered/);
 assert.doesNotMatch(result.completed, /data-subagent-activity/, "the historical process is collapsed");
 assert.match(result.completed, /data-agent-turn-process-group/);
 assert.match(result.completed, /User final answer/);
@@ -129,13 +134,12 @@ assert.equal(result.standalone, "", "standalone lifecycle stays in the sidebar u
 assert.equal(result.legacy, "", "legacy adoption records remain available via the sidebar");
 for (const route of ["completedOpen", "streamingMixed"]) {
   assert.deepEqual([...result[route].matchAll(/data-subagent-status="([^"]+)"/g)].map((match) => match[1]),
-    ["started", "started", "completed", "cancelled"], route);
+    ["completed", "cancelled"], route);
   assert.equal((result[route].match(/data-agent-tool-call-group/g) || []).length, 2, route);
-  assert.ok(result[route].indexOf('data-subagent-status="started"') < result[route].indexOf('agent.timeline.listDirectory'), route);
-  assert.ok(result[route].indexOf('agent.timeline.listDirectory') < result[route].indexOf('data-subagent-status="completed"'), route);
+  assert.ok(result[route].indexOf('data-subagent-status="completed"') < result[route].indexOf('agent.timeline.listDirectory'), route);
 }
 assert.deepEqual(result.entries.map(({ type, invocation }) => invocation?.status || type),
-  ["batch", "subagent", "subagent", "batch", "subagent", "subagent", "failed", "assistant"]);
+  ["batch", "subagent", "subagent", "batch", "failed", "assistant"]);
 assert.equal(result.entries.find(({ type }) => type === "subagent_dispatch")?.invocation.summary, "Resume error sentinel");
 assert.match(result.streaming, /data-subagent-status="completed"/);
 assert.match(result.sidebar, /data-vrcforge-open-subagent-surface/);
@@ -156,7 +160,7 @@ if (replayPath === "--retry-registry") {
     if (taskId !== retry || !["started", "completed"].includes(event)) continue;
     const html = module.exports.renderRegistry([...tasks.values()]);
     assert.equal((html.match(/subagent\.statusRunningOne/g) || []).length, event === "started" ? 1 : 0, event);
-    assert.equal((html.match(/subagent\.statusStarted/g) || []).length, event === "started" ? 1 : 2, event);
+    assert.equal((html.match(/subagent\.statusStarted/g) || []).length, 0, event);
     assert.equal((html.match(/subagent\.statusFailed/g) || []).length, 1, event);
     assert.equal((html.match(/subagent\.statusCompleted/g) || []).length, event === "started" ? 0 : 1, event);
   }
@@ -169,7 +173,7 @@ if (replayPath === "--retry-registry") {
   const entries = module.exports.projectRaw({ items: parentAndContinuation }).flat();
   const activity = entries.filter(({ type }) => type === "subagent");
   const completion = activity.find(({ event }) => event.payload.status === "completed");
-  assert.deepEqual(activity.map(({ event }) => event.payload.status), ["started", "completed"]);
+  assert.deepEqual(activity.map(({ event }) => event.payload.status), ["completed"]);
   assert.ok(completion.event.payload.summary.includes("14 UnityPackage"));
   assert.equal(entries.find(({ type }) => type === "subagent_dispatch")?.invocation.summary, "this sub-agent role does not support history resume.");
   assert.equal(entries.filter(({ type, invocations }) => type === "batch" && invocations.some(({ label }) => /vrcforge_(delegate|resume)_subagent/.test(label))).length, 0);

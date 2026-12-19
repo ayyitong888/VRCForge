@@ -7,14 +7,14 @@ const {
   elapsedSecondsFromTimeline,
   finalizeCancelledStreamingTurn,
   providerWaitingWindow,
-  buildTimelinePresentation, runtimeContinuationDeliveryState,
+  buildTimelinePresentation, materializeRuntimeTimeline, runtimeContinuationDeliveryState,
 } = await loadStreaming();
 import { build } from "esbuild";
 
 async function loadStreaming() {
   const bundle = await build({
     stdin: {
-      contents: 'export * from "./src/lib/chat-streaming"; export { buildTimelinePresentation } from "./src/lib/chat-timeline-presentation"; export { runtimeContinuationDeliveryState } from "./src/hooks/use-runtime-turn-continuation";',
+      contents: 'export * from "./src/lib/chat-streaming"; export { buildTimelinePresentation, materializeRuntimeTimeline } from "./src/lib/chat-timeline-presentation"; export { runtimeContinuationDeliveryState } from "./src/hooks/use-runtime-turn-continuation";',
       resolveDir: resolve(import.meta.dirname, ".."),
     },
     format: "esm", platform: "node", bundle: true, write: false,
@@ -133,6 +133,29 @@ const livePresentation = buildTimelinePresentation(completed.timeline);
 const liveToolBatch = livePresentation.entries.find((entry) => entry.type === "batch" && entry.kind === "tool");
 assert.equal(liveToolBatch.invocations.length, 1, "live call/result pair must update one invocation row by actionId");
 assert.equal(liveToolBatch.invocations[0].status, "ok");
+
+const facts = [
+  ["a", "tool_call", { actionId: "same", targetLabel: "A", status: "started" }],
+  ["b", "tool_call", { actionId: "same", targetLabel: "B", status: "started" }],
+  ["b1", "tool_result", { actionId: "same", callEventId: "b", status: "running" }],
+  ["b2", "tool_result", { actionId: "same", callEventId: "b", status: "partial" }],
+  ["a1", "tool_result", { actionId: "same", callEventId: "a", status: "ok" }],
+  ["c", "tool_result", { actionId: "probe", status: "not_executed" }],
+  ["d", "tool_result", { actionId: "fixed", status: "ok", correctionForActionId: "probe" }],
+  ["e", "phase", { actionId: "retry", phase: "provider_retry", status: "retrying", summary: "1", label: "connection" }],
+  ["f", "phase", { actionId: "retry", phase: "provider_retry", status: "recovered" }],
+].map(([id, kind, payload], sequence) => ({ id, kind, payload, timestamp: startedAt, sequence }));
+const liveFacts = facts.reduce((item, timelineEvent) => applyAgentRuntimeDeltaToStreamingItem(item, {
+  type: "agentRuntimeDelta", clientTurnId: "client-live", timelineEvent,
+}, startedAt), { ...running, timeline: [] });
+const project = events => buildTimelinePresentation(events).entries.flatMap(entry => entry.invocations || []);
+const projected = project(liveFacts.timeline);
+assert.deepEqual(projected, project(materializeRuntimeTimeline({ timeline: JSON.parse(JSON.stringify(facts)), plan: {} })));
+assert.deepEqual(projected.map(row => row.status), ["ok", "partial", "not_executed", "ok", "recovered"]);
+assert.deepEqual(projected.slice(0, 2).map(row => row.targetLabel), ["A", "B"]);
+assert.equal(projected[1].recoveredBy, undefined, "an unrelated success never resolves a partial operation");
+assert.equal(projected[2].recoveredBy, "d");
+assert.deepEqual(projected[4].attempts, ["1 · connection"]);
 
 const cancelled = finalizeCancelledStreamingTurn(completed, {
   sessionId: "session-live",

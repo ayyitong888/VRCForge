@@ -54,6 +54,20 @@ def test_terminal_projection_preserves_truncation_across_redispatch():
     assert "timelineTruncated" not in project_runtime_turn_event({**event, "timeline": event["timeline"][:2]})
 
 
+def test_early_blocker_and_final_remain_visible_through_both_preview_limits():
+    from chat_display_projection import PREVIEW_EVENTS, project_response
+
+    rows = [{"id": f"result-{i}", "sequence": i, "kind": "tool_result", "payload": {"status": "ok"}}
+            for i in range(600)]
+    rows[260]["payload"] = {"status": "rollback_failed", "actionId": "write"}
+    rows[261].update(kind="assistant", payload={"phase": "final_answer", "summary": "Blocked."})
+    turn = project_runtime_turn_event({"continuationSource": "sub_agent_finished", "sessionId": "session",
+                                       "turnId": "turn", "clientTurnId": "client", "plan": {}, "timeline": rows})
+    preview = project_response(turn)["timeline"]
+    assert len(preview) == PREVIEW_EVENTS
+    assert [row["id"] for row in preview][-2:] == ["result-260", "result-261"]
+
+
 def test_reused_client_turn_id_readback_selects_latest_server_turn(tmp_path):
     ledger, _ = make_ledger(tmp_path)
     ledger.append({"event": "runtime_turn_started", "status": "running", "sessionId": "session",
@@ -253,3 +267,40 @@ def test_timeline_route_inherits_existing_app_auth(tmp_path, monkeypatch):
     assert client.get(url, headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get(url + "-unknown", headers={"Authorization": "Bearer fixture-session-token"}).json()["run"] is None
     client.close()
+
+
+def test_native_retry_and_call_identity_survive_reopen(tmp_path, monkeypatch):
+    from tests.test_native_runtime_gateway import setup_gateway, run, call, finish
+    from tests.test_plain_http_503_retry import error
+    from backend.agent import failures
+
+    def unavailable(_request):
+        raise error()
+
+    monkeypatch.setattr(failures, "provider_retry_delay", lambda *_: 0)
+    gateway, _, invoked = setup_gateway(tmp_path, [
+        unavailable, call("read", "vrcforge_read_text_file", {"path": "folder/item.txt"}), finish,
+    ])
+    receipt = run(gateway, tmp_path)
+    events = gateway.runtime_runs.read_timeline(session_id="native-session", client_turn_id="native-turn")["events"]
+    retries = [e["payload"] for e in events if e["payload"].get("phase") == "provider_retry"]
+    assert [row["status"] for row in retries] == ["retrying", "recovered"]
+    assert retries[0]["actionId"] == retries[1]["actionId"]
+    assert len(invoked) == 1
+    for timeline in [receipt["timeline"], events]:
+        request = next(e for e in timeline if e["kind"] == "tool_call")
+        result = next(e for e in timeline if e["kind"] == "tool_result")
+        assert result["payload"]["callEventId"] == request["id"]
+        assert request["payload"]["targetLabel"] == "item.txt"
+        assert "arguments" not in request["payload"]
+
+
+def test_tool_details_follow_explicit_call_identity_even_out_of_order():
+    from chat_display_projection import paired_tool_calls
+    events = [
+        {"id": key, "kind": "tool_call", "payload": {"actionId": "same"}} for key in ("a", "b")
+    ] + [
+        {"id": "end-" + key, "kind": "tool_result", "payload": {"actionId": "same", "callEventId": key}}
+        for key in ("b", "a")
+    ]
+    assert paired_tool_calls(events) == {"end-a": events[0], "end-b": events[1]}

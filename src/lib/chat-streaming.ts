@@ -75,6 +75,17 @@ function boundedTimelineText(value: unknown, limit: number): string | undefined 
   return bounded || undefined;
 }
 
+export function timelineCallFields(payload: ChatTimelineEvent["payload"]) {
+  const callEventId = boundedTimelineText(payload.callEventId, 180);
+  const correctionForActionId = boundedTimelineText(payload.correctionForActionId, 96);
+  const targetLabel = boundedTimelineText(payload.targetLabel, 160);
+  return {
+    ...(callEventId ? { callEventId } : {}),
+    ...(correctionForActionId ? { correctionForActionId } : {}),
+    ...(targetLabel ? { targetLabel } : {}),
+  };
+}
+
 export function normalizeSubAgentTimelineMetadata(payload: Record<string, unknown>) {
   const subagentRole = boundedTimelineText(payload.subagentRole, 120);
   const subagentProvider = boundedTimelineText(payload.subagentProvider, 80);
@@ -199,6 +210,7 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown, archived = fa
         ? { subagentStatus: subagentStatus as "created" | "started" | "completed" | "failed" }
         : {}),
       ...(dispatchBatchId ? { dispatchBatchId } : {}),
+      ...timelineCallFields(rawPayload),
       ...normalizeSubAgentTimelineMetadata(rawPayload),
     },
   };
@@ -275,7 +287,7 @@ function editTimeline(previous: Timeline = [], writer?: LiveTimelineWriter) {
     const old = indexById.get(event.id);
     if (old !== undefined) {
       const before = events[old];
-      if (before.payload.authorRole && !event.payload.authorRole) event.payload.authorRole = before.payload.authorRole;
+      event = { ...before, ...event, payload: { ...before.payload, ...event.payload } };
       if (compareEvents(before, event) === 0) {
         events[old] = event;
         return;

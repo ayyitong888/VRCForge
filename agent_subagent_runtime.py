@@ -10,10 +10,8 @@ from typing import Any
 
 from backend.sessions.runs import AgentRuntimeRunLedger
 from agent_tool_result_reader import MAX_PAGE_CHARS, PAGE_SCHEMA, TOOL_NAME
-from background_goal_runtime import classify_runtime_step_failure
-from diagnostic_privacy import redact_public_evidence
+from backend.tasks.subagents import child_terminal_result
 from planner_structured_tool_evidence import project_structured_tool_evidence
-from runtime_error_schema import runtime_error
 from backend.context.observations import sanitize_planner_observation_text
 
 _CURRENT_CHILD = ContextVar("sub_agent_runtime_owner", default=None)
@@ -316,43 +314,3 @@ def child_run_status(raw: dict[str, Any]) -> str:
         write_payload=raw.get("write") if isinstance(raw.get("write"), dict) else None,
         approval_id=str(raw.get("approvalId") or ""),
     )
-
-
-def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status: str, *, execution_worker: bool = False) -> dict[str, Any]:
-    if execution_worker:
-        if run_status == "parked" or (run_status == "blocked" and
-                (plan.get("completionGate") or {}).get("reason") in {"question_pending", "visual_checkpoint_pending"}):
-            return {"ok": True, "status": "waiting_for_continuation", "finalReport": "", "summaryText": "Awaiting continuation."}
-        if (run_status == "blocked" and raw.get("approvalId")
-                and (plan.get("completionGate") or {}).get("reason") == "approval_pending"):
-            return {"ok": True, "status": "waiting_for_approval", "finalReport": "", "summaryText": "Awaiting approval."}
-    report = str(plan.get("reply") or "")
-    notice = plan.get("hardError") or plan.get("businessStatus") or {}
-    gate = plan.get("completionGate") or {}
-    next_step = plan.get("nextStep")
-    reason = str(plan.get("reason") or notice.get("code") or gate.get("reason") or "")
-    actions = [row for row in (raw.get("steps") or []) if isinstance(row, dict)]
-    made_progress = any((row.get("outcome") or {}).get("status") in {"ok", "truncated"} for row in actions)
-    failure = next((row for row in reversed(actions) if classify_runtime_step_failure(row)), {})
-    # A read-only investigation delivers a report even when its coverage is
-    # partial. Keep the provider's claim and all failed receipts in rawResult.
-    reported_reads = (
-        not execution_worker and made_progress and not notice
-        and not plan.get("scopeDenied") and next_step == "done"
-    )
-    ordinary_final = next_step == "done" and run_status == "completed" and not failure
-    if report.strip() and (ordinary_final or reported_reads):
-        return {"ok": True, "status": "completed", "finalReport": report}
-
-    error = str(notice.get("message") or gate.get("why") or failure.get("error")
-                or "The child Agent stopped without a report that could be delivered.")
-    runtime_failure = runtime_error(
-        str(reason or next_step or "sub_agent_task_failed"), message=redact_public_evidence(error),
-        detail=redact_public_evidence(notice.get("detail")), retryable=notice.get("retryable"),
-    )
-    delivered_blocker_report = report if run_status == "blocked" else ""
-    return {"ok": False, "status": "failed" if run_status == "completed" else run_status,
-            "finalReport": delivered_blocker_report,
-            "summaryText": delivered_blocker_report or runtime_failure["message"], "error": runtime_failure["message"],
-            "errorCode": runtime_failure["code"], "runtimeError": runtime_failure,
-            **({"reason": runtime_failure["code"]} if reason else {})}

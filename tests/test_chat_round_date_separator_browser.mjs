@@ -402,8 +402,9 @@ try {
   await page.evaluate((question) => window.setQuestions([question]), questionOwner.question);
   const browserQuestion = page.locator(`[data-chat-answer-question="${questionOwner.question.questionId}"]`);
   await browserQuestion.waitFor({ timeout: 3000 });
-  assert.equal(await browserQuestion.locator("xpath=ancestor::*[@data-conversation-item-id]").getAttribute("data-conversation-item-id"),
-    questionOwner.ownerItemId, "a browser question created during a continuation belongs beside that continuation");
+  const questionRound = browserQuestion.locator("xpath=ancestor::*[@data-chat-process-round]");
+  assert.equal(await questionRound.locator(`[data-conversation-item-id="${questionOwner.ownerItemId}"]`).count(), 1,
+    "the pending action and its originating continuation share a single process round");
   assert.equal(await browserQuestion.count(), 1, "the pending question has one inline entry");
   await page.evaluate(() => window.setQuestions([]));
   await render([
@@ -419,7 +420,10 @@ try {
   assert.equal(await userMarkdown.locator("code").innerText(), "Renderer");
   const answerQuestion = page.locator('[data-chat-question-prompt="markdown-question"]');
   assert.equal(await answerQuestion.isVisible(), true, "a historical answered question is visible without interaction");
-  assert.equal(await page.locator('[data-question-answer="markdown-question"] details').count(), 0, "answered questions have no collapse control");
+  const quote = answerQuestion.locator("details");
+  assert.equal(await quote.evaluate(node => node.open), false, "only the quoted prompt starts compact");
+  await quote.locator("summary").click();
+  assert.equal(await quote.evaluate(node => node.open), true, "the complete prompt expands in the same bubble");
   assert.doesNotMatch(await answerQuestion.innerText(), /\*\*/, "the question does not expose synthetic emphasis delimiters");
   assert.equal(await answerQuestion.locator("strong").innerText(), "this project");
   assert.equal(await answerQuestion.locator("ol > li").count(), 2, "the quoted question retains its ordered list");
@@ -446,6 +450,7 @@ try {
   const questionDock = page.locator("[data-chat-composer-dock] [data-chat-question-dock]");
   const questionEntry = page.locator('[data-chat-answer-question="reference-q"]');
   const questionButton = page.locator("[data-open-sidebar-questions]");
+  await questionEntry.waitFor({ timeout: 3000 });
   assert.equal(await page.locator("[data-chat-question-dock]").count(), 0, "settled questions stay collapsed until opened");
   assert.equal(await questionEntry.count(), 1, "the original unanswered prompt retains its inline action");
   await questionButton.click();

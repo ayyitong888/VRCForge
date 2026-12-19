@@ -82,6 +82,9 @@ try {
   await page.getByText("input-second-open", {exact:true}).waitFor();
   await page.evaluate(() => window.reads[0].finish("stale-result"));
   await tool("first").click();
+  const groups = page.locator("[data-agent-tool-call-group]");
+  assert.equal(await groups.count(), 2, "different operations have separate headings");
+  await groups.nth(1).locator("button").first().click();
   await tool("second").click();
   await page.waitForFunction(() => window.reads.length === 3);
   const began = performance.now();
@@ -141,13 +144,16 @@ try {
   });
   await page.locator("#children").click();
   assert.equal(await rows.count(), 6);
+  assert.equal(await page.locator("details button.group\\/run").count(), 3, "only successful dispatch receipts are folded");
+  await page.locator("details > summary").click();
   const group = page.locator("[data-subagent-start-group]");
   assert.equal(await page.locator("[data-subagent-activity]").count(), 2);
   await group.getByText("two",{exact:true}).click();
   assert.equal(await page.evaluate(() => window.opened), "two");
   assert.deepEqual(await page.evaluate(() => window.reads), []);
+  const receiptOrder = [2,3,4,0,1,5];
   for (const [i, title] of [/Delegate/, /Resume/, /Wait.*Waiting/, /Resume.*Not executed/, /Wait.*Failed/, /^Wait for sub-agent$/].entries()) {
-    const row = rows.nth(i);
+    const row = rows.nth(receiptOrder.indexOf(i));
     assert.match(await row.textContent(), title);
     await row.click();
     await output.getByText("output-child-"+i,{exact:false}).waitFor();

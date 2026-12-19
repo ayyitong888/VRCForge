@@ -33,7 +33,19 @@ const bundled = await build({
         const [chat, setChat] = useState(activeChat);
         const [modelActivity, setModelActivity] = useState(null);
         window.setModelActivity = setModelActivity;
-        const cancelTarget = runtimeActivityCancelTarget([chat], chat, runs);
+        const [children, setChildren] = useState([]);
+        const cancelTarget = runtimeActivityCancelTarget([chat], chat, runs, children);
+        window.parkedSnapshot = (stopped, stale, status) => {
+          const plan = { nextStep: 'waiting_for_tool', reason: 'sub_agent_pending' };
+          const parked = { ...currentRun, ...plan, status: 'parked' };
+          const receipt = stopped ? { ...currentRun, status: 'interrupted', dispatchStopped: true, plan: { nextStep: 'interrupted' } }
+            : { ...parked, plan };
+          setRuns([stale ? parked : receipt]);
+          setChat({ ...activeChat, items: [{ id: 'parent', type: 'agent', response: receipt }] });
+          setChildren([{ id: 'child', parentChatId: chat.id, parentSessionId: currentRun.sessionId,
+            parentClientTurnId: currentRun.clientTurnId, parentTurnId: currentRun.turnId, status,
+            parentContinuationStatus: status === 'cancelled' ? 'dispatching' : undefined }]);
+        };
         const runtimeActive = runtimeTurnActivityStatus(runs, activeChat.sessionId, 'external-cid');
         const transcript = applyRuntimeActivityDelta(
           projectRuntimeTurnActivity({ ...chat, items: [...chat.items, externalStream] }, runs[0]),
@@ -175,6 +187,20 @@ try {
   await page.evaluate(() => window.setAmbiguousRuns());
   await page.waitForFunction(() => document.querySelector("[data-composer-primary-action]")?.getAttribute("data-composer-primary-action") === "send");
   assert.equal(await page.locator("[data-composer-stop]").count(), 0, "the composer does not guess between multiple active turns");
+  for (const [stopped, stale, child, action] of [
+    [false, true, "running", "stop"],
+    [true, false, "cancelling", "send"],
+    [true, true, "cancelling", "send"],
+    [true, true, "cancelled", "send"],
+    [true, false, "cancelled", "send"],
+  ]) {
+    await page.evaluate(args => new Promise(resolve => {
+      window.parkedSnapshot(...args);
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }), [stopped, stale, child]);
+    assert.equal(await primary.getAttribute("data-composer-primary-action"), action, "late child cleanup cannot reactivate Stop");
+    assert.equal(await primary.isDisabled(), stopped, "empty composer stays disabled after acknowledgement");
+  }
   assert.deepEqual(errors, []);
   console.log("external runtime Stop browser test: exact cancellation target, terminal blocked state, transcript retention, question and ambiguity ownership passed");
 } finally {

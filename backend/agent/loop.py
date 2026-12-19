@@ -115,16 +115,27 @@ from backend.agent.tool_actions import GENERAL_READ_TOOLS as _EXTERNAL_GENERAL_R
 RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS = 180.0
 
 
-def _restored_actions(actions, session_id, get_task):
+def _restored_actions(actions, session_id, get_task, runs):
     """A child can be cancelled while the owner's saved receipt still says running."""
     for action in actions or ():
-        if get_task and isinstance(action, Mapping) and action.get("status") == "running" and action.get("tool") in SUB_AGENT_TASK_TOOLS:
+        if isinstance(action, Mapping) and action.get("status") == "running" and action.get("tool") in SUB_AGENT_TASK_TOOLS:
             outcome = ensure_dict(action.get("outcome"))
             refs = ensure_dict(outcome.get("references"))
             ref = ensure_dict(refs.get("task"))
             task_id = ref.get("id")
             if task_id and ref.get("parentSessionId") == session_id:
-                task = ensure_dict(get_task(task_id).get("task"))
+                # Stop ends the parent's wait even when the child finished
+                # before cancellation reached it. Never infer child success.
+                parent, client = ref.get("parentTurnId"), ref.get("parentClientTurnId")
+                if parent and client and runs.read_events(
+                    session_id=session_id, client_turn_id=client, limit=1,
+                    predicate=lambda row: row.get("turnId") == parent and row.get("dispatchStopped")
+                    and row.get("event") == "runtime_turn_completed" and row.get("status") == "interrupted",
+                ):
+                    yield {**action, "status": "superseded", "outcome": {
+                        **outcome, "status": "interrupted", "summary": "The parent stopped waiting for this child."}}
+                    continue
+                task = ensure_dict(get_task(task_id).get("task")) if get_task else {}
                 if task.get("parentSessionId") == session_id and task.get("status") == "cancelled":
                     # Retain the cancellation as history, never as proof of success or a Stop on the new turn.
                     action = {**action, "status": "superseded", "outcome": {
@@ -277,7 +288,7 @@ def run_turn_body(
     if continuation_context and continuation_completion:
         task_loop = AgentTaskLoop.from_approval_context(
             {**continuation_context, "priorActions": _restored_actions(
-                continuation_context.get("priorActions"), session_id, self._runtime_subagent_adopted_task)},
+                continuation_context.get("priorActions"), session_id, self._runtime_subagent_adopted_task, self._runtime_run_ledger)},
             continuation_completion,
             execution=ensure_dict(task_continuation).get("execution"),
             previous_completions=[(member["context"], member["completion"]) for member in batch_continuations],
@@ -314,7 +325,7 @@ def run_turn_body(
             ),
         )
         task_loop.resume_pending_task({**pending_task, "receipts": _restored_actions(
-            pending_task.get("receipts"), session_id, self._runtime_subagent_adopted_task)})
+            pending_task.get("receipts"), session_id, self._runtime_subagent_adopted_task, self._runtime_run_ledger)})
     task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes, recover=True)
     task_loop.model_override_base = str(params.get("_modelOverrideBase") or "")
     if task_loop.model_override_base:
@@ -806,6 +817,19 @@ def run_turn_body(
         params=params, project_root=project_root, identity=identity, timeline=timeline,
         timeline_clock_start=timeline_clock_start, cancellation_reason=lambda: stop.reason,
     )
+
+    retry_id = ""
+
+    def publish_retry(retry):
+        nonlocal retry_id
+        retry_id = retry_id or f"retry-{len(timeline)}"
+        runtime_events.emit_runtime_status(
+            self._runtime_session_state, self._runtime_status_changed, "waiting_for_model",
+            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, provider_retry=retry,
+        )
+        if not retry.get("terminal"):
+            append_timeline_event("phase", phase="provider_retry", action_id=retry_id,
+                                  status="retrying", label=str(retry.get("reason") or ""), summary=str(retry["attempt"]))
 
     def emit_context_compaction(status: str) -> None:
         # Legacy candidate history is still discardable until this loop accepts it.
@@ -1491,13 +1515,7 @@ def run_turn_body(
                     sent_knowledge=sent_knowledge,
                     on_context_usage_changed=publish_context_usage,
                     on_context_compaction=emit_context_compaction,
-                    provider_retry_callback=lambda retry: runtime_events.emit_runtime_status(
-                        self._runtime_session_state, self._runtime_status_changed, "waiting_for_model",
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        client_turn_id=client_turn_id,
-                        provider_retry=retry,
-                    ),
+                    provider_retry_callback=publish_retry,
                     provider_retry_wait=wait_for_retry,
                     **({"native_turn": native_turn} if native_binding else {}),
                     **({"legacy_overflow_retry": legacy_overflow_retry} if legacy_overflow_retry else {}),
@@ -1516,6 +1534,12 @@ def run_turn_body(
                     break
                 publish_context_usage()
                 legacy_overflow_retry = rejected
+            if retry_id:
+                if not native_turn.cancelled():
+                    failed = plan.get("plannerFailed") or plan.get("hardError") or plan.get("plannerFailure")
+                    append_timeline_event("phase", phase="provider_retry", action_id=retry_id,
+                                          status="failed" if failed else "recovered")
+                retry_id = ""
             planned_at = time.perf_counter()
             # Child cancellation can arrive with the provider result, before
             # the forwarding watcher has been scheduled. Settle it before dispatch.
@@ -2737,6 +2761,10 @@ def run_turn_body(
             )
             if native_turn.active_call_id:
                 finished_native_calls.add(native_turn.active_call_id)
+            result_trace = dispatched_trace or {**call_trace, "endedAt": utc_now_iso(),
+                "dispatchStarted": ensure_dict(step_payload.get("result")).get("toolRoutingStarted", result_status not in {"approval_pending", "pending_approval", "awaiting_approval"})}
+            if task_action.get("correctedActionId"):
+                result_trace = {**result_trace, "correctionForActionId": task_action["correctedActionId"]}
             append_timeline_event(
                 "tool_result",
                 label=step_tool or action_kind,
@@ -2746,8 +2774,7 @@ def run_turn_body(
                 action_id=task_action["actionId"] or planned_action_id,
                 capture_result=steps[-1].get("result"),
                 chat_tool_step={"callEventId": call_event_id, "index": len(steps) - 1},
-                call_trace=dispatched_trace or {**call_trace, "endedAt": utc_now_iso(),
-                    "dispatchStarted": ensure_dict(step_payload.get("result")).get("toolRoutingStarted", result_status not in {"approval_pending", "pending_approval", "awaiting_approval"})},
+                call_trace=result_trace,
                 timing={"toolPhaseMs": round((time.perf_counter() - tool_phase_started) * 1000, 3)},
             )
 

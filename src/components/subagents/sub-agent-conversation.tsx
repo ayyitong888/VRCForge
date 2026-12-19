@@ -307,7 +307,7 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
           <>
             {paused && !typedBudgetPause ? (
               <div role="status" className="space-y-1 px-1 text-xs text-muted-foreground">
-                <p>{budgetStop ? t("subagent.budgetPaused") : displaySubAgentStatus(turn.status)}</p>
+                <p>{budgetStop ? t("subagent.budgetPaused") : subAgentTaskIssueText(turn) || displaySubAgentStatus(turn.status)}</p>
                 {pauseDetails}
               </div>
             ) : null}

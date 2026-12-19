@@ -19,7 +19,7 @@ from sub_agent_collaboration_service import (
 )
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from tests.test_native_runtime_gateway import call, setup_gateway
-from agent_subagent_runtime import child_terminal_result
+from backend.tasks.subagents import child_terminal_result
 
 
 class ParentChildFixtureModel:

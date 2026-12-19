@@ -64,7 +64,7 @@ function ThreadListRow({
   const roleLabel = task.role ? subAgentRoleLabel(task.role, roles) : "";
   const modelInfo = subAgentModelDisplay(task);
   const errorText = subAgentTaskIssueText(task);
-  const summary = (errorText || task.summary || task.task || "").trim().split(/\r?\n/).filter((line) => line.trim()).at(-1)?.trim();
+  const summary = (errorText || task.summary || task.task || "").trim().split(/\r?\n/).filter((line) => line.trim()).at(0)?.trim();
 
   return (
     <div className="flex min-w-0 items-stretch gap-1" data-vrcforge-subagent-thread-row={thread.id}>

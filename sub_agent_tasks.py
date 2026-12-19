@@ -15,14 +15,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
-from backend.tasks.subagents import RUNNING_STATUSES, SubAgentTaskReads
+from backend.tasks.subagents import RUNNING_STATUSES, SubAgentTaskReads, child_terminal_result
 from backend.common.values import public_runtime_payload
 from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE, SubAgentRole
 from backend.tasks.child_resume import ChildResume, RETRYABLE_STATUSES as _RETRYABLE_STATUSES
 from agent_runtime_input import child_task_source
 from request_usage_reconciliation import PROVIDER_TOKEN_FIELDS
 from agent_subagent_runtime import (
-    child_run_status, child_terminal_result, project_child_budget_pause,
+    child_run_status, project_child_budget_pause,
     project_child_selected_materials, redact_child_result_references,
 )
 from background_goal_runtime import RuntimeLaneBudget
@@ -1283,7 +1283,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         next_task.result_unavailable = False
         next_task.summary = _safe_failure_text(summary)
         next_task.cancel_requested = next_task.status == "cancelled"
-        if next_task.status != "paused":
+        if next_task.status != "paused" or result.get("runtimeError"):
             next_task.runtime_error = _worker_failure(result, next_task.status)
             next_task.error = next_task.runtime_error["message"]
             next_task.error_code = next_task.runtime_error["code"]
@@ -1482,7 +1482,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         fields: dict[str, Any] = {}
         if restored.result_unavailable:
             return {"resultAvailable": False, "resultUnavailable": True}
-        if restored is not task and restored.status == "paused":
+        if restored is not task and (restored.status == "paused" or restored.status != task.status or restored.summary != task.summary):
             fields.update(status=restored.status, reason=restored.reason, summary=restored.summary,
                           error=restored.error, errorCode=restored.error_code)
         raw = (restored.result or {}).get("rawResult")
@@ -1782,6 +1782,24 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         try:
             result, _summary = self._load_result_sidecar_locked(task.id)
             raw = result.get("rawResult")
+            if (task.handler == "llm_worker" and task.status == "failed" and isinstance(raw, dict)
+                    and raw.get("clientTurnId") == task.id and raw.get("sessionId") == task.child_session_id
+                    and task.error_code in {"done", "tool_failed", "write_readback_pending"}):
+                # Reproject the original turn for list/detail reads only. Never
+                # dispatch a continuation or rewrite an old handoff on reopen.
+                terminal = child_terminal_result(raw, raw.get("plan") or {}, child_run_status(raw), execution_worker=True)
+                if terminal.get("finalReport"):
+                    for key in ("reason", "runtimeError", "error", "errorCode", "summaryText"):
+                        result.pop(key, None)
+                    result.update(terminal)
+                    result["finalReport"] = redact_child_result_references(result["finalReport"])
+                    result["summaryText"] = result["finalReport"][:1000]
+                    task.status = terminal["status"]
+                    task.reason = terminal.get("reason", "")
+                    task.summary = _safe_failure_text(result["summaryText"]) if not terminal["ok"] else result["summaryText"]
+                    task.error = terminal.get("error", "")
+                    task.error_code = terminal.get("errorCode", "")
+                    task.runtime_error = terminal.get("runtimeError")
             if task.status in {"failed", "paused"} and "status" not in result and isinstance(raw, dict):
                 # Older budget pauses were persisted as failures. Reproject
                 # their receipt without replaying the parent continuation.

@@ -250,29 +250,37 @@ def capture_timeline_from_steps(timeline: list, steps: list) -> list:
     return output
 
 
-def _terminal_timeline_indices(timeline: list) -> list[int]:
-    if len(timeline) <= _TIMELINE_EVENT_LIMIT:
+def timeline_preview_indices(timeline: list, limit: int = _TIMELINE_EVENT_LIMIT, *, tail=False) -> list[int]:
+    if len(timeline) <= limit:
         return list(range(len(timeline)))
 
-    ordinary = []
-    important = deque(maxlen=_TIMELINE_EVENT_LIMIT)
+    ordinary = deque(maxlen=limit)
+    captures = deque(maxlen=limit)
+    issues = deque(maxlen=limit)
     last_final = None
     for index, item in enumerate(timeline):
         if not isinstance(item, Mapping):
             continue
         kind = item.get("kind")
-        payload = item.get("payload")
-        if kind == "assistant" and isinstance(payload, Mapping) and payload.get("phase") == "final_answer":
-            important.append(index)
+        payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
+        if kind == "assistant" and payload.get("phase") == "final_answer":
             last_final = index
-        elif kind == "tool_result" and public_capture_previews(payload):
-            important.append(index)
-        elif len(ordinary) < _TIMELINE_EVENT_LIMIT:
+        if kind == "tool_result" and (payload.get("status") in ("partial", "unknown", "rollback_failed", "blocked")
+                                      or payload.get("correctionForActionId")):
+            issues.append(index)
+        elif not tail and kind == "tool_result" and public_capture_previews(payload):
+            captures.append(index)
+        elif tail or len(ordinary) < limit:
             ordinary.append(index)
-    if last_final is not None and last_final < important[0]:
-        important.popleft()
-        important.appendleft(last_final)
-    return sorted([*important, *ordinary[:_TIMELINE_EVENT_LIMIT - len(important)]])
+    # Keep the last answer and outstanding receipts ahead of screenshots and
+    # normal activity. Both previews can be expanded from the original ledger.
+    indices = {last_final} if last_final is not None else set()
+    for group in (reversed(issues), reversed(captures), reversed(ordinary) if tail else ordinary):
+        for index in group:
+            if len(indices) == limit:
+                break
+            indices.add(index)
+    return sorted(indices)
 
 
 def is_sub_agent_wait(plan: Mapping[str, Any]) -> bool:
@@ -456,7 +464,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
         result["timelineTruncated"] = True
     if isinstance(timeline, list):
         projected_timeline = []
-        for index in _terminal_timeline_indices(timeline) if bound_timeline else range(len(timeline)):
+        for index in timeline_preview_indices(timeline) if bound_timeline else range(len(timeline)):
             raw = timeline[index]
             if not isinstance(raw, Mapping):
                 continue
@@ -473,7 +481,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
             if isinstance(raw_payload, Mapping):
                 item["payload"] = {
                     key: _text(raw_payload.get(key), 1000)
-                    for key in ("label", "summary", "status", "tool", "phase", "actionId", "messageId", "subagentStatus", "authorRole")
+                    for key in ("label", "summary", "status", "tool", "phase", "actionId", "callEventId", "correctionForActionId", "targetLabel", "messageId", "subagentStatus", "authorRole")
                     if raw_payload.get(key) is not None
                 }
                 if item["kind"] == "assistant" and isinstance(raw_payload.get("summary"), str):

@@ -2,7 +2,7 @@
 from collections import defaultdict, deque
 from datetime import datetime
 
-from agent_runtime_event_projection import project_provider_failure
+from agent_runtime_event_projection import project_provider_failure, timeline_preview_indices
 from backend.approval.review import manual_import_card
 from chat_resource_image import public_capture_previews
 from chat_transcript_archive import MODEL_CONTEXT_FIELDS
@@ -142,14 +142,17 @@ def project_timeline(response, events, source):
 
 def paired_tool_calls(events):
     pending = defaultdict(deque)
-    pairs = {}
+    calls = {e["id"]: e for e in events if e.get("id") and e.get("kind") in ("tool_call", "command", "file_edit")}
+    links = {e["id"]: (e.get("payload") or {}).get("callEventId") for e in events if e.get("id") and e.get("kind") == "tool_result"}
+    pairs = {key: calls[call] for key, call in links.items() if call in calls}
+    linked = set(links.values())
     for event in events:
         action = (event.get("payload") or {}).get("actionId")
         if not action or not event.get("id"):
             continue
-        if event.get("kind") in ("tool_call", "command", "file_edit"):
+        if event["id"] in calls and event["id"] not in linked:
             pending[action].append(event)
-        elif event.get("kind") == "tool_result" and pending.get(action):
+        elif event.get("kind") == "tool_result" and not links[event["id"]] and pending[action]:
             pairs[event["id"]] = pending[action].popleft()
     return pairs
 
@@ -173,7 +176,7 @@ def display_events(events, steps, owner, *, ledger_owner=None):
     result = []
     for event in events:
         original = event.get("payload") or {}
-        payload = pick(original, "label summary status tool phase messageId authorRole actionId subagentStatus dispatchBatchId subagentRole subagentProvider subagentModel subagentThinkingLevel subagentReportedModel pagination")
+        payload = pick(original, "label summary status tool phase messageId authorRole actionId callEventId correctionForActionId targetLabel subagentStatus dispatchBatchId subagentRole subagentProvider subagentModel subagentThinkingLevel subagentReportedModel pagination")
         if "pagination" in payload:
             payload["pagination"] = pick(original["pagination"], "hasMore offset returnedItems totalItems textLength totalChars remainingPages sourceKey")
         if captures := public_capture_previews(original):
@@ -200,7 +203,7 @@ def display_events(events, steps, owner, *, ledger_owner=None):
             payload["detailRef"] = ref
             if not is_result and action:
                 projected_calls[row["id"]] = (payload, embedded)
-            elif is_result and row["id"] in pairs:
+            elif is_result and row["id"] in pairs and pairs[row["id"]]["id"] in projected_calls:
                 before, has_input = projected_calls[pairs[row["id"]]["id"]]
                 # Keep an explicit call binding or embedded input when it has its own evidence.
                 if not has_input and (embedded or index is not None) and before["detailRef"].get("stepIndex") in (None, index):
@@ -304,12 +307,7 @@ def project_response(response, *, source=None, outer=None, context=False):
     if events:
         rows = project_timeline(response, events, source)
         if not context and len(rows) > PREVIEW_EVENTS:
-            # Keep the visible final answer even when later lifecycle events follow it.
-            tail = rows[-PREVIEW_EVENTS:]
-            final = next((row for row in reversed(rows) if row["kind"] == "assistant" and row["payload"].get("phase") == "final_answer"), None)
-            if final and final not in tail:
-                tail = [final, *tail[1:]]
-            rows = tail
+            rows = [rows[i] for i in timeline_preview_indices(rows, PREVIEW_EVENTS, tail=True)]
             visible_ids = {row["payload"].get("messageId") for row in rows}
             if "publicMessages" in info["plan"]:
                 info["plan"]["publicMessages"] = [msg for msg in info["plan"]["publicMessages"] if msg.get("id") in visible_ids]

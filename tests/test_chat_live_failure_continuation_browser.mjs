@@ -70,7 +70,7 @@ void i18n.use(initReactI18next).init({
   resources: { "zh-CN": { translation: zhCN } },
 }).then(() => root.render(
   <>
-    <section id="running"><ConversationCard item={streamingItem} /></section>
+    <section id="running"><ConversationCard item={streamingItem} streamingStatus={{}} /></section>
     <section id="terminal-failure"><ConversationCard item={terminalFailureItem} /></section>
   </>,
 ));
@@ -104,14 +104,14 @@ try {
   assert.equal(await running.locator('[data-vrcforge-streaming-phase="waiting_for_model"]').count(), 1);
   assert.equal(await processGroup.locator("button").first().getAttribute("aria-expanded"), "true", "live process fold is open");
   const collapsedSummary = await processGroup.locator("button").first().innerText();
-  assert.doesNotMatch(collapsedSummary, /失败/, "running process summary does not inherit intermediate tool failures");
+  assert.match(collapsedSummary, /2 次失败记录/, "show the two historical issues without ending the turn");
   const toolGroups = running.locator("[data-agent-tool-call-group]");
-  assert.equal(await toolGroups.count(), 1, "raw adjacent tool operations stay in one group despite intermediate errors");
-  for (const group of await toolGroups.all()) {
-    assert.doesNotMatch(await group.locator("button").first().innerText(), /失败/, "collapsed tool-group summary hides aggregate failure status");
+  assert.equal(await toolGroups.count(), 6, "six distinct operations remain in order");
+  for (const [index, group] of (await toolGroups.all()).entries()) {
+    const button = group.locator("button").first();
+    assert.equal((await button.innerText()).includes("失败"), index === 0 || index === 3);
+    await button.click();
   }
-
-  await toolGroups.nth(0).locator("button").first().click();
   const firstFailure = toolGroups.nth(0).locator("button.group\\/run").first();
   const firstFailureText = await firstFailure.innerText();
   assert.match(firstFailureText, /unity_get_gameobject/, "expanded failure row keeps its tool identity");
@@ -120,7 +120,7 @@ try {
   await firstFailure.click();
   await running.getByText("Unity MCP identity lock rejected this reference: ExecutionTarget scene revision changed.", { exact: true }).waitFor();
 
-  const toolRows = toolGroups.nth(0).locator("button.group\\/run");
+  const toolRows = toolGroups.locator("button.group\\/run");
   const listFailure = toolRows.filter({ hasText: "unity_list_execution_targets" });
   assert.equal(await listFailure.count(), 1);
   assert.match(await listFailure.innerText(), /失败$/, "second failure is also visible as a short row status");

@@ -914,6 +914,9 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
       phase?: string;
       messageId?: string;
       authorRole?: "model" | "runtime";
+      callEventId?: string;
+      correctionForActionId?: string;
+      targetLabel?: string;
       actionId?: string;
       pagination?: RuntimeToolPagination;
       captures?: Array<{ angle?: string; preview: { schema: string; mimeType: string; captureId: string; resourceUri: string } }>;

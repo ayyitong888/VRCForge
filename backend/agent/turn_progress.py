@@ -68,6 +68,14 @@ def timeline_publisher(
             pagination=task_loop.pagination_display(action_id) if kind == "tool_result" else None,
         )
         payload = event["payload"]
+        if kind == "tool_call" and isinstance(chat_tool_input, dict):
+            for key in ("assetPath", "objectPath", "scenePath", "rendererPath", "path", "avatarPath", "name", "block"):
+                target = chat_tool_input.get(key)
+                if isinstance(target, str) and target.strip():
+                    payload["targetLabel"] = target.strip().replace("\\", "/").rstrip("/").split("/")[-1][:160]
+                    break
+        if kind == "tool_result" and chat_tool_step and chat_tool_step.get("callEventId"):
+            payload["callEventId"] = chat_tool_step["callEventId"]
         timeline.append(event)
         # The callback is a live projection only. Commit the same bounded
         # visible event first so a tray/process kill cannot lose observed

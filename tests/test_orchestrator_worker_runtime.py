@@ -15,7 +15,7 @@ from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgent
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from tests.test_native_approval_success import _project, _setup_write, _write_replies
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
-from agent_subagent_runtime import child_terminal_result
+from backend.tasks.subagents import child_terminal_result
 from sub_agent_tasks import SubAgentTask, SubAgentTaskRegistry, summarize_worker_result
 
 
@@ -274,3 +274,30 @@ def test_orchestrator_provider_directory_and_control_schema():
     with planner.bind_tool_profile("plan"):
         delegate = next(t for t in planner.catalog_view.read("planning").visible_tools if t.runtime_name == "vrcforge_delegate_subagent")
         assert "llm_worker" not in delegate.input_schema["properties"]["role"]["enum"]
+
+
+def test_completed_worker_keeps_report_after_recovered_probe():
+    plan = {"nextStep": "done", "reply": "Saved and checked.", "task": {"actions": [
+        {"actionId": "check", "status": "superseded", "supersededBy": "verified"},
+        {"actionId": "verified", "status": "completed"},
+    ]}}
+    raw = {"steps": [{"actionId": "check", "status": "not_executed", "error": "Not ready.",
+                      "kind": "write", "result": {"ok": False}, "outcome": {"status": "not_executed"}}]}
+    result = child_terminal_result(raw, plan, "completed", execution_worker=True)
+    assert result["status"] == "completed"
+    assert result["finalReport"] == plan["reply"]
+
+
+def test_worker_keeps_failed_report_and_distinguishes_unconfirmed_write():
+    plan = {"nextStep": "tool_failed", "reply": "Rechecked the scene. No writes repeated.",
+            "businessStatus": {"code": "tool_failed", "message": "Shell exited with code 1."}}
+    failed = child_terminal_result({}, plan, "failed", execution_worker=True)
+    assert failed["status"] == "failed"
+    assert failed["finalReport"] == plan["reply"]
+    assert failed["error"] == "Shell exited with code 1."
+    plan["task"] = {"actions": [{"kind": "shell", "status": "pending",
+                                 "outcome": {"safeToRetry": False, "persistenceState": "unknown"}}]}
+    pending = child_terminal_result({}, plan, "failed", execution_worker=True)
+    assert pending["status"] == "paused" and pending["reason"] == "write_readback_pending"
+    assert pending["finalReport"] == plan["reply"]
+    assert pending["error"] == failed["error"]

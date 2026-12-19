@@ -1003,9 +1003,10 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
           ? t("chat.runtimePhase.thinking")
           : streamingPhaseLabel(item.phase, t);
   const activeOperation = item.phase === "running_tool" ? currentStreamingOperation(item.timeline || []) : undefined;
-  const operationNameKey = activeOperation && runtimeToolDisplayNameKey(activeOperation);
-  const label = operationNameKey ? t(operationNameKey)
-    : activeOperation ? t("chat.runtimePhase.callingTool", { tool: activeOperation }) : phaseLabel;
+  const operationNameKey = activeOperation && runtimeToolDisplayNameKey(activeOperation.label);
+  const operation = operationNameKey ? t(operationNameKey)
+    : activeOperation ? t("chat.runtimePhase.callingTool", { tool: activeOperation.label }) : phaseLabel;
+  const label = [operation, activeOperation?.targetLabel].filter(Boolean).join(" · ");
   const waiting = waitingWindow !== undefined;
   const reconnectDetail = item.providerRetry?.terminal === "NO_MORE_RETRY"
     ? t("chat.runtimePhase.reconnectingRetry")
@@ -1034,19 +1035,13 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
   );
 }
 
-function currentStreamingOperation(timeline: NonNullable<Extract<ConversationItem, { type: "streaming" }>['timeline']>): string | undefined {
-  const events = [...timeline].sort((left, right) => left.sequence - right.sequence);
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index];
-    if (!["tool_call", "command", "file_edit", "subagent"].includes(event.kind)) continue;
-    const status = String(event.payload.status || event.payload.subagentStatus || "").toLowerCase();
-    if (["ok", "success", "succeeded", "done", "applied", "completed", "complete", "failed", "denied", "blocked", "cancelled", "canceled"].includes(status)) continue;
-    const actionId = event.payload.actionId;
-    if (actionId && events.some((candidate) => candidate.sequence > event.sequence
-      && candidate.kind === "tool_result"
-      && candidate.payload.actionId === actionId)) continue;
-    const label = event.payload.label || event.payload.tool;
-    if (label) return label;
+function currentStreamingOperation(timeline: NonNullable<Extract<ConversationItem, { type: "streaming" }>['timeline']>) {
+  const entries = buildTimelinePresentation(timeline).entries;
+  for (const entry of entries.reverse()) {
+    if (entry.type !== "batch") continue;
+    const active = [...entry.invocations].reverse().find(call =>
+      ["prepared", "started", "dispatched", "running", "pending"].includes(call.status));
+    if (active) return active;
   }
   return undefined;
 }

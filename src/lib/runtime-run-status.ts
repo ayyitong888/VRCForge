@@ -75,7 +75,7 @@ export function automaticTurnWaitStage(
       ["completed", "failed", "cancelled", "interrupted", "paused"].includes(status))) return "handoff";
     return "waiting";
   }
-  if (children.some(task => ["queued", "running", "cancelling"].includes(task.status))) return "waiting";
+  if (children.some(task => ["queued", "running", "cancelling", "waiting_for_approval", "waiting_for_continuation"].includes(task.status))) return "waiting";
   if (children.every(task => task.parentContinuationStatus === "interrupted")) return null;
   return "handoff";
 }

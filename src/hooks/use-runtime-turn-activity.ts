@@ -95,6 +95,12 @@ export function runtimeActivityCancelTarget(
     const { sessionId, clientTurnId, turnId } = runIdentity(run);
     if (run.dispatchStopped || !sessionId || sessionId !== chat.sessionId || !clientTurnId || !turnId) continue;
     const identity = { ...runtimeTurnLineage(run), sessionId, clientTurnId, turnId };
+    if (run.status !== "parked" && run.status !== "blocked" && !isActiveRuntimeRunStatus(run.status)) continue;
+    // A child may still be cancelling or handing off after its parent has
+    // acknowledged Stop. A late parked snapshot cannot reopen that turn.
+    if (chat.items.some(item => item.type === "agent" && item.response.dispatchStopped
+      && responseMatchesIdentity(item.response, identity)
+      && (item.response.turnId || item.response.turn_id || turnId) === turnId)) continue;
     if (run.status === "parked" && isWaitingForSubAgent(run)) {
       if (tasks.some(task => task.parentSessionId === sessionId && (!task.parentChatId || task.parentChatId === chat.id)
         && matchesParentTurn(identity, task.parentClientTurnId, task.parentTurnId) && isParentDeliveryPending(task))
@@ -116,10 +122,8 @@ export function runtimeActivityCancelTarget(
     }
     const questionOwnsStop = run.continuationSource ? run.continuationSource === "question_answered"
       : /:question:[^:]+(?::feedback:[1-9]\d*)?$/.test(clientTurnId);
-    if (!isActiveRuntimeRunStatus(run.status) || questionOwnsStop) continue;
-    if (runtimeActivityOwner(chats, identity)?.id !== chat.id || hasAuthoritativeReply(chat, identity)
-      || chat.items.some((item) => item.type === "agent" && item.response.dispatchStopped
-        && responseMatchesIdentity(item.response, identity))) continue;
+    if (questionOwnsStop) continue;
+    if (runtimeActivityOwner(chats, identity)?.id !== chat.id || hasAuthoritativeReply(chat, identity)) continue;
     candidates.set(generationKey(identity), identity);
   }
   const matching = [...candidates.values()];

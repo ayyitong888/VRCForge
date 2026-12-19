@@ -205,14 +205,14 @@ try {
   await page.evaluate(()=>window.onlyFailed());
   const failedThread = page.locator('[data-vrcforge-open-subagent-thread="child-b"]');
   assert.equal(await failedThread.count(),1,"failed-only child must remain reachable in sidebar");
-  await failedThread.getByText("The sub-agent couldn’t finish this task. Try running it again.").waitFor();
+  await failedThread.getByText("Task incomplete. No reason was provided.").waitFor();
   assert.doesNotMatch(await failedThread.innerText(), /OSError|fixture-internal-path/);
   await failedThread.click();
   const surface=page.locator('[data-vrcforge-subagent-workspace-surface]');
   await surface.locator("[data-user-message-author]").getByText("Run again", { exact: true }).waitFor();
   assert.equal(await surface.locator("[data-subagent-model]").innerText(), "Model: Not recorded");
   assert.doesNotMatch(await surface.innerText(), /unverified-route/);
-  await surface.getByText("The sub-agent couldn’t finish this task. Try running it again.",{exact:true}).waitFor();
+  await surface.getByText("Task incomplete. No reason was provided.",{exact:true}).waitFor();
   await surface.locator("[data-subagent-result-status][role=status]")
     .getByText("The source didn’t include a test scene. I checked the material list.", {exact:true}).waitFor();
   await surface.getByText("Couldn’t load the conversation history. Refresh to try again.", {exact:true}).waitFor();

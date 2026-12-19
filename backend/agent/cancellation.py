@@ -386,9 +386,10 @@ class TurnCancellation:
                 )
             )
             cleanup = defer_cleanup or (lambda work, **kwargs: work(**kwargs))
-            cleanup(self._cancel_runtime_owned_work, session_id=session_id, turn_id=turn_id,
-                    client_turn_id=client_turn_id, reason=reason, stop_event=interrupted)
-            return {"ok": True, "status": "interrupted", "dispatchStopped": True,
+            receipt = cleanup(self._cancel_runtime_owned_work, session_id=session_id, turn_id=turn_id,
+                              client_turn_id=client_turn_id, reason=reason, stop_event=interrupted)
+            return {**(receipt if defer_cleanup is None else {}),
+                    "ok": True, "status": "interrupted", "dispatchStopped": True,
                     "unityWriteMayHaveExecuted": interrupted.get("unityWriteMayHaveExecuted"),
                     "unityStopRequested": write_stop_requested,
                     "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,

@@ -390,7 +390,7 @@ try {
         ? "tool"
         : "other"
   )));
-  assert.deepEqual(steeringRows, ["progress", "tool", "steer", "progress", "tool"], "expanded turn inserts steering between runtime events by timestamp");
+  assert.deepEqual(steeringRows, ["progress", "tool", "tool", "steer", "progress", "tool"], "expanded turn inserts steering between runtime events by timestamp");
   await assertTurnLayout(steeringExpanded);
   await steeringGroup.locator("button").first().click();
   await assertTurnLayout(steeringExpanded);
@@ -442,7 +442,7 @@ try {
         ? "tool"
         : "other"
   )));
-  assert.deepEqual(expandedKinds, ["progress", "tool", "progress", "tool"], "expanded browser order is progress, tool, progress, tool");
+  assert.deepEqual(expandedKinds, ["progress", "tool", "tool", "progress", "tool"], "expanded browser order is progress, tool, progress, tool");
   assert.ok(expandedText.indexOf("final summary") >= 0, "expanded process leaves the final summary outside the process fold");
 
   await restored.locator("[data-agent-turn-process-group] button").first().click();
@@ -450,10 +450,10 @@ try {
   assert.ok(restoredExpandedText.includes("public progress 1") && restoredExpandedText.includes("public progress 2"), "serialized process fold expands with its progress rows");
 
   const toolGroups = groups.nth(0).locator("[data-agent-tool-call-group]");
-  assert.equal(await toolGroups.count(), 2, "assistant prose splits consecutive tool groups");
+  assert.equal(await toolGroups.count(), 3, "assistant prose splits consecutive tool groups");
   assert.equal(await toolGroups.nth(0).locator("button").first().getAttribute("aria-expanded"), "false", "consecutive tools start collapsed");
   assert.equal(await toolGroups.nth(0).locator("button.group\\/run").count(), 0, "collapsed group hides individual calls");
-  assert.equal(await streaming.locator("[data-agent-tool-call-group]").count(), 2, "streaming uses the same groups");
+  assert.equal(await streaming.locator("[data-agent-tool-call-group]").count(), 3, "streaming uses the same groups");
   assert.equal(await streaming.locator("[data-agent-tool-call-group] button").first().getAttribute("aria-expanded"), "false", "streaming does not force tool group open");
   const activeStatus = activeStreaming.locator("[data-chat-current-activity]");
   assert.equal(await activeStatus.count(), 1, "one current status is shown for the active turn");
@@ -467,12 +467,13 @@ try {
   assert.equal(await activeStatus.locator(".chat-current-activity__label").evaluate((element) => getComputedStyle(element).animationName), "none", "reduced motion disables the shimmer");
   await toolGroups.nth(0).locator("button").first().click();
   const calls = toolGroups.nth(0).locator("button.group\\/run");
-  assert.equal(await calls.count(), 2, "mixed tool kinds share one consecutive group");
+  assert.equal(await calls.count(), 1, "different operations have distinct group titles");
   const firstInvocation = calls.first();
   await firstInvocation.click();
   await live.getByText("FIRST_FULL_RESULT", { exact: false }).waitFor();
   assert.equal(await live.locator("[data-agent-invocation-output-card]").count(), 1, "expanded tool result is rendered once");
-  await calls.nth(1).click();
+  await toolGroups.nth(1).locator("button").first().click();
+  await toolGroups.nth(1).locator("button.group\\/run").click();
   await live.getByText("EXTRA_FULL_RESULT", { exact: false }).waitFor();
   assert.equal(await live.locator("[data-agent-invocation-output-card]").count(), 2, "all grouped results remain inspectable");
   const copy = live.getByRole("button", { name: labels.copy, exact: true });

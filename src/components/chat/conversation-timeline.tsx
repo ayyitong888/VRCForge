@@ -44,7 +44,7 @@ import { ChatMarkdown } from "./chat-markdown";
 import { ChatCaptureResourcePreview, ChatCaptureThumbnail } from "../../features/chat/media/chat-resource-image";
 import { ChatImagePreview, type ChatImageSource } from "../../features/chat/media/chat-image-preview";
 import { UserActionSummaryDetails } from "./agent-question-card";
-import { asAgentShellResult, LoadedInvocationOutput, ToolInvocationOutput, ToolInput, ToolDiagnostics, ToolFailure, OUTFIT_INSPECTION_TOOL } from "./chat-tool-detail";
+import { asAgentShellResult, outcomeLabel, LoadedInvocationOutput, ToolInvocationOutput, ToolInput, ToolDiagnostics, ToolFailure, OUTFIT_INSPECTION_TOOL } from "./chat-tool-detail";
 import { isStepKindError, normalizeAgentSteps, stepInvocation, type OrderedAgentStep } from "./agent-timeline-steps";
 
 export const TimelineApprovalRuns = createContext<readonly AgentRuntimeRun[] | undefined>(undefined);
@@ -563,16 +563,22 @@ export function buildDurableTimelineRows(
     if (!pendingCalls.length) return;
     const calls = pendingCalls;
     pendingCalls = [];
+    const invocations = calls.map(call => call.invocation);
+    const issue = invocations.find(item => !item.recoveredBy && stepStatusTone(item.status) === "danger")
+      || invocations.find(item => !item.recoveredBy && outcomeLabel(item));
+    const statusLabel = issue ? outcomeLabel(issue) : invocations.some(item => item.recoveredBy)
+      ? i18n.t("agent.timeline.recovered") : "";
     processRows.push(
       <div key={`tools-${calls[0].invocation.id}`} data-agent-tool-call-group>
         <WorkSegmentRow
           kind="tool"
-          title={[...new Set(calls.map(({ invocation }) => invocationOperationTitle(invocation, i18n.t, true)))].slice(0, 2).join(" · ")}
-          summaryMeta={i18n.t("agent.timeline.callTools", { count: calls.length })}
+          title={[invocationOperationTitle(invocations[0], i18n.t, true),
+            ...new Set(calls.map(({ invocation, detail }) => invocation.targetLabel || invocationTarget(detail)).filter(Boolean).slice(0, 2))].join(" · ")}
+          summaryMeta={calls.length > 1 ? i18n.t("agent.timeline.callTools", { count: calls.length }) : undefined}
           hasMoreResults={calls.some(({ invocation }) => invocation.pagination?.hasMore)}
-          statusLabel={historicalFailureLabel(calls.map(({ invocation }) => invocation))}
-          showStatus={calls.some(({ invocation }) => ["failed", "error"].includes(invocation.status.toLowerCase()))}
-          statusTone="muted"
+          statusLabel={statusLabel}
+          showStatus={Boolean(statusLabel)}
+          statusTone={issue ? stepStatusTone(issue.status) === "danger" ? "danger" : "warn" : "muted"}
         >
           {() => calls.map(({ invocation, detail }) => renderDirectTimelineInvocation(invocation, detail, options))}
         </WorkSegmentRow>
@@ -582,6 +588,7 @@ export function buildDurableTimelineRows(
   const includeAssistant = options.includeAssistant !== false;
   const turnElapsed = options.processTitleElapsed ?? elapsedSeconds ?? presentation.elapsedSeconds;
   const finalAssistant = [...presentation.entries].reverse().find(isFinalAssistantPresentationEntry);
+  const dispatchDetails: ReactNode[] = [];
   const groupedStarts = new Set<string>();
   for (let index = 0; index < presentation.entries.length; index++) {
     const entry = presentation.entries[index];
@@ -609,13 +616,21 @@ export function buildDurableTimelineRows(
           continue;
         }
       }
-      processRows.push(<SubAgentTimelineRow key={entry.id} event={entry.event} activeStatus={options.activeSubAgentEvents?.get(entry.id)} onOpenSubAgent={options.onOpenSubAgent} />);
+      const row = <SubAgentTimelineRow key={entry.id} event={entry.event} activeStatus={options.activeSubAgentEvents?.get(entry.event.id)} onOpenSubAgent={options.onOpenSubAgent} />;
+      processRows.push(row);
+      if (["failed", "paused", "waiting_for_approval"].includes(entry.event.payload.status || "")) collapsedRows.push(row);
       continue;
     }
     if (entry.type === "subagent_dispatch") {
       flushToolCalls();
       processInvocations.push(entry.invocation);
-      processRows.push(<SubAgentReceipt key={entry.id} invocation={entry.invocation} detail={invocationResults.get(entry.id)} />);
+      const receipt = <SubAgentReceipt key={entry.id} invocation={entry.invocation} detail={invocationResults.get(entry.id)} />;
+      if (stepStatusTone(entry.invocation.status) === "ok" && presentation.entries.some(item => item.type === "subagent")) {
+        dispatchDetails.push(receipt);
+      } else {
+        processRows.push(receipt);
+        if (stepStatusTone(entry.invocation.status) === "danger") collapsedRows.push(receipt);
+      }
       continue;
     }
     if (entry.type === "context_compaction") {
@@ -648,16 +663,20 @@ export function buildDurableTimelineRows(
       // Stop ends the client observation, not the tool's side effects. Without
       // a result we can say interrupted, never success or still running.
       const invocation = options.cancelled
-        && ["started", "running", "pending"].includes(storedInvocation.status.toLowerCase())
+        && ["started", "running", "pending", "prepared", "retrying"].includes(storedInvocation.status.toLowerCase())
         ? { ...storedInvocation, status: "interrupted" }
         : storedInvocation;
       processInvocations.push(invocation);
       const detail = invocationResults.get(invocation.id);
-      if (invocation.kind === "process"
+      const unresolved = !invocation.recoveredBy && ["partial", "unknown", "rollback_failed", "blocked"].includes(invocation.status);
+      if (invocation.kind === "process" || unresolved
         || (["needs_user_action", "awaiting_approval"].includes(invocation.status) && pendingApprovalFromReceipt(detail))) {
         flushToolCalls();
-        processRows.push(renderDirectTimelineInvocation(invocation, detail, options));
+        const row = renderDirectTimelineInvocation(invocation, detail, options);
+        processRows.push(row);
+        if (unresolved) collapsedRows.push(row);
       } else {
+        if (pendingCalls.length && pendingCalls[0].invocation.label !== invocation.label) flushToolCalls();
         pendingCalls.push({ invocation, detail });
       }
     }
@@ -676,6 +695,9 @@ export function buildDurableTimelineRows(
     }
     nextInterleavedMessage += 1;
   }
+  if (dispatchDetails.length) processRows.push(<details key="dispatch" className="px-1 text-xs text-muted-foreground">
+    <summary className="cursor-pointer">{i18n.t("agent.timeline.details")}</summary>{dispatchDetails}
+  </details>);
   if (options.processSupplement != null) {
     processRows.push(<Fragment key="agent-process-supplement">{options.processSupplement}</Fragment>);
   }
@@ -745,6 +767,9 @@ function SubAgentTimelineRow({ event, activeStatus, onOpenSubAgent }: {
     ) : null}
     <span className="min-w-0 truncate text-chat-detail text-foreground/90">{label}</span>
     <span className={cn("shrink-0 text-xs font-medium", toneClass)}>{displaySubAgentStatus(displayStatus)}</span>
+    {["failed", "paused", "completed"].includes(status) && event.payload.summary && (
+      <span className="max-w-full truncate text-xs" data-app-tooltip={event.payload.summary}>{event.payload.summary.split("\n", 1)[0]}</span>
+    )}
     {routeLabel ? (
       <span className="min-w-0 truncate text-2xs text-muted-foreground/85" data-subagent-assigned-model>
         {routeLabel}
@@ -766,12 +791,11 @@ function SubAgentReceipt({ invocation, detail }: { invocation: TimelineInvocatio
   const status = invocation.status.toLowerCase();
   const resume = invocation.label === "vrcforge_resume_subagent";
   const wait = invocation.label === "vrcforge_wait_for_subagent";
-  const failed = ["failed", "error", "denied"].includes(status);
+  const failed = ["failed", "error", "denied", "rejected", "partial", "unknown", "rollback_failed"].includes(status);
   const cannotResume = resume && invocation.summary === "this sub-agent role does not support history resume.";
   const title = wait ? t("chat.childWait") : failed ? t(resume ? "chat.childResumeFailed" : "chat.childStartFailed")
     : t(resume ? "chat.childResume" : "chat.childDelegate");
-  const statusLabel = status === "not_executed" ? t("skillStatus.notExecuted")
-    : failed ? (wait ? t("skillStatus.failed") : "")
+  const statusLabel = failed || status === "not_executed" ? outcomeLabel(invocation)
     : ["waiting", "pending", "running", "started"].includes(status) ? t("chat.runtimeTerminal.operationAwaitingResult")
     : stepStatusTone(status) === "ok" ? "" : invocation.status;
   return <RunRow icon="subagent" title={title} statusTone={stepStatusTone(status)} statusLabel={statusLabel} detailCard>
@@ -834,6 +858,15 @@ function renderDirectTimelineInvocation(
     onOpenChatById?: (chatId: string) => void;
   },
 ): ReactNode {
+  if (invocation.attempts) {
+    return <RunRow key={invocation.id} icon="plan" title={i18n.t("agent.timeline.modelRetry")}
+      statusTone={invocation.status === "recovered" ? "ok" : invocation.status === "failed" ? "danger" : "warn"}
+      statusLabel={invocation.status === "recovered" ? i18n.t("agent.timeline.recovered")
+        : invocation.status === "failed" ? i18n.t("agent.timeline.retryFailed")
+        : invocation.status === "retrying" ? i18n.t("agent.timeline.retrying") : i18n.t("subagent.statusInterrupted")}>
+      {invocation.attempts.map((attempt, index) => <p key={index}>{attempt}</p>)}
+    </RunRow>;
+  }
   if (invocation.kind === "process") {
     const commentary = invocation.summary || invocation.label;
     return (
@@ -853,17 +886,15 @@ function renderDirectTimelineInvocation(
   }
   const danger = ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(invocation.status.toLowerCase());
   const halted = ["interrupted", "cancelled", "canceled", "rejected", "rolled_back"].includes(invocation.status.toLowerCase());
-  const showToolFailure = invocation.kind === "tool" && danger;
+  const shownStatus = outcomeLabel(invocation);
   return (
     <RunRow
       key={invocation.id}
       icon={workBatchIcon(invocation.kind)}
-      title={[invocationOperationTitle(invocation, i18n.t), invocationTarget(detail)].filter(Boolean).join(" · ")}
-      statusTone={danger ? "danger" : halted ? "muted" : ["started", "running", "pending", "prepared", "awaiting_approval"].includes(invocation.status.toLowerCase()) ? "warn" : "ok"}
-      statusLabel={invocation.status === "not_executed" ? i18n.t("skillStatus.notExecuted")
-        : showToolFailure ? i18n.t("skillStatus.failed") : invocation.status === "pending"
-        ? i18n.t("chat.runtimeTerminal.operationAwaitingResult") : invocation.status}
-      showCompactStatus={showToolFailure}
+      title={[invocationOperationTitle(invocation, i18n.t), invocation.targetLabel || invocationTarget(detail)].filter(Boolean).join(" · ")}
+      statusTone={invocation.recoveredBy ? "ok" : danger ? "danger" : halted ? "muted" : ["started", "running", "pending", "prepared", "awaiting_approval"].includes(invocation.status.toLowerCase()) ? "warn" : "ok"}
+      statusLabel={shownStatus || invocation.status}
+      showCompactStatus={Boolean(shownStatus)}
       pagination={invocation.pagination}
       detailCard
     >
@@ -951,12 +982,12 @@ function invocationOperationTitle(invocation: TimelineInvocation, t: typeof i18n
     case "apply_patch": return t("agent.timeline.applyPatch");
     case "execute_shell": return t("agent.timeline.runCommand");
     case "delegate_subagent": return t("agent.timeline.runSubagent");
-    default: return compact ? t("agent.callTool") : t("agent.timeline.callTool", { tool });
+    default: return compact ? tool.replace(/^unity_/, "").replace(/_/g, " ") : t("agent.timeline.callTool", { tool });
   }
 }
 
 function historicalFailureLabel(invocations: TimelineInvocation[]): string {
-  const count = invocations.filter((invocation) => ["failed", "error"].includes(invocation.status.toLowerCase())).length;
+  const count = invocations.filter((invocation) => stepStatusTone(invocation.status) === "danger").length;
   return count ? i18n.t("agent.timeline.failureRecords", { count }) : "";
 }
 

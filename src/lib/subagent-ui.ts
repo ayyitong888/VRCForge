@@ -72,6 +72,10 @@ export function projectSubAgentRegistry(tasks: SubAgentTask[], fallbackLabel: st
     if (!task.parentClientTurnId && !task.parentTurnId) return [];
     const lifecycle = subAgentLifecycleItems(task, fallbackLabel);
     const latest = lifecycle.at(-1);
+    if (latest) {
+      const issue = subAgentTaskIssueText(task);
+      if (issue) latest.event.payload.summary = issue;
+    }
     if (latest && isActiveSubAgentStatus(task.status)) activeEvents.set(latest.id, task.status);
     return lifecycle;
   });
@@ -148,11 +152,19 @@ export function subAgentModelDisplay(task: SubAgentTask, fallbackReportedModel?:
   };
 }
 
-export function subAgentTaskIssueText(task: Pick<SubAgentTask, "status" | "errorCode" | "error" | "resultUnavailable">): string {
+export function subAgentTaskIssueText(task: Pick<SubAgentTask, "status" | "errorCode" | "error" | "resultUnavailable" | "reason" | "summary" | "parentContinuationStatus">): string {
   if (task.resultUnavailable) return i18n.t("subagent.resultUnavailable");
   if (task.status === "cancelled") return i18n.t("subagent.errors.sub_agent_task_cancelled");
   if (task.status === "interrupted") return displaySubAgentStatus(task.status);
   if (task.errorCode === "sub_agent_task_timeout") return i18n.t("subagent.errors.sub_agent_task_timeout");
-  if (task.status === "failed" || task.error) return i18n.t("subagent.errors.sub_agent_task_failed");
+  const detail = task.errorCode && task.errorCode !== "sub_agent_task_failed" && task.error?.split(/\r?\n| at VRCForge\./, 1)[0]?.trim();
+  const pending = task.reason === "write_readback_pending";
+  if (pending || task.status === "failed" || detail) {
+    const issue = pending ? i18n.t("agent.timeline.writePending")
+      : detail || (task.summary !== task.error && task.summary) || i18n.t("subagent.errors.sub_agent_task_failed");
+    const report = pending && task.summary !== task.error && task.summary?.split(/\r?\n/, 1)[0];
+    return [issue, pending && task.errorCode !== task.reason && detail, report,
+      task.parentContinuationStatus === "delivered" && i18n.t("agent.timeline.delivered")].filter(Boolean).join(" · ");
+  }
   return "";
 }

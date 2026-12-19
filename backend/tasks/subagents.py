@@ -5,6 +5,9 @@ from typing import Any
 
 from agent_command_safety import normalize_filesystem_path
 from backend.common.values import summarize_text
+from background_goal_runtime import classify_runtime_step_failure
+from diagnostic_privacy import redact_public_evidence
+from runtime_error_schema import runtime_error
 
 
 RUNNING_STATUSES = {"queued", "running", "cancelling"}
@@ -59,7 +62,7 @@ class SubAgentTaskReads:
                 # Keep work that still needs attention reachable after the history page fills.
                 tasks = scoped[:page_size] + [
                     task for task in scoped[page_size:]
-                    if task.status in RUNNING_STATUSES
+                    if task.status in RUNNING_STATUSES or task.status in {"waiting_for_approval", "waiting_for_continuation"}
                     or task.parent_continuation_status in {"pending", "dispatching"}
                     or (task.status in {"completed", "failed", "paused"}
                         and not task.merge_decision and not task.parent_continuation_status)
@@ -95,3 +98,62 @@ class SubAgentTaskReads:
             if include_events:
                 payload["events"] = archived_events
             return {"ok": True, "task": payload}
+
+
+def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status: str, *, execution_worker: bool = False) -> dict[str, Any]:
+    if execution_worker:
+        if run_status == "parked" or (run_status == "blocked" and
+                (plan.get("completionGate") or {}).get("reason") in {"question_pending", "visual_checkpoint_pending"}):
+            return {"ok": True, "status": "waiting_for_continuation", "finalReport": "", "summaryText": "Awaiting continuation."}
+        if (run_status == "blocked" and raw.get("approvalId")
+                and (plan.get("completionGate") or {}).get("reason") == "approval_pending"):
+            return {"ok": True, "status": "waiting_for_approval", "finalReport": "", "summaryText": "Awaiting approval."}
+    report = str(plan.get("reply") or "")
+    notice = plan.get("hardError") or plan.get("businessStatus") or {}
+    gate = plan.get("completionGate") or {}
+    next_step = plan.get("nextStep")
+    reason = str(plan.get("reason") or notice.get("code") or gate.get("reason") or "")
+    actions = [row for row in (raw.get("steps") or []) if isinstance(row, dict)]
+    made_progress = any((row.get("outcome") or {}).get("status") in {"ok", "truncated"} for row in actions)
+    failure = next((row for row in reversed(actions) if classify_runtime_step_failure(row)), {})
+    # A read-only investigation delivers a report even when its coverage is
+    # partial. Keep the provider's claim and all failed receipts in rawResult.
+    reported_reads = (
+        not execution_worker and made_progress and not notice
+        and not plan.get("scopeDenied") and next_step == "done"
+    )
+    # The settled task already accounts for corrected actions and exploratory
+    # reads. A failed probe in the immutable step log cannot undo that decision.
+    settled = (plan.get("task") or {}).get("actions") or []
+    ordinary_final = (next_step == "done" and run_status == "completed" and not notice
+                      and not plan.get("scopeDenied") and not gate
+                      and (not failure or execution_worker and settled and all(
+                          action.get("status") in {"completed", "superseded"} for action in settled)))
+    if report.strip() and (ordinary_final or reported_reads):
+        return {"ok": True, "status": "completed", "finalReport": report}
+
+    error = str(notice.get("message") or gate.get("why") or failure.get("error")
+                or "The child Agent stopped without a report that could be delivered.")
+    runtime_failure = runtime_error(
+        str(reason or next_step or "sub_agent_task_failed"), message=redact_public_evidence(error),
+        detail=redact_public_evidence(notice.get("detail")), retryable=notice.get("retryable"),
+    )
+    # An older tool error may have won the completion gate before a pending
+    # write. Keep both facts. A child report is not verification of the write.
+    if execution_worker and run_status in {"blocked", "failed"} and reason in {"tool_failed", "write_readback_pending"}:
+        if reason == "write_readback_pending" or any(
+            action.get("status") == "pending" and (action.get("outcome") or {}).get("safeToRetry") is False
+            and (action.get("outcome") or {}).get("persistenceState") == "unknown" for action in settled
+        ):
+            return {"ok": False, "status": "paused", "reason": "write_readback_pending",
+                    "finalReport": report, "summaryText": report or runtime_failure["message"],
+                    "error": runtime_failure["message"], "errorCode": runtime_failure["code"],
+                    "runtimeError": runtime_failure}
+    delivered_blocker_report = report if run_status == "blocked" or (
+        execution_worker and run_status == "failed" and not plan.get("hardError") and not plan.get("scopeDenied")
+    ) else ""
+    return {"ok": False, "status": "failed" if run_status == "completed" else run_status,
+            "finalReport": delivered_blocker_report,
+            "summaryText": delivered_blocker_report or runtime_failure["message"], "error": runtime_failure["message"],
+            "errorCode": runtime_failure["code"], "runtimeError": runtime_failure,
+            **({"reason": runtime_failure["code"]} if reason else {})}

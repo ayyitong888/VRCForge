@@ -83,7 +83,7 @@ const bundled = await build({
       const mocks = {
         "./composer": 'export const Composer=(props)=>React.createElement("textarea",{"data-composer":true,"aria-label":"composer",value:props.input,onChange:()=>{}});',
         "./agent-question-card": 'export const AgentQuestionCard=()=>null,isManualActionQuestion=()=>false;',
-        "./conversation-timeline": 'export const SharedTurnProcessHeader=()=>null;',
+        "./conversation-timeline": 'export const SharedTurnProcessHeader=()=>null,approvalReceiptStatus=()=>undefined;',
         "./chat-markdown": 'export const ChatMarkdown=()=>null;',
         "./chat-fork-boundary": 'export const ChatForkBoundary=()=>null,ChatForkCheckpointNotice=()=>null;',
         "../ui/action-dialog": 'export const ActionDialog=()=>null;',
@@ -104,7 +104,7 @@ const bundled = await build({
       plugin.onResolve({filter:/^react-i18next$/},()=>({path:"translation",namespace:"mock"}));
       plugin.onResolve({filter:/^lucide-react$/},()=>({path:"icons",namespace:"mock"}));
       plugin.onLoad({filter:/.*/,namespace:"mock"},args=>({resolveDir:root,contents:args.path==="icons"
-        ? 'import React from "react";export const AlertTriangle=()=>null,Archive=()=>null,ArrowDown=()=>null,ArrowUp=()=>null,Camera=()=>null,Check=()=>null,ChevronDown=()=>null,ClipboardList=()=>null,Globe=()=>null,HelpCircle=()=>null,ListEnd=()=>null,Loader2=(props)=>React.createElement("span",props),MessageSquare=()=>null,Minus=()=>null,MousePointer2=()=>null,Network=()=>null,Paperclip=()=>null,Pause=()=>null,Pencil=()=>null,Play=()=>null,Plus=()=>null,RotateCcw=()=>null,Shield=()=>null,ShieldAlert=()=>null,ShieldCheck=()=>null,Square=()=>null,Target=()=>null,X=()=>null;'
+        ? 'import React from "react";export const AlertTriangle=()=>null,Archive=()=>null,ArrowDown=()=>null,ArrowUp=()=>null,ArrowUpRight=()=>null,ChevronRight=()=>null,Camera=()=>null,Check=()=>null,ChevronDown=()=>null,ClipboardList=()=>null,Globe=()=>null,HelpCircle=()=>null,ListEnd=()=>null,Loader2=(props)=>React.createElement("span",props),MessageSquare=()=>null,Minus=()=>null,MousePointer2=()=>null,Network=()=>null,Paperclip=()=>null,Pause=()=>null,Pencil=()=>null,Play=()=>null,Plus=()=>null,RotateCcw=()=>null,Shield=()=>null,ShieldAlert=()=>null,ShieldCheck=()=>null,Square=()=>null,Target=()=>null,X=()=>null;'
         : 'export const initReactI18next={};export const useTranslation=()=>({t:key=>key});'}));
       plugin.onResolve({filter:/.*/},args=>(["chat-workspace.tsx","chat-presentation.tsx","chat-history.tsx","chat-input-dock.tsx","pending-queue.tsx"].some(name=>args.importer.endsWith(name)))&&mocks[args.path]
         ? {path:args.path,namespace:"pending-queue"}:undefined);

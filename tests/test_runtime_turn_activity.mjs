@@ -30,6 +30,10 @@ const waiting = { ...run, status: "parked", nextStep: "waiting_for_tool", reason
 const parkedChat = { ...chat, items: [{ id: "receipt", type: "agent", response: { ...identity, plan: waiting } }] };
 const child = { id: "review", parentChatId: chat.id, parentSessionId: chat.sessionId,
   parentTurnId: run.turnId, parentClientTurnId: run.clientTurnId, status: "running" };
+const stoppedParent = { ...parkedChat, items: [{ ...parkedChat.items[0],
+  response: { ...parkedChat.items[0].response, status: "interrupted", dispatchStopped: true } }] };
+assert.equal(activity.runtimeActivityCancelTarget([stoppedParent], stoppedParent, [newer])?.turnId, "new",
+  "a previous Stop must not suppress a different server turn reusing the same client ID");
 const stopWhileWaiting = (tasks, runs = [waiting]) => activity.runtimeActivityCancelTarget([parkedChat], parkedChat, runs, tasks);
 assert.deepEqual(stopWhileWaiting([child]), identity, "a parked parent with a live child remains stoppable after its HTTP receipt");
 assert.equal(stopWhileWaiting([{ ...child, status: "paused", parentContinuationStatus: "delivered" }]), undefined);

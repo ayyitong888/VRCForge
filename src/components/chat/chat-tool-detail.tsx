@@ -98,6 +98,25 @@ function FailureReceipt({ step, summary }: { step: Record<string, unknown>; summ
     .map((line, index) => <p key={index} className="whitespace-pre-wrap break-words">{line}</p>)}</>;
 }
 
+export function outcomeLabel(invocation: TimelineInvocation): string {
+  if (invocation.recoveredBy) return i18n.t("agent.timeline.recovered");
+  switch (invocation.status.toLowerCase()) {
+    case "not_executed": return i18n.t("skillStatus.notExecuted");
+    case "denied": case "rejected": return i18n.t("agent.timeline.denied");
+    case "partial": return i18n.t("agent.timeline.partial");
+    case "unknown": return i18n.t("agent.timeline.unknown");
+    case "rollback_failed": return i18n.t("agent.timeline.rollbackFailed");
+    case "rolled_back": return i18n.t("agent.timeline.rolledBack");
+    case "failed": case "error": return i18n.t("skillStatus.failed");
+    case "blocked": return i18n.t("subagent.statusPaused");
+    case "pending": return i18n.t("chat.runtimeTerminal.operationAwaitingResult");
+    case "interrupted": return i18n.t("subagent.statusInterrupted");
+    case "prepared": return i18n.t("chat.runtimePhase.preparing");
+    case "started": case "running": return i18n.t("subagent.statusRunningOne");
+    default: return "";
+  }
+}
+
 function InvocationDetailCard({ invocation, detail, failureBody }: {
   invocation: TimelineInvocation; detail?: unknown; failureBody?: ReactNode;
 }) {
@@ -127,10 +146,8 @@ function InvocationDetailCard({ invocation, detail, failureBody }: {
   const result = asRecord(detail);
   const truncated = normalizedStatus === "truncated" || result?.truncated === true
     || result?.stdoutTruncated === true || result?.stderrTruncated === true;
-  const status = normalizedStatus === "not_executed" ? i18n.t("skillStatus.notExecuted")
-    : normalizedStatus === "prepared" ? i18n.t("chat.runtimePhase.preparing") : stoppedLabel || (danger
-    ? i18n.t("skillStatus.failed")
-    : running
+  const status = danger ? outcomeLabel({ ...invocation, recoveredBy: undefined })
+    : normalizedStatus === "prepared" ? i18n.t("chat.runtimePhase.preparing") : stoppedLabel || (running
       ? pendingResult ? i18n.t("chat.runtimeTerminal.operationAwaitingResult") : invocation.status
       : succeeded ? i18n.t("step.done") : invocation.status);
   return (
@@ -144,7 +161,7 @@ function InvocationDetailCard({ invocation, detail, failureBody }: {
           ? <div className="whitespace-pre-wrap break-words">{invocation.label}</div> : null}
         {danger ? (
           <>
-            {failureBody}
+            {failureBody ?? <p className="whitespace-pre-wrap break-words">{invocation.summary}</p>}
             <ToolFailure kind={shellOutput || invocation.kind === "command" ? "shell" : invocation.kind === "file_edit" ? "write" : "skill"}
               diagnostic={detailValue} tool={invocation.label} />
             {shellOutput?.stdout ? <OutputBlock label={i18n.t("shell.output")} value={shellOutput.stdout} /> : null}
