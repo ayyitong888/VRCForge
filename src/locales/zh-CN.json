@@ -976,6 +976,7 @@
       "unknown": "未记录"
     },
     "toolFailure": {
+      "importReadback": "Unity 尚未确认原导入作业的全部资源。请查看该作业的读回结果，避免重复导入。",
       "conversationHistory": "没能读取关联对话的历史记录。",
       "shell": "命令没有成功完成。可以展开的命令输出会保留在这里。",
       "vision": "图片没有分析成功，可以重新添加图片后再试。",

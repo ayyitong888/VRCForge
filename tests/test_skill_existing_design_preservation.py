@@ -40,7 +40,7 @@ def test_hairstyle_existing_design_is_preserved_and_new_design_is_user_confirmed
 
 def test_accessory_existing_design_is_preserved_and_new_design_is_user_confirmed():
     package = load_skill("vrcforge-avatar-accessory-switch")
-    assert package["manifest"]["version"] == "1.0.11"
+    assert package["manifest"]["version"] == "1.0.12"
     text = "\n".join((package["skill"], package["guide"]))
     contract = package["workflow"]["communityContract"]
     assert contract["existingProjectDesign"] == "preserve_observed_parameters_menu_paths_and_animation_timing"

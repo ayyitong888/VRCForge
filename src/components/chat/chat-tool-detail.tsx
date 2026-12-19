@@ -88,13 +88,18 @@ export function ChatToolDetail({ locator, status, children }: {
   return <>{children(result)}</>;
 }
 
+// Transport envelopes belong in diagnostics. Keep ordinary tool receipts visible.
+function isHttpDiagnostic(text: string) {
+  return /^\s*(?:HTTP\s+[45]\d{2}\b|[45]\d{2}:\s*[{[])/i.test(text);
+}
+
 function FailureReceipt({ step, summary }: { step: Record<string, unknown>; summary: string }) {
   const result = asRecord(step.result);
   const error = step.error ?? result?.error;
   const lines = [step.summary || summary, step.errorCode, result?.errorCode, step.what, result?.what,
     step.why, result?.why, error, asRecord(error)?.message, result?.message, step.result];
   if (!asAgentShellResult(step.result ?? step)) lines.push(step.stdout, step.stderr, result?.stdout, result?.stderr);
-  return <>{[...new Set(lines.filter((line): line is string => typeof line === "string" && !!line.trim()))]
+  return <>{[...new Set(lines.filter((line): line is string => typeof line === "string" && !!line.trim() && !isHttpDiagnostic(line)))]
     .map((line, index) => <p key={index} className="whitespace-pre-wrap break-words">{line}</p>)}</>;
 }
 
@@ -161,7 +166,8 @@ function InvocationDetailCard({ invocation, detail, failureBody }: {
           ? <div className="whitespace-pre-wrap break-words">{invocation.label}</div> : null}
         {danger ? (
           <>
-            {failureBody ?? <p className="whitespace-pre-wrap break-words">{invocation.summary}</p>}
+            {failureBody ?? (!isHttpDiagnostic(invocation.summary)
+              ? <p className="whitespace-pre-wrap break-words">{invocation.summary}</p> : null)}
             <ToolFailure kind={shellOutput || invocation.kind === "command" ? "shell" : invocation.kind === "file_edit" ? "write" : "skill"}
               diagnostic={detailValue} tool={invocation.label} />
             {shellOutput?.stdout ? <OutputBlock label={i18n.t("shell.output")} value={shellOutput.stdout} /> : null}

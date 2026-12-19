@@ -162,7 +162,7 @@ def test_wardrobe_skill_preserves_capabilities_without_project_presets() -> None
     manifest = _json(root / "manifest.json")
     workflow = _json(root / manifest["entrypoints"]["workflow"])
     skill = parse_skill_markdown(root / "SKILL.md")
-    assert manifest["version"] == "1.1.44"
+    assert manifest["version"] == "1.1.45"
     assert {
         "vrcforge_setup_outfit", "vrcforge_add_wardrobe_outfit",
         "vrcforge_ensure_expression_parameter", "vrcforge_ensure_animator_state",
@@ -261,7 +261,7 @@ def test_wardrobe_guidance_distinguishes_default_outfits_and_local_verification(
     guide = (installed / "references/workflow.md").read_text(encoding="utf-8")
     assert "整套互斥" in body and "单件" in body and "混搭" in body
     for text in (body, guide):
-        assert "完全权限" in text and "Gesture Manager" in text
+        assert "逐步审批、自动审批、完全权限" in text and "Gesture Manager" in text
         assert "观察需另行明确批准" not in text and "仅在用户批准运行方案后启动" not in text
 
 

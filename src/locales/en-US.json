@@ -978,6 +978,7 @@
       "unknown": "Unrecorded"
     },
     "toolFailure": {
+      "importReadback": "Unity has not verified all assets from the original import. Check that job’s results before importing again.",
       "conversationHistory": "Couldn’t read the history of the linked conversation.",
       "shell": "The command did not finish successfully. Any command output is shown below.",
       "vision": "Couldn’t analyze the image. Attach it again to retry.",

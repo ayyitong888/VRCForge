@@ -40,7 +40,13 @@ def _partial_import(result, project):
         if (isinstance(state, Mapping) and result.get("error") == "unitypackage_completed_readback_failed"
                 and state.get("importCompletedObserved") is True and result.get("jobId")
                 and state.get("jobId") == result["jobId"]):
-            return {"jobId": result["jobId"], "projectPath": project}
+            evidence = state.get("facts") or {}
+            paths = [item["facts"]["assetPath"] for item in evidence.get("exceptionItems") or ()
+                     if isinstance(item, Mapping) and isinstance(item.get("facts"), Mapping)
+                     and item["facts"].get("assetPath")] if isinstance(evidence, Mapping) else []
+            return {"jobId": result["jobId"], "projectPath": project,
+                    "expectedAssetCount": state.get("expectedAssetCount"),
+                    "failedPaths": paths or [state.get("readbackFailurePath")]}
         return
     # Only the workflow owner knows whether the approved queue has been
     # exhausted, and whether refresh was rejected before dispatch.
@@ -54,10 +60,47 @@ def _partial_import(result, project):
         return {"completedImportJobIds": jobs, "projectPath": project}
 
 
+def pending_readback(action, project):
+    facts = action["outcome"].get("importProgress") or {}
+    if (action["kind"] == "write" and action["tool"] == IMPORT and action["status"] == "partial"
+            and facts.get("jobId") and facts.get("projectPath") == _project(project)
+            and facts.get("refreshActionId") and not facts.get("readbackActionId")
+            and facts.get("queriedRefresh") != facts["refreshActionId"]):
+        return {"action": "call_tool", "tool": STATUS,
+                "arguments": {"jobId": facts["jobId"], "projectPath": project}}
+
+
+def note_query(actions, arguments):
+    if not isinstance(arguments, Mapping):
+        return
+    for prior in actions:
+        route = pending_readback(prior, arguments.get("projectPath"))
+        if route and route["arguments"]["jobId"] == arguments.get("jobId"):
+            facts = prior["outcome"]["importProgress"]
+            facts["queriedRefresh"] = facts["refreshActionId"]
+
+
+def poll_plan(plan, target, snapshot):
+    return {**plan, "continueLoop": False, "nextStep": "paused", "reason": "tool_poll_required",
+            "businessStatus": {"code": "tool_poll_required", "message": "正在复核原导入作业的资源读回。"},
+            "completionGate": {"status": "pending", "reason": "tool_poll_required", "pollTarget": target},
+            "task": snapshot}
+
+
 def _verified_recovery(job, action):
     # This recovery schema is issued only for a single approved import
     # with a refresh tail, after verifying complete persisted content.
     outcome = action["outcome"]
+    if not outcome.get("checkpointId") and not job.get("reconciledRecoveries"):
+        # Without a checkpoint journal only the original Core job can attest to the retried read.
+        facts = outcome["importProgress"]
+        paths = job["expectedAssetPaths"]
+        return (bool(outcome.get("executionId")) and job.get("completionSource") == "retried_completed_import_readback"
+                and len(paths) == facts.get("expectedAssetCount")
+                and all(path and path in paths for path in facts.get("failedPaths") or [None])
+                and all(isinstance(row, Mapping) and row.get("assetPath") == path
+                        and row.get("guid") and row.get("assetType")
+                        for row, path in zip(job["expectedAssets"], paths)))
     for recovery in job.get("reconciledRecoveries") or ():
         if not isinstance(recovery, Mapping):
             continue

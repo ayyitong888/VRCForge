@@ -66,6 +66,13 @@ const pendingShell = originalShellRun ? { ...originalShellRun.continuationEvent,
     { id: 'shell-final', sequence: 2, kind: 'assistant', payload: { status: 'planner_failed', phase: 'final_answer' } },
   ],
 };
+const importDisplay = projectRuntimeResponseForDisplay({
+  ...response, timeline: [], steps: [], plan: { nextStep: "tool_failed", businessStatus: {
+    code: "tool_failed", message: "Stopped at step 2 of 2 (vrc_refresh_asset_database)",
+    next: { action: "call_tool", tool: "vrcforge_get_unitypackage_import_status", arguments: { jobId: "old-job" } },
+  } },
+}, translate);
+assert.equal(importDisplay.terminalNotice.text, messages.chat.toolFailure.importReadback);
 const shellBefore = JSON.stringify(pendingShell);
 const shellDisplay = projectRuntimeResponseForDisplay(pendingShell, translate);
 const pendingReceipt = shellDisplay.timeline.find(event => event.kind === 'tool_result' && event.payload.tool === 'shell');

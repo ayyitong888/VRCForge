@@ -2135,6 +2135,7 @@ class AgentTaskLoop:
         import_job = None
         if kind == "skill" and tool == import_receipts.STATUS:
             import_job = import_receipts.completed_import_read(arguments, _mapping_views(raw_result))
+            import_receipts.note_query(self._actions.values(), arguments)
         correction_candidates = list(self._read_corrections(
             tool, action_id, correction_id, target, native_read_identity, reader_target, import_job,
         )) if kind == "skill" else []
@@ -2984,6 +2985,8 @@ class AgentTaskLoop:
                 # Parking for a child is not a completion claim. Keep the write for its parent's return.
                 if child_pending and status != "rollback_failed":
                     continue
+                if target := import_receipts.pending_readback(action, self.project_root):
+                    return import_receipts.poll_plan(gated, target, self.snapshot("paused"))
                 claim = gated.get("completionClaim") or gated.get("completion_claim") or {}
                 if status == "pending":
                     # A completed dispatch with an unverified durable effect

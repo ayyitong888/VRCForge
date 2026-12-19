@@ -125,6 +125,10 @@ def _noop_scan_completion(
 
 PATCH_SET_SCHEMA = "vrcforge.modular_patch_set.v1"
 _OWNED_ROLLBACK_CATEGORY = "owned-rollback"
+_LOCAL_PLAY_TOOLS = {
+    "vrcforge_set_play_mode", "vrcforge_gesture_manager_enter_play_mode",
+    "vrcforge_gesture_manager_set_parameter", "vrcforge_start_runtime_observation",
+}
 _UNITY_SERIALIZED_SUFFIXES = frozenset({".unity", ".prefab", ".asset", ".mat", ".controller", ".overridecontroller", ".anim", ".playable", ".mask"})
 # Scene-save checkpoint preparation is authoritative revalidation only. The
 # actual handler retains the mutation fence; fencing this preflight would
@@ -1776,7 +1780,8 @@ class AgentApprovalTransactionService:
         if "writeAuthorization" in approval and approval.get("requiresExplicitApproval"):
             return explicit_reason or "This operation requires one user approval."
         if (approval.get("status") == "approved" and approval.get("requiresExplicitApproval") is not True
-                and ensure_dict(approval.get("arguments")).get(OWNED_ROLLBACK_ARGUMENT)):
+                and (approval.get("targetTool") in _LOCAL_PLAY_TOOLS
+                     or ensure_dict(approval.get("arguments")).get(OWNED_ROLLBACK_ARGUMENT))):
             return ""
         if (
             str(approval.get("targetTool") or "") == "vrcforge_restore_checkpoint"
@@ -2214,14 +2219,15 @@ class AgentApprovalTransactionService:
         )
         if scene_save_deferred:
             always_manual_reason = "Scene saving is deferred for this task. Approve this save only if it should proceed now."
+        local_play = internal_runtime and target_tool in _LOCAL_PLAY_TOOLS
         requires_explicit_for_mode = bool(always_manual_reason) or (
             False if full_permission_auto else (
                 never_auto_approve
                 or requires_explicit_approval
-                or (execution_mode == "auto" and bool(auto_policy_reason or risk_escalation_reason))
+                or (execution_mode == "auto" and not local_play and bool(auto_policy_reason or risk_escalation_reason))
             )
         )
-        directly_approved = (full_permission_auto or (owned_rollback and execution_mode != "approval")) and not requires_explicit_for_mode
+        directly_approved = (local_play or full_permission_auto or (owned_rollback and execution_mode != "approval")) and not requires_explicit_for_mode
         saved_rule_scope = (
             {"category": _OWNED_ROLLBACK_CATEGORY}
             if owned_rollback and execution_mode == "approval" and not requires_explicit_for_mode
@@ -2288,7 +2294,7 @@ class AgentApprovalTransactionService:
                     "targetTool": target_tool,
                 }
             )
-        if (owned_rollback or self.auto_approval_enabled(config)) and not requires_explicit_for_mode:
+        if (directly_approved or owned_rollback or self.auto_approval_enabled(config)) and not requires_explicit_for_mode:
             if owned_rollback or execution_mode != "auto" or approval["status"] == "approved":
                 auto_payload = self._auto_execute_approval(approval, config)
                 if auto_payload is not None:
@@ -2599,7 +2605,7 @@ class AgentApprovalTransactionService:
         remaining_steps = step_names[completed_count:]
         from unity_import_recovery import completed_import_readback_job
 
-        readback_job = completed_import_readback_job(raw_result) if (recovery or {}).get("importOperation") else ""
+        readback_job = completed_import_readback_job(raw_result) if target_tool == "vrcforge_import_outfit_package" else ""
         failed_step = "import_asset_readback" if readback_job else next(iter(remaining_steps), "")
         progress_record = {
             "completedCount": completed_count,
@@ -2669,7 +2675,10 @@ class AgentApprovalTransactionService:
                 readbackFailureReason=failed_reason,
                 why=failed_reason,
                 next={"action": "call_tool", "tool": "vrcforge_get_unitypackage_import_status",
-                      "arguments": {"projectPath": recovery["projectRoot"], "jobId": readback_job}},
+                      "arguments": {"projectPath": (recovery or {}).get("projectRoot")
+                                    or ensure_dict(approval.get("arguments")).get("projectPath")
+                                    or ensure_dict(ensure_dict(redacted_result.get("next")).get("arguments")).get("projectPath"),
+                                    "jobId": readback_job}},
             )
         with self._ports.state.shared_state_lock:
             approval["status"] = "partial"

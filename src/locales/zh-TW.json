@@ -976,6 +976,7 @@
       "unknown": "未記錄"
     },
     "toolFailure": {
+      "importReadback": "Unity 尚未確認原匯入作業的全部資源。請查看該作業的讀回結果，避免重複匯入。",
       "conversationHistory": "無法讀取連結的對話記錄。",
       "shell": "指令沒有成功完成。可展開的指令輸出會保留在這裡。",
       "vision": "圖片分析未成功，可以重新加入圖片再試。",

@@ -843,3 +843,44 @@ def test_ignored_nested_unity_project_uses_archive_checkpoint_without_parent_sta
             text=True,
         ).stdout
         assert after == before
+
+
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+@pytest.mark.parametrize("tool", ["vrcforge_set_play_mode", "vrcforge_gesture_manager_enter_play_mode",
+                                  "vrcforge_gesture_manager_set_parameter", "vrcforge_start_runtime_observation"])
+def test_local_play_observation_in_execute(tmp_path, mode, tool):
+    gateway = _gateway(tmp_path)
+    config = gateway.external_config.ensure_config()
+    config.enabled = config.roslyn_risk_acknowledged = config.allow_roslyn_advanced = True
+    config.execution_mode = mode
+    gateway.external_config.save_config(config)
+    service = gateway.approval_transactions
+    calls = []
+    service.register_write_handler(tool, "Local observation", "low", lambda args: calls.append(args) or {"ok": True},
+                                   pre_write_checkpoint_required=False)
+    request = {"targetTool": tool, "arguments": {"projectPath": str(tmp_path)}}
+    if mode == "approval":
+        service.create_apply_request(request)
+        service.create_apply_request({**request, "neverAutoApprove": True}, internal_runtime=True)
+        assert not calls
+    service.create_apply_request(request, internal_runtime=True)
+    assert len(calls) == 1
+
+
+def test_callback_readback_without_recovery(tmp_path):
+    service = _gateway(tmp_path).approval_transactions
+    job = "a" * 32
+    args = {"projectPath": str(tmp_path), "jobId": job}
+    raw = {"error": "unitypackage_completed_readback_failed", "failureLayer": "unity_core_job_polling",
+           "mutationStarted": True, "commitState": "unknown", "jobId": job,
+           "unityJobState": {"importCompletedObserved": True, "readbackFailurePath": "Assets/A.asset"},
+           "next": {"arguments": args}}
+    result = service._partial_plan_result(
+        approval={"id": "approval", "arguments": {"projectPath": str(tmp_path)}}, approval_id="approval",
+        execution_id="execution", target_tool="vrcforge_import_outfit_package",
+        plan_progress={"completedCount": 1, "totalCount": 2, "stepNames": ["import", "vrc_refresh_asset_database"]},
+        checkpoint=None, recovery=None, raw_result=raw, error_message="readback failed", request_trace=None,
+        call_trace={}, permission_context={})
+    assert result["failedStep"] == "import_asset_readback"
+    assert result["outcome"]["next"]["arguments"] == args
+    assert not result["resumable"]

@@ -420,6 +420,9 @@ function runtimeBusinessNoticeText(
     case "tool_poll_timeout":
       return translate("chat.runtimeTerminal.operationResultTimedOut");
     case "tool_failed": {
+      if (status.next?.tool === "vrcforge_get_unitypackage_import_status") {
+        return translate("chat.toolFailure.importReadback");
+      }
       const linkedHistoryFailed = response.timeline?.some(({ kind, payload }) => kind === "tool_result"
         && payload?.status === "failed" && payload.tool === "vrcforge_read_conversation"
         && payload.summary === status.message);

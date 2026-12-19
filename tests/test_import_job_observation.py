@@ -234,3 +234,36 @@ def test_import_obligation_needs_exact_job_and_subsequent_refresh(tmp_path, fail
     assert loop.has_unmet_requirements()
     assert loop._actions["import"]["outcome"]["status"] == "partial"
     assert loop._actions["import"]["outcome"]["checkpointId"] == "checkpoint"
+
+
+def test_import_callback_after_dependency_refresh(tmp_path):
+    from agent_task_loop import AgentTaskLoop
+    from backend.agent.import_receipts import IMPORT, REFRESH, STATUS
+
+    project = str(tmp_path)
+    job = "a" * 32
+    args = {"projectPath": project, "jobId": job}
+    loop = AgentTaskLoop("Import", project_root=project)
+    raw = {"kind": "unitypackage_import", "mutationStarted": True, "commitState": "unknown",
+           "failureLayer": "unity_core_job_polling", "jobId": job, "error": "unitypackage_completed_readback_failed",
+           "unityJobState": {"importCompletedObserved": True, "jobId": job, "expectedAssetCount": 1,
+                             "readbackFailurePath": "Assets/A.asset"}}
+    loop.record_action(kind="write", tool=IMPORT, arguments={"projectPath": project}, action_id="import",
+                       raw_result=raw, outcome={"status": "partial", "executionId": "execution"})
+    plan = {"nextStep": "done", "completionClaim": {"satisfied": True}}
+    assert not loop.gate_terminal(plan).get("completionGate", {}).get("pollTarget")
+    refresh = {"tool": "vrc_refresh_asset_database", "status": "done", "ok": True,
+               "completionKnown": True, "readbackState": "complete", "projectPath": project}
+    loop.record_action(kind="write", tool=REFRESH, arguments={"projectPath": project}, raw_result=refresh,
+                       outcome={"status": "done"})
+    target = loop.gate_terminal(plan)["completionGate"]["pollTarget"]
+    assert target["tool"] == STATUS and target["arguments"] == args
+    for path in ("Assets/Other.asset", "Assets/A.asset"):
+        final = {**args, "status": "completed", "pending": False, "ok": True, "committed": True,
+                 "commitState": "complete", "checkpointRecoveryRequired": False,
+                 "completionSource": "retried_completed_import_readback", "expectedAssetPaths": [path],
+                 "expectedAssets": [{"assetPath": path, "guid": "b" * 32, "assetType": "ScriptableObject"}]}
+        loop.record_action(kind="skill", tool=STATUS, arguments=args, raw_result=final,
+                           outcome={"status": "ok", "jobId": job})
+        assert loop.action_blocks_completion("import") == (path != "Assets/A.asset")
+        assert not loop.gate_terminal(plan).get("completionGate", {}).get("pollTarget")
