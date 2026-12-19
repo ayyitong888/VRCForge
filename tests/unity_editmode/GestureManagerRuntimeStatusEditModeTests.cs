@@ -2,6 +2,7 @@ using System.Collections;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEngine;
 using UnityEngine.TestTools;
 using VRCForge.Core.MCP;
 using VRCForge.Editor;
@@ -43,6 +44,38 @@ namespace VRCForge.Tests.EditMode
         {
             if (EditorApplication.isPlaying)
                 yield return new ExitPlayMode();
+        }
+
+        [UnityTest]
+        public IEnumerator ConnectedManagerShowsAvatarInSceneWithoutChangingSelection()
+        {
+            yield return new EnterPlayMode();
+            var scene = EditorWindow.GetWindow<SceneView>();
+            var game = EditorWindow.GetWindow(typeof(EditorWindow).Assembly.GetType("UnityEditor.GameView"));
+            var avatar = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            var manager = new GameObject("Manager");
+            try
+            {
+                avatar.transform.position = new Vector3(12, 3, 4);
+                Selection.activeGameObject = manager;
+                scene.pivot = Vector3.zero;
+                scene.size = 80;
+                game.Focus();
+                var binding = new GestureManagerRuntimeBridge.ManagerBinding {
+                    Avatar = avatar, AvatarPath = avatar.name, ManagerPath = manager.name, Module = new object()
+                };
+                GestureManagerEnterPlayModeTool.Connected(binding, "test", "already_playing");
+                yield return null;
+                Assert.AreSame(scene, EditorWindow.focusedWindow);
+                Assert.Less(Vector3.Distance(scene.pivot, avatar.transform.position), 0.01f);
+                Assert.That(scene.size, Is.InRange(1f, 4f));
+                Assert.AreSame(manager, Selection.activeGameObject);
+            }
+            finally
+            {
+                Object.DestroyImmediate(manager);
+                Object.DestroyImmediate(avatar);
+            }
         }
 
         [UnityTest]

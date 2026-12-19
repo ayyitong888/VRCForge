@@ -857,6 +857,7 @@ namespace VRCForge.Editor
                     SessionState.SetString(TransitionKey, transition.ToString(Newtonsoft.Json.Formatting.None));
                     SessionState.SetString(LastErrorCodeKey, string.Empty);
                     SessionState.SetString(LastErrorKey, string.Empty);
+                    SceneViewCaptureTool.ShowPlayAvatar(binding.Avatar);
                 }
                 catch (Exception exception)
                 {
@@ -1004,11 +1005,12 @@ namespace VRCForge.Editor
                 });
         }
 
-        private static object Connected(
+        internal static object Connected(
             GestureManagerRuntimeBridge.ManagerBinding binding,
             string packageVersion,
             string entryState)
         {
+            SceneViewCaptureTool.ShowPlayAvatar(binding.Avatar);
             return VRCForgeToolResult.Completed(
                 $"Gesture Manager connected to avatar: {binding.AvatarPath}",
                 new

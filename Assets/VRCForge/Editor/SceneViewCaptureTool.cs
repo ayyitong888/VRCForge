@@ -1361,6 +1361,23 @@ namespace VRCForge.Editor
             finally { UnityEngine.Object.DestroyImmediate(baked); }
         }
 
+        internal static void ShowPlayAvatar(GameObject avatar)
+        {
+            if (Application.isBatchMode) return;
+            try
+            {
+                var view = SceneView.lastActiveSceneView;
+                if (!view) view = EditorWindow.GetWindow<SceneView>();
+                view.Focus();
+                view.Frame(MeasureSubject(avatar.transform, false), true);
+            }
+            catch (Exception ex)
+            {
+                // A view failure does not invalidate the established runtime binding.
+                Debug.LogWarning($"VRCForge could not frame the connected avatar in Scene view: {ex.Message}");
+            }
+        }
+
         private static Bounds MeasureSubject(Transform target, bool face, Renderer measured = null, Bounds measuredBounds = default)
         {
             bool hasBounds = false, hasFace = false;
