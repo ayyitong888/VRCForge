@@ -81,3 +81,21 @@ def test_delegate_registration_exposes_declared_capabilities(tmp_path):
     entry = next(tool for tool in gateway.registry_projection.build_tool_registry()["tools"]
                  if tool["name"] == "vrcforge_delegate_subagent")
     assert entry["capabilities"] == ["delegate"]
+
+
+@pytest.mark.parametrize("role", ["outfit_package_inspection", "outfit_import_plan_review"])
+def test_package_delegation_returns_missing_input_before_worker_creation(role):
+    from unittest.mock import Mock
+    from backend.application.subagents import SubAgentActions
+
+    tasks, scope = Mock(), Mock()
+    scope.consume_runtime_task_link.return_value = ({"parentChatId": "parent"}, "session")
+    actions = SubAgentActions(tasks, scope)
+    request = {"role": role, "task": "Inspect two packages mentioned in this description"}
+    result = actions.delegate(request)
+    tasks.create_task.assert_not_called()
+    assert result["status"] == "not_executed" and "params.packagePath" in result["error"]
+    tasks.create_task.return_value = {"task": {"id": "worker"}}
+    result = actions.delegate({**request, "params": {"packagePath": "fixture.unitypackage"}})
+    assert result["taskId"] == "worker"
+    tasks.create_task.assert_called_once()

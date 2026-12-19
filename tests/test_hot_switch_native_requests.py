@@ -219,3 +219,45 @@ def test_three_physical_requests_switch_protocols_between_two_tool_receipts(tmp_
     returns = [item["tool_call_id"] for item in wire if item["role"] == "tool"]
     calls = [c["id"] for item in wire for c in item.get("tool_calls", [])]
     assert calls == returns and len(set(calls)) == 2
+
+
+@pytest.mark.parametrize("provider", [
+    "deepseek", "openai", "chatgpt", "anthropic", "gemini", "vertexai", "openrouter", "ollama", "custom",
+])
+def test_handoff_keeps_user_and_signed_output_separate_from_compacted_text(provider):
+    from backend.agent.contracts import PlannerTurnMetadata
+    from context_compaction import MODEL_HANDOFF_PREFIX
+
+    metadata = PlannerTurnMetadata(provider=provider, provider_route="dest", thinking_level="high")
+    history = [{"role": "user", "content": "Continue"},
+               {"role": "assistant", "content": MODEL_HANDOFF_PREFIX + "Prior work"},
+               {"role": "assistant", "content": "Earlier reply"},
+               {"role": "assistant", "providerRoute": "dest", "content": "New result",
+                "responses_output": [{"type": "message", "role": "assistant"}]}]
+    projected = context_instructions.project_provider_history(metadata, history)
+    assert [row["role"] for row in projected] == ["user", "system", "system", "assistant"]
+    assert projected[0] == history[0] and projected[-1]["responses_output"] == history[-1]["responses_output"]
+    for original, note in zip(history[1:3], projected[1:3]):
+        assert json.loads(note["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX))["priorAssistantText"] == original["content"]
+
+    context = projected[:3]
+    if provider == "chatgpt":
+        from chatgpt_integration.adapter import build_responses_input as chatgpt_input
+        wire = chatgpt_input(context)
+    elif provider in {"openai", "deepseek"}:
+        wire = build_responses_input(context, system_role="system" if provider == "deepseek" else "developer")
+    elif provider in {"gemini", "vertexai"}:
+        wire, system = _native_messages_to_gemini(context)
+        assert "Earlier reply" in system and "Prior work" in system
+    elif provider == "anthropic":
+        wire = _native_messages_to_anthropic(context)
+    else:
+        from tests.test_provider_protocol_clients import _native_chat_settings
+        from vrchat_blendshape_agent import build_openai_compatible_request_payload
+        wire = build_openai_compatible_request_payload(
+            replace(_native_chat_settings(), llm_provider=provider), "", native_messages=context, native_tools=[]
+        )["messages"]
+    assert not any(item.get("role") in {"assistant", "model"} for item in wire)
+    assert "Continue" in json.dumps(wire)
+    if provider not in {"anthropic", "gemini", "vertexai"}:
+        assert "Earlier reply" in json.dumps(wire) and "Prior work" in json.dumps(wire)

@@ -43,12 +43,25 @@ def recover_blocked_worker(read_events: Callable, list_approvals: Callable,
             "hardError": {"code": code, "message": (failure or {}).get("message") or code}}}
 
 
+def _package_input_error(role: str, params: dict[str, Any]) -> str:
+    if role not in {"outfit_package_inspection", "outfit_import_plan_review"}:
+        return ""
+    path = params.get("packagePath")
+    if role == "outfit_package_inspection" and not path:
+        path = params.get("package_path")
+    if isinstance(path, str) and path.strip():
+        return ""
+    return f"{role} requires params.packagePath. Pass one package or folder per call. No worker was started."
+
+
 def create_task(tasks: SubAgentCollaborationService, request: SubAgentCreateRequest) -> dict[str, Any]:
     worker_params = {**request.params, **request.model_dump(
         include={"provider", "model", "thinking_level",
                  "system_prompt", "max_steps", "selected_materials"},
         by_alias=True, exclude_unset=True)}
     worker_params.pop("_taskSeed", None)
+    if error := _package_input_error(request.role.strip(), worker_params):
+        raise ValueError(error)
     explicit_package = str(worker_params.get("packagePath") or worker_params.get("package_path") or "").strip()
     return tasks.create_task(
         role=request.role,
@@ -106,9 +119,12 @@ class SubAgentActions:
                     "systemPrompt", "maxSteps", "selectedMaterials"):
             if key in arguments:
                 worker_params[key] = arguments[key]
+        role = str(arguments.get("role") or "").strip()
+        if error := _package_input_error(role, worker_params):
+            return {"ok": False, "status": "not_executed", "error": error, "mutationStarted": False}
         worker_params["_taskSeed"] = task_seed
         created = self.tasks.create_task(
-            role=str(arguments.get("role") or ""),
+            role=role,
             task=str(arguments.get("task") or arguments.get("prompt") or "Review the selected scope."),
             display_name=str(arguments.get("displayName") or arguments.get("display_name") or ""),
             parent_chat_id=str(task_seed.get("parentChatId") or ""),

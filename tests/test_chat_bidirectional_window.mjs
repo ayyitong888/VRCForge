@@ -61,7 +61,7 @@ function Fixture() {
       style={{height:60+(Number(item.id)%4)*10}}>{item.text}</div>}));
   if (settings || !items.length) return null;
   return <><style>{'[data-chat-history-scroll]{height:250px;overflow:auto}'}</style>
-    <ChatHistoryViewport scopeKey={id} rows={rows} markers={[]} conversationViewportRef={viewport}
+    <ChatHistoryViewport onBeginReading={scroll.beginReading} scopeKey={id} rows={rows} markers={[]} conversationViewportRef={viewport}
       conversationEndRef={endRef} onConversationScroll={scroll.onScroll} onRevealConversationItem={scroll.revealItem}
       showScrollToBottom={!scroll.pinned} onScrollToBottom={scroll.scrollToBottom}/></>;
 }
@@ -138,6 +138,17 @@ try {
   await history.hover();
   await page.waitForTimeout(150);
   const tail = offsets.at(-1)-250;
+  // Content may grow after wheel intent but before Chromium delivers its first scroll.
+  const initial = await sample();
+  await history.evaluate(el => {
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
+    el.firstElementChild.lastElementChild.style.height = "140px";
+  });
+  await page.waitForTimeout(80);
+  assert.equal(position(await sample()), position(initial), "the first upward wheel detaches before a tail resize");
+  await history.evaluate(el => { el.firstElementChild.lastElementChild.style.height = ""; });
+  await page.evaluate(() => window.latest());
+  await page.waitForTimeout(80);
   async function travel(step, target) {
     let state = await sample();
     const direction = Math.sign(step);

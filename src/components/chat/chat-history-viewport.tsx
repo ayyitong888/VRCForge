@@ -48,28 +48,41 @@ export function ChatHistoryViewport({
     const clear = () => {
       if (highlighted) delete highlighted.dataset.deepLinkHighlight;
     };
-    const requested = onRevealConversationItem(anchor.messageId);
+    // Do not restore the old reading anchor while Virtuoso is measuring
+    // the destination. Only focus a row once the jump has reached it.
+    const navigation = new AbortController();
+    onBeginReading(navigation.signal);
+    const cancel = () => navigation.abort();
+    historyScroller.addEventListener("wheel", cancel, { once: true, signal: navigation.signal });
+    const requested = viewportRef.current?.scrollToMessage(anchor.messageId);
     const reveal = () => {
+      if (navigation.signal.aborted) return;
       const target = historyScroller.querySelector<HTMLElement>(`[data-conversation-item-id="${CSS.escape(anchor.messageId)}"]`);
-      if (!target) {
-        if ((requested || attempts || viewportRef.current?.scrollToMessage(anchor.messageId)) && ++attempts <= 30) {
-          frame = requestAnimationFrame(reveal);
-        } else missing.current?.();
+      const bounds = target?.getBoundingClientRect();
+      const panel = historyScroller.getBoundingClientRect();
+      if (requested && (!bounds || bounds.bottom <= panel.top || bounds.top >= panel.bottom) && ++attempts <= 30) {
+        frame = requestAnimationFrame(reveal);
         return;
       }
-      if (!requested) target.scrollIntoView({ block: "center", behavior: "smooth" });
+      navigation.abort();
+      if (!target) {
+        missing.current?.();
+        return;
+      }
+      onRevealConversationItem(anchor.messageId);
       highlighted = target;
       target.dataset.deepLinkHighlight = "true";
       timer = window.setTimeout(clear, 1800);
     };
     reveal();
     return () => {
+      navigation.abort();
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
       clear();
     };
   }, [deepLinkAnchor?.chatId, deepLinkAnchor?.messageId, deepLinkAnchor?.sequence,
-    scopeKey, onRevealConversationItem, historyScroller, viewportRef]);
+    scopeKey, onBeginReading, onRevealConversationItem, historyScroller, viewportRef]);
 
   return (
     <>
@@ -99,7 +112,10 @@ export function ChatHistoryViewport({
           onWheel={(event) => {
             if (event.defaultPrevented || event.ctrlKey || event.shiftKey) return;
             const node = event.currentTarget;
-            if (event.deltaY < 0 && node.scrollTop <= 0) onConversationScroll(node, "older");
+            if (event.deltaY < 0) {
+              onBeginReading();
+              if (node.scrollTop <= 0) onConversationScroll(node, "older");
+            }
             if (event.deltaY > 0 && node.scrollHeight - node.clientHeight - node.scrollTop < 1) onConversationScroll(node, "newer");
           }}
         >
@@ -120,7 +136,10 @@ export function ChatHistoryViewport({
             size="icon-sm" className="rounded-full bg-workspace text-muted-foreground"
             aria-label={t("chat.scrollToBottom")}
             data-app-tooltip={t("chat.scrollToBottom")}
-            onClick={onScrollToBottom}
+            onClick={() => {
+              viewportRef.current?.scrollToLatest();
+              onScrollToBottom();
+            }}
             data-chat-scroll-to-bottom
           >
             <ArrowDown className="h-4 w-4" />

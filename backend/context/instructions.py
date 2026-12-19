@@ -634,7 +634,22 @@ def project_provider_history(
     if metadata.provider == "deepseek" and metadata.thinking_level != "none":
         projected = quote_tool_history_without_reasoning(projected)
     omit_delivered_milestones(projected, map(model_handoff_payload, projected), map(_owned_runtime_context, reversed(projected)), todo_items)
-    return _project_handoff_guidance(projected)
+    projected = _project_handoff_guidance(projected)
+    # A compaction summary and its quoted reply are context, not fresh model
+    # outputs. Native transactions keep their original signatures and call IDs.
+    for index, row in enumerate(projected):
+        if model_handoff_payload(row) is None:
+            continue
+        for pos in (index, index + 1):
+            if pos >= len(projected):
+                break
+            note = projected[pos]
+            if note.get("role") != "assistant" or note.keys() - {"role", "content"}:
+                break
+            projected[pos] = {"role": "system", "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+                {"source": "runtime", "priorAssistantText": note["content"]},
+                ensure_ascii=False, separators=(",", ":"))}
+    return projected
 
 
 def read_global_instructions(reader) -> str:

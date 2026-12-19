@@ -1826,6 +1826,7 @@
     "backToList": "サブエージェント一覧に戻る",
     "showMore": "さらに {{count}} 件表示",
     "errors": {
+      "missingInput": "委任時に {{field}} が指定されず、検査は実行されませんでした。",
       "sub_agent_task_failed": "タスクは未完了です。理由は記録されていません。",
       "sub_agent_task_cancelled": "サブエージェントのタスクはキャンセルされました。",
       "sub_agent_task_timeout": "タイムアウトしました。実行記録を確認してください。"

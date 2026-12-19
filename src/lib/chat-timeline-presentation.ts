@@ -407,6 +407,8 @@ function runtimeBusinessNoticeText(
   const upstream = providerNoticeText(status.detail, translate, undefined, response);
   if (upstream) return upstream;
   switch (status.code) {
+    case "turn_failed":
+      return [translate("chat.runtimeTerminal.turnFailedStatus"), translate("chat.runtimeTerminal.turnFailedMessage")].join(" · ");
     case "runtime_continuation_interrupted":
       return response.continuationSource === "question_answered"
         ? translate("chat.runtimeTerminal.questionContinuationInterruptedMessage")

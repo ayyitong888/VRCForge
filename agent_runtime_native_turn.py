@@ -758,9 +758,10 @@ class NativeRuntimeTurn:
                     return False
                 if outcome_status == "pending":
                     result = item.get("result")
-                    if isinstance(result, Mapping) and result.get("ok") is True and str(
-                        result.get("status") or ""
-                    ).casefold() == "completed":
+                    if isinstance(result, Mapping) and result.get("ok") is True and (
+                        str(result.get("status") or "").casefold() == "completed"
+                        or (item.get("kind") == "shell" and result.get("status") == "done")
+                    ):
                         # A synchronous handler completed its dispatch, but a
                         # durable write still lacks readback. Forward the
                         # pending/unverified receipt to the model; it is not an

@@ -157,7 +157,9 @@ export function subAgentTaskIssueText(task: Pick<SubAgentTask, "status" | "error
   if (task.status === "cancelled") return i18n.t("subagent.errors.sub_agent_task_cancelled");
   if (task.status === "interrupted") return displaySubAgentStatus(task.status);
   if (task.errorCode === "sub_agent_task_timeout") return i18n.t("subagent.errors.sub_agent_task_timeout");
-  const detail = task.errorCode && task.errorCode !== "sub_agent_task_failed" && task.error?.split(/\r?\n| at VRCForge\./, 1)[0]?.trim();
+  const missingInput = task.error?.match(/^(?:RuntimeError: )?[a-z_]+ requires (params\.[a-zA-Z_]+)\.$/);
+  const detail = missingInput ? i18n.t("subagent.errors.missingInput", { field: missingInput[1] })
+    : task.errorCode && task.errorCode !== "sub_agent_task_failed" && task.error?.split(/\r?\n| at VRCForge\./, 1)[0]?.trim();
   const pending = task.reason === "write_readback_pending";
   if (pending || task.status === "failed" || detail) {
     const issue = pending ? i18n.t("agent.timeline.writePending")

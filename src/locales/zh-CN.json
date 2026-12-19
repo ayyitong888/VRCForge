@@ -1826,6 +1826,7 @@
     "backToList": "返回子代理列表",
     "showMore": "再显示 {{count}} 个",
     "errors": {
+      "missingInput": "委派时缺少 {{field}}，未执行检查。",
       "sub_agent_task_failed": "任务未完成，未收到具体原因。",
       "sub_agent_task_cancelled": "子代理任务已取消。",
       "sub_agent_task_timeout": "任务超时，执行结果请以回执为准。"

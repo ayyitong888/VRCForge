@@ -317,7 +317,9 @@ def test_child_result_then_second_delegation_preserves_wait_without_fabricating_
     assert resumed is not None
     assert resumed["parentClientTurnId"] == first["clientTurnId"]
     assert resumed["parentTurnId"] == first["turnId"]
-    preparing = next(p for p in phases if p["phase"] == "preparing" and p["turnId"] == resumed["turnId"])
+    # Usage snapshots share the status stream but do not change the turn phase.
+    assert all("phase" in event or "contextUsage" in event for event in phases)
+    preparing = next(p for p in phases if p.get("phase") == "preparing" and p["turnId"] == resumed["turnId"])
     assert preparing["parentClientTurnId"] == first["clientTurnId"]
     assert preparing["parentTurnId"] == first["turnId"]
     assert gateway.runtime_runs.read_terminal_continuation(session_id="parent", client_turn_id=resumed["clientTurnId"]) is None

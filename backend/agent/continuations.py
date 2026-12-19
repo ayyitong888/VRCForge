@@ -28,6 +28,7 @@ from backend.sessions import admission as session_admission, runs as session_run
 from backend.sessions.runs import AgentRuntimeRunLedger
 from agent_runtime_event_projection import project_runtime_turn_event
 from agent_task_loop import repair_legacy_subagent_batch_identities, approval_task_context, prepare_approval_task_continuation, prepare_shell_task_continuation, prepare_sub_agent_task_continuation
+from backend.agent.cancellation import cancelled_runtime_plan
 from backend.agent.turns import TurnEngine
 from backend.agent.action_policy import deferred_review_plan
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
@@ -1148,7 +1149,7 @@ class RuntimeContinuations:
             raise AgentGatewayError(str(exc), status_code=exc.status_code) from exc
         except AgentGatewayError as exc:
             if exc.cause_code == "runtime_parent_interrupted":
-                return None
+                return {"dispatchStopped": True, "plan": cancelled_runtime_plan()}
             raise
 
     def runtime_session_idle_guard(self, session_id: str, timeout_seconds: float | None = None):

@@ -88,6 +88,12 @@ const compiled = await build({
 const filename=fileURLToPath(new URL("./subagent-render-fixture.cjs",import.meta.url));
 const module=new Module(filename);module.paths=Module._nodeModulePaths(process.cwd());
 module._compile(compiled.outputFiles[0].text,filename);
+const missingPackage = module.exports.renderRegistry([{
+  id: "package", parentTurnId: "turn", parentSessionId: "session", status: "failed", revision: 3,
+  role: "outfit_package_inspection", errorCode: "sub_agent_task_failed",
+  error: "RuntimeError: outfit_package_inspection requires params.packagePath.",
+}]);
+assert.match(missingPackage, /subagent.errors.missingInput/);
 const result=module.exports.run();
 const activity = result.activity;
 const [firstStart, secondStart, firstTerminal] = activity;

@@ -592,3 +592,22 @@ def test_native_stop_cancels_only_matching_question_and_allows_same_session_new_
     continued = _run(gateway, tmp_path, clientTurnId="turn-a-next")
     assert continued["plan"]["nextStep"] != "needs_user_action"
     assert not invoked
+
+
+def test_finished_shell_with_pending_readback_releases_next_call(tmp_path):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    turn = NativeRuntimeTurn(gateway.runtime_sessions, lambda item, **kw: item,
+        "shell-session", "shell-turn", "binding", "Prepare then inspect", [], None, None, None)
+    receipt = call("prepare", "vrcforge_runtime_action", {"action": "shell", "shell_command": "fixture"})
+    receipt["tool_calls"].extend(call("inspect", "fixture_read", {})["tool_calls"])
+    turn.admit(receipt, tool_names=["vrcforge_runtime_action", "call_tool"])
+    turn.next_receipt()
+    turn._loop_state.append({"kind": "shell", "tool": "unity_shell", "status": "done",
+        "result": {"status": "done", "ok": True, "exitCode": 0, "processTreeIdle": True},
+        "outcome": {"status": "pending", "persistenceState": "unknown"}})
+    turn.settle(flush_steers=False)
+    snapshot = turn.snapshot()
+    assert gateway.runtime_sessions._native_pending(snapshot) == {"inspect"}
+    observation = json.loads(snapshot["messages"][-1]["content"])["observations"][0]
+    assert observation["outcome"] == {"status": "pending", "persistenceState": "unknown"}
+    assert turn.next_receipt()["tool_calls"][0]["id"] == "inspect"

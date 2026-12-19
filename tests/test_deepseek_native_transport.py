@@ -156,3 +156,25 @@ def test_installed_sdk_preserves_plain_reasoning_and_replays_tool_results():
     assert second.usage["input_tokens_details"]["cached_tokens"] == 8192
     assert requests[1]["input"][2:4] == first.assistant_message["responses_output"]
     assert all(client.is_closed() for client in clients)
+
+
+def test_compacted_assistant_notes_are_context_not_new_thinking_outputs():
+    adapter, payloads, _ = make_adapter([[REASONING, CALL], [MESSAGE]])
+    messages = [{"role": "user", "content": "continue"}]
+    first = adapter.send_native_request(model="deepseek-flash", messages=messages, tools=TOOLS, reasoning_effort="high")
+    from backend.agent.contracts import PlannerTurnMetadata
+    from backend.context.instructions import project_provider_history
+    metadata = PlannerTurnMetadata(provider="deepseek", provider_route="dest", thinking_level="high")
+    from context_compaction import MODEL_HANDOFF_PREFIX
+    messages.extend([{"role": "assistant", "content": MODEL_HANDOFF_PREFIX + "summary"},
+                     {"role": "assistant", "content": "Earlier progress"},
+                     dict(first.assistant_message, providerRoute="dest"), {"role": "tool", "tool_call_id": "c1", "content": "result"}])
+    original = copy.deepcopy(messages)
+    projected = project_provider_history(metadata, messages)
+    adapter.send_native_request(model="deepseek-flash", messages=projected, tools=TOOLS, reasoning_effort="high")
+    wire = payloads[1]["input"]
+    assert [row.get("role") for row in wire[:3]] == ["user", "system", "system"]
+    assert "summary" in wire[1]["content"] and "Earlier progress" in wire[2]["content"]
+    assert wire[3:5] == [REASONING, CALL]
+    assert wire[5]["call_id"] == "c1" and wire[5]["output"] == "result"
+    assert original == messages

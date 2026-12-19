@@ -1829,6 +1829,7 @@
     "backToList": "Back to subagents",
     "showMore": "Show {{count}} more",
     "errors": {
+      "missingInput": "Missing {{field}} in the delegation. The inspection did not run.",
       "sub_agent_task_failed": "Task incomplete. No reason was provided.",
       "sub_agent_task_cancelled": "The sub-agent task was cancelled.",
       "sub_agent_task_timeout": "Task timed out. Check the execution receipts."

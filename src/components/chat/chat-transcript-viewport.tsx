@@ -8,6 +8,7 @@ export type TranscriptViewportRow = {
 };
 
 export type TranscriptViewportHandle = {
+  scrollToLatest: () => void;
   scrollToMessage: (messageId: string, align?: "start" | "center") => boolean;
 };
 
@@ -32,13 +33,17 @@ export const ChatTranscriptViewport = forwardRef<TranscriptViewportHandle, {
   useLayoutEffect(() => { committed.current = { keys: rows.map(row => row.key), first, generation }; }, [rows, first, generation]);
 
   useImperativeHandle(ref, () => ({
+    scrollToLatest() {
+      // Replace any pending index retry, including one queued before a resize.
+      if (rows.length) list.current?.scrollToIndex({ index: "LAST", align: "end", offset: scroller.clientHeight });
+    },
     scrollToMessage(messageId, align = "center") {
       const index = rows.findIndex(row => row.messageIds.includes(messageId));
       if (index < 0 || !list.current) return false;
       list.current.scrollToIndex({ index, align });
       return true;
     },
-  }), [rows]);
+  }), [rows, scroller]);
 
   return <Virtuoso key={generation} ref={list} customScrollParent={scroller} data={rows} firstItemIndex={first}
     computeItemKey={(_index, row) => row.key} defaultItemHeight={120} increaseViewportBy={400}
