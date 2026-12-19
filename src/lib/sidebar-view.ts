@@ -4,7 +4,6 @@ import type { ChatThread, ConversationItem } from "./chat-types";
 import { releasedReply } from "./chat-types";
 import { chatHasViewedReply } from "./chat-unread";
 import { formatChatSidebarTime, groupSidebarChats, type ChatSidebarGroups } from "./chat-thread";
-import { isExternalRuntimeStream } from "./runtime-stream-owner";
 import { runtimeTurnActivityStatus } from "./runtime-run-status";
 
 export type SidebarChatActivity = "running" | "completed";
@@ -39,10 +38,18 @@ export function buildChatSidebarView(
 }
 
 export function chatSidebarActivity(chat: ChatThread, activeChatId = "", runs: AgentRuntimeRun[] = []): SidebarChatActivity | undefined {
-  if (chat.items.some((item) => item.type === "streaming" && (
-    !isExternalRuntimeStream(item)
-    || runtimeTurnActivityStatus(runs, chat.sessionId, item.clientTurnId) !== false
-  ))) {
+  if (chat.items.some(item => {
+    if (item.type !== "streaming") return false;
+    const session = item.sessionId || chat.sessionId;
+    // The stop receipt and the transient stream can arrive in separate updates.
+    const stopped = chat.items.some(row => {
+      if (row.type !== "agent" || !row.response.dispatchStopped) return false;
+      const { sessionId, session_id, turnId, turn_id, clientTurnId } = row.response;
+      return clientTurnId === item.clientTurnId && (sessionId || session_id || chat.sessionId) === session
+        && (!item.turnId || !(turnId || turn_id) || item.turnId === (turnId || turn_id));
+    });
+    return !stopped && runtimeTurnActivityStatus(runs, session, item.clientTurnId, item.turnId) !== false;
+  })) {
     return "running";
   }
   if (chat.id === activeChatId) return undefined;

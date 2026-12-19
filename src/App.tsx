@@ -147,7 +147,6 @@ import { createObservedTurnStop, createQuestionContinuationStop } from "./featur
 import { isUnstartedChat } from "./lib/chat-thread";
 import { chatTurnFields } from "./lib/chat-timeline-presentation";
 import { runtimeActivityCancelTarget, useRuntimeTurnActivity } from "./hooks/use-runtime-turn-activity";
-import { isExternalRuntimeStream } from "./lib/runtime-stream-owner";
 import {
   buildChatHistory,
   conversationItemText,
@@ -958,7 +957,7 @@ export default function App() {
     const visibleChatId = activeView === "chat" ? activeChatId : "";
     const activityByChat = new Map(chatSidebar.activityByChat);
     for (const chat of chats) {
-      if (!chat.items.some((item) => item.type === "streaming" && isExternalRuntimeStream(item))) continue;
+      if (!chat.items.some(item => item.type === "streaming")) continue;
       const activity = chatSidebarActivity(chat, visibleChatId, runtimeRuns);
       if (activity) activityByChat.set(chat.id, activity);
       else activityByChat.delete(chat.id);

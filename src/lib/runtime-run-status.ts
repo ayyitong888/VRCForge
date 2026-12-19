@@ -82,11 +82,14 @@ export function automaticTurnWaitStage(
 
 /** Resolve activity only when this session/CID identifies one ledger run. */
 export function runtimeTurnActivityStatus(
-  runs: ReadonlyArray<{ sessionId?: string; clientTurnId?: string; status?: string }>,
+  runs: ReadonlyArray<Pick<AgentRuntimeRun, "sessionId" | "clientTurnId" | "turnId" | "status" | "dispatchStopped">>,
   sessionId?: string,
   clientTurnId?: string,
+  turnId?: string,
 ): boolean | undefined {
   if (!sessionId || !clientTurnId) return undefined;
-  const matching = runs.filter((run) => run.sessionId === sessionId && run.clientTurnId === clientTurnId);
-  return matching.length === 1 ? isActiveRuntimeRunStatus(matching[0].status) : undefined;
+  const matching = runs.filter(run => run.sessionId === sessionId && run.clientTurnId === clientTurnId
+    && (!turnId || !run.turnId || run.turnId === turnId));
+  if (matching.length !== 1) return undefined;
+  return !matching[0].dispatchStopped && isActiveRuntimeRunStatus(matching[0].status);
 }

@@ -49,6 +49,20 @@ assert.equal(chatSidebarActivity(chat({ ...baseResponse, ok: false })), undefine
 const running = chat(baseResponse);
 running.items.push({ id: "stream", type: "streaming", clientTurnId: "next-turn", text: "" });
 assert.equal(chatSidebarActivity(running), "running");
+const owner = { sessionId: running.sessionId, clientTurnId: "next-turn", turnId: "parent" };
+const stream = { ...running.items.at(-1), ...owner, id: "runtime-activity:next-turn" };
+const external = { ...running, items: [stream] };
+const cancelling = { ...owner, status: "cancel_requested" };
+assert.equal(chatSidebarActivity(external, external.id, [cancelling]), "running");
+assert.equal(chatSidebarActivity(external, external.id, [{ ...cancelling, dispatchStopped: true }]), undefined,
+  "late cancellation cleanup cannot relight a stopped chat");
+const stopped = { ...external, items: [stream, { type: "agent", id: "stop", response: {
+  ...owner, status: "interrupted", dispatchStopped: true, plan: { nextStep: "interrupted" },
+} }] };
+assert.equal(chatSidebarActivity(stopped, stopped.id, [{ ...owner, status: "running" }]), undefined);
+assert.equal(chatSidebarActivity(stopped, stopped.id), undefined, "the stop receipt survives a missing snapshot");
+assert.equal(chatSidebarActivity({ ...stopped, items: [...stopped.items, { ...stream, turnId: "new" }] },
+  stopped.id, [{ ...cancelling, dispatchStopped: true }]), "running", "a new generation owns its own activity");
 const nextTurn = chat(baseResponse);
 nextTurn.items.push({ id: "user-2", type: "user", text: "next question" });
 assert.equal(chatSidebarActivity(nextTurn), undefined, "a new unanswered user turn clears the old completion marker");
