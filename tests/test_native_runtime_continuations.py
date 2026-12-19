@@ -602,9 +602,10 @@ def test_finished_shell_with_pending_readback_releases_next_call(tmp_path):
     receipt["tool_calls"].extend(call("inspect", "fixture_read", {})["tool_calls"])
     turn.admit(receipt, tool_names=["vrcforge_runtime_action", "call_tool"])
     turn.next_receipt()
-    turn._loop_state.append({"kind": "shell", "tool": "unity_shell", "status": "done",
+    from backend.agent.tool_actions import record_shell_observation
+    record_shell_observation(turn._loop_state, {"status": "done",
         "result": {"status": "done", "ok": True, "exitCode": 0, "processTreeIdle": True},
-        "outcome": {"status": "pending", "persistenceState": "unknown"}})
+        "outcome": {"status": "pending", "persistenceState": "unknown"}}, command="fixture", shell_cwd=str(tmp_path))
     turn.settle(flush_steers=False)
     snapshot = turn.snapshot()
     assert gateway.runtime_sessions._native_pending(snapshot) == {"inspect"}

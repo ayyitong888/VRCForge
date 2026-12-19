@@ -760,7 +760,7 @@ class NativeRuntimeTurn:
                     result = item.get("result")
                     if isinstance(result, Mapping) and result.get("ok") is True and (
                         str(result.get("status") or "").casefold() == "completed"
-                        or (item.get("kind") == "shell" and result.get("status") == "done")
+                        or (item.get("kind") == "shell" and status == "done")
                     ):
                         # A synchronous handler completed its dispatch, but a
                         # durable write still lacks readback. Forward the

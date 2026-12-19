@@ -81,8 +81,8 @@ def test_explicitly_required_reader_failure_still_blocks_completion():
     assert gated["nextStep"] == "tool_failed"
 
 
-@pytest.mark.parametrize("followup", ["next-page", "other-field", "other-result", "direct-final"])
-def test_validation_findings_pagination_at_turn_end(tmp_path, followup):
+@pytest.mark.parametrize("followup", ["next-page", "other-field", "other-result", "direct-final", "shell-page", "planner-failure"])
+def test_validation_findings_pagination_at_turn_end(tmp_path, followup, monkeypatch):
     def result_reference(request, call_id):
         receipt = next(message for message in request["messages"] if message.get("tool_call_id") == call_id)
         return re.search(r"\bresult_[0-9a-f]{32}\b", receipt["content"]).group()
@@ -107,7 +107,14 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup):
         if followup == "other-result":
             arguments.update(resultRef=result_reference(request, "second-report"))
             assert arguments["resultRef"] != reference
-        return call("followup", "vrcforge_read_tool_result", arguments)
+        if followup == "planner-failure":
+            raise RuntimeError("Fixture provider did not return a reply")
+        page = call("followup", "vrcforge_read_tool_result", arguments)
+        if followup == "shell-page":
+            batch = call("inspect", "vrcforge_runtime_action", {"action": "shell", "shell_command": "Get-Location"})
+            batch["tool_calls"].extend(page["tool_calls"])
+            return batch
+        return page
 
     original = "The validation report is available.\n\nThe wardrobe scene was saved."
 
@@ -132,7 +139,23 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup):
         write=False,
     )
 
+    dispatched = []
+
+    def shell(params, **kwargs):
+        dispatched.append(params["command"])
+        return {"status": "done", "result": {"status": "done", "ok": True, "exitCode": 0, "processTreeIdle": True},
+                "outcome": {"status": "pending", "persistenceState": "unknown"}}
+
+    monkeypatch.setattr(gateway.shell, "execute", shell)
     result = run(gateway, tmp_path, maxAgenticTurns=10)
+    if followup == "planner-failure":
+        assert len(model.requests) == 3
+        assert result["plan"]["plannerFailed"]
+        return
+    if followup == "shell-page":
+        assert dispatched == ["Get-Location"]
+        ids = [m["tool_call_id"] for m in model.requests[-1]["messages"] if m["role"] == "tool"]
+        assert ids[-2:] == ["inspect", "followup"]
     assert result["plan"]["nextStep"] == "done"
     assert result["plan"]["reply"] == original
     assert result["timeline"][-1]["payload"]["summary"] == original
@@ -143,7 +166,7 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup):
     assert last_page["hasMore"] is False
     reminders = [item for item in model.requests[-1]["messages"] if item.get("role") == "tool"
                  and "runtime_pagination_reminder" in item["content"]]
-    if followup == "next-page":
+    if followup in {"next-page", "shell-page"}:
         assert len(model.requests) == 4 and not reminders
         assert (last_page["offset"], last_page["returnedItems"], last_page["totalItems"]) == (15, 10, 25)
         assert first_page["sourceKey"] == last_page["sourceKey"]

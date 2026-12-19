@@ -1693,8 +1693,11 @@ def run_turn_body(
             command = str(plan.get("shellCommand") or "").strip()
             if not command and step_index == 0 and plan.get("shellNeeded") is True:
                 command = param_command
+            # A failed plan is not a final answer. Pagination must not
+            # replace the failure or trigger another model request.
             final_candidate = (
-                not command
+                not plan.get("plannerFailed")
+                and not command
                 and not (plan.get("writeNeeded") and plan.get("writeTool"))
                 and not (plan.get("skillNeeded") and plan.get("skillTool"))
                 and str(plan.get("planner") or "").strip().casefold() == "llm"
