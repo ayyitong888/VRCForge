@@ -14,7 +14,7 @@
 - 记录和交接分四项。写清作者源资产已有的原装对象，当前实例实际存在的对象和控制，用户同意加入的内容与默认穿搭的明确选择及来源，以及已发生写入、诊断临时显隐、读回与未完成条件。已保存的替代套装继续作为写入事实记录。
 - 用户只问原因时保持现场。交付外观依赖未明确的默认选择时，做完可做的只读定位，再用既有提问机制确认这一项；已有明确选择和授权则沿用。
 - 袖下等遮挡位置优先用 `vrcforge_inspect_skinned_mesh_deformation` 传对应 `boneRegion`，比较当前求值网格的局部尺度和塌缩比例；用 `vrcforge_capture_screenshot` 的 `focusRegion` 拍同部位近景。勿对携带 MA Shape Changer 的衣物或其父物体执行 `SetActive(false)`，失活会解除该驱动。确需画面去遮挡且已获授权时，优先直接给 `vrcforge_capture_screenshot` / `vrcforge_capture_multi_screenshot` 传入 `hideRendererPaths`，仅在截图渲染期间临时关闭服装 `Renderer.enabled`、保持层级与组件激活并在结束后自动恢复及核对 `temporaryHiddenRenderers` 读回，不保存临时状态。[MA Shape Changer](https://modular-avatar.nadena.dev/docs/reference/reaction/shape-changer#interaction-with-animations)
-- 编辑态无 Gesture Manager 需多件对比或试穿时，使用 `vrcforge_toggle_scene_object` / `vrcforge_set_gameobject_active` 的 `items` 批量数组与 `editModePreview=true` 在单个 Undo 组内一次切换，检查后按 `restoreItems` 或 Undo 一次恢复，不要逐件反复开关，也不保存临时预览状态。
+- 编辑态试穿需多件显隐对比时，使用 `vrcforge_toggle_scene_object` / `vrcforge_set_gameobject_active` 的 `items` 批量数组与 `editModePreview=true` 在单个 Undo 组内一次切换，检查后按 `restoreItems` 或 Undo 一次恢复，不要逐件反复开关，也不保存临时预览状态。
 - **排障顺序**：完整读取身体相关 Shrink/遮体键后，同步对照：
   1. 编辑态默认值；
   2. 现有换衣/默认/退出动画的绑定（缺动画曲线不代表值为 0）。参数 0、`Default`、空 clip 或只有 timing curve 的 clip 均不能证明恢复原装；没有对象显隐绑定的 clip 也不能证明主动关掉全部服装；

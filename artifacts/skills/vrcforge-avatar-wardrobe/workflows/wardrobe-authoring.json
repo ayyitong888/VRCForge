@@ -484,7 +484,7 @@
     },
     {
       "name": "setup_installed_outfit_after_prefab_unpack",
-      "guidance": "Continue only after every newly placed or existing prefab instance has passed its preview, approved complete unpack, identity rebind and persisted readback gate. Preserve the imported object; do not reinstall it. Apply Setup Outfit and the approved wardrobe topology through their separate preview, approval, write and readback routes. Only an approved Int design may add a one-value Int skeleton; manageWardrobe=true requires an existing strict wardrobe scan record.",
+      "guidance": "Continue only after every newly placed or existing prefab instance has passed its preview, approved complete unpack, identity rebind and persisted readback gate. Preserve the imported object; do not reinstall it. Verify installation for each outfit first, applying Setup Outfit only where needed. Confirm the bindings and fit before configuring the approved wardrobe topology. Use separate preview, approval, write and readback routes. Only an approved Int design may add a one-value Int skeleton; manageWardrobe=true requires an existing strict wardrobe scan record.",
       "tool": "vrcforge_preview_setup_outfit",
       "tools": [
         "vrcforge_setup_outfit",
