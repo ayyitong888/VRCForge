@@ -26,6 +26,7 @@ from agent_command_safety import (
 )
 from agent_shell_deny import destructive_shell_denial, irreversible_shell_reason
 from agent_shell_powershell import parse_powershell
+from backend.desktop.powershell_parser import ParserWorker
 from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
 from backend.approval.review import ShellAutoReview
 from backend.providers.errors import RuntimePlannerProviderCancelledError
@@ -187,6 +188,7 @@ class AgentShellService:
         session_ports: ShellSessionPorts | None = None,
     ) -> None:
         self._ports = ports
+        self._parser = ParserWorker()
         self._process = process_ports or default_shell_process_ports()
         self._lifecycle_lock = threading.RLock()
         self._active_processes: dict[int, ShellProcess] = {}
@@ -249,6 +251,8 @@ class AgentShellService:
 
     def start(self) -> None:
         with self._lifecycle_lock:
+            if not self._accepting:
+                self._parser = ParserWorker()
             self._accepting = True
         self._sessions.start()
 
@@ -256,6 +260,8 @@ class AgentShellService:
         with self._lifecycle_lock:
             self._accepting = False
             snapshot_count = self._pending_owner_count_locked()
+            parser = self._parser
+        parser.close()
         deadline = self._process.monotonic() + max(0.0, min(float(grace_seconds), 30.0))
         attempted: set[int] = set()
         terminated = 0
@@ -349,7 +355,11 @@ class AgentShellService:
                 or SHELL_NATIVE_BLOCK_PATTERN.search(command)):
             try:
                 with included_cost("powershellParse"):
-                    syntax = parse_powershell(resolve_powershell_executable(), command, cwd, resolve_paths=unity_project_access)
+                    ids = _cancel_ids(params)
+                    syntax = parse_powershell(
+                        resolve_powershell_executable(), command, cwd, resolve_paths=unity_project_access,
+                        worker=self._parser, cancelled=lambda: any(ids) and self._ports.cancellation_requested(*ids),
+                    )
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
                 return rejected(parser_failure(exc, cwd))
             if syntax.error:

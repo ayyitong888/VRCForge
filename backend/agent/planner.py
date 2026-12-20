@@ -78,6 +78,9 @@ class RuntimePlannerService:
         self.tool_profile_scope = self.catalog_scope.profile
         self._read_catalogs = ContextVar("runtime_read_group_catalogs", default=None)
 
+    def begin_catalog_dispatch(self, layer: str, project_context_active: bool, *, queued: bool) -> None:
+        self._read_catalogs.set(scoped_catalog.DispatchCatalogs(layer, project_context_active, queued))
+
     @property
     def catalog_view(self) -> scoped_catalog.ScopedCatalog:
         return self.catalog_scope.view(self._catalog, snapshots=self._read_catalogs.get())
@@ -295,7 +298,8 @@ class RuntimePlannerService:
                 planner_label = metadata.planner_label or planner_label
                 queued_names = native_turn.queued_tool_names if native and native_turn.has_queued_calls else None
                 queued_receipt = native_turn.next_receipt() if queued_names is not None else None
-                self._read_catalogs.set(native_turn.read_catalogs if queued_receipt is not None else None)
+                if queued_receipt is not None and native_turn.read_catalogs is not None:
+                    self._read_catalogs.set(native_turn.read_catalogs)
                 if queued_receipt is None and context_usage is not None:
                     compaction_budget.update_context_usage_scope(self.turn_scope.last_usage_route, self.work_context_budget, context_usage, metadata, metadata.verified_context_limit)
                 persist_scan_policy = getattr(native_turn, "persist_scan_result_policy", None) if native else None
@@ -501,6 +505,9 @@ class RuntimePlannerService:
                                     model_port.plan_native(native_request) if native else model_port.plan(prompt)
                                 )
                                 mark("plan.queue" if queued_receipt is not None else "plan.provider")
+                                if queued_receipt is None and self._read_catalogs.get() is not None:
+                                    # Authority may have changed during provider I/O.
+                                    self.begin_catalog_dispatch(exposure_layer, project_context_active, queued=False)
                                 break
                             except Exception as provider_exc:
                                 mark("plan.queue" if queued_receipt is not None else "plan.provider")
@@ -622,7 +629,7 @@ class RuntimePlannerService:
                                 if len(calls) > 1:
                                     native_turn.prepare_admitted_batch(native_tools)
                                 receipt = native_turn.next_receipt()
-                                if native_turn.has_queued_calls:
+                                if native_turn.has_queued_calls and native_turn.read_catalogs is not None:
                                     self._read_catalogs.set(native_turn.read_catalogs)
                                 native_call_ids = [receipt["tool_calls"][0]["id"]]
                         mark("plan.admit")

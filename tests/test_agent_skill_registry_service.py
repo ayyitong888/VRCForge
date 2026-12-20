@@ -3,6 +3,7 @@ from __future__ import annotations
 from backend.host.settings import configure_paths
 import ast
 import tempfile
+import os
 import threading
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
@@ -104,7 +105,7 @@ def test_service_has_only_typed_ports_and_production_metadata_has_no_handlers() 
         gateway.register_tool("read-one", "Read one.", "read/debug", lambda _params: {"ok": True}, write=False)
         gateway.approval_transactions.register_write_handler("write-one", "Write one.", "medium", lambda _params: {"ok": True})
 
-        assert AgentSkillRegistryService.__slots__ == ("_ports", "_registry_cache")
+        assert AgentSkillRegistryService.__slots__ == ("_ports", "_registry_cache", "_tree_changes")
         assert not hasattr(gateway.skills, "_host")
         assert not hasattr(AgentSkillRegistryService, "__getattr__")
         assert gateway.skills.write_lock is gateway.skills._ports.user_skill_lock  # noqa: SLF001
@@ -786,3 +787,34 @@ def test_gateway_build_health_uses_cached_skill_registry_and_no_config_bypass(tm
     assert h1["ok"] is True and h2["ok"] is True
     assert seen_configs == [None, None]
     assert builds == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory notifications")
+def test_registry_hot_hit_skips_walk_and_nested_package_change_rebuilds(tmp_path, monkeypatch):
+    service, _ = _service(tmp_path)
+    package = service.user_skills_dir.parent / "skill-packages" / "nested"
+    package.mkdir(parents=True)
+    support = package / "support.md"
+    support.write_text("first")
+    builds = []
+    build = AgentSkillRegistryService._build_skill_registry
+
+    def record_build(self, *args, **kwargs):
+        builds.append(True)
+        return build(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentSkillRegistryService, "_build_skill_registry", record_build)
+    service.build_skill_registry()
+    # NTFS may still deliver a delayed last-write notification from setup.
+    service.build_skill_registry()
+    with monkeypatch.context() as hot:
+        hot.setattr(os, "walk", lambda *_a, **_kw: pytest.fail("hot hit traversed tree"))
+        hot.setattr(Path, "iterdir", lambda *_a: pytest.fail("hot hit enumerated directory"))
+        service.build_skill_registry()
+    assert len(builds) == 1
+    support.write_text("other")
+    service.build_skill_registry()
+    assert len(builds) == 2
+    support.unlink()
+    service.build_skill_registry()
+    assert len(builds) == 3

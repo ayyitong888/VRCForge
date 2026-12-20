@@ -737,9 +737,54 @@ def test_chatgpt_client_loads_trust_once_across_proxy_transports(monkeypatch):
         access_token_provider=lambda _account: "fixture-token",
     )
     for _ in range(2):
-        with adapter._client():
+        with adapter._client()[0]:
             pass
 
     assert len(loaded_contexts) == 2
     assert loaded_contexts[0] is not loaded_contexts[1]
     assert all(ctx.check_hostname and ctx.verify_mode == ssl.CERT_REQUIRED for ctx in loaded_contexts)
+
+
+def test_subscription_pool_reuses_only_idle_matching_clients(tmp_path, monkeypatch):
+    import openai
+    from chatgpt_integration import service
+
+    owner = service.ChatGPTAuthService(tmp_path, http=object())
+    monkeypatch.setattr(service, "get_chatgpt_auth_service", lambda: owner)
+    token = "first"
+    monkeypatch.setattr(owner, "access_token", lambda account: token)
+    made = []
+
+    def build(**kwargs):
+        client = FakeClient([completed([{"type": "message", "role": "assistant",
+                                        "content": [{"type": "output_text", "text": "ok"}]}])])
+        client.close = kwargs["http_client"].close
+        made.append(kwargs["http_client"])
+        return client
+
+    monkeypatch.setattr(openai, "OpenAI", build)
+
+    def send(account="a", cancel=None):
+        adapter = ChatGPTResponsesAdapter(api_key=account, base_url=CHATGPT_RESPONSES_BASE_URL)
+        adapter.send_native_request(model="offline", messages=[], tools=[], cancel_event=cancel)
+
+    send()
+    send()
+    assert len(made) == 1 and not made[0].is_closed
+    send("b")
+    token = "second"
+    send("b")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:12345")
+    send("b")
+    assert len(made) == 4 and all(c.is_closed for c in made[:-1])
+    cancel = threading.Event()
+    def cancelled(**kwargs):
+        cancel.set()
+        return iter(())
+    owner._idle_response[1].responses.create = cancelled
+    with pytest.raises(RuntimeError, match="cancelled"):
+        send("b", cancel)
+    assert made[-1].is_closed
+    send("b")
+    owner.close()
+    assert len(made) == 5 and made[-1].is_closed

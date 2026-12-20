@@ -91,6 +91,34 @@ class ChatGPTAuthService:
         self._model_catalogs: dict[str, dict[str, dict[str, Any]]] = {}
         self._last_error = ""
         self._closed = False
+        self._idle_response = None
+        self._response_epoch = 0
+
+    def take_response_client(self, key):
+        # A cancellation watcher owns its entire client until stream cleanup.
+        with self._state_lock:
+            idle, self._idle_response = self._idle_response, None
+            epoch = self._response_epoch
+        if idle and idle[0] != key:
+            idle[1].close()
+            idle = None
+
+        def release(client):
+            with self._state_lock:
+                if not self._closed and epoch == self._response_epoch and self._idle_response is None:
+                    self._idle_response = key, client
+                    return
+            client.close()
+
+        return idle[1] if idle else None, release
+
+    def _clear_response_client(self):
+        with self._state_lock:
+            self._response_epoch += 1
+            idle, self._idle_response = self._idle_response, None
+        if idle:
+            idle[1].close()
+
 
     def status(self) -> dict[str, Any]:
         with self._state_lock:
@@ -361,6 +389,7 @@ class ChatGPTAuthService:
         with self._state_lock:
             self._model_catalogs.pop(account_id, None)
             self._last_error = "" if confirmed else "Remote sign-out could not be confirmed."
+        self._clear_response_client()
         return {"revoked": confirmed, "localCleared": True}
 
     def cancel(self) -> None:
@@ -389,6 +418,7 @@ class ChatGPTAuthService:
         self.cancel()
         if pending is not None and pending.thread is not None and pending.thread is not threading.current_thread():
             pending.thread.join(timeout=16.0)
+        self._clear_response_client()
         if self._owns_http:
             try:
                 self._http.close()

@@ -998,7 +998,7 @@ def planner_result_read_step(inputs, step: dict[str, object]) -> dict[str, objec
         return step
     # The result reader belongs to the common read-only catalog in both
     # project profiles and exposure layers; this does not load any tool.
-    tool = tool_contracts.resolve_catalog_tool(inputs.catalog.read(EXPOSURE_LAYER_PLANNING).visible_tools, TOOL_NAME)
+    tool = tool_contracts.resolve_catalog_tool(inputs.catalog.read_for_result_hint().visible_tools, TOOL_NAME)
     if tool is None or tool.name == TOOL_NAME:
         return step
     projected = dict(step)

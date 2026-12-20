@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
+from urllib.request import getproxies
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
@@ -238,7 +240,7 @@ class ChatGPTResponsesAdapter:
         }
         mark_request_phase("worker.credentials")
         if self._client_factory is not None:
-            return self._client_factory(**kwargs)
+            return self._client_factory(**kwargs), None
         try:
             import httpx
             from openai import OpenAI
@@ -247,6 +249,17 @@ class ChatGPTResponsesAdapter:
                 "The 'openai' package is not installed. Run pip install -r requirements.txt and try again."
             ) from exc
         mark_request_phase("worker.imports")
+        release = None
+        if self._access_token_provider is None:
+            from .service import get_chatgpt_auth_service
+            settings = tuple(os.getenv(name) for name in (
+                "SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID",
+            ))
+            key = self._account_id, kwargs["api_key"], getproxies(), settings
+            client, release = get_chatgpt_auth_service().take_response_client(key)
+            mark_request_phase("worker.pool")
+            if client is not None:
+                return client, release
         ssl_context = httpx.create_ssl_context()
         mark_request_phase("worker.ssl")
         kwargs["http_client"] = httpx.Client(
@@ -254,7 +267,11 @@ class ChatGPTResponsesAdapter:
             follow_redirects=False,
             timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0),
         )
-        return OpenAI(**kwargs)
+        try:
+            return OpenAI(**kwargs), release
+        except Exception:
+            kwargs["http_client"].close()
+            raise
 
     def _stream_response(
         self,
@@ -268,7 +285,7 @@ class ChatGPTResponsesAdapter:
             raise RuntimeError("ChatGPT Responses request cancelled.")
         if self._fast_mode:
             payload = {**payload, "service_tier": "priority"}
-        client = self._client()
+        client, release = self._client()
         mark_request_phase("worker.client")
         headers = dict(self._session_headers)
         if self._turn_state is not None and self._turn_state.get("binding") == self._turn_binding:
@@ -287,6 +304,7 @@ class ChatGPTResponsesAdapter:
             activity_callback,
             error_factory=lambda message, response: ChatGPTResponseError(message, response),
             provider_label="ChatGPT Responses",
+            release_client=release,
             request_observer=activity_callback,
             response_headers_callback=self._remember_turn_state if self._turn_state is not None else None,
         )

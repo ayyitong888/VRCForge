@@ -133,3 +133,13 @@ if((string)data["commitState"]!="rolled_back" || rows.Count!=2 ||
    (float)rows[0]["actualWeight"]!=70 || (float)rows[1]["actualWeight"]!=70 ||
    rows.Any(row=>(float)row["currentWeight"]!=100))
  throw new Exception(data.ToString());""")
+
+
+def test_core_rejects_changed_approved_weight_before_first_mutation(tmp_path):
+    run_core(tmp_path, {"adjustments": [
+        {"rendererPath": "Avatar/Face", "blendshapeName": "Smile", "targetWeight": 55, "expectedWeight": 100},
+        {"rendererPath": "Avatar/Face", "blendshapeName": "Blink", "targetWeight": 70, "expectedWeight": 12}]}, """
+var result=(VRCForgeToolResult)HandleCommand(request);
+if(result.ok || Target.weight!=100 || Target.gameObject.scene.isDirty ||
+   (string)JObject.FromObject(result.payload)["commitState"]!="not_started")
+ throw new Exception("changed target was written");""")

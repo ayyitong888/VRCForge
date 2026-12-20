@@ -336,6 +336,7 @@ def stream_response(
     *,
     error_factory: Callable[[str, Any], Exception],
     provider_label: str = "Responses",
+    release_client: Callable[[Any], None] | None = None,
     request_observer: Callable[[dict[str, Any]], None] | None = None,
     response_headers_callback: Callable[[Mapping[str, str]], None] | None = None,
 ) -> Any:
@@ -614,9 +615,14 @@ def stream_response(
                 close_stream()
             except Exception:
                 pass
-        close_client()
         if watcher is not None:
             watcher.join(0.2)
+        if (release_client is not None and request_succeeded and not client_closed
+                and (watcher is None or not watcher.is_alive())
+                and (cancel_event is None or not cancel_event.is_set())):
+            release_client(client)
+        else:
+            close_client()
 
 
 def _normalized_usage(response: Any) -> dict[str, Any]:

@@ -23,7 +23,7 @@ from agent_native_handoff_blocks import (
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding
 from backend.agent.native_snapshot_ops import (
-    apply_tool_block_selection_update,
+    apply_tool_block_selection_update, serialize_tool_selections,
     build_context_append_snapshot,
     build_native_assistant_snapshot,
     build_scan_policy_snapshot,
@@ -739,13 +739,15 @@ class AgentRuntimeSessionState:
                 return candidate
             return None
 
-    def _save_native(self, session_id: str, candidate: dict[str, Any]) -> dict[str, Any]:
+    def _save_native(self, session_id: str, candidate: dict[str, Any], *, reset_tools: bool = False) -> dict[str, Any]:
         store = self._ports.native_history_store
         if store:
-            selections = (self._sessions.get(session_id) or {}).get("internalToolSelections") or {}
+            selections = {} if reset_tools else serialize_tool_selections(self._sessions.get(session_id) or {})
             if "compactionRecovery" in candidate:
                 candidate = store.archive_recoveries(session_id, candidate)
-            store.save(session_id, candidate, {k: sorted(v) if v is not None else None for k, v in selections.items()})
+            store.save(session_id, candidate, selections)
+        if reset_tools and session_id in self._sessions:
+            self._sessions[session_id].update(internalToolSelections={}, internalToolBlocks=["core"])
         self._native_conversations[session_id] = candidate
         self._native_loaded.add(session_id)
         self._dirty_native_selections.discard(session_id)
@@ -2027,7 +2029,7 @@ class AgentRuntimeSessionState:
             if recovery is not None or existing_recoveries:
                 normalized["compactionRecovery"] = merge_native_recoveries(
                     existing_recoveries, [recovery] if recovery is not None else [])
-            return copy.deepcopy(self._save_native(session_id, normalized))
+            return copy.deepcopy(self._save_native(session_id, normalized, reset_tools=True))
 
     def append_native_user(self, session_id: str, *, binding: str, message: str, human: bool = True,
                            hidden: bool = False, input_source: RuntimeInputSource | None = None,
@@ -2362,10 +2364,7 @@ class AgentRuntimeSessionState:
         with self._session_lock(str(session_id or "").strip()):
             self._load_native(session_id)
             session = self._sessions.get(str(session_id or "").strip()) or {}
-            return {
-                block: (sorted(value) if value is not None else None)
-                for block, value in (session.get("internalToolSelections") or {}).items()
-            }
+            return serialize_tool_selections(session)
 
     def unload_internal_tool_block(self, session_id: str, block: str) -> frozenset[str]:
         session_id = str(session_id or "").strip()

@@ -31,7 +31,7 @@ def test_postwrite_verification_accepts_serialized_selected_avatar() -> None:
         }
     ]
 
-    with patch.object(tuning, "export_blendshapes", return_value=_export_payload()):
+    with patch.object(tuning, "export_blendshapes", return_value=_export_payload()) as read:
         verified = tuning.verify_live_blendshape_changes(
             SimpleNamespace(),
             {
@@ -42,6 +42,7 @@ def test_postwrite_verification_accepts_serialized_selected_avatar() -> None:
             change_preview,
         )
 
+    assert read.call_args.kwargs["renderer_paths"] == ["Scene/HeroAvatar/Face"]
     assert verified[0]["verified"] is True
     assert verified[0]["actualWeight"] == 55.0
     assert verified[0]["verificationStatus"] == "verified"

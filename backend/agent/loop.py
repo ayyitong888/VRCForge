@@ -1296,6 +1296,8 @@ def run_turn_body(
             iteration_started = time.perf_counter()
             settle_started = time.perf_counter()
             clock.reset(settle_started)
+            self.runtime_planner.begin_catalog_dispatch(
+                runtime_exposure_layer, project_context_active, queued=native_turn.has_queued_calls)
             native_turn.settle(flush_steers=False, split=clock.mark)
             # Only already-dispatched siblings share this group's catalog. The
             # next owner must see fresh permissions before launching any reads.

@@ -33,6 +33,9 @@ namespace VRCForge.Editor
 
             [VRCForgeInput("Return the inventory without writing a file. FastAPI read lane only.", IsRequired = false)]
             public bool? returnPayloadOnly { get; set; } = false;
+
+            [VRCForgeInput("Exact renderer paths for read-only target inventory.", IsRequired = false)]
+            public JArray rendererPaths { get; set; }
         }
 
         [MenuItem("VRCForge/Export Blendshapes")]
@@ -50,7 +53,8 @@ namespace VRCForge.Editor
             {
                 if (parameters.returnPayloadOnly == true)
                 {
-                    var payload = BuildPayload();
+                    var payload = parameters.rendererPaths == null ? BuildPayload() :
+                        BuildInventory(new HashSet<string>(parameters.rendererPaths.Values<string>(), StringComparer.Ordinal));
                     return VRCForgeToolResult.Completed(
                         $"Read {payload.summary.blendshapeCount} blendshapes from {payload.summary.rendererCount} renderers.",
                         payload);
@@ -149,7 +153,9 @@ namespace VRCForge.Editor
             };
         }
 
-        private static ExportPayload BuildPayload()
+        private static ExportPayload BuildPayload() => BuildInventory(null);
+
+        private static ExportPayload BuildInventory(HashSet<string> targets)
         {
             var renderers = Resources.FindObjectsOfTypeAll<SkinnedMeshRenderer>();
 
@@ -177,6 +183,10 @@ namespace VRCForge.Editor
                     continue;
                 }
 
+                var path = GetTransformPath(renderer.transform);
+                if (targets != null && !targets.Contains(path))
+                    continue;
+
                 rendererCount++;
                 sceneNames.Add(renderer.gameObject.scene.name);
 
@@ -186,7 +196,7 @@ namespace VRCForge.Editor
                 var rendererExport = new RendererExport
                 {
                     rendererName = renderer.name,
-                    rendererPath = GetTransformPath(renderer.transform),
+                    rendererPath = path,
                     relativeRendererPath = GetRelativePath(avatarRoot, renderer.transform),
                     meshName = renderer.sharedMesh.name,
                     blendshapeCount = renderer.sharedMesh.blendShapeCount,
@@ -211,19 +221,22 @@ namespace VRCForge.Editor
                 avatarExport.renderers.Add(rendererExport);
             }
 
-            foreach (var pair in avatarRoots)
+            if (targets == null)
             {
-                foreach (var renderer in pair.Value.GetComponentsInChildren<Renderer>(true))
+                foreach (var pair in avatarRoots)
                 {
-                    if (!IsAuthoredSceneObject(renderer) || FindAvatarRoot(renderer.transform) != pair.Value)
-                        continue;
-                    var skin = renderer as SkinnedMeshRenderer;
-                    if (skin && skin.sharedMesh && skin.sharedMesh.blendShapeCount > 0) continue;
-                    avatarGroups[pair.Key].excludedRenderers.Add(new ExcludedRenderer
+                    foreach (var renderer in pair.Value.GetComponentsInChildren<Renderer>(true))
                     {
-                        rendererPath = GetTransformPath(renderer.transform),
-                        status = skin && skin.sharedMesh ? "no_blendshapes" : "not_exported"
-                    });
+                        if (!IsAuthoredSceneObject(renderer) || FindAvatarRoot(renderer.transform) != pair.Value)
+                            continue;
+                        var skin = renderer as SkinnedMeshRenderer;
+                        if (skin && skin.sharedMesh && skin.sharedMesh.blendShapeCount > 0) continue;
+                        avatarGroups[pair.Key].excludedRenderers.Add(new ExcludedRenderer
+                        {
+                            rendererPath = GetTransformPath(renderer.transform),
+                            status = skin && skin.sharedMesh ? "no_blendshapes" : "not_exported"
+                        });
+                    }
                 }
             }
 

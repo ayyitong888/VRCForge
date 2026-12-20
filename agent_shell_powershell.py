@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
+from typing import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from backend.desktop.agent_shell_process_supervisor import build_shell_environment
+from backend.desktop.powershell_parser import ParserWorker
 
 
 # Keep executable and inspected text in separate channels. The parser returns
 # command arguments (including nested commands) for the existing path policy.
 _PARSE = r"""
 [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$source = [Console]::In.ReadToEnd()
+$ErrorActionPreference = 'Stop'
+function ReadSyntax($source, $resolvePaths) {
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
 $constants = @{}
@@ -114,6 +114,12 @@ if ($readPipeline) {
 @{error = ($errors | Select-Object -First 1 -ExpandProperty Message)
   commands = $commands
   readPipeline = $readPipeline} | ConvertTo-Json -Depth 5 -Compress
+}
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line.Substring(1)))
+    [Console]::Out.WriteLine((ReadSyntax $text ($line[0] -eq '1')))
+    [Console]::Out.Flush()
+}
 """
 
 
@@ -124,12 +130,9 @@ class PowerShellSyntax:
     read_pipeline: bool = False
 
 
-def parse_powershell(executable: str, command: str, cwd: Path, *, resolve_paths: bool = False) -> PowerShellSyntax:
-    completed = subprocess.run(
-        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", ("$resolvePaths=$true\n" if resolve_paths else "") + _PARSE],
-        input=command, capture_output=True, encoding="utf-8", timeout=10, check=True,
-        cwd=cwd, env=build_shell_environment(dict(os.environ), {}),
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
-    document = json.loads(completed.stdout)
+def parse_powershell(executable: str, command: str, cwd: Path, *, resolve_paths: bool,
+                     worker: ParserWorker, cancelled: Callable[[], bool]) -> PowerShellSyntax:
+    if not cwd.is_dir():
+        raise NotADirectoryError(str(cwd))
+    document = json.loads(worker.request(executable, _PARSE, command, resolve_paths, cancelled))
     return PowerShellSyntax(document["commands"], document["error"] or "", bool(document["readPipeline"]))

@@ -270,3 +270,10 @@ def is_native_runtime_state_message(
     )
 
 
+
+
+def serialize_tool_selections(session: Mapping[str, Any]) -> dict[str, list[str] | None]:
+    return {
+        block: (sorted(value) if value is not None else None)
+        for block, value in (session.get("internalToolSelections") or {}).items()
+    }

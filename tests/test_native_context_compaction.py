@@ -164,7 +164,7 @@ def test_native_narrative_keeps_the_answer_with_its_preceding_acceptance_request
     assert runtime_contexts(updated, "recentUserExchange") == [exchange]
 
 
-def test_compaction_rehydrates_only_the_active_tool_selections():
+def test_compaction_drops_loaded_definitions_until_explicit_reload():
     from test_native_tool_ordering import Catalog
 
     state, planner, model, turn = fixture(Compactor(), catalog=Catalog(), limit=12000)
@@ -179,10 +179,13 @@ def test_compaction_rehydrates_only_the_active_tool_selections():
 
     request = send()
     assert turn.compaction["applied"] is True
-    [definitions] = runtime_contexts(request, "loadedToolDefinitions")
+    assert not runtime_contexts(request, "loadedToolDefinitions")
+    assert state.internal_tool_selections("s") == {}
+    assert "a_extra" not in request["messages"][-1]["content"]
+    assert not runtime_contexts(send(), "loadedToolDefinitions")
+    state.load_internal_tool_block_selected("s", "a", ["a_extra"])
+    [definitions] = runtime_contexts(send(), "loadedToolDefinitions")
     assert [definition["name"] for definition in definitions] == ["a_extra"]
-    assert state.internal_tool_selections("s") == {"a": ["a_extra"]}
-    assert runtime_contexts(send(), "loadedToolDefinitions") == [definitions]
     state.unload_internal_tool_block("s", "a")
     assert runtime_contexts(send(), "loadedToolDefinitions")[-1] == []
 

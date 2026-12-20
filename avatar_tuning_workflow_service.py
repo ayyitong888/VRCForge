@@ -938,6 +938,11 @@ class AvatarTuningPreparedService:
         repair = None
         if arguments.get("verifyInPlayMode") is True:
             repair = prepare_repair(self._ports.invoke_unity, context, adjustments)
+        else:
+            adjustments = [
+                {**row, "expectedWeight": fact["currentWeight"]}
+                for row, fact in zip(adjustments, state["evidence"]["targetFacts"], strict=True)
+            ]
         prepared = install_prepared_calls(
             arguments,
             [

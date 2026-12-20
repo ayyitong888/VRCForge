@@ -170,7 +170,7 @@ def test_preview_and_supervised_apply_report_co_active_weights_without_auto_zero
     ])
     selected = SimpleNamespace(avatar_name="HeroAvatar", avatar_path=AVATAR, scene_name="Main", renderer_count=2, blendshape_count=5)
     monkeypatch.setattr(tuning, "load_dashboard_settings", lambda req: SimpleNamespace(unity_project_path=str(tmp_path)))
-    monkeypatch.setattr(tuning.unity_results, "load_dashboard_export_payload", lambda _s, req: (export, "unit-test", bool(getattr(req, "mock_execute", False))))
+    monkeypatch.setattr(tuning.unity_results, "load_dashboard_export_payload", lambda _s, req, **kwargs: (export, "unit-test", bool(getattr(req, "mock_execute", False))))
     monkeypatch.setattr(tuning, "resolve_avatar_selection", lambda payload, avatar: selected)
     monkeypatch.setattr(tuning, "remember_loaded_avatar", lambda *args: None)
 

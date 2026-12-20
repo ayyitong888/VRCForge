@@ -90,6 +90,9 @@ namespace VRCForge.Editor
                     var key = Tuple.Create(renderer, blendshapeIndex);
                     if (!originals.ContainsKey(key))
                         originals.Add(key, renderer.GetBlendShapeWeight(blendshapeIndex));
+                    var expected = token["expectedWeight"]?.Value<float?>();
+                    if (expected.HasValue && originals[key] != expected.Value)
+                        throw new InvalidOperationException($"Blendshape '{blendshapeName}' on '{rendererPath}' changed after preview. Expected {expected.Value}, found {originals[key]}.");
                     last[key] = i;
                     planned.Add(key);
                 }

@@ -27,6 +27,7 @@ class UnityOperationRejected(RuntimeError):
 def load_dashboard_export_payload(
     settings: Settings,
     request: DashboardRequest,
+    *, renderer_paths: list[str] | None = None,
 ) -> tuple[dict[str, Any], str, bool]:
     source_mode = request.source_mode
     export_json_path: Path | None = None
@@ -50,6 +51,7 @@ def load_dashboard_export_payload(
         skip_export=skip_export,
         mvp_mode=mvp_mode,
         mock_execute=request.mock_execute,
+        renderer_paths=renderer_paths,
     )
 
 

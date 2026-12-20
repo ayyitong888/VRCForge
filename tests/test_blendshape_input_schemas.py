@@ -94,7 +94,8 @@ def test_apply_uses_the_same_target_for_canonical_and_legacy_spelling(avatar_key
 def test_preview_aliases_reach_actual_registered_handler(monkeypatch, avatar_key, item):
     from backend.host import composition as server
     requests = []
-    def load_export(settings, request):
+    def load_export(settings, request, *, renderer_paths):
+        assert renderer_paths == ["Avatar/bra"]
         requests.append(request)
         return {}, "fixture-live-export", False
     monkeypatch.setattr(tuning, "load_dashboard_settings", lambda request: None)

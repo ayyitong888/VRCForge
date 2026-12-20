@@ -300,13 +300,22 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
         raise
 
 
+def _target_renderer_paths(adjustments: list[Any]) -> list[str]:
+    return sorted({
+        path for row in adjustments if isinstance(row, dict)
+        if (path := str(row.get("rendererPath") or row.get("renderer_path") or "").strip())
+    })
+
+
 def _preview_manual_blendshapes_adapter(request: ManualBlendshapeApplyRequest) -> dict[str, Any]:
     try:
         if not request.adjustments:
             raise RuntimeError("No blendshape adjustments were provided.")
 
         settings = load_dashboard_settings(request)
-        export_payload, export_source, using_mock_execute = unity_results.load_dashboard_export_payload(settings, request)
+        export_payload, export_source, using_mock_execute = unity_results.load_dashboard_export_payload(
+            settings, request, renderer_paths=sorted({item.renderer_path for item in request.adjustments}) if request.avatar else None
+        )
         selected_avatar = resolve_avatar_selection(export_payload, request.avatar)
         remember_loaded_avatar(selected_avatar.avatar_name, selected_avatar.avatar_path)
 
@@ -857,6 +866,8 @@ def _resolve_avatar_tuning_live_context(
     export_payload, _export_source, using_mock_execute = unity_results.load_dashboard_export_payload(
         settings,
         request,
+        renderer_paths=_target_renderer_paths(arguments["adjustments"])
+        if avatar_hint and arguments.get("adjustments") else None,
     )
     selected_avatar = resolve_avatar_selection(
         export_payload,
@@ -1429,7 +1440,6 @@ def verify_live_blendshape_changes(
         return []
 
     try:
-        export_payload = export_blendshapes(settings)
         # AvatarTuningLiveContext crosses a serialization boundary before the
         # post-write verifier runs.  Accept the serialized form while keeping
         # the selected avatar path explicit; do not fall back to another
@@ -1444,6 +1454,7 @@ def verify_live_blendshape_changes(
             avatar_path = str(getattr(selected_avatar, "avatar_path", "") or "")
         if not avatar_path:
             raise ValueError("Selected avatar path is missing for live verification.")
+        export_payload = export_blendshapes(settings, renderer_paths=_target_renderer_paths(change_preview))
         live_index = build_allowed_blendshape_index(export_payload, avatar_path)
     except Exception as exc:
         emit_log("warning", "pipeline", "Failed to re-read blendshape export for verification.", {"error": str(exc)})
@@ -1595,7 +1606,9 @@ def _preview_agent_blendshape_adapter(params: dict[str, Any]) -> dict[str, Any]:
     allowed_targets: dict[tuple[str, str], dict[str, Any]] = {}
     if has_project_context:
         settings = load_dashboard_settings(request)
-        export_payload, export_source, using_mock_execute = unity_results.load_dashboard_export_payload(settings, request)
+        export_payload, export_source, using_mock_execute = unity_results.load_dashboard_export_payload(
+            settings, request, renderer_paths=_target_renderer_paths(adjustments)
+        )
         selected_avatar = resolve_avatar_selection(export_payload, request.avatar)
         allowed_targets = build_allowed_blendshape_index(export_payload, selected_avatar.avatar_path)
 

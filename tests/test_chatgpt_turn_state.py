@@ -38,7 +38,7 @@ def wire(monkeypatch, returned_headers):
                                   content="data: " + json.dumps(event) + "\n\n")
         client = OpenAI(api_key="offline", http_client=httpx.Client(transport=httpx.MockTransport(handle)))
         clients.append(client)
-        return client
+        return client, None
 
     monkeypatch.setattr(ChatGPTResponsesAdapter, "_client", create_client)
 

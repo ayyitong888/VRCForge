@@ -982,14 +982,15 @@ def provider_requires_api_key(provider: str) -> bool:
     return normalize_provider_name(provider) not in {"ollama", "vertexai"}
 
 
-def export_blendshapes(settings: Settings) -> dict[str, Any]:
+def export_blendshapes(settings: Settings, *, renderer_paths: list[str] | None = None) -> dict[str, Any]:
     core_project = str(settings.unity_project_path or "").strip()
     core_descriptor = Path(core_project) / "Library" / "VRCForge" / "mcp-core.json" if core_project else None
     if core_descriptor is not None and core_descriptor.is_file():
         result = invoke_unity_mcp(
             settings,
             settings.export_tool_name,
-            {"outputPath": "", "refreshAssets": False, "returnPayloadOnly": True},
+            {"outputPath": "", "refreshAssets": False, "returnPayloadOnly": True,
+             **({"rendererPaths": renderer_paths} if renderer_paths is not None else {})},
         )
         if isinstance(result.payload, dict) and result.payload.get("isError") is True:
             structured = result.payload.get("structuredContent")
@@ -1093,6 +1094,7 @@ def load_export_payload(
     skip_export: bool,
     mvp_mode: bool,
     mock_execute: bool,
+    renderer_paths: list[str] | None = None,
 ) -> tuple[dict[str, Any], str, bool]:
     resolved_export_json_path = export_json_path
     using_mock_execute = mock_execute or mvp_mode
@@ -1106,7 +1108,7 @@ def load_export_payload(
     if skip_export:
         return read_export_json(settings.export_path), str(settings.export_path), using_mock_execute
 
-    return export_blendshapes(settings), "unity-mcp export", using_mock_execute
+    return export_blendshapes(settings, renderer_paths=renderer_paths), "unity-mcp export", using_mock_execute
 
 
 def read_export_json(path: Path) -> dict[str, Any]:

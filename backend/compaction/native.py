@@ -4,7 +4,7 @@ import hashlib
 import json
 import time
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 from backend.common import values
 from backend.common.values import ensure_dict
 from backend.compaction import handoff as compaction_handoff
@@ -99,7 +99,7 @@ class NativeBudget:
         force: bool = False, phase: str = "mid_turn", provider_receipt: Callable[[Mapping[str, object]], None] | None = None,
         expected_snapshot: dict[str, object] | None = None,
         resume_read_projection: Callable[..., dict[str, Any]] | None = None,
-        selected_tools: Sequence[tool_contracts.PlannerTool] = (),
+        selected_tools: list[tool_contracts.PlannerTool] | None = None,
         related_context: Mapping[str, Any] | None = None,
         rejected_input_tokens: int | None = None,
         on_context_compaction: Callable[[str], None] | None = None,
@@ -219,11 +219,6 @@ class NativeBudget:
                             current_context.append(native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX
                                 + json.dumps(scope, ensure_ascii=False, separators=(",", ":"))))
                         break
-            if not child_read_only and (loaded := native_context.loaded_native_tool_definitions(selected_tools)):
-                # This state is generated from the same live catalog selection used by
-                # dispatch. A compacted load receipt cannot carry this authority.
-                current_context.append(native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
-                    {"loadedToolDefinitions": loaded}, ensure_ascii=False, separators=(",", ":"))))
             from agent_handoff_operations import (
                 native_handoff_operations,
                 native_handoff_package_selector_archive,
@@ -390,7 +385,20 @@ class NativeBudget:
                 raise ValueError("empty_summary")
             recovery = normalize_compaction_recovery(result["recovery"]) if "recovery" in result else None
             candidate_runtime_messages = native_recovery_request(
-                copy_native_request(request, {"messages": runtime_messages}), native_turn, recovery)["messages"]
+                copy_native_request(request, {"messages": [dict(runtime_messages[0]), *runtime_messages[1:]]}), native_turn, recovery)["messages"]
+            state_message = candidate_runtime_messages[0]
+            state = json.loads(state_message["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
+            unloaded = set(state.get("loadedToolBlocks", ())) - {"core"}
+            dropped = {tool.name for tool in selected_tools or () if tool.block in unloaded}
+            candidate_base = request
+            if unloaded:
+                state["loadedToolBlocks"] = ["core"]
+                state["availableToolNames"] = [name for name in state.get("availableToolNames", ()) if name not in dropped]
+                state_message["content"] = NATIVE_RUNTIME_STATE_PREFIX + json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+            if dropped and "_requestMetadata" in request:
+                registry = request["_requestMetadata"]["toolMetadata"]
+                candidate_base = copy_native_request(request, {"_requestMetadata": {
+                    **request["_requestMetadata"], "toolMetadata": {k: v for k, v in registry.items() if k not in dropped}}})
             package_archive = native_handoff_package_selector_archive(handoff_snapshot)
             narrative = result.get("handoffNarrative") is True
             if not narrative:
@@ -441,7 +449,7 @@ class NativeBudget:
                         {"recentChildFindings": recent}, ensure_ascii=False, separators=(",", ":"))))
 
             def candidate_request(text, projection):
-                return copy_native_request(request, {"messages": native_turn.handoff_messages(
+                return copy_native_request(candidate_base, {"messages": native_turn.handoff_messages(
                     projection, summary=MODEL_HANDOFF_PREFIX + text, current_context=current_context,
                     include_pending=False) + candidate_runtime_messages})
 
@@ -471,6 +479,11 @@ class NativeBudget:
                 pressure_limit=sizing_budget if pressure else None, project_root=project_root,
             )
             runtime_messages = candidate_runtime_messages
+            request = candidate_base
+            # The caller and the resume projection share this dispatch inventory.
+            # Only retire it after the replacement snapshot was saved.
+            if dropped and selected_tools is not None:
+                selected_tools[:] = [tool for tool in selected_tools if tool.name not in dropped]
             summary_digest = (hashlib.sha256(summary.encode("utf-8")).hexdigest() if summary != full_summary
                               else result.get("summaryDigest"))
             metadata.update({"applied": True, "blocked": blocked, "afterTokens": after_tokens,

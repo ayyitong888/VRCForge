@@ -102,7 +102,13 @@ def test_queued_dispatch_timing_attributes_prior_persistence_without_extra_event
     assert "settle.observe" in queued and "settle.observe" not in first
     for row in calls:
         timing = row["timing"]
-        assert timing["includedCosts"]["prepare.arguments.catalogRead"]["count"] == 1
+        reads = {key: cost["count"] for key, cost in timing["includedCosts"].items()
+                 if key.endswith(".catalogRead")}
+        if timing["queuedNativeCall"]:
+            assert sum(reads.values()) == 1
+        else:
+            # Recheck authority after the provider returns.
+            assert reads == {"plan.catalog.catalogRead": 1, "plan.decodeAction.catalogRead": 1}
         for prefix, total in (("settle.", "settleMs"), ("ready.", "readinessMs"),
                               ("plan.", "plannerMs"), ("prepare.", "prepareMs")):
             values = [ms for key, ms in timing["segmentsMs"].items() if key.startswith(prefix)]

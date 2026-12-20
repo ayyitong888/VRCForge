@@ -460,12 +460,28 @@ def app_planner_tool_registry(registry: Mapping[str, Any], catalog: PlannerCatal
     return projected
 
 
+class DispatchCatalogs(dict):
+    """Use the upcoming dispatch scope for common result-reader hints."""
+
+    def __init__(self, layer: str, project_context_active: bool, queued: bool):
+        super().__init__()
+        self.layer = layer
+        self.project_context_active = project_context_active
+        self.queued = queued
+
+
 @dataclass(frozen=True)
 class ScopedCatalog:
     source: PlannerCatalogPort
     profile: str
     allowed: frozenset[str] | None
     snapshots: dict | None = field(default=None, compare=False, repr=False)
+
+    def read_for_result_hint(self):
+        scope = self.snapshots
+        if isinstance(scope, DispatchCatalogs):
+            return self.read(scope.layer, project_context_active=scope.project_context_active, tools_only=scope.queued)
+        return self.read("planning", tools_only=True)
 
     def allows(self, name: str) -> bool:
         return self.allowed is None or name in self.allowed
@@ -475,7 +491,9 @@ class ScopedCatalog:
             return self._read(exposure_layer, project_context_active, tools_only)
         key = (self.profile, self.allowed, exposure_layer, project_context_active, tools_only)
         if key not in self.snapshots:
-            self.snapshots[key] = self._read(exposure_layer, project_context_active, tools_only)
+            full = self.snapshots.get((*key[:-1], False)) if tools_only else None
+            self.snapshots[key] = (replace(full, skills=()) if full is not None else
+                                   self._read(exposure_layer, project_context_active, tools_only))
         return self.snapshots[key]
 
     def _read(self, exposure_layer: str, project_context_active: bool, tools_only: bool):

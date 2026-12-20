@@ -30,6 +30,7 @@ from backend.common.values import (
     title_from_name,
 )
 from backend.external.config import AgentGatewayConfig
+from backend.skills.tree_changes import SkillTreeChanges, path_stat_signature
 from backend.skills.catalog import (
     LEGACY_PROJECTED_SKILL_STATE_SCHEMA,
     PROJECTED_SKILL_STATE_MAX_BYTES,
@@ -117,29 +118,22 @@ class AgentSkillRegistryPorts:
 class AgentSkillRegistryService:
     """Own builtin and user Skill registry policy and persistence."""
 
-    __slots__ = ("_ports", "_registry_cache")
+    __slots__ = ("_ports", "_registry_cache", "_tree_changes")
 
     def __init__(self, ports: AgentSkillRegistryPorts) -> None:
         self._ports = ports
+        self._tree_changes = SkillTreeChanges()
         self._registry_cache: dict[
             tuple[str, str | None],
             tuple[Any, dict[str, Any], tuple[tuple[str, bool], ...], tuple[tuple[str, bool], ...]],
         ] = {}
-
-    @staticmethod
-    def _path_stat_sig(path: Path) -> tuple[int, int, int] | None:
-        try:
-            st = os.lstat(path)
-        except OSError:
-            return None
-        return (int(st.st_mode), int(st.st_size), int(st.st_mtime_ns))
 
     @classmethod
     def _tree_stat_sig(cls, root: Path) -> Any:
         if not os.path.lexists(root):
             return None
         root_link = _path_is_link_like(root)
-        root_sig = cls._path_stat_sig(root)
+        root_sig = path_stat_signature(root)
         if root_link or not root.is_dir():
             return ("non_dir", root_link, root_sig)
         entries: list[tuple[str, Any]] = []
@@ -150,27 +144,27 @@ class AgentSkillRegistryService:
             for name in filenames:
                 p = Path(dirpath) / name
                 rel = name if rel_dir == "." else f"{rel_dir}/{name}"
-                entries.append((rel, cls._path_stat_sig(p)))
+                entries.append((rel, path_stat_signature(p)))
         return ("dir", root_sig, tuple(entries))
 
     @classmethod
-    def _user_skills_sig(cls, skills_dir: Path, *, include_support_tree: bool) -> Any:
+    def _user_skills_sig(cls, skills_dir: Path) -> Any:
         if not os.path.lexists(skills_dir):
             return ("missing",)
         root_link = _path_is_link_like(skills_dir)
-        root_sig = cls._path_stat_sig(skills_dir)
+        root_sig = path_stat_signature(skills_dir)
         if root_link or not skills_dir.is_dir():
             return ("invalid", root_link, root_sig)
         children: list[tuple[Any, ...]] = []
         for skill_dir in sorted(skills_dir.iterdir()):
             link_like = _path_is_link_like(skill_dir)
-            dir_sig = cls._path_stat_sig(skill_dir)
+            dir_sig = path_stat_signature(skill_dir)
             if link_like or not skill_dir.is_dir():
                 children.append((skill_dir.name, link_like, dir_sig))
                 continue
             skill_file = skill_dir / "SKILL.md"
             state_file = skill_dir / PROJECTED_SKILL_STATE_NAME
-            support_sig = cls._tree_stat_sig(skill_dir) if include_support_tree else None
+            support_sig = cls._tree_stat_sig(skill_dir)
             children.append((
                 skill_dir.name,
                 False,
@@ -178,10 +172,10 @@ class AgentSkillRegistryService:
                 os.path.lexists(skill_file),
                 _path_is_link_like(skill_file),
                 _path_has_link_like_parent(skill_file, skills_dir),
-                cls._path_stat_sig(skill_file),
+                path_stat_signature(skill_file),
                 os.path.lexists(state_file),
                 _path_is_link_like(state_file),
-                cls._path_stat_sig(state_file),
+                path_stat_signature(state_file),
                 support_sig,
             ))
         return ("dir", root_sig, tuple(children))
@@ -199,15 +193,17 @@ class AgentSkillRegistryService:
         bundle_dir = bundled_source_dir()
         docs_dir = bundled_docs_source_dir()
         package_store = skills_dir.parent / "skill-packages"
+        roots = (skills_dir, package_store, bundle_dir, docs_dir)
+        signature = self._tree_changes.signature(roots, lambda: (
+            self._user_skills_sig(skills_dir),
+            *(self._tree_stat_sig(path) for path in roots[1:]),
+        ))
         return (
             exposure_layer,
             support_for,
             current_os_key(),
-            str(skills_dir),
-            self._user_skills_sig(skills_dir, include_support_tree=support_for is not None),
-            (str(package_store), self._tree_stat_sig(package_store)),
-            (str(bundle_dir), self._tree_stat_sig(bundle_dir)),
-            (str(docs_dir), self._tree_stat_sig(docs_dir)),
+            roots,
+            signature,
             tuple(inputs.tools[name] for name in sorted(inputs.tools)),
             tuple(inputs.write_handlers[name] for name in sorted(inputs.write_handlers)),
             tuple((name, bool(self._ports.tool_visible(name, config))) for name in sorted(inputs.tools)),

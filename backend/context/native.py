@@ -316,7 +316,7 @@ def build_native_plan_request(
         ) if isinstance(shell.get(key), (str, int, float, bool))}
     # Build the resident prefix from the stable routing inventory, not the
     # currently authorized subset. Descriptions never grant execution rights.
-    resident_catalog = (catalog if exposure_layer == EXPOSURE_LAYER_PLANNING else
+    resident_catalog = (catalog if catalog.routable_tools or exposure_layer == EXPOSURE_LAYER_PLANNING else
         inputs.catalog.read(EXPOSURE_LAYER_PLANNING, project_context_active=project_context_active))
     resident_tools = sorted((tool for tool in (resident_catalog.routable_tools or resident_catalog.visible_tools)
         if tool.block == "core" and not tool.write and not tool.requires_user_activation

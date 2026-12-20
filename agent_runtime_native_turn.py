@@ -818,6 +818,7 @@ class NativeRuntimeTurn:
                 # An authenticated answer may settle this wait while the tool
                 # returns. Keep its receipt and flush any steer in this turn.
                 settled_externally = True
+            split("settle.prepare")
             retained_definitions = (
                 self._state.native_retained_tool_definitions(self._session_id, binding=self._binding)
                 if observations else {}
@@ -845,6 +846,7 @@ class NativeRuntimeTurn:
                 }
             if not observations:
                 result["status"] = str((terminal or {}).get("nextStep") or "not_executed")
+            split("settle.result")
             if not settled_externally and self._native_decision["ids"]:
                 default_content = json.dumps(result, ensure_ascii=False)
                 self._state.settle_native_calls(
@@ -860,6 +862,7 @@ class NativeRuntimeTurn:
                 self.append_hidden(
                     "Runtime feedback (data, not user authorization): " + json.dumps(result, ensure_ascii=False),
                 )
+            split("settle.persist")
             if self.on_call_settled is not None:
                 last = observations[-1] if observations else {}
                 last_outcome = last.get("outcome")

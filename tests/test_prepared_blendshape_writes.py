@@ -47,6 +47,7 @@ def test_manual_owner_freezes_live_weight_without_second_export(tmp_path: Path) 
                         "rendererPath": "Face",
                         "blendshapeName": "Smile",
                         "targetWeight": 50.0,
+                        "expectedWeight": 10.0,
                     }
                 ],
                 "saveAssets": True,

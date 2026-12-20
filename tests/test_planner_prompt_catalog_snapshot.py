@@ -98,8 +98,7 @@ def test_native_snapshot_reuse_preserves_fixed_prefix_tools_and_history(active, 
                                 independent_context_read(context_assembly.runtime_context_slot_texts))
         expected, _ = native_context.build_native_plan_request(reference.projection, messages, **arguments)
 
-    assert catalog.reads == ([("execution", active), ("planning", active)] if layer == "execution"
-                             else [("planning", active)])
+    assert catalog.reads == [(layer, active)]
     assert request == expected
     assert messages == original_messages and request["messages"][0] == original_messages[0]
     assert "write_asset" not in request["instructions"]

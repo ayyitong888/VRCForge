@@ -57,9 +57,9 @@ def take_request_timing() -> dict[str, float]:
 
 @contextmanager
 def ledger_scope(ledger: "ProviderRequestLedger", context: Mapping[str, Any] | None = None,
-                 request_ordinal: int | None = None):
+                 request_ordinal: int | None = None, *, preparation: DispatchClock | None = None):
     token = _ACTIVE_SCOPE.set({
-        "preparation": DispatchClock(),
+        "preparation": preparation or DispatchClock(),
         "ledger": ledger,
         "context": dict(context or {}),
         "requestOrdinal": request_ordinal,

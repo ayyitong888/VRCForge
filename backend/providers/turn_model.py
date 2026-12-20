@@ -12,8 +12,10 @@ from threading import Event, RLock, Thread
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Protocol
 
+from backend.diagnostics.dispatch_timing import DispatchClock
 from backend.providers.configuration_service import ProviderApiConfig, ProviderConfigurationService
 from backend.providers.model_catalog_service import ProviderModelCatalogService
+from backend.providers.request_context import provider_request_context
 from backend.providers.errors import (
     PlannerProviderNotConfiguredError, RuntimePlannerProviderCancelledError, RuntimePlannerProviderTimeoutError,
 )
@@ -246,6 +248,7 @@ class ProviderWorkers:
              events, append_metrics: Callable[[dict[str, Any]], object], native_request: Mapping[str, object] | None = None, _review: bool = False,
              _deadline: float | None = None,
              _usage_callback: Callable[[Mapping[str, object]], None] | None = None) -> PlannerModelResult:
+        preparation = DispatchClock()
         planner_label = " · ".join(
             part
             for part in (provider_display_name(config.provider), str(config.model or "").strip())
@@ -267,39 +270,7 @@ class ProviderWorkers:
         )
         stream_phase = "compacting_context" if request_phase == "compaction" else "waiting_for_model"
         ordinary_request = request_phase in {"native", "planner"}
-        request_context: dict[str, Any] = {
-            "sessionId": context.get("sessionId") or "",
-            "turnId": context.get("turnId") or "",
-            "clientTurnId": context.get("clientTurnId") or "",
-            "taskId": context.get("clientTurnId") or "",
-            "provider": config.provider,
-            "model": str(config.model or ""),
-            "requestOrdinal": request_index,
-            "runtimePhase": request_phase,
-        }
-        if _review:
-            request_context["phase"] = "审批"
-        elif _deadline is not None:
-            request_context["phase"] = "恢复"
-        if native_request is not None:
-            composition = native_request.get("_diagnosticComposition")
-            if isinstance(composition, Mapping):
-                request_context["nativeComposition"] = dict(composition)
-            approval_context = native_request.get("_approvalTaskContext")
-            if isinstance(approval_context, Mapping):
-                request_context["approvalTaskContext"] = dict(approval_context)
-            # Preserve only protocol/registry stage labels; the ledger helper
-            # applies its allow-list and never stores arbitrary request text.
-            for key in ("phase", "primaryPhase", "phases", "permission", "effect", "actionKind", "intent", "stage"):
-                if key in native_request:
-                    request_context[key] = native_request[key]
-            metadata = native_request.get("_requestMetadata")
-            if isinstance(metadata, Mapping):
-                for key in ("phase", "primaryPhase", "phases", "permission", "effect", "actionKind", "intent", "stage"):
-                    if key in metadata:
-                        request_context[key] = metadata[key]
-                if isinstance(metadata.get("toolMetadata"), Mapping):
-                    request_context["toolMetadata"] = metadata["toolMetadata"]
+        request_context = provider_request_context(context, config, request_index, request_phase, native_request)
 
         def publish_request_progress(*, starting: bool = False, activity: bool = False) -> None:
             if not context.get("clientTurnId"):
@@ -362,12 +333,16 @@ class ProviderWorkers:
             note_stream_activity()
             publish_request_progress(activity=True)
 
+        preparation.mark("worker.context")
         settings = self.probe.probe_settings(config)
         if native_request is not None and isinstance(native_request.get("_maxOutputTokens"), int):
             settings = replace(settings, llm_max_output_tokens=native_request["_maxOutputTokens"])
 
+        preparation.mark("worker.settings")
+
         def run_provider_request() -> None:
             try:
+                preparation.mark("worker.admission")
                 if _review:
                     review_config = self._review_config(config) if self._review_config is not None else config
                     with ledger_scope(request_ledger, {**request_context, "model": review_config.model}, request_index):
@@ -386,10 +361,12 @@ class ProviderWorkers:
                     "native_messages": [{"role": "system", "content": prompt}, *native_request["messages"]],
                     "native_tools": native_request["tools"],
                 }
-                with ledger_scope(request_ledger, request_context, request_index):
+                with ledger_scope(request_ledger, request_context, request_index, preparation=preparation):
                     # Format corrections can start another request in the
                     # same visible phase and gateway iteration.
+                    preparation.mark("worker.options")
                     publish_request_progress(starting=True)
+                    preparation.mark("worker.progress")
                     owner.response = model_sdk.request_llm_plan_with_metadata(
                         settings,
                         prompt,
