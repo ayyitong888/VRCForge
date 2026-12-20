@@ -47,6 +47,51 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void CaptureRendersChangedBlendShapeBeforeTheNextEditorFrame()
+        {
+            var camera = new GameObject("Capture").AddComponent<Camera>();
+            camera.enabled = false;
+            camera.orthographic = true;
+            camera.orthographicSize = 1;
+            camera.transform.position = Vector3.back * 3;
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.black;
+            var skin = new GameObject("Subject").AddComponent<SkinnedMeshRenderer>();
+            var mesh = new Mesh();
+            var material = new Material(Shader.Find("Unlit/Color"));
+            var path = Path.GetTempFileName();
+            try
+            {
+                mesh.vertices = new[] { Vector3.left, Vector3.up, Vector3.right };
+                mesh.triangles = new[] { 0, 1, 2 };
+                mesh.AddBlendShapeFrame("Shrink", 100,
+                    new[] { Vector3.right, Vector3.zero, Vector3.left }, null, null);
+                skin.sharedMesh = mesh;
+                skin.sharedMaterial = material;
+                var capture = typeof(SceneViewCaptureTool).GetMethod("CaptureCameraToPng",
+                    BindingFlags.Static | BindingFlags.NonPublic);
+                byte[] Render(float weight)
+                {
+                    skin.SetBlendShapeWeight(0, weight);
+                    capture.Invoke(null, new object[] { camera, path, 128, 128 });
+                    Assert.IsFalse(skin.forceMatrixRecalculationPerRender);
+                    return File.ReadAllBytes(path);
+                }
+
+                var original = Render(0);
+                CollectionAssert.AreNotEqual(original, Render(100));
+                CollectionAssert.AreEqual(original, Render(0));
+                CollectionAssert.AreEqual(original, Render(0));
+            }
+            finally
+            {
+                Object.DestroyImmediate(mesh);
+                Object.DestroyImmediate(material);
+                File.Delete(path);
+            }
+        }
+
+        [Test]
         public void HiddenAlternativesDoNotWidenTheAvatarFrame()
         {
             var avatar = GameObject.CreatePrimitive(PrimitiveType.Capsule);

@@ -1221,6 +1221,23 @@ namespace VRCForge.Editor
             var previousTarget = camera.targetTexture;
             var previousActive = RenderTexture.active;
 
+            // Camera.Render may reuse the last player-loop skinning even when BakeMesh
+            // reports the new pose. Include hidden proxies selected by preview callbacks.
+            var changed = new List<SkinnedMeshRenderer>();
+            void RefreshSkinning(Camera rendering)
+            {
+                if (rendering != camera) return;
+                foreach (var skin in Resources.FindObjectsOfTypeAll<SkinnedMeshRenderer>())
+                {
+                    if (!skin.gameObject.scene.IsValid() || !skin.gameObject.activeInHierarchy ||
+                        !skin.enabled || skin.forceRenderingOff || skin.forceMatrixRecalculationPerRender ||
+                        (camera.cullingMask & (1 << skin.gameObject.layer)) == 0) continue;
+                    changed.Add(skin);
+                    skin.forceMatrixRecalculationPerRender = true;
+                }
+            }
+
+            Camera.onPreCull += RefreshSkinning;
             try
             {
                 camera.targetTexture = renderTexture;
@@ -1232,6 +1249,9 @@ namespace VRCForge.Editor
             }
             finally
             {
+                Camera.onPreCull -= RefreshSkinning;
+                foreach (var skin in changed)
+                    if (skin != null) skin.forceMatrixRecalculationPerRender = false;
                 camera.targetTexture = previousTarget;
                 RenderTexture.active = previousActive;
                 UnityEngine.Object.DestroyImmediate(renderTexture);
