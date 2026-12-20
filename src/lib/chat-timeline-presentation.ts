@@ -449,7 +449,16 @@ export function projectRuntimeResponseForDisplay(
     };
   }
   // Typed terminal states are display metadata. They never rewrite dialogue.
-  const { hardError } = response.plan;
+  const { hardError, businessStatus: status } = response.plan;
+  if (status?.code === "native_incomplete_reply_limit") {
+    // Older receipts stored private retry guidance in message. Keep it out of diagnostics and copy, too.
+    const { code, blockerReason } = status;
+    const message = translate(blockerReason === "unresolved_write" ? "chat.runtimeTerminal.incompleteWrite"
+      : blockerReason === "missing_acceptance_receipt" ? "chat.runtimeTerminal.incompleteAcceptance"
+      : blockerReason === "visual_review_pending" ? "chat.runtimeTerminal.incompleteReview"
+      : "chat.runtimeTerminal.incompleteReplyLimit");
+    response = { ...response, plan: { ...response.plan, businessStatus: { code, blockerReason, message } } };
+  }
   // The owning process renders this wait state and retires it when parent work resumes.
   const businessStatus = response.plan.businessStatus?.code === "sub_agent_pending" ? undefined : response.plan.businessStatus;
   const missingFinalAnswer = businessStatus?.code === "native_final_answer_missing";

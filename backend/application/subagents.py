@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from backend.common.paths import authorized_path
 from backend.common.values import ensure_dict
 from dashboard_api_models import SubAgentCreateRequest, SubAgentHandoffAckRequest, SubAgentMergeRequest
 from general_agent_tools import extract_explicit_local_roots
@@ -43,15 +44,22 @@ def recover_blocked_worker(read_events: Callable, list_approvals: Callable,
             "hardError": {"code": code, "message": (failure or {}).get("message") or code}}}
 
 
-def _package_input_error(role: str, params: dict[str, Any]) -> str:
+def _package_input_error(
+    role: str, params: dict[str, Any], read_roots: tuple[str, ...] | None = None,
+) -> str:
     if role not in {"outfit_package_inspection", "outfit_import_plan_review"}:
         return ""
     path = params.get("packagePath")
     if role == "outfit_package_inspection" and not path:
         path = params.get("package_path")
-    if isinstance(path, str) and path.strip():
-        return ""
-    return f"{role} requires params.packagePath. Pass one package or folder per call. No worker was started."
+    if not isinstance(path, str) or not path.strip():
+        return f"{role} requires params.packagePath. Pass one package or folder per call. No worker was started."
+    if read_roots is not None:
+        try:
+            authorized_path(path.strip(), read_roots)
+        except (OSError, ValueError) as exc:
+            return f"{role} params.packagePath: {exc} No worker was started."
+    return ""
 
 
 def create_task(tasks: SubAgentCollaborationService, request: SubAgentCreateRequest) -> dict[str, Any]:
@@ -134,7 +142,7 @@ class SubAgentActions:
             if key in arguments:
                 worker_params[key] = arguments[key]
         role = str(arguments.get("role") or "").strip()
-        if error := _package_input_error(role, worker_params):
+        if error := _package_input_error(role, worker_params, read_roots):
             return {"ok": False, "status": "not_executed", "error": error, "mutationStarted": False}
         worker_params["_taskSeed"] = task_seed
         created = self.tasks.create_task(

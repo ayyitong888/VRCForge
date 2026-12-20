@@ -263,10 +263,10 @@ def conflicting_write_receipts(plan: Mapping[str, Any], assessment: Mapping[str,
 def native_incomplete_reply_reason(
     plan: Mapping[str, Any], assessment: Mapping[str, Any],
     *, active_todo, native_binding, child_read_only, task_loop,
-    native_incomplete_reply_continuations, native_incomplete_reply_limit, conflicting_writes=(),
+    conflicting_writes=(),
     missing_goal_receipt=False, visual_feedback=(),
 ) -> str:
-    """Return a bounded continuation reason for a premature native final."""
+    """Return the outstanding requirement for a premature native final."""
     if not native_binding or plan.get("outputTruncation"):
         return ""
     if any(plan.get(key) for key in ("shellNeeded", "writeNeeded", "skillNeeded")):
@@ -293,8 +293,7 @@ def native_incomplete_reply_reason(
     task_status = str(task_snapshot.get("status") or "").strip().casefold()
     missing_check = missing_goal_receipt or any(_missing_todo_receipt(item) for item in active_todo or ())
     if conflicting_writes:
-        return ("native_incomplete_reply_limit" if native_incomplete_reply_continuations >= native_incomplete_reply_limit
-                else "unresolved_write")
+        return "unresolved_write"
     if reason == "unresolved_write":
         if not missing_check:
             return ""
@@ -319,6 +318,4 @@ def native_incomplete_reply_reason(
         # still cover explicitly required actions, even after unrelated work.
         if explicit_incomplete or not task_loop.has_unmet_requirements():
             return ""
-    if native_incomplete_reply_continuations >= native_incomplete_reply_limit:
-        return "native_incomplete_reply_limit"
-    return "completion_claim_false" if explicit_incomplete else "missing_acceptance_receipt"
+    return "visual_review_pending" if explicit_incomplete and not missing_check else "missing_acceptance_receipt"

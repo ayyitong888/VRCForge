@@ -11,6 +11,21 @@ using VRCForge.Core.MCP;
 
 namespace VRCForge.Editor
 {
+    internal static class SceneWritePreflight
+    {
+        internal static VRCForgeToolResult CheckEditMode()
+        {
+            var playing = EditorApplication.isPlaying;
+            var playingOrPending = EditorApplication.isPlayingOrWillChangePlaymode;
+            if (!playing && !playingOrPending) return null;
+
+            return VRCForgeToolResult.RejectedBeforeMutation("edit_mode_required",
+                "This scene write requires stable Edit Mode. Unity is playing or changing Play Mode. Nothing was changed.",
+                "unity_editor_state", "play_mode_precondition",
+                details: new { isPlaying = playing, isPlayingOrWillChangePlaymode = playingOrPending });
+        }
+    }
+
     [VRCForgeCommand(
         toolId: "vrc_select_scene_object",
         Access = VRCForgeCommandAccess.RequiresApproval,

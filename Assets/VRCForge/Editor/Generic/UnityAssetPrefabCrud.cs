@@ -1199,6 +1199,8 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
+                var blocked = SceneWritePreflight.CheckEditMode();
+                if (blocked != null) return blocked;
                 beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(scene, "prefab target scene");
                 transformSnapshot = TransformPreservationSnapshot.Capture(
                     TransformPreservationSnapshot.FindHumanoidOwner(parent != null ? parent.transform : null));

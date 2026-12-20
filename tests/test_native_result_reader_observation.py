@@ -182,3 +182,17 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup, monkeypa
         notice = json.loads(reminders[0]["content"])["observations"][0]
         assert '"hasMore":true' in notice["observation"]
         assert '"offset":15' in notice["observation"]
+
+
+def test_required_page_remains_available_after_verified_write():
+    loop = AgentTaskLoop("Read all pages and save the selection")
+    args = {"resultRef": "result_" + "a" * 32, "jsonPointer": "/controls"}
+    loop.require_action(kind="skill", tool="vrcforge_read_tool_result", arguments=args)
+    page = loop.record_action(
+        kind="skill", tool="vrcforge_read_tool_result", arguments=args,
+        raw_result={"ok": True, "hasMore": True, "nextOffset": 20},
+        outcome={"status": "truncated", "hasMore": True, "nextOffset": 20},
+    )
+    loop.record_action(kind="write", tool="fixture_write", arguments={}, raw_result={"ok": True},
+                       outcome={"status": "done", "verification": {"state": "passed"}})
+    assert loop.unfinished_pagination_info(settled=True)["actionId"] == page["actionId"]

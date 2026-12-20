@@ -29,7 +29,7 @@
 - **手臂和腿**：分左右检查上臂、前臂、大腿和小腿。身体部位是否存在，以当前求值网格的有效表面、塌缩和缺面为准；`activeSelf`、Renderer 启用或层级里有对象只能定位。用 `vrcforge_inspect_skinned_mesh_deformation` 的 `clothingRendererPaths` 传当前套装已核实的衣物，核对衣物实际覆盖的曲面及对应肢段蒙皮权重。饰品、邻接肢段的权重和挂在同一骨骼上的对象都不能证明覆盖。短袖或开衩只遮住部分时，露出的部分仍须完整。证据不足处记为未判定。
 - **缩体与删面**：实际被衣物遮住的区域保留作者既有缩体。露出的皮肤因缩体塌缩或删面出现缺口时，定位受影响表面和实际生效的驱动。多个部位共用一个驱动时，先查它对各部位及其他套装的作用，再在批准范围内调整。构建期永久删面只有在所有可达套装（含原装）都实测遮住受影响表面时才可保留；衣物开关或权重归零无法复原永久删除的面。改完按同姿势读回拓扑、塌缩和切回后的外观。
 - **胸部**：从作者默认动画找候选映射，用实际几何和同姿势试穿核对素体与启用衣物的键值和共存效果。用试穿确认的值落到每套状态，已验证可共存的键可以叠加。证据不足的映射或权重标为未知。
-- **疑似穿模**：看到身体穿出衣料先按穿模处理。在同姿势下查看正面和侧面近景，核对衣料边界和身体、衣物的求值网格交叠。实际确认为开口时再归为设计。
+- **疑似穿模**：看到身体穿出衣料先按穿模处理。先看该套问题部位的衣料边界，必要时在同姿势下补近景或侧视，核对身体、衣物的求值网格交叠。实际确认为开口时再归为设计。
 - **脚跟与足部**：在同姿势和同一参考面核对脚跟、前掌、鞋底，确认脚在鞋内，无明显穿出鞋面、穿地或悬空。保留无法判定的点。
 - **轻微版型穿出**：核心部位已实测通过、穿出只发生在局部版型、现有调节项已试且无合适设置时，保留位置、实测程度和无法判定范围，作为提示汇报，不阻断核心验收。明确要求该部位无穿出的任务仍按该要求验收。禁止为了消除这类穿出克隆或重做作者衣物网格。
 
@@ -65,7 +65,7 @@
 3. 区分试调前的现场值和各状态要恢复的基线。例如，[工作流的合成示例 `fitExample`](../workflows/wardrobe-authoring.json) 中残留值为 80；试穿确认 A 应为 65，B 自己的有效读回为 25，原装基线为 10。撤销这次临时试调可恢复 80；完成换装后分别切回 A、B、原装，则应读回 65、25、10。在各套 TODO 的 `observed` 写清受影响的 Renderer/属性、该状态的目标值及其依据（原配置读回、试穿或用户确认的回执）。`lastAttempt` 记本次起点、试值与效果。依据不足的状态写入 `remaining`，保留原配置。示例中的路径、控制名、数值和组件身份仅供说明。
 4. 对动画拥有的属性，从实际 state/motion 定位现有 clip。用 `vrcforge_scan_animation_bindings` 查 `bindingView="index"`，再按目标 `clipPaths` 与精确 `bindingSelectors` 取 `details`。动画写入的 `bindingPath` 相对 Animator 根，例如扫描到的 `Avatar/Body` 在根 `Avatar` 下写作 `Body`。沿现有预览和审批用 `vrcforge_write_animation_curve` 写 `UnityEngine.SkinnedMeshRenderer` 的 `blendShape.<实际键名>`。每个现有 clip 收到自己的值，保留其他显隐与无关属性。新 clip 先用现有单 clip 或衣柜创建入口建立，再纳入多 clip 请求。每个 `clips[]` 条目二选一：用内联 `curves` 保留该套差异，或用 `curveSet` 引用整组绑定、常量或关键帧都一致的曲线。替换实读且需要调整的既有曲线时才传 `overwriteExisting=true`。示例中 A/B 的另一个属性 `CuffClearance` 同为 40，可共享该片段；三套的 `SleeveFit` 仍分别写入。
 5. 对 MA 拥有的目标属性，修改实际驱动它的既有配置。示例 `updateSync` 对已定位的 Blendshape Sync 用 `action="update"`、实读的 `componentIndex` 和 `expectedComponentGlobalObjectId`，用现有预览与审批提交完整 `fields.Bindings`，保留已有的无关绑定。读回 `ReferenceMesh.referencePath`、`Blendshape`、`LocalBlendshape`，核对源权重与目标效果；同步目标沿组件取得效果，避免再向相同目标写一份曲线。`saveScene=false` 的配置仍在内存里，按既有审批完成所需的持久化，并以实际回执记录。
-6. 读回已写的绑定、关键值或组件字段，再按授权实际切换相关状态（如 A → B → 原装 → A），复看原问题。整套外观用同构图全身图；遮挡位置使用[局部凭据](#occluded_body_verification)。分别交代编辑态试调、持久配置、运行切换与视觉结果。更新同一 TODO 的 `investigation`，用 `lastAttempt` 保留动作回执、`deliveryRefs` 指向真实 clip 或组件，并记录剩余问题。
+6. 读回已写的绑定、关键值或组件字段，再按授权实际切换相关状态（如 A → B → 原装 → A），复看原问题。用同构图全身图确认整套切换，再把每处问题与改后该套对应部位的清晰画面配对。先看画面中实际穿的是哪套、能否看清接触面；其他套装、改前画面或别处的近景不能代替。遮挡位置使用[局部凭据](#occluded_body_verification)。看见额外衣层时按[叠穿排查](#原模服装叠穿与切换)核对是否为原模内衣，不能凭服装名称推断需要保留。LOD 推测、参数切换、写入或保存成功都不能证明穿模已消失。分别交代编辑态试调、持久配置、运行切换与视觉结果。更新同一 TODO 的 `investigation`，用 `lastAttempt` 保留动作回执、`deliveryRefs` 指向真实 clip 或组件，并记录剩余问题。
 
 ## 5. 写入、解包与作者物理组件
 - **实例化与解包**：用 `vrcforge_preview_add_outfit` / `vrcforge_add_outfit` 放置时传 `manageWardrobe=false`、`setupOutfit=false`、`unpackPrefab=false`。对象为场景 Prefab instance 时，先调只读 `vrcforge_preview_unpack_prefab`（`mode=completely`）核对 `gameObjectPath`、`unpackMode`、`globalObjectId`、`prefabGuid`、`dependencyHash` 与 `scenePath`，一致后再走审批和 checkpoint 调 `vrcforge_unpack_prefab`（不传 `preview=true`），重绑定身份并持久读回后再 Setup Outfit。素材包与源 prefab 资产保持完整。

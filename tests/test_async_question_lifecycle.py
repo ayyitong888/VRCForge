@@ -1009,4 +1009,6 @@ def test_deferring_one_review_finishes_independent_work_before_pausing(tmp_path,
     else:
         assert len(model.requests) == (4 if remaining == "partial_write" else 5)
         correction, = [m for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "report"]
-        assert ("exec-import" if remaining == "partial_write" else "completion_claim_false") in correction["content"]
+        expected = {"partial_write": "exec-import", "independent_todo": "missing_acceptance_receipt",
+                    "other_review": "visual_review_pending"}
+        assert expected[remaining] in correction["content"]

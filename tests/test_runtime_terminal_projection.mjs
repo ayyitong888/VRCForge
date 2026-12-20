@@ -195,6 +195,20 @@ assert.equal(unknown.plan.reply, rawAssistantText);
 
 for (const locale of ["en-US", "ja-JP", "zh-CN", "zh-TW"]) {
   const messages = JSON.parse(await readFile(resolve(import.meta.dirname, "..", "src", "locales", `${locale}.json`), "utf8"));
+  for (const [blockerReason, key] of [
+    [undefined, "incompleteReplyLimit"], ["unresolved_write", "incompleteWrite"],
+    ["missing_acceptance_receipt", "incompleteAcceptance"], ["visual_review_pending", "incompleteReview"],
+  ]) {
+    const businessStatus = { code: "native_incomplete_reply_limit", blockerReason, message: "private model guidance" };
+    const plan = { businessStatus, reply: legacyModelText, nextStep: "paused" };
+    const display = projectRuntimeResponseForDisplay({ plan, timeline: response.timeline },
+      path => path.split(".").reduce((value, part) => value?.[part], messages));
+    assert.ok(display.terminalNotice.text);
+    assert.equal(display.terminalNotice.text, messages.chat.runtimeTerminal[key]);
+    assert.equal(JSON.stringify(display).includes(businessStatus.message), false);
+    assert.equal(display.plan.reply, legacyModelText);
+    assert.equal(display.timeline, response.timeline);
+  }
   assert.equal(typeof messages.chat.runtimeTerminal.noProgressMessage, "string",
     `${locale} must localize the no-progress terminal message`);
   assert.equal(typeof messages.chat.runtimeTerminal.noProgressStatus, "string",

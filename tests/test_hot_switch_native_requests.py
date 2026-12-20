@@ -227,13 +227,14 @@ def test_three_physical_requests_switch_protocols_between_two_tool_receipts(tmp_
 def test_handoff_keeps_user_and_signed_output_separate_from_compacted_text(provider):
     from backend.agent.contracts import PlannerTurnMetadata
     from context_compaction import MODEL_HANDOFF_PREFIX
+    from tests.test_deepseek_native_transport import REASONING, MESSAGE
 
     metadata = PlannerTurnMetadata(provider=provider, provider_route="dest", thinking_level="high")
     history = [{"role": "user", "content": "Continue"},
                {"role": "assistant", "content": MODEL_HANDOFF_PREFIX + "Prior work"},
                {"role": "assistant", "content": "Earlier reply"},
-               {"role": "assistant", "providerRoute": "dest", "content": "New result",
-                "responses_output": [{"type": "message", "role": "assistant"}]}]
+               {"role": "assistant", "providerRoute": "dest", "content": "done",
+                "responses_output": [REASONING, MESSAGE]}]
     projected = context_instructions.project_provider_history(metadata, history)
     assert [row["role"] for row in projected] == ["user", "system", "system", "assistant"]
     assert projected[0] == history[0] and projected[-1]["responses_output"] == history[-1]["responses_output"]
@@ -261,3 +262,27 @@ def test_handoff_keeps_user_and_signed_output_separate_from_compacted_text(provi
     assert "Continue" in json.dumps(wire)
     if provider not in {"anthropic", "gemini", "vertexai"}:
         assert "Earlier reply" in json.dumps(wire) and "Prior work" in json.dumps(wire)
+
+@pytest.mark.parametrize("provider,level,signed", [
+    ("deepseek", "low", False), ("deepseek", "low", True),
+    ("deepseek", "none", False), ("openai", "low", False),
+])
+def test_plain_reply_before_runtime_notice_keeps_text_without_inventing_reasoning(provider, level, signed):
+    from backend.agent.contracts import PlannerTurnMetadata
+    from tests.test_deepseek_native_transport import MESSAGE, REASONING
+
+    metadata = PlannerTurnMetadata(provider=provider, provider_route="dest", thinking_level=level)
+    output = [REASONING, MESSAGE] if signed else [MESSAGE]
+    history = [{"role": "assistant", "providerRoute": "dest", "content": "done", "tool_calls": [],
+                "responses_output": output}, {"role": "system", "content": "Runtime notice"}]
+    projected = context_instructions.project_provider_history(metadata, history)
+    wire = build_responses_input(projected, namespace=None, require_encrypted_reasoning=False, system_role="system")
+    assert wire[-1] == history[-1]
+    if provider == "deepseek" and level != "none" and not signed:
+        quoted, _ = wire
+        assert quoted["role"] == "system"
+        assert json.loads(quoted["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX)) == {
+            "source": "runtime", "priorAssistantText": "done",
+        }
+    else:
+        assert wire[:-1] == output

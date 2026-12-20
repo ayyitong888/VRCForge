@@ -44,7 +44,7 @@ from os.path import normcase, normpath
 from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
-from backend.agent.write_receipts import mapping_views as _mapping_views, observe_write
+from backend.agent.write_receipts import mapping_views as _mapping_views, observe_write, restored_failure
 from backend.agent import import_receipts, menu_receipts, scene_save_receipts
 from backend.agent.shell_receipts import observe_process, pending_shell_approvals, shell_not_executed
 from backend.skills.scope import tool_block_reason
@@ -490,6 +490,7 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         "mutationStarted",
         "mutationMayHaveStarted",
         "temporaryCleanupRequired",
+        "operationState", "restored", "cleanupVerified", "cleanupRequired", "commitStateKnown",
         "triggered",
         "dispatchState",
         "resultVerification",
@@ -1225,6 +1226,8 @@ def approval_completion(
     if not isinstance(context, Mapping) or context.get("schema") != TASK_APPROVAL_CONTEXT_SCHEMA:
         return None
     tool = _bounded_text(context.get("tool"), 160)
+    if context.get("kind") == "write":
+        outcome = restored_failure(outcome, raw_result) or outcome
     verified = apply_declared_verification(
         tool,
         raw_result,
@@ -2155,6 +2158,8 @@ class AgentTaskLoop:
             ),
             "",
         )
+        if kind == "write":
+            outcome = restored_failure(outcome, raw_result) or outcome
         effective = apply_declared_verification(
             tool,
             raw_result,
@@ -2881,9 +2886,10 @@ class AgentTaskLoop:
                                 if (count := AgentTaskLoop._remaining_pagination_pages(source)) is not None), None)
         return cursor, remaining_pages
 
-    def unfinished_pagination_info(self) -> dict[str, Any] | None:
+    def unfinished_pagination_info(self, *, settled: bool = False) -> dict[str, Any] | None:
         """Return unread pagination info for the newest uncontinued read action, if any."""
         closed_sources = []
+        settled_write = False
         for action in reversed(list(self._actions.values())):
             tool_name = str(action.get("tool") or "")
             if action.get("continuedBy"):
@@ -2895,6 +2901,11 @@ class AgentTaskLoop:
             inner_result = self._pagination_receipts.get(action["actionId"], {})
             if isinstance(outcome.get("readback"), Mapping) and not inner_result:
                 inner_result = outcome
+            # A verified write closes the investigation phase for optional reads.
+            # Explicit read requirements and the page receipts themselves survive.
+            if (settled and action.get("kind") == "write" and self._action_completion_confirmed(action)
+                    and (outcome.get("verification") or {}).get("state") == "passed"):
+                settled_write = True
             # Ignore in-progress async job polls; this only checks paged reads.
             if status == "running" or action.get("runtimeStatus") == "polling":
                 continue
@@ -2911,6 +2922,9 @@ class AgentTaskLoop:
                     closed_sources.append(source)
                 continue
             if source in closed_sources:
+                continue
+            if settled_write and not any(self._requirement_matched(req, actions=(action,))
+                                         for req in self._requirements.values()):
                 continue
             cursor, remaining_pages = info
             next_req = next(

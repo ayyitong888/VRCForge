@@ -1022,6 +1022,10 @@
       "providerRequestFailedStatus": "Couldn’t process the message",
       "providerRequestFailedMessage": "Try a shorter message or choose a different model below the chat.",
       "providerUnexpectedHtml": "The provider returned an HTML page instead of a model response.",
+      "incompleteReplyLimit": "Paused after several attempts to confirm completion. Send a message to continue.",
+      "incompleteWrite": "Paused because a write is still unverified. Check the current state before retrying.",
+      "incompleteAcceptance": "Paused because required checks are missing results. Send a message to continue verification.",
+      "incompleteReview": "Paused with preview feedback still open. Send a message to continue addressing it.",
       "missingFinalAnswerNotice": "The reply ended early. You can send a message to continue.",
       "checkpointRestoreFailedMessage": "Check your project and backup before trying to restore again.",
       "checkpointRestoreFailedStatus": "Couldn’t restore the project"

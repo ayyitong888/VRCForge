@@ -1381,6 +1381,14 @@ def test_native_incomplete_reply_cap_stays_explicitly_incomplete(tmp_path):
     assert result["plan"]["task"]["status"] == "paused"
     assert result["plan"]["completionClaim"] == {"satisfied": False}
     assert result["plan"]["completionGate"]["reason"] == "native_incomplete_reply_limit"
+    from agent_runtime_event_projection import project_runtime_turn_event
+    from chat_display_projection import project_response
+    event = project_runtime_turn_event({**result, "continuationSource": "foreground_completed"})
+    for output in (result, event, project_response(result)):
+        assert output["plan"]["businessStatus"] == {
+            "code": "native_incomplete_reply_limit", "blockerReason": "missing_acceptance_receipt",
+        }
+
 
 
 @pytest.mark.parametrize("blocked", ["failed", "pending", "unverified", "missing_requirement"])

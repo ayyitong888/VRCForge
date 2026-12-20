@@ -1020,6 +1020,10 @@
       "providerRequestFailedStatus": "訊息處理失敗",
       "providerRequestFailedMessage": "可以簡化訊息或在聊天底部換一個模型，再傳一次。",
       "providerUnexpectedHtml": "模型服務傳回了 HTML 網頁，未收到模型回覆。",
+      "incompleteReplyLimit": "多次嘗試後仍無法確認任務完成，已暫停。可以傳訊息繼續。",
+      "incompleteWrite": "有寫入操作的結果尚未確認，已暫停。請先核對實際狀態，再決定是否重試。",
+      "incompleteAcceptance": "缺少必要的驗收結果，已暫停。可以傳訊息讓助手繼續核驗。",
+      "incompleteReview": "還有預覽意見未處理，已暫停。可以傳訊息讓助手繼續處理。",
       "missingFinalAnswerNotice": "沒有收到完整答覆。可以傳訊息繼續。",
       "checkpointRestoreFailedMessage": "請檢查目前的專案和備份，再決定是否重新還原。",
       "checkpointRestoreFailedStatus": "無法還原"

@@ -708,6 +708,7 @@ export type UserActionSummary = {
 };
 
 export type RuntimeBusinessStatus = {
+  blockerReason?: "unresolved_write" | "missing_acceptance_receipt" | "visual_review_pending";
   code: string;
   message?: string;
   detail?: RuntimeProviderDetail;

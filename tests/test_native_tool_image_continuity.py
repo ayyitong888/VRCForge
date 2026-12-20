@@ -135,7 +135,7 @@ def test_screenshot_and_sibling_read_finish_before_media(image_sources, system_r
 
 
 def test_parallel_screenshot_keeps_sibling_receipts_contiguous_across_protocols_and_quoting(image_sources):
-    from agent_runtime_session_state import quote_tool_history_without_reasoning
+    from backend.context.instructions import quote_tool_history_without_reasoning
     from test_provider_protocol_clients import _native_chat_settings
     from vrchat_blendshape_agent import (
         _native_messages_to_anthropic,

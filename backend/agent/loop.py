@@ -1,7 +1,7 @@
 """Drive model planning, tools and turn events."""
 from __future__ import annotations
 
-from backend.agent import settlement, tool_actions, play_rounds
+from backend.agent import settlement, tool_actions, play_rounds, write_receipts
 from backend.agent.action_policy import (
     TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason, waiting_for_deferred_review,
 )
@@ -121,8 +121,10 @@ _PENDING_CHILD_DELIVERY = frozenset({"pending", "dispatching"})
 
 
 def _restored_actions(actions, session_id, get_task, runs):
-    """Reconcile stopped, cancelled, or settled children still marked running."""
+    """Reconcile historical write and child receipts against their owners."""
     for action in actions or ():
+        if isinstance(action, Mapping) and action.get("kind") == "write" and action.get("status") in ("partial", "rolled_back"):
+            action = write_receipts.restore_write_action(action, session_id, runs)
         if isinstance(action, Mapping) and action.get("status") == "running" and action.get("tool") in SUB_AGENT_TASK_TOOLS:
             outcome = ensure_dict(action.get("outcome"))
             refs = ensure_dict(outcome.get("references"))
@@ -1722,8 +1724,6 @@ def run_turn_body(
             incomplete_reply_reason = native_incomplete_reply_reason(
                 plan, terminal_assessment,
                 native_binding=native_binding, child_read_only=child_read_only, task_loop=task_loop,
-                native_incomplete_reply_continuations=native_incomplete_reply_continuations,
-                native_incomplete_reply_limit=native_incomplete_reply_limit,
                 active_todo=planner_observe.get("activeTodo"),
                 missing_goal_receipt=any(check["goalId"] == acceptance_goal_id for check in
                                          planner_observe.get("outstandingGoalChecks", {}).get("items", ())),
@@ -1847,7 +1847,11 @@ def run_turn_body(
                     continue
                 last_plan = assess_task_terminal(plan)
                 break
-            pagination_info = task_loop.unfinished_pagination_info() if final_candidate else None
+            pagination_info = task_loop.unfinished_pagination_info(settled=(
+                terminal_assessment.get("nextStep") == "done" and not completion_gate
+                and not incomplete_reply_reason and not delegated_wait and not plan.get("todoCompletionAdvisory")
+                and ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")).get("satisfied") is not False
+            )) if final_candidate else None
             pagination_key = str((pagination_info or {}).get("actionId") or "")
             pagination_terminal_exception = (
                 completion_gate.get("status") in {"failed", "unknown", "needs_user_action"}
@@ -1870,7 +1874,9 @@ def run_turn_body(
                 or (terminal_assessment.get("nextStep") == "done"
                     and ensure_dict(terminal_assessment.get("task")).get("status") == "failed")
             )
-            exhausted_incomplete = incomplete_reply_reason == "native_incomplete_reply_limit"
+            exhausted_incomplete = bool(incomplete_reply_reason) and (
+                native_incomplete_reply_continuations >= native_incomplete_reply_limit
+            )
             if not delegated_wait and not needs_pagination_reminder and (not incomplete_reply_reason or exhausted_incomplete and
                     ensure_dict(plan.get("completionClaim")).get("satisfied") is False):
                 runtime_events.remember_model_messages(
@@ -1996,7 +2002,7 @@ def run_turn_body(
                 loop_state.append({
                     "kind": "runtime_completion_feedback",
                     "tool": "vrcforge_runtime_action",
-                    "status": "not_executed" if incomplete_reply_reason != "native_incomplete_reply_limit" else "incomplete",
+                    "status": "incomplete" if exhausted_incomplete else "not_executed",
                     **({"nativeCallIds": list(plan.get("nativeCallIds") or [])} if plan.get("nativeCallIds") else {}),
                     "outcome": {
                         "status": "incomplete",
@@ -2011,7 +2017,7 @@ def run_turn_body(
                         f"({incomplete_reply_reason}); required work remains. Continue with the next concrete "
                         "tool call or an eligible terminal blocker. Do not repeat the rejected summary."
                     )
-                if incomplete_reply_reason == "native_incomplete_reply_limit":
+                if exhausted_incomplete:
                     last_plan = {
                         **plan,
                         "reply": str(plan.get("reply") or plan.get("summary") or "").strip(),
@@ -2023,7 +2029,7 @@ def run_turn_body(
                         },
                         "businessStatus": {
                             "code": "native_incomplete_reply_limit",
-                            "message": feedback_summary,
+                            "blockerReason": incomplete_reply_reason,
                         },
                         "nextStep": "paused",
                         "continueLoop": False,

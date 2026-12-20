@@ -98,6 +98,8 @@ namespace VRCForge.Editor
                 }
 
                 active = null;
+                var blocked = SceneWritePreflight.CheckEditMode();
+                if (blocked != null) return blocked;
                 recovery.Begin();
                 for (int i = 0; i < planned.Count; i++)
                 {

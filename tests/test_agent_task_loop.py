@@ -102,8 +102,7 @@ def test_reported_incomplete_write_leaves_parent_work_in_control(remaining):
     assert assessed["task"]["actions"][0]["outcome"]["status"] == "unknown"
     if remaining == "in_progress":
         reason = native_incomplete_reply_reason(plan, assessed, active_todo=[{"status": remaining}],
-            native_binding=True, child_read_only=False, task_loop=loop,
-            native_incomplete_reply_continuations=0, native_incomplete_reply_limit=2)
+            native_binding=True, child_read_only=False, task_loop=loop)
         assert not reason and assessed["nextStep"] == "paused"
         assert assessed["completionGate"]["reason"] == "unresolved_write"
     else:
@@ -126,8 +125,7 @@ def test_declared_action_needs_a_matching_receipt_before_native_success():
         loop.record_action(kind="skill", tool="read_file", arguments={"path": path},
                            raw_result={"ok": True}, outcome={"status": "ok"})
         reason = native_incomplete_reply_reason(plan, loop.gate_terminal(plan), active_todo=[],
-            native_binding=True, child_read_only=False, task_loop=loop,
-            native_incomplete_reply_continuations=0, native_incomplete_reply_limit=2)
+            native_binding=True, child_read_only=False, task_loop=loop)
         assert bool(reason) == (path == "other.txt")
 
 

@@ -1020,6 +1020,10 @@
       "providerRequestFailedStatus": "メッセージを処理できませんでした",
       "providerRequestFailedMessage": "メッセージを短くするか、チャットの下で別のモデルを選んでください。",
       "providerUnexpectedHtml": "モデルからの応答の代わりに HTML ページが返されました。",
+      "incompleteReplyLimit": "何度か試みましたが、タスクの完了を確認できず一時停止しました。メッセージを送ると再開できます。",
+      "incompleteWrite": "書き込み結果を確認できず一時停止しました。再試行する前に現在の状態を確認してください。",
+      "incompleteAcceptance": "必要な確認結果がそろっていないため一時停止しました。メッセージを送ると確認を再開できます。",
+      "incompleteReview": "プレビューのフィードバックに未対応の項目があるため一時停止しました。メッセージを送ると対応を再開できます。",
       "missingFinalAnswerNotice": "返信が途中で終わりました。メッセージを送って続けられます。",
       "checkpointRestoreFailedMessage": "プロジェクトとバックアップを確認してから、復元をやり直すか決めてください。",
       "checkpointRestoreFailedStatus": "復元できませんでした"

@@ -181,6 +181,8 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
+                var blocked = SceneWritePreflight.CheckEditMode();
+                if (blocked != null) return blocked;
                 beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(targetScene, "target scene");
                 createdPath = string.IsNullOrEmpty(resolvedParentPath)
                     ? name
@@ -358,6 +360,8 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
+                var blocked = SceneWritePreflight.CheckEditMode();
+                if (blocked != null) return blocked;
                 beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(target.scene, "target scene");
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
@@ -622,6 +626,8 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
+                var blocked = SceneWritePreflight.CheckEditMode();
+                if (blocked != null) return blocked;
                 beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(target.scene, "target scene");
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
@@ -839,6 +845,8 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
+                var blocked = SceneWritePreflight.CheckEditMode();
+                if (blocked != null) return blocked;
                 beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(target.scene, "target scene");
                 targetInstanceId = target.GetInstanceID();
                 var originalParent = target.transform.parent;
@@ -974,7 +982,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_set_gameobject_active",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "when-to-use: set one or a batch of exact loaded scene GameObjects' active-self states using globalObjectId or hierarchy path and scenePath (single Undo group, optional editModePreview); previews and Undo are supported. when-NOT-to-use: do not toggle unrelated objects or hide garments with SetActive(false) when testing MA Shape Changer / occluded body (use capture hideRendererPaths instead). Negative example: do not hide every Avatar body because one outfit covers it."
+        Summary = "when-to-use: in Edit Mode, set one or a batch of exact loaded scene GameObjects' active-self states using globalObjectId or hierarchy path and scenePath (single Undo group, optional editModePreview); previews and Undo are supported. when-NOT-to-use: do not toggle unrelated objects or hide garments with SetActive(false) when testing MA Shape Changer / occluded body (use capture hideRendererPaths instead). Negative example: do not hide every Avatar body because one outfit covers it."
     )]
     public static class SetGameObjectActiveTool
     {
@@ -1062,6 +1070,8 @@ namespace VRCForge.Editor
                 }
 
                 var targetScene = target.scene;
+                var blocked = SceneWritePreflight.CheckEditMode();
+                if (blocked != null) return blocked;
                 beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(targetScene, "target scene");
 
                 Undo.IncrementCurrentGroup();
@@ -1280,6 +1290,8 @@ namespace VRCForge.Editor
                         });
                 }
 
+                var blocked = SceneWritePreflight.CheckEditMode();
+                if (blocked != null) return blocked;
                 beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(targetScene, "target scene");
                 var groupName = isEditModePreview
                     ? "VRCForge: Batch Edit-Mode Visibility Preview"

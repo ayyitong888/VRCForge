@@ -389,7 +389,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
         if field == "hardError" and notice["code"] not in PROVIDER_HARD_ERROR_CODES:
             continue
         result["plan"][field] = {key: notice[key] for key in (
-            "schema", "code", "message", "detail", "retryable", "next", "pollTarget", "questionId",
+            "schema", "code", "message", "detail", "retryable", "next", "pollTarget", "questionId", "blockerReason",
         ) if key in notice}
         if field == "businessStatus" and user_action_summary:
             result["plan"][field]["userActionSummary"] = user_action_summary

@@ -264,7 +264,7 @@ def project_response(response, *, source=None, outer=None, context=False):
             info["plan"][key] = pick(plan[key], fields)
     if isinstance(plan.get("businessStatus"), dict):
         notice = plan["businessStatus"]
-        summary = pick(notice, "code message questionId")
+        summary = pick(notice, "code message questionId blockerReason")
         if isinstance(notice.get("userActionSummary"), dict):
             summary["userActionSummary"] = pick(notice["userActionSummary"], "completedWork userAction afterUserAction")
         for key in ("next", "pollTarget"):

@@ -164,3 +164,30 @@ def test_dashboard_http_status_does_not_turn_business_failures_into_hard_errors(
     assert caught.value.status_code == status
     assert caught.value.detail[channel]["code"] == code
     assert ("hardError" in caught.value.detail) is (channel == "hardError")
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_old_optional_page_only_yields_to_verified_write(tmp_path, monkeypatch, verified):
+    import agent_task_loop
+    from tests.test_native_approval_success import _setup_write, _write_replies
+
+    project = _project(tmp_path)
+    if verified:
+        monkeypatch.setitem(agent_task_loop._VERIFICATION_PROFILES, "fixture", (("persistedReadback", True),))
+        monkeypatch.setitem(agent_task_loop._TOOL_DEFAULT_VERIFICATION_PROFILE, "fixture_write", "fixture")
+    original = "The selected entry was saved."
+    gateway, model, writes, _ = _setup_write(project, [
+        call("paged-read", "vrcforge_read_text_file", {"path": "notes.txt"}),
+        *_write_replies(project), {"role": "assistant", "content": original},
+        {"role": "assistant", "content": "Unnecessary retry."},
+    ])
+    gateway._tools["vrcforge_read_text_file"].handler = lambda _: {
+        "ok": True, "text": "first page", "hasMore": True,
+        "nextRequest": {"tool": "vrcforge_read_text_file", "arguments": {"path": "notes.txt", "offset": 1}},
+    }
+    _set_mode(gateway, "roslyn_full_auto")
+    result = run(gateway, project, message="Save the selected entry.", projectRoot=str(project))
+    assert len(writes) == 1
+    assert result["plan"]["reply"] == (original if verified else "Unnecessary retry.")
+    assert len(model.requests) == (4 if verified else 5)
+    assert any(event["payload"].get("pagination", {}).get("hasMore") for event in result["timeline"])

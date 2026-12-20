@@ -287,10 +287,13 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
 
 def test_native_failed_binding_leaves_independent_child_queued(tmp_path, monkeypatch):
     project = str(tmp_path / "UnityProject")
+    package = tmp_path / "UnityProject" / "sample.unitypackage"
+    package.parent.mkdir()
+    package.touch()
     batch = call("failed-bind", "vrcforge_bind_execution_target", {"projectPath": project, "scope": "avatar"})
     batch["tool_calls"].extend(call("child-review", "vrcforge_delegate_subagent", {
         "role": "outfit_package_inspection", "task": "Inspect local asset files",
-        "params": {"packagePath": str(tmp_path / "sample.unitypackage")},
+        "params": {"packagePath": str(package)},
     })["tool_calls"])
     batch["tool_calls"].extend(call("queued-write", "fixture_write", {
         "projectRoot": project, "value": "do-not-write",
@@ -310,7 +313,7 @@ def test_native_failed_binding_leaves_independent_child_queued(tmp_path, monkeyp
 
     def worker(params, _cancellation):
         assert release.wait(5)
-        assert params["packagePath"] == str(tmp_path / "sample.unitypackage")
+        assert params["packagePath"] == str(package)
         return {"ok": True, "summaryText": "Local asset finding"}
 
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(

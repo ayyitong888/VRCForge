@@ -1020,6 +1020,10 @@
       "providerRequestFailedStatus": "消息处理失败",
       "providerRequestFailedMessage": "可以简化消息或在聊天底部换一个模型，然后再发一次。",
       "providerUnexpectedHtml": "模型服务返回了 HTML 网页，未收到模型回复。",
+      "incompleteReplyLimit": "多次尝试后仍无法确认任务完成，已暂停。可以发消息继续。",
+      "incompleteWrite": "有写入操作的结果尚未确认，已暂停。请先核对实际状态，再决定是否重试。",
+      "incompleteAcceptance": "缺少必要的验收结果，已暂停。可以发消息让助手继续核验。",
+      "incompleteReview": "还有预览反馈未处理，已暂停。可以发消息让助手继续处理反馈。",
       "missingFinalAnswerNotice": "没有收到完整答复。可以发消息继续。",
       "checkpointRestoreFailedMessage": "请检查当前工程和备份，再决定是否重新还原。",
       "checkpointRestoreFailedStatus": "未能还原"
