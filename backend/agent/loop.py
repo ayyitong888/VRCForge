@@ -116,14 +116,18 @@ from backend.agent.tool_actions import GENERAL_READ_TOOLS as _EXTERNAL_GENERAL_R
 RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS = 180.0
 
 
+_TERMINAL_CHILD_STATUSES = frozenset({"completed", "failed", "paused", "interrupted"})
+_PENDING_CHILD_DELIVERY = frozenset({"pending", "dispatching"})
+
+
 def _restored_actions(actions, session_id, get_task, runs):
-    """A child can be cancelled while the owner's saved receipt still says running."""
+    """Reconcile stopped, cancelled, or settled children still marked running."""
     for action in actions or ():
         if isinstance(action, Mapping) and action.get("status") == "running" and action.get("tool") in SUB_AGENT_TASK_TOOLS:
             outcome = ensure_dict(action.get("outcome"))
             refs = ensure_dict(outcome.get("references"))
             ref = ensure_dict(refs.get("task"))
-            task_id = ref.get("id")
+            task_id = ref.get("id") or refs.get("taskId")
             if task_id and ref.get("parentSessionId") == session_id:
                 # Stop ends the parent's wait even when the child finished
                 # before cancellation reached it. Never infer child success.
@@ -137,11 +141,21 @@ def _restored_actions(actions, session_id, get_task, runs):
                         **outcome, "status": "interrupted", "summary": "The parent stopped waiting for this child."}}
                     continue
                 task = ensure_dict(get_task(task_id).get("task")) if get_task else {}
-                if task.get("parentSessionId") == session_id and task.get("status") == "cancelled":
-                    # Retain the cancellation as history, never as proof of success or a Stop on the new turn.
+                task_status = str(task.get("status") or "").strip().lower()
+                delivery_status = str(task.get("parentContinuationStatus") or "").strip().lower()
+                if task.get("parentSessionId") == session_id and (
+                    task_status == "cancelled"
+                    or (task_status in _TERMINAL_CHILD_STATUSES and delivery_status not in _PENDING_CHILD_DELIVERY)
+                ):
+                    # Retain the settled child as history, never as proof of success or a live wait.
+                    summary = (
+                        (task.get("error") or "Child task cancelled.")
+                        if task_status == "cancelled"
+                        else (task.get("error") or task.get("summary") or f"Child task {task_status}.")
+                    )
                     action = {**action, "status": "superseded", "outcome": {
-                        **outcome, "status": "cancelled", "summary": task.get("error") or "Child task cancelled.",
-                        "references": {**refs, "task": {**ref, "status": "cancelled"}},
+                        **outcome, "status": task_status, "summary": summarize_text(str(summary), 600),
+                        "references": {**refs, "task": {**ref, "status": task_status}},
                     }}
         yield action
 

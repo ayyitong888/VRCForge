@@ -92,6 +92,9 @@ def test_disabled_setting_allows_approved_shell_without_a_synthetic_user_quote(t
     service.approve(approval["id"])
     result = service.apply_approved({"approval_id": approval["id"]})
     assert result["approval"]["checkpointSkipReason"] == "disabled_in_settings"
+    assert result["outcome"]["status"] == "done"
+    assert result["outcome"]["persistenceState"] == "not_applicable"
+    assert "Shell finished." not in str(result["outcome"].get("readbackTarget") or "")
     assert not result["approval"]["taskContext"].get("checkpointUserPolicy")
     assert (project / "Assets" / "probe.txt").read_text(encoding="utf-8-sig").strip() == "synthetic"
 
@@ -136,6 +139,8 @@ def test_registered_shell_approval_consumes_matching_checkpoint_skip(tmp_path, m
     assert checkpoint_calls == []
     assert (project / "Assets" / "probe.txt").read_text(encoding="utf-8-sig").strip() == "synthetic"
     assert result["approval"]["status"] == "applied", result.get("error")
+    assert result["outcome"]["status"] == "done"
+    assert result["outcome"]["persistenceState"] == "not_applicable"
     assert result["approval"]["taskContext"]["checkpointSkipApplied"] is True
     bound_policy = result["approval"]["taskContext"]["checkpointUserPolicy"]
     assert bound_policy["targetTool"] == "vrcforge_shell_execute"

@@ -132,6 +132,117 @@ def test_restart_reconciles_only_the_cancelled_child_owned_by_this_parent(tmp_pa
         assert restored["outcome"]["status"] == "cancelled"
 
 
+@pytest.mark.parametrize("prior_status, delivery_status, keep_waiting", [
+    ("completed", "delivered", False),
+    ("failed", "delivered", False),
+    ("paused", "interrupted", False),
+    ("completed", "pending", True),
+    ("completed", "dispatching", True),
+    ("waiting_for_approval", "", True),
+])
+def test_restored_running_child_reconciles_settled_terminal_states_only(
+    tmp_path, prior_status, delivery_status, keep_waiting,
+):
+    gateway, _, _ = setup_gateway(tmp_path, [
+        call("reply_1", "vrcforge_runtime_action", {
+            "action": "reply", "reply": "All requested checks are complete.",
+            "completion_claim": {"satisfied": True, "evidence_action_ids": []},
+        }),
+    ])
+    reference = {"id": "earlier-child", "parentSessionId": "parent", "status": "running"}
+    prior = {
+        "actionId": "prior", "tool": "vrcforge_delegate_subagent", "kind": "skill",
+        "status": "running", "outcome": {"status": "ok", "references": {"task": reference}},
+    }
+    gateway.runtime_sessions.set_pending_obligations(
+        "parent", [], project_root=str(tmp_path), task_id="original", receipts=[prior],
+    )
+    gateway.bind_runtime_subagent_adoption(lambda task_id: {
+        "ok": True,
+        "task": {
+            "id": task_id,
+            "parentSessionId": "parent",
+            "status": prior_status,
+            "parentContinuationStatus": delivery_status,
+            "summary": f"Child {prior_status}.",
+        },
+    })
+    result = gateway.turns.run_turn({
+        "sessionId": "parent", "clientTurnId": "new-input",
+        "projectRoot": str(tmp_path), "message": "Continue.",
+    })
+    if keep_waiting:
+        assert result["plan"]["nextStep"] == "waiting_for_tool"
+        assert result["plan"]["reason"] == "sub_agent_pending"
+        assert result["plan"]["reply"] == ""
+    else:
+        assert result["plan"]["nextStep"] == "done"
+        assert result["plan"]["reply"] == "All requested checks are complete."
+        assert not gateway.runtime_sessions.pending_task("parent", str(tmp_path))
+        restored = next(a for a in result["plan"]["task"]["actions"] if a["actionId"] == "prior")
+        assert restored["status"] == "superseded"
+        assert restored["outcome"]["status"] == prior_status
+        claim = result["plan"].get("completionClaim") or {}
+        assert "prior" not in (claim.get("evidenceActionIds") or claim.get("evidence_action_ids") or [])
+
+
+def test_settled_resume_subagent_in_task_ledger_does_not_block_later_reply(tmp_path):
+    final_text = "The requested changes have been accepted."
+    gateway, _, _ = setup_gateway(tmp_path, [
+        call("reply_final", "vrcforge_runtime_action", {
+            "action": "reply",
+            "reply": final_text,
+            "completion_claim": {"satisfied": True, "evidence_action_ids": []},
+        }),
+    ])
+    task_id = "resumed-child"
+    prior = {
+        "actionId": "resume-action",
+        "kind": "skill",
+        "tool": "vrcforge_resume_subagent",
+        "status": "running",
+        "outcome": {
+            "status": "ok",
+            "summary": "The existing sub-agent session is continuing with the new question.",
+            "references": {
+                "task": {
+                    "id": task_id,
+                    "parentSessionId": "parent",
+                    "parentTurnId": "previous-turn",
+                    "parentClientTurnId": "turn-parent-0",
+                },
+                "taskId": task_id,
+            },
+        },
+    }
+    gateway.runtime_sessions.set_pending_obligations(
+        "parent", [], project_root=str(tmp_path), task_id="parent-task", receipts=[prior],
+    )
+    gateway.bind_runtime_subagent_adoption(lambda req_id: {
+        "ok": True,
+        "task": {
+            "id": req_id,
+            "parentSessionId": "parent",
+            "status": "completed",
+            "parentContinuationStatus": "delivered",
+            "summary": "Import complete.",
+        },
+    })
+    result = gateway.turns.run_turn({
+        "sessionId": "parent",
+        "clientTurnId": "turn-parent-final",
+        "projectRoot": str(tmp_path),
+        "message": "Accepted.",
+    })
+    assert result["plan"]["nextStep"] == "done"
+    assert result["plan"]["reply"] == final_text
+    assert result["turnStatus"]["status"] == "completed"
+    assert not gateway.runtime_sessions.pending_task("parent", str(tmp_path))
+    restored = next(a for a in result["plan"]["task"]["actions"] if a["actionId"] == "resume-action")
+    assert restored["status"] == "superseded"
+    assert restored["outcome"]["status"] == "completed"
+
+
 @pytest.mark.parametrize("project_type", ["general", "unity"])
 def test_desktop_is_available_after_successive_child_returns_only_to_the_parent_app(tmp_path, monkeypatch, project_type):
     from desktop_worker import EmbeddedDesktopWorker

@@ -790,7 +790,7 @@ def normalize_agent_tool_result(
         "awaiting_approval",
     }
     pending_readback_target = (
-        _readback_target(causal_views, fallback=str(tool_name or fallback_summary or "").strip())
+        _readback_target(causal_views, fallback=str(tool_name or "").strip())
         if write and status == "pending" and not pending_execution
         else ""
     )

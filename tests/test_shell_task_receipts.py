@@ -210,3 +210,42 @@ def test_cold_shell_resume_ignores_other_tasks_and_never_overrides_live_state(tm
     service._ports.audit_log_path = lambda: pytest.fail("live approval must not read the audit")
     loop.reconcile_shell_approvals(service.shell_completion_outcomes, recover=True)
     assert loop._actions["launch"]["status"] == "running"
+
+
+def test_shell_without_checkpoint_settles_done_on_zero_exit_and_fails_on_nonzero_exit():
+    receipt = settle(approval_record(), {"exitCode": 0, "processTreeIdle": True}, None)
+    assert receipt["outcome"]["status"] == "done"
+    assert receipt["outcome"]["persistenceState"] == "not_applicable"
+    assert receipt["outcome"]["summary"] == "Shell finished."
+
+    loop = AgentTaskLoop("inspect", session_id="chat", task_id="task")
+    action = loop.record_action(
+        kind="shell",
+        tool="vrcforge_shell_execute",
+        arguments={"command": "inspect"},
+        action_id="launch",
+        raw_result=receipt["result"],
+        outcome=receipt["outcome"],
+    )
+    gated = loop.gate_terminal({
+        "nextStep": "done",
+        "completionClaim": {"satisfied": True, "evidenceActionIds": [action["actionId"]]},
+    })
+    assert gated["nextStep"] == "done"
+
+    failed = settle(approval_record(), {"exitCode": 1, "processTreeIdle": True}, None)
+    assert failed["outcome"]["status"] not in {"done", "ok"}
+
+
+def test_pending_write_never_uses_fallback_summary_as_readback_target():
+    from agent_tool_result_contract import normalize_agent_tool_result
+
+    outcome = normalize_agent_tool_result(
+        {"ok": True, "status": "done"},
+        fallback_summary="Shell finished.",
+        write=True,
+    )
+    assert outcome["status"] == "pending"
+    assert "readbackTarget" not in outcome
+    assert "Shell finished." not in outcome["summary"]
+    assert "Shell finished." not in outcome["next"]["instruction"]

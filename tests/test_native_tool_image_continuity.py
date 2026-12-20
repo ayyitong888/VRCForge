@@ -93,16 +93,92 @@ def test_repeated_capture_binds_each_png_to_its_own_call(image_sources):
             order.append(item["call_id"])
         elif isinstance(item.get("content"), list):
             order.extend(part["image_url"] for part in item["content"] if part["type"] == "input_image")
-    expected = []
-    for step in steps:
-        uri = step["result"]["preview"]["resourceUri"]
-        expected.extend([step["toolCallId"], "data:image/png;base64," + registry.read(uri)["contents"][0]["blob"]])
-    assert order == expected
+    expected_images = ["data:image/png;base64," + registry.read(step["result"]["preview"]["resourceUri"])["contents"][0]["blob"]
+                       for step in steps]
+    assert order == ["before", "after", *expected_images]
+    captions = [json.loads(item["content"][item["content"].index("{"):]) for item in sdk if item.get("role") == "developer"]
+    assert [caption["toolCallId"] for caption in captions] == ["before", "after"]
     from vrchat_blendshape_agent import _native_messages_to_anthropic
     blocks = _native_messages_to_anthropic(bound["messages"])[0]["content"]
     assert [block["tool_use_id"] for block in blocks[:2]] == ["before", "after"]
     assert [block["source"]["data"] for block in blocks if block["type"] == "image"] == [
-        url.split(",")[1] for url in expected[1::2]]
+        url.split(",")[1] for url in expected_images]
+
+
+@pytest.mark.parametrize("system_role", ["system", "developer"])
+def test_screenshot_and_sibling_read_finish_before_media(image_sources, system_role):
+    project, _, _, _, scenes = image_sources
+    steps = [{**_scene_step(preview, "screens"), "toolCallId": "capture"} for preview in scenes]
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
+    calls = [{"id": name, "type": "function", "function": {"name": name, "arguments": "{}"}}
+             for name in ("capture", "inspect")]
+    messages = [{"role": "assistant", "content": None, "tool_calls": calls},
+                {"role": "tool", "tool_call_id": "capture", "content": "two frames"},
+                {"role": "tool", "tool_call_id": "inspect", "content": "targets"},
+                {"role": "system", "content": "next state"}]
+    bound = bind_tool_images({"messages": messages}, content)
+    assert [(item["role"], item.get("tool_call_id"), bool(item.get("runtimeToolMedia")))
+            for item in bound["messages"]] == [
+        ("assistant", None, False),
+        ("tool", "capture", False),
+        ("tool", "inspect", False),
+        ("system", None, True),
+        ("system", None, False),
+    ]
+    items = build_responses_input(bound["messages"], namespace=None, system_role=system_role)
+    assert [(item.get("type"), item.get("call_id")) for item in items[:4]] == [
+        ("function_call", "capture"), ("function_call", "inspect"),
+        ("function_call_output", "capture"), ("function_call_output", "inspect")]
+    assert [item["role"] for item in items[4:]] == [system_role, "user", system_role]
+    assert sum(part["type"] == "input_image" for part in items[5]["content"]) == len(scenes)
+    assert items[-1]["content"] == "next state"
+
+
+def test_parallel_screenshot_keeps_sibling_receipts_contiguous_across_protocols_and_quoting(image_sources):
+    from agent_runtime_session_state import quote_tool_history_without_reasoning
+    from test_provider_protocol_clients import _native_chat_settings
+    from vrchat_blendshape_agent import (
+        _native_messages_to_anthropic,
+        _native_messages_to_gemini,
+        build_openai_compatible_request_payload,
+    )
+
+    project, _, _, _, scenes = image_sources
+    steps = [{**_scene_step(preview, "screens"), "toolCallId": "capture"} for preview in scenes]
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
+    calls = [{"id": name, "type": "function", "function": {"name": name, "arguments": "{}"}}
+             for name in ("capture", "inspect")]
+    messages = [{"role": "assistant", "content": None, "tool_calls": calls},
+                {"role": "tool", "tool_call_id": "capture", "content": json.dumps({"frames": len(scenes)})},
+                {"role": "tool", "tool_call_id": "inspect", "content": json.dumps({"targets": ["Avatar"]})},
+                {"role": "system", "content": "next state"}]
+    bound = bind_tool_images({"messages": messages}, content)
+
+    quoted = quote_tool_history_without_reasoning(bound["messages"])
+    assert [item for item in quoted if item.get("role") == "tool"] == []
+    prior_events = json.loads(quoted[0]["content"].split(": ", 1)[1])["priorToolEvents"]
+    assert [event.get("tool_call_id") for event in prior_events if event.get("role") == "tool"] == ["capture", "inspect"]
+    assert quoted[1].get("runtimeToolMedia") is True and len(quoted[1]["runtimeTurnMedia"]) == len(scenes)
+    assert quoted[2]["content"] == "next state"
+
+    chat = build_openai_compatible_request_payload(
+        _native_chat_settings(), "sys", native_messages=bound["messages"],
+    )["messages"]
+    assert [(item["role"], item.get("tool_call_id")) for item in chat[:4]] == [
+        ("assistant", None), ("tool", "capture"), ("tool", "inspect"), ("system", None)]
+    assert chat[4]["role"] == "user" and sum(part["type"] == "image_url" for part in chat[4]["content"]) == len(scenes)
+    assert chat[-1]["content"] == "next state"
+
+    anthropic = _native_messages_to_anthropic(bound["messages"])
+    assert [block["type"] for block in anthropic[0]["content"]] == ["tool_use", "tool_use"]
+    assert [block.get("tool_use_id") for block in anthropic[1]["content"][:2]] == ["capture", "inspect"]
+    assert sum(block["type"] == "image" for block in anthropic[1]["content"]) == len(scenes)
+
+    gemini_contents, gemini_system = _native_messages_to_gemini(bound["messages"])
+    assert "next state" in gemini_system
+    assert [list(part)[0] for part in gemini_contents[0]["parts"]] == ["functionCall", "functionCall"]
+    assert [part["functionResponse"]["name"] for part in gemini_contents[1]["parts"][:2]] == ["capture", "inspect"]
+    assert sum("inline_data" in part for part in gemini_contents[1]["parts"]) == len(scenes)
 
 
 def _source_captions(content):

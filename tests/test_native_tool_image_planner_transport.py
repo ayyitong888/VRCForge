@@ -74,8 +74,11 @@ def test_screenshot_keeps_its_wire_position_after_parallel_and_later_tool_receip
     first, second = [build_responses_input(request["messages"]) for request in model.requests]
     assert second[:len(first)] == first
     image_index = next(i for i, item in enumerate(first) if "input_image" in json.dumps(item))
-    assert first[image_index - 2]["call_id"] == "capture"
-    assert first[image_index + 1]["call_id"] == "parallel-read"
+    assert [(first[image_index - 3]["type"], first[image_index - 3]["call_id"]),
+            (first[image_index - 2]["type"], first[image_index - 2]["call_id"])] == [
+        ("function_call_output", "capture"),
+        ("function_call_output", "parallel-read"),
+    ]
     assert "VRCForge tool image observation" in json.dumps(first[image_index - 1])
     assert first[image_index]["content"][1]["image_url"] == "data:image/png;base64," + encoded
     assert encoded not in json.dumps(native.messages())

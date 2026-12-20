@@ -116,7 +116,7 @@ def bind_tool_images(
     *,
     active_turn_start: int | None = None,
 ) -> Mapping[str, Any]:
-    """Place a call's images at its receipt within the active turn."""
+    """Place a call's images after its tool batch within the active turn."""
 
     if not isinstance(request, Mapping):
         return copy_native_request(request if isinstance(request, Mapping) else {}, {})
@@ -144,16 +144,22 @@ def bind_tool_images(
         group.append(part)
 
     projected = []
+    pending_media = []
     state_position = None
     for index, message in enumerate(messages):
         role = message.get("role") if isinstance(message, Mapping) else None
+        if pending_media and role != "tool":
+            projected.extend(pending_media)
+            pending_media.clear()
         if (role == "system" and state_position is None and index >= (active_turn_start or 0)
                 and isinstance(message.get("content"), str) and message["content"].startswith("Current runtime state (data): ")):
             state_position = len(projected)
         projected.append(message)
         if role == "tool" and index >= (active_turn_start or 0):
             if parts := by_call.pop(message.get("tool_call_id"), None):
-                projected.append(_tool_media_message(parts))
+                pending_media.append(_tool_media_message(parts))
+    if pending_media:
+        projected.extend(pending_media)
     # Bootstrap observations and receipts removed by compaction accompany the
     # first retained state. Each known source keeps its own provenance and pixels.
     if unbound or by_call:

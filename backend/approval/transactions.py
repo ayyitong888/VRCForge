@@ -3582,10 +3582,11 @@ class AgentApprovalTransactionService:
                     result["error"] = refresh.get("error") or "Unity did not confirm the asset refresh."
                 elif not ok and not result.get("error"):
                     result["error"] = "The Shell process did not complete successfully. Inspect its output and actual file changes."
-                if ok and classification_snapshot.get("irreversible") and not classification_snapshot.get("projectRoot"):
-                    result["persistenceState"] = "not_applicable"
+                if ok and checkpoint is None:
+                    result.setdefault("persistenceState", "not_applicable")
                 outcome = normalize_agent_tool_result(
                     result, fallback_summary="Shell finished.", write=classification_snapshot.get("readOnly") is not True,
+                    tool_name=str(approval.get("targetTool") or "vrcforge_shell_execute"),
                 )
                 outcome.update(executionId=approval["executionId"], checkpointId=checkpoint_id)
                 context = ensure_dict(approval.get("taskContext"))
