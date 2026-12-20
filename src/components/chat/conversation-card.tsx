@@ -672,7 +672,7 @@ function ConversationCardView({
     }
   }
   const showLiveText = Boolean(isStreaming && item.text && item.text.trim() !== lastAssistantText?.trim());
-  const liveReply = showLiveText && isStreaming ? <div className="text-chat-body" data-chat-quote-content><ChatMarkdown text={item.text} /></div> : null;
+  const liveReply = showLiveText && isStreaming ? <div className="text-chat-body" data-chat-live-reply data-chat-quote-content><ChatMarkdown text={item.text} /></div> : null;
   const liveQuestionActions = showLiveText && isStreaming ? renderQuestionActions?.(item.text) : null;
 
   const approvalWaitWithoutReply = response
@@ -953,7 +953,7 @@ export function UserImageAttachments({
 function LiveReply({ item, lastAssistantText }: { item: Extract<ConversationItem, { type: "streaming" }>; lastAssistantText?: string }) {
   const text = useRuntimeTurnValue(item, stream => stream.text);
   return text && text.trim() !== lastAssistantText?.trim()
-    ? <div className="text-chat-body" data-chat-quote-content><ChatMarkdown text={text} /></div> : null;
+    ? <div className="text-chat-body" data-chat-live-reply data-chat-quote-content><ChatMarkdown text={text} /></div> : null;
 }
 
 export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing, suppressed, waitingForUser }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs?: number; runtimeActive?: boolean; preparing?: boolean; suppressed?: boolean; waitingForUser?: boolean }) {

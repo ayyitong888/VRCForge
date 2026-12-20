@@ -41,6 +41,23 @@ function Fixture(){
   pageCommit:pages.pageCommit,loadOlder:pages.hasOlder?pages.loadOlder:undefined,
   loadNewer:pages.hasNewer?pages.loadNewer:undefined,loadLatest:pages.loadLatest,rememberAnchor:pages.rememberAnchor});
  window.switchChat=()=>{setChat('chat-b');setItems([user(100),answer(100),user(101),answer(101)]);};
+ window.reading=(state)=>{
+   const running=state==='running' || state==='details', long=state==='long';
+   const text=long?Array.from({length:240},(_,i)=>'Sentence number '+i+'.').join(' ')
+     :Array.from({length:state==='short'?2:21},(_,i)=>'Reading paragraph '+i+'.').join('\\n\\n');
+   const timeline=[
+     {id:'progress',sequence:0,kind:'assistant',payload:{phase:'commentary',summary:'Checking the next item.\\n\\n'.repeat(state==='details'?32:14)}},
+     {id:'tool',sequence:1,kind:'tool_call',payload:{tool:'vrcforge_read_text_file',actionId:'read',status:'started'}},
+     {id:'receipt',sequence:2,kind:'tool_result',payload:{tool:'vrcforge_read_text_file',actionId:'read',status:'ok'}},
+   ];
+   const clientTurnId='turn-12', sessionId='fixture-session';
+   setChat(long?'long':'reading');
+   setRuns([{sessionId,clientTurnId,status:running?'running':'completed'}]);
+   setItems([user(11),answer(11),user(12),running
+     ?{id:'stream-12',type:'streaming',clientTurnId,sessionId,phase:'receiving_response',timeline,text}
+     :{id:'answer-12',type:'agent',response:{ok:true,clientTurnId,sessionId,timeline,
+       plan:{nextStep:'done',...publicReply(12,text)}}}]);
+ };
  window.grow=()=>setItems(s=>s.map((item,i)=>i===s.length-1?{...item,response:{...item.response,plan:{...item.response.plan,...publicReply(item.id,item.response.plan.reply+'\\n\\nExtra streamed content.'.repeat(80))}}}:item));
  window.longAnswer=(i)=>setItems(s=>s.map(item=>item.id==='answer-'+i?{...item,response:{...item.response,plan:{...item.response.plan,...publicReply(i,('Answer '+i+'. Long preview text for independent scrolling. ').repeat(120))}}}:item));
  window.single=()=>setItems([user(1),answer(1)]);
@@ -346,6 +363,107 @@ try {
   const beforeToggle = await heading.getAttribute('aria-expanded');
   await heading.click();
   assert.notEqual(await heading.getAttribute('aria-expanded'), beforeToggle, 'only a terminal turn permits folding');
+  // Track text inside the real card across local folds and a streaming turn's completion.
+  await page.setViewportSize({width:1040,height:820});
+  await page.evaluate(() => window.reading('done'));
+  const card = scroller.locator('[data-vrcforge-turn-card="turn-12"]');
+  const toggle = card.locator('[data-agent-turn-process-group] button').first();
+  await toggle.waitFor();
+  const frames = (n = 8) => page.evaluate(async n => {
+    while (n--) await new Promise(requestAnimationFrame);
+  }, n);
+  await frames();
+  await page.evaluate(() => {
+    window.readingSample = (what, offset) => {
+      const el = document.querySelector('[data-chat-history-scroll]');
+      const turn = el.querySelector('[data-vrcforge-turn-card="turn-12"]');
+      const body = turn.querySelector('[data-vrcforge-final-reply] p') ??
+        [...turn.querySelectorAll('p')].find(p => p.textContent.startsWith('Reading paragraph'));
+      const target = what === 'title' ? turn.querySelector('[data-activity-toggle]') : body;
+      let rect = target.getBoundingClientRect();
+      if (what === 'sentence') {
+        const range = document.createRange();
+        range.setStart(body.firstChild, offset);
+        range.setEnd(body.firstChild, offset + 1);
+        rect = range.getBoundingClientRect();
+      }
+      return {y:rect.top-el.getBoundingClientRect().top, top:el.scrollTop, max:el.scrollHeight-el.clientHeight};
+    };
+  });
+  const place = async (what, y) => {
+    await scroller.evaluate((el, {what,y}) => { el.scrollTop += window.readingSample(what).y - y; }, {what,y});
+    await frames();
+  };
+  const traces = {};
+  const track = async (name, what, change) => {
+    await scroller.evaluate((el, what) => {
+      const b = el.getBoundingClientRect();
+      const offset = what === 'sentence' ? document.caretRangeFromPoint(b.x+b.width/2,b.y+12).startOffset : 0;
+      window.samples = [];
+      const sample = () => {
+        window.samples.push(window.readingSample(what,offset));
+        window.sampleFrame = requestAnimationFrame(sample);
+      };
+      sample();
+    },what);
+    await change();
+    await frames(14);
+    const samples = await page.evaluate(() => { cancelAnimationFrame(window.sampleFrame); return window.samples; });
+    traces[name] = samples;
+    console.log(name, JSON.stringify(samples.filter((s,i)=>!i || i===samples.length-1 || JSON.stringify(s)!==JSON.stringify(samples[i-1]))));
+  };
+  await place('title',150);
+  await track('expand','title',()=>toggle.click());
+  await track('collapse','title',()=>toggle.click());
+  await toggle.click();
+  await frames();
+  await place('body',90);
+  assert.ok((await page.evaluate(()=>window.readingSample('title'))).y < 0);
+  await track('offscreen click','body',()=>toggle.evaluate(button=>button.click()));
+  await page.evaluate(() => window.reading('running'));
+  await page.locator('[data-conversation-item-id="stream-12"]').waitFor();
+  await frames();
+  assert.equal(await toggle.isDisabled(),true);
+  assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+  await place('body',90);
+  await track('completion','body',()=>page.evaluate(()=>window.reading('done')));
+  assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+  assert.ok(traces.completion[0].top > traces.completion.at(-1).max, 'the old scroll position would be clamped');
+  // If the selected detail vanishes and no reply was visible, its heading survives.
+  await page.evaluate(() => window.reading('details'));
+  await frames();
+  await place('title',-180);
+  assert.ok((await page.evaluate(()=>window.readingSample('body'))).y > (await scroller.boundingBox()).height);
+  await page.evaluate(() => window.reading('done'));
+  await frames();
+  const surviving = await page.evaluate(()=>window.readingSample('title'));
+  console.log('detail removed', surviving);
+  assert.ok(Math.abs(surviving.y)<=2, 'the nearest surviving heading is visible');
+
+  // Not enough content remains below the title to preserve its former position.
+  await page.evaluate(() => window.reading('short'));
+  await frames();
+  await toggle.click();
+  await frames();
+  await place('title',180);
+  const beforeClamp = await page.evaluate(()=>window.readingSample('title'));
+  await toggle.click();
+  await frames();
+  const clamped = await page.evaluate(()=>window.readingSample('title'));
+  console.log('physical boundary', beforeClamp, clamped);
+  assert.ok(beforeClamp.top > clamped.max && clamped.top === clamped.max);
+  assert.ok(Math.abs(clamped.y-beforeClamp.y-(beforeClamp.top-clamped.max))<=2, 'no extra spacer remains');
+
+  await page.evaluate(() => window.reading('long'));
+  await frames();
+  await place('body',-500);
+  await track('reflow','sentence',()=>page.setViewportSize({width:640,height:820}));
+  const viewportHeight = (await scroller.boundingBox()).height;
+  for (const [name, samples] of Object.entries(traces)) {
+    const start = samples[0];
+    assert.ok(start.y >= 0 && start.y < viewportHeight, name+' starts on screen');
+    assert.ok(samples.every(s=>Math.abs(s.y-start.y)<=2), name+' must keep the same text on screen throughout');
+  }
   await page.evaluate(() => window.paged());
   await page.waitForFunction(() => document.querySelectorAll("[data-chat-position-marker]").length === 80);
   assert.equal(await page.locator('[data-conversation-item-id="p-3"]').count(), 0);
@@ -427,5 +545,5 @@ try {
   await bottomButton.waitFor({state:"hidden"});
   await scroller.locator('[data-conversation-item-id="p-79"]').waitFor();
   assert.deepEqual(errors, []);
-  console.log("PASS: workspace rail, 80 turns, click and keyboard jump, reading position, streaming follow, chat switch, narrow layout; restored running summaries stay open until terminal.");
+  console.log("PASS: intra-message folds, completion, reflow, physical limits, workspace rail, 80 turns, click and keyboard jump, reading position, streaming follow, chat switch, narrow layout; restored running summaries stay open until terminal.");
 } finally { await browser?.close(); await new Promise(r => server.close(r)); }

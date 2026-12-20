@@ -5,7 +5,8 @@ import { Button } from "../ui/button";
 import { ChatPositionRail } from "./chat-position-rail";
 import { ChatTranscriptViewport, type TranscriptViewportHandle, type TranscriptViewportRow } from "./chat-transcript-viewport";
 
-type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "markers" | "onBeginReading" | "onLoadTurn" | "onPreviewTurn"> & {
+type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "markers" | "onLoadTurn" | "onPreviewTurn"> & {
+  onBeginReading: (navigation?: AbortSignal, title?: HTMLElement) => void;
   scopeKey: string;
   header: ReactNode;
   footer: ReactNode;
@@ -101,9 +102,8 @@ export function ChatHistoryViewport({
           style={{ overflowAnchor: "none" }}
           tabIndex={0}
           onClickCapture={event => {
-            if (event.target instanceof Element && event.target.closest('button[data-activity-toggle][aria-expanded="false"]')) {
-              onBeginReading();
-            }
+            const title = event.target instanceof Element && event.target.closest<HTMLElement>("button[data-activity-toggle]:enabled");
+            if (title) onBeginReading(undefined, title);
           }}
           onMouseUp={event => {
             if (event.button === 0) onConversationMouseUp?.();
