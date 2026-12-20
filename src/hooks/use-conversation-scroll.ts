@@ -67,32 +67,35 @@ function readerMovement(scroll: ActiveScroll, remaining: number, saved?: Reading
   return delta;
 }
 
-function observeLayout(node: HTMLElement, list: HTMLElement | null, resize: () => void) {
+function observeLayout(scroll: ActiveScroll, list: HTMLElement | null, resize: () => void) {
+  const { node } = scroll;
   const sizes = new ResizeObserver(resize);
   sizes.observe(node);
   if (list) sizes.observe(list);
   // Virtuoso and local folds can commit after the parent's layout effect.
   // Measure that change before the next frame, even if the list still reports
-  // its old height. Only the current reading item can trigger this correction.
+  // its old height. When following, content can overflow the estimated list
+  // before its box resizes. While reading, only watch the anchored row.
   let item: HTMLElement | undefined;
   const changes = new MutationObserver(records => {
     const anchor = item;
-    if (anchor && (!anchor.isConnected || records.some(({ target }) => target.contains(anchor) || anchor.contains(target)))) resize();
+    if (scroll.restoring || (anchor && !anchor.isConnected) || records.some(({ target }) =>
+      anchor ? target.contains(anchor) || anchor.contains(target)
+        : scroll.pinned && (target instanceof Element ? target : target.parentElement)?.closest(itemSelector))) resize();
   });
+  changes.observe(node, { subtree: true, childList: true, characterData: true, attributeFilter: ["aria-expanded", "style"] });
   function watch(next?: HTMLElement) {
     if (item === next) return;
     if (item) sizes.unobserve(item);
     item = next;
     if (item) {
       sizes.observe(item);
-      changes.observe(node, { subtree: true, childList: true, attributeFilter: ["aria-expanded", "style"] });
       window.addEventListener("resize", resize);
     } else {
-      changes.disconnect();
       window.removeEventListener("resize", resize);
     }
   }
-  return { watch, disconnect() { watch(); sizes.disconnect(); } };
+  return { watch, disconnect() { watch(); changes.disconnect(); sizes.disconnect(); } };
 }
 
 /** Follow a growing transcript only while its reader is at the bottom. */
@@ -248,16 +251,15 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     }
     const matched = Boolean(anchor);
     const shifted = pageCommitted && pending.current?.newer;
+    // After a loading screen the scroller mounts before its virtual rows.
+    // Keep the saved target until the viewport can locate an offscreen row.
+    if (scroll.restoring && !anchor && !node.querySelector(itemSelector)) return;
     if (scroll.restoring || shifted) {
       if (!anchor && scrollToMessage?.(saved.anchorId)) {
         scroll.restoring = true;
-        if (scroll.frame) cancelAnimationFrame(scroll.frame);
-        scroll.frame = requestAnimationFrame(() => {
-          if (active.current !== scroll) return;
-          scroll.restoring = false;
-          scroll.top = node.scrollTop;
-          resize.current?.();
-        });
+        // A location from estimated row sizes can still miss. Reconcile on
+        // the next mount or measurement, until the actual target is present.
+        scroll.top = node.scrollTop;
         return;
       }
       scroll.restoring = false;
@@ -314,7 +316,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       active.current = scroll;
       moveScroll(scroll, scroll.pinned ? node.scrollHeight : saved?.top ?? 0);
       setPinned(scroll.pinned);
-      observer.current = observeLayout(node, end?.parentElement ?? null, () => resize.current?.());
+      observer.current = observeLayout(scroll, end?.parentElement ?? null, () => resize.current?.());
     }
     resize.current = () => {
       if (active.current !== scroll) return;

@@ -51,8 +51,10 @@ export const ChatTranscriptViewport = forwardRef<TranscriptViewportHandle, {
     },
   }), [rows, scroller]);
 
+  // Measure before scrolling past the estimated range. A frame with no
+  // mounted rows would clamp the scroller to zero on a chat change.
   return <Virtuoso key={generation} ref={list} customScrollParent={scroller} data={rows} firstItemIndex={first}
-    minOverscanItemCount={overscan} itemsRendered={items => { mountedCount.current = items.length; }}
+    skipAnimationFrameInResizeObserver minOverscanItemCount={overscan} itemsRendered={items => { mountedCount.current = items.length; }}
     computeItemKey={(_index, row) => row.key} defaultItemHeight={120} increaseViewportBy={400}
     itemContent={(_index, row) => <div className="flow-root pb-6">{row.element}</div>} />;
 });

@@ -1,4 +1,5 @@
 // Production workspace and scroll owner, synthetic conversations, no model or asset writes.
+import { checkAgentDisplay } from "./fixtures/chat-agent-display.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, mkdirSync } from "node:fs";
 import { createServer } from "node:http";
@@ -17,6 +18,7 @@ const css = (await postcss([tailwindcss(resolve(root, "tailwind.config.ts"))]).p
 const bundled = await build({ stdin: { resolveDir: root, loader: "tsx", contents: `
 import React, {useCallback, useState, useRef} from 'react';
 import {createRoot} from 'react-dom/client';
+import {SubAgentWorkspaceSurface} from './src/components/subagents/sub-agent-workspace-surface';
 import {ChatWorkspace} from './src/components/chat/chat-workspace';
 import { ChatPresentation } from "./src/components/chat/chat-presentation";
 import { ChatHistory } from "./src/components/chat/chat-history";
@@ -35,13 +37,21 @@ function Fixture(){
  const [paged,setPaged]=useState(false);const [anchor,setAnchor]=useState();const viewportRef=useRef(null);
  const scrollToMessage=useCallback(id=>Boolean(viewportRef.current?.scrollToMessage(id)),[]);
  window.revealAnchor=messageId=>setAnchor(messageId?{chatId:chat,messageId,sequence:1}:undefined);
- const pages=useChatHistoryPages(location.origin,paged ? chat : '', '',null,'1',paged,true,console.error);
- window.paged=()=>{setChat('persisted');setPaged(true);};
+ const [activity,setActivity]=useState({});
+ const pages=useChatHistoryPages(location.origin,paged ? chat : '', '',null,activity.revision ?? '1',paged,true,console.error);
+ window.paged=(id='persisted',revision)=>{setChat(id);setPaged(true);setActivity({revision});};
  const scroll=useConversationScroll({chatKey:chat,endRef,scrollToMessage,
   pageCommit:pages.pageCommit,loadOlder:pages.hasOlder?pages.loadOlder:undefined,
   loadNewer:pages.hasNewer?pages.loadNewer:undefined,loadLatest:pages.loadLatest,rememberAnchor:pages.rememberAnchor});
  window.switchChat=()=>{setChat('chat-b');setItems([user(100),answer(100),user(101),answer(101)]);};
+ window.showActivity=({key,turns,runs=[],...activity})=>{
+   setChat(key);
+   setItems([...history.slice(0,6),user(12),...turns]);
+   setRuns(runs);
+   setActivity(activity);
+ };
  window.reading=(state)=>{
+   setPaged(false);
    const running=state==='running' || state==='details', long=state==='long';
    const text=long?Array.from({length:240},(_,i)=>'Sentence number '+i+'.').join(' ')
      :Array.from({length:state==='short'?2:21},(_,i)=>'Reading paragraph '+i+'.').join('\\n\\n');
@@ -84,13 +94,14 @@ function Fixture(){
  window.long=()=>setItems(Array.from({length:260},(_,i)=>[user(i),answer(i)]).flat());
  window.restoreRun=(status,sessionId='fixture-session')=>{setItems([user(5),{...answer(5),response:{...answer(5).response,sessionId:'fixture-session',timeline:[{id:'tool-start',sequence:0,kind:'tool_call',payload:{actionId:'read-5',tool:'vrcforge_read_text_file',status:'started'}}]}}]);setRuns([{sessionId,clientTurnId:'turn-5',status}]);};
  return <><output id='pinned' className='sr-only'>{String(scroll.pinned)}</output><ChatPresentation
-        conversation={paged ? pages.chat?.items ?? [] : items} agentQuestions={[]} onAnswerQuestion={noop}
+        conversation={paged ? pages.chat?.items ?? [] : items} agentQuestions={activity.questions ?? []} onAnswerQuestion={noop}
+        subAgentTasks={activity.tasks} resourceChatId={chat} resourceProjectPath="fixture" resourceImageEndpoint={activity.tasks || activity.image ? location.origin : undefined}
         editingItemId='' runtimeRuns={runs} runtimeSessionId='fixture-session' sessionHandoffSourceChatId={chat}
       >
         {({ history, dock, attention }) => (
           <ChatWorkspace
             history={<ChatHistory view={history} hasQueue={false}
-              sending={false} chatNavigationTurns={paged ? pages.navigationTurns : undefined}
+              sending={false} conversationPending={paged && pages.pending} chatNavigationTurns={paged ? pages.navigationTurns : undefined}
               onBeginReading={scroll.beginReading} onLoadNavigationTurn={pages.loadAround}
               onPreviewNavigationTurn={pages.previewAround} backgroundGoalDeliveries={[]}
               backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
@@ -115,7 +126,11 @@ function Fixture(){
             />}
           />
         )}
-      </ChatPresentation></>;
+      </ChatPresentation>
+      {activity.panel && <aside style={{position:'fixed',right:0,top:0,width:360,height:420,zIndex:30}}>
+        <SubAgentWorkspaceSurface tasks={activity.tasks} selected={activity.tasks[0]} endpoint={location.origin}
+          busyTaskIds={new Set()} onClose={noop} onCopyItem={noop}/>
+      </aside>}</>;
 }
 void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>));
 ` }, bundle: true, write: false, format: "iife", jsx: "automatic", platform: "browser" });
@@ -365,13 +380,14 @@ try {
   assert.notEqual(await heading.getAttribute('aria-expanded'), beforeToggle, 'only a terminal turn permits folding');
   // Track text inside the real card across local folds and a streaming turn's completion.
   await page.setViewportSize({width:1040,height:820});
+  const frames = (n = 8) => page.evaluate(async n => {
+    while (n--) await new Promise(requestAnimationFrame);
+  }, n);
+  await checkAgentDisplay(page, frames);
   await page.evaluate(() => window.reading('done'));
   const card = scroller.locator('[data-vrcforge-turn-card="turn-12"]');
   const toggle = card.locator('[data-agent-turn-process-group] button').first();
   await toggle.waitFor();
-  const frames = (n = 8) => page.evaluate(async n => {
-    while (n--) await new Promise(requestAnimationFrame);
-  }, n);
   await frames();
   await page.evaluate(() => {
     window.readingSample = (what, offset) => {
