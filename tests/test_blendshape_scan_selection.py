@@ -145,9 +145,17 @@ def test_exact_selection_retains_explicit_face_filter(scan):
     assert result['summaryScope']=='selection_inventory'
     assert result['filterNote']=='Face-related blendshapes are shown; this includes expression controls and is not a static sculpt filter.'
 
-def test_unknown_renderer_is_rejected_not_broadened(scan):
-    with pytest.raises(Exception,match='Unknown rendererPaths'):
-        scan[0](scope='all',rendererPaths=['Body'])
+def test_mixed_renderer_inventory_preserves_matches(scan):
+    invoke, export = scan
+    avatar = export["avatars"][0]
+    avatar["excludedRenderers"] = [
+        {"rendererPath": "Shoes", "status": "no_blendshapes"},
+        {"rendererPath": "MissingMesh", "status": "not_exported"},
+    ]
+    result = invoke(scope="all", rendererPaths=["Shoes", "MissingMesh", "Absent", f"{PATH}/Body"])
+    assert [row["status"] for row in result["rendererIssues"]] == ["no_blendshapes", "not_exported", "not_found"]
+    assert len(result["blendshapes"]) == 2
+    assert result["summary"]["rendererCount"] == 1
 
 
 def test_unknown_renderer_reports_real_candidates_and_can_be_corrected(scan):
@@ -157,12 +165,12 @@ def test_unknown_renderer_reports_real_candidates_and_can_be_corrected(scan):
     export['avatars'].append({'avatarPath': 'OtherAvatar', 'renderers': [
         {'rendererPath': 'OtherAvatar/Outfit/Pants'},
     ]})
-    with pytest.raises(Exception) as failure:
-        invoke(scope='all', rendererPaths=[f'{PATH}/Outfit/Pants'])
-    message = str(failure.value)
-    assert 'Did you mean' in message
-    assert f'{PATH}/Outfit/Outer' in message
-    assert 'OtherAvatar' not in message
+    result = invoke(scope='all', rendererPaths=[f'{PATH}/Outfit/Pants'])
+    assert not result["blendshapes"]
+    issue, = result["rendererIssues"]
+    assert issue["status"] == "not_exported"  # No complete inventory from this export.
+    assert f'{PATH}/Outfit/Outer' in issue["suggestions"]
+    assert 'OtherAvatar' not in str(issue)
     corrected = invoke(scope='all', rendererPaths=[f'{PATH}/Outfit/Outer'])
     assert corrected['rendererPaths'] == [f'{PATH}/Outfit/Outer']
     assert len(renderers) == 4

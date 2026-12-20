@@ -912,7 +912,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
 }
 
 UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_get_runtime_observation"] = {
-    "type": "object", "properties": {"detailPage": {"type": "integer", "minimum": 0}, "stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."}, "stateSelection": {"type": "object", "additionalProperties": False, "required": ["layerName"], "properties": {"layerName": {"type": "string", "minLength": 1, "maxLength": 128}}, "description": "Optional Gateway-only inline projection; raw observation validation still covers every state row."}, "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1}, "jobId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+    "type": "object", "properties": {"detailPage": {"type": "integer", "minimum": 0}, "stateDetail": {"type": "string", "enum": ["resource", "inline"], "description": "Defaults to inline with stateSelection, otherwise resource. Resource returns page URIs and cannot be combined with stateSelection."}, "stateSelection": {"type": "object", "additionalProperties": False, "required": ["layerName"], "properties": {"layerName": {"type": "string", "minLength": 1, "maxLength": 128}}, "description": "Optional Gateway-only inline projection; raw observation validation still covers every state row."}, "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1}, "jobId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
     "required": ["projectPath", "avatarPath", "jobId"],
 }
 

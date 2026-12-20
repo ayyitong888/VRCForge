@@ -211,6 +211,22 @@ namespace VRCForge.Editor
                 avatarExport.renderers.Add(rendererExport);
             }
 
+            foreach (var pair in avatarRoots)
+            {
+                foreach (var renderer in pair.Value.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (!IsAuthoredSceneObject(renderer) || FindAvatarRoot(renderer.transform) != pair.Value)
+                        continue;
+                    var skin = renderer as SkinnedMeshRenderer;
+                    if (skin && skin.sharedMesh && skin.sharedMesh.blendShapeCount > 0) continue;
+                    avatarGroups[pair.Key].excludedRenderers.Add(new ExcludedRenderer
+                    {
+                        rendererPath = GetTransformPath(renderer.transform),
+                        status = skin && skin.sharedMesh ? "no_blendshapes" : "not_exported"
+                    });
+                }
+            }
+
             return new ExportPayload
             {
                 generatedAtUtc = DateTime.UtcNow.ToString("O"),
@@ -406,7 +422,15 @@ namespace VRCForge.Editor
             public string sceneName;
             public string scenePath;
             public bool isVrChatAvatar;
+            public List<ExcludedRenderer> excludedRenderers = new List<ExcludedRenderer>();
             public List<RendererExport> renderers = new List<RendererExport>();
+        }
+
+        [Serializable]
+        private class ExcludedRenderer
+        {
+            public string rendererPath;
+            public string status;
         }
 
         [Serializable]

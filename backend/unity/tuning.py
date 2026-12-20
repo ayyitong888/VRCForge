@@ -159,14 +159,17 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
             renderers = avatar_payload.get("renderers") or []
             known_paths = {renderer.get("rendererPath") for renderer in renderers}
             missing = [path for path in request.renderer_paths if path not in known_paths]
-            if missing:
-                candidates = sorted(path for path in known_paths if isinstance(path, str) and path)
-                suggestions = {path: get_close_matches(path, candidates, n=3) for path in missing}
-                raise RuntimeError(
-                    f"Unknown rendererPaths in selected avatar: {missing}. "
-                    f"Did you mean one of these actual renderer paths? {suggestions}. "
-                    "Use scope='all' without rendererPaths to read the selected avatar's renderer inventory."
-                )
+            excluded = avatar_payload.get("excludedRenderers")
+            reasons = {row["rendererPath"]: row["status"] for row in excluded or []}
+            candidates = sorted(path for path in known_paths if isinstance(path, str) and path)
+            renderer_issues = []
+            for path in missing:
+                status = reasons.get(path, "not_found" if isinstance(excluded, list) else "not_exported")
+                issue = {"rendererPath": path, "status": status}
+                if path not in reasons:
+                    issue["suggestions"] = get_close_matches(path, candidates, n=3)
+                renderer_issues.append(issue)
+            avatar_payload = {key: value for key, value in avatar_payload.items() if key != "excludedRenderers"}
             selected_paths = set(request.renderer_paths)
             scoped_export = {**export_payload, "avatars": [{**avatar_payload, "renderers": [
                 renderer for renderer in renderers if renderer.get("rendererPath") in selected_paths
@@ -271,7 +274,8 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
             "blendshapes": blendshapes,
             "filterScope": filter_scope,
             "summaryScope": summary_scope,
-            **({"rendererPaths": request.renderer_paths} if request.renderer_paths is not None else {}),
+            **({"rendererPaths": request.renderer_paths, "rendererIssues": renderer_issues}
+               if request.renderer_paths is not None else {}),
             **({"blendshapeNames": request.blendshape_names, "matchStatus": "matched" if blendshapes else "no_matches"}
                if name_selection else {}),
             "filterNote": (

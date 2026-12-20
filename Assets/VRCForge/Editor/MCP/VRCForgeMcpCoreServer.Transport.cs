@@ -1173,7 +1173,22 @@ namespace VRCForge.Editor
                 File.WriteAllText(temporary, document.ToString(Formatting.None), new UTF8Encoding(false));
                 if (File.Exists(path))
                 {
-                    File.Replace(temporary, path, null);
+                    // A reader without delete sharing can briefly block ReplaceFile.
+                    // Retry only the atomic publication, never the Unity operation.
+                    for (var attempt = 0; ; attempt++)
+                    {
+                        try
+                        {
+                            File.Replace(temporary, path, null);
+                            break;
+                        }
+                        catch (IOException error) when (attempt < 3 &&
+                            ((error.HResult & 0xffff) == 32 || (error.HResult & 0xffff) == 33 ||
+                             (error.HResult & 0xffff) == 1175))
+                        {
+                            System.Threading.Thread.Sleep(10 << attempt);
+                        }
+                    }
                 }
                 else
                 {

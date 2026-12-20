@@ -165,6 +165,8 @@ def project_structured_tool_evidence(
         normalized = _key(name)
         if normalized in _CONTROL_KEYS or "ambiguous" in normalized or normalized.endswith("enumerationcomplete"):
             return (0, str(name))
+        if normalized in {"runtimeparameters", "rendererissues"} and value:
+            return (0, str(name))
         if _identity_key(name):
             return (1, str(name))
         if not isinstance(value, (Mapping, list)):

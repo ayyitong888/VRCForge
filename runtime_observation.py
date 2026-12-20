@@ -186,7 +186,11 @@ def validate_start_result(payload, request):
     return payload
 
 def state_detail(arguments):
-    value = arguments.get("stateDetail", "resource")
+    selecting = arguments.get("stateSelection") is not None
+    value = arguments.get("stateDetail", "inline" if selecting else "resource")
+    if selecting and value == "resource":
+        from runtime_state_resources import StateSelectionError
+        raise StateSelectionError("state_selection_requires_inline", "stateSelection requires stateDetail=inline or omitted.")
     if value not in ("inline", "resource"):
         raise ValueError("stateDetail must be inline or resource.")
     return value

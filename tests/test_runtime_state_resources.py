@@ -186,7 +186,11 @@ def test_public_mode_schema_and_prepare_do_not_forward_projection_to_core(tmp_pa
     tools={item["name"]:item for item in ds.AGENT_GATEWAY.build_external_mcp_tools("execution",["*"])}
     for name in ("vrcforge_start_runtime_observation","vrcforge_get_runtime_observation"):
         schema=tools[name]["inputSchema"]["properties"]["stateDetail"]
-        assert schema["default"]=="resource" and schema["enum"]==["resource","inline"]
+        assert schema["enum"] == ["resource", "inline"]
+        if name == "vrcforge_get_runtime_observation":
+            assert "default" not in schema and domain.state_detail({}) == "resource"
+        else:
+            assert schema["default"] == "resource"
     selection = tools["vrcforge_get_runtime_observation"]["inputSchema"]["properties"]["stateSelection"]
     assert selection["type"] == "object" and selection["required"] == ["layerName"]
     assert selection["additionalProperties"] is False
@@ -319,3 +323,22 @@ def test_validation_precedes_projection_and_publication(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match="frame evidence"):
         observation.runtime_observation_finalize({"jobId":invalid["jobId"],"avatarPath":invalid["avatarPath"],"durationSeconds":.5,"frameCount":2},{},{"ok":True})
     assert gateway.resources.registry.list()["resources"]==[]
+
+
+def test_selection_defaults_inline_and_rejects_conflict_before_read(monkeypatch):
+    from backend.unity import observation
+    from runtime_state_resources import StateSelectionError
+    import runtime_observation as domain
+    args = {"stateSelection": {"layerName": "Outfit"}}
+    assert domain.state_detail(args) == "inline"
+    monkeypatch.setattr(observation, "runtime_observation_status_raw", lambda _: pytest.fail("unexpected Core call"))
+    with pytest.raises(StateSelectionError, match="inline"):
+        observation.runtime_observation_status_sync({**args, "stateDetail": "resource"})
+
+
+def test_requested_parameters_precede_menu_in_bounded_evidence():
+    from planner_structured_tool_evidence import project_structured_tool_evidence
+    manager = {"menuTree": [{"name": "x" * 600}] * 10, "runtimeParameters": [{"name": "Clothes", "value": 3}]}
+    data = project_structured_tool_evidence({"managers": [manager]}, sanitize_text=lambda text, limit: str(text)[:limit])["data"]
+    assert next(iter(data["managers"][0])) == "runtimeParameters"
+    assert data["managers"][0]["runtimeParameters"] == manager["runtimeParameters"]

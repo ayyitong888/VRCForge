@@ -525,7 +525,9 @@ namespace VRCForge.Editor
                     Pixels.Add(texture); texture = null;
                     Frames.Add(new JObject { ["sampleIndex"] = index, ["requestedElapsedSeconds"] = index < 0 ? -1 : index * Duration / (Count - 1),
                         ["actualElapsedSeconds"] = elapsed, ["unityFrame"] = Time.frameCount, ["parameterValue"] = JToken.FromObject(value),
-                        ["parameterType"] = type, ["states"] = states });
+                        ["parameterType"] = type, ["states"] = states,
+                        ["probeElapsedMs"] = LastProbeElapsedMs, ["renderElapsedMs"] = LastRenderElapsedMs,
+                        ["readPixelsElapsedMs"] = LastReadPixelsElapsedMs });
                     if (probes != null) Frames.Last["rendererProbes"] = probes;
                 }
                 finally { RenderTexture.active = previous; if (texture) UnityEngine.Object.DestroyImmediate(texture); }

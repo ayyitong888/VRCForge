@@ -89,6 +89,17 @@ class Probe {
                 Check(notes.Any(note => note.Contains("only in this Editor session")),
                     "unavailable storage must disclose session-only receipt persistence");
             }
+        } else if (mode == "sharing") {
+            var job = UnityAsyncJobRegistry.CreateMcpWrite("vrc_set_gesture_manager_parameter", "shared", root);
+            var id = (string)job["jobId"];
+            UnityAsyncJobRegistry.MarkRunning(id);
+            var file = Path.Combine(receipts, id + ".json");
+            var reader = File.OpenRead(file);
+            var release = new System.Threading.Thread(() => { System.Threading.Thread.Sleep(22); reader.Dispose(); });
+            release.Start();
+            UnityAsyncJobRegistry.CompleteMcpWrite(id, new JObject { ["isError"] = false });
+            release.Join();
+            Check((string)JObject.Parse(File.ReadAllText(file))["status"] == "done", "terminal save lost");
         } else if (mode == "failed-save") {
             var receipt = UnityAsyncJobRegistry.CreateMcpWrite("write", "exec-failure", root);
             var id = (string)receipt["jobId"];
@@ -247,3 +258,8 @@ def test_queued_cancellation_persists_on_listener_thread_without_unity_session_s
 
 def test_failed_mcp_terminal_save_never_publishes_a_result(tmp_path, compiled_receipt_probe):
     compiled_receipt_probe("failed-save", tmp_path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows delete sharing")
+def test_terminal_receipt_survives_brief_reader(tmp_path, compiled_receipt_probe):
+    compiled_receipt_probe("sharing", tmp_path)

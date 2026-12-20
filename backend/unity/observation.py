@@ -77,7 +77,9 @@ def runtime_observation_status_sync(arguments):
     if result.get("ok") is False and (not isinstance(frames, list) or not frames):
         return result
     if isinstance(result.get("nextRequest"), dict):
-        result["nextRequest"]["arguments"].update({key: arguments[key] for key in ("projectPath", "executionTarget", "stateSelection") if key in arguments})
+        continuation = result["nextRequest"]["arguments"]
+        continuation["stateDetail"] = detail
+        continuation.update({key: arguments[key] for key in ("projectPath", "executionTarget", "stateSelection") if key in arguments})
     return project_receipt(resource_registry, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
 
 
@@ -427,6 +429,20 @@ def gesture_manager_status_sync(params: dict[str, Any]) -> dict[str, Any]:
             and str(item.get("avatarPath") or "").strip("/") == requested_avatar
         ]
         status = {**status, "managerCount": len(managers), "detected": bool(managers), "managers": managers}
+    if parameter_names or parameter_prefix or include_parameters:
+        names = set(parameter_names)
+
+        def priority(row):
+            name = row.get("name", "")
+            return 0 if name in names else 1 if parameter_prefix and name.startswith(parameter_prefix) else 2
+
+        for manager in status.get("managers", []):
+            if isinstance(manager, dict) and isinstance(manager.get("runtimeParameters"), list):
+                rows = manager.pop("runtimeParameters")
+                # Keep the full list and menu available at their original JSON pointers.
+                ordered = {"runtimeParameters": sorted(rows, key=priority), **manager}
+                manager.clear()
+                manager.update(ordered)
     result = {"ok": True, **status}
     reconcile_gesture_manager_pending_recovery(params, result)
     return result

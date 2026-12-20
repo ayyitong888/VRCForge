@@ -59,6 +59,7 @@ def test_gesture_manager_status_forwards_bounded_parameter_selection(monkeypatch
                                 "avatarPath": "Scene/FinalAvatar",
                                 "runtimeParameterCount": 341,
                                 "returnedRuntimeParameterCount": 2,
+                                "menuTree": {"name": "Menu"},
                                 "runtimeParameters": [
                                     {"name": "VelocityX", "value": 0.0},
                                     {"name": "VelocityZ", "value": 1.0},
@@ -77,13 +78,18 @@ def test_gesture_manager_status_forwards_bounded_parameter_selection(monkeypatch
         {
             "projectPath": "D:/Project",
             "avatarPath": "Scene/FinalAvatar",
-            "parameterNames": ["VelocityX", "VelocityZ"],
+            "includeParameters": True,
+            "parameterNames": ["VelocityZ"],
         }
     )
 
     assert result["ok"] is True
     assert result["managers"][0]["runtimeParameterCount"] == 341
     assert result["managers"][0]["returnedRuntimeParameterCount"] == 2
+    manager = result["managers"][0]
+    assert next(iter(manager)) == "runtimeParameters"
+    assert [row["name"] for row in manager["runtimeParameters"]] == ["VelocityZ", "VelocityX"]
+    assert manager["menuTree"] == {"name": "Menu"}
     assert calls == [
         (
             "vrc_capture_scene_view",
@@ -91,8 +97,8 @@ def test_gesture_manager_status_forwards_bounded_parameter_selection(monkeypatch
                 "statusOnly": True,
                 "requirePlayMode": False,
                 "avatarPath": "Scene/FinalAvatar",
-                "includeGestureManagerParameters": False,
-                "gestureManagerParameterNames": ["VelocityX", "VelocityZ"],
+                "includeGestureManagerParameters": True,
+                "gestureManagerParameterNames": ["VelocityZ"],
                 "gestureManagerParameterPrefix": "",
             },
             {"preserve_tool_error": True},
