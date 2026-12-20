@@ -8,7 +8,6 @@ export type TranscriptViewportRow = {
 };
 
 export type TranscriptViewportHandle = {
-  scrollToLatest: () => void;
   scrollToMessage: (messageId: string, align?: "start" | "center") => boolean;
 };
 
@@ -30,23 +29,24 @@ export const ChatTranscriptViewport = forwardRef<TranscriptViewportHandle, {
   const first = previous && previousIndex >= 0
     ? previous.first - currentIndex.get(previous.keys[previousIndex])!
     : FIRST_INDEX;
-  // After a prepend, the measured height may exceed the estimate by more
-  // than the pixel overscan. Keep the preceding rows mounted while Virtuoso
-  // measures them. The trailing edge still uses the normal pixel budget.
-  const inserted = previous ? Math.max(0, previous.first - first) : 0;
-  const overscan = inserted ? { top: inserted + mountedCount.current, bottom: 0 } : 0;
+  // Preserve the shared rows while their indices change. The old pixel
+  // range can miss them after either a prepend or a leading page eviction.
+  const shifted = previous ? Math.max(previousIndex, previous.first - first) : 0;
+  const overscan = shifted ? { top: shifted + mountedCount.current, bottom: 0 } : 0;
   const generation = (previous?.generation ?? 0) + (previous?.keys.length && rows.length && previousIndex < 0 ? 1 : 0);
   useLayoutEffect(() => { committed.current = { keys: rows.map(row => row.key), first, generation }; }, [rows, first, generation]);
 
   useImperativeHandle(ref, () => ({
-    scrollToLatest() {
-      // Replace any pending index retry, including one queued before a resize.
-      if (rows.length) list.current?.scrollToIndex({ index: "LAST", align: "end", offset: scroller.clientHeight });
-    },
     scrollToMessage(messageId, align = "center") {
       const index = rows.findIndex(row => row.messageIds.includes(messageId));
       if (index < 0 || !list.current) return false;
-      list.current.scrollToIndex({ index, align });
+      // Ask Virtuoso for the offscreen row geometry without starting its
+      // scrollToIndex retries. The caller owns alignment once the row mounts.
+      list.current.scrollIntoView({ index, calculateViewLocation({ itemTop, itemBottom }) {
+        const top = align === "start" ? itemTop : (itemTop + itemBottom - scroller.clientHeight) / 2;
+        list.current?.scrollTo({ top });
+        return null;
+      } });
       return true;
     },
   }), [rows, scroller]);

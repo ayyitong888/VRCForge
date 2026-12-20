@@ -11,7 +11,9 @@ type ActiveScroll = {
   viewport: number;
   order: string[];
   restoring?: boolean;
-  navigation?: AbortSignal;
+  navigation?: AbortController;
+  latest?: AbortController;
+  dragTop?: number;
   frame?: number;
   awaitingRows?: boolean;
   fillDirection?: "older" | "newer";
@@ -24,11 +26,26 @@ function findItem(node: HTMLDivElement, id: string) {
   return node.querySelector<HTMLElement>(`[data-conversation-item-id="${CSS.escape(id)}"]`);
 }
 
+function stopPositioning(scroll?: ActiveScroll) {
+  if (!scroll) return;
+  scroll.navigation?.abort();
+  scroll.navigation = undefined;
+  scroll.latest?.abort();
+  scroll.latest = undefined;
+  scroll.dragTop = undefined;
+  if (scroll.frame) cancelAnimationFrame(scroll.frame);
+  scroll.frame = undefined;
+  scroll.restoring = false;
+  scroll.awaitingRows = false;
+  scroll.fillDirection = undefined;
+}
+
 function moveScroll(scroll: ActiveScroll, top: number) {
   const { node } = scroll;
   const target = Math.max(0, Math.min(top, node.scrollHeight - node.clientHeight));
-  if (Math.abs(target - node.scrollTop) >= 0.5) node.scrollTop = target;
+  if (Math.abs(target - node.scrollTop) > 0.5) node.scrollTop = target;
   // The browser may clamp the assignment and deliver its scroll event later.
+  if (scroll.dragTop !== undefined) scroll.dragTop += node.scrollTop - scroll.top;
   scroll.top = node.scrollTop;
   scroll.height = node.scrollHeight;
   scroll.viewport = node.clientHeight;
@@ -59,7 +76,8 @@ function observeLayout(node: HTMLElement, list: HTMLElement | null, resize: () =
   // its old height. Only the current reading item can trigger this correction.
   let item: HTMLElement | undefined;
   const changes = new MutationObserver(records => {
-    if (item && (!item.isConnected || records.some(record => item?.contains(record.target)))) resize();
+    const anchor = item;
+    if (anchor && (!anchor.isConnected || records.some(({ target }) => target.contains(anchor) || anchor.contains(target)))) resize();
   });
   function watch(next?: HTMLElement) {
     if (item === next) return;
@@ -67,7 +85,7 @@ function observeLayout(node: HTMLElement, list: HTMLElement | null, resize: () =
     item = next;
     if (item) {
       sizes.observe(item);
-      changes.observe(node, { subtree: true, childList: true, attributeFilter: ["aria-expanded"] });
+      changes.observe(node, { subtree: true, childList: true, attributeFilter: ["aria-expanded", "style"] });
       window.addEventListener("resize", resize);
     } else {
       changes.disconnect();
@@ -78,22 +96,23 @@ function observeLayout(node: HTMLElement, list: HTMLElement | null, resize: () =
 }
 
 /** Follow a growing transcript only while its reader is at the bottom. */
-export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, loadLatest, rememberAnchor, pageCommit, scrollToMessage }: {
+export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, loadLatest, rememberAnchor, pageCommit, scrollToMessage, onReaderInput, loadAround }: {
   chatKey: string;
   endRef: RefObject<HTMLDivElement>;
   loadOlder?: PageLoad;
   loadNewer?: PageLoad;
-  loadLatest?: (commitToken: object) => Promise<boolean>;
+  loadLatest?: (commitToken: object, signal: AbortSignal) => Promise<boolean>;
   rememberAnchor?: (itemId?: string) => void;
   pageCommit?: object;
   scrollToMessage?: (itemId: string) => boolean;
+  onReaderInput?: () => void;
+  loadAround?: (itemId: string, signal: AbortSignal) => Promise<boolean>;
 }) {
   const positions = useRef(new Map<string, ReadingPosition>());
   const active = useRef<ActiveScroll>();
   const observer = useRef<ReturnType<typeof observeLayout>>();
   const resize = useRef<() => void>();
   const pending = useRef<{ newer: boolean }>();
-  const selectingLatest = useRef<object>();
   const [pinned, setPinned] = useState(true);
 
   const captureReadingPosition = useCallback(function capture(scroll: ActiveScroll, retry = true, clicked?: HTMLElement) {
@@ -127,7 +146,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     scroll.awaitingRows = false;
     scroll.order = entries.map(item => item.dataset.conversationItemId!);
     const content = anchor && captureContent(anchor, viewport, clicked);
-    observer.current?.watch(content ? anchor : undefined);
+    observer.current?.watch(anchor ?? undefined);
     const anchorId = anchor?.dataset.conversationItemId;
     positions.current.set(scroll.key, { top: scroll.top, pinned: scroll.pinned, anchorId, content,
       offset: anchor ? anchor.getBoundingClientRect().top - top : undefined });
@@ -138,12 +157,12 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey || scroll.node !== node) return;
     if (!node.clientHeight || !node.clientWidth) return;
-    if (scroll.navigation && !scroll.navigation.aborted) return;
+    if (scroll.navigation && !scroll.navigation.signal.aborted) return;
     if (scroll.restoring && !edge) return;
     const remaining = Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop);
     const delta = readerMovement(scroll, remaining, positions.current.get(scroll.key));
     // Upward movement takes precedence over measurements in the same frame.
-    if (scroll.pinned && !edge && delta >= 0 && (selectingLatest.current || scroll.height !== node.scrollHeight || scroll.viewport !== node.clientHeight)) {
+    if (scroll.pinned && !edge && delta >= 0 && (scroll.latest || scroll.height !== node.scrollHeight || scroll.viewport !== node.clientHeight)) {
       moveScroll(scroll, node.scrollHeight);
       return;
     }
@@ -157,6 +176,17 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       scroll.top = node.scrollTop;
       return;
     }
+    if (scroll.dragTop !== undefined) {
+      // A native thumb can round back between mouse positions. Keep the
+      // new reading offset but don't page until the thumb itself moves.
+      const travel = (node.scrollTop - scroll.dragTop) * node.clientHeight / node.scrollHeight;
+      if (!edge && Math.abs(travel) < 0.5 && node.scrollTop > 0 && remaining > 0) {
+        captureReadingPosition(scroll);
+        return;
+      }
+      scroll.dragTop = node.scrollTop;
+    }
+    if (scroll.latest) stopPositioning(scroll);
     scroll.fillDirection = undefined;
     scroll.pinned = !edgeLoad && delta > 0 && !loadNewer && remaining < 24;
     captureReadingPosition(scroll);
@@ -192,7 +222,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     }
     // Virtual list corrections during a jump belong to the selected turn,
     // not to the outgoing window's saved anchor or a new paging gesture.
-    if (scroll.navigation && !scroll.navigation.aborted) return;
+    if (scroll.navigation && !scroll.navigation.signal.aborted) return;
     // Virtuoso can scrollBy the full row growth during measurement, even
     // when that growth is below the reader. Restore the visible anchor
     // before the resulting scroll event can replace it.
@@ -219,7 +249,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const matched = Boolean(anchor);
     const shifted = pageCommitted && pending.current?.newer;
     if (scroll.restoring || shifted) {
-      if ((shifted || !anchor) && scrollToMessage?.(saved.anchorId)) {
+      if (!anchor && scrollToMessage?.(saved.anchorId)) {
         scroll.restoring = true;
         if (scroll.frame) cancelAnimationFrame(scroll.frame);
         scroll.frame = requestAnimationFrame(() => {
@@ -248,10 +278,15 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     }
     const same = anchor.dataset.conversationItemId === saved.anchorId;
     const top = node.getBoundingClientRect().top;
-    if (saved.content && matched) observer.current?.watch(anchor);
+    if (matched) observer.current?.watch(anchor);
     const content = saved.content && matched ? contentDelta(anchor, saved.content, top) : undefined;
     const offset = same ? (saved.offset ?? 0) : Math.max(0, saved.offset ?? 0);
     const delta = content ?? anchor.getBoundingClientRect().top - top - offset;
+    // During native animated scrolling a measurement can precede the
+    // scroll event. If the content coordinate is unchanged there is no
+    // layout shift to compensate. Let the pending event capture the row.
+    if (measured && same && scroll.height === node.scrollHeight && scroll.top !== node.scrollTop
+        && Math.abs(delta + node.scrollTop - scroll.top) <= 0.5) return;
     moveScroll(scroll, node.scrollTop + delta + (same ? movement : 0));
     if (!same || movement) captureReadingPosition(scroll);
   };
@@ -263,16 +298,16 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const node = end?.closest<HTMLDivElement>("[data-chat-history-scroll]");
     if (!node) {
       observer.current?.disconnect();
+      stopPositioning(active.current);
       active.current = undefined;
       pending.current = undefined;
-      selectingLatest.current = undefined;
       return;
     }
     let scroll = active.current;
     if (scroll?.key !== chatKey || scroll.node !== node) {
       observer.current?.disconnect();
       pending.current = undefined;
-      selectingLatest.current = undefined;
+      stopPositioning(active.current);
       const saved = positions.current.get(chatKey);
       scroll = { key: chatKey, node, pinned: saved?.pinned ?? true, top: node.scrollTop,
         height: node.scrollHeight, viewport: node.clientHeight, order: [], restoring: Boolean(saved?.anchorId) };
@@ -302,87 +337,110 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
 
   useLayoutEffect(() => () => {
     observer.current?.disconnect();
+    stopPositioning(active.current);
     active.current = undefined;
     pending.current = undefined;
-    selectingLatest.current = undefined;
     resize.current = undefined;
   }, []);
 
   // Detach before expanding work or requesting another turn, even when
   // the destination hasn't mounted yet.
-  const beginReading = useCallback((navigation?: AbortSignal, title?: HTMLElement) => {
+  const beginReading = useCallback((navigation?: AbortController, title?: HTMLElement, input?: "down" | "drag" | "release") => {
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey) return;
-    if (navigation) {
-      if (scroll.frame) cancelAnimationFrame(scroll.frame);
-      scroll.restoring = false;
-      scroll.awaitingRows = false;
-      scroll.navigation = navigation;
+    if (input === "release") {
+      scroll.dragTop = undefined;
+      return;
     }
     if (title) {
       const rect = title.getBoundingClientRect();
       const viewport = scroll.node.getBoundingClientRect();
       if (rect.bottom <= viewport.top || rect.top >= viewport.bottom) return;
-    } else if (!scroll.pinned) return;
+    }
+    onReaderInput?.();
+    const moving = scroll.latest || scroll.restoring || (scroll.navigation && !scroll.navigation.signal.aborted);
+    if (!moving && !navigation && !title && input !== "drag" && (input === "down" || !scroll.pinned)) return;
+    stopPositioning(scroll);
+    if (input === "drag") scroll.dragTop = scroll.node.scrollTop;
+    scroll.navigation = navigation;
     scroll.pinned = false;
     captureReadingPosition(scroll, true, title);
     setPinned(false);
-  }, [chatKey, captureReadingPosition]);
+  }, [chatKey, captureReadingPosition, onReaderInput]);
 
   const scrollToBottom = useCallback(() => {
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey) return;
+    onReaderInput?.();
+    stopPositioning(scroll);
     pending.current = undefined;
     if (loadNewer && loadLatest) {
-      const selection = {};
-      selectingLatest.current = selection;
-      const finish = () => { if (selectingLatest.current === selection) selectingLatest.current = undefined; };
-      void loadLatest(selection).then(finish, finish);
+      const request = new AbortController();
+      scroll.latest = request;
+      const finish = () => { if (scroll.latest === request) scroll.latest = undefined; };
+      void loadLatest(request, request.signal).then(finish, finish);
     }
-    if (scroll.frame) cancelAnimationFrame(scroll.frame);
-    scroll.restoring = false;
     scroll.pinned = true;
     moveScroll(scroll, scroll.node.scrollHeight);
     captureReadingPosition(scroll);
     setPinned(true);
-  }, [chatKey, loadNewer, loadLatest, captureReadingPosition]);
+  }, [chatKey, loadNewer, loadLatest, captureReadingPosition, onReaderInput]);
 
-  const revealItem = useCallback((itemId: string, turnAnchor?: HTMLElement) => {
+  const revealItem = useCallback((itemId: string, turnAnchor?: HTMLElement, nearest = false) => {
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey) return false;
     // Rail alignment is a deliberate jump, never a wheel movement that
     // should issue another page request or take focus from the keyboard.
     if (turnAnchor) {
       if (!scroll.node.contains(turnAnchor)) return false;
-      if (scroll.frame) cancelAnimationFrame(scroll.frame);
-      scroll.restoring = false;
+      if (nearest) {
+        onReaderInput?.();
+        stopPositioning(scroll);
+      }
       scroll.pinned = false;
-      const offset = turnAnchor.getBoundingClientRect().top - scroll.node.getBoundingClientRect().top;
+      const target = turnAnchor.getBoundingClientRect();
+      const panel = scroll.node.getBoundingClientRect();
+      const offset = nearest && target.top >= panel.top ? Math.max(0, target.bottom - panel.bottom) : target.top - panel.top;
       moveScroll(scroll, scroll.node.scrollTop + offset);
       captureReadingPosition(scroll);
       setPinned(false);
       return true;
     }
+    onReaderInput?.();
+    stopPositioning(scroll);
+    const navigation = new AbortController();
     let attempts = 0;
     const focus = () => {
-      if (active.current !== scroll) return;
+      if (active.current !== scroll || navigation.signal.aborted) return;
       const target = findItem(scroll.node, itemId);
       if (!target) {
-        if (++attempts <= 30) scroll.frame = requestAnimationFrame(focus);
+        if (++attempts <= 30) {
+          scrollToMessage?.(itemId);
+          scroll.frame = requestAnimationFrame(focus);
+        } else navigation.abort();
         return;
       }
-      target.scrollIntoView({ block: "center" });
+      navigation.abort();
+      const rect = target.getBoundingClientRect();
+      moveScroll(scroll, scroll.node.scrollTop + rect.top - scroll.node.getBoundingClientRect().top
+        + (rect.height - scroll.node.clientHeight) / 2);
       target.focus({ preventScroll: true });
       captureReadingPosition(scroll);
     };
-    if (!findItem(scroll.node, itemId) && !scrollToMessage?.(itemId)) return false;
-    if (scroll.frame) cancelAnimationFrame(scroll.frame);
-    scroll.restoring = false;
+    const mounted = findItem(scroll.node, itemId);
+    const requested = !mounted && scrollToMessage?.(itemId);
+    if (!mounted && !requested && !loadAround) return false;
+    scroll.navigation = navigation;
     scroll.pinned = false;
     setPinned(false);
-    focus();
+    if (mounted) focus();
+    else if (requested) scroll.frame = requestAnimationFrame(focus);
+    else void loadAround!(itemId, navigation.signal).then(loaded => {
+      if (loaded) focus();
+      else navigation.abort();
+    });
     return true;
-  }, [chatKey, captureReadingPosition, scrollToMessage]);
+  }, [chatKey, captureReadingPosition, scrollToMessage, onReaderInput, loadAround]);
 
   return { pinned, onScroll, scrollToBottom, revealItem, beginReading };
 }

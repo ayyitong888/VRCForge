@@ -183,7 +183,9 @@ export function useChatHistoryPages(
   async function replace(cursor?: string, pageCommit?: object, signal?: AbortSignal) {
     if (!enabled || pageScope.current !== scope) return false;
     const controller = startRead();
-    const abort = () => controller.abort();
+    const abort = () => {
+      if (request.current?.controller === controller) cancelRead(scope);
+    };
     signal?.addEventListener("abort", abort);
     try {
       const first = await read(cursor, controller);
@@ -217,9 +219,11 @@ export function useChatHistoryPages(
     }
     const changed = revision.current.key === key && revision.current.sourceConfirmed && revision.current.updatedAt !== updatedAt;
     revision.current = { key, updatedAt, sourceConfirmed };
+    const cleared = selectedAnchor.current && !revealItemId;
     const anchor = revealItemId !== selectedAnchor.current || !current.current.page
       ? revealItemId ?? anchors.get(key) : anchors.get(key);
     selectedAnchor.current = revealItemId;
+    if (cleared && current.current.page && !changed) return;
     const warm = tails.get(key);
     if (anchor && !changed && current.current.page?.pages.some(p => p.chat.items.some(item => item.id === anchor))) return;
     if (warm?.page && (!anchor || warm.page.chat.items.some(item => item.id === anchor))
@@ -227,14 +231,13 @@ export function useChatHistoryPages(
       setWindow({ key, pages: [warm.page], navigationTurns: warm.page.navigationTurns });
       return;
     }
-    let active = true;
-    void replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined).then(() => {
-      if (active && pageScope.current === scope && anchor === selectedAnchor.current) setResolvedAnchor(JSON.stringify([key, anchor]));
+    const selection = new AbortController();
+    void replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined, undefined, selection.signal).then(() => {
+      if (!selection.signal.aborted && pageScope.current === scope && anchor === selectedAnchor.current) {
+        setResolvedAnchor(JSON.stringify([key, anchor]));
+      }
     });
-    return () => {
-      active = false;
-      cancelRead(scope);
-    };
+    return () => selection.abort();
   }, [key, enabled, local, retryConfirmed, revealItemId, updatedAt]);
 
   const [localRange, setLocalRange] = useState<LocalRange>();
@@ -363,7 +366,7 @@ export function useChatHistoryPages(
     }
   }
 
-  async function loadLatest(pageCommit?: object) {
+  async function loadLatest(pageCommit?: object, signal?: AbortSignal) {
     if (pageScope.current !== scope) return false;
     rememberAnchor();
     if (local) {
@@ -371,7 +374,7 @@ export function useChatHistoryPages(
       return publishPage(pageCommit, () => updateLocalRange({ key, first: owner.items[Math.max(0, owner.items.length - PAGE_SIZE)].id,
         reveal: revealItemId, pageCommit }));
     }
-    return replace(undefined, pageCommit);
+    return replace(undefined, pageCommit, signal);
   }
 
   function forget(id: string) {
