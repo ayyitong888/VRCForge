@@ -11,6 +11,22 @@ from provider_request_ledger import ProviderRequestLedger, ledger_scope
 from responses_native_protocol import stream_response
 
 
+def test_worker_setup_is_measured_once_and_excludes_sdk_latency(tmp_path, monkeypatch):
+    ledger = ProviderRequestLedger(tmp_path / "requests.jsonl")
+    clock = [1.0]
+    monkeypatch.setattr("time.perf_counter", lambda: clock[0])
+    with ledger_scope(ledger):
+        clock[0] += 0.125
+        first = RequestMetrics(lambda _: None, {})
+        clock[0] += 5.0
+        first.finish(None, success=True)
+        second = RequestMetrics(lambda _: None, {})
+        second.finish(None, success=True)
+    rows = ledger.read_rows()
+    assert rows[0]["preRequestMs"] == {"worker.setup": 125.0}
+    assert "preRequestMs" not in rows[1]
+
+
 def test_session_cache_stats_survive_reopen_and_keep_real_misses(tmp_path):
     ledger = ProviderRequestLedger(tmp_path / "requests.jsonl")
     identity = dict(sessionId="chat", turnId="resume", provider="fixture", model="model")

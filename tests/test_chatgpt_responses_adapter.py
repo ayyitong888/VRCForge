@@ -68,6 +68,29 @@ def completed(output=None, **response_fields):
     return {"type": "response.completed", "response": response}
 
 
+def test_native_preparation_separates_client_setup_before_sdk_call(tmp_path, monkeypatch):
+    from provider_request_ledger import ProviderRequestLedger, ledger_scope
+
+    now = [10.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: now[0])
+    client = FakeClient([completed([{"type": "message", "role": "assistant",
+                                    "content": [{"type": "output_text", "text": "ok"}]}])])
+
+    def create(**kwargs):
+        now[0] += 0.25
+        return client
+
+    adapter, _, _ = make_adapter([], client_kwargs=create)
+    events = []
+    with ledger_scope(ProviderRequestLedger(tmp_path / "requests.jsonl")):
+        adapter.send_native_request(model="account-model", messages=[], tools=[],
+                                    stream_activity_callback=events.append)
+    start, terminal = [e for e in events if e.get("kind") == "provider_request_metrics"]
+    assert start["preRequestMs"]["worker.client"] == 250.0
+    assert sum(start["preRequestMs"].values()) == 250.0
+    assert "preRequestMs" not in terminal
+
+
 def test_planner_request_uses_subscription_token_and_siwc_payload():
     token_calls = []
     adapter, client, sdk_kwargs = make_adapter(

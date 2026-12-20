@@ -96,6 +96,18 @@ def test_queued_dispatch_timing_attributes_prior_persistence_without_extra_event
     assert result["plan"]["nextStep"] == "paused"
     calls = [row for row in emitted if row["event"]["kind"] == "tool_call"]
     assert [row["timing"]["queuedNativeCall"] for row in calls] == [False, True]
+    first, queued = (row["timing"]["segmentsMs"] for row in calls)
+    assert "plan.provider" in first and "plan.provider" not in queued
+    assert "plan.queue" in queued and "plan.queue" not in first
+    assert "settle.observe" in queued and "settle.observe" not in first
+    for row in calls:
+        timing = row["timing"]
+        assert timing["includedCosts"]["prepare.arguments.catalogRead"]["count"] == 1
+        for prefix, total in (("settle.", "settleMs"), ("ready.", "readinessMs"),
+                              ("plan.", "plannerMs"), ("prepare.", "prepareMs")):
+            values = [ms for key, ms in timing["segmentsMs"].items() if key.startswith(prefix)]
+            assert values and min(values) >= 0
+            assert sum(values) == pytest.approx(timing[total], abs=0.01)
     assert [row["event"]["kind"] for row in emitted] == [
         "tool_call", "tool_result", "tool_call", "tool_result",
     ]

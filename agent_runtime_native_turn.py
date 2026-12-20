@@ -721,7 +721,7 @@ class NativeRuntimeTurn:
         self.settle(flush_steers=False)
         self._settle_unexecuted("tool_poll_timeout")
 
-    def settle(self, terminal: Mapping[str, Any] | None = None, *, flush_steers: bool = True) -> None:
+    def settle(self, terminal: Mapping[str, Any] | None = None, *, flush_steers: bool = True, split=lambda _phase: None) -> None:
         """Settle native calls only after all canonical observations are final."""
         if not self._binding:
             return
@@ -827,6 +827,7 @@ class NativeRuntimeTurn:
                 self._state.native_retained_tool_definitions(self._session_id, binding=self._binding)
                 if observations else {}
             )
+            split("settle.definitions")
             result: dict[str, Any] = {
                 "observations": [
                     self._observe_result(
@@ -836,6 +837,7 @@ class NativeRuntimeTurn:
                     for item in observations
                 ]
             }
+            split("settle.observe")
             if terminal is not None:
                 result["terminal"] = {
                     key: terminal[key]

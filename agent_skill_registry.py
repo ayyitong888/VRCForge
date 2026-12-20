@@ -18,6 +18,7 @@ from atomic_file_replace import replace_with_retry
 from avatar_composition_workflow_skills import AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS
 from backend.common.atomic_io import fsync_directory_best_effort
 from backend.common.paths import user_state_dir
+from backend.diagnostics.dispatch_timing import included_cost
 from backend.common.values import (
     current_os_key,
     ensure_dict,
@@ -1285,10 +1286,11 @@ class AgentSkillRegistryService:
     ) -> dict[str, Any]:
         exposure_layer = normalize_exposure_layer(exposure_layer)
         slot = (exposure_layer, support_for)
-        with self.write_lock:
+        with included_cost("registryTotal"), self.write_lock, included_cost("registryHeld"):
             resolved_config = config or self._ports.ensure_config()
             inputs = self._registry_inputs()
-            cache_key = self._registry_cache_key(resolved_config, exposure_layer, support_for, inputs)
+            with included_cost("registrySignature"):
+                cache_key = self._registry_cache_key(resolved_config, exposure_layer, support_for, inputs)
             cached = self._registry_cache.get(slot)
             if cached is not None and cached[0] == cache_key and self._env_bin_matches(cached[2], cached[3]):
                 return deepcopy(cached[1])

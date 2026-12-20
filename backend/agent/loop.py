@@ -9,6 +9,7 @@ from backend.agent.compaction import retain_handoff_job_receipt
 from backend.agent.read_batch import prepare_read_batch
 from backend.agent.turn_input import workspace_roots
 from backend.agent.turn_progress import timed_preparation, timeline_publisher
+from backend.diagnostics.dispatch_timing import dispatch_clock
 from backend.context import assembly as context_assembly
 import hashlib
 import json
@@ -1282,7 +1283,7 @@ def run_turn_body(
     # Optional model-turn limits support automation. Tool-call count is
     # telemetry only; normal turns end at the model's final response.
     subagent_batch_started = False
-    with self._runtime_session_state.defer_native_selection_flush(session_id):
+    with self._runtime_session_state.defer_native_selection_flush(session_id), dispatch_clock() as clock:
         for step_index in count():
             if stop.take():
                 discard_runtime_compaction_for_cancel()
@@ -1290,12 +1291,14 @@ def run_turn_body(
                 break
             iteration_started = time.perf_counter()
             settle_started = time.perf_counter()
-            native_turn.settle(flush_steers=False)
+            clock.reset(settle_started)
+            native_turn.settle(flush_steers=False, split=clock.mark)
             # Only already-dispatched siblings share this group's catalog. The
             # next owner must see fresh permissions before launching any reads.
             if not read_batch.buffered:
                 native_turn.read_catalogs = None
             settled_at = time.perf_counter()
+            clock.mark("settle.commit", settled_at)
             if handoff_terminal is not None:
                 last_plan = handoff_terminal
                 break
@@ -1375,6 +1378,7 @@ def run_turn_body(
                     iterations += 1
                     break
             # Pick up inputs that arrived during the tool batch before sampling again.
+            clock.mark("ready.budget")
             if step_index > 0 or answer_owner or returning_parent:
                 steer_inputs = drain_inputs(take_siblings=not native_turn.has_queued_calls)
                 if steer_inputs:
@@ -1416,6 +1420,7 @@ def run_turn_body(
             # not to model context. Also discard any caller-supplied counter.
             planner_observe.pop("modelTurnBudget", None)
             native_turn.settle(flush_steers=not budget_decision.get("paused"))
+            clock.mark("ready.inputs")
             queued_native_action = bool(native_binding and native_turn.has_queued_calls)
             if subagent_batch_started and not queued_native_action:
                 break
@@ -1495,9 +1500,11 @@ def run_turn_body(
                 )
                 pending_legacy_steer_ids.clear()
             native_turn.allow_pressure_send = step_index == 0 and manual_pressure_send
+            clock.mark("ready.context")
             if session_id and not queued_native_action:
                 self._runtime_session_state.flush_native_selection(session_id)
             planner_started = time.perf_counter()
+            clock.mark("ready.selection", planner_started)
             legacy_overflow_retry = None
             while True:
                 plan = self.runtime_planner.plan_agent_turn(
@@ -1541,6 +1548,7 @@ def run_turn_body(
                                           status="failed" if failed else "recovered")
                 retry_id = ""
             planned_at = time.perf_counter()
+            clock.mark("plan.routing", planned_at)
             # Child cancellation can arrive with the provider result, before
             # the forwarding watcher has been scheduled. Settle it before dispatch.
             from agent_subagent_runtime import forward_child_cancellation
@@ -1904,6 +1912,7 @@ def run_turn_body(
             shell_cwd = shell_step_params.get("cwd") or params.get("cwd") or shell_workspace_root
             shell_protection_scope = ""
             if command:
+                clock.mark("prepare.action")
                 shell_protection_scope = str(
                     self.shell.classify(
                         {
@@ -1918,6 +1927,7 @@ def run_turn_body(
                     ).get("protectionScope")
                     or ""
                 )
+                clock.mark("prepare.shellClassify")
             if (
                 command
                 and shell_protection_scope != "unity_project"
@@ -2102,6 +2112,7 @@ def run_turn_body(
             # remains strict and still requires an explicit projectPath.
             execution_arguments = dict(planned_arguments)
             if action_kind in {"skill", "write"}:
+                clock.mark("prepare.action")
                 try:
                     execution_arguments = bind_action_arguments(action_kind, planned_tool, planned_arguments)
                     execution_argument_validation = self.runtime_planner.validate_tool_arguments(
@@ -2114,6 +2125,7 @@ def run_turn_body(
                         "ok": False, "summary": str(exc),
                         "issues": [{"path": "projectPath", "code": "tool_scope_mismatch"}],
                     }
+                clock.mark("prepare.arguments")
                 if execution_argument_validation.get("ok") is not True:
                     pause_plan = record_planner_argument_failure(
                         plan=plan,
@@ -2200,6 +2212,7 @@ def run_turn_body(
             # A supervised request is not evidence that a file is being edited.
             timeline_kind = "tool_call"
             dispatch_ready = time.perf_counter()
+            clock.mark("prepare.dispatch", dispatch_ready)
             call_trace = tool_call_trace(planned_tool, call_id=native_turn.active_call_id,
                                          ordinal=task_loop.model_turns_used or None)
             if process_observation:
@@ -2219,6 +2232,8 @@ def run_turn_body(
                 call_trace=call_trace,
                 timing={
                     "queuedNativeCall": queued_native_action,
+                    "segmentsMs": clock.milliseconds(),
+                    "includedCosts": clock.included,
                     "iterationStartMs": round((iteration_started - timeline_clock_start) * 1000, 3),
                     "settleMs": round((settled_at - settle_started) * 1000, 3),
                     "readinessMs": round((planner_started - settled_at) * 1000, 3),

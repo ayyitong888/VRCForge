@@ -17,6 +17,7 @@ from backend.agent.retry import ProviderRetries
 from backend.agent import contracts as turn_contracts
 from backend.agent import responses as planner_responses
 from backend.common import values
+from backend.diagnostics.dispatch_timing import mark
 from backend.common.values import ensure_dict
 from backend.compaction import budget as compaction_budget
 from backend.agent import compaction as turn_compaction
@@ -288,7 +289,9 @@ class RuntimePlannerService:
 
             try:
                 native = native_turn is not None
+                mark("plan.setup")
                 metadata = self.turn_scope.refresh_request()
+                mark("plan.metadata")
                 planner_label = metadata.planner_label or planner_label
                 queued_names = native_turn.queued_tool_names if native and native_turn.has_queued_calls else None
                 queued_receipt = native_turn.next_receipt() if queued_names is not None else None
@@ -301,6 +304,7 @@ class RuntimePlannerService:
                 native_history_messages, active_turn_start = (
                     native_turn.request_history() if native and queued_receipt is None else ([], 0)
                 )
+                mark("plan.queue" if queued_receipt is not None else "plan.history")
                 tool_block_ids = ["core", *(row["id"] for row in canonical_tool_tree()["roots"])]
                 binding_tool_definition = tool_selection.binding_tool_definition(project_context_active) if queued_receipt is None else None
                 if native and queued_receipt is None:
@@ -324,6 +328,7 @@ class RuntimePlannerService:
                     dispatch_only=queued_receipt is not None,
                     queued_names=queued_names,
                 ) if native else ({}, [])
+                mark("plan.catalog")
                 if native and queued_receipt is None and native_turn.output_truncation.max_output_tokens is not None:
                     native_request["_maxOutputTokens"] = native_turn.output_truncation.max_output_tokens
                 if native and queued_receipt is None and ensure_dict(observe.get("turn")).get("directImageInput") is True:
@@ -357,11 +362,13 @@ class RuntimePlannerService:
                         native_turn.persist_request_context(persisted_messages)
                     native_request = native_compaction.native_recovery_request(native_request, native_turn)
                     native_request = context_attachments._bind_steer_attachments(native_request, native_turn.steer_attachments)
+                    mark("plan.recovery")
                     from native_tool_images import bind_tool_images, collect_tool_images
                     tool_image_content = collect_tool_images(loop_state or [], self._tool_image_reader, project_path)
                     if tool_image_content:
                         native_request = bind_tool_images(native_request, tool_image_content, active_turn_start=active_turn_start)
                     original_projection = native_request
+                    mark("plan.images")
                     project_resume_reads = partial(
                         native_context.project_native_resume_reads,
                         read_catalog=partial(self.catalog_view.read, exposure_layer, project_context_active=project_context_active),
@@ -376,6 +383,7 @@ class RuntimePlannerService:
                         rejected_input_tokens=input_overflow.input_tokens if input_overflow else None,
                         on_context_compaction=on_context_compaction,
                     )
+                    mark("plan.guardAndCompaction")
                     if native_request is not original_projection:
                         _, active_turn_start = native_turn.request_history()
                         native_request = context_attachments._bind_native_image_blocks(
@@ -393,11 +401,13 @@ class RuntimePlannerService:
                                                                        related_context=observe.get("relatedContext"),
                                                                        todo_items=observe.get("activeTodo"))
                     native_request = copy_native_request(native_request, {"messages": provider_messages})
+                    mark("plan.projection")
                     native_guard = context_budget.native_context_guard(self.turn_scope.metadata, self.work_context_budget,
                         native_request, context_usage=context_usage, messages_projected=True,
                         prior_measurement=getattr(native_turn, "input_measurement", None),
                         session_id=native_turn.session_id,
                     )
+                    mark("plan.guard")
                     # Refresh only the private diagnostic provenance after
                     # recovery/compaction/image projection.  The provider sees
                     # instructions/messages/tools only; the sidecar is removed
@@ -408,6 +418,7 @@ class RuntimePlannerService:
                         origin=origin,
                     )
                     native_request._provider_turn_state = getattr(native_turn, "provider_turn_state", None)
+                    mark("plan.composition")
                     if native_guard is not None and context_usage is not None:
                         context_usage["nativeContextGuard"] = native_guard
                         if on_context_usage_changed is not None:
@@ -443,6 +454,7 @@ class RuntimePlannerService:
                     native_turn.persist_runtime_state(state_message)
                     if following_observations:
                         native_turn.persist_following_context(following_observations)
+                    mark("plan.persist")
                 if not native and ensure_dict(observe.get("turn")).get("directImageInput") is True:
                     return planner_failures.planner_failure_plan(
                         cause_code="provider_image_transport_unsupported",
@@ -468,6 +480,7 @@ class RuntimePlannerService:
                         retry_attempts=retries.attempts,
                     )
                 for format_attempt in range(1 if native else 2):
+                    mark("plan.serialize")
                     rejected_native_batch = False
                     try:
                         while True:
@@ -481,13 +494,16 @@ class RuntimePlannerService:
                                     if on_context_usage_changed is not None:
                                         on_context_usage_changed()
                             try:
+                                mark("plan.route")
                                 raw_response = (
                                     turn_contracts.PlannerModelResult("", assistant_message=queued_receipt, finish_reason="tool_calls")
                                     if queued_receipt is not None else
                                     model_port.plan_native(native_request) if native else model_port.plan(prompt)
                                 )
+                                mark("plan.queue" if queued_receipt is not None else "plan.provider")
                                 break
                             except Exception as provider_exc:
+                                mark("plan.queue" if queued_receipt is not None else "plan.provider")
                                 reason = retries.retry_reason(
                                     provider_exc, queued=queued_receipt is not None,
                                     cancelled=native_turn.cancelled if native_turn is not None else None,
@@ -592,6 +608,7 @@ class RuntimePlannerService:
                                      } if continuation != "continue" else {}),
                                 }
                         calls, native_call_ids = planner_responses.native_tool_calls(receipt)
+                        mark("plan.response")
                         if queued_receipt is None:
                             empty_continuation_final = (
                                 raw_response.finish_reason == "stop" and not calls
@@ -608,6 +625,7 @@ class RuntimePlannerService:
                                 if native_turn.has_queued_calls:
                                     self._read_catalogs.set(native_turn.read_catalogs)
                                 native_call_ids = [receipt["tool_calls"][0]["id"]]
+                        mark("plan.admit")
                         # Each new dispatch checks current authority. Settling already-started
                         # reads never expands the receipt's original advertised scope.
                         native_tools = [tool for tool in native_tools
@@ -619,6 +637,7 @@ class RuntimePlannerService:
                                 exposure_layer, project_context_active=project_context_active, tools_only=True,
                             ),
                         )
+                        mark("plan.decodeAction")
                         if (not rejection and native_call_ids and native_turn.receipt_has_multiple_calls
                                 and payload.get("action") in {"reply", "enter_execution"}):
                             rejection = {"kind": "control", "tool": "vrcforge_runtime_action", "arguments": payload,

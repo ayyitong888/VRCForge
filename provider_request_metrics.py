@@ -12,6 +12,7 @@ from provider_request_ledger import (
     ProviderRequestLedger,
     classify_request_phases,
     current_scope,
+    take_request_timing,
     safe_context as _safe_context,
     safe_id as _safe_id,
     safe_tool_calls as _safe_tool_calls,
@@ -319,12 +320,14 @@ class RequestMetrics:
         self.ledger = scope.get("ledger")
         self.request_id = _safe_id(self.context.get("localDispatchId"), 180) or uuid.uuid4().hex
         self.row_id = f"prq_{self.request_id}"
+        preparation = take_request_timing()
         self.started = time.monotonic()
         self.provider_request_id = _safe_id(self.context.get("providerRequestId"), 180)
         self._start_payload = payload_metrics(payload)
         self.finished = False
         try:
-            self._emit("start", payloadMetrics=self._start_payload)
+            self._emit("start", payloadMetrics=self._start_payload,
+                       **({"preRequestMs": preparation} if preparation else {}))
         except Exception:
             self._emit("start", telemetryMissing=True)
 
@@ -351,7 +354,7 @@ class RequestMetrics:
                 }
                 if self.provider_request_id:
                     row["providerRequestId"] = self.provider_request_id
-                for key in ("payloadMetrics", "usage", "usagePresent", "serviceTier", "failureClass", "latencyMs", "toolCalls", "phases", "primaryPhase", "phaseUnknown", "output"):
+                for key in ("payloadMetrics", "preRequestMs", "usage", "usagePresent", "serviceTier", "failureClass", "latencyMs", "toolCalls", "phases", "primaryPhase", "phaseUnknown", "output"):
                     if key in data:
                         row[key] = data[key]
                 if phase == "terminal":

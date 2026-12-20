@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from backend.diagnostics.dispatch_timing import included_cost
 from agent_command_safety import (
     is_path_within,
     looks_like_absolute_path,
@@ -347,7 +348,8 @@ class AgentShellService:
         if (not tokens or len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command
                 or SHELL_NATIVE_BLOCK_PATTERN.search(command)):
             try:
-                syntax = parse_powershell(resolve_powershell_executable(), command, cwd, resolve_paths=unity_project_access)
+                with included_cost("powershellParse"):
+                    syntax = parse_powershell(resolve_powershell_executable(), command, cwd, resolve_paths=unity_project_access)
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
                 return rejected(parser_failure(exc, cwd))
             if syntax.error:

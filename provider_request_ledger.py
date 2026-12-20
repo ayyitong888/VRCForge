@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Collection, Mapping
 
 from backend.providers.cache_usage import CacheUsage
+from backend.diagnostics.dispatch_timing import DispatchClock
 
 
 LEDGER_SCHEMA = "vrcforge.provider_request.v1"
@@ -38,10 +39,27 @@ def current_scope() -> Mapping[str, Any]:
     return _ACTIVE_SCOPE.get() or {}
 
 
+def mark_request_phase(name: str) -> None:
+    clock = current_scope().get("preparation")
+    if clock is not None:
+        clock.mark(name)
+
+
+def take_request_timing() -> dict[str, float]:
+    # A retry within the same scope must not include the previous SDK call.
+    scope = _ACTIVE_SCOPE.get()
+    clock = scope.pop("preparation", None) if scope else None
+    if clock is None:
+        return {}
+    clock.mark("worker.setup")
+    return clock.milliseconds()
+
+
 @contextmanager
 def ledger_scope(ledger: "ProviderRequestLedger", context: Mapping[str, Any] | None = None,
                  request_ordinal: int | None = None):
     token = _ACTIVE_SCOPE.set({
+        "preparation": DispatchClock(),
         "ledger": ledger,
         "context": dict(context or {}),
         "requestOrdinal": request_ordinal,

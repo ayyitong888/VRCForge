@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from agent_memory_tool_contract import MEMORY_TOOL_NAMES
 from backend.common.atomic_io import stable_hash
+from backend.diagnostics.dispatch_timing import included_cost
 from backend.external.catalog import EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES
 from backend.tools.contracts import (
     EXPOSURE_LAYER_EXECUTION as RUNTIME_PLANNER_EXECUTION_LAYER,
@@ -479,7 +480,8 @@ class ScopedCatalog:
 
     def _read(self, exposure_layer: str, project_context_active: bool, tools_only: bool):
         read = getattr(self.source, "read_tools", self.source.read) if tools_only else self.source.read
-        catalog = read(exposure_layer, project_context_active=project_context_active)
+        with included_cost("catalogRead"):
+            catalog = read(exposure_layer, project_context_active=project_context_active)
         if self.profile == "orchestrator":
             def available(tool: PlannerTool) -> bool:
                 return tool.effective_effect is ToolEffect.READ or (

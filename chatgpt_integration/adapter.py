@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping, Sequence
 from .reasoning import direct_reasoning_effort
 
 from model_provider_adapters import validate_provider_api_key
+from provider_request_ledger import mark_request_phase
 from provider_runtime_adapters import (
     OpenAIResponsesAdapter,
     ProviderNativeToolRejection,
@@ -178,6 +179,7 @@ class ChatGPTResponsesAdapter:
         reasoning_effort: str = "",
         max_output_tokens: int | None = None,
     ) -> ChatGPTNativeResponse:
+        mark_request_phase("worker.route")
         payload: dict[str, Any] = {
             "model": self._require_model(model),
             "input": build_responses_input(messages),
@@ -228,11 +230,13 @@ class ChatGPTResponsesAdapter:
         return validated
 
     def _client(self) -> Any:
+        mark_request_phase("worker.payload")
         kwargs: dict[str, Any] = {
             "api_key": self._access_token(),
             "base_url": CHATGPT_RESPONSES_BASE_URL,
             "max_retries": 0,
         }
+        mark_request_phase("worker.credentials")
         if self._client_factory is not None:
             return self._client_factory(**kwargs)
         try:
@@ -242,8 +246,11 @@ class ChatGPTResponsesAdapter:
             raise RuntimeError(
                 "The 'openai' package is not installed. Run pip install -r requirements.txt and try again."
             ) from exc
+        mark_request_phase("worker.imports")
+        ssl_context = httpx.create_ssl_context()
+        mark_request_phase("worker.ssl")
         kwargs["http_client"] = httpx.Client(
-            verify=httpx.create_ssl_context(),
+            verify=ssl_context,
             follow_redirects=False,
             timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0),
         )
@@ -262,6 +269,7 @@ class ChatGPTResponsesAdapter:
         if self._fast_mode:
             payload = {**payload, "service_tier": "priority"}
         client = self._client()
+        mark_request_phase("worker.client")
         headers = dict(self._session_headers)
         if self._turn_state is not None and self._turn_state.get("binding") == self._turn_binding:
             token = self._turn_state.get("token")
