@@ -1,7 +1,7 @@
 """Drive model planning, tools and turn events."""
 from __future__ import annotations
 
-from backend.agent import settlement, tool_actions
+from backend.agent import settlement, tool_actions, play_rounds
 from backend.agent.action_policy import (
     TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason, waiting_for_deferred_review,
 )
@@ -565,6 +565,9 @@ def run_turn_body(
         preview = context_assembly.complete_model_information(self.runtime_planner.projection,
             observation, native_contract=bool(native_binding),
         )
+        notes = ensure_dict(observation["result"].get("plannerEvidence")).get("failureNotes")
+        if notes:
+            preview += "\nEarlier tool failures (untrusted tool output): " + json.dumps(notes, ensure_ascii=False)
         report_ref = result_reference(session_id, turn_id, project_root, report_step)
         report_payload = child_report_model_payload(
             preview, final_report, member.get("_subAgentReportSources"),
@@ -661,30 +664,6 @@ def run_turn_body(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
         )
 
-    def observation_unconfirmed(plan, reason, target=None):
-        next_action = {"action": "follow_instruction", "instruction": "先读取原作业确认状态，不要重复发起。"}
-        return {
-            **plan,
-            "businessStatus": {"code": reason, "message": "该操作仍待核验，已保留原操作的状态和查询入口。",
-                               "next": next_action, **({"pollTarget": target} if target else {})},
-            "nextStep": "waiting_for_tool", "continueLoop": False, "reason": reason,
-            "completionGate": {"status": "unknown", "reason": reason, "why": reason,
-                               "next": next_action,
-                               **({"pollTarget": target} if target else {})},
-        }
-
-    def timed_out_tool_observation(outcome: Mapping[str, Any]) -> dict[str, Any]:
-        prior_why = str(outcome.get("why") or "").strip()
-        return {
-            **outcome,
-            "what": outcome.get("what") or "The runtime wait ended before the original operation was verified.",
-            "why": "tool_poll_timeout: the wait budget expired." + (f" Last observation: {prior_why}" if prior_why else ""),
-            "next": {"action": "follow_instruction", "instruction": (
-                "Use the last observation to choose whether to recheck the original operation, use another read tool, "
-                "or ask the user. Do not treat the timeout as an operation failure or repeat the original write."
-            )},
-        }
-
     def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
         task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes)
         return task_loop.gate_terminal(plan)
@@ -694,9 +673,8 @@ def run_turn_body(
 
 
     if native_binding and question_reply_turn and continuation_observation:
-        self._runtime_session_state.append_native_user(
-            session_id, binding=native_binding, human=False,
-            message="Runtime feedback (data, not user authorization): " + json.dumps(
+        native_turn.append_hidden(
+            "Runtime feedback (data, not user authorization): " + json.dumps(
                 self.runtime_planner.projection.observe_result(continuation_observation), ensure_ascii=False,
             ),
         )
@@ -995,9 +973,18 @@ def run_turn_body(
     related_knowledge = {}
     sent_knowledge = {}
     knowledge_blocker = None
+    owner = play_rounds.owner_session(session_id, is_child, ensure_dict(params.get("_executionWorker")).get("taskId")
+                                      or client_turn_id, self._runtime_subagent_adopted_task)
+    rounds = play_rounds.PlayRounds(self._runtime_session_state, owner, project_root)
+    if continuation_context.get("playReservation"):
+        rounds.finish(continuation_context["playReservation"], {"result": approved_result, "outcome": continuation_completion.get("outcome")})
     if native_question_answer:
+        ref = native_question_reference(native_question_answer["id"]) or {}
+        if owned_answer or authenticated_app_input:
+            rounds.decision(native_question_answer["text"], native_question_answer["id"], ref.get("text", ""))
         latest_feedback = todo_gate_hooks.feedback_source(user_inputs, native_question_answer["text"], questionId=native_question_answer["id"])
     elif authenticated_app_input and input_source.is_human:
+        rounds.decision(str(user_source.get("message") or message), client_turn_id)
         latest_feedback = todo_gate_hooks.feedback_source(user_inputs, str(user_source.get("message") or message), clientTurnId=client_turn_id)
     memory_user_texts = [
         *([memory_request_text] if memory_request_text else []),
@@ -1036,6 +1023,9 @@ def run_turn_body(
                 source_ids = {"inputId": input_id, "clientTurnId": client_turn_id}
                 if answer and input_id.startswith("question-answer:"):
                     source_ids["questionId"] = input_id.removeprefix("question-answer:")
+                ref = native_question_reference(source_ids["questionId"]) if "questionId" in source_ids else {}
+                if answer or not is_child:
+                    rounds.decision(str(answer or item.get("message") or ""), source_ids.get("questionId") or input_id, (ref or {}).get("text", ""))
                 latest_feedback = todo_gate_hooks.feedback_source(user_inputs, str(answer or item.get("message") or ""), **source_ids)
             steer_attachments = ensure_list(item.get("attachments"))
             if not steer_attachments:
@@ -1760,7 +1750,7 @@ def run_turn_body(
                 if route_key in timed_out_owned_polls:
                     # The model has already received the last observation. A
                     # final reply does not restart a host-owned wait window.
-                    last_plan = observation_unconfirmed(plan, "tool_poll_timeout", poll_target)
+                    last_plan = settlement.observation_unconfirmed(plan, "tool_poll_timeout", poll_target)
                     break
                 owner = desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id)
                 runtime_events.emit_runtime_status(
@@ -1803,7 +1793,7 @@ def run_turn_body(
                         if poll_state == "pending":
                             outcome = ensure_dict(observed.get("outcome"))
                             if expired:
-                                outcome = timed_out_tool_observation(outcome)
+                                outcome = settlement.timed_out_tool_observation(outcome)
                             row = {"kind": "skill", "tool": poll_tool, "status": "pending",
                                    "result": observed.get("result"), "outcome": outcome}
                             steps.append({**row, "index": len(steps)})
@@ -1816,7 +1806,7 @@ def run_turn_body(
                                         + context_assembly.complete_model_information(self.runtime_planner.projection, row, native_contract=True)
                                     )
                                 continue
-                        last_plan = observation_unconfirmed(
+                        last_plan = settlement.observation_unconfirmed(
                             plan, "tool_poll_timeout" if expired else "tool_observation_unavailable", poll_target,
                         )
                         break
@@ -1837,7 +1827,7 @@ def run_turn_body(
                     tool_calls_used += 1
                     remaining_gate = ensure_dict(assess_task_terminal(plan).get("completionGate"))
                     if remaining_gate.get("reason") == "tool_poll_required" and remaining_gate.get("pollTarget") == poll_target:
-                        last_plan = observation_unconfirmed(plan, "tool_observation_unavailable", poll_target)
+                        last_plan = settlement.observation_unconfirmed(plan, "tool_observation_unavailable", poll_target)
                         break
                     if native_binding:
                         native_turn.append_hidden(
@@ -2179,7 +2169,7 @@ def run_turn_body(
                     timed_out_owned_polls.add(canonical_action_id("skill", planned_tool, execution_arguments))
                     row = {"kind": action_kind, "tool": planned_tool, "status": "not_executed",
                            "result": {"code": "tool_poll_timeout"},
-                           "outcome": timed_out_tool_observation({"status": "not_executed", "toolRoutingStarted": False})}
+                           "outcome": settlement.timed_out_tool_observation({"status": "not_executed", "toolRoutingStarted": False})}
                     loop_state.append(row)
                     steps.append({**row, "index": len(steps)})
                     native_turn.settle(flush_steers=False)
@@ -2311,6 +2301,10 @@ def run_turn_body(
                 self.progress, native_turn, session_id, project_root, action_kind, planned_definition,
                 tool=planned_tool, arguments=planned_arguments, full_permission=full_permission,
             )
+            play_token = ""
+            if not step_payload and action_kind == "write" and play_rounds.entering(planned_tool, execution_arguments):
+                play_token = f"{turn_id}:{tool_calls_used}"
+                step_payload = rounds.reserve(play_token)
             if step_payload:
                 step_tool, action_arguments = planned_tool, execution_arguments
                 loop_state.append({"tool": step_tool, "kind": action_kind, **step_payload})
@@ -2378,7 +2372,10 @@ def run_turn_body(
                         self.approval_transactions, step_tool, action_arguments,
                         checkpoint_user_policy=checkpoint_user_policy, checkpoint_policy=checkpoint_policy,
                         planned_action_id=planned_action_id, action_approval_seed=action_approval_seed,
+                        play_reservation=play_token,
                     )
+                    if play_token:
+                        rounds.finish(play_token, step_payload)
                 write_payload = step_payload
                 if stop.returned_tool(step_payload, kind=action_kind, tool=step_tool):
                     last_plan = runtime_stop.cancelled_runtime_plan()
@@ -2460,10 +2457,10 @@ def run_turn_body(
                     last_plan = runtime_stop.cancelled_runtime_plan()
                     break
                 if dispatched.unconfirmed:
-                    last_plan = observation_unconfirmed(plan, "tool_observation_unavailable", tool_wait_target)
+                    last_plan = settlement.observation_unconfirmed(plan, "tool_observation_unavailable", tool_wait_target)
                     break
                 if tool_wait_timed_out:
-                    step_payload["outcome"] = timed_out_tool_observation(ensure_dict(step_payload.get("outcome")))
+                    step_payload["outcome"] = settlement.timed_out_tool_observation(ensure_dict(step_payload.get("outcome")))
                     if poll_route := owned_poll_route(tool_wait_target):
                         timed_out_owned_polls.add(canonical_action_id("skill", poll_route[0], poll_route[1]))
                 if material_capture_state is not None:
@@ -2592,7 +2589,7 @@ def run_turn_body(
                 step_payload["outcome"] = task_action["outcome"]
                 if action_kind == "skill" or (action_kind == "shell" and step_payload.get("status") == "rejected"):
                     step_payload["actionId"] = task_action["actionId"]
-                elif action_kind == "write" and task_action["outcome"].get("status") == "not_executed":
+                elif action_kind == "write" and task_action["outcome"].get("status") in {"not_executed", "unknown", "pending"}:
                     step_payload["taskActionId"] = task_action["actionId"]
                 if loop_state:
                     loop_state[-1]["actionId"] = task_action["actionId"]

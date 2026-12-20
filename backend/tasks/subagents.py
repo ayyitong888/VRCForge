@@ -125,14 +125,17 @@ def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status:
     # The settled task already accounts for corrected actions and exploratory
     # reads. A failed probe in the immutable step log cannot undo that decision.
     settled = (plan.get("task") or {}).get("actions") or []
+    settled_worker = execution_worker and settled and (
+        (plan.get("task") or {}).get("status") == "completed"
+        or all(action.get("status") in {"completed", "superseded"} for action in settled)
+    )
     ordinary_final = (next_step == "done" and run_status == "completed" and not notice
-                      and not plan.get("scopeDenied") and not gate
-                      and (not failure or execution_worker and settled and all(
-                          action.get("status") in {"completed", "superseded"} for action in settled)))
+                      and not plan.get("scopeDenied") and not gate and (not failure or settled_worker))
     if report.strip() and (ordinary_final or reported_reads):
         return {"ok": True, "status": "completed", "finalReport": report}
 
     error = str(notice.get("message") or gate.get("why") or failure.get("error")
+                or ("The child submitted a report without confirming completion." if report.strip() else "")
                 or "The child Agent stopped without a report that could be delivered.")
     runtime_failure = runtime_error(
         str(reason or next_step or "sub_agent_task_failed"), message=redact_public_evidence(error),
@@ -150,10 +153,27 @@ def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status:
                     "error": runtime_failure["message"], "errorCode": runtime_failure["code"],
                     "runtimeError": runtime_failure}
     delivered_blocker_report = report if run_status == "blocked" or (
-        execution_worker and run_status == "failed" and not plan.get("hardError") and not plan.get("scopeDenied")
+        run_status in {"failed", "completed"} and not plan.get("hardError") and not plan.get("scopeDenied")
     ) else ""
     return {"ok": False, "status": "failed" if run_status == "completed" else run_status,
             "finalReport": delivered_blocker_report,
             "summaryText": delivered_blocker_report or runtime_failure["message"], "error": runtime_failure["message"],
             "errorCode": runtime_failure["code"], "runtimeError": runtime_failure,
             **({"reason": runtime_failure["code"]} if reason else {})}
+
+
+def child_failure_notes(raw):
+    notes = []
+    for row in raw.get("steps") or ():
+        if not isinstance(row, dict):
+            continue
+        if row.get("tool") == "vrcforge_shell_process":
+            result = row.get("result")
+            session = result.get("session") if isinstance(result, dict) else None
+            if isinstance(session, dict) and session.get("status") == "killed":
+                notes.append(f"Shell stopped by request (exit code {session.get('exitCode')}).")
+        if not (reason := classify_runtime_step_failure(row)):
+            continue
+        detail = row.get("error") or (row.get("outcome") or {}).get("summary") or row.get("summary") or reason
+        notes.append(f"{row.get('tool')}: {summarize_text(redact_public_evidence(str(detail)), 240)}")
+    return list(dict.fromkeys(notes))

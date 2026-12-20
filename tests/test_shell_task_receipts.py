@@ -249,3 +249,25 @@ def test_pending_write_never_uses_fallback_summary_as_readback_target():
     assert "readbackTarget" not in outcome
     assert "Shell finished." not in outcome["summary"]
     assert "Shell finished." not in outcome["next"]["instruction"]
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_only_a_confirmed_requested_kill_retires_an_optional_launch(required):
+    loop = launch()
+    if required:
+        loop.require_action(kind="shell", tool="shell", action_id="launch")
+    for action, status in [("kill", "running"), ("poll", "killed")]:
+        args = {"action": action, "sessionId": "process"}
+        raw = {"ok": True, "action": action, "session": {"sessionId": "process", "status": status,
+                                                          "killed": True, "exitCode": 1}}
+        payload = execute_control(args, lambda _: raw)
+        loop.record_action(kind="write", tool=PROCESS, arguments=args, raw_result=payload,
+                           outcome=payload["outcome"], action_id=action)
+        if action == "kill":
+            assert loop.action_blocks_completion("kill")
+            resumed = AgentTaskLoop("inspect")
+            resumed.resume_pending_task({"receipts": loop.pending_receipts(), "obligations": loop.pending_obligations()})
+            loop = resumed
+    assert loop._actions["launch"]["outcome"]["status"] == "failed"
+    assert loop.action_blocks_completion("launch") is required
+    assert not loop.action_blocks_completion("kill")

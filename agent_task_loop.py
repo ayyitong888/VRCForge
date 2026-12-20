@@ -44,8 +44,9 @@ from os.path import normcase, normpath
 from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
+from backend.agent.write_receipts import mapping_views as _mapping_views, observe_write
 from backend.agent import import_receipts, menu_receipts, scene_save_receipts
-from backend.agent.shell_receipts import is_shell_process_observation, pending_shell_approvals, shell_not_executed
+from backend.agent.shell_receipts import observe_process, pending_shell_approvals, shell_not_executed
 from backend.skills.scope import tool_block_reason
 from checkpoint_unity_evidence import restore_failure_replan
 from checkpoint_user_policy import (
@@ -316,27 +317,6 @@ def canonical_task_id(session_id: str, client_turn_id: str, objective: str) -> s
     ]
     digest = hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
     return f"task_{digest[:24]}"
-
-
-def _mapping_views(value: Any) -> list[Mapping[str, Any]]:
-    if not isinstance(value, Mapping):
-        return []
-    result: list[Mapping[str, Any]] = []
-    pending: list[tuple[Mapping[str, Any], int]] = [(value, 0)]
-    seen: set[int] = set()
-    while pending and len(result) < 16:
-        current, depth = pending.pop(0)
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        result.append(current)
-        if depth >= 4:
-            continue
-        for key in ("structuredContent", "result", "data", "entrypoint", "toolResult"):
-            nested = current.get(key)
-            if isinstance(nested, Mapping):
-                pending.append((nested, depth + 1))
-    return result
 
 
 def pending_question_plan(
@@ -679,7 +659,13 @@ def settled_action_keys(plan: Any) -> frozenset[tuple[str, str]]:
     task = plan.get("task")
     if not isinstance(task, dict) or task.get("status") != "completed" or not isinstance(task.get("actions"), list):
         return frozenset()
-    return frozenset(
+    verified = frozenset(
+        ("verified_write", action["actionId"]) for action in task["actions"]
+        if isinstance(action, dict) and action.get("kind") == "write" and action.get("actionId")
+        and action.get("status") == "superseded" and action.get("supersededBy")
+        and (action.get("outcome") or {}).get("status") in {"unknown", "pending"}
+    )
+    return verified | frozenset(
         (action["kind"], action["actionId"])
         for action in task["actions"]
         if isinstance(action, dict) and isinstance(action.get("actionId"), str) and action["actionId"]
@@ -693,7 +679,11 @@ def settled_failure(kind, receipt, settled):
     if kind not in ("skill", "write", "shell") or not isinstance(receipt, dict):
         return False
     key = receipt.get("taskActionId") if kind == "write" else None
-    if (kind, str(key or receipt.get("actionId") or "")) not in settled:
+    action_id = str(key or receipt.get("actionId") or "")
+    if (kind == "write" and ("verified_write", action_id) in settled
+            and (receipt.get("outcome") or {}).get("status") in {"unknown", "pending"}):
+        return True
+    if (kind, action_id) not in settled:
         return False
     outcome = receipt.get("outcome") if isinstance(receipt.get("outcome"), dict) else {}
     if kind == "shell":
@@ -733,6 +723,12 @@ def _bounded_action(value: Mapping[str, Any]) -> dict[str, Any] | None:
     }
     if isinstance(value.get("target"), Mapping) and value["target"]:
         result["target"] = copy.deepcopy(dict(value["target"]))
+    if value.get("killSessionId"):
+        result["killSessionId"] = value["killSessionId"]
+    if value.get("operationId"):
+        result["operationId"] = value["operationId"]
+    if isinstance(value.get("parameterGoal"), Mapping):
+        result["parameterGoal"] = dict(value["parameterGoal"])
     if isinstance(value.get("pendingSceneSave"), Mapping):
         result["pendingSceneSave"] = copy.deepcopy(value["pendingSceneSave"])
     superseded_by = _bounded_text(value.get("supersededBy"), 80)
@@ -1142,7 +1138,7 @@ def approval_task_context(
         "continueAfterApproval": seed.get("continueAfterApproval") is True,
         "approvalRevisionUsed": seed.get("approvalRevisionUsed") is True,
         "planMode": seed.get("planMode") is True,
-        **{key: copy.deepcopy(seed[key]) for key in ("agentMode", "subAgentRoute", "thinkingLevel", "_executionWorker", "_pinnedSubAgentRoute", "_foregroundProjectType") if key in seed},
+        **{key: copy.deepcopy(seed[key]) for key in ("agentMode", "subAgentRoute", "thinkingLevel", "_executionWorker", "_pinnedSubAgentRoute", "_foregroundProjectType", "playReservation") if key in seed},
         "exposureLayer": (
             "execution"
             if _status(seed.get("exposureLayer")) == "execution"
@@ -1932,6 +1928,8 @@ class AgentTaskLoop:
             if current["tool"] == scene_save_receipts.TOOL:
                 corrected = scene_save_receipts.observe(self._actions.values(), current, views)
                 self._supersede(corrected, current["actionId"])
+            args = context.get("requestedArguments") or {}
+            self._supersede(observe_write(self._actions.values(), current, args, views, canonical_action_id), current["actionId"])
             menu_receipts.observe(self._actions.values(), current, views)
             self._actions[current["actionId"]] = current
             self._bind_opened_core_process(current)
@@ -2236,27 +2234,9 @@ class AgentTaskLoop:
             record["preProvider"] = True
         if running_state:
             record["runtimeStatus"] = running_state
-        if outcome_status in {"ok", "done", "truncated"} and is_shell_process_observation(tool, arguments):
-            session = next((view["session"] for view in _mapping_views(raw_result)
-                            if isinstance(view.get("session"), Mapping) and view["session"].get("sessionId")), {})
-            requested_session = str(arguments.get("sessionId") or arguments.get("session_id") or "").strip()
-            if session.get("sessionId") == requested_session and session.get("status") in {
-                "finished", "timed_out", "killed", "termination_failed",
-            }:
-                for prior in self._actions.values():
-                    if prior.get("kind") == "shell" and prior.get("status") == "running" and (
-                        prior["outcome"].get("nextAction") == {"tool": tool, "arguments": {
-                            "action": "poll", "sessionId": session["sessionId"]}}
-                    ):
-                        # An approved launch also needs its checkpoint settlement.
-                        if (prior["outcome"].get("references") or {}).get("approval"):
-                            continue
-                        exit_receipt = _shell_exit_receipt(session)
-                        prior.update(status="completed" if exit_receipt["ok"] else "failed",
-                                     outcome=normalize_agent_tool_result(exit_receipt, write=False,
-                                     fallback_summary=f"Shell exited with code {session.get('exitCode')}."),
-                                     completionReadActionId=action_id)
-                        prior.pop("runtimeStatus", None)
+        if tool == "vrcforge_shell_process":
+            observe_process(self._actions.values(), record, arguments, _mapping_views(raw_result),
+                            self._requirements.values(), _shell_exit_receipt)
         if tool in {"vrcforge_followup_task", "vrcforge_read_conversation"}:
             receipt = next((view for view in _mapping_views(raw_result)
                             if view.get("chatId") and view.get("clientTurnId")), None)
@@ -2383,6 +2363,7 @@ class AgentTaskLoop:
             corrected_ids = scene_save_receipts.observe(self._actions.values(), record, views)
         elif lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
             corrected_ids = correction_candidates
+        corrected_ids.extend(observe_write(self._actions.values(), record, arguments, views, canonical_action_id))
         self._supersede(corrected_ids, action_id)
         menu_receipts.observe(self._actions.values(), record, views)
         if tool == "vrcforge_capture_multi_screenshot" and lifecycle == "completed":

@@ -308,7 +308,7 @@ class TurnToolDispatch:
 
     def execute_supervised_write(
         self, approvals, step_tool, action_arguments, *, checkpoint_user_policy,
-        checkpoint_policy, planned_action_id, action_approval_seed,
+        checkpoint_policy, planned_action_id, action_approval_seed, play_reservation="",
     ):
         checkpoint_resolved_execution_target = None
         if checkpoint_policy.correction_block_reason:
@@ -350,11 +350,11 @@ class TurnToolDispatch:
                 action_arguments,
                 self.agent_name,
                 goal_delivery_id=self.goal_delivery_id,
-                task_context=action_approval_seed(
-                    requested_tool=step_tool,
-                    requested_arguments=action_arguments,
-                    requested_action_id=planned_action_id,
-                ),
+                task_context={
+                    **action_approval_seed(requested_tool=step_tool, requested_arguments=action_arguments,
+                                           requested_action_id=planned_action_id),
+                    **({"playReservation": play_reservation} if play_reservation else {}),
+                },
             )
         return step_payload, checkpoint_resolved_execution_target
 

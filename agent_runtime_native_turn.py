@@ -361,13 +361,8 @@ class NativeRuntimeTurn:
         )
 
     def append_hidden(self, text: str) -> None:
-        self._state.append_native_user(self._session_id, binding=self._binding, message=text, human=False)
-
-    def append_hidden_after_pending_calls(self, text: str) -> None:
-        """Append host feedback after the native calls in its current decision are paired."""
-        has_active_calls = bool(self._native_decision and self._native_decision.get("ids"))
-        if not (has_active_calls or self._queued_calls or self._parked_subagent_calls):
-            self.append_hidden(text)
+        if not (self.active_call_id or self._queued_calls or self._parked_subagent_calls):
+            self._state.append_native_user(self._session_id, binding=self._binding, message=text, human=False)
             return
         if text not in self._deferred_hidden_messages:
             self._deferred_hidden_messages.append(text)

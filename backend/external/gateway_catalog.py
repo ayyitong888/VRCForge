@@ -362,6 +362,9 @@ class ExternalMcpGatewayCatalog(ToolCatalog):
         schema = (
             build_sub_agent_input_schema(
                 self.roles,
+                desktop_available=bool((desktop := self.tool_by_name("vrcforge_agent_desktop_action"))
+                                       and self.tool_available(desktop, config, external=False)
+                                       and self.desktop.computer_use_model_invocable(config)),
                 read_only_roles_only=self.profile_scope is not None and self.profile_scope.get() == "plan",
             )
             if tool.name == "vrcforge_delegate_subagent" else canonical_unity_read_tool_input_schema(tool.name)

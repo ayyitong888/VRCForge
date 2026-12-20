@@ -171,8 +171,6 @@ def bind_acceptance(entry, values, turn, items):
     source = _quote_source(values["acceptanceQuote"], latest)
     if values["acceptanceQuote"].strip() != latest[0][1].strip():
         raise AgentGatewayError("Quote the full acceptance message verbatim, including its target and qualifications.", status_code=400)
-    if any(row["progressId"] != entry["progressId"] and row.get("userAcceptance") == source for row in items):
-        raise AgentGatewayError("This acceptance belongs to another TODO. Ask which item the user means.", status_code=409)
     entry["userAcceptance"] = source
 
 

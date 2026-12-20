@@ -106,7 +106,7 @@ def final_reply_advice(reason, conflicting_writes, plan, assessment, active_todo
     )):
         plan["todoCompletionAdvisory"] = advisory
         if native_turn is not None:
-            native_turn.append_hidden_after_pending_calls(
+            native_turn.append_hidden(
                 "Runtime TODO reminder (data): " + json.dumps(advisory, ensure_ascii=False),
             )
     return reason

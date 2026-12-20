@@ -577,6 +577,8 @@ def run_readonly_llm_agent(
         "finalReport": redact_child_result_references(response["finalReport"]),
         "plannerEvidence": {"role": role_id, "childSessionId": child_session_id,
                             "stepCount": int(response.get("stepCount") or 0),
+                            **({"failureNotes": [redact_child_result_references(note) for note in response["failureNotes"]]}
+                               if response.get("failureNotes") else {}),
                             **({"evidenceCoverage": response["evidenceCoverage"]}
                                if isinstance(response.get("evidenceCoverage"), dict) else {})},
         "rawResult": response.get("rawResult", response),

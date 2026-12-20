@@ -257,7 +257,7 @@ def test_native_todo_reminder_waits_for_nonterminal_call_settlement(tmp_path):
     }), tool_names=["vrcforge_runtime_action"])
     turn.next_receipt()
     reminder = "Runtime TODO reminder (data): synthetic continuation guidance"
-    turn.append_hidden_after_pending_calls(reminder)
+    turn.append_hidden(reminder)
 
     before = turn.snapshot()
     assert gateway.runtime_sessions._native_pending(before) == {"nonterminal-reply-call"}
@@ -275,6 +275,7 @@ def test_native_todo_reminder_waits_for_nonterminal_call_settlement(tmp_path):
                       and message.get("tool_call_id") == "nonterminal-reply-call")
     reminder_indices = [i for i, message in enumerate(after["messages"])
                         if message.get("content") == reminder]
+    assert after["messages"][reminder_indices[0]]["role"] == "system"
     assert call_index < tool_index < reminder_indices[0]
     assert len(reminder_indices) == 1
     assert turn.request_history()[0][reminder_indices[0]]["content"] == reminder

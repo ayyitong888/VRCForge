@@ -10,7 +10,7 @@ from typing import Any
 
 from backend.sessions.runs import AgentRuntimeRunLedger
 from agent_tool_result_reader import MAX_PAGE_CHARS, PAGE_SCHEMA, TOOL_NAME
-from backend.tasks.subagents import child_terminal_result
+from backend.tasks.subagents import child_failure_notes, child_terminal_result
 from planner_structured_tool_evidence import project_structured_tool_evidence
 from backend.context.observations import sanitize_planner_observation_text
 
@@ -290,6 +290,8 @@ def run_child_runtime(turns, *, task: str, child_session_id: str, model: str,
         terminal = {"ok": False, **pause}
     else:
         terminal = child_terminal_result(raw, plan, run_status, execution_worker=execution_worker)
+    if terminal.get("finalReport"):
+        terminal["failureNotes"] = child_failure_notes(raw)
     return {
         **terminal,
         "childSessionId": child_session_id,

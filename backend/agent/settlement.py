@@ -768,3 +768,29 @@ class SettledTurn:
         elif self.shell_payload is not None and self.shell_payload.get("result"):
             payload["result"] = self.shell_payload["result"]
         return payload
+
+
+def observation_unconfirmed(plan, reason, target=None):
+    next_action = {"action": "follow_instruction", "instruction": "先读取原作业确认状态，不要重复发起。"}
+    return {
+        **plan,
+        "businessStatus": {"code": reason, "message": "该操作仍待核验，已保留原操作的状态和查询入口。",
+                           "next": next_action, **({"pollTarget": target} if target else {})},
+        "nextStep": "waiting_for_tool", "continueLoop": False, "reason": reason,
+        "completionGate": {"status": "unknown", "reason": reason, "why": reason,
+                           "next": next_action,
+                           **({"pollTarget": target} if target else {})},
+    }
+
+
+def timed_out_tool_observation(outcome: Mapping[str, Any]) -> dict[str, Any]:
+    prior_why = str(outcome.get("why") or "").strip()
+    return {
+        **outcome,
+        "what": outcome.get("what") or "The runtime wait ended before the original operation was verified.",
+        "why": "tool_poll_timeout: the wait budget expired." + (f" Last observation: {prior_why}" if prior_why else ""),
+        "next": {"action": "follow_instruction", "instruction": (
+            "Use the last observation to choose whether to recheck the original operation, use another read tool, "
+            "or ask the user. Do not treat the timeout as an operation failure or repeat the original write."
+        )},
+    }
