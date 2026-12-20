@@ -41,7 +41,7 @@ function LongMessages() {
   </main>;
 }
 function Fixture() {
-  const [id,setId] = useState("one");
+  const [id,setId] = useState(location.search === "?short" ? "short" : "one");
   const [version,revision] = useState(0);
   const [settings, setSettings] = useState(false);
   window.settings = setSettings;
@@ -58,14 +58,14 @@ function Fixture() {
   window.refresh = () => revision(n=>n+1);
   window.latest = scroll.scrollToBottom;
   const rows=items.map(item=>({key:item.id,messageIds:[item.id],element:<div data-conversation-item-id={item.id}
-      style={{height:60+(Number(item.id)%4)*10}}>{item.text}</div>}));
+      style={{height:id==="short" ? ({37:160,38:160,39:213}[item.id] ?? 120) : 60+(Number(item.id)%4)*10}}>{item.text}</div>}));
   if (settings || !items.length) return null;
-  return <><style>{'[data-chat-history-scroll]{height:250px;overflow:auto}'}</style>
+  return <><style>{'[data-chat-history-scroll]{height:'+(id==='short'?652:250)+'px;overflow:auto}'}</style>
     <ChatHistoryViewport onBeginReading={scroll.beginReading} scopeKey={id} rows={rows} markers={[]} conversationViewportRef={viewport}
       conversationEndRef={endRef} onConversationScroll={scroll.onScroll} onRevealConversationItem={scroll.revealItem}
       showScrollToBottom={!scroll.pinned} onScrollToBottom={scroll.scrollToBottom}/></>;
 }
-void initializeI18n().then(()=>createRoot(document.getElementById("root")).render(location.search ? <LongMessages/> : <Fixture/>));
+void initializeI18n().then(()=>createRoot(document.getElementById("root")).render(location.search === "?large" ? <LongMessages/> : <Fixture/>));
 ` },
   bundle: true, format: "esm", jsx: "automatic", write: false,
 });
@@ -80,8 +80,14 @@ const server = createServer(async (request,response) => {
     const anchor = cursor && Number(cursor[1]);
     let start = cursor?.[2] === "after" ? anchor + 1 : Math.max(0, (cursor ? anchor : available.length) - 12);
     if (cursor?.[2] === "around") start = Math.max(0,anchor - 5);
-    const items = available.slice(start,start+12);
-    requests.push({chatId,start});
+    let end = start + 12;
+    if (chatId === "short" && !cursor?.[2]) {
+      end = anchor ?? 40;
+      start = ({40:39,39:37,37:36,36:34})[end] ?? Math.max(0,end-12);
+    }
+    const items = available.slice(start,end);
+    requests.push({chatId,start,count:items.length,direction:cursor?.[2] ?? "before"});
+    if (chatId==="short" && cursor?.[2]==="after") await new Promise(resolve=>setTimeout(resolve,500));
     if (delayedPage) {
       delayedPage.requested.resolve(cursor);
       await delayedPage.release.promise;
@@ -123,6 +129,42 @@ try {
     });
     return { rows, ids: window.read(), top:el.scrollTop, bottom:el.scrollHeight-el.clientHeight-el.scrollTop };
   });
+  // Byte-limited archives may form three pages with only four visible messages.
+  await page.goto("http://127.0.0.1:"+server.address().port+"/?short");
+  await history.hover();
+  const shortRequests = () => requests.filter(q=>q.chatId==="short");
+  await page.mouse.wheel(0,-120);
+  await page.waitForFunction(()=>window.read()[0]<=37,null,{timeout:2000});
+  await page.waitForTimeout(150);
+  const filled = (await read())[0]===36;
+  if (!filled) await page.mouse.wheel(0,-120);
+  await page.waitForTimeout(150);
+  assert.deepEqual(shortRequests().slice(0,3).map(q=>q.count),[1,2,1]);
+  const short = await sample();
+  assert.equal(short.top+short.bottom,1);
+  await history.evaluate(el=>{
+    window.frames=[];
+    const record=()=>{
+      const row=el.querySelector('[data-conversation-item-id="36"]');
+      const y=row && Math.round(row.getBoundingClientRect().top-el.getBoundingClientRect().top);
+      window.frames.push([el.scrollTop,y,window.read().at(-1)]);
+      window.recording=requestAnimationFrame(record);
+    };
+    record();
+  });
+  await page.mouse.wheel(0,-120);
+  await page.waitForTimeout(650);
+  const frames=await page.evaluate(()=>{cancelAnimationFrame(window.recording);return window.frames;});
+  console.log("up only",short,shortRequests(),frames.filter((f,i)=>!i||String(f)!==String(frames[i-1])));
+  assert.ok(shortRequests().every(q=>q.direction==="before"),"prepend compensation must not request a newer page");
+  assert.ok(frames.every(([,y,last])=>y!==null && Math.abs(y)<=2 && last===39),"retain visible rows through every frame");
+  assert.ok(filled,"one gesture loads underfilled pages until the viewport can scroll");
+  assert.ok((await sample()).top>=239);
+  await page.mouse.wheel(0,120);
+  await page.waitForFunction(()=>window.read().at(-1)>39,null,{timeout:2000});
+  assert.equal(shortRequests().at(-1).direction,"after","a real reversal loads newer history");
+  await page.goto("http://127.0.0.1:"+server.address().port);
+  await page.waitForFunction(()=>window.read?.().length===12);
   const offsets = [0];
   for (let i=0; i<available.length; i++) offsets.push(offsets[i]+60+i%4*10);
   const position = state => {

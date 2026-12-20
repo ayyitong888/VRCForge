@@ -13,8 +13,9 @@ type ActiveScroll = {
   navigation?: AbortSignal;
   frame?: number;
   awaitingRows?: boolean;
+  fillDirection?: "older" | "newer";
 };
-type PageLoad = (commitToken: object) => Promise<boolean>;
+type PageLoad = (commitToken: object, visibleItems: () => Set<string>) => Promise<boolean>;
 
 const itemSelector = "[data-conversation-item-id]";
 
@@ -32,10 +33,20 @@ function moveScroll(scroll: ActiveScroll, top: number) {
   scroll.viewport = node.clientHeight;
 }
 
-function readerMovement(scroll: ActiveScroll, remaining: number) {
+function readerMovement(scroll: ActiveScroll, remaining: number, saved?: ReadingPosition) {
   const delta = scroll.node.scrollTop - scroll.top;
   // A smaller scroll range can clamp the old position without reader input.
-  return delta < 0 && remaining <= 0 ? 0 : delta;
+  if (!delta || (delta < 0 && remaining <= 0)) return 0;
+  // A prepend can move scrollTop while the same text stays put. Count only
+  // movement in the direction the visible content actually slid.
+  if (!scroll.pinned && saved?.anchorId && saved.offset !== undefined) {
+    const anchor = findItem(scroll.node, saved.anchorId);
+    if (anchor) {
+      const offset = anchor.getBoundingClientRect().top - scroll.node.getBoundingClientRect().top;
+      if ((saved.offset - offset) * Math.sign(delta) < 0.5) return 0;
+    }
+  }
+  return delta;
 }
 
 /** Follow a growing transcript only while its reader is at the bottom. */
@@ -44,7 +55,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
   endRef: RefObject<HTMLDivElement>;
   loadOlder?: PageLoad;
   loadNewer?: PageLoad;
-  loadLatest?: PageLoad;
+  loadLatest?: (commitToken: object) => Promise<boolean>;
   rememberAnchor?: (itemId?: string) => void;
   pageCommit?: object;
   scrollToMessage?: (itemId: string) => boolean;
@@ -97,7 +108,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     if (scroll.navigation && !scroll.navigation.aborted) return;
     if (scroll.restoring && !edge) return;
     const remaining = Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop);
-    const delta = readerMovement(scroll, remaining);
+    const delta = readerMovement(scroll, remaining, positions.current.get(scroll.key));
     // Upward movement takes precedence over measurements in the same frame.
     if (scroll.pinned && !edge && delta >= 0 && (selectingLatest.current || scroll.height !== node.scrollHeight || scroll.viewport !== node.clientHeight)) {
       moveScroll(scroll, node.scrollHeight);
@@ -109,7 +120,11 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     if (!edge && delta < 0 && delta === node.scrollHeight - scroll.height) return;
     const edgeLoad = edge === "older" ? loadOlder : edge === "newer" ? loadNewer : undefined;
     // Events from our own corrections report the position already recorded.
-    if (!edgeLoad && !delta) return;
+    if (!edgeLoad && !delta) {
+      scroll.top = node.scrollTop;
+      return;
+    }
+    scroll.fillDirection = undefined;
     scroll.pinned = !edgeLoad && delta > 0 && !loadNewer && remaining < 24;
     captureReadingPosition(scroll);
     setPinned(scroll.pinned);
@@ -117,13 +132,22 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const margin = Math.max(72, node.clientHeight / 2);
     const load = edgeLoad ?? (delta < 0 && node.scrollTop <= margin ? loadOlder
       : delta > 0 && remaining <= margin ? loadNewer : undefined);
-    if (!load || scroll.pinned || pending.current) return;
+    if (!load || scroll.pinned) return;
     const token = { newer: load === loadNewer };
+    if (pending.current?.newer === token.newer) return;
     pending.current = token;
     const release = () => {
       if (pending.current === token) pending.current = undefined;
     };
-    void load(token).then(release, release);
+    void load(token, () => {
+      const top = node.getBoundingClientRect().top;
+      const visible = new Set<string>();
+      for (const item of node.querySelectorAll<HTMLElement>(itemSelector)) {
+        const rect = item.getBoundingClientRect();
+        if (rect.bottom > top && rect.top < top + node.clientHeight) visible.add(item.dataset.conversationItemId!);
+      }
+      return visible;
+    }).then(release, release);
   }, [chatKey, loadOlder, loadNewer, captureReadingPosition]);
 
   const reconcile = (scroll: ActiveScroll, pageCommitted = false, measured = false) => {
@@ -153,7 +177,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     }
     // If the page commits before a native scroll event is delivered, apply
     // that movement to the last offset measured against the previous rows.
-    const movement = pageCommitted ? readerMovement(scroll, node.scrollHeight - node.clientHeight - node.scrollTop) : 0;
+    const movement = pageCommitted ? readerMovement(scroll, node.scrollHeight - node.clientHeight - node.scrollTop, saved) : 0;
     let anchor = findItem(node, saved.anchorId);
     const shifted = pageCommitted && pending.current?.newer;
     if (scroll.restoring || shifted) {
@@ -219,11 +243,22 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       if (end?.parentElement) observer.current.observe(end.parentElement);
     }
     resize.current = () => {
-      if (active.current === scroll) reconcile(scroll, false, true);
+      if (active.current !== scroll) return;
+      reconcile(scroll, false, true);
+      // A page shorter than the viewport produces no native scroll events.
+      // Wait for the new rows to be measured instead of using the old range.
+      const direction = scroll.fillDirection;
+      scroll.fillDirection = undefined;
+      if (direction && !scroll.pinned && node.clientHeight && node.scrollHeight <= node.clientHeight) {
+        onScroll(node, direction);
+      }
     };
-    const pageCommitted = pageCommit !== undefined && pending.current === pageCommit;
-    reconcile(scroll, pageCommitted);
-    if (pageCommitted) pending.current = undefined;
+    const committed = pending.current === pageCommit ? pending.current : undefined;
+    reconcile(scroll, Boolean(committed));
+    if (committed) {
+      scroll.fillDirection = committed.newer ? "newer" : "older";
+      pending.current = undefined;
+    }
   });
 
   useLayoutEffect(() => () => {
