@@ -80,13 +80,6 @@ def note_query(actions, arguments):
             facts["queriedRefresh"] = facts["refreshActionId"]
 
 
-def poll_plan(plan, target, snapshot):
-    return {**plan, "continueLoop": False, "nextStep": "paused", "reason": "tool_poll_required",
-            "businessStatus": {"code": "tool_poll_required", "message": "正在复核原导入作业的资源读回。"},
-            "completionGate": {"status": "pending", "reason": "tool_poll_required", "pollTarget": target},
-            "task": snapshot}
-
-
 def _verified_recovery(job, action):
     # This recovery schema is issued only for a single approved import
     # with a refresh tail, after verifying complete persisted content.

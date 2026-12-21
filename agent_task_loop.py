@@ -45,7 +45,7 @@ from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
 from backend.agent.write_receipts import mapping_views as _mapping_views, observe_write, restored_failure
-from backend.agent import import_receipts, menu_receipts, scene_save_receipts
+from backend.agent import import_receipts, menu_receipts, scene_save_receipts, unconfirmed
 from backend.agent.shell_receipts import observe_process, pending_shell_approvals, shell_not_executed
 from backend.skills.scope import tool_block_reason
 from checkpoint_unity_evidence import restore_failure_replan
@@ -1803,6 +1803,7 @@ class AgentTaskLoop:
     history: list[dict[str, Any]] = field(default_factory=list)
     model_override_base: str = ""
     _actions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    _restored_actions: set[str] = field(default_factory=set)
     _latest_action_id: str = ""
     _requirements: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Requirements seeded from the previous turn's pending obligations, mapped
@@ -2329,6 +2330,7 @@ class AgentTaskLoop:
         if import_job or tool in {import_receipts.IMPORT, import_receipts.REFRESH}:
             views = () if import_job else _mapping_views(raw_result)
             import_receipts.observe_import(self._actions.values(), record, views, import_job)
+        self._restored_actions.discard(action_id)
         self._actions[action_id] = record
         self._latest_action_id = action_id
         page = self._remember_pagination_receipt(action_id, raw_result, effective) if kind == "skill" else None
@@ -2619,6 +2621,7 @@ class AgentTaskLoop:
         for item in task.get("receipts", ()):
             if action := _bounded_action(item):
                 self._actions[action["actionId"]] = action
+                self._restored_actions.add(action["actionId"])
         for item in task.get("obligations", ()):
             self.require_action(kind=item["kind"], tool=item["tool"], action_id=item.get("actionId", ""),
                                 verification_profile=item.get("verificationProfile", ""),
@@ -2942,6 +2945,9 @@ class AgentTaskLoop:
             }
         return None
 
+    def unconfirmed_actions(self):
+        return unconfirmed.unconfirmed_actions(self._actions.values(), self._restored_actions)
+
     def gate_terminal(self, plan: Mapping[str, Any]) -> dict[str, Any]:
         gated = dict(plan)
         next_step = _status(gated.get("nextStep"))
@@ -2952,7 +2958,8 @@ class AgentTaskLoop:
         # A live user question is the current terminal boundary.  Older failed
         # receipts remain in the snapshot, but must not replace the prompt the
         # user can actually answer now.
-        actions = list(self._actions.values())
+        reported = self.unconfirmed_actions()
+        actions = [a for key, a in self._actions.items() if key not in reported]
         running = [action for action in actions if _status(action.get("status")) == "running"]
         child_pending = any(action.get("tool") in SUB_AGENT_TASK_TOOLS for action in running)
         for item in reversed(actions):
@@ -2976,19 +2983,14 @@ class AgentTaskLoop:
             if status == "failed" and not self.action_blocks_completion(str(action.get("actionId") or "")):
                 continue
             outcome = action.get("outcome")
-            if status in {"pending", "partial", "unknown", "rollback_failed"}:
+            if status in {"pending", "partial", "unknown"}:
                 # Parking for a child is not a completion claim. Keep the write for its parent's return.
-                if child_pending and status != "rollback_failed":
+                if child_pending:
                     continue
-                if target := import_receipts.pending_readback(action, self.project_root):
-                    return import_receipts.poll_plan(gated, target, self.snapshot("paused"))
                 claim = gated.get("completionClaim") or gated.get("completion_claim") or {}
                 if status == "pending":
-                    # A completed dispatch with an unverified durable effect
-                    # must remain incomplete even when the model's final
-                    # reply omits or mis-cites the pending action. Otherwise a
-                    # native turn can claim success while the write is still
-                    # awaiting readback.
+                    # Reportable readbacks were separated above. Unresolved
+                    # dispatches and required checkpoint recovery still wait.
                     outcome = outcome if isinstance(outcome, Mapping) else {}
                     pending_write = (
                         _status(action.get("kind")) == "write"
@@ -3074,5 +3076,6 @@ class AgentTaskLoop:
         if reports_failure or only_failed_evidence or self.has_unmet_requirements():
             gated["task"] = self.snapshot("failed")
         else:
-            gated["task"] = self.snapshot("completed" if actions else "")
+            gated["task"] = self.snapshot("completed" if self._actions else "")
+        unconfirmed.attach_report(gated, reported)
         return gated

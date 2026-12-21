@@ -256,7 +256,12 @@ def test_import_callback_after_dependency_refresh(tmp_path):
                "completionKnown": True, "readbackState": "complete", "projectPath": project}
     loop.record_action(kind="write", tool=REFRESH, arguments={"projectPath": project}, raw_result=refresh,
                        outcome={"status": "done"})
-    target = loop.gate_terminal(plan)["completionGate"]["pollTarget"]
+    from backend.agent.import_receipts import pending_readback
+
+    delivered = loop.gate_terminal(plan)
+    assert delivered["nextStep"] == "done"
+    assert delivered["task"]["unconfirmedActions"] == {"import": "import"}
+    target = pending_readback(loop._actions["import"], project)
     assert target["tool"] == STATUS and target["arguments"] == args
     for path in ("Assets/Other.asset", "Assets/A.asset"):
         final = {**args, "status": "completed", "pending": False, "ok": True, "committed": True,

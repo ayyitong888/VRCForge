@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event, runtime_user_action_summary
 from agent_task_loop import AgentTaskLoop, merge_provider_usage, pending_question_plan
 from agent_tool_result_contract import completion_gate_plan
-from backend.agent import events as runtime_events, menu_receipts
+from backend.agent import events as runtime_events, menu_receipts, unconfirmed
 from backend.common import values as backend_values
 from backend.common.redaction import summarize_params
 from backend.common.values import ensure_dict, summarize_text, utc_now_iso
@@ -327,10 +327,11 @@ def apply_completion_gates(
 ):
     terminal_status = str(top_plan.get("nextStep") or "").strip()
     # Re-evaluate after all actions: later requirements can make an earlier
-    # observation mandatory. Unknown receipts remain conservative blockers.
+    # observation mandatory. Missing technical readback is reported at delivery.
+    reported = task_loop.unconfirmed_actions()
     blocking_completion_outcomes = [
         outcome for action_id, outcome in unresolved_completion_outcomes.items()
-        if task_loop.action_blocks_completion(action_id)
+        if action_id not in reported and task_loop.action_blocks_completion(action_id)
     ]
     planner_failure = ensure_dict(top_plan.get("plannerFailure"))
     terminal_planner_failure = (
@@ -480,9 +481,13 @@ def settle_public_reply(
             next(reversed(model_messages.values()))["text"] if model_messages else ""
         )
     if not delegated_wait and not user_action_wait and top_plan.get("nextStep") == "done":
-        notice = menu_receipts.unverified_notice(task_loop.snapshot()["actions"])
-        if notice:
-            mid = f"{turn_id}:unverified-menus"
+        notices = {"unverified-menus": menu_receipts.unverified_notice(task_loop.snapshot()["actions"])}
+        if reported := ensure_dict(top_plan.get("task")).get("unconfirmedActions"):
+            notices["unconfirmed-actions"] = unconfirmed.notice(reported)
+        for suffix, notice in notices.items():
+            if not notice:
+                continue
+            mid = f"{turn_id}:{suffix}"
             model_messages[mid] = {"id": mid, "phase": "final_answer", "text": notice}
             top_plan["reply"] = (top_plan["reply"] + "\n\n" + notice).strip()
             top_plan["summary"] = top_plan["reply"]
@@ -561,6 +566,9 @@ class SettledTurn:
         # A delivered reply can still report unfinished work.
         obligations = task_loop.pending_obligations()
         receipts = task_loop.pending_receipts()
+        if self.top_plan.get("nextStep") == "done":
+            reported = ensure_dict(self.top_plan.get("task")).get("unconfirmedActions", {})
+            receipts = [a for a in receipts if a["actionId"] not in reported]
         paused = self.top_plan.get("nextStep") in {"paused", "context_compaction_required"}
         state.set_pending_obligations(
             self.session_id, obligations, project_root=self.project_root, receipts=receipts,

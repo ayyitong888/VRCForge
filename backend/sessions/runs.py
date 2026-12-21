@@ -1917,10 +1917,13 @@ class AgentRuntimeRunLedger:
             and completion["actionId"] == question_payload.get("actionId")
         )
         settled = settled_action_keys(top_plan)
+        reported = _ensure_dict(top_plan.get("task")).get("unconfirmedActions", {}) if top_plan.get("nextStep") == "done" else {}
         payloads = [
             _ensure_dict(payload)
             for payload in (shell_payload, skill_payload, write_payload)
             if isinstance(payload, dict)
+            and not ((payload.get("taskActionId") or payload.get("actionId")) in reported
+                     and payload.get("status") in {"pending", "unknown", "partial", "running"})
             and not (payload is shell_payload and settled_failure("shell", payload, settled))
             and not (payload is skill_payload and (reported_preview or settled_failure("skill", payload, settled)))
             and not (payload is write_payload and settled_failure("write", payload, settled))

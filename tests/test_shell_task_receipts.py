@@ -265,6 +265,12 @@ def test_only_a_confirmed_requested_kill_retires_an_optional_launch(required):
                            outcome=payload["outcome"], action_id=action)
         if action == "kill":
             assert loop.action_blocks_completion("kill")
+            loop._actions["kill"]["outcome"]["nextAction"] = loop._actions["launch"]["outcome"]["nextAction"]
+            if not required:
+                delivered = loop.gate_terminal({"nextStep": "done"})
+                assert delivered["nextStep"] == "done"
+                assert delivered["task"]["unconfirmedActions"] == {"launch": "exit", "kill": "stop"}
+                assert not loop.completed_action_ids()
             resumed = AgentTaskLoop("inspect")
             resumed.resume_pending_task({"receipts": loop.pending_receipts(), "obligations": loop.pending_obligations()})
             loop = resumed

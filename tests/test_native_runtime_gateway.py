@@ -523,10 +523,10 @@ def test_native_desktop_completed_interactive_write_reaches_next_model_as_pendin
     assert observation["outcome"]["status"] == "pending"
     assert observation["outcome"]["persistenceState"] == "unknown"
     assert "runtime_interrupted" not in json.dumps(observation)
-    assert result["plan"]["nextStep"] == "paused"
-    assert result["plan"]["completionGate"] == {"status": "pending", "reason": "write_readback_pending"}
-    assert result["plan"]["completionClaim"] == {"satisfied": False}
-    assert result["task"]["status"] == "paused"
+    assert result["plan"]["nextStep"] == "done"
+    assert result["plan"]["reply"].startswith("Checked")
+    assert "未确认" in result["plan"]["publicMessages"][-1]["text"]
+    assert result["task"]["actions"][0]["status"] == "pending"
     snapshot = next(iter(gateway._runtime_session_state._native_conversations.values()))
     history_click = next(message for message in snapshot["messages"] if message.get("tool_call_id") == "desktop-click-1")
     assert "runtime_interrupted" not in history_click["content"]

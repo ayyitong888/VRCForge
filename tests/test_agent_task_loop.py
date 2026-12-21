@@ -27,9 +27,51 @@ def test_terminal_claim_preserves_unfinished_write_receipt(receipt_status):
     action = loop.record_action(kind="write", tool="update_material", arguments={}, raw_result=receipt, outcome=outcome)
     plan = loop.gate_terminal({"nextStep": "done", "reply": "Done",
                                "completionClaim": {"satisfied": True, "evidenceActionIds": [action["actionId"]]}})
-    assert plan["completionGate"]["status"] == receipt_status
-    assert plan["nextStep"] == ("paused" if receipt_status == "pending" else "tool_failed")
-    assert plan["task"]["status"] == ("paused" if receipt_status == "pending" else "failed")
+    assert plan["task"]["actions"][0]["status"] == receipt_status
+    assert not loop.completed_action_ids()
+    if receipt_status == "partial":
+        assert plan["nextStep"] == "tool_failed"
+        assert plan["task"]["status"] == "failed"
+    else:
+        assert plan["nextStep"] == "done"
+        assert not plan["completionClaim"]["evidenceActionIds"]
+
+
+@pytest.mark.parametrize("claim", [None, False, True])
+def test_unconfirmed_receipts_are_reported_without_verifying_or_replaying_them(claim):
+    from backend.sessions.runs import AgentRuntimeRunLedger
+
+    loop = AgentTaskLoop("Report the results")
+    import_action = {"actionId": "import", "tool": "vrcforge_import_outfit_package", "kind": "write",
+                     "status": "partial", "outcome": {"status": "partial", "importProgress": {"jobId": "job"},
+                                                       "why": "unitypackage_completed_readback_failed"}}
+    launch = {"actionId": "launch", "tool": "shell", "kind": "shell", "status": "running",
+              "runtimeStatus": "polling", "outcome": {"status": "pending", "nextAction": {
+                  "tool": "vrcforge_shell_process", "arguments": {"action": "poll", "sessionId": "process"}}}}
+    loop.resume_pending_task({"receipts": [import_action, launch]})
+    request = {"nextStep": "done", "reply": "Report"}
+    if claim is not None:
+        request["completionClaim"] = {"satisfied": claim}
+    result = loop.gate_terminal(request)
+    assert result["nextStep"] == "done"
+    assert result.get("completionClaim") == request.get("completionClaim")
+    assert not loop.completed_action_ids()
+    assert len(loop.pending_receipts()) == 2
+    assert AgentRuntimeRunLedger.turn_run_status(
+        top_plan=result, shell_payload=launch, skill_payload=None, write_payload=import_action, approval_id=""
+    ) == ("failed" if claim is False else "completed")
+
+
+@pytest.mark.parametrize("status", ["rollback_failed", "partial"])
+def test_reporting_uncertainty_does_not_hide_execution_failure(status):
+    loop = AgentTaskLoop("Report")
+    loop.resume_pending_task({"receipts": [
+        {"actionId": "failure", "tool": "vrcforge_import_outfit_package", "kind": "write",
+         "status": status, "outcome": {"status": status, "why": "failed to import", "importProgress": {"jobId": "job"}}},
+    ]})
+    result = loop.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})
+    assert result["nextStep"] == "tool_failed"
+    assert result["completionGate"]["status"] == status
 
 
 def test_scene_save_settlement_requires_the_same_scene_and_all_outstanding_assets():
@@ -2090,10 +2132,12 @@ def test_cited_pending_write_keeps_model_reply_and_offers_receipt_read():
 
     gated = loop.gate_terminal(plan)
 
-    assert gated["nextStep"] == "paused"
+    assert gated["nextStep"] == "done"
     assert gated["reply"] == plan["reply"]
-    assert gated["businessStatus"]["code"] == "write_readback_pending"
-    assert gated["businessStatus"]["pollTarget"] == route
+    assert gated["completionClaim"]["evidenceActionIds"] == []
+    assert gated["task"]["actions"][0]["outcome"]["nextAction"] == route
+    assert gated["task"]["actions"][0]["status"] == "pending"
+    assert not loop.completed_action_ids()
 
 
 def test_inconclusive_write_points_to_receipt_read_and_does_not_block_later_work():
@@ -2107,15 +2151,17 @@ def test_inconclusive_write_points_to_receipt_read_and_does_not_block_later_work
                        outcome=normalize_agent_tool_result(raw, write=True, fallback_summary="Update"))
     plan = {"planner": "llm", "nextStep": "done", "reply": "done"}
     gated = loop.gate_terminal(plan)
-    assert gated["nextStep"] == "paused"
-    assert gated["completionGate"]["reason"] == "unresolved_write"
+    assert gated["nextStep"] == "done"
+    assert gated["task"]["actions"][0]["outcome"]["nextAction"] == request
+    assert gated["task"]["actions"][0]["outcome"]["safeToRetry"] is False
+    assert not loop.completed_action_ids()
     final = {"ok": True, "readbackVerified": True, "executionId": "existing-write", "status": "completed"}
     loop.record_action(kind="skill", tool="read_receipt", arguments=request["arguments"], raw_result=final,
                        outcome=normalize_agent_tool_result(final, write=False, fallback_summary="Read receipt"))
-    assert loop.gate_terminal(plan)["nextStep"] == "paused"
+    assert loop.gate_terminal(plan)["task"]["actions"][0]["status"] == "unknown"
     assert loop.reconcile_write_notice({"executionId": "existing-write", "targetTool": "update",
                                         "status": "done", "autoReconcileStatus": "done", "readback": {"value": 3}})
-    assert loop.gate_terminal(plan)["nextStep"] == "done"
+    assert loop.gate_terminal(plan)["task"]["actions"][0]["status"] == "completed"
 
 def test_checkpoint_from_applied_write_is_inline_after_approval_continuation() -> None:
 
