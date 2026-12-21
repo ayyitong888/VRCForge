@@ -1,4 +1,4 @@
-import { isValidElement, memo, useContext, useId, useMemo, useState } from "react";
+import { createContext, isValidElement, memo, useContext, useId, useMemo, useState } from "react";
 import type { ComponentPropsWithoutRef, MouseEvent } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { Components } from "react-markdown";
@@ -123,13 +123,16 @@ const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
   },
 };
 
-function scrollToMarkdownFragment(event: MouseEvent<HTMLAnchorElement>, href: string) {
+export const HistoryFragmentContext = createContext<((target: HTMLElement) => void) | null>(null);
+
+function scrollToMarkdownFragment(event: MouseEvent<HTMLAnchorElement>, href: string, reveal: ((target: HTMLElement) => void) | null) {
   event.preventDefault();
   const target = document.getElementById(href.slice(1));
   if (!target || !event.currentTarget.closest(".chat-markdown")?.contains(target)) return;
   const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
   const targetBounds = target.getBoundingClientRect();
   for (let pane = target.parentElement; pane; pane = pane.parentElement) {
+    if (reveal && pane.hasAttribute("data-chat-history-scroll")) return reveal(target);
     if (pane.scrollHeight <= pane.clientHeight || !/^(auto|scroll)$/.test(window.getComputedStyle(pane).overflowY)) continue;
     const top = pane.getBoundingClientRect().top + pane.clientTop;
     const bottom = top + pane.clientHeight;
@@ -154,7 +157,8 @@ function buildChatMarkdownComponents(inverted: boolean, allowImages: boolean): C
     h5: ({ node: _node, ...props }) => <h5 className={cn("mb-2 mt-4 text-sm font-semibold leading-snug first:mt-0", mutedClass)} {...props} />,
     h6: ({ node: _node, ...props }) => <h6 className={cn("mb-2 mt-4 text-xs font-semibold uppercase leading-snug first:mt-0", mutedClass)} {...props} />,
     p: ({ node: _node, ...props }) => <p className={cn("my-3 first:mt-0 last:mb-0", inverted && "whitespace-pre-wrap")} {...props} />,
-    a: ({ node: _node, href, ...props }) => {
+    a: function MarkdownLink({ node: _node, href, ...props }) {
+      const reveal = useContext(HistoryFragmentContext);
       const chatId = chatIdFromDeepLink(href || "");
       if (chatId) return <ChatDeepLink chatId={chatId} href={href} {...props} />;
       if (href && parseVrcforgeDeepLink(href)) return <VrcforgeDeepLink href={href} {...props}>{props.children}</VrcforgeDeepLink>;
@@ -167,7 +171,7 @@ function buildChatMarkdownComponents(inverted: boolean, allowImages: boolean): C
       }
       if (safeHref.startsWith("#")) {
         return <a className={linkClass} {...props} href={safeHref} target={undefined}
-          onClick={event => scrollToMarkdownFragment(event, safeHref)}
+          onClick={event => scrollToMarkdownFragment(event, safeHref, reveal)}
           onAuxClick={event => event.preventDefault()} />;
       }
       if (hasTauriInternals() && safeHref.startsWith("/")) return <span>{props.children}</span>;

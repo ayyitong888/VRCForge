@@ -267,7 +267,7 @@ export default function App() {
   const revealedExternalApprovalIds = useRef(new Set<string>());
   const [approvalReveal, setApprovalReveal] = useState<{ chatId: string; approvalId: string } | null>(null);
   const [reviewQuestionReveal, setReviewQuestionReveal] = useState<{ chatId: string; questionId: string } | null>(null);
-  const [reviewTurnReveal, setReviewTurnReveal] = useState<{ chatId: string; clientTurnId?: string; turnId?: string } | null>(null);
+  const [reviewTurnReveal, setReviewTurnReveal] = useState<{ chatId: string; messageId?: string; clientTurnId?: string; turnId?: string } | null>(null);
   const [runningEnterAction, setRunningEnterAction] = useState(loadRunningEnterAction);
   const [developerOptionsEnabled, setDeveloperOptionsEnabled] = useState(() => loadDeveloperOptionsEnabled());
   const actionErrorMessage = useCallback((key: string, cause: unknown, values?: Record<string, string>) => {
@@ -538,7 +538,7 @@ export default function App() {
     isStoredOwner,
     markBranchWrite,
     loadOlderChatMessages,
-    chatHistoryPageCommit,
+    chatHistoryPageCommit, cancelPendingChatAnchor,
     loadNewerChatMessages, hasNewerChatMessages, loadLatestChatMessages, rememberChatReadingAnchor, visibleActionIds, loadChatNavigationTurn, previewChatNavigationTurn, chatNavigationTurns,
     hasOlderChatMessages,
     chatRecoveries,
@@ -615,7 +615,7 @@ export default function App() {
     openChat, openChatById, openPersistedChat, openLinkedChat, openCreatedConversation, forkConversation,
     navigationOnlyChatId, activateWorkspace, markLinkedDraft,
   } = useChatNavigation({ endpoint, sidebarChats, findPersistedChat, showChat, persistChatsNow, setError });
-  const { openLink: openChatLink, anchor: deepLinkAnchor } = useDeepLinkNavigation({
+  const { openLink: openChatLink, anchor: deepLinkAnchor, dismissAnchor } = useDeepLinkNavigation({
     ready: chatStorageReady,
     projects: projectItems,
     isKnownChat: (chatId) => sidebarChats.some(chat => chat.id === chatId && !isUnstartedChat(chat)),
@@ -628,6 +628,9 @@ export default function App() {
     },
     notify: message => showTransientNotice("warning", "deepLink", t(message)),
   });
+  useEffect(() => {
+    if (deepLinkAnchor && (activeView !== "chat" || activeChatId !== deepLinkAnchor.chatId)) dismissAnchor();
+  }, [activeChatId, activeView, deepLinkAnchor, dismissAnchor]);
   const notifyDeepLinkAnchorMissing = useCallback(() => {
     showTransientNotice("warning", "deepLink", t("chat.linkAnchorMissing"));
   }, [showTransientNotice, t]);
@@ -743,10 +746,11 @@ export default function App() {
     loadOlder: hasOlderChatMessages ? loadOlderChatMessages : undefined,
     loadNewer: hasNewerChatMessages ? loadNewerChatMessages : undefined,
     loadLatest: loadLatestChatMessages, rememberAnchor: rememberChatReadingAnchor,
-    scrollToMessage: scrollToConversationMessage,
+    scrollToMessage: scrollToConversationMessage, loadAround: loadChatNavigationTurn,
+    onReaderInput: cancelPendingChatAnchor && (() => { cancelPendingChatAnchor(); dismissAnchor(); }),
   });
   const reviewTargetId = reviewTurnReveal && reviewTurnReveal.chatId === displayChat?.id
-    ? runtimeTurnItemForChat(displayChat, reviewTurnReveal)?.id : undefined;
+    ? reviewTurnReveal.messageId ?? runtimeTurnItemForChat(displayChat, reviewTurnReveal)?.id : undefined;
   useLayoutEffect(() => {
     if (!reviewTurnReveal) return;
     if (activeView !== "chat" || reviewTurnReveal.chatId !== activeChatId
@@ -1208,13 +1212,7 @@ export default function App() {
   function locateUserAttachmentSource(source: UserAttachmentSource) {
     setActiveView("chat");
     setSelectedSubAgentPanelOpen(false);
-    if (!source.messageId) {
-      return;
-    }
-    window.setTimeout(() => {
-      document.querySelector<HTMLElement>(`[data-conversation-item-id="${source.messageId?.replace(/["\\]/g, "\\$&")}"]`)
-        ?.scrollIntoView({ block: "center", behavior: "smooth" });
-    }, 0);
+    if (source.messageId) setReviewTurnReveal({ chatId: activeChatId, messageId: source.messageId });
   }
 
   function openUserAttachmentSource(source: UserAttachmentSource) {

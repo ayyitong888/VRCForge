@@ -42,27 +42,33 @@ export function AuthenticatedChatResourceImage({
   onClosePreview?: () => void;
 }) {
   const [src, setSrc] = useState("");
-  const [unavailable, setUnavailable] = useState(false);
+  const [status, setStatus] = useState<"loading" | "loaded" | "unavailable">("loading");
   const { t } = useTranslation();
   useEffect(() => {
     const controller = new AbortController();
     setSrc("");
-    setUnavailable(false);
+    setStatus("loading");
     void loadChatResourceImage(context, uri, controller.signal)
       .then(setSrc)
       .catch(() => {
-        if (!controller.signal.aborted) setUnavailable(true);
+        if (!controller.signal.aborted) setStatus("unavailable");
       });
     return () => controller.abort();
   }, [context.endpoint, context.chatId, context.projectPath, context.sessionId, context.clientTurnId, uri]);
-  if (!src) {
+  const unavailable = status === "unavailable";
+  if (!src || unavailable) {
     if (thumbnail) return <CaptureThumbnailPlaceholder className={thumbnail.className} label={t(unavailable ? "chat.imageUnavailable" : "common.loading")} />;
     if (unavailable) return <span role="status">{alt ? `${alt} · ${t("chat.imageUnavailable")}` : t("chat.imageUnavailable")}</span>;
     if (onClosePreview) return <span role="status">{t("common.loading")}</span>;
     return alt ? <span>{alt}</span> : null;
   }
   if (onClosePreview) return <ChatImagePreview src={src} alt={alt} onClose={onClosePreview} />;
-  const image = <img className={className} src={src} alt={alt} data-app-tooltip={tooltip} />;
+  // Inline images have no reserved box. Reveal them at their intrinsic size
+  // in one DOM update, so the transcript can follow the new last line.
+  const image = <img className={className} src={src} alt={alt} data-app-tooltip={tooltip}
+    style={thumbnail || status === "loaded" ? undefined : { display: "none" }}
+    onLoad={thumbnail ? undefined : () => setStatus("loaded")}
+    onError={() => setStatus("unavailable")} />;
   return thumbnail ? (
     <button
       type="button"

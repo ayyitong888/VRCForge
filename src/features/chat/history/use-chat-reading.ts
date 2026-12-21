@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useChatHistoryPages } from "../../../hooks/use-chat-history-pages";
 import { useChatHistoryTimeline } from "../../../hooks/use-chat-history-timeline";
@@ -15,6 +15,9 @@ export function useChatReading(
 ) {
   const { t } = useTranslation();
   const [historyAnchor, setHistoryAnchor] = useState<{ chatId: string; itemId: string }>();
+  useEffect(() => {
+    if (historyAnchor && (activeView !== "chat" || historyAnchor.chatId !== activeChatId)) setHistoryAnchor(undefined);
+  }, [activeChatId, activeView, historyAnchor]);
   const selectedEntry = catalog?.find((entry) => entry.id === activeChatId);
   const cachedEntry = catalog === null && !activeChat
     ? sidebarCacheEntries.find((entry) => entry.id === activeChatId)
@@ -37,6 +40,7 @@ export function useChatReading(
 
   return {
     setHistoryAnchor, page: history.chat, forget: history.forget,
+    cancelPendingChatAnchor: historyAnchor && history.pending ? () => setHistoryAnchor(undefined) : undefined,
     selectedChatTitle: activeChat?.title ?? selectedEntry?.title ?? cachedEntry?.title ?? history.chat?.title,
     displayChat,
     historyTimelinePageFor,

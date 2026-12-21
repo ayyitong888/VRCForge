@@ -9,7 +9,7 @@ import type { ChatThread, ConversationItem } from "../lib/chat-types";
 import { referencedAttachmentPayloadVault } from "../lib/attachment-payloads";
 
 const PAGE_SIZE = 12;
-const WINDOW_PAGES = 3;
+const MAX_WINDOW_ITEMS = PAGE_SIZE * 3;
 export const CHAT_TAIL_TTL_MS = 60_000;
 
 type NavigationTurn = { id: string; preview: string };
@@ -19,6 +19,22 @@ type WarmTail = { page?: Page; updatedAt?: string; timer?: number; request?: Abo
 type PageScope = { key: string; enabled: boolean };
 type LocalRange = { key: string; first: string; last?: string; reveal?: string; pageCommit?: object };
 type PendingPageCommit = { scope: PageScope; local: boolean; token: object; resolve: (committed: boolean) => void };
+
+type VisibleItems = () => Set<string>;
+
+function trimWindowPages(pages: Page[], newer: boolean, visibleItems?: VisibleItems) {
+  // Keep cursors intact even when the byte budget splits a page after one item.
+  let count = pages.reduce((sum, page) => sum + page.chat.items.length, 0);
+  if (count <= MAX_WINDOW_ITEMS) return pages;
+  const visible = visibleItems?.();
+  while (pages.length > 1 && count > MAX_WINDOW_ITEMS) {
+    const far = newer ? pages.shift()! : pages.pop()!;
+    // The reader may have crossed the window while this request was in flight.
+    if (far.chat.items.some(item => visible?.has(item.id))) return null;
+    count -= far.chat.items.length;
+  }
+  return pages;
+}
 
 async function readPage(endpoint: string, chatId: string, project: string, before: string | undefined, signal: AbortSignal): Promise<Page> {
   const result = await fetchChatRecord(endpoint, chatId, project, { before, full: false, signal });
@@ -81,7 +97,7 @@ export function useChatHistoryPages(
   current.current = { page, updatedAt, sourceConfirmed, reportError };
   const tails = useMemo(() => new Map<string, WarmTail>(), [endpoint]);
   const anchors = useMemo(() => new Map<string, string>(), [endpoint]);
-  const request = useRef<{ scope: PageScope; controller: AbortController }>();
+  const request = useRef<{ scope: PageScope; controller: AbortController; newer?: boolean }>();
   const retryConfirmed = sourceConfirmed && speculativeFailureKey === key;
   const revision = useRef({ key, updatedAt, sourceConfirmed });
   const frozenTail = useRef<{key: string; lastId: string}>();
@@ -99,10 +115,10 @@ export function useChatHistoryPages(
     return !controller.signal.aborted && pageScope.current === scope && request.current?.controller === controller;
   }
 
-  function startRead() {
+  function startRead(newer?: boolean) {
     cancelRead();
     const controller = new AbortController();
-    request.current = { scope, controller };
+    request.current = { scope, controller, newer };
     return controller;
   }
 
@@ -167,7 +183,9 @@ export function useChatHistoryPages(
   async function replace(cursor?: string, pageCommit?: object, signal?: AbortSignal) {
     if (!enabled || pageScope.current !== scope) return false;
     const controller = startRead();
-    const abort = () => controller.abort();
+    const abort = () => {
+      if (request.current?.controller === controller) cancelRead(scope);
+    };
     signal?.addEventListener("abort", abort);
     try {
       const first = await read(cursor, controller);
@@ -201,9 +219,11 @@ export function useChatHistoryPages(
     }
     const changed = revision.current.key === key && revision.current.sourceConfirmed && revision.current.updatedAt !== updatedAt;
     revision.current = { key, updatedAt, sourceConfirmed };
+    const cleared = selectedAnchor.current && !revealItemId;
     const anchor = revealItemId !== selectedAnchor.current || !current.current.page
       ? revealItemId ?? anchors.get(key) : anchors.get(key);
     selectedAnchor.current = revealItemId;
+    if (cleared && current.current.page && !changed) return;
     const warm = tails.get(key);
     if (anchor && !changed && current.current.page?.pages.some(p => p.chat.items.some(item => item.id === anchor))) return;
     if (warm?.page && (!anchor || warm.page.chat.items.some(item => item.id === anchor))
@@ -211,14 +231,13 @@ export function useChatHistoryPages(
       setWindow({ key, pages: [warm.page], navigationTurns: warm.page.navigationTurns });
       return;
     }
-    let active = true;
-    void replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined).then(() => {
-      if (active && pageScope.current === scope && anchor === selectedAnchor.current) setResolvedAnchor(JSON.stringify([key, anchor]));
+    const selection = new AbortController();
+    void replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined, undefined, selection.signal).then(() => {
+      if (!selection.signal.aborted && pageScope.current === scope && anchor === selectedAnchor.current) {
+        setResolvedAnchor(JSON.stringify([key, anchor]));
+      }
     });
-    return () => {
-      active = false;
-      cancelRead(scope);
-    };
+    return () => selection.abort();
   }, [key, enabled, local, retryConfirmed, revealItemId, updatedAt]);
 
   const [localRange, setLocalRange] = useState<LocalRange>();
@@ -253,7 +272,7 @@ export function useChatHistoryPages(
       : last >= 0 ? last + 1 : owner.items.length;
     const first = target >= 0 ? Math.max(0,target - PAGE_SIZE) : range
       ? owner.items.findIndex(item => item.id === range.first) : -1;
-    return { start: Math.max(0, end - PAGE_SIZE * WINDOW_PAGES, first < 0 ? end - PAGE_SIZE : first), end };
+    return { start: Math.max(0, end - MAX_WINDOW_ITEMS, first < 0 ? end - PAGE_SIZE : first), end };
   }, [owner, local, localRange, key, revealItemId]);
 
   const chat = useMemo(() => {
@@ -271,14 +290,14 @@ export function useChatHistoryPages(
       // Restrict edits and additions to this span of the authoritative ID order.
       // A stale catalog order may precede a freshly fetched page.
       if (start >= 0 && end > start) {
-        items = partialOwnerOrder.slice(Math.max(start, end - PAGE_SIZE * WINDOW_PAGES), end)
+        items = partialOwnerOrder.slice(Math.max(start, end - MAX_WINDOW_ITEMS), end)
           .flatMap(id => byId.get(id) ?? []);
       } else {
         const order = new Set(partialOwnerOrder);
         items = loaded.filter(item => order.has(item.id)).map(item => byId.get(item.id)!);
         if (!lastPage.after) {
           const included = new Set(items.map(item => item.id));
-          items = [...items, ...owner.items.filter(item => !included.has(item.id))].slice(-PAGE_SIZE * WINDOW_PAGES);
+          items = [...items, ...owner.items.filter(item => !included.has(item.id))].slice(-MAX_WINDOW_ITEMS);
         }
       }
     }
@@ -298,14 +317,14 @@ export function useChatHistoryPages(
     }
   }
 
-  async function adjacent(newer: boolean, pageCommit?: object): Promise<boolean> {
+  async function adjacent(newer: boolean, pageCommit?: object, visibleItems?: VisibleItems): Promise<boolean> {
     if (!sourceConfirmed || pageScope.current !== scope) return false;
     if (newer) frozenTail.current = undefined;
     if (local && owner) {
       const { start, end } = localBounds;
       if (newer ? end >= owner.items.length : start <= 0) return false;
-      const nextEnd = newer ? Math.min(owner.items.length, end + PAGE_SIZE) : Math.min(end, Math.max(0, start - PAGE_SIZE) + PAGE_SIZE * WINDOW_PAGES);
-      const nextStart = newer ? Math.max(start, nextEnd - PAGE_SIZE * WINDOW_PAGES) : Math.max(0, start - PAGE_SIZE);
+      const nextEnd = newer ? Math.min(owner.items.length, end + PAGE_SIZE) : Math.min(end, Math.max(0, start - PAGE_SIZE) + MAX_WINDOW_ITEMS);
+      const nextStart = newer ? Math.max(start, nextEnd - MAX_WINDOW_ITEMS) : Math.max(0, start - PAGE_SIZE);
       return publishPage(pageCommit, () => updateLocalRange({ key, first: owner.items[nextStart].id,
         last: nextEnd < owner.items.length ? owner.items[nextEnd-1].id : undefined, reveal: revealItemId, pageCommit }));
     }
@@ -316,8 +335,10 @@ export function useChatHistoryPages(
       return publishPage(pageCommit, () => setWindow(previous => previous?.key === key && previous.pages === pages
         ? { ...previous, pages: [...pages], pageCommit } : previous));
     }
-    if (!cursor || !pages || request.current?.scope === scope) return false;
-    const controller = startRead();
+    if (!cursor || !pages) return false;
+    const active = request.current;
+    if (active?.scope === scope && (active.newer === undefined || active.newer === newer)) return false;
+    const controller = startRead(newer);
     try {
       const added = await read(cursor, controller);
       if (!added || !ownsRead(controller) || windowSlot.current?.pages !== pages) return false;
@@ -328,7 +349,8 @@ export function useChatHistoryPages(
         return replace(anchor ? JSON.stringify([chatId, anchor, "around"]) : undefined, pageCommit);
       }
       const previous = windowSlot.current;
-      const nextPages = newer ? [...pages, added].slice(-WINDOW_PAGES) : [added, ...pages].slice(0, WINDOW_PAGES);
+      const nextPages = trimWindowPages(newer ? [...pages, added] : [added, ...pages], newer, visibleItems);
+      if (!nextPages) return false;
       return publishPage(pageCommit, () => setWindow({ ...previous, pages: nextPages, pageCommit }));
     } catch (cause) {
       if (ownsRead(controller) && windowSlot.current?.pages === pages) {
@@ -344,7 +366,7 @@ export function useChatHistoryPages(
     }
   }
 
-  async function loadLatest(pageCommit?: object) {
+  async function loadLatest(pageCommit?: object, signal?: AbortSignal) {
     if (pageScope.current !== scope) return false;
     rememberAnchor();
     if (local) {
@@ -352,7 +374,7 @@ export function useChatHistoryPages(
       return publishPage(pageCommit, () => updateLocalRange({ key, first: owner.items[Math.max(0, owner.items.length - PAGE_SIZE)].id,
         reveal: revealItemId, pageCommit }));
     }
-    return replace(undefined, pageCommit);
+    return replace(undefined, pageCommit, signal);
   }
 
   function forget(id: string) {
@@ -437,7 +459,8 @@ export function useChatHistoryPages(
   const awaitingAnchor = revealItemId && !local && !pages?.some(p => p.chat.items.some(item => item.id === revealItemId))
     && resolvedAnchor !== JSON.stringify([key, revealItemId]);
   return { chat, pending: Boolean(chatId && (!chat || awaitingAnchor) && failedKey !== key),
-    loadOlder: (token?: object) => adjacent(false, token), loadNewer: (token?: object) => adjacent(true, token),
+    loadOlder: (token?: object, visible?: VisibleItems) => adjacent(false, token, visible),
+    loadNewer: (token?: object, visible?: VisibleItems) => adjacent(true, token, visible),
     pageCommit, loadLatest, loadAround, previewAround, navigationTurns, rememberAnchor, forget,
     hasOlder: sourceConfirmed && (local ? localBounds.start > 0 : Boolean(pages?.[0]?.before)),
     hasNewer, visibleActionIds };

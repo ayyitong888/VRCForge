@@ -41,14 +41,17 @@ function LongMessages() {
   </main>;
 }
 function Fixture() {
-  const [id,setId] = useState("one");
+  const [id,setId] = useState(location.search === "?short" ? "short" : "one");
   const [version,revision] = useState(0);
   const [settings, setSettings] = useState(false);
   window.settings = setSettings;
   const viewport = useRef(null);
-  const page = useChatHistoryPages(location.origin, settings ? "" : id, "", null, String(version), true, true, console.error);
+  const [link,setLink] = useState();
+  window.link = setLink;
+  const page = useChatHistoryPages(location.origin, settings ? "" : id, "", null, String(version), true, true, console.error,link?.messageId);
   const endRef = useRef(null);
-  const scroll = useConversationScroll({chatKey: id, endRef, loadOlder: page.hasOlder ? page.loadOlder : undefined,
+  const scroll = useConversationScroll({chatKey: id, endRef, onReaderInput:link && page.pending ? ()=>setLink(undefined) : undefined,
+    loadOlder: page.hasOlder ? page.loadOlder : undefined,
     loadNewer: page.hasNewer ? page.loadNewer : undefined, loadLatest: page.loadLatest, rememberAnchor:page.rememberAnchor,
     pageCommit:page.pageCommit, scrollToMessage: id => viewport.current?.scrollToMessage(id)});
   const items = page.chat?.items ?? [];
@@ -58,14 +61,14 @@ function Fixture() {
   window.refresh = () => revision(n=>n+1);
   window.latest = scroll.scrollToBottom;
   const rows=items.map(item=>({key:item.id,messageIds:[item.id],element:<div data-conversation-item-id={item.id}
-      style={{height:60+(Number(item.id)%4)*10}}>{item.text}</div>}));
+      style={{height:id==="short" ? ({35:156,37:160,38:160,39:213}[item.id] ?? 120) : 60+(Number(item.id)%4)*10}}>{item.text}</div>}));
   if (settings || !items.length) return null;
-  return <><style>{'[data-chat-history-scroll]{height:250px;overflow:auto}'}</style>
-    <ChatHistoryViewport onBeginReading={scroll.beginReading} scopeKey={id} rows={rows} markers={[]} conversationViewportRef={viewport}
+  return <><style>{'[data-chat-history-scroll]{height:'+(id==='short'?652:250)+'px;overflow:auto}'}</style>
+    <ChatHistoryViewport deepLinkAnchor={page.pending ? undefined : link} onBeginReading={scroll.beginReading} scopeKey={id} rows={rows} markers={[]} conversationViewportRef={viewport}
       conversationEndRef={endRef} onConversationScroll={scroll.onScroll} onRevealConversationItem={scroll.revealItem}
       showScrollToBottom={!scroll.pinned} onScrollToBottom={scroll.scrollToBottom}/></>;
 }
-void initializeI18n().then(()=>createRoot(document.getElementById("root")).render(location.search ? <LongMessages/> : <Fixture/>));
+void initializeI18n().then(()=>createRoot(document.getElementById("root")).render(location.search === "?large" ? <LongMessages/> : <Fixture/>));
 ` },
   bundle: true, format: "esm", jsx: "automatic", write: false,
 });
@@ -80,8 +83,14 @@ const server = createServer(async (request,response) => {
     const anchor = cursor && Number(cursor[1]);
     let start = cursor?.[2] === "after" ? anchor + 1 : Math.max(0, (cursor ? anchor : available.length) - 12);
     if (cursor?.[2] === "around") start = Math.max(0,anchor - 5);
-    const items = available.slice(start,start+12);
-    requests.push({chatId,start});
+    let end = start + 12;
+    if (chatId === "short" && !cursor?.[2]) {
+      end = anchor ?? 40;
+      start = ({40:39,39:37,37:36,36:34})[end] ?? Math.max(0,end-12);
+    }
+    const items = available.slice(start,end);
+    requests.push({chatId,start,count:items.length,direction:cursor?.[2] ?? "before"});
+    if (chatId==="short" && cursor?.[2]==="after") await new Promise(resolve=>setTimeout(resolve,500));
     if (delayedPage) {
       delayedPage.requested.resolve(cursor);
       await delayedPage.release.promise;
@@ -97,7 +106,7 @@ const server = createServer(async (request,response) => {
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 let browser;
 try {
-  browser = await chromium.launch({headless:true,channel:"msedge"});
+  browser = await chromium.launch({headless:true,channel:"msedge",ignoreDefaultArgs:["--hide-scrollbars"]});
   const page = await browser.newPage();
   // Keep this test's clipboard isolated from the workstation clipboard.
   await page.addInitScript(() => {
@@ -123,6 +132,42 @@ try {
     });
     return { rows, ids: window.read(), top:el.scrollTop, bottom:el.scrollHeight-el.clientHeight-el.scrollTop };
   });
+  // Byte-limited archives may form three pages with only four visible messages.
+  await page.goto("http://127.0.0.1:"+server.address().port+"/?short");
+  await history.hover();
+  const shortRequests = () => requests.filter(q=>q.chatId==="short");
+  await page.mouse.wheel(0,-120);
+  await page.waitForFunction(()=>window.read()[0]<=37,null,{timeout:2000});
+  await page.waitForTimeout(150);
+  const filled = (await read())[0]===36;
+  if (!filled) await page.mouse.wheel(0,-120);
+  await page.waitForTimeout(150);
+  assert.deepEqual(shortRequests().slice(0,3).map(q=>q.count),[1,2,1]);
+  const short = await sample();
+  assert.equal(short.top+short.bottom,1);
+  await history.evaluate(el=>{
+    window.frames=[];
+    const record=()=>{
+      const row=el.querySelector('[data-conversation-item-id="36"]');
+      const y=row && Math.round(row.getBoundingClientRect().top-el.getBoundingClientRect().top);
+      window.frames.push([el.scrollTop,y,window.read().at(-1)]);
+      window.recording=requestAnimationFrame(record);
+    };
+    record();
+  });
+  await page.mouse.wheel(0,-120);
+  await page.waitForTimeout(650);
+  const frames=await page.evaluate(()=>{cancelAnimationFrame(window.recording);return window.frames;});
+  console.log("up only",short,shortRequests(),frames.filter((f,i)=>!i||String(f)!==String(frames[i-1])));
+  assert.ok(shortRequests().every(q=>q.direction==="before"),"prepend compensation must not request a newer page");
+  assert.ok(frames.every(([,y,last])=>y!==null && Math.abs(y)<=2 && last===39),"retain visible rows through every frame of a variable-height prepend");
+  assert.ok(filled,"one gesture loads underfilled pages until the viewport can scroll");
+  assert.ok((await sample()).top>=239);
+  await page.mouse.wheel(0,120);
+  await page.waitForFunction(()=>window.read().at(-1)>39,null,{timeout:2000});
+  assert.equal(shortRequests().at(-1).direction,"after","a real reversal loads newer history");
+  await page.goto("http://127.0.0.1:"+server.address().port);
+  await page.waitForFunction(()=>window.read?.().length===12);
   const offsets = [0];
   for (let i=0; i<available.length; i++) offsets.push(offsets[i]+60+i%4*10);
   const position = state => {
@@ -200,9 +245,21 @@ try {
       await page.waitForTimeout(90);
       const reversed = await sample();
       assert.equal(position(reversed),position(edge)-step);
+      await history.evaluate((el,id)=>{
+        window.frames=[];
+        const record=()=>{
+          const row=el.querySelector('[data-conversation-item-id="'+id+'"]');
+          window.frames.push(row && Math.round(row.getBoundingClientRect().top-el.getBoundingClientRect().top));
+          window.recording=requestAnimationFrame(record);
+        };
+        record();
+      },reversed.rows[0][0]);
       delayedPage.release.resolve();
       await page.waitForFunction(first=>window.read()[0]!==first,edge.ids[0]);
       await page.waitForTimeout(150);
+      const positions=await page.evaluate(()=>{cancelAnimationFrame(window.recording);return window.frames;});
+      console.log("page frames",step,positions);
+      assert.ok(positions.every(y=>y!==null && Math.abs(y-reversed.rows[0][1])<=2),"no intermediate jump during a page commit");
       assert.deepEqual((await sample()).rows,reversed.rows,"late page preserves the reversed reading position");
       const above = history.locator("[data-conversation-item-id]").first();
       assert.ok(Number(await above.getAttribute("data-conversation-item-id")) < reversed.rows[0][0]);
@@ -217,6 +274,85 @@ try {
       delayedPage.release.resolve();
       delayedPage = undefined;
     }
+  }
+  await page.reload();
+  await page.waitForFunction(()=>window.read?.().length===12);
+  await history.hover();
+  await page.waitForTimeout(120);
+  delayedPage = { requested:Promise.withResolvers(), release:Promise.withResolvers() };
+  try {
+    await page.evaluate(()=>window.link({chatId:"one",messageId:"24",sequence:1}));
+    assert.deepEqual(await Promise.race([delayedPage.requested.promise,page.waitForTimeout(1500)]),["one","24","around"]);
+    await page.mouse.wheel(0,-180);
+    await page.waitForTimeout(150);
+    const reading = await sample();
+    delayedPage.release.resolve();
+    await page.waitForTimeout(220);
+    assert.deepEqual((await sample()).rows,reading.rows,"a late message link cannot replace the current page");
+  } finally {
+    delayedPage.release.resolve();
+    delayedPage=undefined;
+  }
+  // Keep a late latest-page response behind real input in the current window.
+  for (let i=0; i<3; i++) {
+    const first=(await read())[0];
+    await history.evaluate(el=>el.scrollTop=0);
+    await page.waitForFunction(old=>window.read()[0]<old, first);
+    await page.waitForTimeout(120);
+  }
+  for (const input of ["wheel", "PageUp"]) {
+    delayedPage = { requested:Promise.withResolvers(), release:Promise.withResolvers() };
+    try {
+      await page.locator("[data-chat-scroll-to-bottom]").click();
+      assert.equal(await Promise.race([delayedPage.requested.promise,page.waitForTimeout(1500)]),null);
+      await page.waitForTimeout(120);
+      const before=(await sample()).top;
+      if (input==="wheel") {
+        await history.hover();
+        await page.mouse.wheel(0,-180);
+      } else await history.press(input);
+      await page.waitForTimeout(350);
+      const takeover = await sample();
+      assert.ok(before-takeover.top>125,"native input moves at least half of the 250px viewport");
+      delayedPage.release.resolve();
+      await page.waitForTimeout(220);
+      const settled = await sample();
+      console.log("takeover",input,before-takeover.top,takeover.rows,settled.rows);
+      assert.deepEqual(settled.rows,takeover.rows,"late latest page must not replace the reader's window");
+    } finally {
+      delayedPage.release.resolve();
+      delayedPage = undefined;
+    }
+  }
+  delayedPage = { requested:Promise.withResolvers(), release:Promise.withResolvers() };
+  // Native thumb drags can report a one-pixel scrollTop correction
+  // between two pointer positions. Only a real reversal should fetch newer rows.
+  const box=await history.boundingBox();
+  const gutter=await history.evaluate(el=>el.offsetWidth-el.clientWidth);
+  assert.ok(gutter>0);
+  const x=box.x+box.width-gutter/2, y=box.y+box.height-22;
+  await page.locator('[data-chat-scroll-to-bottom]').click();
+  await page.waitForTimeout(120);
+  assert.equal(await Promise.race([delayedPage.requested.promise,page.waitForTimeout(1500)]),null);
+  const start=(await sample()).top;
+  const callsBeforeDrag=requests.length;
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(x,y-5);
+    await page.waitForTimeout(100);
+    assert.ok((await sample()).top<start);
+    delayedPage.release.resolve();
+    await history.evaluate(el=>el.scrollTop+=1);
+    await page.waitForTimeout(100);
+    assert.equal(requests.length,callsBeforeDrag,"scrollbar rounding cannot reverse history paging");
+    await page.mouse.move(x,y);
+    await page.waitForFunction(()=>window.read().at(-1)===143);
+    assert.equal(requests.at(-1).direction,"after","real reverse drag loads newer rows");
+  } finally {
+    delayedPage.release.resolve();
+    delayedPage=undefined;
+    await page.mouse.up();
   }
   await page.reload();
   await page.waitForFunction(()=>window.read?.().length===12);

@@ -47,5 +47,5 @@ export function useDeepLinkNavigation({
     }
   });
 
-  return { openLink, anchor };
+  return { openLink, anchor, dismissAnchor: () => setAnchor(undefined) };
 }

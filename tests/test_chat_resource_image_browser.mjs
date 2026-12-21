@@ -136,6 +136,13 @@ try {
   }, fixture.resourceResponse);
   assert.equal(await image.count(), 0, "neither an unrelated response nor a late authorized image may appear in another project");
   assert.match(await page.getByRole("status").innerText(), /unavailable|不可用|無法使用/i);
+  // A successful transport can still return bytes the browser cannot decode.
+  await mount(context);
+  await page.waitForFunction(() => window.imageReads.length === 3);
+  await page.evaluate(payload => window.imageReads[2].resolve(payload), { ...fixture.resourceResponse, pngBase64: "AA==" });
+  await page.getByRole("status").waitFor({timeout: 2500});
+  assert.match(await page.getByRole("status").innerText(), /unavailable|不可用|無法使用/i);
+  assert.equal(await image.count(), 0, "undecodable bytes leave a visible message instead of a broken image");
   console.log(realRecordReplay
     ? "PASS: retained final capture rendered in isolation; expired original URI shows an explicit unavailable status and was not revived."
     : "PASS: authenticated Resource image renders and stale Resource handles show an explicit unavailable status.");

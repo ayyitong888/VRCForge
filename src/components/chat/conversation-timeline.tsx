@@ -574,7 +574,7 @@ export function buildDurableTimelineRows(
     ].filter(Boolean).join(" · "));
     const title = issue?.commandTitle || [...new Set(titles)].slice(0, 2).join(" · ");
     processRows.push(
-      <div key={`tools-${calls[0].invocation.id}`} data-agent-tool-call-group>
+      <div key={`tools-${calls[0].invocation.id}`} data-agent-tool-call-group data-chat-reading-id={"group:" + calls[0].invocation.id}>
         <WorkSegmentRow
           kind="tool"
           title={title}
@@ -654,7 +654,7 @@ export function buildDurableTimelineRows(
         rows.push(renderFinalAssistantRow(entry, options.renderQuestionActions?.(entry.text)));
       } else {
         processRows.push(
-          <div key={entry.id} className="space-y-1 px-1 text-chat-body" data-chat-quote-content>
+          <div key={entry.id} data-chat-reading-id={entry.id} className="space-y-1 px-1 text-chat-body" data-chat-quote-content>
             <ChatMarkdown text={entry.text} />
             {options.renderQuestionActions?.(entry.text)}
           </div>,
@@ -801,7 +801,7 @@ function SubAgentReceipt({ invocation, detail }: { invocation: TimelineInvocatio
   const statusLabel = failed || status === "not_executed" ? outcomeLabel(invocation)
     : ["waiting", "pending", "running", "started"].includes(status) ? t("chat.runtimeTerminal.operationAwaitingResult")
     : stepStatusTone(status) === "ok" ? "" : invocation.status;
-  return <RunRow icon="subagent" title={title} statusTone={stepStatusTone(status)} statusLabel={statusLabel} detailCard>
+  return <RunRow readingId={invocation.id} icon="subagent" title={title} statusTone={stepStatusTone(status)} statusLabel={statusLabel} detailCard>
     {failed && !wait && <p>{t(cannotResume ? "chat.childCannotResume" : "chat.childDispatchHelp")}</p>}
     {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} />
       : <ToolInvocationOutput invocation={invocation} detail={detail}
@@ -811,7 +811,7 @@ function SubAgentReceipt({ invocation, detail }: { invocation: TimelineInvocatio
 
 function renderFinalAssistantRow(entry: Extract<TimelinePresentationEntry, { type: "assistant" }>, questionActions?: ReactNode): ReactNode {
   return questionActions ? renderPlanReplyRow(entry.text, "", questionActions, entry.id) : (
-    <div key={entry.id} className="space-y-1 px-1 pt-0.5 text-chat-body text-foreground" data-chat-quote-content data-vrcforge-final-reply>
+    <div key={entry.id} data-chat-reading-id={entry.id} className="space-y-1 px-1 pt-0.5 text-chat-body text-foreground" data-chat-quote-content data-vrcforge-final-reply>
       <ChatMarkdown text={entry.text} />
     </div>
   );
@@ -862,7 +862,7 @@ function renderDirectTimelineInvocation(
   },
 ): ReactNode {
   if (invocation.attempts) {
-    return <RunRow key={invocation.id} icon="plan" title={i18n.t("agent.timeline.modelRetry")}
+    return <RunRow key={invocation.id} readingId={invocation.id} icon="plan" title={i18n.t("agent.timeline.modelRetry")}
       statusTone={invocation.status === "recovered" ? "ok" : invocation.status === "failed" ? "danger" : "warn"}
       statusLabel={invocation.status === "recovered" ? i18n.t("agent.timeline.recovered")
         : invocation.status === "failed" ? i18n.t("agent.timeline.retryFailed")
@@ -875,7 +875,7 @@ function renderDirectTimelineInvocation(
     return (
       <div
         key={invocation.id}
-        data-agent-timeline-invocation="process"
+        data-agent-timeline-invocation="process" data-chat-reading-id={invocation.id}
         className="px-1 text-chat-body text-muted-foreground"
       >
         <ChatMarkdown text={commentary} />
@@ -893,6 +893,7 @@ function renderDirectTimelineInvocation(
   return (
     <RunRow
       key={invocation.id}
+      readingId={invocation.id}
       icon={workBatchIcon(invocation.kind)}
       title={[invocationOperationTitle(invocation, i18n.t), invocation.targetLabel || invocationTarget(detail)].filter(Boolean).join(" · ")}
       statusTone={invocation.recoveredBy ? "ok" : danger ? "danger" : halted ? "muted" : ["started", "running", "pending", "prepared", "awaiting_approval"].includes(invocation.status.toLowerCase()) ? "warn" : "ok"}
@@ -931,6 +932,7 @@ function TimelineApprovalReceipt({invocation, detail, pendingApproval, activeApp
   const statusKey = decision || (pending ? "approval.needsApproval" : "approval.requestTitle");
   return (
     <RunRow
+      readingId={invocation.id}
       icon={workBatchIcon(invocation.kind)}
       title={presentation.title}
       statusTone={decision === "skillStatus.failed" ? "danger" : statusKey === "approval.receiptApplied" ? "ok" : pending ? "warn" : "muted"}
@@ -1492,7 +1494,7 @@ function renderPlanReplyRow(
   key = "plan-reply",
 ) {
   return (
-    <div key={key} className="px-1 pt-0.5 text-chat-body text-foreground" data-vrcforge-final-reply>
+    <div key={key} data-chat-reading-id={key} className="px-1 pt-0.5 text-chat-body text-foreground" data-vrcforge-final-reply>
       <div data-chat-quote-content><ChatMarkdown text={answer} /></div>
       {questionActions}
       {planLabel ? <div className="mt-2 text-2xs leading-relaxed text-muted-foreground/75">{planLabel}</div> : null}
@@ -1530,6 +1532,7 @@ function renderPlanIdentityRow(
 }
 
 export function RunRow({
+  readingId,
   icon,
   title,
   statusTone,
@@ -1540,6 +1543,7 @@ export function RunRow({
   showCompactStatus = false,
   pagination,
 }: {
+  readingId?: string;
   icon: "shell" | "skill" | "plan" | "vision" | "subagent";
   title: string;
   statusTone: "ok" | "warn" | "danger" | "muted";
@@ -1554,7 +1558,7 @@ export function RunRow({
   const Icon = icon === "shell" ? TerminalSquare : icon === "skill" ? Wrench : icon === "vision" ? Eye : icon === "subagent" ? Bot : ListChecks;
   const compactExecution = icon === "shell" || icon === "skill";
   return (
-    <div className="min-w-0 text-muted-foreground" style={timelineOrder !== undefined ? { order: timelineOrder } : undefined}>
+    <div data-chat-reading-id={readingId} className="min-w-0 text-muted-foreground" style={timelineOrder !== undefined ? { order: timelineOrder } : undefined}>
       <button
         type="button"
         data-activity-toggle

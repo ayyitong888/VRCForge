@@ -14,7 +14,7 @@ export type ChatPositionMarker = {
 
 type ChatPositionRailProps = {
   markers: ChatPositionMarker[];
-  onBeginReading: (navigation?: AbortSignal) => void;
+  onBeginReading: (navigation?: AbortController) => void;
   onLoadTurn?: (id: string, signal: AbortSignal) => Promise<boolean>;
   onPreviewTurn?: (id: string, signal: AbortSignal) => Promise<{ prompt: string; answer: string } | undefined>;
   onAlignTurn: (id: string, anchor: HTMLElement) => boolean;
@@ -44,12 +44,7 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
   const navigationFrameRef = useRef<number | null>(null);
   const pendingTurn = useRef<AbortController>();
   const releaseReveal = useRef<() => void>();
-  const stopNavigation = useCallback(() => {
-    pendingTurn.current?.abort();
-    pendingTurn.current = undefined;
-    releaseReveal.current?.();
-    releaseReveal.current = undefined;
-  }, []);
+  const stopNavigation = useCallback(() => pendingTurn.current?.abort(), []);
   const latestMarkers = useRef(markers);
   latestMarkers.current = markers;
   const [remotePreview, setRemotePreview] = useState<{ id: string; prompt: string; answer: string }>();
@@ -97,19 +92,12 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(updateCurrent);
     };
-    const interrupt = stopNavigation;
-    container.addEventListener("wheel", interrupt, { passive: true });
-    document.addEventListener("pointerdown", interrupt, true);
-    container.addEventListener("keydown", interrupt);
     container.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule);
     schedule();
     return () => {
       cancelAnimationFrame(frame);
       container.removeEventListener("scroll", schedule);
-      container.removeEventListener("wheel", interrupt);
-      document.removeEventListener("pointerdown", interrupt, true);
-      container.removeEventListener("keydown", interrupt);
       window.removeEventListener("resize", schedule);
     };
   }, [scopeKey, scrollContainerRef, updateCurrent, visible]);
@@ -161,10 +149,6 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
 
   useEffect(() => () => {
     stopNavigation();
-    if (navigationFrameRef.current !== null) {
-      cancelAnimationFrame(navigationFrameRef.current);
-      navigationFrameRef.current = null;
-    }
   }, [scopeKey]);
 
   useLayoutEffect(() => {
@@ -220,11 +204,18 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
   if (!visible) return null;
 
   async function navigate(marker: ChatPositionMarker) {
-    if (navigationFrameRef.current !== null) cancelAnimationFrame(navigationFrameRef.current);
     stopNavigation();
     const navigation = new AbortController();
     pendingTurn.current = navigation;
-    onBeginReading(navigation.signal);
+    navigation.signal.addEventListener("abort", () => {
+      if (navigationFrameRef.current !== null) cancelAnimationFrame(navigationFrameRef.current);
+      if (pendingTurn.current === navigation) {
+        pendingTurn.current = undefined;
+        releaseReveal.current?.();
+        releaseReveal.current = undefined;
+      }
+    }, { once: true });
+    onBeginReading(navigation);
     if (marker.offscreen && !await onLoadTurn?.(marker.id, navigation.signal)) {
       if (pendingTurn.current === navigation) stopNavigation();
       return;
@@ -248,9 +239,9 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
         stable = Math.abs(target - container.scrollTop) < 1 ? stable + 1 : 0;
         if (stable <= 1) onAlignTurn(current.id, anchor);
         setCurrentKey(current.key);
-      } else if (current && !current.offscreen && !revealed) {
+      } else if (!current.offscreen) {
         onRevealTurn?.(current.id);
-        releaseReveal.current = current.reveal?.();
+        if (!revealed) releaseReveal.current = current.reveal?.();
         revealed = true;
       }
       // Align again while the virtual list measures the newly revealed row.

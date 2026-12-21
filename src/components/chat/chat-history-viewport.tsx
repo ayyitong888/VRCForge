@@ -2,17 +2,19 @@ import { useCallback, useEffect, useRef, useState, type ComponentProps, type Rea
 import { ArrowDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../ui/button";
+import { HistoryFragmentContext } from "./chat-markdown";
 import { ChatPositionRail } from "./chat-position-rail";
 import { ChatTranscriptViewport, type TranscriptViewportHandle, type TranscriptViewportRow } from "./chat-transcript-viewport";
 
-type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "markers" | "onBeginReading" | "onLoadTurn" | "onPreviewTurn"> & {
+type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "markers" | "onLoadTurn" | "onPreviewTurn"> & {
+  onBeginReading: (navigation?: AbortController, title?: HTMLElement, input?: "down" | "drag" | "release") => void;
   scopeKey: string;
   header: ReactNode;
   footer: ReactNode;
   rows: TranscriptViewportRow[];
   deepLinkAnchor?: { chatId: string; messageId: string; sequence: number };
   onDeepLinkAnchorMissing?: () => void;
-  onRevealConversationItem: (id: string, turnAnchor?: HTMLElement) => boolean;
+  onRevealConversationItem: (id: string, turnAnchor?: HTMLElement, nearest?: boolean) => boolean;
   conversationEndRef: Ref<HTMLDivElement>;
   conversationViewportRef?: RefObject<TranscriptViewportHandle>;
   onConversationMouseUp?: () => void;
@@ -20,6 +22,14 @@ type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "marke
   showScrollToBottom: boolean;
   onScrollToBottom: () => void;
 };
+
+function belongsToHistory(node: HTMLElement, target: EventTarget | null) {
+  if (!(target instanceof Node) || !node.contains(target)) return false;
+  for (let pane = target instanceof Element ? target : target.parentElement; pane && pane !== node; pane = pane.parentElement) {
+    if (pane.scrollHeight > pane.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(pane).overflowY)) return false;
+  }
+  return true;
+}
 
 export function ChatHistoryViewport({
   scopeKey, header, footer, rows, markers, onLoadTurn, onPreviewTurn,
@@ -36,8 +46,23 @@ export function ChatHistoryViewport({
   }, []);
   const localViewportRef = useRef<TranscriptViewportHandle>(null);
   const viewportRef = conversationViewportRef ?? localViewportRef;
-  const missing = useRef(onDeepLinkAnchorMissing);
-  missing.current = onDeepLinkAnchorMissing;
+  const actions = useRef({ onBeginReading, onRevealConversationItem, onDeepLinkAnchorMissing });
+  actions.current = { onBeginReading, onRevealConversationItem, onDeepLinkAnchorMissing };
+  const revealFragment = useCallback((target: HTMLElement) => {
+    const item = target.closest<HTMLElement>("[data-conversation-item-id]");
+    actions.current.onRevealConversationItem(item?.dataset.conversationItemId ?? "", target, true);
+  }, []);
+  useEffect(() => {
+    if (!historyScroller) return;
+    const selectionChanged = () => {
+      const selection = document.getSelection();
+      if (selection && !selection.isCollapsed && belongsToHistory(historyScroller, selection.anchorNode)) {
+        actions.current.onBeginReading();
+      }
+    };
+    document.addEventListener("selectionchange", selectionChanged);
+    return () => document.removeEventListener("selectionchange", selectionChanged);
+  }, [historyScroller]);
   useEffect(() => {
     const anchor = deepLinkAnchor;
     if (!anchor || anchor.chatId !== scopeKey || !historyScroller) return;
@@ -51,25 +76,26 @@ export function ChatHistoryViewport({
     // Do not restore the old reading anchor while Virtuoso is measuring
     // the destination. Only focus a row once the jump has reached it.
     const navigation = new AbortController();
-    onBeginReading(navigation.signal);
-    const cancel = () => navigation.abort();
-    historyScroller.addEventListener("wheel", cancel, { once: true, signal: navigation.signal });
-    const requested = viewportRef.current?.scrollToMessage(anchor.messageId);
+    actions.current.onBeginReading(navigation);
+    navigation.signal.addEventListener("abort", () => cancelAnimationFrame(frame), { once: true });
+    const selector = `[data-conversation-item-id="${CSS.escape(anchor.messageId)}"]`;
+
     const reveal = () => {
       if (navigation.signal.aborted) return;
-      const target = historyScroller.querySelector<HTMLElement>(`[data-conversation-item-id="${CSS.escape(anchor.messageId)}"]`);
+      const target = historyScroller.querySelector<HTMLElement>(selector);
       const bounds = target?.getBoundingClientRect();
       const panel = historyScroller.getBoundingClientRect();
-      if (requested && (!bounds || bounds.bottom <= panel.top || bounds.top >= panel.bottom) && ++attempts <= 30) {
+      if ((!bounds || bounds.bottom <= panel.top || bounds.top >= panel.bottom) && ++attempts <= 30
+          && viewportRef.current?.scrollToMessage(anchor.messageId)) {
         frame = requestAnimationFrame(reveal);
         return;
       }
       navigation.abort();
       if (!target) {
-        missing.current?.();
+        actions.current.onDeepLinkAnchorMissing?.();
         return;
       }
-      onRevealConversationItem(anchor.messageId);
+      actions.current.onRevealConversationItem(anchor.messageId);
       highlighted = target;
       target.dataset.deepLinkHighlight = "true";
       timer = window.setTimeout(clear, 1800);
@@ -77,12 +103,11 @@ export function ChatHistoryViewport({
     reveal();
     return () => {
       navigation.abort();
-      cancelAnimationFrame(frame);
       window.clearTimeout(timer);
       clear();
     };
   }, [deepLinkAnchor?.chatId, deepLinkAnchor?.messageId, deepLinkAnchor?.sequence,
-    scopeKey, onBeginReading, onRevealConversationItem, historyScroller, viewportRef]);
+    scopeKey, historyScroller, viewportRef]);
 
   return (
     <>
@@ -101,9 +126,27 @@ export function ChatHistoryViewport({
           style={{ overflowAnchor: "none" }}
           tabIndex={0}
           onClickCapture={event => {
-            if (event.target instanceof Element && event.target.closest('button[data-activity-toggle][aria-expanded="false"]')) {
-              onBeginReading();
+            const title = event.target instanceof Element && event.target.closest<HTMLElement>("button[data-activity-toggle]:enabled");
+            if (title && belongsToHistory(event.currentTarget, title)) onBeginReading(undefined, title);
+          }}
+          onPointerDown={event => {
+            const node = event.currentTarget;
+            if (event.target === node && event.clientX >= node.getBoundingClientRect().left + node.clientLeft + node.clientWidth) {
+              onBeginReading(undefined, undefined, "drag");
             }
+          }}
+          onPointerUp={() => onBeginReading(undefined, undefined, "release")}
+          onPointerCancel={() => onBeginReading(undefined, undefined, "release")}
+          onTouchMove={event => {
+            if (belongsToHistory(event.currentTarget, event.target)) onBeginReading();
+          }}
+          onKeyDown={event => {
+            if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
+                !belongsToHistory(event.currentTarget, event.target)) return;
+            if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest("input,textarea,select") ||
+                (event.key === " " && event.target.closest("button,summary,[role=button]")))) return;
+            if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) onBeginReading();
+            else if (["ArrowDown", "PageDown", "End", " "].includes(event.key)) onBeginReading(undefined, undefined, "down");
           }}
           onMouseUp={event => {
             if (event.button === 0) onConversationMouseUp?.();
@@ -112,6 +155,8 @@ export function ChatHistoryViewport({
           onWheel={(event) => {
             if (event.defaultPrevented || event.ctrlKey || event.shiftKey) return;
             const node = event.currentTarget;
+            if (!belongsToHistory(node, event.target)) return;
+            if (event.deltaY > 0) onBeginReading(undefined, undefined, "down");
             if (event.deltaY < 0) {
               onBeginReading();
               if (node.scrollTop <= 0) onConversationScroll(node, "older");
@@ -120,9 +165,11 @@ export function ChatHistoryViewport({
           }}
         >
           <div className="mx-auto max-w-3xl space-y-6">
-            {header}
-            {historyScroller && <ChatTranscriptViewport key={scopeKey} ref={viewportRef} rows={rows} scroller={historyScroller} />}
-            {footer}
+            <HistoryFragmentContext.Provider value={revealFragment}>
+              {header}
+              {historyScroller && <ChatTranscriptViewport key={scopeKey} ref={viewportRef} rows={rows} scroller={historyScroller} />}
+              {footer}
+            </HistoryFragmentContext.Provider>
             <div ref={conversationEndRef} />
           </div>
         </div>
@@ -136,10 +183,7 @@ export function ChatHistoryViewport({
             size="icon-sm" className="rounded-full bg-workspace text-muted-foreground"
             aria-label={t("chat.scrollToBottom")}
             data-app-tooltip={t("chat.scrollToBottom")}
-            onClick={() => {
-              viewportRef.current?.scrollToLatest();
-              onScrollToBottom();
-            }}
+            onClick={onScrollToBottom}
             data-chat-scroll-to-bottom
           >
             <ArrowDown className="h-4 w-4" />
