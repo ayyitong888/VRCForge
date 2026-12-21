@@ -26,7 +26,8 @@ from backend.context.observations import sanitize_planner_observation_text
 @pytest.mark.parametrize("native", [False, True], ids=["legacy", "native"])
 @pytest.mark.parametrize("action", ["poll", "log"])
 def test_owned_shell_process_output_reaches_model_and_retained_pages(native: bool, action: str):
-    catalog = SimpleNamespace(read=lambda *args, **kwargs: SimpleNamespace(visible_tools=()))
+    process = PlannerTool("shell_process", "", "write", runtime_name="vrcforge_shell_process", write=True)
+    catalog = SimpleNamespace(read=lambda *args, **kwargs: PlannerCatalogSnapshot(routable_tools=(process,), visible_tools=()))
     planner = RuntimePlannerService(catalog=catalog, desktop=None)
     marker = "PROCESS_OUTPUT_SENTINEL: compiler error at source line 42"
     output = "  " + marker + "\r\n" + ("line 中文 \"quoted\"\n" * 1800) + "  end"
@@ -78,6 +79,7 @@ def test_owned_shell_process_output_reaches_model_and_retained_pages(native: boo
     assert evidence["hasMore"] is True and evidence["sourceTruncated"] is True
     if action == "poll":
         assert evidence["cursorExpired"] is True
+        assert evidence["nextRequest"]["tool"] == "shell_process"
         assert evidence["nextRequest"]["arguments"]["cursor"] == result["cursor"]
     else:
         assert evidence["nextLineOffset"] == 20
@@ -211,3 +213,52 @@ def test_poll_correction_requests_existing_tool_block_before_invocation(native):
         assert recipe == {"name": "load_internal_tool_block", "arguments": load_args}
     else:
         assert recipe == {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": load_args}
+
+
+def test_stop_suggests_a_callable_poll_for_the_same_process(tmp_path):
+    from dataclasses import replace
+    from backend.host.gateway import AgentGateway
+    from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
+    from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
+
+    name = "vrcforge_shell_process"
+    session_id = "shell-owned"
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+    config = gateway.external_config.ensure_config()
+    config.enabled = True
+    gateway.external_config.save_config(config)
+
+    class Catalog(_TestRuntimePlannerCatalog):
+        def _tool(self, value):
+            tool = super()._tool(value)
+            return replace(tool, name="shell_process") if tool.name == name else tool
+
+    def control(args):
+        status = "running" if args["action"] == "kill" else "killed"
+        return {"ok": True, "action": args["action"], "output": "", "session": {
+            "sessionId": args["sessionId"], "status": status, "killed": True,
+            "exitCode": None if status == "running" else 1}}
+
+    def follow(request):
+        message = next(m for m in request["messages"] if m.get("tool_call_id") == "stop")
+        receipt = json.loads(message["content"])["observations"][0]
+        assert "running" in receipt["observation"]
+        assert receipt["outcome"]["status"] == "pending"
+        poll = receipt["next"]
+        return call("observe", poll["action"], {"tool": poll["tool"], "arguments": poll["arguments"]})
+
+    gateway.register_tool(name, "When to use: control a process. When NOT to use: launch one.",
+                          "supervised-write", control, write=True)
+    model = NativeModel([call("stop", "shell_process", {"action": "kill", "sessionId": session_id}), follow, finish])
+    gateway.bind_runtime_planner(RuntimePlannerService(
+        catalog=Catalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn()))
+    try:
+        response = gateway.turns.run_turn({"message": "Stop my shell and check the result.", "sessionId": "chat",
+            "clientTurnId": "stop-turn", "projectRoot": str(tmp_path), "projectType": "general",
+            "_projectContextActive": False, "maxAgenticTurns": 4})
+        steps = [s["result"] for s in response["steps"] if s["tool"] == name]
+        assert [(s["action"], s["session"]["sessionId"]) for s in steps] == [("kill", session_id), ("poll", session_id)]
+        read = next(m for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "observe")
+        assert '"status":"killed"' in json.loads(read["content"])["observations"][0]["observation"]
+    finally:
+        assert gateway.shell.shutdown().pending_count == 0

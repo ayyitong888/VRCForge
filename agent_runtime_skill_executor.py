@@ -4,7 +4,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
-from backend.agent.shell_receipts import is_shell_process_observation
+from backend.agent.shell_receipts import is_shell_process_observation, shell_stop_outcome
 from agent_tool_result_contract import normalize_agent_tool_result
 from desktop_operations import (
     DESKTOP_REPLAY_SAFE_OPERATIONS,
@@ -212,7 +212,9 @@ class AgentRuntimeSkillExecutor:
         self, tool: RuntimeSkillTool, result: Any, params: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], str, str]:
         write = _actual_write_effect(tool, params or {}, result)
-        outcome = normalize_agent_tool_result(result, write=write, tool_name=tool.name)
+        outcome = shell_stop_outcome(params, result) if tool.name == "vrcforge_shell_process" else None
+        if outcome is None:
+            outcome = normalize_agent_tool_result(result, write=write, tool_name=tool.name)
         approval_id = _result_approval_id(result)
         status = str(outcome["status"])
         if write and approval_id and status == "awaiting_approval":

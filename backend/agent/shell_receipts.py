@@ -41,6 +41,43 @@ def pending_shell_approvals(actions, session_id):
     return pending
 
 
+_TERMINAL = {"finished", "timed_out", "killed", "termination_failed", "settlement_failed"}
+
+
+def shell_stop_outcome(arguments, result):
+    """Keep the raw snapshot intact. The killed flag alone only acknowledges a request."""
+    from agent_tool_result_contract import normalize_agent_tool_result
+
+    if (not isinstance(arguments, Mapping) or str(arguments.get("action")).strip().lower() != "kill"
+            or not isinstance(result, Mapping) or result.get("action") != "kill" or result.get("ok") is not True):
+        return None
+    session_id = str(arguments.get("sessionId") or arguments.get("session_id") or "").strip()
+    session = result.get("session")
+    if not session_id or not isinstance(session, Mapping) or session.get("sessionId") != session_id:
+        return None
+    if session.get("status") == "running":
+        summary = "Stop requested" if session.get("killed") else "Stop checked"
+        return normalize_agent_tool_result({
+            "status": "pending", "summary": f"{summary} for {session_id}. Status: running. Exit unconfirmed.",
+            "nextAction": {"tool": "vrcforge_shell_process", "arguments": {"action": "poll", "sessionId": session_id}},
+        }, write=True)
+    return _stop_readback(session)
+
+
+def _stop_readback(session):
+    from agent_tool_result_contract import normalize_agent_tool_result
+
+    status = session.get("status")
+    if status not in _TERMINAL:
+        return None
+    failed = status in {"termination_failed", "settlement_failed"} or bool(session.get("terminationFailed"))
+    return normalize_agent_tool_result({
+        "ok": not failed, "summary": f"Shell stop readback for {session['sessionId']}: {status}.",
+        "readbackVerified": True, "persistent": False,
+        "readback": {key: session[key] for key in ("sessionId", "status", "exitCode", "terminationFailed") if key in session},
+    }, write=not failed)
+
+
 def observe_process(actions, current, arguments, views, requirements, exit_receipt):
     """A successful kill settles its request, not the operation the process was running."""
     from agent_tool_result_contract import normalize_agent_tool_result
@@ -56,24 +93,23 @@ def observe_process(actions, current, arguments, views, requirements, exit_recei
         return
     session = result["session"]
     tool, action_id = current["tool"], current["actionId"]
-    if (arguments.get("action") == "kill" and result.get("action") == "kill"
-            and result.get("ok") is True and current["status"] in {"completed", "pending"}):
+    if (str(arguments.get("action")).strip().lower() == "kill" and result.get("action") == "kill"
+            and result.get("ok") is True and current["status"] in {"completed", "pending", "failed"}):
         current["killSessionId"] = session_id
     elif not (is_shell_process_observation(tool, arguments)
               and current["outcome"].get("status") in {"ok", "done", "truncated"}):
         return
-    if session.get("status") not in {"finished", "timed_out", "killed", "termination_failed"}:
+    if session.get("status") not in _TERMINAL:
         return
     killed = False
-    if session["status"] == "killed" and not session.get("terminationFailed"):
-        for control in [*actions, current]:
-            if control.get("killSessionId") == session_id and control["status"] in {"pending", "completed"}:
-                killed = True
-                control.update(status="completed", outcome=normalize_agent_tool_result(
-                    {"ok": True, "readbackVerified": True, "readback": {"sessionId": session_id, "status": "killed"}},
-                    write=True, fallback_summary="Shell termination confirmed."))
-                if control is not current:
-                    control["completionReadActionId"] = action_id
+    for control in [*actions, current]:
+        if control.get("killSessionId") != session_id or control["status"] not in {"pending", "completed"}:
+            continue
+        killed = session["status"] == "killed" and not session.get("terminationFailed")
+        if control is not current and control["status"] == "pending":
+            readback = _stop_readback(session)
+            control.update(status="completed" if readback["status"] == "done" else "failed",
+                           outcome=readback, completionReadActionId=action_id)
     for prior in actions:
         if (prior["kind"] != "shell" or prior["status"] != "running"
                 or prior["outcome"].get("nextAction") != {"tool": tool, "arguments": {"action": "poll", "sessionId": session_id}}

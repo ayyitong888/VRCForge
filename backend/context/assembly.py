@@ -188,6 +188,10 @@ def complete_model_information(
         return "; ".join([*fields, *causal_fields])
     compile_evidence = {}
     read_evidence = observations.planner_read_output_evidence(tool_name, result) if isinstance(result, dict) else {}
+    if tool_name == "vrcforge_shell_process" and "nextRequest" in read_evidence and inputs is not None:
+        process = tool_contracts.resolve_catalog_tool(inputs.catalog.read_for_result_hint().routable_tools, tool_name)
+        if process:
+            read_evidence["nextRequest"]["tool"] = process.name
     if (
         tool_name in {"vrcforge_load_internal_tool_block", "vrcforge_unload_internal_tool_block"}
         and not (isinstance(result, dict) and result.get("schema") == "vrcforge.internal_tool_blocks.v1")

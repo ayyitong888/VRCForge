@@ -879,6 +879,14 @@ def test_runtime_session_can_control_prior_turn_but_cancel_remains_turn_exact(tm
     assert supervisor.kill_owner(owner_b) == [second["sessionId"]]
     assert first_process.is_alive() is True
     assert second_process.is_alive() is False
+    first_process.terminate_error = True
+    with pytest.raises(RuntimeError, match="termination failed"):
+        supervisor.control({"action": "kill", "sessionId": first["sessionId"]}, owner_id=owner_c)
+    first_process.finish(0)
+    poll = {"action": "poll", "sessionId": first["sessionId"]}
+    wait_until(lambda: supervisor.control(poll, owner_id=owner_c)["session"]["status"] == "finished")
+    late = supervisor.control({**poll, "action": "kill"}, owner_id=owner_c)["session"]
+    assert (late["status"], late["killed"], late["exitCode"]) == ("finished", False, 0)
     supervisor.shutdown(grace_seconds=0.1)
 
 

@@ -2601,7 +2601,8 @@ def run_turn_body(
                     step_payload["taskActionId"] = task_action["actionId"]
                 if loop_state:
                     loop_state[-1]["actionId"] = task_action["actionId"]
-                    loop_state[-1]["outcome"] = task_action["outcome"]
+                    loop_state[-1]["outcome"] = tool_actions.model_action_outcome(
+                        task_action, completion_catalog, runtime_exposure_layer)
                     if transaction := task_action.get("writeTransaction"):
                         loop_state[-1]["checkpointId"] = transaction["checkpointId"]
                     if task_action.get("correctedActionId"):

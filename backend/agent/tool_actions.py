@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
-from backend.tools.contracts import AgentTool
+from backend.tools.contracts import AgentTool, resolve_catalog_tool
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL
 from copy import deepcopy
 from dataclasses import dataclass
@@ -553,6 +553,18 @@ class TurnToolDispatch:
             step_payload.update(status=session_outcome["status"], outcome=session_outcome)
             step_payload.pop("error", None)
         return answered_question
+
+
+def model_action_outcome(action, catalog, layer):
+    """Keep the task's internal poll route and project the bound tool name for the model."""
+    outcome = action["outcome"]
+    route = outcome.get("nextAction")
+    if action.get("killSessionId") and isinstance(route, Mapping):
+        target = resolve_catalog_tool(catalog(layer), action["tool"])
+        if target:
+            return {**outcome, "next": {**outcome["next"], "tool": target.name},
+                    "nextAction": {**route, "tool": target.name}}
+    return outcome
 
 
 def record_write_observation(loop_state, tool, payload, checkpoint_policy, arguments, resolved_target):

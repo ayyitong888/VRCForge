@@ -265,7 +265,7 @@ def test_only_a_confirmed_requested_kill_retires_an_optional_launch(required):
                            outcome=payload["outcome"], action_id=action)
         if action == "kill":
             assert loop.action_blocks_completion("kill")
-            loop._actions["kill"]["outcome"]["nextAction"] = loop._actions["launch"]["outcome"]["nextAction"]
+            assert loop._actions["kill"]["outcome"]["nextAction"] == loop._actions["launch"]["outcome"]["nextAction"]
             if not required:
                 delivered = loop.gate_terminal({"nextStep": "done"})
                 assert delivered["nextStep"] == "done"
@@ -277,3 +277,16 @@ def test_only_a_confirmed_requested_kill_retires_an_optional_launch(required):
     assert loop._actions["launch"]["outcome"]["status"] == "failed"
     assert loop.action_blocks_completion("launch") is required
     assert not loop.action_blocks_completion("kill")
+
+
+@pytest.mark.parametrize("status", ["killed", "finished", "timed_out", "termination_failed", "settlement_failed"])
+def test_stop_terminal_snapshot_is_not_a_pending_write(status):
+    args = {"action": "kill", "sessionId": "process"}
+    raw = {"ok": True, "action": "kill", "session": {"sessionId": "process", "status": status,
+           "killed": status == "killed", "terminationFailed": status == "termination_failed"}}
+    payload = execute_control(args, lambda _: raw)
+    outcome = payload["outcome"]
+    assert outcome["status"] == ("failed" if status.endswith("_failed") else "done")
+    assert status in outcome["summary"]
+    assert not isinstance(outcome.get("nextAction"), dict)
+    assert payload["result"] == raw

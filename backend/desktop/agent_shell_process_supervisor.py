@@ -838,9 +838,20 @@ class ShellProcessSupervisor:
             self._write(session, text)
             return {"ok": True, "action": action, "session": self._snapshot(session_id, owner)}
         if action == "kill":
-            with self._lock:
-                session.killed = True
-            self._terminate_session(session)
+            if self._session_is_alive(session):
+                with self._lock:
+                    if session.process_tree_idle:
+                        return {"ok": True, "action": action, "session": self._snapshot_locked(session, include_output=False)}
+                    was_killed = session.killed
+                    session.killed = True
+                try:
+                    self._terminate_session(session)
+                except (OSError, RuntimeError):
+                    # The exit watcher marks the tree idle before closing its Job.
+                    with self._lock:
+                        if not session.process_tree_idle:
+                            session.killed = was_killed
+                            raise
             return {"ok": True, "action": action, "session": self._snapshot(session_id, owner)}
         if action == "clear":
             with self._lock:
