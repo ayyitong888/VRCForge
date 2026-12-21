@@ -665,8 +665,19 @@ def project_provider_history(
     projected = _without_legacy_memory_slots(projected)
     from backend.context.knowledge import knowledge_changes, scope_skill_receipts
     visible = {}
+    last_feedback = None
     for i, message in enumerate(projected):
         payload = _owned_runtime_context(message)
+        if "questionTask" in payload:
+            # A questionTask delta replaces the entire open list, including when cleared.
+            # Keep original human messages and the saved runtime snapshots intact.
+            if last_feedback is not None:
+                old = projected[last_feedback]
+                context = _owned_runtime_context(old)
+                context["questionTask"].pop("openVisualFeedback")
+                projected[last_feedback] = {**old, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+                    context, ensure_ascii=False, separators=(",", ":"))}
+            last_feedback = i if ensure_dict(payload["questionTask"]).get("openVisualFeedback") else None
         handoff.observe(payload)
         if related := payload.get("relatedContext"):
             view = knowledge_changes(related, visible)

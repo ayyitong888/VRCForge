@@ -744,7 +744,9 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         )
 
         self.shell.bind_session_finished(self.continuations.shell_session_finished)
+        self.progress.visual_answers = self.questions.visual_acceptances
         self.questions.bind_runtime_resolution(RuntimeQuestionResolutionPort(
+            accepted_reviews=self.progress.accepted_reviews,
             resolve=self.continuations._resume_runtime_task_after_question,
             interrupt=self.continuations.interrupt_question,
             settle_skip=partial(NativeRuntimeTurn.cancel_question, self._runtime_session_state, skipped=True),

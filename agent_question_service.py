@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, Callable, Mapping, Protocol
 from agent_runtime_turn_identity import dispatch_turn_id
+from backend.tasks import visual_feedback
 from backend.tasks.question_guidance import QUESTION_TECHNICAL_DELEGATION_INSTRUCTION
 from ledger_archive import (
     LEDGER_ARCHIVE_RETENTION_DAYS,
@@ -202,6 +203,7 @@ class RuntimeQuestionResolutionPort:
     accept_visual: Callable[[Mapping[str, object]], object] | None = None
     pending_visual: Callable[[Mapping[str, object]], object] | None = None
     separate_user_message: bool = False
+    accepted_reviews: Callable[[str, str], set[tuple[str, str]]] | None = None
 
 
 class AgentQuestionPersistence:
@@ -310,6 +312,10 @@ class AgentQuestionPersistence:
                 question_id: item for question_id, item in questions.items()
                 if question_id not in answered and str(item.get("status") or "") == "pending"
             }
+
+    @property
+    def projection_revision(self):
+        return self._projection_file
 
     def _advance_projection(self, path: Path, file_state: tuple[Path, int, int, int, int]) -> None:
         size = file_state[3]
@@ -567,6 +573,8 @@ class AgentQuestionService:
         self._scope = scope
         self._goal_resolution = goal_resolution
         self._runtime_resolution = runtime_resolution
+        self._visual_revision = None
+        self._visual_acceptances = ()
 
     def bind_runtime_resolution(self, resolution: RuntimeQuestionResolutionPort) -> None:
         self._runtime_resolution = resolution
@@ -1301,36 +1309,24 @@ class AgentQuestionService:
                                 "question": str(question.get("question") or "")[:600], "answer": answer[:2000]})
         return answers[-8:]
 
+    def visual_acceptances(self):
+        with _locked(self._persistence.shared_state_lock):
+            questions = self._persistence.project(include_answered=True)
+            revision = self._persistence.projection_revision
+            if revision != self._visual_revision:
+                self._visual_acceptances = tuple(visual_feedback.latest_passes(questions.values(), self._scope.normalize_path))
+                self._visual_revision = revision
+            return self._visual_acceptances
+
     def unresolved_visual_feedback(self, *, session_id: str, project_root: str) -> list[dict[str, object]]:
         """Project visual answers from the Question journal, independently of continuation state."""
         if not session_id:
             return []
-        project = self._scope.normalize_path(project_root)
-        with _locked(self._persistence.shared_state_lock):
-            answers = sorted((question for question in self._project(include_answered=True).values()
-                              if question.get("sessionId") == session_id
-                              and question.get("kind") == "visual_checkpoint"
-                              and question.get("status") == "answered"
-                              and bool(question.get("projectRoot")) == bool(project_root)
-                              and self._scope.normalize_path(str(question.get("projectRoot") or "")) == project),
-                             key=lambda question: str(question.get("answeredAt") or ""))
-        open_issues: dict[str, dict[str, object]] = {}
-        issue_ids: dict[str, str] = {}
-        for answer in answers:
-            question_id = str(answer["questionId"])
-            issue_id = issue_ids.get(str(answer.get("rechecksQuestionId") or ""), question_id)
-            issue_ids[question_id] = issue_id
-            if answer.get("selectedOptionId") == "skip":
-                continue
-            if answer.get("resolution") == "pass":
-                open_issues.pop(issue_id, None)
-            else:
-                open_issues[issue_id] = {key: answer[key] for key in (
-                    "questionId", "question", "answer", "resolution", "answeredAt",
-                    "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds", "reviewedTodoIds",
-                    "reviewedVisualReceiptIds", "reviewedCaptures",
-                ) if key in answer}
-        return list(open_issues.values())
+        questions = self._persistence.project(include_answered=True)
+        accepted = self._runtime_resolution.accepted_reviews if self._runtime_resolution else None
+        return visual_feedback.open_issues_for(
+            questions.values(), session_id, project_root, self._scope.normalize_path, accepted,
+        )
 
     def model_visual_feedback(self, issues: list[dict[str, object]]) -> list[dict[str, object]]:
         """Carry the disputed question and its verdict together across task handoffs."""

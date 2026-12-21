@@ -163,7 +163,7 @@ class ProgressWrites:
         if question_id and question.get("reviewedActionIds") and question.get("reviewedTodoIds"):
             self.progress.settle_trial(str(question.get("sessionId") or ""), str(question.get("projectRoot") or ""),
                                        question=question)
-        if not question_id or not (tool or settles):
+        if not question_id or not (tool or settles or question.get("reviewedTodoIds")):
             return
         receipt = {"id": question_id, "tool": tool, "source": "authenticated_question_answer",
                    "arguments": ensure_dict(seed.get("requestedArguments")),
@@ -193,7 +193,7 @@ class ProgressWrites:
             str(question.get("sessionId") or ""), str(question.get("projectRoot") or ""),
             [{**receipt, "visualAcceptance": True, "reviewedTodoIds": question.get("reviewedTodoIds", [])}],
             settles_visual_question_id=settles, rechecked_questions=questions.rechecked_questions(settles),
-            milestone_facts=milestone_facts,
+            milestone_facts=milestone_facts, publish=bool(question.get("reviewedTodoIds")),
         )
 
     def reopen_visual(self, question: Mapping[str, Any], questions) -> None:

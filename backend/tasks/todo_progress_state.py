@@ -164,14 +164,33 @@ def scoped_completion_receipts(receipts, items, settles_question=""):
     return routed
 
 
-def bind_acceptance(entry, values, turn, items):
+def bind_acceptance(values, turn):
     if "completionChecks" in values or values.get("scopeChanges"):
         raise AgentGatewayError("Record acceptance separately from changes to the checks.", status_code=400)
     latest = turn.user_inputs[-1:] if turn else ()
     source = _quote_source(values["acceptanceQuote"], latest)
     if values["acceptanceQuote"].strip() != latest[0][1].strip():
         raise AgentGatewayError("Quote the full acceptance message verbatim, including its target and qualifications.", status_code=400)
+    return source
+
+
+def apply_acceptance(entry, previous, source):
+    """Settle agent-defined checks without claiming a technical receipt or waiving a user condition."""
     entry["userAcceptance"] = source
+    pending = previous.get("pendingVisualReviewIds") or ()
+    if pending:
+        entry["pendingVisualReviewIds"] = []
+    checks = entry.get("completionChecks", ())
+    if checks:
+        evidence = entry["completionEvidence"]
+        for index in range(len(checks)):
+            if str(index) not in entry.get("completionCheckSources", {}):
+                evidence.setdefault(str(index), "user-acceptance:" + source["inputId"])
+    if todo_gates.open_completion_checks(checks, entry.get("completionEvidence", {})):
+        if entry["status"] == "completed":
+            entry["status"] = "in_progress"
+    elif entry["status"] in todo_gates.UNCHECKED_TODO_STATUSES:
+        entry["status"] = "completed"
 
 
 def bind_checks(entry, values, previous, turn, graph):
@@ -196,10 +215,6 @@ def bind_checks(entry, values, previous, turn, graph):
         for slot in entry.get("completionCheckSources", {}):
             if evidence.get(slot, "").startswith("user-acceptance:"):
                 evidence.pop(slot)
-        if "acceptanceQuote" in values and entry.get("userAcceptance"):
-            for index in range(len(checks)):
-                if str(index) not in entry.get("completionCheckSources", {}):
-                    evidence.setdefault(str(index), "user-acceptance:" + entry["userAcceptance"]["inputId"])
         entry.update(completionChecks=checks, completionEvidence=evidence)
         if old_pages or pages:
             entry["completionPages"] = pages
@@ -215,7 +230,7 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
                       and previous.get("status") not in {"completed", "cancelled", "deleted"})
     if "deferSceneSave" in values or previous.get("deferSceneSave"):
         entry["deferSceneSave"] = defer_save
-    pending_reviews = ensure_list(previous.get("pendingVisualReviewIds"))
+    pending_reviews = ensure_list(entry.get("pendingVisualReviewIds", previous.get("pendingVisualReviewIds")))
     checks = entry.get("completionChecks")
     entry["milestones"] = todo_milestones.merge(
         previous.get("milestones"), facts.receipt_facts,
@@ -241,9 +256,6 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
             entry["status"] = "blocked"
             return {"progressId": entry["progressId"],
                     "reason": "Unresolved subtasks: " + ", ".join(check["subtaskId"] for check in remaining)}
-        if ("acceptanceQuote" in values and entry["status"] == "completed"
-                and todo_gates.open_completion_checks(checks, evidence)):
-            entry["status"] = "in_progress"
         if (checks and not pending_reviews and entry["status"] not in {"cancelled", "deleted"}
                 and all(evidence.get(str(index)) for index in range(len(checks)))):
             entry["status"] = "completed"

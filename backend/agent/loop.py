@@ -2683,6 +2683,8 @@ def run_turn_body(
             if (step_tool in {"vrcforge_progress_replace", "vrcforge_progress_create",
                               "vrcforge_progress_update", "vrcforge_progress_delete"}
                     and step_timeline_outcome.get("status") == "ok"):
+                if visual_feedback and "acceptanceQuote" in step_params:
+                    visual_feedback = self._runtime_visual_feedback(session_id, project_root)
                 self.progress.advance(session_id, project_root, todo_receipts, publish=True)
                 todo_tools = self.progress.completion_tools(session_id, project_root)
 
