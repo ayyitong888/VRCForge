@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from agent_command_safety import normalize_filesystem_path
+from backend.agent.completion_feedback import issue_description
 from backend.common.values import summarize_text
 from background_goal_runtime import classify_runtime_step_failure
 from diagnostic_privacy import redact_public_evidence
@@ -134,7 +135,7 @@ def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status:
     if report.strip() and (ordinary_final or reported_reads):
         return {"ok": True, "status": "completed", "finalReport": report}
 
-    error = str(notice.get("message") or gate.get("why") or failure.get("error")
+    error = str(issue_description(notice) or notice.get("message") or gate.get("why") or failure.get("error")
                 or ("The child submitted a report without confirming completion." if report.strip() else "")
                 or "The child Agent stopped without a report that could be delivered.")
     runtime_failure = runtime_error(

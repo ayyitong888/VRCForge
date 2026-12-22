@@ -295,6 +295,17 @@ def test_native_retry_and_call_identity_survive_reopen(tmp_path, monkeypatch):
         assert "arguments" not in request["payload"]
 
 
+def test_unbound_failed_detail_reads_the_public_timeline_summary():
+    from backend.application.runtime_timeline import read_tool_detail
+    raw = 'HTTP 503 {"error":{"message":"service unavailable"},"trace":"private"}'
+    event = {"id": "result", "kind": "tool_result", "payload": {"tool": "probe", "status": "failed", "summary": raw}}
+    ledger = SimpleNamespace(read_chat_turn=lambda *args, **kwargs: {"timeline": [event]})
+    detail = read_tool_detail({"sessionId": "session", "clientTurnId": "client", "turnId": "turn", "eventId": "result"},
+                              runtime_ledger=lambda: ledger, live_tool_step=lambda: None)
+    assert detail["step"] == {"tool": "probe", "status": "failed", "summary": "HTTP 503 service unavailable"}
+    assert event["payload"]["summary"] == raw
+
+
 def test_tool_details_follow_explicit_call_identity_even_out_of_order():
     from chat_display_projection import paired_tool_calls
     events = [

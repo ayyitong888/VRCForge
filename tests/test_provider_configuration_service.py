@@ -681,7 +681,7 @@ def test_real_policy_cross_provider_session_uses_destination_saved_endpoint_and_
     assert selected.model == model
     assert selected.base_url == "https://old-route.invalid/v1"
     assert selected.api_key == "fixture-deepseek-key"
-    assert selected.api_type == ("auto" if model == "deepseek-v4-flash" else "chat_completions")
+    assert selected.api_type == "auto"
     assert owner.current_api_config() is current
     assert owner.config_path.read_bytes() == before
 
@@ -754,10 +754,20 @@ def test_native_binding_for_supported_protocols(api_type):
     assert ProviderApiConfig("custom", "secret", "https://provider.example/v1", "model", api_type=api_type).native_binding()
 
 
-@pytest.mark.parametrize("cached, expected", [(None, ["none", "low", "high", "max"]), ([], []), (["high"], ["high"])])
+@pytest.mark.parametrize("cached, expected", [(None, ["none", "minimal", "low", "medium", "high", "xhigh", "max"]), ([], []), (["high"], ["high"])])
 def test_composer_uses_saved_connection_reasoning_without_fetching(tmp_path, cached, expected):
     policy = replace(_real_provider_policy(), cached_reasoning_efforts=lambda config: cached,
                      catalog_reasoning_efforts=lambda config: pytest.fail("unexpected network discovery"))
     owner = _owner(tmp_path / "providers.json", policy=policy)
     owner.save_api_config(ProviderApiConfig("deepseek", "fixture-key", "https://example.invalid", "deepseek-flash"))
     assert owner.serialize_api_config(False)["reasoningEfforts"] == expected
+
+
+def test_child_picker_uses_the_saved_custom_protocol_after_the_main_provider_changes(tmp_path):
+    owner = _owner(tmp_path / "providers.json", policy=_real_provider_policy())
+    custom = ProviderApiConfig("custom", "fixture", "https://gateway.example/v1", "alias", "generate_content")
+    owner.save_api_config(custom)
+    assert owner.serialize_api_config(False)["savedCustomApiType"] == "generate_content"
+    owner.save_api_config(ProviderApiConfig("openai", "fixture", "https://relay.example/v1", "alias", "responses"))
+    route = owner.resolve_session_config(provider="custom", model="alias")
+    assert owner.serialize_api_config(False)["savedCustomApiType"] == route.api_type == "generate_content"

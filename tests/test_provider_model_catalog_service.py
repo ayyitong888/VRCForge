@@ -293,20 +293,38 @@ def test_deepseek_catalog_preserves_advertised_order_without_selecting_default()
         "effort": {"supported_levels": ["low", "high", "max"], "default_level": "high"}})
     info = _service().build_provider_model_info(item, item.id)
     assert info["reasoningEfforts"] == ["low", "high", "max"]
-    assert info["reasoningDisabledSupported"] is True
+    assert "reasoningDisabledSupported" not in info
     assert "thinking_level" not in info and "default_level" not in info
 
 
 @pytest.mark.parametrize(("reasoning", "expected"), [
     ({"supported_efforts": ["max", "high", "low", "none"], "default_effort": "high"}, ["max", "high", "low", "none"]),
     ({"supported_efforts": ["high", "none"], "mandatory": True}, ["high"]),
-    ({"mandatory": False}, []),
+    ({"mandatory": False}, None),
     ({"supported_efforts": None, "mandatory": True}, ["max", "xhigh", "high", "medium", "low", "minimal"]),
 ])
 def test_openrouter_catalog_distinguishes_enumerated_null_and_omitted(reasoning, expected) -> None:
     info = _service().build_provider_model_info({"id": "router/model", "reasoning": reasoning}, "router/model")
-    assert info["reasoningEfforts"] == expected
+    assert info.get("reasoningEfforts") == expected
     assert "thinking_level" not in info
+
+
+@pytest.mark.parametrize("provider", ["openai", "custom"])
+@pytest.mark.parametrize(("metadata", "expected"), [
+    ({"reasoning": {}}, None),
+    ({"reasoning": {"supported_efforts": []}}, []),
+    ({"reasoning": {"supported_efforts": ["high", "low"]}}, ["high", "low"]),
+    ({"reasoning": {"supported_efforts": [{"effort": "deepPlus"}, "deepPlus", "low"]}}, ["deepPlus", "low"]),
+    ({"capabilities": {"effort": {"deepPlus": {"supported": True}}}}, ["deepPlus"]),
+    ({"effort": {"supported_levels": []}}, []),
+    ({"reasoningEfforts": ["medium"]}, ["medium"]),
+])
+def test_gateway_catalog_distinguishes_undeclared_from_explicit_efforts(provider, metadata, expected):
+    service = _service(response={"data": [{"id": "selected-model", **metadata}]})
+    config = _config(provider)
+    item, = service.fetch_provider_models(config)
+    assert item.get("reasoningEfforts") == expected
+    assert service.cached_reasoning_efforts(config) == expected
 
 
 def test_catalog_validation_reads_non_anthropic_advertised_efforts() -> None:
@@ -314,6 +332,15 @@ def test_catalog_validation_reads_non_anthropic_advertised_efforts() -> None:
 
     service = _service(response={"data": [{"id": "selected-model", "effort": {"supported_levels": ["low", "max"]}}]})
     assert service.supported_reasoning_efforts(replace(_config("deepseek"))) == ["none", "low", "max"]
+
+
+@pytest.mark.parametrize("provider", ["deepseek", "openrouter"])
+def test_manual_model_does_not_require_a_catalog_but_refresh_still_reports_its_error(provider):
+    service = _service(openai_error=RuntimeError("no model catalog"))
+    config = _config(provider)
+    assert service.supported_reasoning_efforts(config) is None
+    with pytest.raises(RuntimeError, match="no model catalog"):
+        service.fetch_provider_models(config)
 
 
 def test_messages_generation_reuses_openai_format_directory_per_credential():

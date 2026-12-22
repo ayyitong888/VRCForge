@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping, Protocol
 from backend.providers.vertex_account import vertex_account_status, vertex_fingerprint
 from backend.providers.gateway import Gateway
 from backend.providers.credentials import provider_key_maps, request_gateway
-from provider_protocol_negotiation import effective_reasoning_effort, require_explicit_provider_model
+from provider_protocol_negotiation import require_explicit_provider_model
 
 
 class ReentrantLockPort(Protocol):
@@ -312,9 +312,6 @@ class ProviderConfigurationService:
         selected_model = str(model or "").strip()
         same_provider = selected_provider == current.provider
         if same_provider and (not selected_model or selected_model == current.model):
-            if thinking_level is not None and current.thinking_level:
-                level = effective_reasoning_effort(current.provider, current.model, current.thinking_level)
-                current = replace(current, thinking_level=level)
             return current
         if same_provider:
             request = replace(current, model=selected_model,
@@ -407,7 +404,7 @@ class ProviderConfigurationService:
                     model,
                     section.get("api_type"),
                 )[0],
-                thinking_level=effective_reasoning_effort(provider, model, self._policy.normalize_reasoning_effort(raw_thinking_level)),
+                thinking_level=self._policy.normalize_reasoning_effort(raw_thinking_level),
                 chatgpt_fast_mode=provider == "chatgpt" and bool(api_key) and section.get("chatgpt_fast_mode") is True,
                 context_window=self._context_windows_locked(config_document).get(provider, {}).get(model, 0),
                 gateway=gateway,
@@ -493,7 +490,6 @@ class ProviderConfigurationService:
         if raw_thinking_level and raw_thinking_level.lower() not in {"off", "default"}:
             if not thinking_level:
                 raise ValueError(f"Reasoning variant '{raw_thinking_level}' is not recognized; select a supported variant.")
-            thinking_level = effective_reasoning_effort(provider, model, thinking_level)
             # Catalog validation requires the resolved credential and endpoint.
             if self._policy.catalog_reasoning_efforts is None:
                 supported = self._policy.reasoning_effort_variants(
@@ -833,6 +829,10 @@ class ProviderConfigurationService:
 
     def serialize_api_config(self, include_secret: bool, *, include_context_window: bool = True) -> dict[str, Any]:
         config = self.current_api_config()
+        with self._lock:
+            document = self._load_config_document_locked()
+            endpoints = self._saved_api_endpoints_locked(document)
+            custom_type = config.api_type if config.provider == "custom" else document.get("custom_api_type")
         efforts = None
         if config.provider != "chatgpt" and config.model:
             if self._policy.cached_reasoning_efforts:
@@ -865,7 +865,8 @@ class ProviderConfigurationService:
             "apiKeyRequired": api_key_required,
             "configured": not api_key_required or bool(config.api_key),
             "runtimeLocked": self.runtime_configuration_locked(),
-            "savedProviderBaseUrls": self._saved_api_endpoints_locked(),
+            "savedProviderBaseUrls": endpoints,
+            **({"savedCustomApiType": custom_type} if custom_type else {}),
             "savedKeyProviders": self._saved_key_providers(),
         }
 

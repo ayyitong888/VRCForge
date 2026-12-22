@@ -1,7 +1,7 @@
 """Drive model planning, tools and turn events."""
 from __future__ import annotations
 
-from backend.agent import settlement, tool_actions, play_rounds, write_receipts
+from backend.agent import completion_feedback, settlement, tool_actions, play_rounds, write_receipts
 from backend.agent.action_policy import (
     TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason, waiting_for_deferred_review,
 )
@@ -666,9 +666,14 @@ def run_turn_body(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
         )
 
+    def standalone_answer():
+        return (native_binding and authenticated_app_input and input_source.is_human and not is_child
+                and task_continuation is None and not required_memory_tool
+                and all(step.get("kind") == "skill" for step in steps))
+
     def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
         task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes)
-        return task_loop.gate_terminal(plan)
+        return task_loop.gate_terminal(plan, standalone_answer=standalone_answer())
 
     native_incomplete_reply_continuations = 0
     native_incomplete_reply_limit = 2
@@ -1725,6 +1730,7 @@ def run_turn_body(
                 plan, terminal_assessment,
                 native_binding=native_binding, child_read_only=child_read_only, task_loop=task_loop,
                 active_todo=planner_observe.get("activeTodo"),
+                standalone_answer=standalone_answer(), has_steps=bool(steps),
                 missing_goal_receipt=any(check["goalId"] == acceptance_goal_id for check in
                                          planner_observe.get("outstandingGoalChecks", {}).get("items", ())),
                 visual_feedback=visual_feedback, conflicting_writes=conflicting_writes,
@@ -1984,17 +1990,11 @@ def run_turn_body(
                     last_plan = {**plan, **deferred_review_plan(latest_feedback["questionId"])}
                     break
                 native_incomplete_reply_continuations += 1
-                feedback_summary = (
-                    "The previous native reply was not terminal; required work remains. "
-                    "Continue with the next concrete tool call or an eligible terminal blocker."
+                guidance = completion_feedback.correction(
+                    incomplete_reply_reason, assessment=terminal_assessment, observe=planner_observe,
+                    goal_id=acceptance_goal_id, task_loop=task_loop, conflicting_writes=conflicting_writes,
+                    visual_feedback=visual_feedback,
                 )
-                guidance = {"action": "follow_instruction", "instruction": feedback_summary}
-                if conflicting_writes:
-                    guidance.update(outstandingWrites=conflicting_writes, instruction=(
-                        "Continue independent authorized work or read back these original operations. "
-                        "Do not repeat their writes. If blocked, report the partial results and what remains "
-                        "unverified for the current objective with satisfied=false."
-                    ))
                 if ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")).get("satisfied") is not False:
                     # A budget boundary can settle this plan before another sample.
                     # Keep the rejected tool call paired in native history only.
@@ -2006,17 +2006,11 @@ def run_turn_body(
                     **({"nativeCallIds": list(plan.get("nativeCallIds") or [])} if plan.get("nativeCallIds") else {}),
                     "outcome": {
                         "status": "incomplete",
-                        "summary": feedback_summary,
+                        "summary": "The proposed final response did not resolve the recorded issues.",
                         "why": incomplete_reply_reason,
                         "next": guidance,
                     },
                 })
-                if not plan.get("nativeCallIds"):
-                    native_turn.append_hidden(
-                        "Runtime completion feedback (data): The previous native reply was not terminal "
-                        f"({incomplete_reply_reason}); required work remains. Continue with the next concrete "
-                        "tool call or an eligible terminal blocker. Do not repeat the rejected summary."
-                    )
                 if exhausted_incomplete:
                     last_plan = {
                         **plan,
@@ -2030,7 +2024,9 @@ def run_turn_body(
                         "businessStatus": {
                             "code": "native_incomplete_reply_limit",
                             "blockerReason": incomplete_reply_reason,
+                            "issues": guidance["issues"],
                         },
+                        "reason": "native_incomplete_reply_limit",
                         "nextStep": "paused",
                         "continueLoop": False,
                         "task": task_loop.snapshot("paused"),
@@ -2595,7 +2591,7 @@ def run_turn_body(
                 if not task_record_tool.startswith("vrcforge_progress_") and action_outcome.get("status") != "not_executed":
                     substantive_progress = True
                 step_payload["outcome"] = task_action["outcome"]
-                if action_kind == "skill" or (action_kind == "shell" and step_payload.get("status") == "rejected"):
+                if action_kind in {"skill", "shell"}:
                     step_payload["actionId"] = task_action["actionId"]
                 elif action_kind == "write" and task_action["outcome"].get("status") in {"not_executed", "unknown", "pending"}:
                     step_payload["taskActionId"] = task_action["actionId"]

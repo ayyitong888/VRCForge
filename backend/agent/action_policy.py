@@ -264,7 +264,7 @@ def native_incomplete_reply_reason(
     plan: Mapping[str, Any], assessment: Mapping[str, Any],
     *, active_todo, native_binding, child_read_only, task_loop,
     conflicting_writes=(),
-    missing_goal_receipt=False, visual_feedback=(),
+    missing_goal_receipt=False, visual_feedback=(), standalone_answer=False, has_steps=False,
 ) -> str:
     """Return the outstanding requirement for a premature native final."""
     if not native_binding or plan.get("outputTruncation"):
@@ -294,6 +294,9 @@ def native_incomplete_reply_reason(
     missing_check = missing_goal_receipt or any(_missing_todo_receipt(item) for item in active_todo or ())
     if conflicting_writes:
         return "unresolved_write"
+    if standalone_answer and not has_steps and claim.get("satisfied") is None and str(plan.get("reply") or "").strip():
+        # A new question can be answered without certifying or cancelling earlier work.
+        return ""
     if reason == "unresolved_write":
         if not missing_check:
             return ""
@@ -305,6 +308,8 @@ def native_incomplete_reply_reason(
         # A read-only child can deliver its findings with explicitly partial coverage.
         return ""
     if reason == "tool_failed" or status == "failed":
+        if reason == "tool_failed" and claim.get("satisfied") is True:
+            return "tool_failed"
         failures = [action for action in task_snapshot.get("actions", [])
                     if action.get("status") in {"failed", "unknown", "partial", "rollback_failed"}
                     and task_loop.action_blocks_completion(action["actionId"])]
@@ -316,6 +321,6 @@ def native_incomplete_reply_reason(
     if not missing_check and not (explicit_incomplete and visual_feedback):
         # A blocker report is not a success claim. A claimed result must
         # still cover explicitly required actions, even after unrelated work.
-        if explicit_incomplete or not task_loop.has_unmet_requirements():
+        if explicit_incomplete or not task_loop.has_unmet_requirements(include_inherited=not standalone_answer):
             return ""
     return "visual_review_pending" if explicit_incomplete and not missing_check else "missing_acceptance_receipt"

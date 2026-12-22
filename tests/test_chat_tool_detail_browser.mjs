@@ -111,7 +111,8 @@ try {
       window.reads.push(eventId);
       if (index === 2 && window.reads.filter(id => id === eventId).length === 1) return new Response("", {status:404});
       const step = {status:index ? "failed" : "not_executed", summary:"notice-"+index};
-      if (index === 2) Object.assign(step, {arguments:{path:"specific-input"},error:"specific-error"});
+      if (index === 2) Object.assign(step, {arguments:{path:"specific-input"},error:"specific-error",
+        summary:"HTTP 503 Service unavailable. Retry after 20 seconds."});
       return new Response(JSON.stringify({ok:true,step}));
     };
   });
@@ -130,6 +131,7 @@ try {
   await rows.nth(2).click();
   await page.getByRole("button", {name:"Retry"}).click();
   await output.getByText("specific-error", {exact:true}).waitFor();
+  assert.match(await output.innerText(), /HTTP 503 Service unavailable\. Retry after 20 seconds\./);
   assert.match(await page.locator("body").innerText(), /specific-input/);
   assert.deepEqual(await page.evaluate(() => window.reads.slice(4)), ["receipt-0","receipt-1","receipt-2","receipt-2"]);
   await page.evaluate(() => {

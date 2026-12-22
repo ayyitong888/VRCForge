@@ -5,15 +5,13 @@ from datetime import datetime
 from agent_runtime_event_projection import project_provider_failure
 from backend.approval.review import manual_import_card
 from chat_resource_image import public_capture_previews
-from backend.sessions.display_projection import apply_timeline_span_metadata, timeline_preview_indices
+from backend.sessions.display_projection import (
+    apply_timeline_span_metadata, history_business_status, pick, project_tool_summary, timeline_preview_indices,
+)
 from chat_transcript_archive import MODEL_CONTEXT_FIELDS
 
 # Expanded history uses the existing timeline page size. Closed cards only need a preview.
 PREVIEW_EVENTS = 24
-
-def pick(value, keys):
-    return {key: value[key] for key in keys.split() if isinstance(value, dict) and key in value}
-
 
 def run_owner(response):
     return {key: val for key, val in (
@@ -112,10 +110,16 @@ def detail_step(response, index):
         if all(not isinstance(other, dict) or other.get("kind") != kind for other in steps[index + 1:]):
             extra = pick(response[kind], "tool status arguments input params paramsSummary classification result error stdout stderr command cwd exitCode timedOut durationSeconds")
             detail = {**extra, **detail}
+    if is_tool_step(step):
+        project_tool_summary(step, detail)
     for field in ("arguments", "params", "paramsSummary", "input"):
         if field in detail:
             detail[field] = public_tool_input(detail[field])
     return detail
+
+
+def is_tool_step(step):
+    return bool(step.get("tool") or "result" in step or step.get("kind") in ("shell", "skill", "write", "vision"))
 
 
 def display_steps(steps, owner):
@@ -124,6 +128,8 @@ def display_steps(steps, owner):
         if not isinstance(step, dict):
             continue
         row = pick(step, "index kind tool actionId status summary authorRole error historical provider providerLabel model source usage imageCount")
+        if is_tool_step(step):
+            project_tool_summary(step, row)
         if info := public_result(step.get("result")):
             row["result"] = info
         if owner and (step.get("tool") or any(k in step for k in ("result", "arguments", "params", "paramsSummary", "input", "classification"))):
@@ -185,6 +191,8 @@ def display_events(events, steps, owner, *, ledger_owner=None):
         row = {**pick(event, "id kind sequence timestamp sessionId clientTurnId turnId"), "payload": payload}
         action = payload.get("actionId")
         kind = row.get("kind")
+        if kind == "tool_result":
+            project_tool_summary(original, payload)
         if owner and kind in ("tool_call", "tool_result", "file_edit", "command") and row.get("id"):
             is_result = kind == "tool_result"
             queue = results if is_result else calls
@@ -222,9 +230,10 @@ def response_events(response, outer=None):
         for index, step in enumerate(steps):
             if not isinstance(step, dict):
                 continue
-            tool = bool(step.get("tool") or "result" in step or step.get("kind") in ("shell", "skill", "write"))
+            tool = is_tool_step(step)
             payload = pick(step, "summary tool status actionId authorRole")
             if tool:
+                project_tool_summary(step, payload)
                 payload["stepIndex"] = index
             events.append({"id": f"chat-step-{index}", "kind": "tool_result" if tool else "assistant",
                            "sequence": index, "timestamp": "", "payload": payload})
@@ -265,19 +274,7 @@ def project_response(response, *, source=None, events=None, context=False):
         if isinstance(plan.get(key), dict):
             info["plan"][key] = pick(plan[key], fields)
     if isinstance(plan.get("businessStatus"), dict):
-        notice = plan["businessStatus"]
-        summary = pick(notice, "code message questionId blockerReason")
-        if isinstance(notice.get("userActionSummary"), dict):
-            summary["userActionSummary"] = pick(notice["userActionSummary"], "completedWork userAction afterUserAction")
-        for key in ("next", "pollTarget"):
-            target = notice.get(key)
-            if isinstance(target, dict):
-                summary[key] = pick(target, "action tool instruction")
-                if isinstance(target.get("arguments"), dict):
-                    summary[key]["arguments"] = pick(target["arguments"], "jobId resultRef messageId jsonPointer avatarPath")
-            elif isinstance(target, str):
-                summary[key] = target
-        info["plan"]["businessStatus"] = summary
+        info["plan"]["businessStatus"] = history_business_status(plan["businessStatus"])
     project_provider_failure(plan, info["plan"])
     if isinstance(plan.get("publicMessages"), list):
         info["plan"]["publicMessages"] = [pick(msg, "id text phase") for msg in plan["publicMessages"] if isinstance(msg, dict)]
@@ -295,6 +292,9 @@ def project_response(response, *, source=None, events=None, context=False):
         slot = response.get(field)
         if isinstance(slot, dict):
             value = pick(slot, "ok status tool category entrypointTool write advanced summary error approval_id approvalId provider providerLabel model source imageCount usage errorType retainImages retryable")
+            project_tool_summary(slot, value)
+            if outcome := pick(slot.get("outcome"), "status"):
+                value["outcome"] = outcome
             if isinstance(slot.get("classification"), dict):
                 value["classification"] = pick(slot["classification"], "risk reasons")
             if isinstance(slot.get("approval"), dict):

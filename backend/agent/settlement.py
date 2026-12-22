@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event, runtime_user_action_summary
 from agent_task_loop import AgentTaskLoop, merge_provider_usage, pending_question_plan
 from agent_tool_result_contract import completion_gate_plan
-from backend.agent import events as runtime_events, menu_receipts, unconfirmed
+from backend.agent import completion_feedback, events as runtime_events, menu_receipts, unconfirmed
 from backend.common import values as backend_values
 from backend.common.redaction import summarize_params
 from backend.common.values import ensure_dict, summarize_text, utc_now_iso
@@ -330,7 +330,7 @@ def apply_completion_gates(
     # observation mandatory. Missing technical readback is reported at delivery.
     reported = task_loop.unconfirmed_actions()
     blocking_completion_outcomes = [
-        outcome for action_id, outcome in unresolved_completion_outcomes.items()
+        (action_id, outcome) for action_id, outcome in unresolved_completion_outcomes.items()
         if action_id not in reported and task_loop.action_blocks_completion(action_id)
     ]
     planner_failure = ensure_dict(top_plan.get("plannerFailure"))
@@ -376,10 +376,12 @@ def apply_completion_gates(
         # A rejected proposal remains in history, but cannot explain a
         # later execution failure or an uncertain write.
         outstanding = blocking_completion_outcomes
-        current_failure = next((item for item in reversed(outstanding)
-                                if item.get("status") != "not_executed"), outstanding[-1])
+        failed_id, current_failure = next((item for item in reversed(outstanding)
+                                           if item[1].get("status") != "not_executed"), outstanding[-1])
         gated_plan = completion_gate_plan(top_plan, current_failure)
         if gated_plan is not None:
+            failed_step = next((step for step in reversed(loop_state) if step.get("actionId") == failed_id), {})
+            completion_feedback.attach_failure(gated_plan, failed_step, current_failure)
             top_plan = gated_plan
     elif terminal_planner_failure:
         # The final planner failure is the current terminal cause. Earlier
@@ -483,7 +485,7 @@ def settle_public_reply(
     if not delegated_wait and not user_action_wait and top_plan.get("nextStep") == "done":
         notices = {"unverified-menus": menu_receipts.unverified_notice(task_loop.snapshot()["actions"])}
         if reported := ensure_dict(top_plan.get("task")).get("unconfirmedActions"):
-            notices["unconfirmed-actions"] = unconfirmed.notice(reported)
+            notices["unconfirmed-actions"] = unconfirmed.notice(reported, top_plan["task"]["actions"])
         for suffix, notice in notices.items():
             if not notice:
                 continue

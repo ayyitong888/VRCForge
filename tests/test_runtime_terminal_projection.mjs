@@ -197,7 +197,7 @@ for (const locale of ["en-US", "ja-JP", "zh-CN", "zh-TW"]) {
   const messages = JSON.parse(await readFile(resolve(import.meta.dirname, "..", "src", "locales", `${locale}.json`), "utf8"));
   for (const [blockerReason, key] of [
     [undefined, "incompleteReplyLimit"], ["unresolved_write", "incompleteWrite"],
-    ["missing_acceptance_receipt", "incompleteAcceptance"], ["visual_review_pending", "incompleteReview"],
+    ["missing_acceptance_receipt", "incompleteAcceptance"], ["visual_review_pending", "incompleteReview"], ["tool_failed", "incompleteTool"],
   ]) {
     const businessStatus = { code: "native_incomplete_reply_limit", blockerReason, message: "private model guidance" };
     const plan = { businessStatus, reply: legacyModelText, nextStep: "paused" };

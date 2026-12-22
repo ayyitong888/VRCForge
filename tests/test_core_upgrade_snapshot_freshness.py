@@ -199,6 +199,21 @@ def test_health_reply_attributes_compile_count_to_refresh(status, refresh, relat
     assert receipt["consoleErrorCount"] == count
 
 
+@pytest.mark.parametrize(("refresh", "after_refresh"), [
+    ("2026-09-06T09:50:00+09:00", False),
+    ("invalid", None),
+])
+def test_post_install_readiness_is_bound_independently_of_a_later_or_unknown_refresh(status, refresh, after_refresh):
+    from core_upgrade_readiness import ready_process_binding
+
+    _, call = status
+    receipt = call(refreshedAt=refresh)
+    assert receipt["ready"] is True and receipt["compileSnapshotFresh"] is True
+    assert receipt["compileSnapshotAfterRefresh"] is after_refresh
+    assert receipt["consoleErrorCount"] == 0
+    assert ready_process_binding(receipt)["installedAt"] == receipt["installedAt"]
+
+
 @pytest.mark.parametrize("console_readable", [True, False])
 def test_existing_core_with_live_read_is_ready_without_a_new_compile(status, console_readable):
     from core_upgrade_readiness import ready_process_binding
@@ -236,21 +251,23 @@ def test_health_query_requires_a_usable_live_core_read(status, unavailable):
     assert call("")["ready"] is False
 
 
-def test_stale_console_counts_are_only_historical(status):
+@pytest.mark.parametrize("refresh", ["", "2026-07-01T00:00:00Z"])
+def test_stale_console_counts_are_only_historical(status, refresh):
     diagnostics, call = status
     diagnostics["coreInfo"]["compileSnapshot"].update(capturedAt="2026-08-01T00:00:00Z", errorCount=2)
-    receipt = call()
+    receipt = call(refreshedAt=refresh)
     assert receipt["status"] == "waiting_for_post_install_compile"
     assert receipt["console"]["errorCount"] == 2 and receipt["consoleErrorCount"] is None
     assert receipt["nextAction"]["arguments"]["installedAt"] == receipt["installedAt"]
 
 
-def test_verified_compile_failure_enters_existing_failure_channel(status):
+@pytest.mark.parametrize("refresh", ["", "2026-09-06T09:50:00+09:00"])
+def test_verified_compile_failure_enters_existing_failure_channel(status, refresh):
     from agent_tool_result_contract import normalize_agent_tool_result
 
     diagnostics, call = status
     diagnostics["coreInfo"]["compileSnapshot"].update(errorCount=1, errors=[{"message": "CS1001"}])
-    receipt = call()
+    receipt = call(refreshedAt=refresh)
     assert receipt["console"]["errors"] == [{"message": "CS1001"}]
     assert receipt["consoleErrorCount"] == 1 and "nextAction" not in receipt
     assert normalize_agent_tool_result(receipt, fallback_summary="status", write=False)["status"] == "failed"

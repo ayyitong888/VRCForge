@@ -238,7 +238,7 @@ function ConversationCardView({
     ? { ...sourceItem, timeline: live } : sourceItem;
   const { t } = useTranslation();
   const agentItem = item.type === "agent" ? item : undefined;
-  const response = useMemo(() => agentItem && projectRuntimeResponseForDisplay(responseWithItemTimeline(agentItem), key => t(key), retiredLoopPause),
+  const response = useMemo(() => agentItem && projectRuntimeResponseForDisplay(responseWithItemTimeline(agentItem), t, retiredLoopPause),
     [agentItem, t, retiredLoopPause]);
   const streamTimeline = item.type === "streaming" ? item.timeline : undefined;
   const durableTimeline = useMemo(() => response ? materializeRuntimeTimeline(response) : streamTimeline, [response, streamTimeline]);

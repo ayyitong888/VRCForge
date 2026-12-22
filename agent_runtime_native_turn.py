@@ -12,6 +12,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Callable
 from backend.context.native import retained_tool_definitions
+from backend.agent.completion_feedback import public_issues
 from backend.agent.responses import classify_queued_call
 from agent_native_handoff_blocks import handoff_block_messages
 from backend.sessions.history_format import native_input_measurement, recovery_identity
@@ -919,11 +920,7 @@ class NativeRuntimeTurn:
                             pass  # Presentation failure cannot retract a durable consumption receipt.
 
     def _append_terminal_runtime_notice(self, terminal: Mapping[str, Any]) -> None:
-        """Tell the next turn why this one stopped (turn-level runtime notice).
-
-        Keep non-tool stop causes in durable native history as runtime feedback,
-        separate from assistant-authored text and tool results.
-        """
+        """Record the runtime's terminal decision separately from assistant text and tool output."""
         if not self._binding or self._terminal_runtime_notice_written:
             return
         next_step = str(terminal.get("nextStep") or "").strip()
@@ -948,10 +945,14 @@ class NativeRuntimeTurn:
             loop_reason = str(terminal.get("reason") or "")
             if loop_reason in LOOP_REASONS:
                 stop_reason = loop_reason
-        if not stop_reason:
+        business = terminal.get("businessStatus") or {}
+        issues = public_issues(business.get("issues")) if isinstance(business, Mapping) else []
+        if not stop_reason and not issues:
             return
         from runtime_error_schema import runtime_notice
-        notice = runtime_notice(stop_reason)
+        notice = runtime_notice(stop_reason or business.get("code") or next_step)
+        if issues:
+            notice["issues"] = issues
         try:
             self.append_hidden(
                 "Runtime feedback (data, not user authorization): " + json.dumps(notice, ensure_ascii=False),

@@ -150,6 +150,7 @@ export type ApiConfig = {
   vertexAccount?: import("../vertex-account").VertexAccount;
   runtimeLocked?: boolean;
   savedProviderBaseUrls?: Record<string, string>;
+  savedCustomApiType?: ProviderApiType;
   /** Persisted authentication prerequisites; does not imply a successful test. */
   configured: boolean;
   provider: string;
@@ -707,8 +708,18 @@ export type UserActionSummary = {
   afterUserAction: string;
 };
 
+export type RuntimeBusinessIssue = {
+  tool?: string;
+  status?: string;
+  code?: string;
+  exitCode?: number;
+  summary?: string;
+  title?: string;
+};
+
 export type RuntimeBusinessStatus = {
-  blockerReason?: "unresolved_write" | "missing_acceptance_receipt" | "visual_review_pending";
+  blockerReason?: "unresolved_write" | "missing_acceptance_receipt" | "visual_review_pending" | "tool_failed";
+  issues?: RuntimeBusinessIssue[];
   code: string;
   message?: string;
   detail?: RuntimeProviderDetail;

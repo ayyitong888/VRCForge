@@ -1229,7 +1229,7 @@ function buildAgentTimelineRowsFromSteps({
             <DataLine label={t("vision.tokens")} value={String(step.usage?.totalTokens || detailedVision?.usage?.totalTokens)} />
           ) : null}
           {detailedVision?.text ? <OutputBlock label={t("vision.analysis")} value={detailedVision.text} /> : null}
-          {detailedVision?.error ? <ToolFailure kind="vision" diagnostic={[detailedVision.error, detailedVision.reason, step.summary].filter(Boolean).join("\n")} /> : null}
+          {detailedVision?.error ? <ToolFailure kind="vision" summary={step.summary} diagnostic={[detailedVision.error, detailedVision.reason, step.summary].filter(Boolean).join("\n")} /> : null}
           {detailedVision?.reason && !detailedVision.error && stepVisionStatus !== "analyzed" ? <DataLine label={t("vision.reason")} value={detailedVision.reason} /> : null}
           {step.summary && !detailedVision?.error && <OutputBlock label={t("agent.stepSummary")} value={step.summary} />}
         </RunRow>,
@@ -1274,7 +1274,7 @@ function buildAgentTimelineRowsFromSteps({
               {stepShellResult.stderr ? <OutputBlock label={t("shell.errorOutput")} value={stepShellResult.stderr} danger /> : null}
             </>
           ) : stepResult !== undefined ? <PayloadOutputBlock label={t("skills.data")} value={stepResult} /> : null}
-          {step.error || detailedShell?.error ? <ToolFailure kind="shell" diagnostic={[(step.error || detailedShell?.error), step.summary].filter(Boolean).join("\n")} /> : null}
+          {step.error || detailedShell?.error ? <ToolFailure kind="shell" summary={step.summary} diagnostic={[(step.error || detailedShell?.error), step.summary].filter(Boolean).join("\n")} /> : null}
           {step.summary && !step.error && !detailedShell?.error ? <DataLine label={t("agent.stepSummary")} value={step.summary} /> : null}
         </RunRow>,
       );
@@ -1290,7 +1290,7 @@ function buildAgentTimelineRowsFromSteps({
           <DataLine label={t("skills.tool")} value={stepSkillTool} mono />
           <ToolInput value={step.arguments ?? step.input ?? step.params ?? step.paramsSummary ?? detailedSkill?.paramsSummary} />
           {detailedSkill?.category ? <DataLine label={t("skills.category")} value={detailedSkill.category} /> : null}
-          {step.error || detailedSkill?.error ? <ToolFailure kind="skill" diagnostic={[(step.error || detailedSkill?.error), step.summary].filter(Boolean).join("\n")} /> : null}
+          {step.error || detailedSkill?.error ? <ToolFailure kind="skill" summary={step.summary} diagnostic={[(step.error || detailedSkill?.error), step.summary].filter(Boolean).join("\n")} /> : null}
           {stepResult !== undefined ? <PayloadOutputBlock label={t("skills.data")} value={stepResult} /> : null}
           {step.summary && !step.error && !detailedSkill?.error ? <DataLine label={t("agent.stepSummary")} value={step.summary} /> : null}
         </RunRow>,
@@ -1308,7 +1308,7 @@ function buildAgentTimelineRowsFromSteps({
           {detailedWrite?.approvalId ? <DataLine label="Approval" value={detailedWrite.approvalId} mono /> : null}
           {detailedWrite?.paramsSummary ? <PayloadDataLine label={t("skills.data")} value={detailedWrite.paramsSummary} /> : null}
           {stepResult !== undefined ? <PayloadOutputBlock label={t("skills.data")} value={stepResult} /> : null}
-          {step.error || detailedWrite?.error ? <ToolFailure kind="write" diagnostic={[(step.error || detailedWrite?.error), step.summary].filter(Boolean).join("\n")} /> : null}
+          {step.error || detailedWrite?.error ? <ToolFailure kind="write" summary={step.summary} diagnostic={[(step.error || detailedWrite?.error), step.summary].filter(Boolean).join("\n")} /> : null}
           {step.summary && !step.error && !detailedWrite?.error ? <DataLine label={t("agent.stepSummary")} value={step.summary} /> : null}
         </RunRow>,
       );
@@ -1505,7 +1505,7 @@ function buildLegacyAgentTimelineRows({
         <DataLine label={t("skills.tool")} value={skill.tool || "-"} mono />
         <ToolInput value={skill.paramsSummary} />
         {skill.category ? <DataLine label={t("skills.category")} value={skill.category} /> : null}
-        {skill.error ? <ToolFailure kind="skill" diagnostic={skill.error} /> : null}
+        {skill.error ? <ToolFailure kind="skill" summary={skill.summary} diagnostic={skill.error} /> : null}
         {skill.result !== undefined ? <PayloadOutputBlock label={t("skills.data")} value={skill.result} /> : null}
       </RunRow>,
     );

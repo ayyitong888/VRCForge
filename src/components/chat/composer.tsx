@@ -12,7 +12,7 @@ import { formatAttachmentSize } from "../../lib/chat-format";
 import { MAX_FILES_PER_MESSAGE, MAX_TEXT_ATTACHMENT_BYTES, messageAttachmentCounts } from "../../lib/conversation-utils";
 import type { ChatAttachment, ComposerAction, ComposerActionId, ComposerSlashCommand, ContextUsage } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
-import type { AgentContextUsageCacheStatsWindow, AgentGoal, AgentMode, ExecutionMode, PermissionState, SubAgentRoute } from "../../lib/api";
+import type { AgentContextUsageCacheStatsWindow, AgentGoal, AgentMode, ExecutionMode, PermissionState, ProviderApiType, SubAgentRoute } from "../../lib/api";
 import { AGENT_MODES, resolveAgentMode } from "../../lib/agent-mode";
 import { Button } from "../ui/button";
 import { hasTauriInternals } from "../../lib/api/http";
@@ -78,6 +78,7 @@ export function Composer({
   subAgentRouteEndpoint,
   mainProvider = "",
   savedProviderBaseUrls,
+  savedCustomApiType,
   planMode = false,
   onPlanModeChange,
   onRemoveUnityCapture,
@@ -131,6 +132,7 @@ export function Composer({
   subAgentRouteEndpoint?: string;
   mainProvider?: string;
   savedProviderBaseUrls?: Record<string, string>;
+  savedCustomApiType?: ProviderApiType;
   planMode?: boolean;
   onPlanModeChange?: (enabled: boolean) => void;
   onRemoveUnityCapture?: () => void;
@@ -635,6 +637,7 @@ export function Composer({
                 mainModel={model || ""}
                 credentialFingerprint={providerReasoningCredentialFingerprint}
                 savedProviderBaseUrls={savedProviderBaseUrls}
+                  savedCustomApiType={savedCustomApiType}
                 compact={!wideToolbar}
               />
             ) : null}

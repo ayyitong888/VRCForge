@@ -77,7 +77,7 @@ try {
     ["deepseek", "deepseek-v4-pro", "responses"],
     ["deepseek", "deepseek-v4-flash", "responses"],
     ["deepseek", "deepseek-flash", "responses"],
-    ["deepseek", "future-model", "chat_completions"],
+    ["deepseek", "proxy/Team-Model", "responses"],
     ["custom", "selected-custom", "responses"],
     ["openrouter", "selected-router", "chat_completions"],
     ["ollama", "selected-local", "chat_completions"],
@@ -118,10 +118,10 @@ try {
   }
   await page.goto(`${base}?provider=deepseek&model=deepseek-v4-pro&protocol=messages`);
   await page.getByTestId("auto-on").click();
-  await page.getByTestId("model").fill("future-model");
+  await page.getByTestId("model").fill("proxy/Team-Model");
   await page.getByTestId("auto-off").click();
-  assert.equal(await page.getByTestId("protocol").innerText(), "chat_completions", "an invalid previous protocol is never restored for a changed model");
-  assert.equal(await page.getByTestId("model").inputValue(), "future-model");
+  assert.equal(await page.getByTestId("protocol").innerText(), "messages", "changing a gateway alias preserves the pinned protocol");
+  assert.equal(await page.getByTestId("model").inputValue(), "proxy/Team-Model");
   await page.getByTestId("provider-change").click();
   await page.getByTestId("auto-off").click();
   assert.equal(await page.getByTestId("protocol").innerText(), "generate_content", "provider changes discard previous protocol selection");

@@ -1,4 +1,5 @@
 import { subAgentReportedModel } from "./subagent-state";
+import { correctedActionId, terminalIssueText, type RuntimePresentationTranslator } from "./chat-terminal-issues";
 import type { SubAgentTask } from "./api/sub-agents";
 import type { AgentApproval, AgentRuntimeResponse, RuntimeBusinessStatus, RuntimeProviderDetail, RuntimeToolPagination } from "./api/types";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
@@ -136,8 +137,6 @@ export function timelineInvocationDisplayLabel(label: string): string {
   const unityName = label.slice("vrcforge_".length);
   return unityName.startsWith("unity_") ? unityName : `unity_${unityName}`;
 }
-
-type RuntimePresentationTranslator = (key: string) => string;
 
 export function isToolDirectoryInvocation(tool: string): boolean {
   return /^(?:vrcforge_)?(?:list_internal_tool_blocks|(?:un)?load_internal_tool_block)$/.test(tool);
@@ -471,15 +470,6 @@ function runtimeBusinessNoticeText(
       return translate("chat.runtimeTerminal.operationAwaitingResult");
     case "tool_poll_timeout":
       return translate("chat.runtimeTerminal.operationResultTimedOut");
-    case "tool_failed": {
-      if (status.next?.tool === "vrcforge_get_unitypackage_import_status") {
-        return translate("chat.toolFailure.importReadback");
-      }
-      const linkedHistoryFailed = response.timeline?.some(({ kind, payload }) => kind === "tool_result"
-        && payload?.status === "failed" && payload.tool === "vrcforge_read_conversation"
-        && payload.summary === status.message);
-      return translate(linkedHistoryFailed ? "chat.toolFailure.conversationHistory" : "chat.toolFailure.skill");
-    }
     default:
       return status.message || "";
   }
@@ -502,13 +492,11 @@ export function projectRuntimeResponseForDisplay(
   }
   // Typed terminal states are display metadata. They never rewrite dialogue.
   const { hardError, businessStatus: status } = response.plan;
-  if (status?.code === "native_incomplete_reply_limit") {
-    // Older receipts stored private retry guidance in message. Keep it out of diagnostics and copy, too.
+  if (status?.code === "native_incomplete_reply_limit" || status?.code === "tool_failed"
+    || (status?.code === "verification_failed" && status.issues?.length)) {
+    // Older receipts stored private retry guidance and arguments. Keep them out of diagnostics and copy, too.
     const { code, blockerReason } = status;
-    const message = translate(blockerReason === "unresolved_write" ? "chat.runtimeTerminal.incompleteWrite"
-      : blockerReason === "missing_acceptance_receipt" ? "chat.runtimeTerminal.incompleteAcceptance"
-      : blockerReason === "visual_review_pending" ? "chat.runtimeTerminal.incompleteReview"
-      : "chat.runtimeTerminal.incompleteReplyLimit");
+    const message = terminalIssueText(response, status, translate);
     response = { ...response, plan: { ...response.plan, businessStatus: { code, blockerReason, message } } };
   }
   // The owning process renders this wait state and retires it when parent work resumes.
@@ -799,9 +787,8 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
   // result updates only the invocation's last event.
   const corrected = new Map<string, string>();
   for (const { last } of invocations) {
-    if (last.payload.correctionForActionId && ["ok", "done", "completed", "executed"].includes(last.payload.status || "")) {
-      corrected.set(last.payload.correctionForActionId, last.id);
-    }
+    const prior = correctedActionId(last.payload);
+    if (prior) corrected.set(prior, last.id);
   }
   return invocations
     .map(({ first, last }) => {

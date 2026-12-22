@@ -31,9 +31,3 @@ def test_every_locale_explains_protocol_only_negotiation() -> None:
         assert '"apiTypeHint"' in source
         assert "Pro Responses" not in source
         assert "Pro Anthropic" not in source
-
-
-def test_deepseek_ga_models_expose_all_official_text_protocols() -> None:
-    settings = Path("src/lib/provider-protocol-options.ts").read_text(encoding="utf-8")
-    assert 'model.trim() === "deepseek-v4-flash" || model.trim() === "deepseek-v4-pro"' in settings
-    assert '["auto", "responses", "messages", "chat_completions"]' in settings

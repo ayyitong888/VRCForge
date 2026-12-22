@@ -596,13 +596,14 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     is_compiling = (compile_snapshot or {}).get("isCompiling") is True
     capture_complete = (compile_snapshot or {}).get("captureComplete") is True
     from core_upgrade_readiness import compile_snapshot_is_fresh, core_update_action, snapshot_captured_after
-    after_install = snapshot_captured_after(compile_snapshot, installed_at_value)
-    after_refresh = snapshot_captured_after(compile_snapshot, refreshed_at)
+    # A separate refresh dates the snapshot without changing which installation is being verified.
     freshness_boundary = installed_at_value or refreshed_at
+    if snapshot_captured_after(compile_snapshot, freshness_boundary) is not True:
+        error_count = None
     snapshot_fresh = bool(freshness_boundary) and compile_snapshot_is_fresh(compile_snapshot, freshness_boundary)
     if process_identity == "mismatch":
         status = "core_process_mismatch"
-    elif error_count and (after_install is True or (not installed_at_value and after_refresh is True)):
+    elif error_count:
         status = "compile_failed_old_assembly_retained" if not identity_matches else "compile_failed"
     elif diagnostics.get("transportError") and (not handshake_verified or compile_reply_received):
         status = "core_unreachable"
@@ -705,14 +706,10 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         "runtimeCoreInfo": core_info,
         "runtimeIdentityMatchesTarget": identity_matches,
         "console": compile_snapshot,
-        "consoleErrorCount": (
-            error_count
-            if compile_snapshot and (after_refresh if refreshed_at else after_install) is True
-            else None
-        ),
+        "consoleErrorCount": error_count,
         "consoleCaptureComplete": capture_complete,
         "compileSnapshotFresh": snapshot_fresh,
-        "compileSnapshotAfterRefresh": after_refresh,
+        "compileSnapshotAfterRefresh": snapshot_captured_after(compile_snapshot, refreshed_at),
         "refreshedAt": refreshed_at,
         "installedAt": installed_at_value,
         "diagnostics": diagnostics,

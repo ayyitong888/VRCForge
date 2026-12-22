@@ -2536,7 +2536,7 @@ export default function App() {
                       ) : undefined}
                       {...approvalDecisions}
                       {...composerCommands}
-                      {...composerProvider(endpoint, providerSnapshot, apiConfig, refresh)}
+                      {...composerProvider(endpoint, providerSnapshot, apiConfig, refresh, currentModelInfo)}
                       {...composerModes(displayChat, (patch) => {
                         if (!activeChatId) {
                           updateChat(ensureActiveChat(), chat => ({ ...chat, ...patch }));

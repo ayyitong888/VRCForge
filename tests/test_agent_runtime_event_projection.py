@@ -1,6 +1,50 @@
 import pytest
 
 from agent_runtime_event_projection import project_runtime_turn_event
+from chat_display_projection import detail_step, project_response
+
+
+def test_dispatched_tool_and_its_actual_outcome_are_distinct_in_chat():
+    step = {"status": "executed", "outcome": {"status": "failed", "next": {"instruction": "private"}}}
+    for key in ("shell", "skill", "write", "vision"):
+        assert project_response({key: step})[key] == {"status": "executed", "outcome": {"status": "failed"}}
+
+
+def test_failure_facts_are_public_on_delivery_and_history_without_rewriting_other_messages():
+    raw = 'HTTP 409 {"error":{"code":"busy","message":"project locked"},"trace":"private"}'
+    original = "  Keep this {example} and indentation.\n" + "x" * 560
+    failed = {"tool": "read_target", "status": "unknown", "summary": raw}
+    successful = {"tool": "inspect", "status": "ok", "summary": original}
+    payload = {
+        "continuationSource": "foreground_completed", "sessionId": "session", "turnId": "turn",
+        "plan": {"businessStatus": {"code": "tool_failed", "message": raw}, "reply": original},
+        "timeline": [
+            {"id": "failed", "kind": "tool_result", "sequence": 1, "payload": failed},
+            {"id": "ok", "kind": "tool_result", "sequence": 2, "payload": successful},
+            {"id": "text", "kind": "assistant", "sequence": 3, "payload": {"summary": original}},
+        ],
+        "steps": [{**failed, "status": "executed", "result": {"ok": False}}, successful],
+        "skill": {**failed, "status": "failed"},
+    }
+    history = project_response(payload)
+    delivery = project_runtime_turn_event(payload)
+    expected = "HTTP 409 busy project locked"
+    for result in (history, delivery, project_runtime_turn_event(delivery)):
+        assert result["plan"]["businessStatus"]["message"] == expected
+        assert result["timeline"][0]["payload"]["summary"] == expected
+        assert result["timeline"][1]["payload"]["summary"] == (original if result is history else original.strip())
+        assert result["timeline"][2]["payload"]["summary"] == result["plan"]["reply"] == original
+    assert history["steps"][0]["summary"] == history["skill"]["summary"] == detail_step(payload, 0)["summary"] == expected
+    assert history["steps"][1]["summary"] == original
+    assert payload["plan"]["businessStatus"]["message"] == failed["summary"] == raw
+
+
+def test_old_incomplete_reply_private_guidance_is_not_a_business_message():
+    notice = {"code": "native_incomplete_reply_limit", "blockerReason": "tool_failed", "message": "private guidance"}
+    payload = {"continuationSource": "foreground_completed", "sessionId": "session", "turnId": "turn",
+               "plan": {"businessStatus": notice}}
+    for result in (project_response(payload), project_runtime_turn_event(payload)):
+        assert result["plan"]["businessStatus"] == {"code": notice["code"], "blockerReason": "tool_failed"}
 
 
 def test_output_truncation_stays_separate_across_terminal_reprojection() -> None:

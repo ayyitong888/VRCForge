@@ -6,7 +6,7 @@ import {
   fetchChatGptOAuthStatus,
   getCachedChatGptOAuthComposerCatalog,
 } from "../../features/chatgpt-oauth/api";
-import { fetchProviderModels, fetchReasoningVariants, type SubAgentRoute } from "../../lib/api";
+import { fetchProviderModels, fetchReasoningVariants, type ProviderApiType, type SubAgentRoute } from "../../lib/api";
 import { catalogReasoningOptions } from "../../lib/provider-protocol-options";
 import { normalizeSubAgentRoute, SUB_AGENT_PROVIDERS } from "../../lib/agent-mode";
 import { formatSubAgentRouteLabel } from "../../lib/subagent-ui";
@@ -24,10 +24,6 @@ type RouteModelOption = {
 const modelCatalogCache = new Map<string, RouteModelOption[]>();
 const reasoningCache = new Map<string, string[]>();
 
-function catalogCacheKey(endpoint: string, provider: string, baseUrl: string, credentialFingerprint: string) {
-  return JSON.stringify([endpoint, provider, baseUrl, credentialFingerprint]);
-}
-
 export function SubAgentRoutePicker({
   route,
   onChange,
@@ -36,6 +32,7 @@ export function SubAgentRoutePicker({
   mainModel,
   credentialFingerprint = "",
   savedProviderBaseUrls,
+  savedCustomApiType,
   disabled = false,
   compact = false,
 }: {
@@ -46,6 +43,7 @@ export function SubAgentRoutePicker({
   mainModel: string;
   credentialFingerprint?: string;
   savedProviderBaseUrls?: Record<string, string>;
+  savedCustomApiType?: ProviderApiType;
   disabled?: boolean;
   compact?: boolean;
 }) {
@@ -62,7 +60,8 @@ export function SubAgentRoutePicker({
   const effectiveProvider = normalizedRoute?.provider || mainProvider || "";
   const effectiveModel = normalizedRoute?.model || (!normalizedRoute?.provider ? mainModel : "") || "";
   const baseUrl = savedProviderBaseUrls?.[effectiveProvider] || "";
-  const scopeKey = catalogCacheKey(endpoint, effectiveProvider, baseUrl, credentialFingerprint);
+  const apiType = effectiveProvider === "custom" ? savedCustomApiType : undefined;
+  const scopeKey = JSON.stringify([endpoint, effectiveProvider, baseUrl, credentialFingerprint, apiType]);
 
   useEffect(() => {
     if (!open) return;
@@ -133,6 +132,7 @@ export function SubAgentRoutePicker({
           provider: effectiveProvider,
           api_key: "",
           base_url: baseUrl,
+          api_type: apiType,
           model: effectiveModel || undefined,
         });
         return (payload.models || []).map((item) => ({
@@ -154,7 +154,7 @@ export function SubAgentRoutePicker({
       cancelled = true;
       controller.abort();
     };
-  }, [open, endpoint, effectiveProvider, effectiveModel, baseUrl, credentialFingerprint, scopeKey]);
+  }, [open, endpoint, effectiveProvider, effectiveModel, baseUrl, credentialFingerprint, scopeKey, apiType]);
 
   const selectedModelInfo = useMemo(
     () => models.find((item) => item.id === effectiveModel),
@@ -174,7 +174,7 @@ export function SubAgentRoutePicker({
       return;
     }
     let cancelled = false;
-    void fetchReasoningVariants(endpoint, { provider: effectiveProvider, model: effectiveModel })
+    void fetchReasoningVariants(endpoint, { provider: effectiveProvider, model: effectiveModel, api_type: apiType })
       .then((descriptor) => {
         if (cancelled) return;
         const levels = (descriptor.variants || [])
@@ -189,7 +189,7 @@ export function SubAgentRoutePicker({
     return () => {
       cancelled = true;
     };
-  }, [open, endpoint, effectiveProvider, effectiveModel, catalogEfforts, scopeKey]);
+  }, [open, endpoint, effectiveProvider, effectiveModel, catalogEfforts, scopeKey, apiType]);
 
   const thinkingOptions = useMemo(() => {
     const merged = catalogEfforts ?? variantLevels;

@@ -10,7 +10,7 @@ import { normalizeAgentRuntimePhase, normalizeRuntimePauseStatus } from "../../l
 import { projectConversationSteeringMessages } from "../../lib/chat-steering-projection";
 import { isFinalAssistantTimelineEvent, materializeRuntimeTimeline, mergeConversationTimelineItems, mergeRuntimeTimelines, projectRuntimeResponseForDisplay, runtimeTerminalStatusKey } from "../../lib/chat-timeline-presentation";
 import { conversationRoundDateSeparators } from "../../lib/message-time";
-import { displaySubAgentStatus, subAgentTaskIssueText } from "../../lib/subagent-ui";
+import { displaySubAgentStatus, hasIncompleteChildReport, subAgentTaskIssueText } from "../../lib/subagent-ui";
 import { subAgentResultSummaryText } from "../../lib/subagent-merge";
 import { copyableAgentDialogueText, formatPayload } from "../../lib/conversation-utils";
 import { ConversationCard, MessageDateSeparator, StreamingPhaseStatus } from "../chat/conversation-card";
@@ -143,10 +143,22 @@ function legacySubAgentResult(turn: SubAgentTask, t: TFunction): string {
     || (turn.result?.schema === "vrcforge.sub_agent.skill_delegate.v1" ? "" : childPauseStatusText(turn.result?.finalReport));
 }
 
+function privateChildMessage(turn: SubAgentTask, notice?: AgentRuntimeResponse["plan"]["businessStatus"]) {
+  if (notice?.code === "native_incomplete_reply_limit") return notice.message;
+  if (!notice && hasIncompleteChildReport(turn)) return turn.error || turn.summary;
+}
+
 function TurnTechnicalDetails({ turn, readError }: { turn: SubAgentTask; readError?: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const panelId = `subagent-technical-${turn.id}`;
+  const raw = open ? recordedResponse(turn) : undefined;
+  const notice = raw?.plan.businessStatus;
+  const projected = raw && notice ? projectRuntimeResponseForDisplay(raw, t).plan.businessStatus : undefined;
+  // A child receipt may repeat the same private message in its error, report and event history.
+  const privateText = privateChildMessage(turn, notice);
+  const technicalText = (value: unknown) => projected || privateText ? JSON.stringify(value, (_key, field) =>
+    field === notice ? projected : privateText && field === privateText ? projected?.message : field, 2) : formatPayload(value);
   return (
     <div className="px-1">
       <Button type="button" variant="ghost" size="xs" className="text-muted-foreground"
@@ -157,9 +169,9 @@ function TurnTechnicalDetails({ turn, readError }: { turn: SubAgentTask; readErr
       </Button>
       <div id={panelId} hidden={!open} className="mt-1.5 space-y-2">
         {open && (turn.error || turn.errorCode || readError) ? <OutputBlock label={t("subagent.errorDetails")}
-          value={[turn.errorCode, turn.error, readError].filter(Boolean).join("\n")} /> : null}
-        {open && turn.result ? <OutputBlock label={t("subagent.result")} value={formatPayload(turn.result)} /> : null}
-        {open && turn.events?.length ? <OutputBlock label={t("subagent.eventHistory")} value={formatPayload(turn.events)} /> : null}
+          value={[turn.errorCode, privateText && turn.error === privateText ? projected?.message : turn.error, readError].filter(Boolean).join("\n")} /> : null}
+        {open && turn.result ? <OutputBlock label={t("subagent.result")} value={technicalText(turn.result)} /> : null}
+        {open && turn.events?.length ? <OutputBlock label={t("subagent.eventHistory")} value={technicalText(turn.events)} /> : null}
         {open && turn.parentContinuationStatus ? <div className="text-xs text-muted-foreground">
           {t("subagent.parentContinuation")}: {turn.parentContinuationStatus}
         </div> : null}
@@ -290,11 +302,13 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
           || response?.steps?.length || response?.timeline?.length;
         const empty = item.type === "agent" && !hasContent && !errorText && !budgetStop
           && !paused && !loading && !turnReadError && turn.status !== "cancelled" && turn.status !== "interrupted";
-        const pauseSummary = paused
-          ? childPauseStatusText(turn.result?.summaryText) || childPauseStatusText(turn.result?.finalReport)
-            || childPauseStatusText(turn.summary)
-          : "";
-        const remaining = paused ? childPauseStatusText(turn.result?.remainingTask) : "";
+        const pauseNotice = response?.plan.businessStatus;
+        const incomplete = pauseNotice?.code === "native_incomplete_reply_limit";
+        const privateText = privateChildMessage(turn, pauseNotice);
+        const pauseText = (value: unknown) => value === privateText ? "" : childPauseStatusText(value);
+        const pauseSummary = paused ? pauseText(turn.result?.summaryText) || pauseText(turn.result?.finalReport)
+          || pauseText(turn.summary) : "";
+        const remaining = paused ? pauseText(turn.result?.remainingTask) : "";
         const canResume = turn.canResume ?? typedBudgetPause?.canResume ?? turn.result?.resumable === true;
         const pauseDetails = paused ? (
           <div data-subagent-paused-report className="space-y-1">
@@ -307,7 +321,7 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
           <>
             {paused && !typedBudgetPause ? (
               <div role="status" className="space-y-1 px-1 text-xs text-muted-foreground">
-                <p>{budgetStop ? t("subagent.budgetPaused") : subAgentTaskIssueText(turn) || displaySubAgentStatus(turn.status)}</p>
+                {!incomplete && <p>{budgetStop ? t("subagent.budgetPaused") : subAgentTaskIssueText(turn) || displaySubAgentStatus(turn.status)}</p>}
                 {pauseDetails}
               </div>
             ) : null}

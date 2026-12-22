@@ -45,8 +45,10 @@ from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
 from backend.agent.write_receipts import mapping_views as _mapping_views, observe_write, restored_failure
-from backend.agent import import_receipts, menu_receipts, scene_save_receipts, unconfirmed
-from backend.agent.shell_receipts import observe_process, pending_shell_approvals, shell_not_executed
+from backend.agent import completion_feedback, import_receipts, menu_receipts, scene_save_receipts, unconfirmed
+from backend.agent.shell_receipts import (
+    finished_shell_failure, observe_process, pending_shell_approvals, record_process_exit, shell_not_executed,
+)
 from backend.skills.scope import tool_block_reason
 from checkpoint_unity_evidence import restore_failure_replan
 from checkpoint_user_policy import (
@@ -489,6 +491,7 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         "toolRoutingStarted",
         "mutationStarted",
         "mutationMayHaveStarted",
+        "exitCode",
         "temporaryCleanupRequired",
         "operationState", "restored", "cleanupVerified", "cleanupRequired", "commitStateKnown",
         "triggered",
@@ -688,7 +691,7 @@ def settled_failure(kind, receipt, settled):
         return False
     outcome = receipt.get("outcome") if isinstance(receipt.get("outcome"), dict) else {}
     if kind == "shell":
-        return receipt.get("status") == "rejected" and shell_not_executed(outcome)
+        return shell_not_executed(outcome) or finished_shell_failure(outcome)
     if classify_runtime_step_failure(receipt) in {"permission_denied", "cancelled"}:
         return False
     if kind == "write":
@@ -2168,6 +2171,8 @@ class AgentTaskLoop:
             verification_profile=requirement_profile,
             write_project=(arguments.get("projectPath") or self.project_root) if kind == "write" and isinstance(arguments, Mapping) else "",
         )
+        if kind == "shell":
+            record_process_exit(effective, raw_result)
         outcome_status = _status(effective.get("status"))
         if outcome_status in {"awaiting_approval", "needs_user_action"} and tool in {"vrcforge_ask_user", "vrcforge_call_user"}:
             for view in _mapping_views(raw_result):
@@ -2368,6 +2373,13 @@ class AgentTaskLoop:
         corrected_ids = []
         if tool == scene_save_receipts.TOOL and kind == "write":
             corrected_ids = scene_save_receipts.observe(self._actions.values(), record, views)
+        elif kind == "shell" and correction_id and lifecycle == "completed" and effective.get("exitCode") == 0:
+            prior = self._actions.get(correction_id)
+            if (prior and prior["kind"] == kind and prior["tool"] == tool and prior["status"] == "failed"
+                    and finished_shell_failure(prior["outcome"]) and not self._requires_execution_resolution(prior)
+                    and not completion_feedback.unresolved_observation(
+                        prior, self._requirements.values(), self._requirement_matched)):
+                corrected_ids.append(correction_id)
         elif lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
             corrected_ids = correction_candidates
         corrected_ids.extend(observe_write(self._actions.values(), record, arguments, views, canonical_action_id))
@@ -2475,6 +2487,8 @@ class AgentTaskLoop:
             self._inherited_obligations[requirement["requirementId"]] = max(
                 0, min(int(generation), 1000)
             )
+        else:
+            self._inherited_obligations.pop(requirement["requirementId"], None)
         return dict(requirement)
 
     def activate_skill_policy(
@@ -2574,8 +2588,9 @@ class AgentTaskLoop:
             for action in candidates
         )
 
-    def has_unmet_requirements(self) -> bool:
-        return any(not self._requirement_matched(item) for item in self._requirements.values())
+    def has_unmet_requirements(self, *, include_inherited=True) -> bool:
+        return any(not self._requirement_matched(item) for key, item in self._requirements.items()
+                   if include_inherited or key not in self._inherited_obligations)
 
     @staticmethod
     def _finished_without_commit(action):
@@ -2762,38 +2777,17 @@ class AgentTaskLoop:
         if not finished_without_commit and self._requires_execution_resolution(action):
             return True
         outcome = action.get("outcome") or {}
-        error = outcome.get("error") or {}
-        shell_rejected_before_dispatch = (
-            action.get("kind") == "shell" and shell_not_executed(outcome)
-        )
         if action.get("kind") == "write":
             if not finished_without_commit and not rejected_write_proposal(outcome):
                 return True
-        elif action.get("kind") != "skill" and not shell_rejected_before_dispatch:
-            return True
-        verification = outcome.get("verification") or {}
-        if _status(verification.get("state")) not in {"", "not_required", "passed"}:
-            return True
-        if any(_status(check.get("state")) not in {"passed", "not_required"}
-               for check in verification.get("checks", []) if isinstance(check, Mapping)):
-            return True
-        if _status(error.get("type")) == "verification":
-            return True
-        for requirement in self._requirements.values():
-            required_id = requirement.get("actionId")
-            if required_id:
-                if required_id == action_id:
-                    return True
-                continue
-            if (requirement.get("kind"), requirement.get("tool")) not in {
-                ("action", "*"), (action.get("kind"), action.get("tool"))
-            }:
-                continue
-            if requirement.get("target") and requirement["target"] != action.get("target"):
-                continue
-            if not self._requirement_matched(requirement):
+        elif action.get("kind") == "shell":
+            if not shell_not_executed(outcome) and not (
+                finished_shell_failure(outcome) and self._requirements and not self.has_unmet_requirements()
+            ):
                 return True
-        return False
+        elif action.get("kind") != "skill":
+            return True
+        return completion_feedback.unresolved_observation(action, self._requirements.values(), self._requirement_matched)
 
     def _remember_pagination_receipt(self, action_id: str, raw_result: Any, outcome: Mapping[str, Any]) -> dict[str, Any] | None:
         # Use the same receipt route as the tool outcome. Prefer a page agreeing
@@ -2948,7 +2942,7 @@ class AgentTaskLoop:
     def unconfirmed_actions(self):
         return unconfirmed.unconfirmed_actions(self._actions.values(), self._restored_actions)
 
-    def gate_terminal(self, plan: Mapping[str, Any]) -> dict[str, Any]:
+    def gate_terminal(self, plan: Mapping[str, Any], *, standalone_answer=False) -> dict[str, Any]:
         gated = dict(plan)
         next_step = _status(gated.get("nextStep"))
         if next_step in _TERMINAL_BYPASS_STEPS:
@@ -3024,6 +3018,7 @@ class AgentTaskLoop:
             if status in {"failed", "needs_user_action", "awaiting_approval", "rolled_back", "partial", "unknown", "rollback_failed"} and isinstance(outcome, Mapping):
                 replacement = completion_gate_plan(gated, outcome)
                 if replacement is not None:
+                    completion_feedback.attach_failure(replacement, action, outcome)
                     replacement["task"] = self.snapshot("failed" if status in {"partial", "unknown", "rollback_failed"} else "")
                     return replacement
 
@@ -3073,8 +3068,10 @@ class AgentTaskLoop:
             any(action.get("status") == "failed" for action in actions)
             and not self.completed_action_ids()
         )
-        if reports_failure or only_failed_evidence or self.has_unmet_requirements():
+        if reports_failure or only_failed_evidence or self.has_unmet_requirements(include_inherited=not standalone_answer):
             gated["task"] = self.snapshot("failed")
+        elif standalone_answer and self.has_unmet_requirements():
+            gated["task"] = self.snapshot("planning")
         else:
             gated["task"] = self.snapshot("completed" if self._actions else "")
         unconfirmed.attach_report(gated, reported)

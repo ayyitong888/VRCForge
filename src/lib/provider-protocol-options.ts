@@ -23,9 +23,7 @@ export function supportedApiTypeOptions(provider: string, model: string): Provid
     if (model.trim() === "deepseek-auto") {
       return ["auto"];
     }
-    return model.trim() === "deepseek-flash" || model.trim() === "deepseek-v4-flash" || model.trim() === "deepseek-v4-pro"
-      ? ["auto", "responses", "messages", "chat_completions"]
-      : ["auto", "chat_completions"];
+    return ["auto", "responses", "messages", "chat_completions"];
   }
   if (provider === "custom") {
     return ["auto", "responses", "chat_completions", "messages", "generate_content"];

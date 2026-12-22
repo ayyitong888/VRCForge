@@ -17,6 +17,27 @@ def shell_not_executed(outcome: Mapping[str, Any]) -> bool:
     )
 
 
+def record_process_exit(outcome, receipt):
+    """Only a terminated process has an exit result. This says nothing about side effects."""
+    if not isinstance(receipt, Mapping):
+        return
+    result = receipt.get("result", receipt)
+    if (isinstance(result, Mapping) and result.get("processTreeIdle") is True
+            and type(result.get("exitCode")) is int and not result.get("terminationFailed")
+            and not result.get("timedOut") and not result.get("cancelled") and result.get("commitState") != "unknown"):
+        outcome["exitCode"] = result["exitCode"]
+
+
+def finished_shell_failure(outcome):
+    """Keep a known process failure separate from a failed or uncertain transaction."""
+    return (outcome.get("status") == "failed" and type(outcome.get("exitCode")) is int
+            and outcome["exitCode"] != 0 and outcome.get("safeToRetry") is not False
+            and outcome.get("persistenceState") != "unknown" and not outcome.get("committed")
+            and not outcome.get("mutationStarted") and not outcome.get("mutationMayHaveStarted")
+            and not outcome.get("requestMayHaveCommitted") and not outcome.get("checkpointRecoveryRequired")
+            and not outcome.get("temporaryCleanupRequired"))
+
+
 def is_shell_process_observation(tool: str, arguments: Any) -> bool:
     return (
         tool == "vrcforge_shell_process" and isinstance(arguments, Mapping)

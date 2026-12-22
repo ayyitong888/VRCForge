@@ -63,6 +63,7 @@ try {
   const page = await browser.newPage();
   for (const fixture of [
     {provider:"anthropic", selected:"xhigh", metadata:{reasoningEfforts:["low","xhigh"],thinkingTypes:["adaptive"]}, options:["default","low","xhigh"], invalid:false},
+    {provider:"anthropic", selected:"deepPlus", metadata:{reasoningEfforts:["deepPlus","low"]}, options:["default","deepPlus","low"], invalid:false},
     {provider:"deepseek", selected:"default", metadata:{reasoningEfforts:["low","high","max"],reasoningDisabledSupported:true}, options:["default","none","low","high","max"], invalid:false},
     {provider:"openrouter", selected:"max", metadata:{reasoningEfforts:["max","high","low","none"]}, options:["default","max","high","low","none"], invalid:false},
     {provider:"openrouter", selected:"none", metadata:{reasoningEfforts:["high","low"]}, options:["default","none","high","low"], invalid:true},
@@ -78,8 +79,9 @@ try {
   assert.equal(await control.getAttribute("value"), fixture.selected, "metadata never auto-selects server default");
   assert.equal(await page.locator('button[type="submit"]').isDisabled(), fixture.invalid, "invalid stored choice requires explicit selection");
   if(fixture.invalid) assert.equal(await appSelectOption(listbox, fixture.selected).isDisabled(),true, JSON.stringify(fixture));
+  if(fixture.selected==="deepPlus") assert.equal((await appSelectOption(listbox, fixture.selected).innerText()).trim(), fixture.selected);
   }
-  console.log("Provider catalog effort selectors (6 cases): ok");
+  console.log("Provider catalog effort selectors: ok");
 } finally {
   if (browser) await browser.close();
   await new Promise((resolve) => server.close(resolve));

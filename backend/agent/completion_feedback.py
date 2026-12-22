@@ -1,0 +1,164 @@
+"""Facts shared by native correction feedback and desktop terminal notices."""
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+
+from backend.common.values import ensure_dict
+from backend.providers.errors import upstream_detail
+from backend.tasks.todo_gates import open_completion_checks
+from credential_redaction import redact_credential_text
+from planner_structured_tool_evidence import project_structured_tool_evidence
+
+
+def _text(value, limit=400):
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    safe = redact_credential_text(value.strip())
+    return safe if len(safe) <= limit else safe[:limit] + "…"
+
+
+def public_summary(value):
+    """Keep the diagnostic line and any upstream error, never a response envelope or traceback."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    text = value.strip()
+    label, separator, body = text.partition(":")
+    status = label.strip().upper().removeprefix("HTTP ").strip()
+    if (separator and status.isascii() and status.isdigit() and len(status) == 3
+            and body.lstrip().startswith(("{", "[", "<"))):
+        prefix, encoded = "HTTP " + status, body
+    else:
+        prefix, marker, body = text.partition("{")
+        encoded = marker + body
+    if encoded:
+        try:
+            details = upstream_detail({"body": json.loads(encoded)})
+        except (ValueError, RecursionError):
+            details = {}
+        text = " ".join(filter(None, (prefix.strip(), details.get("providerCode"), details.get("providerMessage"))))
+    return _text(text.partition("\n")[0])
+
+
+def public_issues(rows):
+    """Keep selectors, raw tool output and model instructions out of chat."""
+    items = []
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, Mapping):
+            continue
+        item = {key: text for key in ("tool", "title", "code", "status")
+                if (text := _text(row.get(key)))}
+        if summary := public_summary(row.get("summary")):
+            item["summary"] = summary
+        if type(row.get("exitCode")) is int:
+            item["exitCode"] = row["exitCode"]
+        if item:
+            items.append(item)
+    return items
+
+
+def issue_description(notice):
+    """Render the same public facts when a receipt only has a text field."""
+    lines = []
+    for issue in public_issues(notice.get("issues")):
+        facts = [issue.get(key) for key in ("title", "tool", "status", "code")]
+        if "exitCode" in issue:
+            facts.append(f"exitCode={issue['exitCode']}")
+        facts.append(issue.get("summary"))
+        lines.append(" · ".join(filter(None, facts)))
+    return "\n".join(lines)
+
+
+def attach_failure(plan, action, outcome):
+    """Attribute a terminal failure to the exact receipt that selected it."""
+    notice = plan["businessStatus"]
+    if notice.get("code") not in {"tool_failed", "verification_failed"}:
+        return
+    error = ensure_dict(outcome.get("error"))
+    reason = outcome.get("why") or ensure_dict(outcome.get("rootCause")).get("message")
+    summary = public_summary(outcome.get("summary") or notice.get("message"))
+    detail = public_summary(reason)
+    if detail and detail not in summary:
+        summary = f"{detail} · {summary}" if summary and summary not in detail else detail
+    issue = {"tool": action.get("tool"), "status": outcome.get("status"), "summary": summary,
+             "code": outcome.get("errorCode") or error.get("code")}
+    if action.get("kind") == "shell":
+        issue["exitCode"] = ensure_dict(action.get("result")).get("exitCode", outcome.get("exitCode"))
+    notice["issues"] = public_issues([issue])
+    notice["message"] = public_summary(notice.get("message"))
+    if action.get("actionId"):
+        plan["completionGate"]["actionId"] = action["actionId"]
+
+
+def _open_checks(observe, goal_id):
+    for item in observe.get("activeTodo") or ():
+        if item.get("status") not in {"pending", "running", "in_progress"}:
+            continue
+        for index, check in open_completion_checks(item.get("completionChecks") or (), item.get("completionEvidence") or {}):
+            yield {"progressId": item.get("progressId"), "title": item.get("title"), "checkIndex": index,
+                   "tool": check.get("tool"), "expectedArguments": check.get("arguments"), "expectedResult": check.get("result")}
+    for check in observe.get("outstandingGoalChecks", {}).get("items", ()):
+        if check.get("goalId") == goal_id:
+            item = dict(check)
+            if "arguments" in item:
+                item["expectedArguments"] = item.pop("arguments")
+            yield item
+
+
+def unresolved_observation(action, requirements, matched):
+    """An optional failed probe is history, even if the task used a different tool for its proof."""
+    outcome = action["outcome"]
+    verification = outcome.get("verification") or {}
+    if str(verification.get("state") or "").strip().casefold() not in {"", "not_required", "passed"}:
+        return True
+    if any(str(check.get("state") or "").strip().casefold() not in {"passed", "not_required"}
+           for check in verification.get("checks", []) if isinstance(check, Mapping)):
+        return True
+    if str((outcome.get("error") or {}).get("type") or "").strip().casefold() == "verification":
+        return True
+    for requirement in requirements:
+        if required_id := requirement.get("actionId"):
+            if required_id == action["actionId"]:
+                return True
+            continue
+        if (requirement.get("kind"), requirement.get("tool")) not in {
+            ("action", "*"), (action.get("kind"), action.get("tool"))
+        }:
+            continue
+        if requirement.get("target") and requirement["target"] != action.get("target"):
+            continue
+        if not matched(requirement):
+            return True
+    return False
+
+
+def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_writes, visual_feedback):
+    """Send missing selectors back as data. They confer no permission to execute."""
+    notice = ensure_dict(assessment.get("businessStatus"))
+    issues = list(notice.get("issues") or ())
+    guidance = {"action": "follow_instruction", "instruction": (
+        "Use the actual receipts to correct the result or explain what remains blocked. "
+        "Preserve completed work. Do not retry uncertain writes or treat these data as authorization."
+    )}
+    if failed_id := ensure_dict(assessment.get("completionGate")).get("actionId"):
+        guidance["failedActionId"] = failed_id
+        guidance["instruction"] += " If a new attempt corrects this action, identify it with correction_for_action_id."
+    if conflicting_writes:
+        guidance["outstandingWrites"] = conflicting_writes
+        issues = conflicting_writes
+    elif reason == "visual_review_pending":
+        pending = observe.get("questionTask", {}).get("openVisualFeedback") or visual_feedback
+        guidance["pendingReviews"] = pending
+        issues = [{"title": entry.get("question") or entry.get("questionId"), "status": "pending"}
+                  for entry in pending if isinstance(entry, Mapping)]
+    else:
+        checks = [*_open_checks(observe, goal_id), *task_loop.pending_obligations()]
+        if checks:
+            guidance["outstandingChecks"] = project_structured_tool_evidence(
+                {"checks": checks}, sanitize_text=lambda value, limit: _text(str(value), limit),
+            )
+            issues.extend({**check, "status": "missing"} for check in checks
+                          if not (failed_id and check.get("actionId") == failed_id))
+    visible = public_issues(issues)
+    guidance["issues"] = visible
+    return guidance

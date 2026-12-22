@@ -54,14 +54,14 @@ def test_prediction_model_save_validation_uses_the_active_provider_protocol(tmp_
     app = FastAPI()
     app.include_router(build_input_prediction_router(configuration, lambda _: None, None))
     with TestClient(app) as client:
-        rejected = client.post(VALIDATE, json={"provider": "deepseek", "model": "deepseek-chat"})
+        for model in ("deepseek-chat", "proxy/Team-Model", "deepseek-v4-flash"):
+            assert client.post(VALIDATE, json={"provider": "deepseek", "model": model}).json() == {"model": model}
+        rejected = client.post(VALIDATE, json={"provider": "deepseek", "model": "deepseek-auto"})
         assert rejected.status_code == 400
         detail = rejected.json()["detail"]
         assert detail["code"] == "prediction_model_incompatible"
-        assert "Responses" in detail["message"] and "deepseek-chat" in detail["message"]
+        assert "Responses" in detail["message"] and "deepseek-auto" in detail["message"]
         assert client.post(VALIDATE, json={"provider": "openai", "model": "gpt-4.1-mini"}).status_code == 409
-        assert client.post(VALIDATE, json={"provider": "deepseek", "model": "deepseek-auto"}).status_code == 400
-        assert client.post(VALIDATE, json={"provider": "deepseek", "model": "deepseek-v4-flash"}).json() == {"model": "deepseek-v4-flash"}
         assert client.post(VALIDATE, json={"provider": "deepseek", "model": ""}).json() == {"model": ""}
     assert configuration.config_path.read_bytes() == document
 
@@ -121,6 +121,16 @@ def test_chatgpt_prediction_uses_lowest_advertised_effort_or_suppresses(monkeypa
         assert main.thinking_level == "high"
 
 
+def test_prediction_only_selects_a_default_from_advertised_efforts():
+    config = ProviderApiConfig("custom", "fixture", "https://relay.example/v1", "opaque", "responses")
+    def choose(advertised, level=""):
+        return asyncio.run(prediction.prediction_reasoning_effort(config, lambda _: advertised, level))
+    assert choose(None) == ""
+    assert choose(None, "high") == "high"
+    assert choose([], "high") is None
+    assert choose(["high", "low"]) == "low"
+
+
 def test_private_prediction_routes_cancel_before_start_and_abort_upstream(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
@@ -164,6 +174,7 @@ def test_private_prediction_routes_cancel_before_start_and_abort_upstream(monkey
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
                 body = {
                     "request_id": str(uuid4()),
+                    "reasoning_effort": "none",
                     "recent_user_messages": [f"message {index}" for index in range(21)],
                     "assistant_tail": "Start of the public reply\n" + "x" * 2001 + "\nEnd of the public reply",
                 }

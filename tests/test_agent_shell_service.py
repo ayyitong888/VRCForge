@@ -451,6 +451,49 @@ def test_host_shell_blocks_deleting_parent_of_registered_project(tmp_path: Path)
     assert processes.spawn_calls == []
 
 
+def test_host_recursive_cleanup_reports_the_unresolved_path_to_the_agent(tmp_path: Path) -> None:
+    from backend.agent.tool_actions import record_shell_observation
+    from backend.context import assembly, observations
+
+    shell, approvals, processes, _ = service(tmp_path)
+    command = (
+        "$tmp = Join-Path $env:TEMP ('inspection_' + [guid]::NewGuid().ToString('N'))\n"
+        "New-Item -ItemType Directory -Path $tmp | Out-Null\n"
+        "try { Get-ChildItem $tmp } finally { "
+        "Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }"
+    )
+    try:
+        result = shell.execute({"command": command})
+    finally:
+        shell.shutdown()
+    assert result["errorCode"] == "shell_destructive_command_blocked"
+    assert not approvals.requests and not processes.spawn_calls
+    history = []
+    record_shell_observation(history, result, command=command, shell_cwd=str(tmp_path))
+    message = observations.native_result_observation(assembly.complete_model_information, None, history[-1])
+    receipt = message["toolReceipt"]
+    assert receipt["facts"]["target"] == "$tmp" and receipt["facts"]["executionStarted"] is False
+    assert receipt["decision"]["rule"] == "shell_removal_target_unresolved"
+    assert "$tmp" in receipt["decision"]["reason"]
+    assert "literal absolute path" in receipt["decision"]["next"]
+
+
+def test_host_recursive_cleanup_keeps_unknown_and_protected_paths_blocked(tmp_path: Path) -> None:
+    shell, _, _, _ = service(tmp_path)
+    child = tmp_path / "inspection"
+    child.mkdir()
+    try:
+        assert shell.classify(f"Remove-Item -LiteralPath '{child}' -Recurse")["risk"] == "low"
+        for prefix in ("", f"$dir = '{child}'; $dir = '.'; "):
+            result = shell.classify(prefix + "Remove-Item -LiteralPath $dir -Recurse")
+            assert result["risk"] == "reject" and result["decision"]["rule"] == "shell_removal_target_unresolved"
+        protected = shell.classify("Remove-Item -LiteralPath . -Recurse")
+        assert protected["decision"]["rule"] == "shell_protected_removal"
+        assert protected["facts"]["target"] == "."
+    finally:
+        shell.shutdown()
+
+
 @pytest.mark.parametrize(("command", "blocked_option", "safe_next"), [
     ("taskkill /F /IM Unity.exe", "taskkill", "Shell Process"),
     ("Stop-Process -Name Unity", "stop-process", "Shell Process"),

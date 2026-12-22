@@ -23,9 +23,8 @@ from backend.common.values import extract_json_block, McpResult
 from model_provider_adapters import normalize_provider_api_type, validate_provider_api_key
 from provider_endpoint_policy import custom_gemini_http_options, endpoint_for_protocol, normalize_provider_endpoint
 from provider_protocol_negotiation import (
-    DEEPSEEK_FLASH_MODELS,
-    effective_reasoning_effort,
-    DEEPSEEK_PRO_MODEL,
+    OPENAI_COMPATIBLE_EFFORTS,
+    normalize_reasoning_effort,
     ProviderProtocolCandidate,
 )
 from provider_protocol_runtime import execute_provider_protocol_negotiation
@@ -2300,15 +2299,8 @@ def request_deepseek_responses_plan_with_metadata(
 
 
 def _responses_reasoning_effort(settings: Settings) -> str:
-    provider = normalize_provider_name(settings.llm_provider)
-    level = normalize_reasoning_effort(settings.gemini_thinking_level)
-    if provider == "chatgpt":
-        return level
-    if provider != "deepseek":
-        return level if level in reasoning_effort_variants(provider, settings.llm_model, "responses") else ""
-    # The configuration boundary validates catalog support. Model-name tables
-    # here would silently discard newly advertised, explicitly chosen efforts.
-    return effective_reasoning_effort(provider, settings.llm_model, level)
+    # The catalog or the selected protocol validates the choice before dispatch.
+    return normalize_reasoning_effort(settings.gemini_thinking_level)
 
 
 def llm_system_instruction(settings: Settings) -> str:
@@ -2707,199 +2699,47 @@ def should_retry_without_streaming(exc: Exception, settings: Settings) -> bool:
     )
 
 
-# --- 1.3.3 Provider reasoning-effort controls -------------------------------
-# One model-aware Settings variant is mapped through the provider's native
-# transport. The value is carried by the existing
-# `Settings.gemini_thinking_level` field (legacy name, now shared by every
-# provider lane). Empty means provider default; unknown/custom lanes send
-# nothing.
-
-REASONING_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
-REASONING_THINKING_BUDGET_TOKENS = {
-    "minimal": 1024,
-    "low": 2048,
-    "medium": 8192,
-    "high": 16384,
-    "xhigh": 24576,
-    "max": 31999,
-}
-GEMINI_25_THINKING_BUDGET_TOKENS = {
-    "none": 0,
-    "minimal": 512,
-    "low": 1024,
-    "medium": 8192,
-    "high": 16384,
-    "xhigh": 24576,
-    "max": 24576,
-}
 ANTHROPIC_RESPONSE_BASE_MAX_TOKENS = 1400
-# OpenAI-compatible endpoints that accept the `reasoning_effort` parameter.
-# Ollama and custom endpoints stay parameter-free (spec: unknown/custom send
-# no reasoning parameter; unrecognized params can hard-fail those servers).
 # Model families that reject a fixed sampling temperature (o-series and GPT-5
 # reasoning models). Matched on the bare model id after any vendor prefix.
 _TEMPERATURE_REJECTING_MODEL_PATTERN = re.compile(r"^(o[0-9]|gpt-5)")
-_ANTHROPIC_ADAPTIVE_THINKING_MODEL_PATTERN = re.compile(
-    r"^claude-(?:"
-    r"opus-(?:4-(?:6|7|8)|[5-9])"
-    r"|sonnet-(?:4-6|[5-9])"
-    r"|fable-[5-9]"
-    r"|mythos(?:-[0-9]+|-preview)"
-    r")"
-)
-_ANTHROPIC_MANUAL_THINKING_MODEL_PATTERN = re.compile(
-    r"^claude-(?:(?:opus|sonnet|haiku)-4(?:-[0-5])?|3-7-sonnet)(?:[-.]|$)"
-)
-_ANTHROPIC_OUTPUT_EFFORT_MODEL_PATTERN = re.compile(
-    r"^claude-(?:"
-    r"opus-(?:4-(?:5|6|7|8)|[5-9])"
-    r"|sonnet-(?:4-6|[5-9])"
-    r"|fable-[5-9]"
-    r"|mythos(?:-[0-9]+|-preview)"
-    r")"
-)
-
-
-def normalize_reasoning_effort(value: Any) -> str:
-    """Normalize a recognized provider reasoning variant; empty means provider default."""
-
-    level = str(value or "").strip().lower()
-    return level if level in REASONING_EFFORT_LEVELS else ""
-
-
-def reasoning_thinking_budget(level: str) -> int | None:
-    """Token budget for a normalized level; None means "send nothing"."""
-
-    return REASONING_THINKING_BUDGET_TOKENS.get(normalize_reasoning_effort(level))
-
-
-def _no_reasoning_variants(_model_id: str) -> list[str]:
-    return []
-
-
-def _openai_reasoning_variants(model_id: str) -> list[str]:
-    if re.match(r"^o[0-9](?:[.-]|$)", model_id):
-        return ["low", "medium", "high"]
-    if not model_id.startswith("gpt-5"):
-        return []
-    version_match = re.match(r"^gpt-5[.-](\d+)(?:[.-]|$)", model_id)
-    version = int(version_match.group(1)) if version_match else None
-    if "-chat" in model_id or "pro" in model_id:
-        # VRCForge currently uses Chat Completions; GPT-5 Chat/Pro aliases do
-        # not expose the configurable reasoning transport used by this lane.
-        return []
-    if "codex" in model_id:
-        if version is not None and version >= 3:
-            return ["none", "low", "medium", "high", "xhigh"]
-        if version is not None and version >= 2:
-            return ["low", "medium", "high", "xhigh"]
-        return ["low", "medium", "high"]
-    if version is not None and version >= 6:
-        return ["none", "low", "medium", "high", "xhigh", "max"]
-    if version is not None and version >= 2:
-        return ["none", "low", "medium", "high", "xhigh"]
-    if version == 1:
-        return ["none", "low", "medium", "high"]
-    return ["minimal", "low", "medium", "high"]
-
-
-def _deepseek_reasoning_variants(model_id: str) -> list[str]:
-    if re.match(r"^deepseek-(?:chat|reasoner)(?:[-.]|$)", model_id):
-        return ["none", "high"]
-    if model_id in DEEPSEEK_FLASH_MODELS or model_id == DEEPSEEK_PRO_MODEL:
-        return ["none", "low", "high", "max"]
-    return []
-
-
-def _openrouter_reasoning_variants(model_id: str) -> list[str]:
-    if model_id in {"auto", "free"}:
-        return []
-    return ["none", "minimal", "low", "medium", "high", "xhigh"]
-
-
-def _anthropic_reasoning_variants(model_id: str) -> list[str]:
-    if anthropic_model_supports_adaptive_thinking(model_id):
-        if re.search(r"(?:opus-4[-.]?[7-9]|opus-[5-9]|sonnet-[5-9]|fable-[5-9]|mythos-[5-9])", model_id):
-            return ["low", "medium", "high", "xhigh", "max"]
-        return ["low", "medium", "high", "max"]
-    if anthropic_model_supports_output_effort(model_id):
-        return ["low", "medium", "high"]
-    if anthropic_model_supports_manual_thinking(model_id):
-        return ["minimal", "low", "medium", "high", "xhigh", "max"]
-    return []
-
-
-def _gemini_reasoning_variants(model_id: str) -> list[str]:
-    mode = gemini_model_thinking_mode(model_id)
-    if mode == "level":
-        return ["minimal", "low", "medium", "high"] if "flash" in model_id else ["low", "medium", "high"]
-    if mode == "budget":
-        return (["none"] if "flash" in model_id else []) + ["low", "medium", "high", "max"]
-    return []
-
-
-# One extension point for configured provider lanes. Each new lane requires a
-# resolver plus a request adapter; unknown/custom providers remain fail-closed.
-REASONING_PROVIDER_VARIANT_RESOLVERS: dict[str, Callable[[str], list[str]]] = {
-    "openai": _openai_reasoning_variants,
-    "deepseek": _deepseek_reasoning_variants,
-    "openrouter": _openrouter_reasoning_variants,
-    "anthropic": _anthropic_reasoning_variants,
-    "gemini": _gemini_reasoning_variants,
-    "vertexai": _gemini_reasoning_variants,
-    "ollama": _no_reasoning_variants,
-    "custom": _no_reasoning_variants,
-}
 
 
 def reasoning_effort_variants(provider: str, model: str, api_type: object = None) -> list[str]:
-    """Return VRCForge's model-aware, weakest-to-strongest reasoning variants."""
-
-    model_id = bare_provider_model_id(model)
-    if not model_id:
+    """Offer protocol choices only when the model catalog did not declare any."""
+    if not str(model or "").strip():
         return []
-    provider_id = normalize_provider_name(provider)
-    resolver = REASONING_PROVIDER_VARIANT_RESOLVERS.get(provider_id, _no_reasoning_variants)
-    return resolver(model_id)
+    provider = normalize_provider_name(provider)
+    _, protocol = normalize_provider_api_type(provider, model, api_type)
+    if protocol == "messages" and provider != "deepseek":
+        return ["none", "low", "medium", "high", "xhigh", "max"]
+    if protocol == "generate_content":
+        return ["none", "minimal", "low", "medium", "high"]
+    return list(OPENAI_COMPATIBLE_EFFORTS)
 
 
 def reasoning_variants_descriptor(provider: str, model: str, api_type: object = None) -> dict[str, Any]:
-    levels = reasoning_effort_variants(provider, model, api_type)
     provider_id = normalize_provider_name(provider)
-    model_id = bare_provider_model_id(model)
     _requested_api_type, resolved_api_type = normalize_provider_api_type(provider_id, model, api_type)
-    transport = {
-        "openai": "openai_chat_completions",
-        "deepseek": "deepseek_chat_completions",
-        "openrouter": "openrouter_chat_completions",
-        "anthropic": "anthropic_messages",
-        "gemini": "google_generate_content",
-        "vertexai": "vertex_generate_content",
-        "ollama": "ollama_chat_completions",
-        "custom": "custom_chat_completions",
-    }.get(provider_id, "unknown")
-    if provider_id == "deepseek" and resolved_api_type == "responses":
-        transport = "deepseek_responses"
-    elif provider_id == "deepseek" and resolved_api_type == "messages":
-        transport = "deepseek_messages"
-    request_mode = {
-        "openai": "reasoning_effort",
-        "deepseek": "thinking_toggle",
-        "openrouter": "reasoning.effort",
-        "gemini": f"thinking_{gemini_model_thinking_mode(model_id)}",
-        "vertexai": f"thinking_{gemini_model_thinking_mode(model_id)}",
-    }.get(provider_id, "")
-    if provider_id == "deepseek" and resolved_api_type == "responses":
-        request_mode = "reasoning.effort"
-    elif provider_id == "deepseek" and resolved_api_type == "messages":
+    levels = reasoning_effort_variants(provider_id, model, resolved_api_type)
+    transport = f"{provider_id}_{resolved_api_type}"
+    if resolved_api_type == "generate_content":
+        if provider_id == "gemini":
+            transport = "google_generate_content"
+        elif provider_id == "vertexai":
+            transport = "vertex_generate_content"
+        request_mode = "thinking_level"
+    elif resolved_api_type == "messages":
         request_mode = "output_config.effort"
-    if provider_id == "anthropic":
-        if anthropic_model_supports_adaptive_thinking(model_id):
-            request_mode = "adaptive_thinking_effort"
-        elif anthropic_model_supports_output_effort(model_id):
-            request_mode = "manual_thinking_effort"
-        elif anthropic_model_supports_manual_thinking(model_id):
-            request_mode = "manual_thinking_budget"
+    elif resolved_api_type == "responses" or provider_id == "openrouter":
+        request_mode = "reasoning.effort"
+    else:
+        request_mode = "reasoning_effort"
+    off_mode = request_mode
+    if resolved_api_type == "generate_content":
+        off_mode = "thinking_budget"
+    elif resolved_api_type == "messages" or (provider_id == "deepseek" and resolved_api_type == "chat_completions"):
+        off_mode = "thinking.type"
     return {
         "schema": "vrcforge.reasoning_variants.v1",
         "provider": provider_id,
@@ -2913,7 +2753,7 @@ def reasoning_variants_descriptor(provider: str, model: str, api_type: object = 
                 "key": level,
                 "level": level,
                 "displayKey": f"provider.reasoning_{level}",
-                "requestMode": request_mode,
+                "requestMode": off_mode if level == "none" else request_mode,
             }
             for level in levels
         ],
@@ -2927,37 +2767,6 @@ def model_rejects_fixed_temperature(model: str) -> bool:
     if "/" in normalized:
         normalized = normalized.rsplit("/", 1)[-1]
     return bool(_TEMPERATURE_REJECTING_MODEL_PATTERN.match(normalized))
-
-
-def bare_provider_model_id(model: str) -> str:
-    """Return a normalized model id without an optional provider/path prefix."""
-
-    return str(model or "").strip().lower().rsplit("/", 1)[-1]
-
-
-def anthropic_model_supports_adaptive_thinking(model: str) -> bool:
-    """Whether the Anthropic model should use adaptive thinking + output effort."""
-
-    return bool(_ANTHROPIC_ADAPTIVE_THINKING_MODEL_PATTERN.match(bare_provider_model_id(model)))
-
-
-def anthropic_model_supports_manual_thinking(model: str) -> bool:
-    return bool(_ANTHROPIC_MANUAL_THINKING_MODEL_PATTERN.match(bare_provider_model_id(model)))
-
-
-def anthropic_model_supports_output_effort(model: str) -> bool:
-    return bool(_ANTHROPIC_OUTPUT_EFFORT_MODEL_PATTERN.match(bare_provider_model_id(model)))
-
-
-def gemini_model_thinking_mode(model: str) -> str:
-    """Return the supported GenerateContent thinking control for a Gemini model."""
-
-    normalized = bare_provider_model_id(model)
-    if normalized.startswith("gemini-3"):
-        return "level"
-    if normalized.startswith("gemini-2.5"):
-        return "budget"
-    return ""
 
 
 def build_openai_compatible_request_payload(
@@ -2977,13 +2786,9 @@ def build_openai_compatible_request_payload(
             payload["tools"] = [dict(tool) for tool in native_tools]
     else:
         payload["response_format"] = {"type": "json_object"}
-    level = normalize_reasoning_effort(settings.gemini_thinking_level)
-    supported = reasoning_effort_variants(settings.llm_provider, settings.llm_model)
+    active_level = normalize_reasoning_effort(settings.gemini_thinking_level)
     provider = normalize_provider_name(settings.llm_provider)
-    active_level = level if provider in {"deepseek", "openrouter"} or level in supported else ""
-    if not model_rejects_fixed_temperature(settings.llm_model) and not (
-        normalize_provider_name(settings.llm_provider) == "deepseek" and active_level
-    ):
+    if not model_rejects_fixed_temperature(settings.llm_model) and not (provider == "deepseek" and active_level):
         payload["temperature"] = 0.1
     if native_messages:
         serialized_messages: list[dict[str, Any]] = []
@@ -3006,25 +2811,23 @@ def build_openai_compatible_request_payload(
             {"role": "system", "content": llm_system_instruction(settings)},
             {"role": "user", "content": user_content},
         ]
-    provider = normalize_provider_name(settings.llm_provider)
     output_limit = llm_max_output_tokens(settings)
     if output_limit is not None:
         token_field = "max_completion_tokens" if model_rejects_fixed_temperature(settings.llm_model) else "max_tokens"
         payload[token_field] = output_limit
-    if active_level and provider == "openai":
-        payload["reasoning_effort"] = active_level
-    elif active_level and provider == "deepseek":
+    if active_level and provider == "deepseek":
         payload["extra_body"] = {"thinking": {"type": "disabled" if active_level == "none" else "enabled"}}
-        # Legacy chat/reasoner expose an on/off switch without an effort field.
-        if not re.match(r"^deepseek-(?:chat|reasoner)(?:[-.]|$)", bare_provider_model_id(settings.llm_model)) and active_level != "none":
-            payload["reasoning_effort"] = effective_reasoning_effort(provider, settings.llm_model, active_level)
+        if active_level != "none":
+            payload["reasoning_effort"] = active_level
     elif active_level and provider == "openrouter":
         payload["extra_body"] = {"reasoning": {"effort": active_level}}
+    elif active_level:
+        payload["reasoning_effort"] = active_level
     return payload
 
 
 def build_anthropic_request_payload(settings: Settings, user_content: Any) -> dict[str, Any]:
-    """Messages payload with model-aware adaptive/manual thinking controls."""
+    """Send the requested Messages effort independently of the output token limit."""
 
     payload: dict[str, Any] = {
         "model": settings.llm_model or DEFAULT_ANTHROPIC_MODEL,
@@ -3032,72 +2835,33 @@ def build_anthropic_request_payload(settings: Settings, user_content: Any) -> di
         "system": llm_system_instruction(settings),
         "messages": [{"role": "user", "content": user_content}],
     }
-    if normalize_provider_name(settings.llm_provider) == "deepseek":
-        level = normalize_reasoning_effort(settings.gemini_thinking_level)
-        if level == "none":
-            payload["thinking"] = {"type": "disabled"}
-        elif level:
-            payload["thinking"] = {"type": "enabled"}
-            payload["output_config"] = {"effort": effective_reasoning_effort("deepseek", settings.llm_model, level)}
-        return payload
     level = normalize_reasoning_effort(settings.gemini_thinking_level)
-    if level and level not in reasoning_effort_variants("anthropic", payload["model"]):
-        # A catalog-validated effort can precede recognition of a new model family.
-        if settings.llm_provider == "anthropic" and level != "none":
-            payload["output_config"] = {"effort": level}
-        return payload
-    budget = reasoning_thinking_budget(level)
-    if budget is not None:
-        explicit_limit = llm_max_output_tokens(settings)
-        if explicit_limit is None:
-            payload["max_tokens"] = ANTHROPIC_RESPONSE_BASE_MAX_TOKENS + budget
-        if anthropic_model_supports_adaptive_thinking(payload["model"]):
-            if level in {"xhigh", "max"}:
-                payload["max_tokens"] = max(payload["max_tokens"], 65536)
-            payload["thinking"] = {"type": "adaptive"}
-            payload["output_config"] = {"effort": level}
-        else:
-            payload["thinking"] = {"type": "enabled", "budget_tokens": min(budget, max(1, payload["max_tokens"] - 1))}
-            if anthropic_model_supports_output_effort(payload["model"]):
-                payload["output_config"] = {"effort": level}
+    if level == "none":
+        payload["thinking"] = {"type": "disabled"}
+    elif level:
+        provider = normalize_provider_name(settings.llm_provider)
+        if provider == "deepseek":
+            payload["thinking"] = {"type": "enabled"}
+        payload["output_config"] = {"effort": level}
     return payload
 
 
 def build_gemini_generate_config(settings: Settings, types_module: Any) -> Any | None:
-    """GenerateContentConfig carrying the model-supported thinking control.
+    """GenerateContent uses a level for effort and a zero budget for explicit off."""
 
-    `types_module` is `google.genai.types`, injected so tests can pass a fake
-    module without the SDK installed.
-    """
-
+    config: dict[str, Any] = {}
     level = normalize_reasoning_effort(settings.gemini_thinking_level)
-    if level not in reasoning_effort_variants(settings.llm_provider, settings.llm_model):
-        level = ""
-    mode = gemini_model_thinking_mode(settings.llm_model)
-    thinking_config: Any | None = None
-    if mode == "level":
-        if level:
-            thinking_config = types_module.ThinkingConfig(thinking_level=level)
-    elif mode == "budget":
-        if level:
-            budget = GEMINI_25_THINKING_BUDGET_TOKENS[level]
-            if level == "max" and "pro" in bare_provider_model_id(settings.llm_model):
-                budget = 32768
-            thinking_config = types_module.ThinkingConfig(
-                thinking_budget=budget
-            )
+    if level == "none":
+        config["thinking_config"] = types_module.ThinkingConfig(thinking_budget=0)
+    elif level:
+        config["thinking_config"] = types_module.ThinkingConfig(thinking_level=level)
     output_limit = llm_max_output_tokens(settings)
     system_instruction = str(settings.llm_system_instruction or "").strip()
-    if thinking_config is None and output_limit is None and not system_instruction:
-        return None
-    config: dict[str, Any] = {}
-    if thinking_config is not None:
-        config["thinking_config"] = thinking_config
     if output_limit is not None:
         config["max_output_tokens"] = output_limit
     if system_instruction:
         config["system_instruction"] = system_instruction
-    return types_module.GenerateContentConfig(**config)
+    return types_module.GenerateContentConfig(**config) if config else None
 
 
 def _llm_sdk_retry_kwargs(settings: Settings) -> dict[str, int]:

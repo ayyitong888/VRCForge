@@ -67,13 +67,16 @@ const pendingShell = originalShellRun ? { ...originalShellRun.continuationEvent,
     { id: 'shell-final', sequence: 2, kind: 'assistant', payload: { status: 'planner_failed', phase: 'final_answer' } },
   ],
 };
-const importDisplay = projectRuntimeResponseForDisplay({
-  ...response, timeline: [], steps: [], plan: { nextStep: "tool_failed", businessStatus: {
-    code: "tool_failed", message: "Stopped at step 2 of 2 (vrc_refresh_asset_database)",
-    next: { action: "call_tool", tool: "vrcforge_get_unitypackage_import_status", arguments: { jobId: "old-job" } },
-  } },
-}, translate);
-assert.equal(importDisplay.terminalNotice.text, messages.chat.toolFailure.importReadback);
+for (const tool of ["vrcforge_get_unitypackage_import_status", "read_other_job"]) {
+  const nextDisplay = projectRuntimeResponseForDisplay({
+    ...response, timeline: [], steps: [], plan: { nextStep: "tool_failed", businessStatus: {
+      code: "tool_failed", message: "Stopped at step 2 of 2 (vrc_refresh_asset_database)",
+      next: { action: "call_tool", tool, arguments: { jobId: "old-job" } },
+    } },
+  }, translate);
+  assert.equal(nextDisplay.terminalNotice.text,
+    messages.chat.toolFailure.skill + "\n" + messages.chat.toolFailure.nextTool + " · " + tool);
+}
 const shellBefore = JSON.stringify(pendingShell);
 const shellDisplay = projectRuntimeResponseForDisplay(pendingShell, translate);
 const pendingReceipt = shellDisplay.timeline.find(event => event.kind === 'tool_result' && event.payload.tool === 'shell');
@@ -144,6 +147,65 @@ const pendingDispatchText = "The command was invoked; inspect its actual result 
 const linkedChatError = "409: {'code': 'chat_turn_source_unavailable', 'itemId': 'question-receipt'}";
 const fixtureTool = (id, tool, status, summary) => ({ id, kind: "tool_result", sequence: 0,
   timestamp: "2026-12-10T19:00:00Z", payload: { actionId: id, label: tool, tool, status, summary } });
+const legacyFailure = publicFailure({
+  ...response,
+  plan: { nextStep: "tool_failed", businessStatus: { code: "tool_failed", message: "Process exited unsuccessfully.",
+    next: { instruction: "private retry instruction", arguments: { key: "private argument" } } } },
+  timeline: [
+    fixtureTool("other", "other_tool", "failed", "Unrelated failure"),
+    { ...fixtureTool("run", "unity_shell", "unknown", "Process exited unsuccessfully."), sequence: 1 },
+    { ...fixtureTool("doctor", "vrcforge_doctor_report", "ok", "Core ready"), sequence: 2 },
+  ],
+  steps: [{ actionId: "run", tool: "unity_shell", status: "failed", result: { exitCode: 1, stderr: "private stderr" } }],
+});
+const acceptanceFailure = { ...response, timeline: [], steps: [], plan: { nextStep: "paused", businessStatus: {
+  code: "native_incomplete_reply_limit", blockerReason: "missing_acceptance_receipt", message: "private retry instruction",
+  issues: [{ status: "missing", title: "Check the running assembly", summary: "Read the loaded version" },
+    { status: "missing", title: "Inspect compiler errors" }],
+} } };
+const factRows = [
+  ["failed-legacy", legacyFailure, ["unity_shell", "Process exited unsuccessfully.", "退出码 1"]],
+  ["failed-typed", { ...legacyFailure, plan: { ...legacyFailure.plan, businessStatus: {
+    ...legacyFailure.plan.businessStatus, issues: [{ tool: "read_assets", status: "not_executed",
+      code: "folder_missing", summary: "HTTP 404 — Source folder is missing." }],
+  } } }, ["read_assets", messages.skillStatus.notExecuted, "folder_missing", "HTTP 404 — Source folder is missing."]],
+  ["missing-checks", acceptanceFailure, ["Check the running assembly", "Read the loaded version", "Inspect compiler errors"]],
+  ["paused-legacy-tool", { ...legacyFailure, timeline: legacyFailure.timeline.slice(1), plan: { nextStep: "paused", businessStatus: {
+    code: "native_incomplete_reply_limit", blockerReason: "tool_failed", message: "private retry instruction",
+  } } }, [messages.chat.runtimeTerminal.incompleteTool, "unity_shell", "Process exited unsuccessfully.", "退出码 1"]],
+  ["paused-tool", { ...acceptanceFailure, plan: { nextStep: "paused", businessStatus: {
+    code: "native_incomplete_reply_limit", blockerReason: "tool_failed", message: "private retry instruction",
+    issues: [{ tool: "unity_shell", status: "failed", exitCode: 7, summary: "退出码 7，缺少源文件" },
+      { tool: "read_version", status: "missing" }],
+  } } }, [messages.chat.runtimeTerminal.incompleteTool, "unity_shell", "退出码 7，缺少源文件",
+    "read_version · " + messages.chat.runtimeTerminal.missingCheck]],
+];
+for (const [, row] of factRows) {
+  const original = structuredClone(row);
+  const projected = projectRuntimeResponseForDisplay(row, translate);
+  assert.doesNotMatch(JSON.stringify(projected.plan.businessStatus), /private |other_tool|vrcforge_doctor_report|Unrelated failure/);
+  assert.deepEqual(row, original);
+}
+const unsafe = structuredClone(legacyFailure);
+unsafe.plan.businessStatus.message = unsafe.timeline[1].payload.summary = "HTTP 409 resource_busy The project is locked.";
+assert.match(projectRuntimeResponseForDisplay(unsafe, translate).terminalNotice.text, /HTTP 409 resource_busy The project is locked\./);
+unsafe.plan.businessStatus.message = unsafe.timeline[1].payload.summary = 'HTTP 500: {"trace":"private response"}';
+const legacyHttp = projectRuntimeResponseForDisplay(unsafe, translate).terminalNotice.text;
+assert.match(legacyHttp, /HTTP 500/);
+assert.doesNotMatch(legacyHttp, /private/);
+unsafe.plan.businessStatus.message = "Traceback (most recent call last):\nAuthorization: Bearer private-token";
+assert.equal(projectRuntimeResponseForDisplay(unsafe, translate).terminalNotice.text, messages.chat.toolFailure.skill,
+  "an unrelated receipt must not be used to explain an untrusted legacy message");
+const corrected = structuredClone(legacyFailure);
+corrected.timeline[2].payload.correctionForActionId = "run";
+assert.doesNotMatch(projectRuntimeResponseForDisplay(corrected, translate).terminalNotice.text, /unity_shell|other_tool/);
+const stepOnly = { ...legacyFailure, timeline: legacyFailure.timeline.slice(2), steps: [
+  { status: "failed", tool: "read_project", summary: legacyFailure.plan.businessStatus.message,
+    result: { errorCode: "invalid_root", arguments: { password: "private" } } },
+] };
+const oldStep = projectRuntimeResponseForDisplay(stepOnly, translate).terminalNotice.text;
+assert.match(oldStep, /read_project.*invalid_root/);
+assert.doesNotMatch(oldStep, /private/);
 const buildOwner = { source: "unity", tool: "vrcforge_build_test_avatar", chatId: "original-chat", turnId: "original-build-turn",
   startedAt: "2026-12-10T19:00:00Z" };
 const replayRows = process.env.VRCFORGE_G_PRESENTATION_REPLAY
@@ -168,6 +230,8 @@ import {ConversationCard, StreamingPhaseStatus} from './src/components/chat/conv
 import i18n,{initializeI18n,setLocale} from './src/i18n';
 import {conversationItemText} from './src/lib/conversation-utils';
 import {responseFromRuntimeTurnEvent} from './src/hooks/use-runtime-turn-continuation';
+import {chatTurnFields} from './src/lib/chat-timeline-presentation';
+import {SubAgentConversation} from './src/components/subagents/sub-agent-conversation';
 window.copied = [];
 const requests = ${JSON.stringify(isolatedStatuses)};
 for (const [id, raw] of requests) {
@@ -191,18 +255,46 @@ void initializeI18n().then(()=>setLocale('zh-CN')).then(()=>{
   ]) {
     createRoot(document.getElementById(id)).render(<ConversationCard item={{id,type:'agent',response}} developerOptionsEnabled={developerOptionsEnabled}/>);
   }
-  for (const [id, response] of [...${JSON.stringify(identifiedFailures)}, ...requests.map(([id], index) => [id, window.requests[index]])]) {
-    createRoot(document.getElementById(id)).render(<ConversationCard item={{id,type:'agent',response}}
+  const factRows = ${JSON.stringify(factRows)};
+  for (const [id, response] of [...${JSON.stringify(identifiedFailures)}, ...factRows, ...requests.map(([id], index) => [id, window.requests[index]])]) {
+    const fields = id === "failed-legacy" ? chatTurnFields(response)
+      : id === "failed-typed" ? { response: responseFromRuntimeTurnEvent({ ...response, continuationSource:"approval_finished" }) }
+      : { response };
+    createRoot(document.getElementById(id)).render(<ConversationCard item={{id,type:'agent',...fields}}
       onCopyItem={async (item)=>{window.copied.push(conversationItemText(item,i18n.t));return true;}}/>);
   }
+  const rawResult = { ...factRows.find(([id])=>id==="missing-checks")[1], clientTurnId:"child", sessionId:"child-session" };
+  const {code, message} = rawResult.plan.businessStatus;
+  const child = { id:"child", status:"paused", task:"Check the assembly", childSessionId:"child-session",
+    reason:code, errorCode:code, error:message, summary:message, result:{rawResult,summaryText:message,runtimeError:{message}} };
+  const childSection = document.createElement("section");
+  childSection.id = "child-acceptance";
+  document.body.appendChild(childSection);
+  const listOnly = { ...child, id:"child-list", result:undefined, events:[{event:"paused",data:{error:message}}] };
+  createRoot(childSection).render(<SubAgentConversation endpoint="" turns={[child,listOnly]} developerOptionsEnabled/>);
 });
 `},bundle:true,write:false,format:'iife',jsx:'automatic',platform:'browser'});
-const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<div id="card"></div><div id="partial"></div><div id="legacy"></div><div id="legacy-tool"></div><div id="native-tool"></div><div id="invalid-action"></div><div id="pending-shell"></div><div id="g-live-tool"></div><div id="g-pending-build"></div><div id="g-failed-history"></div>${[...identifiedFailures, ...isolatedStatuses].map(([id]) => `<section id="${id}"></section>`).join("")}<script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
+const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<div id="card"></div><div id="partial"></div><div id="legacy"></div><div id="legacy-tool"></div><div id="native-tool"></div><div id="invalid-action"></div><div id="pending-shell"></div><div id="g-live-tool"></div><div id="g-pending-build"></div><div id="g-failed-history"></div>${[...identifiedFailures, ...isolatedStatuses, ...factRows].map(([id]) => `<section id="${id}"></section>`).join("")}<script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
 let browser;
 try{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));browser=await chromium.launch({headless:true,channel:'msedge'});
  const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(`http://127.0.0.1:${server.address().port}`);
  await page.locator('#card [data-vrcforge-terminal-status]').waitFor();
+ for (const [id, , facts] of factRows) {
+   const section = page.locator("#" + id);
+   const text = await section.locator("[data-vrcforge-terminal-status]").innerText();
+   for (const fact of facts) assert.ok(text.includes(fact), id + " should render " + fact);
+   assert.doesNotMatch(text, /private |other_tool|vrcforge_doctor_report/);
+   if (id === "paused-tool") assert.equal(text.match(/退出码 7/g).length, 1);
+   if (id.startsWith("failed")) {
+     await section.getByRole("button", { name: messages.chat.copyMessage, exact: true }).click();
+     assert.equal(await page.evaluate(() => window.copied.at(-1)), originalFinal);
+   }
+ }
+ const child = page.locator("#child-acceptance");
+ await child.locator("[data-vrcforge-terminal-status]").getByText("Check the running assembly").waitFor();
+ for (const button of await child.locator("[data-subagent-technical-details]").all()) await button.click();
+ assert.doesNotMatch(await child.textContent(), /private retry instruction/);
  await page.locator('#pending-shell [data-vrcforge-terminal-status]').getByText(messages.chat.runtimeTerminal.shellResultInterruptedMessage).waitFor();
  const invalidActionText = await page.locator('#invalid-action').innerText();
  assert.ok(invalidActionText.includes(messages.chat.runtimeTerminal.previousResultsKept));
@@ -248,7 +340,7 @@ try{
  await liveTool.getByText(messages.chat.toolDirectoryActivity).waitFor();
  assert.doesNotMatch(await liveTool.innerText(), /load_internal_tool_block/);
  for (const [id, terminal] of [["g-pending-build", messages.chat.runtimeTerminal.operationAwaitingResult],
-   ["g-failed-history", messages.chat.toolFailure.conversationHistory]]) {
+   ["g-failed-history", "vrcforge_read_conversation"]]) {
    const card = page.locator(`#${id}`);
    await card.locator("[data-vrcforge-terminal-status]").getByText(terminal).waitFor({ timeout: 5000 });
    await card.locator("button:has([data-chat-turn-elapsed])").click();
@@ -266,12 +358,13 @@ try{
  assert.ok((await page.locator('#legacy').innerText()).includes(messages.chat.runError));
  assert.doesNotMatch(await page.locator('#legacy').innerText(),/stack trace sentinel/);
  await page.locator('#legacy-tool button[aria-expanded]').first().click();
- await page.locator('#legacy-tool').getByText(messages.chat.toolFailure.shell).waitFor();
+ await page.locator('#legacy-tool').getByText("HTTP 500", { exact: true }).waitFor();
  assert.doesNotMatch(await page.locator('#legacy-tool').textContent(), /raw tool failure sentinel/);
  await page.locator('#native-tool button:has([data-chat-turn-elapsed])').click();
  await page.locator('#native-tool [data-agent-tool-call-group] button').first().click();
  await page.locator('#native-tool [data-agent-tool-call-group] button[aria-expanded="false"]').click();
- await page.locator('#native-tool').getByText(messages.chat.toolFailure.skill).waitFor();
+ await page.locator('#native-tool').getByText("HTTP 500", { exact: true }).waitFor();
+ assert.doesNotMatch(await page.locator('#native-tool').innerText(), /raw tool failure sentinel/);
  const diagnostics = page.locator('#native-tool [data-chat-tool-diagnostics]');
  assert.equal(await diagnostics.getByText(toolError, { exact: true }).isVisible(), false);
  await diagnostics.locator('summary').click();

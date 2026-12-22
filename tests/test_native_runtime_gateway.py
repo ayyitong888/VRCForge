@@ -1387,7 +1387,14 @@ def test_native_incomplete_reply_cap_stays_explicitly_incomplete(tmp_path):
     for output in (result, event, project_response(result)):
         assert output["plan"]["businessStatus"] == {
             "code": "native_incomplete_reply_limit", "blockerReason": "missing_acceptance_receipt",
+            "issues": [{"title": "Finish the read", "status": "missing", "tool": "vrcforge_read_text_file"}],
         }
+    model.replies = iter([{"role": "assistant", "content": "The read was not confirmed."}])
+    run(gateway, tmp_path, message="Why did you pause?", clientTurnId="next-question")
+    notices = [m["content"] for m in model.requests[-1]["messages"]
+               if m["role"] == "system" and "turn_stopped" in str(m)]
+    assert any("native_incomplete_reply_limit" in text and "Finish the read" in text for text in notices)
+    assert all("model_turn_budget_exhausted" not in text for text in notices)
 
 
 

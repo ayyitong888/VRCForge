@@ -9,7 +9,7 @@ from typing import Any
 
 from agent_question_service import project_user_action_summary
 from backend.providers.errors import upstream_detail
-from backend.sessions.display_projection import timeline_preview_indices
+from backend.sessions.display_projection import project_business_failure, project_tool_summary, timeline_preview_indices
 from chat_resource_image import public_capture_previews
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES
 
@@ -361,6 +361,8 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
         ) if key in notice}
         if field == "businessStatus" and user_action_summary:
             result["plan"][field]["userActionSummary"] = user_action_summary
+        if field == "businessStatus":
+            project_business_failure(notice, result["plan"][field])
     pause = plan.get("pauseStatus")
     if (plan.get("nextStep") == "paused" and isinstance(pause, Mapping)
             and pause.get("reason") == "model_turn_budget_exhausted"
@@ -454,6 +456,8 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
                 }
                 if item["kind"] == "assistant" and isinstance(raw_payload.get("summary"), str):
                     item["payload"]["summary"] = raw_payload["summary"]
+                elif item["kind"] == "tool_result":
+                    project_tool_summary(raw_payload, item["payload"])
             if item["kind"] == "tool_result":
                 captures = public_capture_previews(raw.get("payload"))
                 if captures:

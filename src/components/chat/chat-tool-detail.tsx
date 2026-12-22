@@ -10,6 +10,7 @@ import { asOutfitInspectionResult, OutfitInspectionEvidence } from "../subagents
 import { asDirectoryResult, DirectoryToolResult } from "./directory-tool-result";
 import { ChatLinkTitlesContext } from "../../lib/chat-deep-link";
 import { formatPayload } from "../../lib/conversation-utils";
+import { legacyHttpStatus, toolOutcomeKey } from "../../lib/chat-terminal-issues";
 import { asRecord } from "../../lib/runtime-parsing";
 import { formatLocalMessageTime } from "../../lib/message-time";
 import { cn } from "../../lib/utils";
@@ -58,7 +59,7 @@ export function LoadedInvocationOutput({ invocation, locator, onOpenChatById }: 
 }) {
   return <ChatToolDetail key={JSON.stringify(locator)} locator={locator} status={invocation.status}>
     {step => <ToolInvocationOutput invocation={invocation} detail={step.result ?? step}
-      failureBody={<FailureReceipt step={step} summary={invocation.summary} />}
+      failureBody={failureReceipt(step, invocation.summary)}
       input={step.arguments ?? step.input ?? step.params ?? step.paramsSummary} onOpenChatById={onOpenChatById} />}
   </ChatToolDetail>;
 }
@@ -88,32 +89,22 @@ export function ChatToolDetail({ locator, status, children }: {
   return <>{children(result)}</>;
 }
 
-// Transport envelopes belong in diagnostics. Keep ordinary tool receipts visible.
-function isHttpDiagnostic(text: string) {
-  return /^\s*(?:HTTP\s+[45]\d{2}\b|[45]\d{2}:\s*[{[])/i.test(text);
-}
-
-function FailureReceipt({ step, summary }: { step: Record<string, unknown>; summary: string }) {
+function failureReceipt(step: Record<string, unknown>, summary: string) {
   const result = asRecord(step.result);
   const error = step.error ?? result?.error;
   const lines = [step.summary || summary, step.errorCode, result?.errorCode, step.what, result?.what,
     step.why, result?.why, error, asRecord(error)?.message, result?.message, step.result];
   if (!asAgentShellResult(step.result ?? step)) lines.push(step.stdout, step.stderr, result?.stdout, result?.stderr);
-  return <>{[...new Set(lines.filter((line): line is string => typeof line === "string" && !!line.trim() && !isHttpDiagnostic(line)))]
-    .map((line, index) => <p key={index} className="whitespace-pre-wrap break-words">{line}</p>)}</>;
+  const receipt = [...new Set(lines.filter((line): line is string => typeof line === "string" && !!line.trim())
+    .map(line => legacyHttpStatus(line, line === step.summary ? "summary" : "diagnostic") || line))];
+  return receipt.length ? receipt.map(line => <p key={line} className="whitespace-pre-wrap break-words">{line}</p>) : null;
 }
 
 export function outcomeLabel(invocation: TimelineInvocation): string {
   if (invocation.recoveredBy) return i18n.t("agent.timeline.recovered");
+  const outcome = toolOutcomeKey(invocation.status);
+  if (outcome) return i18n.t(outcome);
   switch (invocation.status.toLowerCase()) {
-    case "not_executed": return i18n.t("skillStatus.notExecuted");
-    case "denied": case "rejected": return i18n.t("agent.timeline.denied");
-    case "partial": return i18n.t("agent.timeline.partial");
-    case "unknown": return i18n.t("agent.timeline.unknown");
-    case "rollback_failed": return i18n.t("agent.timeline.rollbackFailed");
-    case "rolled_back": return i18n.t("agent.timeline.rolledBack");
-    case "failed": case "error": return i18n.t("skillStatus.failed");
-    case "blocked": return i18n.t("subagent.statusPaused");
     case "pending": return i18n.t("chat.runtimeTerminal.operationAwaitingResult");
     case "interrupted": return i18n.t("subagent.statusInterrupted");
     case "prepared": return i18n.t("chat.runtimePhase.preparing");
@@ -134,6 +125,7 @@ function InvocationDetailCard({ invocation, detail, failureBody }: {
   const succeeded = ["ok", "done", "empty", "truncated", "completed", "success", "succeeded", "applied", "executed"].includes(normalizedStatus);
   const shellOutput = danger ? asAgentShellResult(detail) : undefined;
   const detailValue = detail ?? invocation.summary;
+  const receipt = danger ? failureBody ?? failureReceipt({}, invocation.summary) : null;
   const internalControl = isToolDirectoryInvocation(invocation.label);
   const pendingResult = normalizedStatus === "pending" && invocation.kind === "tool";
   const titleInPlainLanguage = runtimeToolDisplayNameKey(invocation.label);
@@ -166,10 +158,9 @@ function InvocationDetailCard({ invocation, detail, failureBody }: {
           ? <div className="whitespace-pre-wrap break-words">{invocation.label}</div> : null}
         {danger ? (
           <>
-            {failureBody ?? (!isHttpDiagnostic(invocation.summary)
-              ? <p className="whitespace-pre-wrap break-words">{invocation.summary}</p> : null)}
+            {receipt}
             <ToolFailure kind={shellOutput || invocation.kind === "command" ? "shell" : invocation.kind === "file_edit" ? "write" : "skill"}
-              diagnostic={detailValue} tool={invocation.label} />
+              diagnostic={detailValue} hasReceipt={!!receipt} />
             {shellOutput?.stdout ? <OutputBlock label={i18n.t("shell.output")} value={shellOutput.stdout} /> : null}
             {shellOutput?.stderr ? <OutputBlock label={i18n.t("shell.errorOutput")} value={shellOutput.stderr} danger /> : null}
           </>
@@ -214,13 +205,16 @@ export function ToolDiagnostics({ value }: { value?: unknown }) {
   </details>;
 }
 
-export function ToolFailure({ kind, diagnostic, tool }: { kind: "shell" | "vision" | "skill" | "write"; diagnostic?: unknown; tool?: string }) {
+export function ToolFailure({ kind, diagnostic, hasReceipt, summary }: {
+  kind: "shell" | "vision" | "skill" | "write"; diagnostic?: unknown; hasReceipt?: boolean; summary?: string;
+}) {
   const record = diagnostic && typeof diagnostic === "object" ? diagnostic as { errorCode?: unknown; code?: unknown } : undefined;
   const code = record?.errorCode ?? record?.code;
-  const fallback = i18n.t(`chat.toolFailure.${tool === "vrcforge_read_conversation" ? "conversationHistory" : kind}`);
+  const fallback = hasReceipt ? "" : legacyHttpStatus(summary, "summary") || summary
+    || legacyHttpStatus(diagnostic) || i18n.t(`chat.toolFailure.${kind}`);
   const explanation = typeof code === "string" ? i18n.t(chatRunErrorKey(code), { defaultValue: fallback }) : fallback;
   return <>
-    <p className="my-2 whitespace-normal font-sans">{explanation}</p>
+    {explanation && <p className="my-2 whitespace-normal font-sans">{explanation}</p>}
     <UnityWriteOwnerDetails receipt={diagnostic} />
     <ToolDiagnostics value={diagnostic} />
   </>;

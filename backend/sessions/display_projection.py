@@ -6,7 +6,48 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from backend.agent.completion_feedback import public_issues, public_summary
+from background_goal_runtime import classify_runtime_step_failure
 from chat_resource_image import public_capture_previews
+from external_tool_result_contract import is_mcp_error_status
+
+
+def pick(value, keys):
+    return {key: value[key] for key in keys.split() if isinstance(value, dict) and key in value}
+
+
+def project_tool_summary(source: Mapping[str, Any], displayed: dict[str, Any]) -> None:
+    """Use original receipt facts before dropping raw fields from the displayed copy."""
+    if "summary" not in displayed:
+        return
+    if is_mcp_error_status(source.get("status")) or classify_runtime_step_failure(source) not in ("", "needs_user_action"):
+        displayed["summary"] = public_summary(source.get("summary"))
+
+
+def project_business_failure(source: Mapping[str, Any], displayed: dict[str, Any]) -> None:
+    if source.get("code") == "native_incomplete_reply_limit":
+        # Older receipts stored the private correction prompt here.
+        displayed.pop("message", None)
+    elif source.get("code") in ("tool_failed", "verification_failed") and "message" in displayed:
+        displayed["message"] = public_summary(source.get("message"))
+    if issues := public_issues(source.get("issues")):
+        displayed["issues"] = issues
+
+
+def history_business_status(notice: dict[str, Any]) -> dict[str, Any]:
+    summary = pick(notice, "code message questionId blockerReason")
+    project_business_failure(notice, summary)
+    if isinstance(notice.get("userActionSummary"), dict):
+        summary["userActionSummary"] = pick(notice["userActionSummary"], "completedWork userAction afterUserAction")
+    for key in ("next", "pollTarget"):
+        target = notice.get(key)
+        if isinstance(target, dict):
+            summary[key] = pick(target, "action tool instruction")
+            if isinstance(target.get("arguments"), dict):
+                summary[key]["arguments"] = pick(target["arguments"], "jobId resultRef messageId jsonPointer avatarPath")
+        elif isinstance(target, str):
+            summary[key] = target
+    return summary
 
 
 def timeline_preview_indices(timeline: list, limit: int, *, tail=False) -> list[int]:

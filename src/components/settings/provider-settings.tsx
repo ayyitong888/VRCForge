@@ -179,18 +179,9 @@ export function ProviderSetup({
   const requiresBaseUrl = PROVIDERS_REQUIRING_BASE_URL.includes(provider);
   const selectedModelInfo = models.find((item) => item.id === model);
   const catalogChoices = catalogReasoningOptions(selectedModelInfo);
-  const supportedReasoningVariants = catalogChoices !== undefined
-    ? catalogChoices.map((level) => ({
-      key: level,
-      level,
-      displayKey: `provider.reasoning_${level}`,
-      requestMode: selectedModelInfo?.thinkingTypes?.includes("adaptive")
-        ? "adaptive_thinking_effort"
-        : selectedModelInfo?.thinkingTypes?.includes("enabled")
-          ? "manual_thinking_effort"
-          : "",
-    }))
-    : reasoningVariants?.variants ?? [];
+  const supportedReasoningVariants = catalogChoices?.map((key) => ({
+    key, displayKey: `provider.reasoning_${key}`,
+  })) ?? reasoningVariants?.variants ?? [];
   const supportsReasoning = supportedReasoningVariants.length > 0;
   const hasUnsupportedReasoningVariant =
     (catalogChoices !== undefined || reasoningVariants !== null) && thinkingLevel !== "default" && !supportedReasoningVariants.some((variant) => variant.key === thinkingLevel);
@@ -375,7 +366,7 @@ export function ProviderSetup({
               options={[
                 { value: "default", label: i18n.t("provider.reasoning_default") },
                 ...(hasUnsupportedReasoningVariant ? [{ value: thinkingLevel, label: i18n.t("provider.reasoningUnsupported", { level: thinkingLevel }), disabled: true }] : []),
-                ...supportedReasoningVariants.map((variant) => ({ value: variant.key, label: i18n.t(variant.displayKey) })),
+                ...supportedReasoningVariants.map((variant) => ({ value: variant.key, label: i18n.t(variant.displayKey, { defaultValue: variant.key }) })),
               ]}
             />
             {hasUnsupportedReasoningVariant

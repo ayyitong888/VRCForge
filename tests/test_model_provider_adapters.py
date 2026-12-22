@@ -307,7 +307,7 @@ def test_initial_loader_preserves_legacy_provider_model_and_key(tmp_path: Path) 
     assert config.provider == "deepseek"
     assert config.model == "legacy-model"
     assert config.api_key == legacy_key
-    assert config.api_type == "chat_completions"
+    assert config.api_type == "auto"
 
 
 def test_internal_legacy_config_uses_provider_transport_instead_of_chat_default() -> None:
@@ -332,8 +332,11 @@ def test_internal_legacy_config_uses_provider_transport_instead_of_chat_default(
         ("deepseek", "deepseek-v4-pro", None, ("auto", "responses")),
         ("deepseek", "deepseek-v4-flash", "auto", ("auto", "responses")),
         ("deepseek", "deepseek-v4-pro", "auto", ("auto", "responses")),
-        ("deepseek", "DeepSeek-V4-Flash", "auto", ("auto", "chat_completions")),
-        ("deepseek", "future-model", "auto", ("auto", "chat_completions")),
+        ("deepseek", "DeepSeek-V4-Flash", "auto", ("auto", "responses")),
+        ("deepseek", "proxy/team-model", None, ("auto", "responses")),
+        ("deepseek", "proxy/team-model", "responses", ("responses", "responses")),
+        ("deepseek", "proxy/team-model", "messages", ("messages", "messages")),
+        ("deepseek", "proxy/team-model", "chat_completions", ("chat_completions", "chat_completions")),
         ("gemini", "gemini-test", None, ("generate_content", "generate_content")),
         ("vertexai", "vertex-test", None, ("generate_content", "generate_content")),
         ("anthropic", "claude-test", None, ("messages", "messages")),
@@ -352,8 +355,7 @@ def test_provider_api_type_preserves_legacy_and_resolves_auto(
 @pytest.mark.parametrize(
     ("provider", "model", "api_type"),
     [
-        ("deepseek", "future-model", "responses"),
-        ("deepseek", "DeepSeek-V4-Flash", "responses"),
+        ("deepseek", "proxy/team-model", "generate_content"),
         ("deepseek", "deepseek-auto", "chat_completions"),
         ("gemini", "gemini-test", "chat_completions"),
         ("anthropic", "claude-test", "generate_content"),
@@ -385,7 +387,8 @@ def test_deepseek_registry_descriptor_is_known_only_for_exact_models() -> None:
     assert pro["capabilitySource"] == "official_registry"
     assert unknown["capabilities"] == []
     assert unknown["capabilitySource"] == "unknown"
-    assert mixed_case["resolvedApiType"] == "chat_completions"
+    assert mixed_case["resolvedApiType"] == "responses"
+    assert mixed_case["supportedApiTypes"] == flash["supportedApiTypes"]
     assert mixed_case["capabilitySource"] == "unknown"
     assert flash["modelContextWindow"] == 1_000_000
     assert flash["maxOutputTokens"] == 384_000

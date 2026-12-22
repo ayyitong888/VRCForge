@@ -25,6 +25,8 @@ const fixtureSource = `
   function Fixture() {
     const [api, setApi] = useState(null);
     window.switchToApi = setApi;
+    const [metadata, setMetadata] = useState();
+    window.refreshCatalog = setMetadata;
     const [level, setLevel] = useState("");
     const [draft, setDraft] = useState("");
     const [settingsOpen, setSettingsOpen] = useState(false);
@@ -42,7 +44,7 @@ const fixtureSource = `
         }} {...(api ? composerProvider(location.origin, api, api, async () => {
           const updated = await fetch("/api/config").then(r => r.json());
           setApi(updated.apiConfig);
-        }) : {})} />}
+        }, metadata) : {})} />}
       <AppUpdatePopup prompt={updatePrompt} automaticCheckEnabled onAutomaticCheckEnabledChange={() => {}} onDismiss={() => setUpdatePrompt(null)} />
     </main>;
   }
@@ -196,6 +198,17 @@ try {
   await page.evaluate(config => window.switchToApi(config), { ...apiConfig, model: "fixture", thinking_level: "", reasoningEfforts: [] });
   await apiTrigger.waitFor({ timeout: 2500 });
   assert.equal(await apiTrigger.isDisabled(), true);
+  await page.evaluate(() => window.refreshCatalog({ id: "fixture", reasoningEfforts: ["low", "high"] }));
+  await apiTrigger.click({ timeout: 2500 });
+  assert.deepEqual(await menu.getByRole("menuitemradio").allTextContents(), ["Default", "Low", "High"]);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.refreshCatalog({ id: "other", reasoningEfforts: ["high"] }));
+  await wait(() => apiTrigger.isDisabled(), "a different model's catalog must not replace the saved choices");
+  await page.evaluate(config => {
+    window.switchToApi({ ...config, model: "fixture", thinking_level: "" });
+    window.refreshCatalog({ id: "fixture", reasoningEfforts: [] });
+  }, apiConfig);
+  assert.equal(await apiTrigger.isDisabled(), true, "an explicit empty catalog replaces the bootstrap options");
   console.log("ChatGPT OAuth composer reasoning: cached on return, preserved saved effort, isolated account catalogs and explicit activation");
 } finally {
   if (browser) await browser.close();

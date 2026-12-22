@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
 from model_provider_adapters import validate_provider_api_key
-from provider_protocol_negotiation import DEEPSEEK_FLASH_MODELS, DEEPSEEK_PRO_MODEL
+from provider_protocol_negotiation import DEEPSEEK_FLASH_MODELS, DEEPSEEK_PRO_MODEL, require_explicit_provider_model
 
 
 _OPENAI_RESOURCES_LOCK = threading.Lock()
@@ -649,7 +649,7 @@ class OpenAIResponsesAdapter(_ResponsesProtocolAdapter):
 
 
 class DeepSeekResponsesAdapter(_ResponsesProtocolAdapter):
-    """Responses adapter for the explicitly recognized official DeepSeek models."""
+    """DeepSeek Responses transport for the configured model or gateway alias."""
 
     _provider_label = "DeepSeek Responses"
     _native_require_encrypted_reasoning = False
@@ -660,8 +660,8 @@ class DeepSeekResponsesAdapter(_ResponsesProtocolAdapter):
                 for model in sorted(DEEPSEEK_FLASH_MODELS | {DEEPSEEK_PRO_MODEL})]
 
     def _validate_model(self, model: str) -> None:
-        if model not in DEEPSEEK_FLASH_MODELS and model != DEEPSEEK_PRO_MODEL:
-            raise RuntimeError("DeepSeek Responses requires an exact recognized official model ID.")
+        super()._validate_model(model)
+        require_explicit_provider_model("deepseek", model)
 
 def _value(item: Any, key: str) -> Any:
     return item.get(key) if isinstance(item, dict) else getattr(item, key, None)

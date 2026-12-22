@@ -1,9 +1,8 @@
 """Report missing technical readback without manufacturing successful actions."""
 
-from collections import Counter
 from collections.abc import Mapping
 
-from backend.agent import import_receipts
+from backend.agent import completion_feedback, import_receipts
 
 
 def unconfirmed_actions(actions, restored):
@@ -54,11 +53,13 @@ def attach_report(plan, reported):
                 plan[field] = {**plan[field], key: ids}
 
 
-def notice(reported):
-    counts = Counter(reported.values())
-    labels = {"import": "导入后资产读回", "exit": "Shell 进程退出",
-              "stop": "Shell 停止请求的执行结果", "control": "Shell 进程控制结果",
-              "shell": "Shell 操作结果", "write": "写入结果"}
-    lines = [f"- {label}未确认" + (f"（{counts[key]} 项）" if counts[key] > 1 else "")
-             for key, label in labels.items() if counts[key]]
-    return "以下操作未确认，不计入已验证结果。重试前请先核对实际状态。\n" + "\n".join(lines)
+def notice(reported, actions):
+    lines = ["以下操作未确认，不计入已验证结果。重试前请先核对实际状态。"]
+    for action in actions:
+        if action["actionId"] not in reported:
+            continue
+        outcome = action["outcome"]
+        issue = {"tool": action["tool"], "status": action["status"], "exitCode": outcome.get("exitCode"),
+                 "summary": outcome.get("why") or outcome.get("summary"), "code": outcome.get("errorCode")}
+        lines.append("- " + completion_feedback.issue_description({"issues": [issue]}))
+    return "\n".join(lines)

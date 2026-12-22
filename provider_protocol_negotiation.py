@@ -23,20 +23,26 @@ DEEPSEEK_CURRENT_FLASH_MODEL = "deepseek-flash"
 DEEPSEEK_FLASH_MODELS = frozenset({DEEPSEEK_FLASH_MODEL, DEEPSEEK_CURRENT_FLASH_MODEL})
 DEEPSEEK_PRO_MODEL = "deepseek-v4-pro"
 
+# Empty means provider default. "none" explicitly disables reasoning.
+OPENAI_COMPATIBLE_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
-def effective_reasoning_effort(provider: str, model: str, level: str) -> str:
-    """Canonicalize documented wire aliases only for the models that accept them."""
-    if provider == "deepseek" and model in DEEPSEEK_FLASH_MODELS | {DEEPSEEK_PRO_MODEL}:
-        if level == "minimal":
-            return "low"
-        if level in {"medium", "xhigh"}:
-            return "high"
-    return level
+
+class ProviderApiTypeError(ValueError):
+    """The chosen provider and model cannot use the requested protocol."""
+
+
+def normalize_reasoning_effort(value: Any) -> str:
+    """Keep gateway-specific identifiers intact for catalog validation and dispatch."""
+    level = value.strip() if isinstance(value, str) else ""
+    canonical = level.lower()
+    if canonical in {"off", "default"}:
+        return ""
+    return canonical if canonical in OPENAI_COMPATIBLE_EFFORTS or canonical == "ultra" else level
 
 
 def require_explicit_provider_model(provider: str, model: str) -> None:
     if provider.strip().lower() == "deepseek" and model.strip() == DEEPSEEK_AUTO_MODEL:
-        raise ValueError(
+        raise ProviderApiTypeError(
             "Select a DeepSeek model explicitly; automatic selection applies only to the communication protocol."
         )
 
@@ -76,33 +82,14 @@ def provider_protocol_candidates(
     if requested != "auto":
         return (ProviderProtocolCandidate(provider_id, model_id, requested),)
 
-    if provider_id == "deepseek":
-        if model_id in DEEPSEEK_FLASH_MODELS | {DEEPSEEK_PRO_MODEL}:
-            return (
-                ProviderProtocolCandidate(provider_id, model_id, "responses"),
-                ProviderProtocolCandidate(provider_id, model_id, "messages"),
-                ProviderProtocolCandidate(provider_id, model_id, "chat_completions"),
-            )
-        return (ProviderProtocolCandidate(provider_id, model_id, "chat_completions"),)
-    if provider_id == "openai":
-        return (
-            ProviderProtocolCandidate(provider_id, model_id, "responses"),
-            ProviderProtocolCandidate(provider_id, model_id, "chat_completions"),
-        )
-    if provider_id == "custom":
-        return tuple(
-            ProviderProtocolCandidate(provider_id, model_id, api_type)
-            for api_type in ("responses", "chat_completions", "messages", "generate_content")
-        )
-    if provider_id in {"gemini", "vertexai"}:
-        return (ProviderProtocolCandidate(provider_id, model_id, "generate_content"),)
-    if provider_id == "anthropic":
-        return (ProviderProtocolCandidate(provider_id, model_id, "messages"),)
-    return (ProviderProtocolCandidate(provider_id, model_id, "chat_completions"),)
+    return tuple(
+        ProviderProtocolCandidate(provider_id, model_id, api_type)
+        for api_type in supported_provider_api_types(provider_id, model_id)
+    )
 
 
 def supported_provider_api_types(provider: str, model: str) -> tuple[str, ...]:
-    """Return protocols a user may explicitly pin for this configuration."""
+    """Return the protocols available for pinning, in automatic negotiation order."""
 
     provider_id = str(provider).strip().lower()
     model_id = str(model).strip()
@@ -115,9 +102,7 @@ def supported_provider_api_types(provider: str, model: str) -> tuple[str, ...]:
     if provider_id == "deepseek":
         if model_id == DEEPSEEK_AUTO_MODEL:
             return ()
-        if model_id in DEEPSEEK_FLASH_MODELS | {DEEPSEEK_PRO_MODEL}:
-            return ("responses", "messages", "chat_completions")
-        return ("chat_completions",)
+        return ("responses", "messages", "chat_completions")
     if provider_id in {"gemini", "vertexai"}:
         return ("generate_content",)
     if provider_id == "anthropic":

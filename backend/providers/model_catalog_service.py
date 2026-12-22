@@ -16,6 +16,7 @@ from typing import Any, Callable
 from backend.providers.vertex_account import vertex_client, vertex_fingerprint
 from backend.providers.configuration_service import ProviderApiConfig
 from provider_endpoint_policy import endpoint_for_protocol
+from provider_protocol_negotiation import OPENAI_COMPATIBLE_EFFORTS, normalize_reasoning_effort
 from backend.providers.custom_model_catalog import (
     default_custom_anthropic_client,
     default_custom_google_client,
@@ -92,7 +93,7 @@ class ProviderModelCatalogService:
         with self._context_lock:
             if config.provider == "chatgpt":
                 # The account's OAuth model picker also refreshes this catalog.
-                for item in self._capacity_items(config, discover=False):
+                for item in self._catalog_items(config, discover=False):
                     if item.get("id") == config.model and (tokens := self._advertised_context_window(item)) is not None:
                         self._record_official_windows_locked(source, {config.model: tokens})
             return self._official_windows.get(source, {}).get(config.model)
@@ -171,10 +172,10 @@ class ProviderModelCatalogService:
                 )
             else:
                 models = self.fetch_openai_compatible_models(config)
-        if config.provider not in {"deepseek", "openrouter", "anthropic"}:
+        if config.provider == "deepseek":
             for item in models:
-                item.pop("reasoningEfforts", None)
-                item.pop("reasoningDisabledSupported", None)
+                if item.get("reasoningEfforts"):
+                    item["reasoningDisabledSupported"] = True
         advertised = {item["id"]: tokens for item in models
                       if (tokens := self._advertised_context_window(item)) is not None}
         with self._context_lock:
@@ -216,7 +217,7 @@ class ProviderModelCatalogService:
         """Use existing model metadata; an unknown ceiling must not be guessed."""
         descriptor = self.provider_config_descriptor(config)
         maximum = self.coerce_positive_int(descriptor.get("maxOutputTokens"))
-        models = self._capacity_items(config, discover=maximum is None)
+        models = self._catalog_items(config, discover=maximum is None)
         for item in models or []:
             if str(item.get("id") or "").strip() == config.model:
                 known = [self.coerce_positive_int(item.get(key)) for key in ("maxOutputTokens", "outputTokenLimit")]
@@ -226,7 +227,7 @@ class ProviderModelCatalogService:
                 break
         return maximum
 
-    def _capacity_items(self, config: ProviderApiConfig, *, discover: bool) -> list[dict[str, Any]]:
+    def _catalog_items(self, config: ProviderApiConfig, *, discover: bool) -> list[dict[str, Any]]:
         try:
             if config.provider == "chatgpt":
                 from chatgpt_integration.service import get_chatgpt_auth_service
@@ -279,14 +280,12 @@ class ProviderModelCatalogService:
             source += "#" + (config.api_type or "chat_completions")
         return (config.provider.strip().lower(), source, credential_fingerprint)
 
-    def supported_reasoning_efforts(self, config: ProviderApiConfig) -> list[str] | None:
-        """Return catalog effort support, or None when metadata is unavailable."""
-        if config.provider in {"anthropic", "deepseek", "openrouter"} and self._model_cache_key(config) not in self._model_cache:
-            self.fetch_provider_models(config)
-        return self.cached_reasoning_efforts(config)
-
     def cached_reasoning_efforts(self, config: ProviderApiConfig) -> list[str] | None:
-        models = self._model_cache.get(self._model_cache_key(config), [])
+        return self.supported_reasoning_efforts(config, discover=False)
+
+    def supported_reasoning_efforts(self, config: ProviderApiConfig, *, discover: bool = True) -> list[str] | None:
+        """A manual model can be used even when its service has no model directory."""
+        models = self._catalog_items(config, discover=discover and config.provider in {"anthropic", "deepseek", "openrouter"})
         for model in models:
             if model.get("id") == config.model and "reasoningEfforts" in model:
                 efforts = list(model["reasoningEfforts"])
@@ -465,31 +464,29 @@ class ProviderModelCatalogService:
             value = self.coerce_positive_int(self.read_model_attr(item, *candidates))
             if value is not None:
                 info[out_key] = value
-        # DeepSeek's ordered enum excludes the separately supported off toggle.
-        levels = self.read_model_attr(self.read_model_attr(item, "effort"), "supported_levels")
-        if isinstance(levels, list):
-            info["reasoningEfforts"] = self._effort_keys(levels)
-            info["reasoningDisabledSupported"] = True
+        levels = self.read_model_attr(item, "reasoningEfforts", "reasoning_efforts", "supported_reasoning_efforts")
+        if levels is None:
+            levels = self.read_model_attr(self.read_model_attr(item, "effort"), "supported_levels")
         reasoning = self.read_model_attr(item, "reasoning")
-        if reasoning is not None:
-            fields = dict(self._mapping_items(reasoning))
-            levels = fields.get("supported_efforts", [])
-            if levels is None:
-                # Explicit null accepts every gateway protocol effort; this is
-                # the protocol enum, not inferred model capability or a default.
-                levels = ["max", "xhigh", "high", "medium", "low", "minimal", "none"]
-            if isinstance(levels, list):
-                info["reasoningEfforts"] = [
-                    level for level in self._effort_keys(levels)
-                    if level != "none" or fields.get("mandatory") is not True
-                ]
+        fields = dict(self._mapping_items(reasoning)) if reasoning is not None else {}
+        if reasoning is False or fields.get("supported") is False:
+            levels = []
+        elif "supported_efforts" in fields:
+            levels = fields["supported_efforts"]
+            if levels is None:  # The gateway's explicit null accepts all efforts.
+                levels = list(reversed(OPENAI_COMPATIBLE_EFFORTS))
+        if isinstance(levels, list):
+            info["reasoningEfforts"] = [
+                level for level in self._effort_keys(levels)
+                if level != "none" or fields.get("mandatory") is not True
+            ]
         capabilities = self.read_model_attr(item, "capabilities")
         effort = self.read_model_attr(capabilities, "effort")
         if effort is not None:
             supported_efforts = sorted(
-                str(level).strip().lower()
+                key
                 for level, capability in self._mapping_items(effort)
-                if str(level).strip()
+                if (key := normalize_reasoning_effort(level))
                 and self.read_model_attr(capability, "supported") is True
             )
             if supported_efforts or self.read_model_attr(effort, "supported") is False:
@@ -509,7 +506,8 @@ class ProviderModelCatalogService:
 
     @staticmethod
     def _effort_keys(levels: list[Any]) -> list[str]:
-        return list(dict.fromkeys(level.strip().lower() for level in levels if isinstance(level, str) and level.strip()))
+        keys = (item.get("effort") if isinstance(item, dict) else item for item in levels)
+        return list(dict.fromkeys(filter(None, map(normalize_reasoning_effort, keys))))
 
     @staticmethod
     def _mapping_items(value: Any) -> list[tuple[str, Any]]:
@@ -518,7 +516,7 @@ class ProviderModelCatalogService:
         dump = getattr(value, "model_dump", None)
         if callable(dump):
             try:
-                dumped = dump(mode="python")
+                dumped = dump(mode="python", exclude_unset=True)
                 if isinstance(dumped, dict):
                     return [(str(key), item) for key, item in dumped.items()]
             except (TypeError, ValueError):

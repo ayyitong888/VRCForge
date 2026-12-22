@@ -3,6 +3,7 @@ import { subAgentReportedModel } from "./subagent-state";
 import type { SubAgentRole, SubAgentTask } from "./api/sub-agents";
 import { subAgentLifecycleItems } from "./chat-timeline-presentation";
 import { chatModelName } from "./chat-model-name";
+import { legacyHttpStatus } from "./chat-terminal-issues";
 
 const BUILT_IN_ROLES = new Set([
   "project_index_review",
@@ -152,14 +153,20 @@ export function subAgentModelDisplay(task: SubAgentTask, fallbackReportedModel?:
   };
 }
 
+export function hasIncompleteChildReport(task: Pick<SubAgentTask, "reason" | "errorCode">) {
+  return task.errorCode === "native_incomplete_reply_limit" || task.reason === "native_incomplete_reply_limit";
+}
+
 export function subAgentTaskIssueText(task: Pick<SubAgentTask, "status" | "errorCode" | "error" | "resultUnavailable" | "reason" | "summary" | "parentContinuationStatus">): string {
   if (task.resultUnavailable) return i18n.t("subagent.resultUnavailable");
   if (task.status === "cancelled") return i18n.t("subagent.errors.sub_agent_task_cancelled");
   if (task.status === "interrupted") return displaySubAgentStatus(task.status);
+  // Old child summaries mirror the runtime's private retry message. The full turn owns its public checks.
+  if (hasIncompleteChildReport(task)) return i18n.t("chat.runtimeTerminal.incompleteReplyLimit");
   if (task.errorCode === "sub_agent_task_timeout") return i18n.t("subagent.errors.sub_agent_task_timeout");
   const missingInput = task.error?.match(/^(?:RuntimeError: )?[a-z_]+ requires (params\.[a-zA-Z_]+)\.$/);
   const detail = missingInput ? i18n.t("subagent.errors.missingInput", { field: missingInput[1] })
-    : task.errorCode && task.errorCode !== "sub_agent_task_failed" && task.error?.split(/\r?\n| at VRCForge\./, 1)[0]?.trim();
+    : task.errorCode && task.errorCode !== "sub_agent_task_failed" && (legacyHttpStatus(task.error) || task.error?.split(/\r?\n| at VRCForge\./, 1)[0]?.trim());
   const pending = task.reason === "write_readback_pending";
   if (pending || task.status === "failed" || detail) {
     const issue = pending ? i18n.t("agent.timeline.writePending")

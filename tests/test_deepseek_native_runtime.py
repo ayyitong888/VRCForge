@@ -223,7 +223,7 @@ def test_deepseek_responses_dispatches_native_receipt_usage_and_callbacks(
         "stream_callback": stream_callback,
         "cancel_event": cancel_event,
         "stream_activity_callback": activity_callback,
-        "reasoning_effort": "high",
+        "reasoning_effort": "medium",
         "max_output_tokens": 8192,
     }]
     assert response.assistant_message["responses_output"] == responses_output

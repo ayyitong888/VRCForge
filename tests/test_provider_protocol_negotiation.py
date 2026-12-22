@@ -25,7 +25,7 @@ PROVIDER_PROTOCOL_CASES = [
     ("deepseek", "deepseek-v4-pro", ("responses", "messages", "chat_completions")),
     ("deepseek", "deepseek-v4-flash", ("responses", "messages", "chat_completions")),
     ("deepseek", "deepseek-flash", ("responses", "messages", "chat_completions")),
-    ("deepseek", "selected-other-model", ("chat_completions",)),
+    ("deepseek", "proxy/Team-Model", ("responses", "messages", "chat_completions")),
     ("custom", "selected-custom-model", ("responses", "chat_completions", "messages", "generate_content")),
     ("gemini", "selected-gemini-model", ("generate_content",)),
     ("vertexai", "selected-vertex-model", ("generate_content",)),

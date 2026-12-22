@@ -89,17 +89,17 @@ def _git_subcommand(args: list[str]) -> tuple[str, list[str]]:
 
 def _protected_path(
     raw: str, cwd: Path, roots: tuple[Path, ...], find_project: Callable[[Path], Path | None], *, tree: bool,
-) -> bool:
+) -> bool | None:
+    """None means the target cannot be resolved before the command runs."""
     raw = strip_quotes(raw)
     wildcard = bool(re.search(r"[*?]", raw))
     literal = re.split(r"[*?]", raw, maxsplit=1)[0].replace("\\", os.sep)
     if "$" in literal or "%" in literal:
-        # An expanded target is not an exact path for destructive tree actions.
-        return tree
+        return None
     try:
         path = (cwd / Path(literal or ".").expanduser()).resolve()
     except (OSError, RuntimeError, ValueError):
-        return tree
+        return None
     if path == Path(path.anchor) or any(is_path_within(root, path) for root in roots):
         return True
     names = {part.casefold() for part in path.parts}
@@ -280,9 +280,19 @@ def destructive_shell_denial(
                     elif source is not None and destination is not None and destination.is_dir():
                         paths[1] = str(destination / source.name)
                 write_paths.extend(paths)
-            elif any(_protected_path(path, cwd, roots, find_project, tree=tree) for path in paths):
-                return reject("shell_protected_removal", "This command would remove or move a protected project directory or file.",
-                              "Use the dedicated VRCForge tool for an exact asset.")
+            else:
+                unresolved = None
+                for path in paths:
+                    protected = _protected_path(path, cwd, roots, find_project, tree=tree)
+                    if protected:
+                        return reject("shell_protected_removal", f"The removal or move target {path!r} is protected.",
+                                      "Use the dedicated VRCForge tool for an exact asset.", path)
+                    if tree and protected is None:
+                        unresolved = path
+                if unresolved is not None:
+                    return reject("shell_removal_target_unresolved",
+                                  f"Shell cannot resolve the recursive removal or move target {unresolved!r} before execution.",
+                                  "Obtain the exact target first, then supply its literal absolute path for review.", unresolved)
         if head in _CONTENT and "-whatif" not in flags:
             paths = list(_option_paths(args, "-path", "-literalpath", "-filepath")) or list(_targets(args))[:1]
             if head in {"mkdir", "md", "new-item"} and (name := next(_option_paths(args, "-name"), "")):

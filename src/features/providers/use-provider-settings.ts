@@ -99,6 +99,13 @@ export function useProviderSettings({
   const providerTestGeneration = useRef(0);
   const modelLoadGeneration = useRef(0);
   const previousExplicitProtocol = useRef<{ provider: string; apiType: ProviderApiType } | null>(null);
+  const savedConnection = JSON.stringify([apiConfig?.provider, apiConfig?.base_url, apiConfig?.model,
+    apiConfig?.api_type, apiConfig?.apiType, apiConfig?.credentialFingerprint, apiConfig?.apiKeyPresent,
+    apiConfig?.configured, publicGatewayScope(apiConfig?.gateway)]);
+
+  useEffect(() => {
+    setApiThinkingLevel(apiConfig?.thinking_level || "default");
+  }, [savedConnection, apiConfig?.thinking_level]);
 
   useEffect(() => {
     if (!apiConfig) {
@@ -118,7 +125,6 @@ export function useProviderSettings({
     setApiType(apiConfig.api_type || apiConfig.apiType || "auto");
     setApiGateway(apiConfig.gateway ?? { mode: "default", headers: [] });
     previousExplicitProtocol.current = null;
-    setApiThinkingLevel(apiConfig.thinking_level || "default");
     setModelOptions([]);
     setModelOptionsScope(null);
     setModelsError("");
@@ -127,7 +133,7 @@ export function useProviderSettings({
     setProviderTestFingerprint("");
     setProviderTestCredentialFingerprint("");
     setProviderTestEndpoint("");
-  }, [apiConfig?.provider, apiConfig?.base_url, apiConfig?.model, apiConfig?.api_type, apiConfig?.apiType, apiConfig?.thinking_level, apiConfig?.credentialFingerprint, apiConfig?.apiKeyPresent, apiConfig?.configured, publicGatewayScope(apiConfig?.gateway)]);
+  }, [savedConnection]);
 
   useEffect(() => {
     // A probe belongs to one runtime endpoint. Reconnecting or switching the

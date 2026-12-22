@@ -1,5 +1,6 @@
 import { updateApiConfig } from "../../lib/api";
-import type { AppBootstrap, AgentMode, SubAgentRoute } from "../../lib/api";
+import type { AppBootstrap, AgentMode, ProviderModelInfo, SubAgentRoute } from "../../lib/api";
+import { catalogReasoningOptions } from "../../lib/provider-protocol-options";
 import type { ChatThread } from "../../lib/chat-types";
 import { normalizeSubAgentRoute, resolveAgentMode } from "../../lib/agent-mode";
 import { projectKey, shortPath } from "../../lib/project-path";
@@ -20,13 +21,15 @@ export function composerModes(chat: Pick<ChatThread, "agentMode" | "planMode" | 
 }
 
 export function composerProvider(endpoint: string, { provider, model }: ProviderSnapshot,
-  config: AppBootstrap["apiConfig"] | undefined, refresh: (endpoint: string) => Promise<void>) {
+  config: AppBootstrap["apiConfig"] | undefined, refresh: (endpoint: string) => Promise<void>,
+  currentModelInfo?: ProviderModelInfo) {
   return {
     model, mainProvider: provider, savedProviderBaseUrls: config?.savedProviderBaseUrls,
+    savedCustomApiType: config?.savedCustomApiType,
     subAgentRouteEndpoint: endpoint,
     providerReasoningEndpoint: provider === "chatgpt" ? endpoint : undefined,
     apiReasoning: provider !== "chatgpt" && config?.configured && model ? {
-      efforts: config.reasoningEfforts ?? [],
+      efforts: catalogReasoningOptions(currentModelInfo?.id === model ? currentModelInfo : undefined) ?? config.reasoningEfforts ?? [],
       disabled: Boolean(config.runtimeLocked),
       save: async (level: string) => {
         await updateApiConfig(endpoint, {

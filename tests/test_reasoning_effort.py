@@ -1,8 +1,7 @@
 """1.3.3 Provider reasoning-effort controls.
 
-Pure request-shape tests: per-provider parameter mapping, off/unknown sending
-nothing, Anthropic response-budget adjustment, Gemini thinking_config reuse,
-temperature exemption matrix, and dashboard config plumbing.
+Check protocol-specific effort fields, explicit off, provider defaults,
+sampling controls and dashboard configuration.
 """
 
 import json
@@ -38,8 +37,6 @@ from provider_test_integration_service import (
 )
 from vrchat_blendshape_agent import (
     ANTHROPIC_RESPONSE_BASE_MAX_TOKENS,
-    GEMINI_25_THINKING_BUDGET_TOKENS,
-    REASONING_THINKING_BUDGET_TOKENS,
     Settings,
     build_anthropic_request_payload,
     build_gemini_generate_config,
@@ -50,15 +47,10 @@ from vrchat_blendshape_agent import (
     normalize_provider_name,
     provider_display_name,
     provider_requires_api_key,
-    anthropic_model_supports_adaptive_thinking,
-    anthropic_model_supports_manual_thinking,
-    anthropic_model_supports_output_effort,
-    gemini_model_thinking_mode,
     model_rejects_fixed_temperature,
     normalize_reasoning_effort,
     reasoning_effort_variants,
     reasoning_variants_descriptor,
-    reasoning_thinking_budget,
     _responses_reasoning_effort,
     request_responses_plan_with_metadata,
 )
@@ -180,49 +172,22 @@ def test_normalize_reasoning_effort_matrix():
     assert normalize_reasoning_effort("ultra") == "ultra"
     assert normalize_reasoning_effort("") == ""
     assert normalize_reasoning_effort("off") == ""
-    assert normalize_reasoning_effort("weird") == ""
+    assert normalize_reasoning_effort(" deepPlus ") == "deepPlus"
     assert normalize_reasoning_effort(None) == ""
 
 
-def test_reasoning_thinking_budget_mapping():
-    assert reasoning_thinking_budget("") is None
-    assert reasoning_thinking_budget("off") is None
-    assert reasoning_thinking_budget("low") == 2048
-    assert reasoning_thinking_budget("medium") == 8192
-    assert reasoning_thinking_budget("high") == 16384
-    assert reasoning_thinking_budget("xhigh") == 24576
-    assert reasoning_thinking_budget("max") == 31999
-
-
-def test_reasoning_variants_are_provider_and_model_aware():
-    assert reasoning_effort_variants("openai", "gpt-4o") == []
-    assert reasoning_effort_variants("openai", "o3") == ["low", "medium", "high"]
-    assert reasoning_effort_variants("openai", "gpt-5.2-codex") == ["low", "medium", "high", "xhigh"]
-    assert reasoning_effort_variants("openai", "gpt-5.6-sol") == ["none", "low", "medium", "high", "xhigh", "max"]
-    assert reasoning_effort_variants("openai", "gpt-6.1-sol") == []  # OAuth uses advertised model metadata.
-    assert reasoning_effort_variants("openai", "gpt-5.4-pro") == []
-    assert reasoning_effort_variants("openai", "gpt-5.2-chat-latest") == []
-    assert reasoning_effort_variants("deepseek", "deepseek-reasoner") == ["none", "high"]
-    assert reasoning_effort_variants("deepseek", "deepseek-v4-flash", "responses") == [
-        "none", "low", "high", "max"
-    ]
-    assert reasoning_effort_variants("deepseek", "deepseek-v4-pro", "messages") == [
-        "none", "low", "high", "max"
-    ]
-    assert reasoning_effort_variants("deepseek", "deepseek-v4-flash", "chat_completions") == ["none", "low", "high", "max"]
-    assert reasoning_effort_variants("deepseek", "deepseek-v4-pro", "chat_completions") == ["none", "low", "high", "max"]
-    assert reasoning_effort_variants("deepseek", "unknown-model") == []
-    assert reasoning_effort_variants("openrouter", "openai/o3") == [
-        "none", "minimal", "low", "medium", "high", "xhigh"
-    ]
-    assert reasoning_effort_variants("anthropic", "claude-opus-4-6") == ["low", "medium", "high", "max"]
-    assert reasoning_effort_variants("anthropic", "claude-opus-4-8") == ["low", "medium", "high", "xhigh", "max"]
-    assert reasoning_effort_variants("anthropic", "claude-opus-4-5") == ["low", "medium", "high"]
-    assert reasoning_effort_variants("anthropic", "claude-3-5-sonnet") == []
-    assert reasoning_effort_variants("gemini", "gemini-2.5-flash") == ["none", "low", "medium", "high", "max"]
-    assert reasoning_effort_variants("gemini", "gemini-3-pro") == ["low", "medium", "high"]
-    assert reasoning_effort_variants("ollama", "qwen3") == []
-    assert reasoning_effort_variants("custom", "o3") == []
+@pytest.mark.parametrize(("provider", "protocol"), [
+    ("openai", "responses"), ("openai", "chat_completions"),
+    ("custom", "auto"), ("custom", "chat_completions"), ("custom", "messages"), ("custom", "generate_content"),
+    ("ollama", "chat_completions"), ("deepseek", "chat_completions"), ("openrouter", "chat_completions"),
+    ("anthropic", "messages"), ("gemini", "generate_content"), ("vertexai", "generate_content"),
+])
+def test_undeclared_effort_choices_depend_on_protocol_and_not_model_names(provider, protocol):
+    expected = reasoning_effort_variants(provider, "gateway/opaque", protocol)
+    assert "high" in expected and "default" not in expected
+    for model in ("gpt-4o", "gpt-5.4-pro", "o3", "gemini-future-alias", "claude-opus-4-5", "deepseek-chat"):
+        assert reasoning_effort_variants(provider, model, protocol) == expected
+    assert reasoning_effort_variants(provider, "", protocol) == []
 
 
 @pytest.mark.parametrize("level", ["none", "low", "high", "max"])
@@ -237,12 +202,17 @@ def test_current_flash_chat_honors_explicit_thinking_without_renaming(level):
         assert payload["reasoning_effort"] == level
 
 
-def test_reasoning_descriptor_has_default_separate_from_explicit_none():
-    descriptor = reasoning_variants_descriptor("deepseek", "deepseek-reasoner")
+@pytest.mark.parametrize("protocol, transport, effort_field, off_field", [
+    (None, "deepseek_responses", "reasoning.effort", "reasoning.effort"),
+    ("chat_completions", "deepseek_chat_completions", "reasoning_effort", "thinking.type"),
+])
+def test_reasoning_descriptor_has_default_separate_from_explicit_none(protocol, transport, effort_field, off_field):
+    descriptor = reasoning_variants_descriptor("deepseek", "deepseek-reasoner", protocol)
     assert descriptor["defaultKey"] == "default"
-    assert descriptor["transport"] == "deepseek_chat_completions"
-    assert [variant["key"] for variant in descriptor["variants"]] == ["none", "high"]
-    assert {variant["requestMode"] for variant in descriptor["variants"]} == {"thinking_toggle"}
+    assert descriptor["transport"] == transport
+    assert [variant["key"] for variant in descriptor["variants"]] == ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    assert {variant["requestMode"] for variant in descriptor["variants"] if variant["key"] != "none"} == {effort_field}
+    assert descriptor["variants"][0]["requestMode"] == off_field
     assert "default" not in [variant["key"] for variant in descriptor["variants"]]
 
 
@@ -251,7 +221,7 @@ def test_flash_responses_reasoning_descriptor_is_transport_specific():
     assert descriptor["transport"] == "deepseek_responses"
     assert descriptor["resolvedApiType"] == "responses"
     assert [variant["key"] for variant in descriptor["variants"]] == [
-        "none", "low", "high", "max"
+        "none", "minimal", "low", "medium", "high", "xhigh", "max"
     ]
 
 
@@ -268,7 +238,7 @@ def test_deepseek_payload_uses_thinking_switch_and_supported_effort():
         make_settings("deepseek", model="deepseek-reasoner", thinking_level="high"), "hello"
     )
     assert high["extra_body"] == {"thinking": {"type": "enabled"}}
-    assert "reasoning_effort" not in high
+    assert high["reasoning_effort"] == "high"
     assert "temperature" not in high
     none = build_openai_compatible_request_payload(
         make_settings("deepseek", model="deepseek-reasoner", thinking_level="none"), "hello"
@@ -302,11 +272,11 @@ def test_catalog_validated_efforts_reach_request_builders_without_static_refilte
     assert "output_config" not in build_anthropic_request_payload(configured, "hello")
 
 
-def test_openai_non_reasoning_model_does_not_receive_reasoning_effort():
+def test_openai_model_name_does_not_override_an_explicit_effort():
     payload = build_openai_compatible_request_payload(
-        make_settings("openai", model="gpt-4o", thinking_level="high"), "hello"
+        replace(make_settings("openai", "gpt-4o", "high"), llm_base_url=get_provider_defaults("openai")["base_url"]), "hello"
     )
-    assert "reasoning_effort" not in payload
+    assert payload["reasoning_effort"] == "high"
 
 
 def test_chatgpt_oauth_responses_effort_uses_the_selected_metadata_validated_level():
@@ -339,12 +309,61 @@ def test_openai_compatible_payload_off_sends_nothing():
     assert "reasoning_effort" not in payload
 
 
-def test_unknown_and_custom_providers_send_no_reasoning_parameter():
-    for provider in ("ollama", "custom"):
-        payload = build_openai_compatible_request_payload(
-            make_settings(provider, thinking_level="high"), "hello"
-        )
-        assert "reasoning_effort" not in payload, provider
+def test_ollama_accepts_explicit_effort_and_leaves_default_alone():
+    settings = make_settings("ollama", thinking_level="high")
+    assert build_openai_compatible_request_payload(settings, "hello")["reasoning_effort"] == "high"
+    settings.gemini_thinking_level = ""
+    assert "reasoning_effort" not in build_openai_compatible_request_payload(settings, "hello")
+
+
+@pytest.mark.parametrize("provider", ["openai", "custom"])
+@pytest.mark.parametrize("api_type", ["auto", "responses", "chat_completions"])
+def test_gateway_alias_effort_survives_settings_save_reload_and_request(tmp_path, provider, api_type):
+    from backend.application.subagents import resolve_model_route
+
+    owner = make_configuration_owner(tmp_path)
+    model, url = "relay/renamed-model", "https://relay.example/v1"
+    body = dict(provider=provider, model=model, base_url=url, api_type=api_type)
+    descriptor = TestClient(dashboard_server.app).post(
+        "/api/app/provider/reasoning-variants", json={"provider": provider, "model": model, "api_type": api_type},
+    ).json()
+    mode = "reasoning_effort" if api_type == "chat_completions" else "reasoning.effort"
+    assert {v["requestMode"] for v in descriptor["variants"] if v["key"] == "high"} == {mode}
+    owner.save_api_config(owner.resolve_api_request(ApiConfigRequest(**body, api_key="fixture", thinking_level="high")))
+    reloaded = make_configuration_owner(tmp_path)
+    snapshot = reloaded.serialize_api_config(include_secret=False)
+    assert snapshot["thinking_level"] == "high" and "high" in snapshot["reasoningEfforts"]
+    assert resolve_model_route(reloaded, provider, model, "high") == (provider, model, "high")
+    settings = replace(make_settings(provider, model, "high"), llm_base_url=url, llm_api_type=api_type)
+    assert _responses_reasoning_effort(settings) == "high"
+    payload = build_openai_compatible_request_payload(settings, "hello", native_messages=[{"role": "user", "content": "hello"}])
+    assert payload["reasoning_effort"] == "high" and payload["model"] == model
+    settings.gemini_thinking_level = ""
+    assert _responses_reasoning_effort(settings) == ""
+    assert "reasoning_effort" not in build_openai_compatible_request_payload(settings, "hello")
+
+
+@pytest.mark.parametrize("provider", ["openai", "custom"])
+def test_catalog_effort_keeps_its_wire_spelling_across_save_and_dispatch(tmp_path, provider):
+    from backend.application.subagents import resolve_model_route
+    from tests.test_provider_model_catalog_service import _service
+
+    config = ProviderApiConfig(provider, "fixture", "https://gateway.example/v1", "alias", "auto")
+    catalog = _service(response={"data": [{"id": "alias", "reasoning": {"supported_efforts": ["deepPlus", "low"]}}]})
+    catalog.fetch_provider_models(config)
+    owner = make_configuration_owner(tmp_path)
+    owner._policy = replace(owner._policy, catalog_reasoning_efforts=catalog.supported_reasoning_efforts,
+                            cached_reasoning_efforts=catalog.cached_reasoning_efforts)
+    owner.save_api_config(owner.resolve_api_request(replace(config, thinking_level="deepPlus")))
+    assert owner.serialize_api_config(False)["reasoningEfforts"] == ["deepPlus", "low"]
+    assert resolve_model_route(owner, provider, "alias", "deepPlus")[2] == "deepPlus"
+    saved = make_configuration_owner(tmp_path).current_api_config()
+    assert saved.thinking_level == "deepPlus"
+    settings = make_settings(provider, saved.model, saved.thinking_level)
+    assert _responses_reasoning_effort(settings) == "deepPlus"
+    assert build_openai_compatible_request_payload(settings, "hello")["reasoning_effort"] == "deepPlus"
+    with pytest.raises(ValueError, match="not supported"):
+        owner.resolve_api_request(replace(config, thinking_level="bogus"))
 
 
 def test_openai_compatible_payload_message_shape_preserved():
@@ -383,10 +402,10 @@ def test_temperature_omitted_for_reasoning_models_regardless_of_level():
 # --- Anthropic lane ----------------------------------------------------------
 
 
-def test_anthropic_payload_off_sends_no_thinking():
+def test_anthropic_payload_default_sends_no_thinking_or_effort():
     payload = build_anthropic_request_payload(make_settings("anthropic", model="claude-opus-4-6"), "hello")
     assert payload["max_tokens"] == ANTHROPIC_RESPONSE_BASE_MAX_TOKENS
-    assert "thinking" not in payload
+    assert "thinking" not in payload and "output_config" not in payload
 
 
 def test_deepseek_anthropic_payload_uses_official_thinking_effort_shape():
@@ -400,82 +419,23 @@ def test_deepseek_anthropic_payload_uses_official_thinking_effort_shape():
     assert payload["output_config"] == {"effort": "high"}
 
 
-@pytest.mark.parametrize(
-    ("requested", "sent"),
-    [
-        ("low", "low"),
-        ("medium", "high"),
-        ("high", "high"),
-        ("xhigh", "high"),
-        ("max", "max"),
-    ],
-)
-def test_deepseek_anthropic_payload_maps_product_effort_to_documented_values(
-    requested: str, sent: str
-):
-    configured = make_settings(
-        "deepseek", model="deepseek-v4-pro", thinking_level=requested
-    )
-    configured.llm_api_type = "messages"
-
-    payload = build_anthropic_request_payload(configured, "hello")
-
-    assert payload["output_config"] == {"effort": sent}
+@pytest.mark.parametrize(("provider", "model", "level"), [
+    ("anthropic", "claude-sonnet-4-5", "medium"),
+    ("anthropic", "claude-opus-4-6", "max"),
+    ("custom", "relay/renamed", "xhigh"),
+])
+def test_messages_effort_is_independent_of_model_name(provider, model, level):
+    settings = replace(make_settings(provider, model, level), llm_api_type="messages", llm_max_output_tokens=321)
+    payload = build_anthropic_request_payload(settings, "hello")
+    assert payload["model"] == model and payload["max_tokens"] == 321
+    assert payload["output_config"] == {"effort": level}
+    assert "thinking" not in payload
 
 
-def test_deepseek_anthropic_payload_uses_low_for_minimal_alias():
-    configured = make_settings(
-        "deepseek", model="deepseek-v4-pro", thinking_level="minimal"
-    )
-    configured.llm_api_type = "messages"
-
-    payload = build_anthropic_request_payload(configured, "hello")
-
-    assert payload["thinking"] == {"type": "enabled"}
-    assert payload["output_config"] == {"effort": "low"}
-
-
-def test_anthropic_adaptive_payload_raises_response_budget_per_level():
-    for level in ("low", "medium", "high", "max"):
-        budget = REASONING_THINKING_BUDGET_TOKENS[level]
-        payload = build_anthropic_request_payload(
-            make_settings("anthropic", model="claude-opus-4-6", thinking_level=level), "hello"
-        )
-        expected_max_tokens = ANTHROPIC_RESPONSE_BASE_MAX_TOKENS + budget
-        if level in {"xhigh", "max"}:
-            expected_max_tokens = max(expected_max_tokens, 65536)
-        assert payload["max_tokens"] == expected_max_tokens, level
-        assert payload["thinking"] == {"type": "adaptive"}, level
-        assert payload["output_config"] == {"effort": level}, level
-
-
-def test_anthropic_legacy_payload_uses_manual_budget_tokens():
-    payload = build_anthropic_request_payload(
-        make_settings("anthropic", model="claude-sonnet-4-5", thinking_level="medium"), "hello"
-    )
-    assert payload["thinking"] == {"type": "enabled", "budget_tokens": 8192}
-    assert "output_config" not in payload
-
-    opus = build_anthropic_request_payload(
-        make_settings("anthropic", model="claude-opus-4-5", thinking_level="medium"), "hello"
-    )
-    assert opus["thinking"] == {"type": "enabled", "budget_tokens": 8192}
-    assert opus["output_config"] == {"effort": "medium"}
-
-
-def test_anthropic_adaptive_model_detection_handles_prefixes_and_boundaries():
-    for model in ("claude-opus-4-6", "anthropic/claude-opus-4-8", "claude-sonnet-5", "claude-mythos-preview"):
-        assert anthropic_model_supports_adaptive_thinking(model), model
-    for model in ("claude-opus-4-5", "claude-sonnet-4-5", "custom-claude-opus-4-8"):
-        assert not anthropic_model_supports_adaptive_thinking(model), model
-
-
-def test_anthropic_manual_and_output_effort_model_detection_is_fail_closed():
-    assert anthropic_model_supports_manual_thinking("claude-sonnet-4-5")
-    assert anthropic_model_supports_manual_thinking("claude-3-7-sonnet-latest")
-    assert not anthropic_model_supports_manual_thinking("claude-3-5-sonnet")
-    assert anthropic_model_supports_output_effort("claude-opus-4-5")
-    assert not anthropic_model_supports_output_effort("claude-haiku-4-5")
+@pytest.mark.parametrize("provider", ["anthropic", "custom"])
+def test_messages_explicit_none_disables_thinking(provider):
+    payload = build_anthropic_request_payload(make_settings(provider, "relay/renamed", "none"), "hello")
+    assert payload["thinking"] == {"type": "disabled"} and "output_config" not in payload
 
 
 # --- Gemini / Vertex lane ----------------------------------------------------
@@ -502,43 +462,24 @@ def test_gemini_generate_config_off_returns_none():
     assert build_gemini_generate_config(make_settings("gemini"), _FAKE_GENAI_TYPES) is None
 
 
-def test_gemini_25_generate_config_maps_level_to_budget():
-    config = build_gemini_generate_config(
-        make_settings("gemini", model="gemini-2.5-flash", thinking_level="high"), _FAKE_GENAI_TYPES
-    )
-    assert config is not None
-    assert config.thinking_config.thinking_budget == GEMINI_25_THINKING_BUDGET_TOKENS["high"]
-    assert config.thinking_config.thinking_level is None
-
-
-def test_gemini_25_pro_max_uses_model_specific_budget_ceiling():
-    config = build_gemini_generate_config(
-        make_settings("gemini", model="gemini-2.5-pro", thinking_level="max"), _FAKE_GENAI_TYPES
-    )
-    assert config is not None
-    assert config.thinking_config.thinking_budget == 32768
-
-
-def test_gemini_3_generate_config_uses_level_instead_of_legacy_budget():
-    config = build_gemini_generate_config(
-        make_settings("vertexai", model="publishers/google/models/gemini-3.5-flash", thinking_level="medium"),
-        _FAKE_GENAI_TYPES,
-    )
-    assert config is not None
-    assert config.thinking_config.thinking_level == "medium"
+@pytest.mark.parametrize(("provider", "model", "level"), [
+    ("gemini", "gemini-2.5-flash", "high"),
+    ("gemini", "relay/renamed", "minimal"),
+    ("vertexai", "publishers/google/models/gemini-3.5-flash", "medium"),
+    ("vertexai", "partner-model", "high"),
+    ("custom", "gateway/alias", "low"),
+])
+def test_generate_content_effort_is_independent_of_model_name(provider, model, level):
+    settings = replace(make_settings(provider, model, level), llm_api_type="generate_content")
+    config = build_gemini_generate_config(settings, _FAKE_GENAI_TYPES)
+    assert config.thinking_config.thinking_level == level
     assert config.thinking_config.thinking_budget is None
 
 
-def test_gemini_unknown_model_sends_no_thinking_config():
-    assert build_gemini_generate_config(
-        make_settings("vertexai", model="partner-model", thinking_level="high"), _FAKE_GENAI_TYPES
-    ) is None
-
-
-def test_gemini_thinking_mode_detection():
-    assert gemini_model_thinking_mode("gemini-2.5-pro") == "budget"
-    assert gemini_model_thinking_mode("publishers/google/models/gemini-3.1-pro-preview") == "level"
-    assert gemini_model_thinking_mode("text-bison") == ""
+def test_generate_content_explicit_none_only_sets_zero_budget():
+    config = build_gemini_generate_config(make_settings("gemini", "relay/renamed", "none"), _FAKE_GENAI_TYPES)
+    assert config.thinking_config.thinking_budget == 0
+    assert config.thinking_config.thinking_level is None
 
 
 # --- settings plumbing -------------------------------------------------------
@@ -567,7 +508,7 @@ def test_normalize_api_config_request_normalizes_thinking_level(tmp_path: Path):
 
 def test_normalize_api_config_rejects_unsupported_variant_instead_of_clamping(tmp_path: Path):
     owner = make_configuration_owner(tmp_path)
-    request = ApiConfigRequest(provider="openai", api_key="k", model="gpt-4o", thinking_level="high")
+    request = ApiConfigRequest(provider="openai", api_key="k", model="gpt-4o", thinking_level="ultra")
     with pytest.raises(ValueError, match="not supported"):
         owner.normalize_api_request(request)
 
@@ -597,11 +538,10 @@ def test_resolve_anthropic_reasoning_uses_server_catalog_capabilities(tmp_path: 
         owner._policy,
         catalog_reasoning_efforts=lambda *_args: None,
     )
-    with pytest.raises(ValueError, match="not supported"):
-        owner.resolve_api_request(request)
+    assert owner.resolve_api_request(request).thinking_level == "medium"
 
 
-def test_chatgpt_oauth_config_reuses_openai_model_variant_validation(tmp_path: Path):
+def test_chatgpt_oauth_config_reuses_direct_responses_validation(tmp_path: Path):
     owner = make_configuration_owner(tmp_path)
     accepted = ApiConfigRequest(
         provider="chatgpt", api_key="account", model="gpt-5.6-sol",
@@ -610,7 +550,7 @@ def test_chatgpt_oauth_config_reuses_openai_model_variant_validation(tmp_path: P
     assert owner.normalize_api_request(accepted).thinking_level == "high"
     unsupported = ApiConfigRequest(
         provider="chatgpt", api_key="account", model="gpt-4o",
-        api_type="responses", thinking_level="high",
+        api_type="responses", thinking_level="ultra",
     )
     with pytest.raises(ValueError, match="not supported"):
         owner.normalize_api_request(unsupported)
@@ -624,7 +564,7 @@ def test_reasoning_variants_api_is_backend_owned_and_secret_free():
     assert response.status_code == 200
     payload = response.json()
     assert payload["defaultKey"] == "default"
-    assert [item["key"] for item in payload["variants"]] == ["low", "medium", "high"]
+    assert [item["key"] for item in payload["variants"]] == ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
     assert "api_key" not in payload
 
 
@@ -700,6 +640,7 @@ def test_provider_test_service_flash_responses_probe_without_chat(
 
 def test_provider_connection_test_reports_unsupported_variant_without_sending(tmp_path: Path):
     owner = make_configuration_owner(tmp_path)
+    owner._policy = replace(owner._policy, catalog_reasoning_efforts=lambda _config: [])
     probe = FakeProbe()
     service = make_provider_test_service(owner, probe)
     request = ProviderTestRequest(
@@ -741,9 +682,16 @@ def test_load_initial_dashboard_api_config_preserves_explicit_off(tmp_path: Path
     assert loaded.thinking_level == ""
 
 
-@pytest.mark.parametrize(("alias", "actual"), [("minimal", "low"), ("medium", "high"), ("xhigh", "high")])
-def test_deepseek_compatible_levels_match_across_request_protocols(alias, actual):
-    settings = make_settings("deepseek", "deepseek-flash", alias)
-    assert build_openai_compatible_request_payload(settings, "hello")["reasoning_effort"] == actual
-    assert _responses_reasoning_effort(settings) == actual
-    assert build_anthropic_request_payload(settings, "hello")["output_config"]["effort"] == actual
+@pytest.mark.parametrize("level", ["minimal", "low", "medium", "high", "xhigh", "max"])
+def test_deepseek_forwards_effort_unchanged_across_request_protocols(tmp_path, level):
+    config = ProviderApiConfig("deepseek", "fixture", "https://gateway.example/v1", "alias", "auto", thinking_level=level)
+    owner = make_configuration_owner(tmp_path)
+    owner.save_api_config(owner.resolve_api_request(config))
+    saved = make_configuration_owner(tmp_path).current_api_config()
+    assert saved.thinking_level == level
+    settings = make_settings("deepseek", saved.model, saved.thinking_level)
+    assert build_openai_compatible_request_payload(settings, "hello")["reasoning_effort"] == level
+    assert _responses_reasoning_effort(settings) == level
+    messages = build_anthropic_request_payload(settings, "hello")
+    assert messages["thinking"] == {"type": "enabled"}
+    assert messages["output_config"] == {"effort": level}

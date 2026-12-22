@@ -7,6 +7,7 @@ from provider_protocol_negotiation import (
     DEEPSEEK_FLASH_MODEL,
     DEEPSEEK_FLASH_MODELS,
     DEEPSEEK_PRO_MODEL,
+    ProviderApiTypeError,
     provider_protocol_candidates,
     supported_provider_api_types,
 )
@@ -22,7 +23,7 @@ _API_TYPE_ERROR = "The selected provider API type is not supported for this mode
 API_TYPES = frozenset({"auto", "chat_completions", "responses", "generate_content", "messages"})
 _LEGACY_API_TYPES = {
     "chatgpt": "responses",
-    "deepseek": "chat_completions",
+    "deepseek": "auto",
     "openai": "chat_completions",
     "openrouter": "chat_completions",
     "ollama": "chat_completions",
@@ -39,32 +40,18 @@ _FIXED_PROVIDER_TYPES = {
 }
 
 
-class ProviderApiTypeError(ValueError):
-    """A provider/model API transport selection is unsupported."""
-
-
 def legacy_provider_api_type(provider: str) -> str:
-    """Return the transport used by configurations created before MCP2."""
+    """Return the default when a saved configuration has no protocol selection."""
 
     return _LEGACY_API_TYPES.get(str(provider).strip().lower(), "chat_completions")
 
 
 def normalize_provider_api_type(provider: str, model: str, api_type: object) -> tuple[str, str]:
-    """Validate requested transport and return (requested, resolved).
-
-    A missing transport normally retains the provider's historical default.
-    The exact released DeepSeek Flash model is migrated to ``auto`` so older
-    saved accounts use its Responses API without requiring a manual resave.
-    """
+    """Validate the provider's protocol selection and return (requested, resolved)."""
 
     provider_id = str(provider).strip().lower()
-    # DeepSeek model identifiers are protocol values, not display labels.  Do
-    # not silently canonicalize a near-match onto a different transport.
     model_id = str(model).strip()
-    if api_type is None and provider_id == "deepseek" and model_id in DEEPSEEK_FLASH_MODELS | {DEEPSEEK_PRO_MODEL}:
-        requested = "auto"
-    else:
-        requested = legacy_provider_api_type(provider_id) if api_type is None else str(api_type).strip().lower()
+    requested = legacy_provider_api_type(provider_id) if api_type is None else str(api_type).strip().lower()
     if requested not in API_TYPES:
         raise ProviderApiTypeError(_API_TYPE_ERROR)
 

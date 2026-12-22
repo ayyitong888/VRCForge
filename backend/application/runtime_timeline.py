@@ -63,7 +63,7 @@ def read_tool_detail(
     ) and payload.get("summary")
     if bound is None and not embedded and not receipt:
         raise LookupError("Tool invocation was not found.")
-    step = detail_step(response, bound) if bound is not None else pick(payload, "actionId tool status summary")
+    step = detail_step(response, bound) if bound is not None else pick(display["payload"], "actionId tool status summary")
     fields = "arguments params paramsSummary input"
     if not pick(step, fields) and not pick(embedded, fields):
         call = paired_tool_calls(events).get(event_id, {})

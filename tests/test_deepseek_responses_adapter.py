@@ -96,11 +96,19 @@ def test_nonstream_message_sends_stateless_input_and_safe_payload() -> None:
     assert "safe-key" not in str(call)
 
 
-def test_current_flash_responses_reaches_transport_with_exact_model_id() -> None:
+@pytest.mark.parametrize("model", ["deepseek-flash", "proxy/Team-Model"])
+def test_deepseek_responses_reaches_transport_with_exact_model_id(model) -> None:
     adapter, holder = adapter_for({"output_text": '{"reply":"ok"}', "output": [], "usage": {}})
-    adapter.send_request(ProviderRuntimeRequest(model="deepseek-flash", prompt="hello", instructions="system"))
-    assert holder["client"].responses.calls[0]["model"] == "deepseek-flash"
-    assert "deepseek-flash" in {item["id"] for item in adapter.get_models()}
+    adapter.send_request(ProviderRuntimeRequest(model=model, prompt="hello", instructions="system"))
+    assert holder["client"].responses.calls[0]["model"] == model
+
+
+@pytest.mark.parametrize(("model", "error"), [("deepseek-auto", ValueError), (" ", RuntimeError)])
+def test_deepseek_responses_requires_a_concrete_model_before_creating_client(model, error) -> None:
+    adapter, holder = adapter_for({})
+    with pytest.raises(error, match="model"):
+        adapter.send_request(ProviderRuntimeRequest(model=model, prompt="hello", instructions="system"))
+    assert not holder
 
 
 def test_probe_modes_are_tool_free_and_structured_when_requested() -> None:
@@ -512,7 +520,7 @@ def test_custom_responses_transport_does_not_apply_deepseek_reasoning_policy() -
     configured.llm_provider = "custom"
     configured.llm_model = "step-3.5-flash"
 
-    assert _responses_reasoning_effort(configured) == ""
+    assert _responses_reasoning_effort(configured) == "low"
 
 
 def test_runtime_missing_api_type_migrates_flash_to_responses_without_chat(monkeypatch) -> None:
@@ -531,9 +539,10 @@ def test_runtime_missing_api_type_migrates_flash_to_responses_without_chat(monke
     assert response.text == '{"reply":"ok"}'
 
 
-def test_runtime_explicit_deepseek_model_falls_back_once_on_preoutput_protocol_error(monkeypatch) -> None:
+@pytest.mark.parametrize("model", ["deepseek-v4-pro", "proxy/Team-Model"])
+def test_runtime_explicit_deepseek_model_falls_back_once_on_preoutput_protocol_error(monkeypatch, model) -> None:
     configured = settings(api_type="auto")
-    configured.llm_model = "deepseek-v4-pro"
+    configured.llm_model = model
     calls: list[tuple[str, str]] = []
 
     def responses(candidate, *_args, **_kwargs):
@@ -553,8 +562,8 @@ def test_runtime_explicit_deepseek_model_falls_back_once_on_preoutput_protocol_e
 
     assert response.text == '{"reply":"pro"}'
     assert calls == [
-        ("deepseek-v4-pro", "responses"),
-        ("deepseek-v4-pro", "messages"),
+        (model, "responses"),
+        (model, "messages"),
     ]
 
 
@@ -583,21 +592,8 @@ def test_deepseek_responses_adapter_accepts_both_ga_v4_models() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    ("requested", "sent"),
-    [
-        ("none", "none"),
-        ("minimal", "minimal"),
-        ("low", "low"),
-        ("medium", "high"),
-        ("high", "high"),
-        ("xhigh", "high"),
-        ("max", "max"),
-    ],
-)
-def test_deepseek_responses_production_keeps_validated_canonical_effort_values(
-    requested: str, sent: str
-) -> None:
+@pytest.mark.parametrize("requested", ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"])
+def test_deepseek_responses_preserves_the_selected_effort(requested: str) -> None:
     observed: dict[str, FakeClient] = {}
 
     def factory(**_kwargs):
@@ -617,8 +613,8 @@ def test_deepseek_responses_production_keeps_validated_canonical_effort_values(
     )
 
     payload = observed["client"].responses.calls[0]
-    if sent:
-        assert payload["reasoning"] == {"effort": sent}
+    if requested:
+        assert payload["reasoning"] == {"effort": requested}
     else:
         assert "reasoning" not in payload
 
@@ -779,12 +775,12 @@ def test_deepseek_v4_chat_none_only_disables_thinking() -> None:
     assert payload["extra_body"] == {"thinking": {"type": "disabled"}}
 
 
-def test_legacy_deepseek_chat_payload_keeps_existing_thinking_policy() -> None:
+def test_deepseek_alias_does_not_discard_the_selected_effort() -> None:
     configured = settings(api_type="chat_completions")
     configured.llm_model = "deepseek-chat"
     configured.gemini_thinking_level = "high"
     payload = build_openai_compatible_request_payload(configured, "p")
-    assert "reasoning_effort" not in payload
+    assert payload["reasoning_effort"] == "high"
     assert payload["extra_body"] == {"thinking": {"type": "enabled"}}
 
 

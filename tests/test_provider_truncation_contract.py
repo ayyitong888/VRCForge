@@ -23,7 +23,7 @@ def test_response_truncation_defaults_to_empty():
     assert LlmPlanResponse("", {}).truncation == {}
 
 
-def test_anthropic_explicit_output_cap_keeps_thinking_with_valid_budget():
+def test_anthropic_explicit_output_cap_keeps_selected_effort():
     config = settings()
     config.llm_provider = "anthropic"
     config.llm_model = "claude-sonnet-4-5"
@@ -31,7 +31,7 @@ def test_anthropic_explicit_output_cap_keeps_thinking_with_valid_budget():
     config.llm_system_instruction = ""
     payload = build_anthropic_request_payload(config, "hello")
     assert payload["max_tokens"] == 80
-    assert payload["thinking"] == {"type": "enabled", "budget_tokens": 79}
+    assert payload["output_config"] == {"effort": "medium"}
 
 
 def test_gemini_max_tokens_retains_typed_complete_function_call_and_signature():
