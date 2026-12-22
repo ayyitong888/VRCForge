@@ -252,6 +252,32 @@ def test_mixed_blendshape_task_ranks_writers_by_topic_relevance(query):
     assert "unity_apply_blendshapes" in match["toolNames"]
     assert "unity_scan_blendshapes" in match["toolNames"]
 
+    external = composition.AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])
+    match = search_external_tools(query, external, {})["matches"][0]
+    assert "vrcforge_apply_blendshapes" in match["loadCall"]["arguments"]["toolNames"]
+
+
+@pytest.mark.parametrize("operation, expected", [
+    ("set material texture", "set_material_texture"),
+    ("set play mode", "set_play_mode"),
+    ("create wardrobe", "create_wardrobe"),
+])
+def test_approval_wording_keeps_the_requested_operation_in_both_catalogs(operation, expected):
+    query = f"{operation} preview submit approval request"
+    catalog = composition.create_runtime_planner_catalog().read("execution", project_context_active=True)
+    internal = search_tool_leaves(query, catalog.visible_tools, {})["matches"][0]
+    assert f"unity_{expected}" in internal["loadCall"]["tools"]
+
+    tools = composition.AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])
+    external = search_external_tools(query, tools, {})["matches"][0]
+    assert f"vrcforge_{expected}" in external["loadCall"]["arguments"]["toolNames"]
+
+
+def test_search_can_still_find_an_explicit_parameter_compression_request():
+    catalog = composition.create_runtime_planner_catalog().read("execution", project_context_active=True)
+    result = search_tool_leaves("request VRCFury parameter compressor apply", catalog.visible_tools, {})
+    assert "unity_optimization_vrcfury_parameter_compressor_apply_request" in result["matches"][0]["toolNames"]
+
 
 def test_temporary_is_context_only_and_unknown_change_falls_back():
     inspected = search_tool_leaves(

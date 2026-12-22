@@ -101,7 +101,8 @@ def _target_terms(runtime_name):
 def _search_relevance(records, tokens, query):
     """Use exact query terms and expand incomplete topic terms in this catalog."""
     action_terms = tokens & (_WRITE_INTENT | _READ_INTENT)
-    topic_terms = tokens - action_terms - _QUERY_FILLER_WORDS
+    content_tokens = tokens - action_terms
+    topic_terms = content_tokens - _QUERY_FILLER_WORDS
     if not topic_terms:
         topic_terms = tokens
 
@@ -129,14 +130,26 @@ def _search_relevance(records, tokens, query):
     }
     terms_by_keyword = {term: prefixes.get(term, {term}) for term in topic_terms if frequencies.get(term) or term in prefixes}
     count = len(records)
-    weights = {
-        term: min(2.5, 1.0 + math.log((count + 1) / (max(frequencies[word] for word in words) + 1)))
+    idf = {
+        term: 1.0 + math.log((count + 1) / (max(frequencies[word] for word in words) + 1))
         for term, words in terms_by_keyword.items()
     }
+    weights = {term: min(2.5, weight) for term, weight in idf.items()}
     read_requested = bool(tokens & _READ_INTENT)
     ranked = {}
+    writer_matches = {}
     for tool in records:
         name, description, schema, block = documents[tool.name]
+        if tool.write:
+            schema_hits = len(content_tokens & schema) + sum(bool(words & schema) for words in prefixes.values())
+            if schema_hits or content_tokens & name or any(words & name for words in prefixes.values()):
+                # A writer must match its name or inputs. Rank remaining candidates
+                # by catalog rarity, counting each term once per matching field.
+                score = sum(
+                    idf[term] for term, words in terms_by_keyword.items()
+                    for field in (name, description, schema) if words & field
+                )
+                writer_matches[tool.name] = (round(score, 6), schema_hits)
         subject_words = name | description | schema
         topic_score = 0.0
         coverage = 0
@@ -186,7 +199,7 @@ def _search_relevance(records, tokens, query):
             round(topic_score, 6), coverage,
             round(name_score, 6), round(action_score, 6),
         )
-    return ranked, prefixes
+    return ranked, prefixes, writer_matches
 
 
 def _is_write_intent(tokens):
@@ -258,15 +271,7 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
         search_records = [tool for tool in records if not tool.write]
     else:
         search_records = records
-    relevance, prefixes = _search_relevance(search_records, tokens, topic_query)
-    content_tokens = tokens - _WRITE_INTENT - _READ_INTENT
-    scores = {}
-    for tool in records:
-        name_terms = _terms(tool.name + " " + tool.runtime_name)
-        schema_terms = _schema_terms(tool.input_schema)
-        name_hits = len(tokens & name_terms) + sum(bool(words & name_terms) for words in prefixes.values())
-        schema_hits = len(content_tokens & schema_terms) + sum(bool(words & schema_terms) for words in prefixes.values())
-        scores[tool.name] = (name_hits, schema_hits)
+    relevance, prefixes, writer_matches = _search_relevance(search_records, tokens, topic_query)
     exact_leaf = query.strip().casefold()
     leaf_matches = [t for t in records if t.block.casefold() == exact_leaf]
     exact_tool_matches = [
@@ -286,28 +291,14 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
         # A task-shaped query can omit an imperative (for example, a compact
         # request naming a controller and speed). Prefer a write-capable tool
         # only when the visible schema exposes multiple matching task fields.
-        write_capability = any(
-            tool.write and scores[tool.name][1] >= 2
-            for tool in records
-        )
+        write_capability = any(schema_hits >= 2 for _, schema_hits in writer_matches.values())
         write_intent = write_capability and ("preview" in tokens or numeric_change)
     if write_intent and not direct_matches:
-        candidates = [
-            tool for tool in records
-            if tool.write and (
-                scores[tool.name][1] > 0
-                or bool(content_tokens & _terms(tool.name + " " + tool.runtime_name))
-                or (prefixes and relevance[tool.name][2] > 0)
-            )
-        ]
+        candidates = [tool for tool in records if tool.write and tool.name in writer_matches]
         if candidates:
             selected = max(
                 candidates,
-                key=lambda tool: (
-                    relevance[tool.name],
-                    scores[tool.name][1] * 3 + scores[tool.name][0] * 2,
-                    tool.name,
-                ),
+                key=lambda tool: (writer_matches[tool.name][0], relevance[tool.name], tool.name),
             )
             selected_block = selected.block
             target = _target_terms(selected.runtime_name)
