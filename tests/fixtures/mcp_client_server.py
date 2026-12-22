@@ -1,17 +1,35 @@
 """Harmless, two-page MCP server for real stdio and loopback HTTP tests."""
 
 import asyncio
+import base64
+import io
 import os
 from pathlib import Path
 import site
 import socket
 import sys
+import wave
 from contextlib import asynccontextmanager
 
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.stdio import stdio_server
+
+
+def media_blocks():
+    from PIL import Image
+
+    image = io.BytesIO()
+    Image.new("RGB", (2, 2), "teal").save(image, "PNG")
+    sound = io.BytesIO()
+    with wave.open(sound, "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", ""))
+        audio.writeframes(b"\0\0" * 32)
+    return [
+        types.ImageContent(type="image", mimeType="image/png", data=base64.b64encode(image.getvalue()).decode()),
+        types.AudioContent(type="audio", mimeType="audio/wav", data=base64.b64encode(sound.getvalue()).decode()),
+    ]
 
 
 def make_server(directory: Path) -> Server:
@@ -47,6 +65,8 @@ def make_server(directory: Path) -> Server:
                 (directory / f"cancelled{suffix}").touch()
                 raise
         text = arguments["text"]
+        if text == "media":
+            return media_blocks()
         if text == "text only":
             return [types.TextContent(type="text", text="The title is Moonlight")]
         if text == "switch catalog":
@@ -78,6 +98,8 @@ def content_server() -> Server:
 
     @server.read_resource()
     async def read_resource(uri):
+        if str(uri) == "score://music/binary":
+            return [ReadResourceContents(b"score\0bytes", "application/octet-stream")]
         if str(uri) != "score://music/verse":
             raise ValueError("Unknown part")
         return [ReadResourceContents("Verse in F minor", "text/plain")]
@@ -90,6 +112,10 @@ def content_server() -> Server:
     async def get_prompt(name, arguments):
         if name != "arrange":
             raise ValueError("Unknown template")
+        if arguments["part"] == "media":
+            return types.GetPromptResult(messages=[
+                types.PromptMessage(role="user", content=part) for part in media_blocks() * 3
+            ])
         text = f"Arrange {arguments['part']} for piano"
         return types.GetPromptResult(messages=[types.PromptMessage(
             role="user", content=types.TextContent(type="text", text=text))])
@@ -106,6 +132,8 @@ def stdio_config(directory: Path) -> dict:
 
 
 async def run_stdio(directory: Path):
+    if os.environ.get("FIXTURE_PAUSE_STARTUP"):
+        await asyncio.Event().wait()
     if "MCP_FIXTURE_HOST_SECRET" in os.environ or os.environ.get("FIXTURE_VALUE") != "fixture-only":
         raise RuntimeError("Unexpected child environment")
     print(os.environ["FIXTURE_VALUE"], file=sys.stderr, flush=True)
@@ -117,8 +145,10 @@ async def run_stdio(directory: Path):
 
 @asynccontextmanager
 async def loopback(directory: Path):
+    from unittest.mock import patch
     import uvicorn
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+    from sse_starlette.sse import AppStatus
     from starlette.responses import RedirectResponse, Response
 
     sessions = StreamableHTTPSessionManager(make_server(directory))
@@ -133,7 +163,9 @@ async def loopback(directory: Path):
         else:
             await sessions.handle_request(scope, receive, send)
 
-    with socket.socket() as sock:
+    # Each fixture owns one server. SSE remembers a previous server's
+    # shutdown across event loops and would immediately close new streams.
+    with patch.object(AppStatus, "should_exit", False), socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         server = uvicorn.Server(uvicorn.Config(app, lifespan="off", ws="none", access_log=False, log_config=None))

@@ -64,15 +64,17 @@ export function McpImportForm(props: EditorProps) {
 export function McpServerEditor({ server, ...props }: EditorProps & { server?: McpServer }) {
   const { t } = useTranslation();
   const [name, setName] = useState(server?.name ?? "");
-  const [type, setType] = useState(server?.type ?? "stdio");
+  const [type, setType] = useState<"stdio" | "http">(server?.type === "http" ? "http" : "stdio");
   const [command, setCommand] = useState(server?.command ?? "");
   const [args, setArgs] = useState(server?.args ?? []);
   const [url, setUrl] = useState(server?.url ?? "");
+  const [startup, setStartup] = useState(String(server?.startupTimeoutSeconds ?? ""));
+  const [call, setCall] = useState(String(server?.callTimeoutSeconds ?? ""));
   const [replace, setReplace] = useState(false);
   const [pairs, setPairs] = useState<{ key: string; value: string }[]>([]);
   const stdio = type === "stdio";
   const savedKeys = server ? (server.type === "stdio" ? server.envKeys : server.headerKeys) : [];
-  const changed = server && (server.type !== type || (stdio
+  const changed = server && server.type !== "invalid" && (server.type !== type || (stdio
     ? command !== server.command || JSON.stringify(args) !== JSON.stringify(server.args ?? [])
     : url !== server.url));
   const duplicateName = !server && props.servers.some((item) => item.name === name);
@@ -84,10 +86,15 @@ export function McpServerEditor({ server, ...props }: EditorProps & { server?: M
       event.preventDefault();
       if (blocked || props.busy) return;
       const values = replace || pairs.length ? Object.fromEntries(pairs.map(({ key, value }) => [key.trim(), value])) : undefined;
+      const timeouts = {
+        startupTimeoutSeconds: startup ? Number(startup) : server?.startupTimeoutSeconds ? null : undefined,
+        callTimeoutSeconds: call ? Number(call) : server?.callTimeoutSeconds ? null : undefined,
+      };
       props.onSubmit({ action: "save", name, config: stdio
-        ? { type: "stdio", command, args, env: values }
-        : { type: "http", url, headers: values } });
+        ? { type: "stdio", command, args, env: values, ...timeouts }
+        : { type: "http", url, headers: values, ...timeouts } });
     }}>
+      {server?.type === "invalid" && <p className="text-sm text-warning">{t("mcp.invalidReplaceHint")}</p>}
       <div className="flex flex-wrap gap-3">
         <label className="grid grid-cols-1 min-w-0 flex-[2_1_14rem] gap-1">{t("mcp.name")}
           <Input autoFocus={!server} readOnly={!!server} required maxLength={64} pattern="\S(.*\S)?" value={name}
@@ -96,7 +103,7 @@ export function McpServerEditor({ server, ...props }: EditorProps & { server?: M
         <div className="grid grid-cols-1 min-w-0 flex-[1_1_9rem] gap-1">
           <label htmlFor="mcp-transport">{t("mcp.transport")}</label>
           <AppSelect id="mcp-transport" value={type} options={[{ label: "stdio", value: "stdio" }, { label: "HTTP", value: "http" }]}
-            onValueChange={(value) => { setType(value as McpServer["type"]); setPairs([]); setReplace(false); }} />
+            onValueChange={(value) => { setType(value as "stdio" | "http"); setPairs([]); setReplace(false); }} />
         </div>
       </div>
       {stdio ? (
@@ -126,6 +133,16 @@ export function McpServerEditor({ server, ...props }: EditorProps & { server?: M
           <Input autoFocus={!!server} required type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.org/mcp" />
         </label>
       )}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="grid min-w-0 gap-1">{t("mcp.startupTimeout")}
+          <Input type="number" min="0" step="any" value={startup} placeholder={t("mcp.defaultTimeout")}
+            onChange={(event) => setStartup(event.target.value)} />
+        </label>
+        <label className="grid min-w-0 gap-1">{t("mcp.callTimeout")}
+          <Input type="number" min="0" step="any" value={call} placeholder={t("mcp.defaultTimeout")}
+            onChange={(event) => setCall(event.target.value)} />
+        </label>
+      </div>
       <div className="grid grid-cols-1 gap-2 border-t border-border pt-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           {t(stdio ? "mcp.env" : "mcp.headers")}

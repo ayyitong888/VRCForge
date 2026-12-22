@@ -1,6 +1,9 @@
 """User-requested MCP resources and prompts, returned as third-party tool data."""
 from __future__ import annotations
 
+import base64
+import secrets
+import sqlite3
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -54,24 +57,60 @@ def definitions(capabilities: frozenset[str]) -> list[dict]:
     return tools
 
 
-def _omit_binary(item: dict, field: str) -> None:
-    value = item.pop(field, None)
-    if isinstance(value, str):
-        item["binaryOmitted"] = {
-            "field": field, "base64Chars": len(value),
-            "reason": "Binary content is omitted from the model view.",
-        }
-
-
 def model_part(part: dict) -> dict:
-    """Keep typed text and resource links, disclosing unavailable media."""
+    """Keep the SDK's typed blocks until the owning session captures them."""
     part.pop("_meta", None)
     if part["type"] == "resource":
         part["resource"].pop("_meta", None)
-        _omit_binary(part["resource"], "blob")
-    elif part["type"] in {"image", "audio"}:
-        _omit_binary(part, "data")
     return part
+
+
+def _binary_fields(payload: dict, operation: str):
+    if operation == "read_resource":
+        for item in payload["structuredContent"]["contents"]:
+            yield item, "blob"
+        return
+    parts = (message["part"] for message in payload["structuredContent"]["messages"]) \
+        if operation == "get_prompt" else payload.get("blocks", ())
+    for part in parts:
+        if part["type"] == "resource":
+            yield part["resource"], "blob"
+        elif part["type"] in {"image", "audio"}:
+            yield part, "data"
+
+
+def capture_media(result: dict, registry, *, server: str, operation: str = "", session_id: str = "") -> None:
+    """Move binary bodies out of the receipt on the owning runtime worker."""
+    payload = result.get("mcpResult")
+    if not payload:
+        return
+    for item, field in _binary_fields(payload, operation):
+        encoded = item.pop(field, None)
+        if not isinstance(encoded, str):
+            continue
+        mime = str(item.get("mimeType") or "").partition(";")[0].strip().lower() or "application/octet-stream"
+        try:
+            size = len(base64.b64decode(encoded, validate=True))
+            # Approved calls can finish on a worker outside the original turn's ContextVar.
+            owner = f"runtime:{session_id}" if session_id else (registry.context.get() if registry else None)
+            if registry is None or not owner:
+                raise ValueError("No active resource session")
+            record = registry.publish(
+                base_uri=f"vrcforge://mcp-client/{secrets.token_hex(12)}",
+                name=f"{server} MCP attachment", resource_type="mcp_client_blob", context_id=owner,
+                data={"mimeType": mime, "blob": encoded}, source_mode="mcp_client",
+                refresh_rule="Immutable binary returned by the selected MCP server.",
+            )
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            item["binaryOmitted"] = {
+                "field": field, "base64Chars": len(encoded),
+                "reason": f"Could not capture this attachment ({type(exc).__name__}).",
+            }
+            continue
+        ref = {"resourceUri": record["uri"], "mimeType": mime, "byteLength": size}
+        item["binaryResource"] = ref
+        # Only locally issued references enter the native media channel.
+        result.setdefault("mcpMedia", []).append(ref)
 
 
 async def request(session: ClientSession, operation: str, arguments: dict) -> dict:
@@ -101,7 +140,6 @@ async def request(session: ClientSession, operation: str, arguments: dict) -> di
     elif operation == "read_resource":
         for item in data["contents"]:
             item.pop("_meta", None)
-            _omit_binary(item, "blob")
     elif operation == "get_prompt":
         data["messages"] = [{"role": message["role"], "part": model_part(message["content"])}
                             for message in data["messages"]]

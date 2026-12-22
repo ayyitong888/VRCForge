@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Globe, Plus, RefreshCw, Terminal, Wrench } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { requestMcpServers, type McpAction, type McpServer } from "../../lib/api/mcp-client";
+import { requestMcpServers, type McpAction, type McpApproval, type McpServer } from "../../lib/api/mcp-client";
 import { ActionDialog } from "../ui/action-dialog";
+import { AppSelect } from "../ui/app-select";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Card } from "../ui/card";
@@ -30,29 +31,62 @@ function ToolList({ server, busy, onSubmit }: {
   onSubmit: (action: McpAction) => void;
 }) {
   const { t } = useTranslation();
-  const [draft, setDraft] = useState<string[] | null>(null);
-  const selected = draft ?? server.readOnlyTools;
-  const missing = server.readOnlyTools.filter((name) => !server.tools.some((tool) => tool.name === name));
+  const [selected, setSelected] = useState(server.readOnlyTools);
+  const [policy, setPolicy] = useState<McpApproval>(server.approvalPolicy ?? "ask");
+  const [overrides, setOverrides] = useState(() => new Map(Object.entries(server.toolApprovals ?? {})));
+  const [dirty, setDirty] = useState(false);
+  const available = new Set(server.tools.map((tool) => tool.name));
+  const grants = Object.entries(server.toolApprovals ?? {}).filter(([, value]) => value === "mode").map(([name]) => name);
+  const missing = [...server.readOnlyTools, ...grants].filter((name) => !available.has(name));
+  const options = [{ value: "ask", label: t("mcp.ask") }, { value: "mode", label: t("mcp.mode") }];
+  const hasPermissions = server.tools.length > 0 || missing.length > 0 || server.approvalPolicy === "mode";
   return (
     <details className="mt-3 text-sm">
       <summary className="cursor-pointer text-xs font-medium">{t("mcp.tools", { count: server.tools.length })}</summary>
-      <p className="mt-3 text-xs leading-5 text-muted-foreground">{t("mcp.trustHint")}</p>
+      {hasPermissions && (
+        <>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium">{t("mcp.serverPolicy")}</span>
+            <AppSelect aria-label={t("mcp.serverPolicy")} className="w-full sm:w-56" disabled={busy}
+              options={options} value={policy} onValueChange={(value) => { setPolicy(value as McpApproval); setDirty(true); }} />
+          </div>
+          <p className="mt-2 text-xs leading-5 text-muted-foreground">{t("mcp.trustHint")}</p>
+        </>
+      )}
       {missing.length > 0 && <p className="mt-2 text-xs text-warning">{t("mcp.missing", { names: missing.join(", ") })}</p>}
       {server.tools.map(({ name, description }) => (
-        <label key={name} className="mt-3 flex cursor-pointer items-start gap-2">
-          <Checkbox className="mt-0.5" aria-label={t("mcp.trust", { name })} disabled={busy}
-            checked={selected.includes(name)} onCheckedChange={(checked) =>
-              setDraft(checked ? [...selected, name] : selected.filter((item) => item !== name))} />
-          <span className="grid min-w-0 gap-1">
+        <div key={name} className="mt-3 grid min-w-0 gap-2 border-t border-border pt-3 sm:grid-cols-[1fr_14rem]">
+          <div className="grid min-w-0 gap-1">
             <span className="font-medium">{name}</span>
             {description && <span className="whitespace-pre-wrap text-xs leading-5 text-muted-foreground">{description}</span>}
-          </span>
-        </label>
+          </div>
+          <div className="grid min-w-0 gap-2 self-start">
+            <AppSelect aria-label={t("mcp.toolPolicy", { name })} disabled={busy || selected.includes(name)}
+              options={[{ value: "default", label: t("mcp.useDefault") }, ...options]}
+              value={overrides.get(name) ?? "default"} onValueChange={(value) => {
+                const next = new Map(overrides);
+                if (value === "default") next.delete(name);
+                else next.set(name, value as McpApproval);
+                setOverrides(next);
+                setDirty(true);
+              }} />
+            <label className="flex cursor-pointer items-center gap-2 text-xs">
+              <Checkbox aria-label={t("mcp.trust", { name })} disabled={busy}
+                checked={selected.includes(name)} onCheckedChange={(checked) => {
+                  setSelected(checked ? [...selected, name] : selected.filter((item) => item !== name));
+                  setDirty(true);
+                }} />
+              {t("mcp.readOnly")}
+            </label>
+          </div>
+        </div>
       ))}
-      {(server.tools.length > 0 || missing.length > 0) && (
-        <Button type="button" className="mt-3" size="sm" disabled={busy || (!draft && !missing.length)}
-          onClick={() => onSubmit({ action: "trust", name: server.name,
-            readOnlyTools: server.tools.filter((tool) => selected.includes(tool.name)).map((tool) => tool.name) })}>
+      {hasPermissions && (
+        <Button type="button" className="mt-3" size="sm" disabled={busy || (!dirty && !missing.length)}
+          onClick={() => onSubmit({ action: "trust", name: server.name, approvalPolicy: policy,
+            toolApprovals: Object.fromEntries([...overrides].filter(([name, value]) =>
+              (value === "ask" || available.has(name)) && !selected.includes(name))),
+            readOnlyTools: selected.filter((name) => available.has(name)) })}>
           {t("mcp.saveTrust")}
         </Button>
       )}
@@ -136,25 +170,27 @@ export function McpClientPanel({ endpoint, runtimeConnected }: { endpoint: strin
               const { name, type, enabled, status, capabilities, oauthSignedIn } = server;
               const login = canSignIn(server);
               const logout = type === "http" && oauthSignedIn && status !== "authorizing";
-              const Icon = type === "stdio" ? Terminal : Globe;
+              const invalid = type === "invalid";
+              const label = server.invalidName ? JSON.stringify(name) : name;
+              const Icon = invalid ? Wrench : type === "stdio" ? Terminal : Globe;
               return (
-                <section key={name} aria-label={name} className="border-t border-border py-4 last:pb-0">
+                <section key={name} aria-label={label} className="border-t border-border py-4 last:pb-0">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <Icon size={16} className="text-muted-foreground" />
-                      <h3 className="text-sm font-semibold">{name}</h3>
-                      <span className="text-xs text-muted-foreground">{type === "http" ? "HTTP" : "stdio"}</span>
-                      <Badge role="status" className="h-6 px-2" tone={tones[status]}>{t(`mcp.${status}`)}</Badge>
+                      <h3 className="text-sm font-semibold">{label}</h3>
+                      {!invalid && <span className="text-xs text-muted-foreground">{type === "http" ? "HTTP" : "stdio"}</span>}
+                      <Badge role="status" className="h-6 px-2" tone={tones[status]}>{invalid ? t("mcp.invalidConfig") : t(`mcp.${status}`)}</Badge>
                     </div>
                     <div className="flex flex-wrap gap-1">
                       {enabled && status === "error" && (
                         <Button size="sm" variant="outline" disabled={busy} onClick={() => void request({ action: "retry", name })}>{t("mcp.retry")}</Button>
                       )}
-                      <Button size="sm" variant={enabled ? "outline" : "secondary"} disabled={busy}
+                      {!invalid && <Button size="sm" variant={enabled ? "outline" : "secondary"} disabled={busy}
                         onClick={() => void request({ action: enabled ? "disable" : "enable", name })}>
                         {t(status === "authorizing" ? "mcp.cancelLogin" : enabled ? "mcp.disable" : "mcp.enable")}
-                      </Button>
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => open(server)}>{t("mcp.edit")}</Button>
+                      </Button>}
+                      {!server.invalidName && <Button size="sm" variant="ghost" disabled={busy} onClick={() => open(server)}>{t("mcp.edit")}</Button>}
                       <Button size="sm" variant="ghost" disabled={busy} className="text-destructive" onClick={() => setRemove(name)}>{t("mcp.remove")}</Button>
                     </div>
                   </div>
@@ -181,14 +217,16 @@ export function McpClientPanel({ endpoint, runtimeConnected }: { endpoint: strin
                   )}
                   {capabilities?.includes("resources") && <p className="mt-2 text-xs text-muted-foreground">{t("mcp.resources")}</p>}
                   {capabilities?.includes("prompts") && <p className="mt-2 text-xs text-muted-foreground">{t("mcp.prompts")}</p>}
-                  {(status === "connected" || server.readOnlyTools.length > 0) && (
-                    <ToolList key={JSON.stringify(server.readOnlyTools)} server={server} busy={busy} onSubmit={request} />
+                  {(status === "connected" || server.readOnlyTools.length > 0 || server.approvalPolicy === "mode"
+                    || Object.keys(server.toolApprovals ?? {}).length > 0) && (
+                    <ToolList key={JSON.stringify([server.readOnlyTools, server.approvalPolicy, server.toolApprovals])}
+                      server={server} busy={busy} onSubmit={request} />
                   )}
                 </section>
               );
             })}
-            {remove && <ActionDialog onClose={() => setRemove(undefined)} action={{
-              title: t("mcp.removeTitle", { name: remove }), confirmLabel: t("mcp.remove"), destructive: true,
+            {remove !== undefined && <ActionDialog onClose={() => setRemove(undefined)} action={{
+              title: t("mcp.removeTitle", { name: remove || '""' }), confirmLabel: t("mcp.remove"), destructive: true,
               onConfirm: () => void request({ action: "remove", name: remove }),
             }} />}
           </>

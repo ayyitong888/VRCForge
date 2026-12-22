@@ -43,6 +43,10 @@ pub(crate) enum McpClientAction {
     Trust {
         name: String,
         read_only_tools: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        approval_policy: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool_approvals: Option<std::collections::BTreeMap<String, String>>,
     },
 }
 
@@ -59,6 +63,7 @@ fn public_status(mut response: Value) -> Value {
                     key.as_str(),
                     "name"
                         | "type"
+                        | "invalidName"
                         | "enabled"
                         | "status"
                         | "error"
@@ -66,6 +71,10 @@ fn public_status(mut response: Value) -> Value {
                         | "capabilities"
                         | "tools"
                         | "readOnlyTools"
+                        | "approvalPolicy"
+                        | "toolApprovals"
+                        | "startupTimeoutSeconds"
+                        | "callTimeoutSeconds"
                         | "command"
                         | "args"
                         | "url"
@@ -125,8 +134,10 @@ mod tests {
         for action in [
             json!({"action":"save","name":"docs","config":{"type":"http","url":"https://example.org/mcp"}}),
             json!({"action":"save","name":"docs","config":{"type":"http","url":"https://example.org/mcp","headers":{}}}),
+            json!({"action":"save","name":"docs","config":{"command":"test","startupTimeoutSeconds":5,"callTimeoutSeconds":12.5}}),
             json!({"action":"import","mcpServers":{"cli":{"command":"test","args":["a b"],"env":{"KEY":"value"}}}}),
             json!({"action":"trust","name":"docs","readOnlyTools":["get_api_key_name"]}),
+            json!({"action":"trust","name":"docs","readOnlyTools":[],"approvalPolicy":"mode","toolApprovals":{"publish":"ask"}}),
         ] {
             let request: McpClientAction = serde_json::from_value(action.clone()).unwrap();
             assert_eq!(json!(request), action);
@@ -168,5 +179,13 @@ mod tests {
                 "tools":[{"name":"get_api_key_name", "description":"[redacted]"}]
             })
         );
+    }
+
+    #[test]
+    fn allow_repair_of_invalid_entries_without_exposing_the_original_config() {
+        let status = public_status(json!({"ok":true, "servers":[{
+            "type":"invalid", "invalidName":true, "raw":{"command":"private"}
+        }]}));
+        assert_eq!(status["servers"][0], json!({"type":"invalid", "invalidName":true}));
     }
 }

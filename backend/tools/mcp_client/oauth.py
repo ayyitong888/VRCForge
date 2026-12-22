@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-_LOGIN_SECONDS = 180
+LOGIN_SECONDS = 180
 _in_provider = ContextVar("mcp_oauth", default=False)
 
 
@@ -210,7 +210,7 @@ async def authorization(store: OAuthStore, *, interactive: bool):
             login, self.login_allowed = self.login_allowed, False
             async with AsyncExitStack() as stack:
                 if login:
-                    await stack.enter_async_context(asyncio.timeout(_LOGIN_SECONDS))
+                    await stack.enter_async_context(asyncio.timeout(LOGIN_SECONDS))
                     browser = _Login()
                     uri = await stack.enter_async_context(browser.listen())
                     self.context.client_metadata = OAuthClientMetadata(

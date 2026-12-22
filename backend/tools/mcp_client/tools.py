@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from hashlib import blake2s
 import re
+import secrets
 from typing import Any
 
 from backend.tools.contracts import PlannerTool
@@ -17,17 +18,25 @@ class RemoteTool:
     connection: str
     planner: PlannerTool
     content_read: bool = False
+    use_permission_mode: bool = False
 
     @property
     def name(self) -> str:
         return self.planner.name
 
-    def with_trust(self, read_only: bool) -> RemoteTool:
-        effect = ToolEffect.READ if self.content_read or read_only else ToolEffect.WRITE
-        if effect == self.planner.effect:
+    def with_permissions(self, entry: dict) -> RemoteTool:
+        if self.content_read:
             return self
-        return replace(self, planner=replace(self.planner, effect=effect, write=not read_only,
-                                              category="mcp" if read_only else "supervised-write"))
+        read_only = self.original in entry["readOnlyTools"]
+        policy = entry["toolApprovals"].get(self.original, entry["approvalPolicy"])
+        follow = not read_only and policy == "mode"
+        effect = ToolEffect.READ if read_only else ToolEffect.WRITE
+        if effect == self.planner.effect and follow == self.use_permission_mode:
+            return self
+        # Revoke already prepared calls only for tools whose effective permission changed.
+        planner = replace(self.planner, effect=effect, write=not read_only,
+                          category="mcp" if read_only else "supervised-write")
+        return replace(self, planner=planner, use_permission_mode=follow, connection=secrets.token_hex(12))
 
 
 def project_tools(server: str, connection: str, tools: list[dict[str, Any]], *,

@@ -354,7 +354,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         self.local_state_write_guard = partial(local_state_write_guard, self._checkpoint_storage_lock)
         self.mcp_clients = McpClients(config_path.parent / "mcp-client.json", self.local_state_write_guard)
         mcp_tools = McpAgentTools(self.mcp_clients, self._tools.get, self._runtime_session_state.stream_context,
-                                  self._runtime_session_state.cancel_requested)
+                                  self._runtime_session_state.cancel_requested, registry)
         # The host replaces this with the writer lock for project chat
         # transcripts. Checkpoint operations always acquire storage first and
         # this lock second; chat writers must never enter checkpoint storage

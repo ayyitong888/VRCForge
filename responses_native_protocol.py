@@ -20,7 +20,7 @@ __all__ = [
 ]
 
 RUNTIME_TURN_CARRIER = "[Runtime turn trigger — no human message]"
-RUNTIME_MEDIA_CARRIER = "[Runtime tool image — no human message]"
+RUNTIME_MEDIA_CARRIER = "[Runtime tool media — no human message]"
 
 
 @dataclass(frozen=True)
@@ -738,6 +738,8 @@ def _responses_content(value: Any) -> Any:
             converted.append({"type": "input_image", "image_url": image_url})
         elif kind == "input_image":
             converted.append(copy.deepcopy(dict(item)))
+        elif kind == "file":
+            converted.append({"type": "input_file", **item["file"]})
         else:
             raise ValueError("Native Responses message content has an unsupported item.")
     return converted

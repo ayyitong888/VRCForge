@@ -65,6 +65,8 @@ def _projection(value: object) -> object:
     if isinstance(value, str):
         if value.startswith("data:image/") and "," in value:
             return value.split(",", 1)[0] + ",<image-payload-omitted>"
+        if value.startswith("data:") and ";base64," in value:
+            return value.split(",", 1)[0] + ",<file-payload-omitted>"
         return value
     if isinstance(value, list):
         return [_projection(item) for item in value]

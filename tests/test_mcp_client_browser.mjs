@@ -57,6 +57,8 @@ try {
   assert.deepEqual(requests, ["GET"]);
   await field("Server name").fill("local");
   await field("Command").fill("node");
+  await field("Startup timeout (seconds)").fill("12");
+  await field("Call timeout (seconds)").fill("75.5");
   await button("Add argument").click();
   await field("Argument 1").fill("folder with spaces/server.js");
   await button("Add variable").click();
@@ -64,19 +66,25 @@ try {
   await field("Value").fill("dummy-value");
   assert.equal(await field("Value").getAttribute("type"), "password");
   const local = { name: "local", type: "stdio", command: "node", args: ["folder with spaces/server.js"],
+    startupTimeoutSeconds: 12, callTimeoutSeconds: 75.5,
     enabled: false, status: "disabled", tools: [], readOnlyTools: [], envKeys: ["API_KEY"], headerKeys: [] };
   servers = [local];
   await button("Save").click();
   await row("local").getByText("Disabled").waitFor();
   assert.deepEqual(last(), { action: "save", name: "local", config: {
+    startupTimeoutSeconds: 12, callTimeoutSeconds: 75.5,
     type: "stdio", command: "node", args: local.args, env: { API_KEY: "dummy-value" } } });
   await button("Edit").click();
   assert.ok(await field("Server name").evaluate((element) => element.readOnly));
   assert.equal(await page.locator('input[type="password"]').count(), 0);
   assert.ok(!(await page.content()).includes("dummy-value"));
+  assert.equal(await field("Startup timeout (seconds)").inputValue(), "12");
+  assert.equal(await field("Call timeout (seconds)").inputValue(), "75.5");
+  await field("Call timeout (seconds)").fill("");
   await button("Save").click();
   await button("Edit").waitFor();
-  assert.deepEqual(last().config, { type: "stdio", command: "node", args: local.args });
+  assert.deepEqual(last().config, { type: "stdio", command: "node", args: local.args,
+    startupTimeoutSeconds: 12, callTimeoutSeconds: null });
   await button("Edit").click();
   await field("Command").fill("node-new");
   assert.ok(await button("Save").isDisabled());
@@ -99,20 +107,30 @@ try {
   await button("Retry").click();
   await page.getByText("Connecting", { exact: true }).waitFor();
   assert.deepEqual(last(), { action: "retry", name: "local" });
-  const connected = { ...connecting, status: "connected",
+  const connected = { ...connecting, status: "connected", toolApprovals: { offline: "ask" },
     tools: [{ name: "raw.lookup", description: "Read a document" }, { name: "write", description: "Change a document" }] };
   servers = [connected];
   await page.getByText("Tools (2)").click();
   await page.getByText("Read a document").waitFor();
   assert.equal(await page.getByRole("checkbox", { checked: true }).count(), 0);
+  assert.equal(await field("Server default").innerText(), "Ask every time");
+  await selectAppOption(field("Server default"), "mode");
+  await selectAppOption(field("Approval for write"), "ask");
   await field("Trust raw.lookup as read-only").click();
-  servers = [{ ...connected, readOnlyTools: ["raw.lookup"] }];
+  assert.ok(await field("Approval for raw.lookup").isDisabled());
+  servers = [{ ...connected, readOnlyTools: ["raw.lookup"], approvalPolicy: "mode", toolApprovals: { offline: "ask", write: "ask" } }];
   await button("Save tool trust").click();
   await page.locator("details:not([open])").waitFor();
-  assert.deepEqual(last(), { action: "trust", name: "local", readOnlyTools: ["raw.lookup"] });
+  assert.deepEqual(last(), { action: "trust", name: "local", readOnlyTools: ["raw.lookup"],
+    approvalPolicy: "mode", toolApprovals: { offline: "ask", write: "ask" } });
   await page.getByText("Tools (2)").click();
   assert.ok(await field("Trust raw.lookup as read-only").isChecked());
   assert.ok(!await field("Trust write as read-only").isChecked());
+  assert.equal(await field("Server default").innerText(), "Follow permission mode");
+  assert.equal(await field("Approval for write").innerText(), "Ask every time");
+  await page.setViewportSize({ width: 320, height: 820 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({ width: 800, height: 840 });
   if (process.env.VRCFORGE_SCREENSHOT_DIR) await page.screenshot({ path: process.env.VRCFORGE_SCREENSHOT_DIR + "/mcp-client.png" });
   servers = [local];
   await button("Disable").click();
@@ -138,6 +156,7 @@ try {
   assert.equal(await button("Enable").count(), 2);
   await button("Edit", row("remote")).click();
   assert.equal(await field("Server URL").inputValue(), remote.url);
+  await field("Call timeout (seconds)").fill("600");
   assert.ok(!(await page.content()).includes("dummy-http"));
   await page.getByRole("checkbox").click();
   await button("Add header").click();
@@ -148,7 +167,7 @@ try {
   await button("Save").click();
   await row("remote").waitFor();
   assert.deepEqual(last(), { action: "save", name: "remote", config: {
-    type: "http", url: remote.url, headers: { Authorization: "replacement" } } });
+    type: "http", url: remote.url, headers: { Authorization: "replacement" }, callTimeoutSeconds: 600 } });
   await button("Remove", row("remote")).click();
   await button("Cancel", page.getByRole("dialog")).click();
   assert.equal(last().action, "save");
@@ -157,6 +176,30 @@ try {
   await button("Remove", page.getByRole("dialog")).click();
   await row("remote").waitFor({ state: "detached" });
   assert.deepEqual(last(), { action: "remove", name: "remote" });
+  const invalid = { name: "broken", type: "invalid", status: "error", error: "Bad endpoint",
+    enabled: false, envKeys: [], headerKeys: [], tools: [], readOnlyTools: [] };
+  const unnamed = { ...invalid, name: "", invalidName: true };
+  servers = [local, invalid, unnamed];
+  await button("Refresh").click();
+  await row("broken").getByText("Invalid configuration").waitFor();
+  assert.equal(await button("Enable", row("broken")).count(), 0);
+  assert.ok(await button("Enable", row("local")).isEnabled());
+  assert.equal(await button("Edit", row('""')).count(), 0);
+  await button("Remove", row('""')).click();
+  servers = [local, invalid];
+  await button("Remove", page.getByRole("dialog")).click();
+  await row('""').waitFor({ state: "detached" });
+  assert.deepEqual(last(), { action: "remove", name: "" });
+  await button("Edit", row("broken")).click();
+  assert.equal(await field("Server name").inputValue(), "broken");
+  assert.ok(!await field("Server name").isEditable());
+  await page.getByText(/Saving replaces this entry/).waitFor();
+  await field("Command").fill("replacement");
+  servers = [local, { ...local, name: "broken", command: "replacement", args: [], envKeys: [] }];
+  await button("Save").click();
+  await row("broken").getByText("replacement").waitFor();
+  assert.deepEqual(last(), { action: "save", name: "broken", config: {
+    type: "stdio", command: "replacement", args: [] } });
   await button("Add server").click();
   await selectAppOption(page.getByRole("combobox"), "http");
   await field("Server URL").waitFor();

@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 import uvicorn
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from sse_starlette.sse import AppStatus
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
@@ -126,6 +127,7 @@ class OAuthServer:
 async def oauth_server(tmp_path, monkeypatch):
     server = OAuthServer(tmp_path)
     with monkeypatch.context() as patch:
+        patch.setattr(AppStatus, "should_exit", False)
         patch.setattr(webbrowser, "open", server.browser)
         async with server.sessions.run(), _serve(server.authorize) as issuer, _serve(server.resource) as base:
             server.issuer = issuer

@@ -206,24 +206,34 @@ def _truncation_metadata(settings: Settings, calls: Sequence[Any] = ()) -> dict[
     return result
 
 
-def _native_inline_image(part: Mapping[str, Any]) -> tuple[str, str] | None:
-    if part.get("type") not in {"image_url", "input_image"}:
+def _native_inline_media(part: Mapping[str, Any]) -> tuple[str, str] | None:
+    is_file = part.get("type") == "file"
+    if not is_file and part.get("type") not in {"image_url", "input_image"}:
         return None
-    url = part.get("image_url")
+    url = part["file"]["file_data"] if is_file else part.get("image_url")
     if isinstance(url, Mapping):
         url = url.get("url")
     if not isinstance(url, str):
         return None
     header, _, data = url.partition(",")
-    if header.startswith("data:image/") and header.endswith(";base64") and data:
+    if header.startswith("data:" if is_file else "data:image/") and header.endswith(";base64") and data:
         return header.removeprefix("data:").removesuffix(";base64"), data
     return None
 
 
-def _native_turn_carrier(message: Mapping[str, Any]) -> dict[str, Any]:
+def _native_turn_carrier(message: Mapping[str, Any], *, chat_completions: bool = False) -> dict[str, Any]:
     media = message.get("runtimeTurnMedia")
     label = RUNTIME_MEDIA_CARRIER if message.get("runtimeToolMedia") else RUNTIME_TURN_CARRIER
     content = [{"type": "text", "text": label}, *media] if media else label
+    if chat_completions and media:
+        for index, part in enumerate(media, 1):
+            if part.get("type") != "file" or not (audio := _native_inline_media(part)):
+                continue
+            mime, data = audio
+            if mime in {"audio/wav", "audio/x-wav", "audio/mp3", "audio/mpeg"}:
+                content[index] = {"type": "input_audio", "input_audio": {
+                    "format": "wav" if mime.endswith("wav") else "mp3", "data": data,
+                }}
     return {"role": "user", "content": content}
 
 
@@ -299,10 +309,10 @@ def _native_messages_to_anthropic(messages: Sequence[Mapping[str, Any]]) -> list
                 for part in content:
                     if not isinstance(part, Mapping):
                         continue
-                    image = _native_inline_image(part)
-                    if image:
-                        mime_type, data = image
-                        user_blocks.append({"type": "image", "source": {
+                    media = _native_inline_media(part)
+                    if media:
+                        mime_type, data = media
+                        user_blocks.append({"type": "document" if part["type"] == "file" else "image", "source": {
                             "type": "base64", "media_type": mime_type, "data": data,
                         }})
                     elif part.get("type") in {"text", "input_text"} and part.get("text"):
@@ -466,9 +476,9 @@ def _native_messages_to_gemini(
                 for part in content:
                     if not isinstance(part, Mapping):
                         continue
-                    image = _native_inline_image(part)
-                    if image:
-                        mime_type, data = image
+                    media = _native_inline_media(part)
+                    if media:
+                        mime_type, data = media
                         user_parts.append({"inline_data": {"mime_type": mime_type, "data": base64.b64decode(data)}})
                     elif part.get("type") in {"text", "input_text"} and part.get("text"):
                         user_parts.append({"text": part["text"]})
@@ -2989,7 +2999,7 @@ def build_openai_compatible_request_payload(
                 del serialized["tool_calls"]
             serialized_messages.append(serialized)
             if message.get("runtimeTurnTrigger") is True or message.get("runtimeTurnMedia"):
-                serialized_messages.append(_native_turn_carrier(message))
+                serialized_messages.append(_native_turn_carrier(message, chat_completions=True))
         payload["messages"] = serialized_messages
     else:
         payload["messages"] = [

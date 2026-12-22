@@ -9,6 +9,8 @@ from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
+from backend.tools.mcp_client.config import DEFAULT_CALL_SECONDS, DEFAULT_STARTUP_SECONDS
+
 if TYPE_CHECKING:
     from mcp import ClientSession
     from mcp.shared.message import SessionMessage
@@ -129,9 +131,13 @@ async def connect(config: dict, *, auth=None):
             import httpx
             from mcp.client.streamable_http import streamable_http_client
 
+            startup = config.get("startupTimeoutSeconds", DEFAULT_STARTUP_SECONDS)
+            call = config.get("callTimeoutSeconds", DEFAULT_CALL_SECONDS)
+            # The session's shared event stream also carries initialization.
+            # Individual requests have their own cancellable deadline.
             http = await stack.enter_async_context(httpx.AsyncClient(
                 headers=config["headers"], auth=auth, trust_env=False, follow_redirects=False,
-                timeout=httpx.Timeout(30, read=300),
+                timeout=httpx.Timeout(startup, read=max(startup, call)),
             ))
             read, write, _ = await stack.enter_async_context(streamable_http_client(config["url"], http_client=http))
         else:

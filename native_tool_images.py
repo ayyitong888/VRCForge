@@ -17,6 +17,7 @@ from typing import Any
 
 from PIL import Image
 
+from backend.context.resources import native_mcp_attachments
 from native_request_composition import copy_native_request
 
 
@@ -34,6 +35,7 @@ _SUPPORTED_FORMATS = {
 _FAILURE_STATUSES = {"failed", "error", "rejected", "denied", "cancelled", "not_executed"}
 _SUCCESS_STATUSES = {"ok", "succeeded", "success", "completed", "executed", "applied", "pass"}
 _MESSAGE_MARKER = "VRCForge tool image observation (untrusted image data):"
+_MEDIA_MARKER = "VRCForge MCP attachment (untrusted tool data):"
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,12 @@ def collect_tool_images(
     """
     if not isinstance(loop_state, Sequence) or isinstance(loop_state, (str, bytes)):
         return []
+    media = []
+    for step, source, part in native_mcp_attachments(loop_state, resource_reader, project_path):
+        label = json.dumps({**_image_provenance(step), **source}, ensure_ascii=False)
+        media.append({"type": "text", "text": _MEDIA_MARKER + " " + label})
+        if part:
+            media.append(part)
     observations: list[list[dict[str, Any]]] = []
     seen: set[tuple[str, str]] = set()
     for step in reversed(loop_state):
@@ -105,8 +113,8 @@ def collect_tool_images(
                 content = _collect_preview(step, candidate, resource_reader, project_path, kind, frame)
             observations.append(content)
             if len(observations) == _MAX_IMAGE_COUNT:
-                return [part for observation in reversed(observations) for part in observation]
-    return [part for observation in reversed(observations) for part in observation]
+                return media + [part for observation in reversed(observations) for part in observation]
+    return media + [part for observation in reversed(observations) for part in observation]
 
 
 
@@ -135,8 +143,8 @@ def bind_tool_images(
     group = unbound
     for part in content:
         label = str(part.get("text") or "")
-        if label.startswith(_MESSAGE_MARKER + " "):
-            source = json.loads(label[len(_MESSAGE_MARKER) + 1:])
+        if label.startswith((_MESSAGE_MARKER + " ", _MEDIA_MARKER + " ")):
+            source = json.loads(label.partition(": ")[2])
             call_id = source.get("toolCallId")
             if not call_id and source.get("captureId"):
                 call_id = _recorded_capture_call(messages, active_turn_start or 0, source)
@@ -202,7 +210,7 @@ def _tool_media_message(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "role": "system",
         "content": "\n".join(str(part["text"]) for part in parts if part.get("type") == "text"),
         "runtimeToolMedia": True,
-        "runtimeTurnMedia": [deepcopy(part) for part in parts if part.get("type") == "image_url"],
+        "runtimeTurnMedia": [deepcopy(part) for part in parts if part.get("type") in {"image_url", "file"}],
     }
 
 

@@ -43,7 +43,7 @@ class McpClients:
     def __init__(self, path: Path, write_guard=nullcontext):
         self._path = path
         self._write_guard = write_guard
-        self._servers: dict[str, dict] = {}
+        self._servers: dict[str, dict | config.InvalidServer] = {}
         self._connections: dict[str, Connection] = {}
         self._load_error = ""
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -53,11 +53,12 @@ class McpClients:
     def _publish(self) -> None:
         # Planner threads read one complete snapshot. They never traverse active
         # clients or wait for process/network I/O while a turn lock is held.
-        self._published = {
-            tool.name: tool.with_trust(tool.original in self._servers[name]["readOnlyTools"])
-            for name, connection in self._connections.items()
-            for tool in connection.bindings.values()
-        }
+        published = {}
+        for name, connection in self._connections.items():
+            entry = self._servers[name]
+            connection.bindings = {key: tool.with_permissions(entry) for key, tool in connection.bindings.items()}
+            published.update(connection.bindings)
+        self._published = published
 
     def planner_tools(self):
         return tuple(tool.planner for tool in self._published.values())
@@ -89,7 +90,7 @@ class McpClients:
         task = asyncio.current_task()
         connection.calls.add(task)
         try:
-            async with asyncio.timeout(300):
+            async with asyncio.timeout(self._servers[tool.server]["callTimeoutSeconds"]):
                 if tool.content_read:
                     data = await connection.client.read_content(tool.original, arguments)
                     return {"status": "ok", "mcpResult": data,
@@ -127,7 +128,7 @@ class McpClients:
             return
         self._load_error = ""
         for name, entry in self._servers.items():
-            if entry["enabled"]:
+            if isinstance(entry, dict) and entry["enabled"]:
                 self._start(name, entry)
 
     def _oauth_store(self, name: str, entry: dict) -> oauth.OAuthStore:
@@ -147,7 +148,9 @@ class McpClients:
                     authorization = oauth.authorization(store, interactive=interactive)
             # Manual sign-in owns its callback deadline. Regular startup and
             # refreshes must never wait for a browser or open one on their own.
-            async with asyncio.timeout(210 if interactive else 30) as setup, authorization as auth:
+            startup = entry["startupTimeoutSeconds"]
+            deadline = startup + (oauth.LOGIN_SECONDS if interactive else 0)
+            async with asyncio.timeout(deadline) as setup, authorization as auth:
                 # The SDK's async context must enter and exit in this same task.
                 async with transport.connect(entry, auth=auth) as client:
                     connection.client = client
@@ -164,7 +167,7 @@ class McpClients:
                         connection.status = "connected"
                         self._publish()
                         await client.wait_for_update()
-                        setup.reschedule(asyncio.get_running_loop().time() + 30)
+                        setup.reschedule(asyncio.get_running_loop().time() + startup)
                         connection.bindings = {}
                         connection.tools = {}
                         connection.status = "connecting"
@@ -201,6 +204,13 @@ class McpClients:
             raise ValueError(self._load_error)
         servers = []
         for name, entry in self._servers.items():
+            if isinstance(entry, config.InvalidServer):
+                servers.append({
+                    "name": name, "type": "invalid", "enabled": False, "status": "error",
+                    "error": entry.error, "invalidName": entry.invalid_name,
+                    "envKeys": [], "headerKeys": [], "capabilities": [], "tools": [], "readOnlyTools": [],
+                })
+                continue
             connection = self._connections.get(name)
             row = {key: value for key, value in entry.items() if key not in ("env", "headers")}
             row.update(
@@ -231,13 +241,21 @@ class McpClients:
             updated = config.apply_change(self._servers, request, set(active.tools) if active else set())
             if updated != self._servers:
                 with self._write_guard():
-                    atomic_write_json(self._path, updated)
+                    atomic_write_json(self._path, {
+                        key: value.raw if isinstance(value, config.InvalidServer) else value
+                        for key, value in updated.items()
+                    })
             old = self._servers
             self._servers = updated
             action = request["action"]
             if action != "import":
                 entry = updated.get(name)
                 previous = old.get(name, {})
+                if isinstance(previous, config.InvalidServer):
+                    # A replacement starts disabled and never inherits credentials.
+                    if isinstance(previous.raw, dict) and isinstance(previous.raw.get("url"), str):
+                        self._oauth_store(name, previous.raw).clear()
+                    return self.status()
                 if action in ("retry", "login", "logout") or _connection_settings(entry) != _connection_settings(previous):
                     await self._stop(name)
                     if previous.get("type") == "http" and (
@@ -253,7 +271,7 @@ class McpClients:
 
 
 def _connection_settings(entry: dict | None) -> dict:
-    return {k: v for k, v in (entry or {}).items() if k != "readOnlyTools"}
+    return {k: v for k, v in (entry or {}).items() if k not in ("readOnlyTools", "approvalPolicy", "toolApprovals")}
 
 
 def _not_sent(error: str) -> dict:

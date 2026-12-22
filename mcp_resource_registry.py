@@ -453,7 +453,9 @@ class McpResourceRegistry:
                     item["description"]
                     + (" " + RESOURCE_PAGING_DESCRIPTION if item["resourceType"] == "operation_receipt" else "")
                 ),
-                "mimeType": "image/png" if item["resourceType"] in {"runtime_observation_frame", "texture_asset_preview", "scene_capture_preview"} else RESOURCE_MIME_TYPE,
+                "mimeType": (item["data"]["mimeType"] if item["resourceType"] == "mcp_client_blob"
+                             else "image/png" if item["resourceType"] in {"runtime_observation_frame", "texture_asset_preview", "scene_capture_preview"}
+                             else RESOURCE_MIME_TYPE),
                 "_meta": {
                     "resourceType": item["resourceType"],
                     "revision": item["revision"],
@@ -518,6 +520,10 @@ class McpResourceRegistry:
             if row is None:
                 raise McpResourceError("Resource was not previously captured in this store; legacy or retired handles must explicitly recapture with a read Tool")
             envelope = json.loads(row[0])
+        if envelope["resourceType"] == "mcp_client_blob":
+            if not self.context.get() or envelope.get("contextId") != self.context.get():
+                raise McpResourceError("MCP attachment belongs to a different resource session.")
+            return {"contents": [{"uri": envelope["uri"], **envelope["data"]}]}
         if envelope["resourceType"] == "knowledge_context" and envelope.get("contextId") != self.context.get():
             raise McpResourceError("Knowledge context belongs to a different MCP resource session.")
         if envelope["resourceType"] == "runtime_observation_frame":

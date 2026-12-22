@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 import json
+import math
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+DEFAULT_STARTUP_SECONDS = 30
+DEFAULT_CALL_SECONDS = 300
 
 
 def server_name(value: object) -> str:
@@ -28,6 +33,22 @@ def _mapping(value: object, *, http: bool) -> dict[str, str]:
                 or ("=" in key and not http)):
             raise ValueError("Invalid header or environment variable.")
     return value
+
+
+def _permissions(raw: dict, available: set[str] | None = None) -> dict:
+    read_only = _strings(raw.get("readOnlyTools", []))
+    policy = raw.get("approvalPolicy", "ask")
+    overrides = raw.get("toolApprovals", {})
+    if (policy not in ("ask", "mode") or not isinstance(overrides, dict)
+            or any(value not in ("ask", "mode") for value in overrides.values())):
+        raise ValueError("Choose whether to ask each time or use the current permission mode.")
+    # Keep explicit prompts for tools temporarily absent from tools/list.
+    # Only grants need a live tool to select.
+    grants = set(read_only) | {name for name, value in overrides.items() if value == "mode"}
+    if available is not None and grants - available:
+        raise ValueError("Select tools from the connected server.")
+    return {"readOnlyTools": read_only, "approvalPolicy": policy,
+            "toolApprovals": {name: value for name, value in overrides.items() if name not in read_only}}
 
 
 def definition(raw: object, previous: dict | None = None) -> dict[str, Any]:
@@ -60,28 +81,52 @@ def definition(raw: object, previous: dict | None = None) -> dict[str, Any]:
     if not same_target and previous.get(field) and field not in raw:
         raise ValueError("Supply credentials for the new target or clear the existing ones explicitly.")
     target[field] = _mapping(raw.get(field, previous.get(field, {})), http=field == "headers")
+    for key, default in (("startupTimeoutSeconds", DEFAULT_STARTUP_SECONDS), ("callTimeoutSeconds", DEFAULT_CALL_SECONDS)):
+        value = raw.get(key, previous.get(key, default))
+        if value is None:
+            value = default
+        if type(value) not in (int, float) or not 0 < value < math.inf:
+            raise ValueError(f"{key} must be a positive number of seconds.")
+        target[key] = value
     target["enabled"] = same_target and previous["enabled"]
-    target["readOnlyTools"] = previous["readOnlyTools"] if same_target else []
+    # Imported definitions are never an authorization. Replacing the process
+    # environment or credentials can also change who receives a call.
+    target.update(_permissions(previous if same_target and target[field] == previous.get(field) else {}))
     return target
 
 
-def read_servers(path: Path) -> dict[str, dict]:
+@dataclass(frozen=True)
+class InvalidServer:
+    raw: object
+    error: str
+    invalid_name: bool = False
+
+
+def read_servers(path: Path) -> dict[str, dict | InvalidServer]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     if not isinstance(data, dict):
         raise ValueError("Invalid MCP server configuration.")
-    servers = {}
+    servers: dict[str, dict | InvalidServer] = {}
     for name, raw in data.items():
-        entry = definition(raw)
-        entry["enabled"] = raw.get("enabled") is True
-        entry["readOnlyTools"] = _strings(raw.get("readOnlyTools", []))
-        servers[server_name(name)] = entry
+        try:
+            server_name(name)
+        except ValueError as exc:
+            servers[name] = InvalidServer(raw, str(exc), invalid_name=True)
+            continue
+        try:
+            entry = definition(raw)
+            entry["enabled"] = raw.get("enabled") is True
+            entry.update(_permissions(raw))
+            servers[name] = entry
+        except ValueError as exc:
+            servers[name] = InvalidServer(raw, str(exc))
     return servers
 
 
-def apply_change(current: dict[str, dict], request: dict, available: set[str]) -> dict[str, dict]:
+def apply_change(current: dict[str, dict | InvalidServer], request: dict, available: set[str]) -> dict[str, dict | InvalidServer]:
     servers = current.copy()
     action = request.get("action")
     if action == "import":
@@ -93,15 +138,23 @@ def apply_change(current: dict[str, dict], request: dict, available: set[str]) -
         servers.update({server_name(k): definition(v) for k, v in items.items()})
         return servers
 
-    name = server_name(request.get("name"))
-    old = current.get(name)
+    name = request.get("name")
+    old = current.get(name) if isinstance(name, str) else None
+    if isinstance(old, InvalidServer):
+        if action == "remove":
+            del servers[name]
+            return servers
+        if action != "save":
+            raise ValueError("Replace or remove this invalid MCP server configuration.")
+        old = None
+    name = server_name(name)
     if action == "save":
         servers[name] = definition(request.get("config"), old)
         if "readOnlyTools" in request["config"] and old and servers[name]["enabled"]:
-            selected = _strings(request["config"]["readOnlyTools"])
-            if set(selected) - available - set(old["readOnlyTools"]):
-                raise ValueError("Select read-only tools from the connected server.")
-            servers[name]["readOnlyTools"] = selected
+            allowed = available | set(old["readOnlyTools"]) | old["toolApprovals"].keys()
+            servers[name].update(_permissions(
+                {**servers[name], "readOnlyTools": request["config"]["readOnlyTools"]}, allowed,
+            ))
     elif not old:
         raise ValueError("Unknown MCP server.")
     elif action == "remove":
@@ -121,10 +174,7 @@ def apply_change(current: dict[str, dict], request: dict, available: set[str]) -
             raise ValueError("Enable this server before reconnecting.")
         servers[name] = {**old, "enabled": action != "disable"}
     elif action == "trust":
-        selected = _strings(request.get("readOnlyTools"))
-        if set(selected) - available:
-            raise ValueError("Select read-only tools from the connected server.")
-        servers[name] = {**old, "readOnlyTools": selected}
+        servers[name] = {**old, **_permissions({**old, **request}, available)}
     else:
         raise ValueError("Unknown MCP client action.")
     return servers

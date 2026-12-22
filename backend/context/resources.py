@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import mimetypes
 import os
+import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
@@ -11,12 +13,46 @@ if TYPE_CHECKING:
     from backend.external.resources import ExternalResources
 
 
+def native_mcp_attachments(steps, reader, project_path):
+    """Resolve local references only. Remote links are data, never download targets."""
+    for step in steps:
+        result = step.get("result") if isinstance(step, Mapping) else None
+        if not isinstance(result, Mapping) or not isinstance(result.get("mcpMedia"), list):
+            continue
+        for ref in result["mcpMedia"]:
+            uri = ref.get("resourceUri") if isinstance(ref, Mapping) else None
+            if not isinstance(uri, str) or not uri.startswith("vrcforge://mcp-client/"):
+                continue
+            source = {"sourceUri": uri}
+            try:
+                if reader is None:
+                    raise ValueError("No resource reader")
+                data = reader({"schema": "vrcforge.mcp_client_blob.v1", "resourceUri": uri}, project_path)
+                mime = data["mimeType"]
+                url = f"data:{mime};base64,{data['blob']}"
+                if mime.startswith("image/"):
+                    part = {"type": "image_url", "image_url": {"url": url}}
+                else:
+                    name = "attachment" + (mimetypes.guess_extension(mime) or ".bin")
+                    part = {"type": "file", "file": {"filename": name, "file_data": url}}
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                source["status"] = f"Attachment unavailable ({type(exc).__name__})"
+                part = None
+            yield step, source, part
+
+
 def read_native_tool_image_resource(
     resources: ExternalResources, preview: Mapping[str, object], project_path: str,
 ) -> dict[str, Any]:
-    """Read only the exact current-session source preview returned by a Tool."""
+    """Read a current-session attachment or project-bound Unity preview."""
     context_id = resources.context.get()
     registry = resources.registry
+    if preview.get("schema") == "vrcforge.mcp_client_blob.v1":
+        if not context_id or registry is None:
+            raise ValueError("MCP attachments require their original session.")
+        return registry.validate_reference(
+            preview.get("resourceUri"), expected_type="mcp_client_blob", context_id=context_id,
+        )["data"]
     if not context_id or registry is None or not project_path or not Path(project_path).is_absolute():
         raise ValueError("Tool image requires the current authenticated project session.")
     uri = preview.get("resourceUri")

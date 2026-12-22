@@ -72,7 +72,7 @@ def test_failed_login_closes_callback_without_persisting(tmp_path, monkeypatch, 
             store = _store(tmp_path, server)
             server.mode = "pause" if mode in ("cancel", "timeout") else mode
             if mode == "timeout":
-                monkeypatch.setattr(oauth, "_LOGIN_SECONDS", 1)
+                monkeypatch.setattr(oauth, "LOGIN_SECONDS", 1)
             task = asyncio.create_task(_request(store, True))
             if mode == "cancel":
                 while not server.callback:
