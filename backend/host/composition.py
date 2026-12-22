@@ -139,7 +139,7 @@ from backend.tools import scoped_catalog
 from agent_completion_verifier import UnityConsoleCompletionVerifier
 from agent_harness_journey import RuntimeJourneyReceiptAuthority
 from agent_visual_capture_evidence import ManagedVisualCaptureAuthority
-from scene_capture_preview import publish_scene_capture_preview
+from scene_capture_preview import publish_local_image_preview, publish_scene_capture_preview
 
 from backend.workspace import processes as workspace_processes
 
@@ -1558,7 +1558,14 @@ def register_agent_gateway_tools() -> None:
         official_app_tool_names=AGENT_GATEWAY.registered_tool_names,
         skill_packages=SKILL_PACKAGES,
     )
-    register_general_tools(AGENT_GATEWAY.register_tool, register_write_handler)
+    register_general_tools(
+        AGENT_GATEWAY.register_tool,
+        register_write_handler,
+        publish_local_image_preview=lambda image, project_root, session_id: publish_local_image_preview(
+            AGENT_GATEWAY.resources.registry, image, project_path=project_root,
+            session_id=session_id, context_id=AGENT_GATEWAY.resources.context.get() or f"runtime:{session_id}",
+        ),
+    )
     register_controls.register_observation_tools(
         AGENT_GATEWAY.register_tool, turns=AGENT_GATEWAY.turns, goals=AGENT_GATEWAY.goal,
     )

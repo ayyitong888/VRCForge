@@ -51,7 +51,7 @@ test("a pressured window suppresses auto compaction across changed drafts and re
   assert.equal(switched.shouldCompact, true);
 });
 
-test("a previous compaction cancellation stops appearing after a newer message is submitted", () => {
+test("a previous compaction cancellation or auto failure stops appearing after a newer message or completed compaction", () => {
   const state = { generation: "old-compaction", status: "cancelled", completedAt: "2026-11-11T18:15:36.659Z" };
   const newer = { type: "user", createdAt: "2026-11-12T14:08:46.021Z" };
   const { chatCompactionStatusForDisplay } = statePolicy;
@@ -59,6 +59,15 @@ test("a previous compaction cancellation stops appearing after a newer message i
   assert.equal(chatCompactionStatusForDisplay(state, [{ ...newer, composerQueued: true }]), state);
   const current = { ...state, completedAt: "2026-11-12T14:09:00.000Z" };
   assert.equal(chatCompactionStatusForDisplay(current, [newer]), current);
+  const autoFailed = { generation: "auto-fail", status: "failed", trigger: "auto", completedAt: "2026-11-11T18:15:36.659Z" };
+  assert.equal(chatCompactionStatusForDisplay(autoFailed, []), autoFailed);
+  assert.equal(chatCompactionStatusForDisplay(autoFailed, [newer]), undefined);
+  assert.equal(chatCompactionStatusForDisplay(autoFailed, [{
+    type: "agent", response: { plan: { reply: "" } },
+    timeline: [{ kind: "context_compaction", payload: { status: "completed" }, timestamp: "2026-11-12T14:08:46.021Z" }],
+  }]), undefined);
+  const manualFailed = { ...autoFailed, trigger: "manual" };
+  assert.equal(chatCompactionStatusForDisplay(manualFailed, [newer]), manualFailed);
 });
 
 const boundaryStart = source.indexOf("export function contextUsageBoundaryItemId");

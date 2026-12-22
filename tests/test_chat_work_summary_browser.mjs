@@ -12,7 +12,7 @@ const baseline = process.env.VRCFORGE_TIMELINE_BASELINE_REF;
 const css = (await postcss([tailwindcss("./tailwind.config.ts")]).process((await readFile("src/theme.css", "utf8")) + "\n@tailwind base; @tailwind components; @tailwind utilities;", { from: undefined })).css;
 const result = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
 import React, {useState} from 'react'; import {createRoot} from 'react-dom/client';
-import {ConversationCard} from './src/components/chat/conversation-card'; import {questionAnswerItem} from './src/lib/question-answer'; import {initializeI18n} from './src/i18n';
+import {ConversationCard} from './src/components/chat/conversation-card'; import {ChatPresentation} from './src/components/chat/chat-presentation'; import {ChatHistory} from './src/components/chat/chat-history'; import {questionAnswerItem} from './src/lib/question-answer'; import {initializeI18n} from './src/i18n';
 import {normalizeAgentRuntimeTimelineEvent} from './src/lib/chat-streaming';
 import {materializeRuntimeTimeline,mergeRuntimeTimelines} from './src/lib/chat-timeline-presentation';
 import {responseFromRuntimeTurnEvent} from './src/hooks/use-runtime-turn-continuation';
@@ -42,6 +42,11 @@ const durationItem=(id,seconds)=>({id,type:'agent',response:{clientTurnId:id+'-t
 const pending={id:'pending',type:'streaming',clientTurnId:'pending-turn',text:'',timeline:[e('p',0,'tool_call',{actionId:'p',tool:'vrcforge_write_file',status:'prepared'})]};
 const recovered={id:'recovered',type:'streaming',clientTurnId:'recovered-turn',text:'',timeline:[e('r1',0,'tool_call',{actionId:'r1',tool:'unity_bind_execution_target',status:'started'}),e('r1r',1,'tool_result',{actionId:'r1',tool:'unity_bind_execution_target',status:'ok'}),e('r2',2,'tool_call',{actionId:'r2',tool:'unity_get_gameobject',status:'started'}),e('r2r',190,'tool_result',{actionId:'r2',tool:'unity_get_gameobject',status:'ok'})]};
 const recoveredAgent={id:'recovered-agent',type:'agent',response:{sessionId:'session-recovered',clientTurnId:'recovered-agent-turn',status:'running',plan:{nextStep:'continue',reply:'Partial response'},timeline:[e('recovered-agent-call',0,'tool_call',{actionId:'recovered-agent-action',tool:'vrcforge_read_text_file',status:'started'})]}};
+const legacySteps={id:'steps-only',type:'agent',response:{clientTurnId:'steps-only-turn',plan:{nextStep:'done'},steps:[
+  {kind:'tool',tool:'inspect_first',status:'failed',result:{error:'Step failure'}},
+  {kind:'tool',tool:'inspect_follow_up',status:'approval_pending'},
+  {kind:'assistant',authorRole:'model',summary:'Saved step answer.'},
+]}};
 const interrupted={id:'interrupted',type:'agent',response:{clientTurnId:'interrupted-turn',status:'interrupted',continuationSource:'foreground_interrupted',plan:{nextStep:'interrupted',reply:'Accepted partial model text.'},timeline:[e('earlier',0,'assistant',{summary:'Earlier public update.',phase:'commentary'})]}};
 const questionInterrupted={id:'question-interrupted',type:'agent',response:{turnId:'interrupted:question:receipt',continuationSource:'question_answered',plan:{planner:'runtime',nextStep:'needs_user_action',reply:'Your answer was saved, but the task continuation stopped. Native continuation has already been settled.'}}};
 const questionReceipt={questionId:'visual-review',question:'Review the avatar from the front.',questionFeedbackRevision:1};
@@ -54,6 +59,37 @@ const normal=questionAnswerItem({...questionReceipt,selectedOptionId:'custom'},'
 const longReply=questionAnswerItem({...questionReceipt,header:'Review',question:'Review the avatar from all angles. '.repeat(6).trim()},'Keep every detail visible. '.repeat(10).trim());
 const withPlannerStep={id:'planner-step',type:'agent',response:{plan:{nextStep:'failed',reply:'Legacy unproven text.',businessStatus:{code:'project_not_selected',message:'Choose a project to continue.'}},steps:[{kind:'planner',status:'failed',summary:'Internal planner output'}]}};
 const transitionTimeline=[e('transition-call',0,'tool_call',{actionId:'transition-action',tool:'vrcforge_read_text_file',status:'started'}),e('transition-result',1,'tool_result',{actionId:'transition-action',tool:'vrcforge_read_text_file',status:'ok'})];
+const settledStaleItem={id:'settled-stale',type:'agent',response:{clientTurnId:'settled-stale-turn',status:'completed',plan:{nextStep:'done',reply:'Settled summary.'},timeline:[
+  e('s-c1',0,'tool_call',{actionId:'s1',tool:'vrcforge_read_text_file',status:'started'}),
+  e('s-c2',1,'file_edit',{actionId:'s2',tool:'vrcforge_edit_file',status:'running'}),
+  e('s-c3',2,'command',{actionId:'s3',tool:'vrcforge_execute_shell',status:'pending'}),
+  e('s-sub',3,'subagent',{label:'Inspect mesh',status:'started',subagentRole:'research'}),
+  e('s-sub-wait',4,'tool_call',{actionId:'s4',tool:'vrcforge_wait_for_subagent',status:'pending'}),
+  e('s-c4',5,'tool_call',{actionId:'s5',tool:'vrcforge_find_files',status:'prepared'}),
+  e('s-final',6,'assistant',{summary:'Settled summary.',phase:'final_answer',status:'done'}),
+],steps:[{actionId:'s1',kind:'tool',result:{path:'VeryLongFolderName/SubFolderName/TargetAvatarComponentFile.cs'}}]}};
+function HistoryFeedRegression(){
+  const [backfillCalls,setBackfillCalls]=useState(0);
+  const noop=()=>{};
+  const endRef=React.useRef(null);
+  const sharedUser={id:'shared-user-1',type:'user',clientTurnId:'shared-turn',text:'Deduplicated prompt',createdAt:'2026-01-01T00:00:00Z'};
+  const histQuestion={id:'hist-question',type:'agent',response:{clientTurnId:'shared-turn',status:'completed',plan:{nextStep:'done',completionGate:{reason:'question_pending',questionId:'old-q'},reply:'First segment'},timeline:[e('hq',0,'tool_call',{actionId:'hqa',tool:'vrcforge_read_text_file',status:'ok'})]}};
+  const histTruncated={id:'hist-trunc',type:'agent',response:{clientTurnId:'shared-turn',status:'completed',timelineTruncated:true,plan:{nextStep:'done',reply:'Second segment'},timeline:[e('ht',0,'assistant',{summary:'Preview update',phase:'commentary'})]}};
+  const fakePage={key:'hist-trunc',loading:false,failed:false,complete:false,getVersion:()=>0,subscribe:()=>noop,loadFirst:()=>setBackfillCalls(c=>c+1),loadMore:noop,project:x=>x};
+  return <div id="history-regression" data-backfill-calls={backfillCalls} style={{height:420}}>
+    <ChatPresentation conversation={[sharedUser,histQuestion,histTruncated]} sessionHandoffSourceChatId="hist-chat" agentQuestions={[]} onAnswerQuestion={noop} editingItemId="" runtimeRuns={[]} runtimeSessionId="sess">
+      {({history})=><ChatHistory view={history} hasQueue={false} sending={false} projectPromptTitle="Test" hasNewerHistory={true}
+        backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
+        historyTimelinePageFor={entry=>entry.id==='hist-trunc'?fakePage:undefined}
+        onBeginReading={noop} onRevealConversationItem={()=>false} onConversationScroll={noop}
+        showScrollToBottom={false} onScrollToBottom={noop} conversationEndRef={endRef}
+        pendingApprovalForResponse={()=>null} approvalActions={{}} latestRetryableItemId="" latestEditableUserItemId=""
+        editingText="" editingAttachments={[]} onEditItemChangeText={noop} onEditItemRemoveAttachment={noop}
+        onCopyItem={noop} onRetryItem={noop} onEditItem={noop} onEditItemSave={noop} onEditItemCancel={noop}
+        onApprove={noop} onReject={noop} onModifyApproval={noop} onOpenDoctor={noop} onSaveOperationAsSkill={noop} />}
+    </ChatPresentation>
+  </div>;
+}
 function RunningToTerminal(){const [terminal,setTerminal]=useState(false); const current=terminal
   ? {id:'transition',type:'agent',response:{clientTurnId:'transition-turn',status:'completed',plan:{nextStep:'done',reply:'The live inspection finished.'},timeline:[...transitionTimeline,e('transition-final',2,'assistant',{summary:'The live inspection finished.',phase:'final_answer',status:'done'})]}}
   : {id:'transition',type:'streaming',clientTurnId:'transition-turn',text:'',timeline:transitionTimeline};
@@ -105,7 +141,7 @@ truncationRoot.id='truncated-output';
 document.getElementById('root').after(truncationRoot);
 const ready=initializeI18n();
 void ready.then(()=>createRoot(truncationRoot).render(<TruncatedTurn/>));
-void ready.then(()=>createRoot(document.getElementById('root')).render(<><section id="paginated"><PaginatedTurn/></section><section id="unknown-page-count"><ConversationCard item={{id:'unknown-page-count',type:'streaming',clientTurnId:'unknown-page-turn',text:'',timeline:[unknownPage]}}/></section><section id="transition"><RunningToTerminal/></section><section id="active-agent"><ConversationCard item={recoveredAgent} runtimeActive={true}/></section><section id="history"><ConversationCard item={item} developerOptionsEnabled/></section><section id="pending"><ConversationCard item={pending}/></section><section id="interrupted"><ConversationCard item={interrupted}/></section><section id="question-interrupted"><ConversationCard item={questionInterrupted}/></section><section id="turn-failed"><ConversationCard item={{id:"failed",type:"agent",response:{plan:{nextStep:"failed",plannerFailure:{code:"turn_failed"},businessStatus:{code:"turn_failed",message:"The runtime turn failed before it could finish."}}}}}/></section><section id="planner-step"><ConversationCard item={withPlannerStep}/></section>{[skipped,typed,legacy,normal,longReply].map((answer,index)=><section key={index} id={'review-'+index}><ConversationCard item={answer}/></section>)}<section id="recovered"><ConversationCard item={recovered}/></section><section id="duration-59m59s"><ConversationCard item={durationItem('duration-59m59s',3599)}/></section><section id="duration-1h"><ConversationCard item={durationItem('duration-1h',3600)}/></section><section id="duration-1h10m45s"><ConversationCard item={durationItem('duration-1h10m45s',4245)}/></section>{[5,6].map(count=><section key={count} id={'tool-list-'+count}><ConversationCard item={toolListItem(count)}/></section>)}</>));
+void ready.then(()=>createRoot(document.getElementById('root')).render(<><section id="paginated"><PaginatedTurn/></section><section id="unknown-page-count"><ConversationCard item={{id:'unknown-page-count',type:'streaming',clientTurnId:'unknown-page-turn',text:'',timeline:[unknownPage]}}/></section><section id="transition"><RunningToTerminal/></section><section id="active-agent"><ConversationCard item={recoveredAgent} runtimeActive={true}/></section><section id="settled-stale"><ConversationCard item={settledStaleItem}/></section><HistoryFeedRegression/><section id="history"><ConversationCard item={item} developerOptionsEnabled/></section><section id="pending"><ConversationCard item={pending}/></section><section id="steps-only"><ConversationCard item={legacySteps}/></section><section id="interrupted"><ConversationCard item={interrupted}/></section><section id="question-interrupted"><ConversationCard item={questionInterrupted}/></section><section id="turn-failed"><ConversationCard item={{id:"failed",type:"agent",response:{plan:{nextStep:"failed",plannerFailure:{code:"turn_failed"},businessStatus:{code:"turn_failed",message:"The runtime turn failed before it could finish."}}}}}/></section><section id="planner-step"><ConversationCard item={withPlannerStep}/></section>{[skipped,typed,legacy,normal,longReply].map((answer,index)=><section key={index} id={'review-'+index}><ConversationCard item={answer}/></section>)}<section id="recovered"><ConversationCard item={recovered}/></section><section id="duration-59m59s"><ConversationCard item={durationItem('duration-59m59s',3599)}/></section><section id="duration-1h"><ConversationCard item={durationItem('duration-1h',3600)}/></section><section id="duration-1h10m45s"><ConversationCard item={durationItem('duration-1h10m45s',4245)}/></section>{[5,6].map(count=><section key={count} id={'tool-list-'+count}><ConversationCard item={toolListItem(count)}/></section>)}</>));
 ` }, bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic", plugins: baseline ? [{name:'frozen-timeline-baseline',setup(plugin){plugin.onLoad({filter:/conversation-timeline\.tsx$/},()=>({loader:'tsx',contents:execFileSync('git',['show',baseline+':src/components/chat/conversation-timeline.tsx'],{encoding:'utf8'})}));}}] : [] });
 const server = createServer((_, response) => { response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end(`<style>${css}</style><div id="root" style="width:720px"></div><script>${result.outputFiles[0].text.replaceAll("</script", "<\\/script")}</script>`); });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -115,6 +151,12 @@ try {
   const page = await browser.newPage(); const errors=[]; page.on('pageerror',e=>errors.push(e.message));
   await page.clock.setFixedTime(new Date(2026, 0, 1, 0, 3, 10));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  const expandSettledTools = async turn => {
+    const elapsed = turn.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])");
+    assert.equal(await elapsed.getAttribute("aria-expanded"), "false", "settled activity starts collapsed");
+    assert.equal(await turn.locator("[data-agent-tool-call-group]").count(), 0);
+    await elapsed.click();
+  };
   const truncated = page.locator("#truncated-output");
   const truncatedReply = truncated.getByText("The findings list begins here, then cuts off.", {exact:true});
   await truncatedReply.waitFor();
@@ -137,9 +179,10 @@ try {
   assert.equal(await pageGroup.locator("[data-agent-tool-pagination]").count(), 3, "all page ranges remain visible");
   await paginated.locator("#settle-page-turn").click();
   assert.equal(await paginated.locator("[data-chat-quote-content]").innerText(), "Read all 25 findings.");
-  await paginated.locator("[data-agent-turn-process-group] button").first().click();
   assert.equal(await pageGroup.locator("[data-agent-tool-group-pagination]").count(), 0);
-  await pageGroup.locator("button").first().click();
+  await expandSettledTools(paginated);
+  const pageToggle = pageGroup.locator("button").first();
+  if (await pageToggle.getAttribute("aria-expanded") === "false") await pageToggle.click();
   assert.equal(await pageGroup.locator("[data-agent-tool-pagination]").last().innerText(), "Items 16–25 of 25 read");
   const unknownGroup = page.locator("#unknown-page-count [data-agent-tool-call-group]");
   await unknownGroup.locator("button").first().click();
@@ -194,17 +237,24 @@ try {
   assert.equal(await page.locator('#duration-1h [data-agent-turn-process-title]').innerText(), 'Elapsed 1h 0min', 'one-hour duration switches to hours and minutes');
   assert.equal(await page.locator('#duration-1h10m45s [data-agent-turn-process-title]').innerText(), 'Elapsed 1h 10min', 'hour-plus duration omits seconds');
   assert.doesNotMatch(await recovered.locator('[data-agent-tool-group-title]').first().innerText(), /unity_|vrcforge_/, 'folded tool headings stay readable while exact tool names remain in detail');
+  const stepsOnly=page.locator('#steps-only');
+  const stepHeader=stepsOnly.locator('button[data-activity-toggle]:has([data-chat-turn-elapsed])');
+  assert.equal(await stepHeader.getAttribute('aria-expanded'), 'false');
+  assert.match(await stepHeader.locator('[data-agent-operation-summary-status]').innerText(), /1/);
+  assert.doesNotMatch(await stepsOnly.innerText(), /inspect_first/);
+  assert.match(await stepsOnly.innerText(), /inspect_follow_up.*Saved step answer/s);
+  await stepHeader.click();
+  assert.match(await stepsOnly.innerText(), /inspect_first.*inspect_follow_up.*Saved step answer/s);
   const interrupted=page.locator('#interrupted'); await interrupted.locator('[data-vrcforge-agent-client-turn]').waitFor();
   assert.ok((await interrupted.innerText()).includes('Accepted partial model text.'),'transport interruption retains accepted partial words outside a false final answer');
   assert.equal(await interrupted.locator('[data-agent-transport-interrupted]').count(),1,'transport interruption has an unconfirmed-status notice');
   assert.equal(await interrupted.locator('[data-agent-turn-cancelled]').count(),0,'transport interruption does not claim backend cancellation');
-  const history=page.locator('#history'); const processFold=history.locator('[data-agent-turn-process-group]');
-  await processFold.waitFor();
-  const summaryButton=processFold.locator('button').first();
-  assert.doesNotMatch(await summaryButton.innerText(), /Called \d+ tools|Inspecting outfit bindings/, 'process header omits the tool total and progress preview');
-  assert.match(await processFold.locator('[data-agent-operation-summary-status]').innerText(),/1/,'collapsed process discloses historical failures');
-  assert.ok((await history.innerText()).includes('The follow-up inspection completed.'),'history failure does not hide the final result');
-  assert.equal(await history.locator('[role="alert"]').count(),0,'historical failure does not declare a new current blocker');
+  const history=page.locator('#history');
+  await history.locator('[data-chat-turn-elapsed]').waitFor();
+  assert.match(await history.locator(':has(> [data-chat-turn-elapsed]) > [data-agent-operation-summary-status]').innerText(), /1/, 'elapsed row discloses historical failures');
+  assert.ok((await history.innerText()).includes('The follow-up inspection completed.'), 'history failure does not hide the final result');
+  assert.match(await history.innerText(), /Inspecting outfit bindings/, 'inline commentary renders chronologically in the flat feed');
+  assert.equal(await history.locator('[role="alert"]').count(), 0, 'historical failure does not declare a new current blocker');
   const colors=(button)=>button.evaluate(async element=>{
     const style=getComputedStyle(element);
     void style.color;
@@ -220,15 +270,13 @@ try {
     assert.notEqual(hovered.text,resting.text,'hover emphasizes the row text');
     assert.equal(hovered.background,resting.background,'hover adds no background fill');
   };
-  await checkTextHover(summaryButton);
-  await summaryButton.click();
-  assert.match(await processFold.innerText(), /Inspecting outfit bindings/, 'expanding the process reveals the original progress update');
-  const group=processFold.locator('[data-agent-tool-call-group]');
+  await expandSettledTools(history);
+  const group=history.locator('[data-agent-tool-call-group]');
   const title=await group.locator('[data-agent-tool-group-title]').innerText();
   assert.doesNotMatch(title,/Called 2 tools|调用了 2 个工具/,'group heading describes operations rather than only count');
   assert.match(await group.locator('[data-agent-operation-summary-status]').innerText(),/1/,'group preserves failure records while collapsed');
   const toolGroupButton=group.locator('button').first();
-  assert.equal(await toolGroupButton.getAttribute('aria-expanded'),'false','opening completed work leaves the nested tool group folded');
+  assert.equal(await toolGroupButton.getAttribute('aria-expanded'),'false','completed work leaves consecutive tool groups folded');
   assert.equal(await group.locator('[data-agent-process-content]').count(),0,'folded tool groups mount no tool rows');
   await checkTextHover(toolGroupButton);
   await toolGroupButton.click();
@@ -244,37 +292,22 @@ try {
   await group.locator('button.group\\/run').last().click();
   await group.locator('[data-chat-tool-diagnostics] summary').click();
   assert.ok((await group.locator('[data-agent-invocation-output-card]').innerText()).includes('Historical read failure'),'exact error detail stays inspectable');
-  await processFold.locator('button').first().click();
-  assert.equal(await processFold.locator('button').first().getAttribute('aria-expanded'),'false','terminal turn work summary remains user-collapsible');
-  await summaryButton.click();
-  assert.equal(await toolGroupButton.getAttribute('aria-expanded'),'false','reopening the turn leaves tool details folded again');
   const pending=page.locator('#pending');
   assert.equal(await pending.locator('[data-agent-turn-process-title]').innerText(), 'Elapsed 3 min 10s', 'the first timeline event supplies the round start if the streaming item has no timestamp');
-  const pendingProcess=pending.locator('[data-agent-turn-process-group]');
-  assert.equal(await pendingProcess.locator('button').first().getAttribute('aria-expanded'),'true','running turn work summary starts expanded');
-  assert.equal(await pendingProcess.locator('button').first().isDisabled(),true,'running turn summary exposes its non-collapsible state accessibly');
   const pendingGroup=pending.locator('[data-agent-tool-call-group]'); await pendingGroup.locator('button').first().click();
   await pendingGroup.locator('button.group\\/run').click();
   assert.doesNotMatch(await pendingGroup.locator('[data-agent-invocation-output-card]').innerText(),/Done|已完成/,'prepared request is not a completed write');
   const transition=page.locator('#transition');
-  const liveSummary=transition.locator('[data-agent-turn-process-group] button').first();
-  assert.equal(await liveSummary.getAttribute('aria-expanded'),'true','live clientTurn starts expanded');
-  assert.equal(await liveSummary.isDisabled(),true,'live clientTurn exposes its non-collapsible state accessibly');
+  await transition.locator('[data-agent-turn-process-title]').waitFor();
   await transition.locator('#transition-to-terminal').click();
-  const terminalSummary=transition.locator('[data-agent-turn-process-group] button').first();
-  await terminalSummary.waitFor();
-  assert.equal(await terminalSummary.getAttribute('aria-expanded'),'false','the same clientTurn becomes collapsible only after its streaming item reaches a terminal agent response');
-  await terminalSummary.click();
-  assert.equal(await terminalSummary.getAttribute('aria-expanded'),'true','terminal clientTurn can be opened for review');
-  await terminalSummary.click();
-  assert.equal(await terminalSummary.getAttribute('aria-expanded'),'false','terminal clientTurn can be folded after review');
+  await transition.locator('[data-agent-turn-process-title]').waitFor();
+  await expandSettledTools(transition);
+  assert.equal(await transition.locator('[data-agent-tool-call-group] button').first().getAttribute('aria-expanded'), 'false', 'terminal tool group starts collapsed');
   const activeAgent=page.locator('#active-agent');
-  const recoveredSummary=activeAgent.locator('[data-agent-turn-process-group] button').first();
-  assert.equal(await recoveredSummary.getAttribute('aria-expanded'),'true','a recovered agent item with active CID state stays expanded');
-  assert.equal(await recoveredSummary.isDisabled(),true,'active recovered summary exposes its non-collapsible state accessibly');
+  await activeAgent.locator('[data-agent-turn-process-title]').waitFor();
   for (const count of [5,6]) {
     const tools=page.locator('#tool-list-'+count);
-    await tools.locator('[data-agent-turn-process-group] button').first().click();
+    await expandSettledTools(tools);
     await tools.locator('[data-agent-tool-call-group] button').first().click();
     const list=tools.locator('[data-agent-tool-call-group] [data-agent-process-content]');
     const height=await list.evaluate(element=>element.clientHeight);
@@ -292,5 +325,24 @@ try {
       assert.ok(await list.evaluate(element=>element.clientHeight)>height,'opening detail grows the activity in the transcript');
     }
   }
-  assert.deepEqual(errors,[]); console.log('work summary, historical failure, original detail and prepared stage browser passed');
+  assert.deepEqual(errors,[]);
+  // Regression checks: single-line tool batch + separate subagent + settled stale normalization + hasNewerHistory gating + initialUser dedupe + explicit showEarlierActivity.
+  const staleSection = page.locator('#settled-stale');
+  await expandSettledTools(staleSection);
+  const staleToolGroups = staleSection.locator('[data-agent-tool-call-group]');
+  assert.equal(await staleToolGroups.count(), 2, 'subagent dispatch splits non-subagent tool batches while keeping subagent separate');
+  const firstBatchBtn = staleToolGroups.nth(0).locator('button').first();
+  const btnMetrics = await firstBatchBtn.evaluate(btn => ({ h: btn.getBoundingClientRect().height, sw: btn.scrollWidth, cw: btn.clientWidth }));
+  assert.ok(btnMetrics.h <= 44, `tool-group summary button stays single-line (height=${btnMetrics.h})`);
+  await firstBatchBtn.click();
+  await staleToolGroups.nth(1).locator('button').first().click();
+  const staleText = await staleSection.innerText();
+  assert.doesNotMatch(staleText, /Waiting for this operation's result|Working on|Prepared/, 'settled turn normalizes lingering in-flight statuses');
+  const histReg = page.locator('#history-regression');
+  assert.equal(await histReg.locator('[data-turn-initial-user]').count(), 1, 'shared clientTurnId renders initialUser only once');
+  assert.equal(await histReg.locator('[data-chat-awaiting-user]').count(), 0, 'hasNewerHistory=true prevents historical question_pending from becoming awaiting-user');
+  assert.equal(await histReg.getAttribute('data-backfill-calls'), '0', 'truncated historical timeline fires zero backfill calls until clicked');
+  await histReg.locator('[data-chat-show-earlier-activity]').click();
+  assert.equal(await histReg.getAttribute('data-backfill-calls'), '1', 'clicking Show earlier activity triggers history backfill');
+  console.log('work summary, historical failure, original detail and prepared stage browser passed');
 } finally { await browser?.close(); await new Promise(resolve=>server.close(resolve)); }

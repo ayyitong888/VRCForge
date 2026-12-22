@@ -22,7 +22,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:
 import React from 'react';import {createRoot} from 'react-dom/client';
 import {ConversationCard} from './src/components/chat/conversation-card';import {initializeI18n} from './src/i18n';
 const root=createRoot(document.getElementById('root'));
-window.mount=async(item,context)=>{await initializeI18n();root.render(<ConversationCard item={item} chatResourceImageContext={context}/>);};
+window.mount=async(item,context)=>{await initializeI18n();root.render(<ConversationCard key={item.id} item={item} chatResourceImageContext={context}/>);};
 `},bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic'});
 const css=(await postcss([tailwindcss("./tailwind.config.ts")]).process((await readFile("src/theme.css","utf8"))+"\n@tailwind base; @tailwind components; @tailwind utilities;",{from:undefined})).css;
 const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<style>'+css+'</style><div id="root"></div><script>'+bundle.outputFiles[0].text.replaceAll('</script','<\\/script')+'</script>');});
@@ -37,41 +37,28 @@ try{
  });
  await page.route('**/api/app/agent/resource-image',async route=>{const request=route.request().postDataJSON();calls.push(request);assert.ok(unique.has(request.uri));await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({uri:request.uri,mimeType:'image/png',sha256:'a'.repeat(64),pngBase64})});});
  await page.evaluate(({response,context})=>window.mount({id:'final',type:'agent',response},context),{response,context});
- if(response.timeline?.some(event=>event.kind==='tool_result')) {
-   await page.locator('[data-agent-turn-process-group] > div > button').first().click();
- }
  const groups=page.locator('[data-agent-capture-images]');
+ const activity=page.locator('button[data-activity-toggle]:has([data-chat-turn-elapsed])');
+ await activity.waitFor();
+ assert.equal(await activity.getAttribute('aria-expanded'),'false');
+ assert.equal(await groups.count(),0,'a finished turn hides image activity until expanded');
+ await activity.click();
  await groups.first().waitFor();
  assert.equal(await groups.count(),1,'images from different capture receipts share one gallery');
- assert.equal(await page.locator('[data-agent-capture-image] img').count(),0,'tool image activities start collapsed');
- assert.equal(calls.length,0,'named references do not fetch unopened images');
- const firstLink=groups.locator('[data-agent-capture-link]').first();
- if(!process.env.VRCFORGE_CAPTURE_RECEIPT) {
-   assert.deepEqual(await groups.locator('[data-agent-capture-link]').allInnerTexts(),[
-     'Front view · Capture 1','Back view','Front view · Capture 2',
-   ],'views are ordered within their original receipts, and repeated angles identify the capture');
- }
- await firstLink.click();
- await page.locator('dialog[open] img').waitFor();
- assert.equal(calls.length,1,'a named reference opens only the selected capture');
- await page.keyboard.press('Escape');
- await page.locator('dialog[open]').waitFor({state:'detached'});
- if(!process.env.VRCFORGE_CAPTURE_RECEIPT) {
-   assert.equal(calls[0].uri,uri);
-   await groups.getByRole('button',{name:'Front view · Capture 2',exact:true}).click();
-   await page.locator('dialog[open] img').waitFor();
-   assert.equal(calls.at(-1).uri,frontAgain.resourceUri,'the later front image opens its own immutable resource');
-   await page.keyboard.press('Escape');
-   await page.locator('dialog[open]').waitFor({state:'detached'});
- }
- await groups.locator('button[aria-expanded=false]').click();
+ assert.equal(await page.locator('[data-agent-capture-link]').count(),0,'capture galleries do not render orange link buttons');
+ const headerToggle=groups.locator('button[aria-expanded]').first();
+ assert.equal(await headerToggle.getAttribute('aria-expanded'),'true','capture strip starts expanded inline');
  await page.waitForFunction(count=>document.querySelectorAll('[data-agent-capture-image] img').length===count,unique.size);
  if(!process.env.VRCFORGE_CAPTURE_RECEIPT) {
-   const batches=groups.locator('[data-agent-capture-receipt]');
-   assert.deepEqual(await batches.locator('h3').allInnerTexts(),['Capture 1','Capture 2']);
-   assert.deepEqual(await batches.locator('img').evaluateAll(images=>images.map(image=>image.alt)),[
+   assert.match(await headerToggle.innerText(), /Viewed 3 images/);
+   const strip=groups.locator('[data-agent-capture-receipt]');
+   assert.deepEqual(await strip.locator('img').evaluateAll(images=>images.map(image=>image.alt)),[
      'Front view · Capture 1','Back view','Front view · Capture 2',
    ]);
+   await headerToggle.click();
+   assert.equal(await page.locator('[data-agent-capture-image] img').count(),0,'toggling the capture header collapses thumbnails');
+   await headerToggle.click();
+   await page.waitForFunction(count=>document.querySelectorAll('[data-agent-capture-image] img').length===count,unique.size);
  }
  const firstCapture=page.locator('[data-agent-capture-image]').first();
  const thumbnail=firstCapture.locator('img');
@@ -125,11 +112,11 @@ try{
  // A durable tool-result marker without captures must not suppress the persisted step previews.
  const markerOnly={...response,timeline:[{id:'marker',sequence:0,kind:'tool_result',timestamp:new Date().toISOString(),payload:{tool:'capture',actionId:'capture',status:'ok'}}]};
  await page.evaluate(({response,context})=>window.mount({id:'marker-only',type:'agent',response},context),{response:markerOnly,context});
+ await activity.click();
  await page.locator('[data-agent-capture-images]').waitFor();
  while(await page.locator('[data-agent-capture-images] button[aria-expanded=false]').count()) await page.locator('[data-agent-capture-images] button[aria-expanded=false]').first().click();
  await page.waitForFunction(count=>document.querySelectorAll('[data-agent-capture-image] img').length===count,unique.size);
  assert.equal(await page.locator('[data-agent-capture-image]').count(),unique.size,'step previews remain visible when a tool-result marker has no captures');
- assert.equal(await page.locator('[data-agent-turn-process-group] [data-agent-capture-images]').count(),0,'gallery is available outside the folded work log');
  assert.ok(calls.every(c=>c.sessionId===response.sessionId&&c.clientTurnId===response.clientTurnId));
  const live={id:'live',type:'streaming',clientTurnId:response.clientTurnId,text:'Checking the captured result.',timeline:[{id:'capture',sequence:0,kind:'tool_result',timestamp:new Date().toISOString(),payload:{tool:'capture',actionId:'capture',captures}}]};
  await page.evaluate(({live,context})=>window.mount(live,context),{live,context});
@@ -154,7 +141,7 @@ try{
  await page.locator('[data-agent-capture-images]').waitFor();
  const order=await page.locator('[data-agent-capture-images], [data-chat-quote-content]').allTextContents();
  assert.equal(order[0],preparing,'commentary remains above the grouped captures');
- assert.match(order[1],new RegExp(` · ${unique.size}`),'collapsed image activity shows its image count');
+ assert.match(order[1],new RegExp(`Viewed ${unique.size} images`),'capture strip header shows its image count');
  const consecutive={...ordered,id:'consecutive',timeline:[
    event('a','tool_call',0,{tool:'capture',actionId:'a',status:'started'}),
    event('ar','tool_result',1,{tool:'capture',actionId:'a',status:'ok',captures:captures.slice(0,1)}),
@@ -169,15 +156,15 @@ try{
    {kind:'tool',actionId:'retired-shot',result:{captures:[{angle:'front',preview:{...preview,resourceUri:uri.replace(/\?.*$/, '?legacy=1')}}]}},
  ]}};
  await page.evaluate(({item,context})=>window.mount(item,context),{item:retired,context});
+ await activity.click();
  const retiredGallery=page.locator('[data-agent-capture-images]');
- await retiredGallery.locator('button[aria-expanded=false]').click();
+ await retiredGallery.waitFor();
  const unavailable=retiredGallery.locator('[data-agent-capture-image] [role=status]');
  await unavailable.getByText('Image unavailable',{exact:true}).waitFor();
- assert.ok((await unavailable.boundingBox()).height>=90,'unavailable preview keeps the thumbnail slot');
+ assert.ok((await unavailable.boundingBox()).height>=72,'unavailable preview keeps the thumbnail slot');
  assert.equal(await retiredGallery.locator('[data-agent-capture-image]').getByText('Front view',{exact:true}).count(),1,'the view caption appears once');
  const callCount=calls.length;
- await retiredGallery.locator('[data-agent-capture-link]').click();
- assert.equal(await retiredGallery.getByText('Image unavailable',{exact:true}).count(),2,'opening an expired reference gives feedback');
+ assert.equal(await retiredGallery.locator('[data-agent-capture-link]').count(),0);
  assert.equal(calls.length,callCount,'an obsolete reference does not cross the image resource boundary');
  assert.deepEqual(errors,[]);console.log(`PASS final/live capture activities, dialog, ${unique.size} previews, exact turn context, commentary dedup and result-time ordering`);
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

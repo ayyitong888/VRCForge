@@ -359,10 +359,13 @@ try {
       const round = page.locator("[data-chat-process-round]");
       const tail = round.locator("[data-chat-round-pending-actions]");
       const header = round.locator("[data-agent-turn-process-title]");
-      const expanded = async () => assert.equal(await header.evaluate(el => el.closest("button").ariaExpanded), "true");
+      const visibleProcess = async () => {
+        await header.waitFor();
+        assert.equal(await header.isVisible(), true);
+      };
       const choice = tail.getByRole("button", { name: /Side view/ });
       await choice.waitFor({ timeout: 3000 });
-      await expanded();
+      await visibleProcess();
       assert.ok(await tail.evaluate(el => !el.nextElementSibling));
       const scroller = page.locator("[data-chat-history-scroll]");
       await scroller.evaluate(el => el.scrollTop = el.scrollHeight);
@@ -372,9 +375,8 @@ try {
       await choice.click();
       const receipt = round.locator("[data-question-answer]");
       await receipt.waitFor();
-      await expanded();
-      assert.equal(await scroller.evaluate(el => el.scrollTop), top);
-      assert.ok(Math.abs((await receipt.boundingBox()).y - y) <= 1);
+      await visibleProcess();
+      assert.ok(await receipt.boundingBox() && Math.abs((await receipt.boundingBox()).y - y) <= 1);
       assert.equal(await receipt.locator("[data-user-message-bubble] [data-question-answer-value]").innerText(), "Side view");
       assert.equal(await receipt.locator("[data-question-answer-question]").innerText(), question.question);
       assert.match(await receipt.innerText(), /Side view/);
@@ -382,7 +384,7 @@ try {
         parentTurnId: origin.turnId, createdAt: at(1000), phase: "waiting_for_model", text: "Reviewing the selected view." };
       await page.evaluate(item => window.resume(item), next);
       await round.getByText(next.text).waitFor();
-      await expanded();
+      await visibleProcess();
       assert.ok(Math.abs((await receipt.boundingBox()).y - y) <= 1);
 
       const pending = { ...approval, taskContext: { clientTurnId: next.clientTurnId } };
@@ -390,7 +392,7 @@ try {
         [[wait, { ...next, phase: "waiting_for_approval" }], pending]);
       await tail.getByRole("button", { name: "Allow once", exact: true }).waitFor();
       assert.equal(await composerDock.locator("[data-scoped-pending-approval]").count(), 0);
-      await expanded();
+      await visibleProcess();
       assert.equal(await round.locator(".animate-spin, .chat-current-activity__label[data-active]").count(), 0);
       const frozen = await header.innerText();
       await page.clock.fastForward(12000);

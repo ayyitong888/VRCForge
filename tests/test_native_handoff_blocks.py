@@ -254,3 +254,34 @@ def test_handoff_reader_schema_rejects_mixed_selector_arguments_before_execution
     validated = validate_planner_tool_arguments(INPUT_SCHEMA, {"resultRef": ref, "jsonPointer": "items", "limit": 90},
                                                 tool_name=TOOL_NAME)
     assert validated["nextRequest"]["arguments"] == {"resultRef": ref, "jsonPointer": "/items", "limit": 90}
+
+
+def test_native_handoff_deduplicates_reordered_question_answers_across_compaction(tmp_path):
+    state = _state(NativeHistoryStore(tmp_path))
+    state.begin_native_turn("owner", binding="binding", turn_id="t1", input_id="u1", message="First request")
+    state.append_native_user("owner", binding="binding", input_id="question-answer:q1", message="Answer one")
+    state.append_native_assistant("owner", binding="binding", message={"role": "assistant", "content": "Noted"})
+    before = state.native_conversation("owner", binding="binding")
+    compacted = _compact(state, before)
+    # Reordered initial_history puts question-answer before u1; start_native_turn must not duplicate it.
+    resumed = state.begin_native_turn(
+        "owner", binding="binding", turn_id="t2", input_id="u2", message="Follow up",
+        initial_history=[
+            {"role": "user", "text": "Answer one", "messageId": "question-answer:q1"},
+            {"role": "user", "text": "First request", "messageId": "u1"},
+            {"role": "user", "text": "Follow up", "messageId": "u2"},
+        ],
+    )
+    assert [m.get("messageId") for m in resumed["messages"] if m.get("messageId") == "question-answer:q1"] == ["question-answer:q1"]
+    assert resumed["compactionEpoch"] == compacted["compactionEpoch"]
+
+    # Legacy snapshots that already carry a duplicate messageId also project cleanly without KeyError.
+    dirty = json.loads(json.dumps(resumed))
+    dirty["messages"].insert(0, {"role": "user", "content": "Answer one", "messageId": "question-answer:q1"})
+    dirty["activeTurnStart"] += 1
+    dirty["humanUserMessageIndices"] = [0, *[idx + 1 for idx in dirty["humanUserMessageIndices"]]]
+    source, blocks = state.native_handoff_projection(dirty, character_budget=10000, measure=len)
+    assert sum(1 for row in source if row.get("messageId") == "question-answer:q1") == 1
+    after = state.replace_native_compacted_history("owner", binding="binding", expected_snapshot=resumed,
+                                                   summary=MODEL_HANDOFF_PREFIX + "graph", handoff_blocks=blocks)
+    assert sum(1 for row in after["messages"] if row.get("messageId") == "question-answer:q1") == 1

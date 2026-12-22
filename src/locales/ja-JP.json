@@ -1135,6 +1135,8 @@
     "slashGoal": "長期ゴールを作成または管理",
     "slashHandoff": "セッションハンドオフ送信カードを開く",
     "scrollToBottom": "最新メッセージへ移動",
+    "viewedImages": "{{count}} 枚の画像を表示",
+    "showEarlierActivity": "以前の経過を表示",
     "slashMemory": "明示的なメモリを保存",
     "slashDelegate": "範囲を限定した読み取り専用作業をサブ agent に委任",
     "editHistoryChanged": "保存中に会話が更新されました。編集内容を確認して再試行してください。",
@@ -1233,7 +1235,17 @@
       "runningTool": "{{tool}} を処理中",
       "failedTool": "{{tool}} が失敗",
       "failedTools": "{{count}} 件の操作が失敗",
-      "progressUpdates": "進捗更新（{{count}}）"
+      "progressUpdates": "進捗更新（{{count}}）",
+      "worked": "処理済み",
+      "viewImage": "画像を確認",
+      "captureScene": "画面をキャプチャ",
+      "visualAudit": "ビジュアル検査",
+      "discoverTools": "利用可能ツールを確認",
+      "updateProgress": "進捗を更新",
+      "desktopAction": "エディター操作を実行",
+      "inspectScene": "シーンとアセットを確認",
+      "modifyScene": "シーンとアセットを更新",
+      "readHistory": "保存済みの結果を読み込み"
     }
   },
   "approval": {

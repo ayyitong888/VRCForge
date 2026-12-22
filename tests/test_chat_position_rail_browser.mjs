@@ -35,7 +35,7 @@ const history=Array.from({length:80},(_,i)=>[user(i),answer(i)]).flat();
 function Fixture(){
  const [chat,setChat]=useState('chat-a');const [items,setItems]=useState(history);const [draft,setDraft]=useState('');const [runs,setRuns]=useState([]);const endRef=useRef(null);
  const [paged,setPaged]=useState(false);const [anchor,setAnchor]=useState();const viewportRef=useRef(null);
- const scrollToMessage=useCallback(id=>Boolean(viewportRef.current?.scrollToMessage(id)),[]);
+ const scrollToMessage=useCallback((...args)=>Boolean(viewportRef.current?.scrollToMessage(...args)),[]);
  window.revealAnchor=messageId=>setAnchor(messageId?{chatId:chat,messageId,sequence:1}:undefined);
  const [activity,setActivity]=useState({});
  const pages=useChatHistoryPages(location.origin,paged ? chat : '', '',null,activity.revision ?? '1',paged,true,console.error);
@@ -55,11 +55,15 @@ function Fixture(){
    const running=state==='running' || state==='details', long=state==='long';
    const text=long?Array.from({length:240},(_,i)=>'Sentence number '+i+'.').join(' ')
      :Array.from({length:state==='short'?2:21},(_,i)=>'Reading paragraph '+i+'.').join('\\n\\n');
-   const timeline=[
-     {id:'progress',sequence:0,kind:'assistant',payload:{phase:'commentary',summary:'Checking the next item.\\n\\n'.repeat(state==='details'?32:14)}},
-     {id:'tool',sequence:1,kind:'tool_call',payload:{tool:'vrcforge_read_text_file',actionId:'read',status:'started'}},
-     {id:'receipt',sequence:2,kind:'tool_result',payload:{tool:'vrcforge_read_text_file',actionId:'read',status:'ok'}},
-   ];
+   const timeline=[];
+   const count=state==='details'?36:state==='short'?5:10;
+   for(let i=0;i<count;i++){
+     const tool={tool:'vrcforge_read_text_file',actionId:'read-'+i};
+     timeline.push({id:'tool-'+i,sequence:timeline.length,kind:'tool_call',payload:{...tool,status:'started'}});
+     timeline.push({id:'receipt-'+i,sequence:timeline.length,kind:'tool_result',payload:{...tool,status:'ok'}});
+     if(state!=='details')timeline.push({id:'progress-'+i,sequence:timeline.length,kind:'assistant',
+       payload:{phase:'commentary',summary:'Checking item '+i+'.'}});
+   }
    const clientTurnId='turn-12', sessionId='fixture-session';
    setChat(long?'long':'reading');
    setRuns([{sessionId,clientTurnId,status:running?'running':'completed'}]);
@@ -82,8 +86,10 @@ function Fixture(){
      {id:'pending-steer',type:'user',clientTurnId:'pending-input',text:'Pending follow-up',queueStatus:'queued',composerQueued:true,createdAt:'2026-10-26T00:01:13Z'},
      {id:'outfit-reply',type:'agent',response:{ok:true,clientTurnId:cid,continuationSource:'question_answered',consumedSteerInputIds:['texture-input'],completedAt:'2026-10-26T00:01:50Z',plan:{nextStep:'done',reply:'The body texture is fixed.'},timeline:[
        {id:'before-steer',kind:'assistant',sequence:0,timestamp:'2026-10-26T00:01:05Z',payload:{phase:'commentary',summary:'Checking the outfit.'}},
-       {id:'after-steer',kind:'assistant',sequence:1,timestamp:'2026-10-26T00:01:20Z',payload:{phase:'commentary',summary:'Switching to the body texture.'}},
-       {id:'done',kind:'assistant',sequence:2,timestamp:'2026-10-26T00:01:50Z',payload:{phase:'final_answer',status:'done',summary:'The body texture is fixed.'}},
+       {id:'tool-start',kind:'tool_call',sequence:1,timestamp:'2026-10-26T00:01:07Z',payload:{actionId:'read-texture',tool:'vrcforge_read_text_file',status:'started'}},
+       {id:'tool-receipt',kind:'tool_result',sequence:2,timestamp:'2026-10-26T00:01:08Z',payload:{actionId:'read-texture',tool:'vrcforge_read_text_file',status:'ok'}},
+       {id:'after-steer',kind:'assistant',sequence:3,timestamp:'2026-10-26T00:01:20Z',payload:{phase:'commentary',summary:'Switching to the body texture.'}},
+       {id:'done',kind:'assistant',sequence:4,timestamp:'2026-10-26T00:01:50Z',payload:{phase:'final_answer',status:'done',summary:'The body texture is fixed.'}},
      ]}},...history.slice(14,24)]);
  };
  window.cancelledPreview=(reply=true)=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:false,status:'cancelled',clientTurnId:'turn-2',plan:{nextStep:'cancelled',summary:'Runtime turn was cancelled by the user.',...publicReply(2,reply?'继续，只修你确认的这两处。保存后展示静态效果，状态标为待你验收。':'')},timeline:[{id:'cancelled-tool',sequence:0,kind:'tool_call',payload:{tool:'unity_preview_add_modular_avatar_component',actionId:'ma-preview',status:'ok'}}]}}]);
@@ -318,31 +324,41 @@ try {
   const steerTurn = page.locator('[data-conversation-item-id="outfit-reply"]');
   await rail.getByRole('button', { name: /Use the outfit/ }).click();
   await steerTurn.waitFor();
-  const steerFold = steerTurn.locator('[data-agent-turn-process-group] button').first();
   const steerBubble = steerTurn.locator('[data-chat-steering-message="texture-steer"]');
-  assert.equal(await steerFold.getAttribute('aria-expanded'), 'false');
-  assert.equal(await steerBubble.count(), 0, 'collapsed work hides consumed steering');
-  assert.ok(await steerTurn.getByText('The body texture is fixed.', { exact: true }).isVisible(), 'final answer remains visible outside the fold');
+  assert.equal(await steerBubble.count(), 1, 'consumed steering message renders inline in chronological order');
+  assert.ok(await steerTurn.getByText('The body texture is fixed.', { exact: true }).isVisible(), 'final answer remains visible inline');
+  assert.deepEqual(await steerTurn.locator('[data-chat-quote-content]').allTextContents(), [
+    'Checking the outfit.', 'Fix the body texture first', 'Switching to the body texture.', 'The body texture is fixed.',
+  ]);
   await steerMarker.hover();
   await page.waitForFunction(() => document.querySelector('[data-chat-position-preview]')?.textContent?.includes('Fix the body texture first'));
-  assert.equal(await steerBubble.count(), 0, 'hovering does not expand work');
+  const steerFold = steerTurn.locator('button[data-activity-toggle]:has([data-chat-turn-elapsed])');
+  assert.equal(await steerFold.getAttribute('aria-expanded'), 'false');
+  assert.equal(await steerTurn.locator('[data-agent-tool-call-group]').count(), 0);
+  const visibleText = await steerTurn.locator('[data-chat-quote-content]').allTextContents();
+  await steerFold.click();
+  assert.equal(await steerTurn.locator('[data-agent-tool-call-group]').count(), 1);
+  assert.deepEqual(await steerTurn.locator('[data-chat-quote-content]').allTextContents(), visibleText);
+  await steerFold.click();
+  assert.equal(await steerTurn.locator('[data-agent-tool-call-group]').count(), 0);
+  assert.deepEqual(await steerTurn.locator('[data-chat-quote-content]').allTextContents(), visibleText,
+    'folding hides only activity, preserving progress, consumed steering, and final reply');
   await scroller.evaluate(e => { e.scrollTop = 0; });
   await steerMarker.click();
-  await steerBubble.waitFor();
   await page.waitForFunction(() => {
     const bubble = document.querySelector('[data-chat-steering-message="texture-steer"]');
     const scroll = document.querySelector('[data-chat-history-scroll]');
     return bubble && scroll && Math.abs(bubble.getBoundingClientRect().top - scroll.getBoundingClientRect().top) <= 2;
   });
-  assert.equal(await steerFold.getAttribute('aria-expanded'), 'true', 'click expands the owning fold and scrolls to its bubble');
-  assert.deepEqual(await steerTurn.locator('[data-chat-quote-content]').allTextContents(), [
-    'Checking the outfit.', 'Fix the body texture first', 'Switching to the body texture.', 'The body texture is fixed.',
-  ]);
-  await steerFold.click();
-  assert.equal(await steerBubble.count(), 0, 'the owner can collapse again after navigation');
+  assert.equal(await steerFold.getAttribute('aria-expanded'), 'false', 'navigation keeps tool activity folded');
+  await scroller.evaluate(e => { e.scrollTop = 0; });
   await steerMarker.press('Enter');
-  await steerBubble.waitFor();
-  assert.equal(await steerFold.getAttribute('aria-expanded'), 'true', 'the same marker opens the fold again from the keyboard');
+  await page.waitForFunction(() => {
+    const bubble = document.querySelector('[data-chat-steering-message="texture-steer"]');
+    const scroll = document.querySelector('[data-chat-history-scroll]');
+    return bubble && scroll && Math.abs(bubble.getBoundingClientRect().top - scroll.getBoundingClientRect().top) <= 2;
+  });
+  assert.equal(await steerFold.getAttribute('aria-expanded'), 'false', 'keyboard navigation keeps tool activity folded');
   await page.evaluate(() => window.long());
   await page.waitForFunction(() => document.querySelectorAll('[data-chat-position-marker]').length === 260);
   await jump.click();
@@ -365,19 +381,29 @@ try {
   await page.evaluate(() => window.single()); await rail.waitFor({ state: "detached" });
   for (const status of ["running", "waiting_for_model", "waiting_for_tool"]) {
     await page.evaluate(status => window.restoreRun(status), status);
-    const heading = page.locator('[data-agent-turn-process-group] button').first();
-    await heading.waitFor();
-    assert.equal(await heading.isDisabled(), true, `restored ${status} turn cannot fold`);
-    assert.equal(await heading.getAttribute('aria-expanded'), 'true');
+    await page.locator('[data-chat-turn-elapsed]').first().waitFor();
+    const toolGroup = page.locator('[data-agent-tool-call-group] button').first();
+    await toolGroup.waitFor();
+    if (await toolGroup.getAttribute('aria-expanded') === 'false') await toolGroup.click();
+    assert.match(await page.locator('[data-agent-tool-call-group]').innerText(), /Working on/, `restored ${status} turn keeps live running indicator on active invocation`);
   }
+  const heading = page.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])").first();
   await page.evaluate(() => window.restoreRun('running', 'different-session'));
-  const heading = page.locator('[data-agent-turn-process-group] button').first();
-  await page.waitForFunction(() => !document.querySelector('[data-agent-turn-process-group] button')?.disabled);
-  assert.equal(await heading.isDisabled(), false, 'same CID from another session cannot lock this turn');
-  await page.evaluate(() => window.restoreRun('completed'));
-  const beforeToggle = await heading.getAttribute('aria-expanded');
+  await page.waitForFunction(() => document.querySelector('button:has([data-chat-turn-elapsed])')?.getAttribute('aria-expanded') === 'false');
   await heading.click();
-  assert.notEqual(await heading.getAttribute('aria-expanded'), beforeToggle, 'only a terminal turn permits folding');
+  const toolToggle = page.locator('[data-agent-tool-call-group] button').first();
+  await toolToggle.click();
+  assert.doesNotMatch(await page.locator('[data-agent-tool-call-group]').innerText(), /Working on/,
+    'a different runtime session cannot keep this tool active');
+  await heading.click();
+  await page.evaluate(() => window.restoreRun('completed'));
+  assert.equal(await heading.getAttribute('aria-expanded'), 'false');
+  await heading.click();
+  const beforeToggle = await toolToggle.getAttribute('aria-expanded');
+  await toolToggle.click();
+  assert.notEqual(await toolToggle.getAttribute('aria-expanded'), beforeToggle, 'terminal turn tool group remains collapsible');
+  await heading.click();
+  assert.equal(await heading.getAttribute("aria-expanded"), "false", "a terminal turn can be folded manually");
   // Track text inside the real card across local folds and a streaming turn's completion.
   await page.setViewportSize({width:1040,height:820});
   const frames = (n = 8) => page.evaluate(async n => {
@@ -386,7 +412,7 @@ try {
   await checkAgentDisplay(page, frames);
   await page.evaluate(() => window.reading('done'));
   const card = scroller.locator('[data-vrcforge-turn-card="turn-12"]');
-  const toggle = card.locator('[data-agent-turn-process-group] button').first();
+  const toggle = card.locator('button[data-activity-toggle]:has([data-chat-turn-elapsed])').first();
   await toggle.waitFor();
   await frames();
   await page.evaluate(() => {
@@ -428,6 +454,7 @@ try {
     traces[name] = samples;
     console.log(name, JSON.stringify(samples.filter((s,i)=>!i || i===samples.length-1 || JSON.stringify(s)!==JSON.stringify(samples[i-1]))));
   };
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false', 'completed activity starts folded');
   await place('title',150);
   await track('expand','title',()=>toggle.click());
   await track('collapse','title',()=>toggle.click());
@@ -447,6 +474,7 @@ try {
   assert.ok(traces.completion[0].top > traces.completion.at(-1).max, 'the old scroll position would be clamped');
   // If the selected detail vanishes and no reply was visible, its heading survives.
   await page.evaluate(() => window.reading('details'));
+  await card.locator('[data-agent-tool-call-group] button').first().click();
   await frames();
   await place('title',-180);
   assert.ok((await page.evaluate(()=>window.readingSample('body'))).y > (await scroller.boundingBox()).height);

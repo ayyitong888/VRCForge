@@ -12,7 +12,6 @@ export function useChatTurnMarkers(
   indexedNavigation: readonly {id: string; preview: string}[] | undefined,
   { initialUsersByTurnId, messagesByTurn, questionMessages }: Pick<ConversationSteeringProjection, "initialUsersByTurnId" | "messagesByTurn" | "questionMessages">,
   processRounds: ReadonlyMap<ConversationItem, ChatProcessRound>,
-  expandProcess: (key: string) => void,
 ) {
   const [steeringReveal, setSteeringReveal] = useState<{ ownerKey: string; sequence: number }>();
   const { navigationMarkers, steeringAnchorsByOwner } = useMemo(() => {
@@ -56,8 +55,6 @@ export function useChatTurnMarkers(
       if (turnMessages.length) {
         const anchors = new Map<string, string>();
         const reveal = () => {
-          const round = processRounds.get(item);
-          if (round) expandProcess(round.key);
           setSteeringReveal((current) => ({ ownerKey: renderKey, sequence: (current?.sequence ?? 0) + 1 }));
           return () => setSteeringReveal(undefined);
         };
@@ -83,6 +80,6 @@ export function useChatTurnMarkers(
       return {navigationMarkers: [...all, ...visible.values()], steeringAnchorsByOwner};
     }
     return { navigationMarkers: markers, steeringAnchorsByOwner };
-  }, [expandProcess, conversationItems, conversationRenderScope, indexedNavigation, initialUsersByTurnId, messagesByTurn, questionMessages, processRounds]);
+  }, [conversationItems, conversationRenderScope, indexedNavigation, initialUsersByTurnId, messagesByTurn, questionMessages, processRounds]);
   return { navigationMarkers, steeringAnchorsByOwner, steeringReveal };
 }

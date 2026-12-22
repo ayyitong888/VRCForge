@@ -169,13 +169,27 @@ def general_read_text_file_tool(params: object) -> dict[str, Any]:
     result["summary"] = str(result.get("text") or "")
     return result
 
-def general_read_local_image_tool(params: object) -> dict[str, Any]:
+def general_read_local_image_tool(params: object, *, publish_preview=None) -> dict[str, Any]:
     raw = general_params(params)
     allowed_roots = raw.pop("_generalAllowedRoots", [])
-    return read_local_image(
+    preview_ctx = raw.pop("_localImagePreviewContext", None)
+    result = read_local_image(
         raw,
         allowed_roots=allowed_roots if isinstance(allowed_roots, list) else [],
     )
+    if (result.get("ok") is True and callable(publish_preview) and isinstance(preview_ctx, Mapping)
+            and preview_ctx.get("sessionId") and preview_ctx.get("projectRoot")):
+        content = result.get("content")
+        first = content[0] if isinstance(content, list) and content else None
+        if isinstance(first, Mapping) and first.get("mimeType") == "image/png":
+            try:
+                result["preview"] = publish_preview(
+                    first, str(preview_ctx["projectRoot"]), str(preview_ctx["sessionId"]),
+                )
+                result["angle"] = str(result.get("entryPath") or result.get("sourceName") or "image")[:80]
+            except (ValueError, KeyError, TypeError, OSError):
+                pass
+    return result
 
 def general_find_files_tool(params: object) -> dict[str, Any]:
     raw = general_params(params)
@@ -304,7 +318,7 @@ def general_web_search_tool(params: object) -> dict[str, Any]:
     return result
 
 
-def register_general_tools(register_tool, register_write_handler) -> None:
+def register_general_tools(register_tool, register_write_handler, *, publish_local_image_preview=None) -> None:
     register_tool(
         "vrcforge_list_directory",
         "when-to-use: inspect a bounded local directory tree during read-only planning. when-NOT-to-use: do not use for writes, deletion, process control, or Unity project changes. Negative example: do not call it merely to explain what directory listing means.",
@@ -323,7 +337,7 @@ def register_general_tools(register_tool, register_write_handler) -> None:
         LOCAL_IMAGE_READER_TOOL_NAME,
         LOCAL_IMAGE_READER_DESCRIPTION,
         "read/debug",
-        general_read_local_image_tool,
+        lambda params: general_read_local_image_tool(params, publish_preview=publish_local_image_preview),
         write=False,
     )
     register_tool(

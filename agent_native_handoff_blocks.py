@@ -223,7 +223,11 @@ def project_handoff_blocks(
         if used < smallest:
             first_inline, smallest = index, used
     inline = {message_id for message_id, _ in originals[first_inline:]}
-    raw_humans = {message_id: index for index, message_id in archive_indices.items()}
+    raw_humans: dict[str, int] = {}
+    for index, message_id in archive_indices.items():
+        if index > raw_humans.get(message_id, -1):
+            raw_humans[message_id] = index
+    duplicate_humans = {index for index, message_id in archive_indices.items() if raw_humans.get(message_id) != index}
     for message_id, content in originals:
         raw_index = raw_humans.get(message_id)
         record = {
@@ -277,6 +281,7 @@ def project_handoff_blocks(
         "activeTurnStart": source_indices.get(active),
         "summaryIndex": summary_index,
         "sourceIndices": source_indices,
+        **({"duplicateHumanIndices": duplicate_humans} if duplicate_humans else {}),
         "lastReplyId": message_id,
         "lastReplyIndex": reply_index,
         "taskInputs": [

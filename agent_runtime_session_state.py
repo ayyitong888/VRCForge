@@ -280,6 +280,18 @@ def _historical_native_user(item: dict[str, Any]) -> dict[str, Any]:
     return message
 
 
+def _unique_missing_human_rows(rows: list[dict[str, Any]], seen_ids: set[str]) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    for row in rows:
+        message_id = row.get("messageId")
+        if isinstance(message_id, str) and message_id:
+            if message_id in seen_ids:
+                continue
+            seen_ids.add(message_id)
+        unique.append(row)
+    return unique
+
+
 def _archive_native_user_pastes(snapshot: dict[str, Any], indices: list[int]) -> None:
     archive = snapshot.get("handoffArchive", {})
     revision = _native_handoff_revision(snapshot)
@@ -1421,6 +1433,12 @@ class AgentRuntimeSessionState:
                             originals = original_matches.get(projected["content"], [])
                             if len(originals) == 1:
                                 segment[index] = _historical_native_user(originals[0])
+                    existing_ids = {
+                        row.get("messageId") for row in candidate["messages"]
+                        if isinstance(row.get("messageId"), str) and row.get("messageId")
+                    }
+                    missing_prefix = _unique_missing_human_rows(missing_prefix, existing_ids)
+                    missing_tail = _unique_missing_human_rows(missing_tail, existing_ids)
                     if missing_prefix:
                         candidate["messages"][0:0] = missing_prefix
                         candidate.pop("inputMeasurement", None)
@@ -1814,10 +1832,13 @@ class AgentRuntimeSessionState:
                                         policy_indices={index for index, item in enumerate(messages) if is_scan_result_policy_message(item)},
                                         continuation_index=cls._active_output_continuation_index(messages),
                                         character_budget=character_budget, measure=measure, preserve_user_text=preserve_user_text)
+        duplicate_humans = set(blocks.get("duplicateHumanIndices") or ())
         blocks["lastReplyPrecedesLatestUser"] = bool(last_reply and humans and last_reply[0] < humans[-1])
         inputs_by_id = {row["id"]: row for row in blocks["taskInputs"]}
         previous_boundary = 0
         for index in humans:
+            if index in duplicate_humans:
+                continue
             if preceding := _last_native_public_reply(messages[previous_boundary:index], include_call_text=True):
                 inputs_by_id[user_sources[index]]["previousReply"] = handoff_previous_reply(
                     blocks["messageArchive"], snapshot["turnId"], previous_boundary + preceding[0], preceding[1], measure)
@@ -1837,7 +1858,7 @@ class AgentRuntimeSessionState:
                 blocks["messages"][blocks["sourceIndices"][index]]["messageId"] = f"native:{snapshot['turnId']}:{revision}:{index}"
         source = []
         for index, message in enumerate(messages):
-            if index in blocks["sourceIndices"] and index not in user_sources:
+            if index in duplicate_humans or (index in blocks["sourceIndices"] and index not in user_sources):
                 continue
             if (message["role"] not in {"user", "assistant", "tool"} and message.get("runtimeObservation") is not True
                     or "handoffOmittedCallId" in message):

@@ -877,7 +877,7 @@ function SelectedTextQuoteChip({
   };
   return (
     <div
-      className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-full border border-border/70 bg-background/75 px-2 py-1 text-xs text-foreground shadow-sm"
+      className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-full border border-primary/25 bg-primary/[0.08] px-2.5 py-1 text-xs text-foreground shadow-sm dark:border-primary/30 dark:bg-primary/15"
       data-composer-selected-text-chip
     >
       <SelectedTextHoverPreview text={selectedPreview}>
@@ -885,7 +885,7 @@ function SelectedTextQuoteChip({
           className="flex min-w-0 max-w-full cursor-default items-center gap-2 overflow-hidden"
           data-composer-selected-text-trigger
         >
-          <MessageSquare className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <MessageSquare className="h-4 w-4 shrink-0 text-primary/75" />
           <span className="min-w-0 flex-1 truncate whitespace-nowrap">
             {t("attachments.selectedText", { count: attachments.length })}
           </span>
@@ -1043,13 +1043,18 @@ export function AttachmentStrip({
         const selectedPreview = isSelectedText ? (attachment.text || "").trim().slice(0, 260) : "";
         const attachmentCard = (
           <div
-            className={cn("group relative flex max-w-full min-w-0 items-center gap-2 rounded-md border border-border/70 px-2 py-1 text-xs text-foreground shadow-sm", isSelectedText ? "rounded-full bg-background/75" : "bg-background/75")}
+            className={cn(
+              "group relative flex max-w-full min-w-0 items-center gap-2 px-2 py-1 text-xs text-foreground shadow-sm",
+              isSelectedText
+                ? "rounded-full border border-primary/25 bg-primary/[0.08] px-2.5 dark:border-primary/30 dark:bg-primary/15"
+                : "rounded-md border border-border/70 bg-background/75",
+            )}
             data-app-tooltip={isSelectedText ? undefined : `${attachment.name} · ${formatAttachmentSize(attachment.size)}${capabilityReason ? ` · ${capabilityReason}` : ""}`}
           >
             {attachment.dataUrl && attachment.type.startsWith("image/") ? (
               <img src={attachment.dataUrl} alt="" className="h-8 w-8 shrink-0 rounded object-cover" />
             ) : isSelectedText ? (
-              <MessageSquare className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <MessageSquare className="h-4 w-4 shrink-0 text-primary/75" />
             ) : (
               <Archive className="h-4 w-4 shrink-0 text-muted-foreground" />
             )}

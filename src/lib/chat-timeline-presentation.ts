@@ -150,6 +150,58 @@ export function runtimeToolDisplayNameKey(tool: string): string | undefined {
   return undefined;
 }
 
+const TOOL_OPERATION_KEYS: Record<string, string> = {
+  read_local_image: "agent.timeline.viewImage",
+  capture_screenshot: "agent.timeline.captureScene",
+  capture_scene_view: "agent.timeline.captureScene",
+  capture_game_view: "agent.timeline.captureScene",
+  capture_status: "agent.timeline.captureScene",
+  vision_audit: "agent.timeline.visualAudit",
+  vision_audit_multi: "agent.timeline.visualAudit",
+  tool_registry: "agent.timeline.discoverTools",
+  progress_list: "agent.timeline.updateProgress",
+  progress_create: "agent.timeline.updateProgress",
+  progress_update: "agent.timeline.updateProgress",
+  progress_replace: "agent.timeline.updateProgress",
+  progress_delete: "agent.timeline.updateProgress",
+  agent_desktop_action: "agent.timeline.desktopAction",
+  read_tool_result: "agent.timeline.readHistory",
+  read_text_file: "agent.timeline.readFile",
+  inspect_chat_attachment: "agent.timeline.readFile",
+  list_directory: "agent.timeline.listDirectory",
+  find_files: "agent.timeline.findFiles",
+  search_text: "agent.timeline.searchText",
+  edit_file: "agent.timeline.editFile",
+  write_file: "agent.timeline.writeFile",
+  delete_path: "agent.timeline.deletePath",
+  move_path: "agent.timeline.movePath",
+  apply_patch: "agent.timeline.applyPatch",
+  execute_shell: "agent.timeline.runCommand",
+  classify_shell: "agent.timeline.runCommand",
+  shell_process: "agent.timeline.runCommand",
+  delegate_subagent: "agent.timeline.runSubagent",
+};
+
+const UNITY_READ_TOOL_RE = /^(?:unity_|vrc_).*(?:scan|inspect|get|list|find|check|describe|tree|summary|hierarchy|components|parameters|materials|meshes|blendshapes|read)|^list_user_unity_tools$/;
+const UNITY_WRITE_TOOL_RE = /^(?:unity_|vrc_|fit_|wardrobe_|import_|facetracking_|save_|set_|create_|add_|remove_|delete_|apply_|update_|configure_|setup_|rename_|duplicate_)/;
+
+export function toolOperationDisplayKey(tool: string, kind?: TimelineBatchKind): string | undefined {
+  const runtimeKey = runtimeToolDisplayNameKey(tool);
+  if (runtimeKey) return runtimeKey;
+  const label = timelineInvocationDisplayLabel(tool);
+  const withoutUnity = label.startsWith("unity_") ? label.slice("unity_".length) : label;
+  const direct = TOOL_OPERATION_KEYS[label] || TOOL_OPERATION_KEYS[withoutUnity];
+  if (direct) return direct;
+  // Only group headings and live activity generalize a Unity tool to an operation.
+  if (kind === undefined) return undefined;
+  if (kind === "command") return "agent.timeline.runCommand";
+  if (kind === "file_edit") return "agent.timeline.editFile";
+  if (kind === "subagent" || label.includes("subagent")) return "agent.timeline.runSubagent";
+  if (UNITY_READ_TOOL_RE.test(label) || UNITY_READ_TOOL_RE.test(withoutUnity)) return "agent.timeline.inspectScene";
+  if (UNITY_WRITE_TOOL_RE.test(label) || UNITY_WRITE_TOOL_RE.test(withoutUnity)) return "agent.timeline.modifyScene";
+  return undefined;
+}
+
 export function chatRunErrorKey(code: string | undefined, legacyText?: string): string {
   if (legacyText === "VRCForge runtime is still starting."
     || legacyText === "Could not connect to the VRCForge runtime.") return "errors.runtime.runtime_unreachable";

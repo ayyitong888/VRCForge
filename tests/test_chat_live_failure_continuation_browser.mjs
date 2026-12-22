@@ -86,7 +86,10 @@ void i18n.use(initReactI18next).init({
   <>
     <section id="connect"><ConversationCard item={{ ...streamingItem, timeline: connection }} streamingStatus={{}} /></section>
     <section id="reopened"><ConversationCard item={JSON.parse(JSON.stringify({
-      ...terminalFailureItem, response: { timeline: connection, plan: { reply: "Finished" } },
+      ...terminalFailureItem, response: {
+        timeline: [...connection, event("connection-final", 10, "assistant", { summary: "Finished", status: "done", phase: "final_answer" })],
+        plan: { reply: "Finished", nextStep: "done" },
+      },
     }))} /></section>
     <section id="running"><ConversationCard item={streamingItem} streamingStatus={{}} /></section>
     <section id="terminal-failure"><ConversationCard item={terminalFailureItem} /></section>
@@ -115,12 +118,17 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const running = page.locator("#running");
-  await running.locator("[data-agent-turn-process-group]").waitFor();
+  await running.locator("[data-chat-turn-elapsed]").waitFor();
 
   for (const id of ["connect", "reopened"]) {
     const turn = page.locator("#" + id);
-    const outer = turn.locator("[data-agent-turn-process-group] button").first();
-    if (id === "reopened") await outer.click();
+    const outer = turn.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])");
+    assert.equal(await outer.getAttribute("aria-expanded"), id === "reopened" ? "false" : "true");
+    if (id === "reopened") {
+      assert.equal(await turn.locator("[data-agent-tool-call-group]").count(), 0);
+      assert.match(await turn.innerText(), /Finished/);
+      await outer.click();
+    }
     const group = turn.locator("[data-agent-tool-call-group]");
     assert.equal(await group.count(), 1, id + ": five consecutive operations must occupy one row");
     const toggle = group.locator("button").first();
@@ -141,12 +149,13 @@ try {
     assert.equal(await group.locator("[data-agent-process-content]").count(), 0);
   }
 
-  const processGroup = running.locator("[data-agent-turn-process-group]");
+  const processHeader = running.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])");
   assert.equal(await running.locator("[data-conversation-streaming-turn]").count(), 1, "raw turn remains streaming after later successful tools");
   assert.equal(await running.locator('[data-vrcforge-streaming-phase="waiting_for_model"]').count(), 1);
-  assert.equal(await processGroup.locator("button").first().getAttribute("aria-expanded"), "true", "live process fold is open");
-  const collapsedSummary = await processGroup.locator("button").first().innerText();
+  assert.equal(await processHeader.getAttribute("aria-expanded"), "true", "live process fold is open");
+  const collapsedSummary = await processHeader.innerText();
   assert.match(collapsedSummary, /2 次失败记录/, "show the two historical issues without ending the turn");
+  assert.doesNotMatch(await running.locator("[data-chat-turn-elapsed]").innerText(), /\u5931\u8d25/, "the failure count remains separate from the running phase");
   const toolGroups = running.locator("[data-agent-tool-call-group]");
   assert.equal(await toolGroups.count(), 1, "mixed calls stay together across intermediate failures");
   const groupButton = toolGroups.locator("button").first();

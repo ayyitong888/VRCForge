@@ -137,7 +137,7 @@ export function ChatHistoryViewport({
           }}
           onPointerUp={() => onBeginReading(undefined, undefined, "release")}
           onPointerCancel={() => onBeginReading(undefined, undefined, "release")}
-          onTouchMove={event => {
+          onTouchStart={event => {
             if (belongsToHistory(event.currentTarget, event.target)) onBeginReading();
           }}
           onKeyDown={event => {

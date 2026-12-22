@@ -1137,6 +1137,8 @@
     "slashGoal": "Create or manage a long-running goal",
     "slashHandoff": "Open the session handoff send card",
     "scrollToBottom": "Jump to latest",
+    "viewedImages": "Viewed {{count}} images",
+    "showEarlierActivity": "Show earlier activity",
     "slashMemory": "Save explicit memory",
     "slashDelegate": "Delegate scoped read-only work to a sub-agent",
     "editHistoryChanged": "The conversation changed while saving. Review your edit and try again.",
@@ -1236,7 +1238,17 @@
       "runningTool": "Working on {{tool}}",
       "failedTool": "{{tool}} failed",
       "failedTools": "{{count}} operations failed",
-      "progressUpdates": "Progress update ({{count}})"
+      "progressUpdates": "Progress update ({{count}})",
+      "worked": "Worked",
+      "viewImage": "Viewed image",
+      "captureScene": "Captured view",
+      "visualAudit": "Visual audit",
+      "discoverTools": "Checked available tools",
+      "updateProgress": "Updated progress",
+      "desktopAction": "Interacted with editor",
+      "inspectScene": "Inspected scene & assets",
+      "modifyScene": "Updated scene & assets",
+      "readHistory": "Read saved output"
     }
   },
   "approval": {

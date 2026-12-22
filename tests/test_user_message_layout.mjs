@@ -116,8 +116,6 @@ try {
   assert.equal(await page.locator("#long textarea").inputValue(), await page.evaluate(() => window.original));
   await page.locator('#long').getByRole('button', { name: 'Cancel', exact: true }).click();
   const live = page.locator('#agent');
-  const processHeader = live.locator('[data-agent-turn-process-group] > div > button');
-  assert.equal(await processHeader.getAttribute('aria-expanded'), 'true', 'running process is expanded before user interaction');
   assert.equal(await live.getByText('First inspect the exact source.', {exact:true}).isVisible(), true);
   assert.equal(await live.getByText('The source is verified; checking references next.', {exact:true}).isVisible(), true);
   const liveText = await live.innerText();
@@ -133,7 +131,7 @@ try {
   await captureTurn('turn-live.png');
   const readGroup = live.locator('[data-agent-tool-call-group]').filter({ hasText: 'Read a file' });
   await readGroup.getByRole('button', {name:/^Read a file/}).click();
-  await readGroup.getByRole('button', {name:'Read a file', exact:true}).click();
+  await readGroup.getByRole('button', {name:'Read a file', exact:true, expanded:false}).click();
   const output = live.locator('pre');
   assert.equal(await output.innerText(), 'SOURCE_CODE_OUTPUT');
   // Actual mouse selection, so the existing history mouseup quote handler can read it.
@@ -145,14 +143,11 @@ try {
   await page.mouse.up();
   assert.ok((await page.evaluate(()=>window.getSelection().toString())).length > 3, 'tool output supports native drag selection');
   await page.locator('#finish').click();
-  assert.equal(await processHeader.getAttribute('aria-expanded'), 'false', 'terminal process is collapsed by default');
-  assert.equal(await live.getByText('First inspect the exact source.', {exact:true}).count(), 0, 'terminal commentary defaults folded');
-  assert.equal(await live.getByText('Final answer stays visible.', {exact:true}).isVisible(), true);
-  await captureTurn('turn-completed.png');
-  await processHeader.click();
+  assert.equal(await live.locator('button:has([data-chat-turn-elapsed])').getAttribute('aria-expanded'), 'false');
+  assert.equal(await readGroup.count(), 0, 'settling hides the activity while keeping the conversation visible');
   assert.equal(await live.getByText('First inspect the exact source.', {exact:true}).isVisible(), true);
   assert.equal(await live.getByText('Final answer stays visible.', {exact:true}).isVisible(), true);
-  await captureTurn('turn-expanded.png');
+  await captureTurn('turn-completed.png');
   assert.deepEqual(errors, []);
   if (screenshot) {
     mkdirSync(resolve(screenshot, ".."), {recursive:true});

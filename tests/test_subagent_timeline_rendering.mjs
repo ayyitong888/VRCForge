@@ -121,8 +121,9 @@ for (const streaming of [false, true]) {
 const withHistoryOnly = module.exports.renderLifecycle(retryTimeline, new Map());
 assert.match(withHistoryOnly, /data-agent-waiting-for-subagent/, "a waiting parent is visible when all child rows are historical");
 assert.doesNotMatch(withHistoryOnly, /subagent\.statusRunningOne/);
-assert.match(module.exports.renderLifecycle(retryTimeline, currentRetry, {open:false}), /data-agent-waiting-for-subagent/,
-  "a collapsed process still shows the current parent's wait");
+const collapsedRetry = module.exports.renderLifecycle(retryTimeline, currentRetry, {open:false});
+assert.match(collapsedRetry, /subagent\.statusRunningOne/, "a collapsed tool log leaves the running worker visible");
+assert.doesNotMatch(collapsedRetry, /data-agent-waiting-for-subagent/, "the visible worker already explains the wait");
 assert.doesNotMatch(module.exports.renderLifecycle(retryTimeline, new Map(), {last:false}), /data-agent-waiting-for-subagent/,
   "superseded parent receipts stay historical");
 const pausedAttempt = module.exports.renderRegistry([{id:"paused-child", parentSessionId:"session", parentTurnId:"paused-parent",
@@ -133,8 +134,7 @@ const unverified = module.exports.renderRegistry([{id:"pending-child", parentSes
   parentClientTurnId:"request", status:"paused", revision:3, reason:"write_readback_pending", errorCode:"tool_failed",
   error:"Shell exited with code 1.", summary:"No writes repeated.", parentContinuationStatus:"delivered"}]);
 assert.match(unverified, /agent\.timeline\.writePending · Shell exited with code 1. · No writes repeated. · agent\.timeline\.delivered/);
-assert.doesNotMatch(result.completed, /data-subagent-activity/, "the historical process is collapsed");
-assert.match(result.completed, /data-agent-turn-process-group/);
+assert.match(result.completed, /data-subagent-activity/, "flat chronological feed keeps subagent rows visible");
 assert.match(result.completed, /User final answer/);
 assert.equal(result.standalone, "", "standalone lifecycle stays in the sidebar until an owning process is found");
 assert.equal(result.legacy, "", "legacy adoption records remain available via the sidebar");

@@ -235,6 +235,7 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.locator("#live [data-vrcforge-agent-client-turn]").waitFor();
 
+  const activityToggle = (turn) => turn.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])");
   if (currentReplay) {
     const current = page.locator("#current-replay");
     const sourceUsers = currentReplay.items.filter((entry) => entry.type === "user");
@@ -247,16 +248,14 @@ try {
       const turn = current.locator("[data-current-replay-turn]").filter({ has: page.locator(item.type === "agent"
         ? `[data-vrcforge-agent-client-turn="${turnId}"]`
         : `[data-conversation-streaming-turn="${turnId}"]`) });
-      const header = turn.locator("[data-agent-turn-process-group] button").first();
+      const header = turn.locator("[data-chat-turn-elapsed]").first();
       assert.equal(await header.count(), 1, "real runtime turn retains one process header");
       const initial = turn.locator("[data-turn-initial-user] [data-user-message-bubble]");
       const checkOrder = async () => {
         const userBox = await initial.boundingBox();
         const headerBox = await header.boundingBox();
-        assert.ok(userBox && headerBox && userBox.y + userBox.height <= headerBox.y, "actual user precedes the process header in either fold state");
+        assert.ok(userBox && headerBox && userBox.y + userBox.height <= headerBox.y, "actual user precedes the process header");
       };
-      await checkOrder();
-      if (await header.getAttribute("aria-expanded") === "true") await header.click();
       await checkOrder();
       const title = (await header.locator("[data-agent-turn-process-title]").innerText()).trim();
       assert.doesNotMatch(await header.innerText(), /Called \d+ tools/, "real process header omits the tool total");
@@ -282,12 +281,13 @@ try {
       await current.screenshot({ path: process.env.VRCFORGE_TURN_EVIDENCE_DIR + "/current-collapsed.png" });
     }
     for (const turn of await current.locator("[data-current-replay-turn]").all()) {
-      const header = turn.locator("[data-agent-turn-process-group] button").first();
+      const header = turn.locator("[data-chat-turn-elapsed]").first();
       if (!await header.count()) continue;
-      await header.click();
       const userBox = await turn.locator("[data-turn-initial-user] [data-user-message-bubble]").boundingBox();
       const headerBox = await header.boundingBox();
-      assert.ok(userBox.y + userBox.height <= headerBox.y, "expanded current replay preserves user-first order");
+      assert.ok(userBox.y + userBox.height <= headerBox.y, "current replay preserves user-first order");
+      const toggle = activityToggle(turn);
+      if (await toggle.count() && await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
       const firstTools = turn.locator("[data-agent-tool-call-group]").first();
       await firstTools.locator("button").first().click();
       const firstInvocation = firstTools.locator("button.group\\/run").first();
@@ -295,7 +295,7 @@ try {
       await firstInvocation.click();
       const outputCard = firstTools.locator("[data-agent-invocation-output-card]");
       assert.equal(await outputCard.count(), 1, "real tool expansion retains its original result card");
-      assert.ok((await outputCard.locator("pre").innerText()).trim(), "real tool result content is not lost behind the process fold");
+      assert.ok((await outputCard.locator("pre").innerText()).trim(), "real tool result content is not lost behind tool groups");
       await firstInvocation.click();
       await firstTools.locator("button").first().click();
     }
@@ -311,24 +311,23 @@ try {
   const streaming = page.locator("#streaming");
   const activeStreaming = page.locator("#active-streaming");
   const resumedStreaming = page.locator("#resumed-streaming");
-  assert.equal(await live.locator("[data-agent-turn-process-group]").count(), 1, "completed turn has one collapsed process fold");
-  assert.equal(await restored.locator("[data-agent-turn-process-group]").count(), 1, "serialized timeline keeps one process fold");
-  assert.equal(await live.locator("[data-agent-turn-process-group] button").first().getAttribute("aria-expanded"), "false", "completed process fold is collapsed by default");
+  assert.equal(await live.locator("[data-chat-turn-elapsed]").count(), 1, "completed turn keeps one elapsed header");
+  assert.equal(await restored.locator("[data-chat-turn-elapsed]").count(), 1, "serialized timeline keeps one elapsed header");
   const liveText = await live.innerText();
   const restoredText = await restored.innerText();
   assert.deepEqual(restoredText, liveText, "serialized durable projection restores the same visible order");
   assert.equal((liveText.match(/final summary/g) || []).length, 1, "completed summary remains visible");
-  assert.equal((liveText.match(/public progress [12]/g) || []).length, 0, "collapsed completed process hides progress rows");
-  assert.equal((liveText.match(/vrcforge_(list_directory|find_files)/g) || []).length, 0, "collapsed completed process hides tool rows");
+  assert.equal((liveText.match(/public progress 1/g) || []).length, 1, "commentary 1 renders inline chronologically");
+  assert.equal((liveText.match(/public progress 2/g) || []).length, 1, "commentary 2 renders inline chronologically");
+  assert.equal((liveText.match(/vrcforge_(list_directory|find_files)/g) || []).length, 0, "collapsed tool groups hide individual tool identifiers");
   const streamingText = await streaming.innerText();
-  assert.equal(await streaming.locator("[data-agent-turn-process-group]").count(), 1, "streaming turn has one process fold");
-  assert.equal(await streaming.locator("[data-agent-turn-process-group] button").first().getAttribute("aria-expanded"), "true", "streaming process fold is open");
+  assert.equal(await streaming.locator("[data-chat-turn-elapsed]").count(), 1, "streaming turn has one elapsed header");
   assert.equal((streamingText.match(/public progress 1/g) || []).length, 1, "streaming keeps the first public update");
   assert.equal((streamingText.match(/public progress 2/g) || []).length, 1, "streaming keeps the second public update");
   assert.equal((streamingText.match(/final summary/g) || []).length, 1, "streaming suppresses only the duplicate trailing assistant text");
   assert.equal(await page.locator("#failed [data-vrcforge-terminal-status]").count(), 1, "terminal failure styling belongs only to the final assistant row");
   const commentaryOnly = page.locator("#commentary-only");
-  assert.equal(await commentaryOnly.locator("[data-agent-turn-process-group]").count(), 1, "commentary-only turns retain an expandable process fold");
+  assert.equal(await commentaryOnly.locator("[data-chat-turn-elapsed]").count(), 1, "commentary-only turns retain an elapsed header");
   assert.equal((await commentaryOnly.innerText()).includes("The turn ended without a final answer."), false, "commentary-only plan summary is not promoted to a final answer");
   assert.equal(await commentaryOnly.locator("[data-vrcforge-missing-final-answer]").count(), 1, "commentary-only turns show the local missing-final status");
   assert.ok((await commentaryOnly.locator("[data-vrcforge-missing-final-answer]").innerText()).trim(), "missing-final status is visible without fabricating a model answer");
@@ -342,17 +341,14 @@ try {
   assert.equal(await abnormalEnding.locator("[data-chat-user-action-awaiting-receipt]").count(), 0, "a silent stop is not waiting for the user");
   const steeringExpanded = page.locator("#steering-expanded");
   assert.equal(await steeringExpanded.getAttribute("data-top-level-user-count"), "0", "the initial user belongs to its owning turn");
-  assert.equal(await steeringExpanded.locator("[data-turn-initial-user]").count(), 1, "initial user remains visible once while collapsed");
-  assert.equal(await steeringExpanded.locator("[data-chat-steering-message]").count(), 0, "collapsed turn hides the mid-turn steering message");
-  assert.equal((await steeringExpanded.innerText()).includes("Please check the menu too."), false, "the original prompt is the only visible user message in the collapsed turn");
-  assert.equal(await steeringExpanded.locator("[data-agent-process-content]").count(), 0, "collapsed turn hides full commentary");
-  const steeringGroup = steeringExpanded.locator("[data-agent-turn-process-group]");
+  assert.equal(await steeringExpanded.locator("[data-turn-initial-user]").count(), 1, "initial user remains visible once");
+  assert.equal(await steeringExpanded.locator("[data-chat-steering-message]").count(), 1, "flat feed shows mid-turn steering inline in chronological order");
   const assertTurnLayout = async (turn) => {
-    const header = await turn.locator("[data-agent-turn-process-group] button").first().boundingBox();
+    const header = await turn.locator("[data-chat-turn-elapsed]").first().boundingBox();
     const initial = await turn.locator("[data-turn-initial-user] [data-user-message-bubble]").boundingBox();
     const steers = await turn.locator("[data-chat-steering-message] [data-user-message-bubble]").all();
-    assert.ok(initial && header, "initial user and process header have visible bounds");
-    assert.ok(initial.y + initial.height <= header.y, "initial user precedes its own process header");
+    assert.ok(initial && header, "initial user and elapsed header have visible bounds");
+    assert.ok(initial.y + initial.height <= header.y, "initial user precedes its own elapsed header");
     for (const steer of steers) {
       const rect = await steer.boundingBox();
       assert.ok(Math.abs(rect.x + rect.width - initial.x - initial.width) < 1, "initial and steering bubbles share the right edge");
@@ -361,39 +357,34 @@ try {
   };
   for (const turn of [live, restored, streaming]) {
     await assertTurnLayout(turn);
-    const toggle = turn.locator("[data-agent-turn-process-group] button").first();
-    if (turn === streaming) {
-      assert.equal(await toggle.isDisabled(), true, "active work stays expanded");
-      continue;
-    }
-    await toggle.click();
-    await assertTurnLayout(turn);
-    await toggle.click();
-    await assertTurnLayout(turn);
   }
   const noElapsed = page.locator("#no-elapsed");
   await assertTurnLayout(noElapsed);
-  const noElapsedHeader = noElapsed.locator("[data-agent-turn-process-group] button").first();
-  const processTitle = noElapsedHeader.locator("[data-agent-turn-process-title]");
+  const noElapsedHeader = noElapsed.locator("[data-chat-turn-elapsed]").first();
+  const processTitle = noElapsed.locator("[data-agent-turn-process-title]").first();
+  assert.equal(await noElapsedHeader.count(), 1, "elapsed header exists when duration is unavailable");
   assert.equal(await processTitle.count(), 1, "process has one semantic primary title when elapsed time is unavailable");
   assert.ok((await processTitle.innerText()).trim(), "the semantic process title is not empty");
   assert.doesNotMatch(await processTitle.innerText(), /1|工具|tools?\b|calls?\b/i, "tool count is not the primary process title");
   assert.doesNotMatch(await noElapsedHeader.innerText(), /Called \d+ tools/, "process header omits the tool count even when duration is unavailable");
   await assertTurnLayout(steeringExpanded);
-  await steeringGroup.locator("button").first().click();
-  const steeringRows = await steeringGroup.locator("[data-agent-process-content] > div").evaluateAll((rows) => rows.map((row) => (
-    row.hasAttribute("data-chat-steering-message")
+  const steeringKinds = () => steeringExpanded.locator("[data-vrcforge-turn-timeline] > *").evaluateAll((rows) => rows.flatMap((row) => {
+    if (row.hasAttribute("data-chat-turn-elapsed") || row.querySelector("[data-chat-turn-elapsed]") || row.hasAttribute("data-vrcforge-final-reply") || row.hasAttribute("data-agent-turn-provider")) return [];
+    return [row.hasAttribute("data-chat-steering-message")
       ? "steer"
       : row.querySelector("[data-testid='chat-markdown-agent']")
       ? "progress"
       : row.hasAttribute("data-agent-tool-call-group")
         ? "tool"
-        : "other"
-  )));
-  assert.deepEqual(steeringRows, ["progress", "tool", "steer", "progress", "tool"], "expanded turn inserts steering between runtime events by timestamp");
-  await assertTurnLayout(steeringExpanded);
-  await steeringGroup.locator("button").first().click();
-  await assertTurnLayout(steeringExpanded);
+        : "other"];
+  }));
+  const foldedKinds = ["progress", "steer", "progress"];
+  assert.deepEqual(await steeringKinds(), foldedKinds, "folding hides only tool activity, preserving all dialogue in order");
+  await activityToggle(steeringExpanded).click();
+  assert.deepEqual(await steeringKinds(), ["progress", "tool", "steer", "progress", "tool"], "tools reappear in timestamp order around steering");
+  await activityToggle(steeringExpanded).click();
+  assert.deepEqual(await steeringKinds(), foldedKinds, "folding again leaves the same dialogue visible");
+  assert.equal(await steeringExpanded.locator("[data-vrcforge-final-reply]").count(), 1);
   const initialUser = steeringExpanded.locator("[data-turn-initial-user]");
   const labels = await page.evaluate(() => window.turnLabels());
   assert.ok((await initialUser.innerText()).includes("original.txt"), "initial attachment survives turn projection");
@@ -410,46 +401,43 @@ try {
   if (originalChat) {
     const original = page.locator("#original-replay");
     assert.equal(await original.locator("[data-turn-initial-user]").count(), 2, "both original turn triggers render once");
-    assert.equal(await original.locator("[data-chat-steering-message]").count(), 0, "original sent steer stays folded; cancelled queue is excluded");
+    assert.equal(await original.locator("[data-chat-steering-message]").count(), 1, "original consumed steer renders once; cancelled queue is excluded");
     const originalTurn = original.locator("[data-original-turn]").first();
     await assertTurnLayout(originalTurn);
     const originalText = await original.innerText();
     for (const item of originalChat.items.filter((entry) => entry.type === "agent")) {
-      assert.ok(originalText.includes(item.response.plan.reply.slice(-60).replaceAll("`", "")), "original final answer remains visible outside fold");
+      assert.ok(originalText.includes(item.response.plan.reply.slice(-60).replaceAll("`", "")), "original final answer remains visible");
     }
-    await originalTurn.locator("[data-agent-turn-process-group] button").first().click();
-    assert.equal(await originalTurn.locator("[data-chat-steering-message]").count(), 1, "expansion reveals the original consumed steer once");
-    await assertTurnLayout(originalTurn);
     if (process.env.VRCFORGE_TURN_EVIDENCE_DIR) {
       await original.screenshot({path: process.env.VRCFORGE_TURN_EVIDENCE_DIR + "/original-expanded.png"});
-      await originalTurn.locator("[data-agent-turn-process-group] button").first().click();
-      await original.screenshot({path: process.env.VRCFORGE_TURN_EVIDENCE_DIR + "/original-collapsed.png"});
-      await writeFile(process.env.VRCFORGE_TURN_EVIDENCE_DIR + "/browser-validation.json", JSON.stringify({originalChatId:originalChat.id, initialUsers:2, steeringUsers:1, initialUserBeforeProcessHeader:true,rightEdgeEqual:true,finalAnswersVisible:true,collapsedAndExpanded:true},null,2));
+      await writeFile(process.env.VRCFORGE_TURN_EVIDENCE_DIR + "/browser-validation.json", JSON.stringify({originalChatId:originalChat.id, initialUsers:2, steeringUsers:1, initialUserBeforeProcessHeader:true,rightEdgeEqual:true,finalAnswersVisible:true},null,2));
     }
   }
-  await commentaryOnly.locator("[data-agent-turn-process-group] button").first().click();
-  assert.equal((await commentaryOnly.innerText()).match(/same public commentary/g)?.length, 1, "commentary-only text remains visible after expansion");
+  assert.equal((await commentaryOnly.innerText()).match(/same public commentary/g)?.length, 1, "commentary-only text renders directly in the feed");
 
-  const groups = live.locator("[data-agent-turn-process-group]");
-  assert.equal(await groups.nth(0).locator("button svg").count(), 1, "process header has one always-visible chevron");
-  assert.doesNotMatch(await groups.nth(0).locator("button svg").first().getAttribute("class"), /opacity-0/, "process chevron is not hover-only");
-  await groups.nth(0).locator("button").first().click();
+  for (const turn of [live, restored]) {
+    const toggle = activityToggle(turn);
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(await turn.locator("[data-agent-tool-call-group]").count(), 0);
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  }
   const expandedText = await live.innerText();
-  const expandedKinds = await groups.nth(0).locator("[data-agent-process-content] > div").evaluateAll((rows) => rows.map((row) => (
-    row.querySelector("[data-testid='chat-markdown-agent']")
+  const expandedKinds = await live.locator("[data-vrcforge-turn-timeline] > *").evaluateAll((rows) => rows.flatMap((row) => {
+    if (row.hasAttribute("data-chat-turn-elapsed") || row.querySelector("[data-chat-turn-elapsed]") || row.hasAttribute("data-vrcforge-final-reply") || row.hasAttribute("data-agent-turn-provider")) return [];
+    return [row.querySelector("[data-testid='chat-markdown-agent']")
       ? "progress"
       : row.hasAttribute("data-agent-tool-call-group")
         ? "tool"
-        : "other"
-  )));
-  assert.deepEqual(expandedKinds, ["progress", "tool", "progress", "tool"], "expanded browser order is progress, tool, progress, tool");
-  assert.ok(expandedText.indexOf("final summary") >= 0, "expanded process leaves the final summary outside the process fold");
+        : "other"];
+  }));
+  assert.deepEqual(expandedKinds, ["progress", "tool", "progress", "tool"], "feed order is progress, tool, progress, tool");
+  assert.ok(expandedText.indexOf("final summary") >= 0, "final summary renders after process activity");
 
-  await restored.locator("[data-agent-turn-process-group] button").first().click();
   const restoredExpandedText = await restored.innerText();
-  assert.ok(restoredExpandedText.includes("public progress 1") && restoredExpandedText.includes("public progress 2"), "serialized process fold expands with its progress rows");
+  assert.ok(restoredExpandedText.includes("public progress 1") && restoredExpandedText.includes("public progress 2"), "serialized timeline renders progress rows directly");
 
-  const toolGroups = groups.nth(0).locator("[data-agent-tool-call-group]");
+  const toolGroups = live.locator("[data-agent-tool-call-group]");
   assert.equal(await toolGroups.count(), 2, "assistant prose splits consecutive tool groups");
   assert.equal(await toolGroups.nth(0).locator("button").first().getAttribute("aria-expanded"), "false", "consecutive tools start collapsed");
   assert.equal(await toolGroups.nth(0).locator("button.group\\/run").count(), 0, "collapsed group hides individual calls");
@@ -458,10 +446,10 @@ try {
   const activeStatus = activeStreaming.locator("[data-chat-current-activity]");
   assert.equal(await activeStatus.count(), 1, "one current status is shown for the active turn");
   assert.equal(await activeStreaming.locator("[data-conversation-streaming-turn] + [data-chat-current-activity]").count(), 1, "the current status sits after timeline and model text");
-  assert.match(await activeStatus.innerText(), /vrcforge_list_directory/, "running tool status comes from the live tool event");
+  assert.match(await activeStatus.innerText(), /Listed a directory/, "running tool status comes from the live tool event");
   assert.match(await activeStreaming.innerText(), /The model's original progress text stays visible\./, "the status does not replace model progress text");
   assert.equal(await resumedStreaming.locator("[data-chat-current-activity]").getAttribute("data-vrcforge-streaming-phase"), "waiting_for_model", "the current status follows the latest runtime phase");
-  assert.doesNotMatch(await resumedStreaming.locator("[data-chat-current-activity]").innerText(), /vrcforge_list_directory/, "a completed prior tool does not remain as the current status");
+  assert.doesNotMatch(await resumedStreaming.locator("[data-chat-current-activity]").innerText(), /Listed a directory|vrcforge_list_directory/, "a completed prior tool does not remain as the current status");
   assert.equal(await live.locator("[data-chat-current-activity]").count(), 0, "completed turns collapse the live status");
   await page.emulateMedia({ reducedMotion: "reduce" });
   assert.equal(await activeStatus.locator(".chat-current-activity__label").evaluate((element) => getComputedStyle(element).animationName), "none", "reduced motion disables the shimmer");

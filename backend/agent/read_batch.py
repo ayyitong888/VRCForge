@@ -69,6 +69,8 @@ def prepare_read_batch(
         # Both dispatch lanes must use the same host-bound scope.
         if tool_name in GENERAL_READ_TOOLS:
             arguments["_generalAllowedRoots"] = list(general_allowed_roots)
+        if tool_name == "vrcforge_read_local_image" and session_id and project_root:
+            arguments["_localImagePreviewContext"] = {"sessionId": session_id, "projectRoot": project_root}
         if tool_name == "vrcforge_list_internal_tool_blocks":
             arguments.setdefault("sessionId", session_id)
             arguments.setdefault("exposureLayer", current_exposure())

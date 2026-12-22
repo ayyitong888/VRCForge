@@ -12,14 +12,15 @@ import {
   isFinalAssistantPresentationEntry,
   isRuntimeAssistantEvent,
   isStepKindAnswer,
+  isToolDirectoryInvocation,
   legacyCancelledPlanPlaceholder,
   materializeRuntimeTimeline,
   pendingApprovalFromReceipt,
   pairRuntimeInvocationResults,
   publicFinalDialogue,
-  runtimeToolDisplayNameKey,
   subAgentTimelineTaskId,
   timelineInvocationDisplayLabel,
+  toolOperationDisplayKey,
   type RuntimeDisplayResponse,
   type RuntimeTerminalNotice,
   type TimelineBatchKind,
@@ -28,7 +29,7 @@ import {
 } from "../../lib/chat-timeline-presentation";
 import type { ApprovalActionState, ChatTimelineEvent, ConversationItem } from "../../lib/chat-types";
 import { normalizeRuntimeOutputTruncation, normalizeRuntimePauseStatus } from "../../lib/chat-streaming";
-import { formatPayload, isCancelledRuntimeResponse } from "../../lib/conversation-utils";
+import { formatPayload, isCancelledRuntimeResponse, isStoppedRuntimeResponse } from "../../lib/conversation-utils";
 import { isAgentShellResult } from "../../lib/runtime-parsing";
 import { automaticTurnWaitStage, isInterruptedRuntimeTurn, type AutomaticWaitStage } from "../../lib/runtime-run-status";
 import { formatLocalMessageTime } from "../../lib/message-time";
@@ -41,7 +42,7 @@ import { OutputBlock } from "../ui/output-block";
 import { ApprovalRevisionEditor } from "../approvals/approval-revision-editor";
 import { SubAgentStartRow } from "../subagents/sub-agent-start-row";
 import { ChatMarkdown } from "./chat-markdown";
-import { ChatCaptureResourcePreview, ChatCaptureThumbnail } from "../../features/chat/media/chat-resource-image";
+import { ChatCaptureThumbnail } from "../../features/chat/media/chat-resource-image";
 import { ChatImagePreview, type ChatImageSource } from "../../features/chat/media/chat-image-preview";
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { asAgentShellResult, outcomeLabel, LoadedInvocationOutput, ToolInvocationOutput, ToolInput, ToolDiagnostics, ToolFailure, OUTFIT_INSPECTION_TOOL } from "./chat-tool-detail";
@@ -82,6 +83,7 @@ export function buildAgentTimelineRows({
   planLabel,
   providerLine,
   awaitingApproval,
+  waitingForUser,
   elapsedSeconds,
   hideTurnMetadata = false,
   sharedProcess,
@@ -89,9 +91,9 @@ export function buildAgentTimelineRows({
   automaticWait,
   questionRows,
   interleavedUserMessages = [],
-  interleavedUsersExpanded,
+  processOpen,
   historyOpen,
-  onInterleavedUsersExpandedChange,
+  onProcessOpenChange,
   renderInterleavedUserMessage,
   onOpenChatById,
   onOpenSubAgent,
@@ -116,6 +118,7 @@ export function buildAgentTimelineRows({
   planLabel: string;
   providerLine: string;
   awaitingApproval: boolean;
+  waitingForUser?: boolean;
   elapsedSeconds?: number;
   hideTurnMetadata?: boolean;
   sharedProcess?: SharedTurnProcess;
@@ -123,9 +126,9 @@ export function buildAgentTimelineRows({
   automaticWait?: AutomaticWaitStage | null;
   questionRows?: TimedDialogueRow[];
   interleavedUserMessages?: InterleavedUserMessage[];
-  interleavedUsersExpanded?: boolean;
+  processOpen?: boolean;
   historyOpen?: boolean;
-  onInterleavedUsersExpandedChange?: (expanded: boolean) => void;
+  onProcessOpenChange?: (expanded: boolean) => void;
   renderInterleavedUserMessage?: (message: InterleavedUserMessage) => ReactNode;
   onOpenChatById?: (chatId: string) => void;
   onOpenSubAgent?: (taskId: string) => void;
@@ -163,8 +166,9 @@ export function buildAgentTimelineRows({
           ? { ...step, status: "interrupted" } : step),
     };
   }
-  const visibleActiveChild = (sharedProcess?.open ?? live)
-    && response.timeline?.some((event) => event.kind === "subagent" && event.id && activeSubAgentEvents?.has(event.id));
+  const visibleActiveChild = response.timeline?.some(
+    (event) => event.kind === "subagent" && event.id && activeSubAgentEvents?.has(event.id),
+  );
   const finishTurnState = (rows: ReactNode[]): ReactNode[] => interrupted ? [...rows,
     ...(interruptedPartial && !publicFinal && !response.timeline?.some((event) => event.kind === "assistant" && event.payload?.summary?.trim() === interruptedPartial) ? [
       <div key="interrupted-partial" data-agent-partial-reply className="space-y-1 px-1 text-chat-body" data-chat-quote-content>
@@ -207,6 +211,14 @@ export function buildAgentTimelineRows({
     ] : []),
   ];
   const durableTimeline = preparedTimeline ?? materializeRuntimeTimeline(response);
+  const orderedSteps = normalizeAgentSteps(response.steps);
+  const hasDurableExecution = hasDurableExecutionEvents(durableTimeline);
+  const legacyTools = new Set(hasDurableExecution ? [] : orderedSteps.filter(({ normalizedKind, step }) =>
+    ["vision", "shell", "skill", "write", "result"].includes(normalizedKind)
+    && !["partial", "unknown", "rollback_failed", "blocked", "needs_user_action", "approval_pending", "awaiting_approval"].includes(step.status || "")));
+  const waiting = Boolean(wait || waitingForUser || awaitingApproval || approval);
+  const activityOpen = sharedProcess?.open ?? (live || waiting || (processOpen ?? isStoppedRuntimeResponse(response)));
+  const visibleSteps = activityOpen || !legacyTools.size ? orderedSteps : orderedSteps.filter(entry => !legacyTools.has(entry));
   const finishRows = (rows: ReactNode[]): ReactNode[] => [
     ...finishStatusRows(rows),
     ...buildCaptureImageRows(response.steps, response.plan.reply, durableTimeline),
@@ -218,7 +230,8 @@ export function buildAgentTimelineRows({
     response.steps,
     {
       presentation, live,
-      waiting: Boolean(wait),
+      waiting,
+      legacyTools,
       sharedProcess,
       activeSubAgentEvents,
       questionRows,
@@ -229,9 +242,9 @@ export function buildAgentTimelineRows({
       processSupplement,
       cancelled,
       interleavedUserMessages,
-      interleavedUsersExpanded,
+      processOpen: activityOpen,
       historyOpen,
-      onInterleavedUsersExpandedChange,
+      onProcessOpenChange,
       renderInterleavedUserMessage,
       onOpenChatById,
       onOpenSubAgent,
@@ -241,13 +254,11 @@ export function buildAgentTimelineRows({
   );
   const shouldSurfaceModelIdentity = Boolean(response.plan.plannerFailure?.code);
   const missingFinalAnswer = response.plan.reason === "native_final_answer_missing";
-  if (durableRows.length) {
+  if (durableRows.length || (sharedProcess && (hasDurableExecution || legacyTools.size))) {
     const rows = [...durableRows];
-    const orderedSteps = normalizeAgentSteps(response.steps);
-    const hasDurableExecution = hasDurableExecutionEvents(durableTimeline);
-    if (!hasDurableExecution && orderedSteps.length) {
+    if (!hasDurableExecution && visibleSteps.length) {
       rows.push(...buildAgentTimelineRowsFromSteps({
-        steps: orderedSteps,
+        steps: visibleSteps,
         response,
         shell,
         vision,
@@ -285,7 +296,6 @@ export function buildAgentTimelineRows({
     }
     return [...finishStatusRows(rows), supplement];
   }
-  const orderedSteps = normalizeAgentSteps(response.steps);
   const legacyFallback = orderedSteps.length === 0;
   if (legacyFallback) {
     const legacyRows = buildLegacyAgentTimelineRows({
@@ -330,19 +340,6 @@ export function buildAgentTimelineRows({
     renderQuestionActions,
     t,
   });
-  const hasProcessHeader = cancelled && rows.length > 0;
-  if (hasProcessHeader) {
-    const processRows = rows.splice(0);
-    rows.push(
-      sharedProcess ? sharedProcess.open && <div key="agent-turn-process" data-agent-process-content>{processRows}</div> :
-      <div key="agent-turn-process" data-agent-turn-process-group>
-        <WorkSegmentRow kind="process" title={turnProcessDisplayTitle(elapsedSeconds, t)} statusLabel="" statusTone="muted"
-          processHeader openByDefault controlledOpen={historyOpen} onOpenChange={onInterleavedUsersExpandedChange}>
-          {processRows}
-        </WorkSegmentRow>
-      </div>,
-    );
-  }
   if (cancelled) {
     rows.push(...buildAgentTimelineRowsFromSteps({
       steps: orderedSteps.filter(({ step }) => isStepKindAnswer(step.kind)),
@@ -379,7 +376,7 @@ export function buildAgentTimelineRows({
   });
   if (supplement) fallbackRows.push(supplement);
   if (!hideTurnMetadata && !sharedProcess) {
-    if (!hasProcessHeader && Number.isFinite(elapsedSeconds)) fallbackRows.unshift(renderTurnElapsed(elapsedSeconds!));
+    if (Number.isFinite(elapsedSeconds)) fallbackRows.unshift(renderTurnElapsed(elapsedSeconds!));
     if (providerLine) fallbackRows.push(renderTurnProvider(providerLine));
   }
   return finishRows(fallbackRows);
@@ -395,10 +392,31 @@ function captureAngleRank(angle: string): number {
   return rank < 0 ? CAPTURE_ANGLE_ORDER.length : rank;
 }
 
-/** One gallery per turn. Each receipt keeps its own set of camera views. */
-function buildCaptureImageRows(steps: AgentRuntimeResponse["steps"] = [], alreadyRendered = "", events: ChatTimelineEvent[] = []): ReactNode[] {
+function extractCaptureImages(value: unknown, seen: Set<string>, alreadyRendered = ""): CaptureImage[] {
+  const result = value as { captures?: unknown[]; preview?: unknown; angle?: unknown } | undefined;
+  if (!result || typeof result !== "object") return [];
+  const images: CaptureImage[] = [];
+  for (const capture of Array.isArray(result.captures) ? result.captures : [result]) {
+    if (!capture || typeof capture !== "object") continue;
+    const { preview, angle } = capture as { preview?: Record<string, unknown>; angle?: unknown };
+    const uri = String(preview?.resourceUri || "");
+    if (preview?.schema !== "vrcforge.scene_capture_preview.v1" || preview?.mimeType !== "image/png"
+      || !/^vrcforge:\/\/scene-capture-preview\/[0-9a-f-]+\?/i.test(uri)
+      || seen.has(uri) || alreadyRendered.includes(uri)) continue;
+    seen.add(uri);
+    images.push({ uri, angle: typeof angle === "string" ? angle.replace(/[\[\]\n]/g, " ").trim() : "" });
+  }
+  return images;
+}
+
+/** Fallback gallery for step-only or unattached capture records not already shown inline. */
+function buildCaptureImageRows(
+  steps: AgentRuntimeResponse["steps"] = [],
+  alreadyRendered = "",
+  events: ChatTimelineEvent[] = [],
+  seen = new Set<string>(),
+): ReactNode[] {
   const receipts: CaptureReceipt[] = [];
-  const seen = new Set<string>();
   const results = [
     ...events.filter(event => event.kind === "tool_result" && event.payload.captures?.length)
       .map(event => ({
@@ -411,19 +429,7 @@ function buildCaptureImageRows(steps: AgentRuntimeResponse["steps"] = [], alread
     })),
   ];
   for (const { value, timestamp } of results) {
-    const result = value as { captures?: unknown[]; preview?: unknown; angle?: unknown } | undefined;
-    if (!result || typeof result !== "object") continue;
-    const images: CaptureImage[] = [];
-    for (const capture of Array.isArray(result.captures) ? result.captures : [result]) {
-      if (!capture || typeof capture !== "object") continue;
-      const { preview, angle } = capture as { preview?: Record<string, unknown>; angle?: unknown };
-      const uri = String(preview?.resourceUri || "");
-      if (preview?.schema !== "vrcforge.scene_capture_preview.v1" || preview?.mimeType !== "image/png"
-        || !/^vrcforge:\/\/scene-capture-preview\/[0-9a-f-]+\?/i.test(uri)
-        || seen.has(uri) || alreadyRendered.includes(uri)) continue;
-      seen.add(uri);
-      images.push({ uri, angle: typeof angle === "string" ? angle.replace(/[\[\]\n]/g, " ").trim() : "" });
-    }
+    const images = extractCaptureImages(value, seen, alreadyRendered);
     if (images.length) receipts.push({ images, timestamp });
   }
   return receipts.length ? [<CaptureImageActivity key={receipts[0].images[0].uri} receipts={receipts} />] : [];
@@ -431,9 +437,8 @@ function buildCaptureImageRows(steps: AgentRuntimeResponse["steps"] = [], alread
 
 function CaptureImageActivity({ receipts }: { receipts: CaptureReceipt[] }) {
   const { t, i18n } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const [preview, setPreview] = useState<ChatImageSource | null>(null);
-  const [resourcePreview, setResourcePreview] = useState<{ uri: string; label: string; request: number } | null>(null);
   const angleCounts = new Map<string, number>();
   for (const { images } of receipts) {
     for (const { angle } of images) angleCounts.set(angle, (angleCounts.get(angle) || 0) + 1);
@@ -451,41 +456,35 @@ function CaptureImageActivity({ receipts }: { receipts: CaptureReceipt[] }) {
     });
     return { heading, time: formatLocalMessageTime(timestamp, i18n.resolvedLanguage), images: labels };
   });
-  const labeledImages = groups.flatMap((group) => group.images);
-  return <div data-agent-capture-images className="rounded-lg border border-border/50 bg-muted/20 px-2.5 py-1 text-sm">
-    <div className="flex flex-wrap items-center gap-x-3">
-      <button type="button" className="flex items-center gap-2 rounded-sm py-2 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-        <Eye className="h-4 w-4" /><span>{t("vision.images")} · {labeledImages.length}</span>
-        {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+  const flatImages = groups.flatMap((group) => group.images.map((image) => ({
+    ...image,
+    tooltip: groups.length > 1 ? (group.time ? `${image.label} · ${group.time}` : image.label) : image.caption,
+  })));
+  return (
+    <div data-agent-capture-images data-agent-process-content className="text-muted-foreground">
+      <button
+        type="button"
+        className="flex min-h-7 items-center gap-1.5 rounded-sm px-1 py-1 text-chat-detail text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(value => !value)}
+      >
+        <Eye className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>{t("chat.viewedImages", { count: flatImages.length })}</span>
+        {expanded ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
       </button>
-      {labeledImages.map(image => (
-        <button key={image.uri} type="button" aria-haspopup="dialog" data-agent-capture-link
-          className="rounded-sm text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => setResourcePreview(current => ({ ...image, request: (current?.request ?? 0) + 1 }))}>
-          {image.label}
-        </button>
-      ))}
-    </div>
-    {expanded ? <div className="space-y-3 pb-2">
-      {groups.map(group => <section key={group.images[0].uri} data-agent-capture-receipt className="border-t border-border pt-2">
-        {groups.length > 1 ? <h3 className="mb-2 flex items-baseline gap-2 text-xs font-medium">
-          <span>{group.heading}</span>
-          {group.time ? <span className="font-normal text-muted-foreground">{group.time}</span> : null}
-        </h3> : null}
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,8.5rem),1fr))] gap-2">
-          {group.images.map(image => <div key={image.uri} data-agent-capture-image className="min-w-0">
-            <ChatCaptureThumbnail uri={image.uri} alt={image.label} className="h-24" onOpen={image => {
-              setResourcePreview(null);
-              setPreview(image);
-            }} />
-            <div className="mt-1 break-words text-xs text-muted-foreground">{image.caption}</div>
-          </div>)}
+      {expanded ? (
+        <div className="mt-1 flex gap-2 overflow-x-auto px-1 pb-1" data-agent-capture-receipt>
+          {flatImages.map(image => (
+            <div key={image.uri} data-agent-capture-image className="w-24 shrink-0" title={image.tooltip}>
+              <ChatCaptureThumbnail uri={image.uri} alt={image.label} className="h-20 w-24" onOpen={setPreview} />
+              <div className="mt-1 truncate text-2xs text-muted-foreground">{image.caption}</div>
+            </div>
+          ))}
         </div>
-      </section>)}
-    </div> : null}
-    {preview ? <ChatImagePreview {...preview} onClose={() => setPreview(null)} /> : null}
-    {resourcePreview ? <ChatCaptureResourcePreview key={resourcePreview.request} uri={resourcePreview.uri} alt={resourcePreview.label} onClose={() => setResourcePreview(null)} /> : null}
-  </div>;
+      ) : null}
+      {preview ? <ChatImagePreview {...preview} onClose={() => setPreview(null)} /> : null}
+    </div>
+  );
 }
 
 /** Render the server-owned ordered projection without exposing hidden reasoning. */
@@ -498,6 +497,7 @@ export function buildDurableTimelineRows(
     includeAssistant?: boolean;
     live?: boolean;
     waiting?: boolean;
+    legacyTools?: ReadonlySet<OrderedAgentStep>;
     renderElapsed?: boolean;
     processTitleElapsed?: number;
     processSupplement?: ReactNode;
@@ -509,9 +509,9 @@ export function buildDurableTimelineRows(
     approvalRuns?: readonly AgentRuntimeRun[];
     cancelled?: boolean;
     interleavedUserMessages?: InterleavedUserMessage[];
-    interleavedUsersExpanded?: boolean;
+    processOpen?: boolean;
     historyOpen?: boolean;
-    onInterleavedUsersExpandedChange?: (expanded: boolean) => void;
+    onProcessOpenChange?: (expanded: boolean) => void;
     renderInterleavedUserMessage?: (message: InterleavedUserMessage) => ReactNode;
     onOpenChatById?: (chatId: string) => void;
     onOpenSubAgent?: (taskId: string) => void;
@@ -520,18 +520,18 @@ export function buildDurableTimelineRows(
   } = {},
 ): ReactNode[] {
   const presentation = options.presentation ?? buildTimelinePresentation(events, elapsedSeconds);
-  const permanentRows = (options.questionRows || []).map(message => ({ ...message, permanent: true }));
+  const questionRows = (options.questionRows || []).filter(message => !message.alreadyInProcess);
   const steeringRows = (options.interleavedUserMessages || []).map(message => ({
-    id: message.id, timestamp: message.createdAt, permanent: false, alreadyInProcess: false,
+    id: message.id, timestamp: message.createdAt,
     row: options.renderInterleavedUserMessage?.(message) || (
       <div data-chat-steering-message={message.id} className="flex justify-end">
         <div className="max-w-[78%] rounded-2xl bg-primary/[0.14] px-4 py-2 text-chat-body text-foreground dark:bg-primary/20">{message.text}</div>
       </div>
     ),
   }));
-  const interleavedMessages = [...steeringRows, ...permanentRows]
+  const interleavedMessages = [...steeringRows, ...questionRows]
     .sort((left, right) => parseTimelineTime(left.timestamp) - parseTimelineTime(right.timestamp));
-  if (!presentation.entries.length && options.processSupplement == null) {
+  if (!presentation.entries.length && options.processSupplement == null && !options.legacyTools?.size) {
     const dialogueRows: ReactNode[] = interleavedMessages.map(({ id, row }) => <Fragment key={id}>{row}</Fragment>);
     if (!options.sharedProcess && Number.isFinite(options.processTitleElapsed)) {
       dialogueRows.unshift(renderTurnElapsed(options.processTitleElapsed!));
@@ -541,44 +541,88 @@ export function buildDurableTimelineRows(
   const invocationResults = pairRuntimeInvocationResults(presentation.entries, steps);
   const publicText = [options.captureText || "", ...events.filter(event => event.kind === "assistant" && !isRuntimeAssistantEvent(event))
     .map(event => event.payload.summary || "")].join("\n");
+  const seenCaptureUris = new Set<string>();
+  const captureEventsById = new Map<string, ChatTimelineEvent>();
+  const captureQueuesByActionId = new Map<string, ChatTimelineEvent[]>();
+  const consumedCaptureEvents = new Set<ChatTimelineEvent>();
+  for (const event of events) {
+    if (event.kind !== "tool_result" || !event.payload.captures?.length) continue;
+    captureEventsById.set(event.id, event);
+    const actionId = String(event.payload.actionId || "").trim();
+    if (actionId) {
+      const queue = captureQueuesByActionId.get(actionId) || [];
+      queue.push(event);
+      captureQueuesByActionId.set(actionId, queue);
+    }
+  }
+  const takeCaptureReceipts = (calls: Array<{ invocation: TimelineInvocation; detail: unknown }>): CaptureReceipt[] => {
+    const receipts: CaptureReceipt[] = [];
+    for (const { invocation } of calls) {
+      const direct = captureEventsById.get(invocation.id);
+      let event: ChatTimelineEvent | undefined = direct && !consumedCaptureEvents.has(direct) ? direct : undefined;
+      if (!event && invocation.actionId) {
+        const queue = captureQueuesByActionId.get(invocation.actionId);
+        event = queue?.find(candidate => !consumedCaptureEvents.has(candidate));
+      }
+      if (!event) continue;
+      consumedCaptureEvents.add(event);
+      const images = extractCaptureImages({ captures: event.payload.captures }, seenCaptureUris, publicText);
+      if (images.length) receipts.push({ images, timestamp: event.timestamp });
+    }
+    return receipts;
+  };
   const rows: ReactNode[] = [];
-  const processRows: ReactNode[] = [];
-  const collapsedRows: ReactNode[] = [];
+  const forceOpen = Boolean(options.live || options.waiting);
+  const open = options.sharedProcess?.open ?? (forceOpen || Boolean(options.processOpen));
+  let hasProcessActivity = Boolean(options.legacyTools?.size);
   let nextInterleavedMessage = 0;
+  let queuedCaptures: Array<{ key: string; timestamp: string; receipt: CaptureReceipt }> = [];
+  const flushQueuedCaptures = (upToTimestamp?: string) => {
+    if (!queuedCaptures.length) return;
+    const limit = upToTimestamp !== undefined ? parseTimelineTime(upToTimestamp) : Number.POSITIVE_INFINITY;
+    const ready: typeof queuedCaptures = [];
+    const remaining: typeof queuedCaptures = [];
+    for (const item of queuedCaptures) {
+      if (parseTimelineTime(item.timestamp) <= limit) ready.push(item);
+      else remaining.push(item);
+    }
+    if (!ready.length) return;
+    queuedCaptures = remaining;
+    hasProcessActivity = true;
+    rows.push(<CaptureImageActivity key={ready[0].key} receipts={ready.map(item => item.receipt)} />);
+  };
   const appendMessagesBefore = (timestamp: string) => {
     const eventTime = parseTimelineTime(timestamp);
     while (nextInterleavedMessage < interleavedMessages.length) {
       const message = interleavedMessages[nextInterleavedMessage];
       if (parseTimelineTime(message.timestamp) > eventTime) break;
-      flushToolCalls();
-      const row = <Fragment key={message.id}>{message.row}</Fragment>;
-      if (!message.alreadyInProcess) processRows.push(row);
-      if (message.permanent) collapsedRows.push(row);
+      flushToolCalls(message.timestamp);
+      flushQueuedCaptures(message.timestamp);
+      rows.push(<Fragment key={message.id}>{message.row}</Fragment>);
       nextInterleavedMessage += 1;
     }
   };
   const processInvocations: TimelineInvocation[] = [];
   let pendingCalls: Array<{ invocation: TimelineInvocation; detail: unknown }> = [];
-  const flushToolCalls = () => {
+  const flushToolCalls = (upToTimestamp?: string) => {
     if (!pendingCalls.length) return;
     const calls = pendingCalls;
     pendingCalls = [];
+    hasProcessActivity = true;
+    if (!open) return;
     const invocations = calls.map(call => call.invocation);
     const issue = invocations.find(item => !item.recoveredBy && stepStatusTone(item.status) === "danger")
-      || invocations.find(item => !item.recoveredBy && outcomeLabel(item));
+      || invocations.find(item => !item.recoveredBy && (options.live || !inFlightStatus(item.status)) && outcomeLabel(item));
     const failures = invocations.filter(item => !item.recoveredBy && ["failed", "error"].includes(item.status));
     const statusLabel = issue && failures.includes(issue) ? historicalFailureLabel(failures)
       : issue ? outcomeLabel(issue) : invocations.some(item => item.recoveredBy) ? i18n.t("agent.timeline.recovered") : "";
-    const titles = calls.map(({ invocation, detail }) => [
-      invocationOperationTitle(invocation, i18n.t, true), invocation.targetLabel || invocationTarget(detail),
-    ].filter(Boolean).join(" · "));
-    const title = issue?.commandTitle || [...new Set(titles)].slice(0, 2).join(" · ");
-    processRows.push(
-      <div key={`tools-${calls[0].invocation.id}`} data-agent-tool-call-group data-chat-reading-id={"group:" + calls[0].invocation.id}>
+    const groupSummary = summarizeToolGroup(calls, i18n.t, Boolean(options.live));
+    rows.push(
+      <div key={`tools-${calls[0].invocation.id}`} data-agent-tool-call-group data-agent-process-content data-chat-reading-id={"group:" + calls[0].invocation.id}>
         <WorkSegmentRow
           kind="tool"
-          title={title}
-          summaryMeta={calls.length > 1 ? i18n.t("agent.timeline.callTools", { count: calls.length }) : undefined}
+          title={issue?.commandTitle || groupSummary.title}
+          summaryMeta={groupSummary.summaryMeta}
           hasMoreResults={calls.some(({ invocation }) => invocation.pagination?.hasMore)}
           statusLabel={statusLabel}
           showStatus={Boolean(statusLabel)}
@@ -588,6 +632,22 @@ export function buildDurableTimelineRows(
         </WorkSegmentRow>
       </div>,
     );
+    const batchReceipts = takeCaptureReceipts(calls);
+    if (batchReceipts.length) {
+      const limit = upToTimestamp !== undefined ? parseTimelineTime(upToTimestamp) : Number.POSITIVE_INFINITY;
+      const immediate: CaptureReceipt[] = [];
+      for (const receipt of batchReceipts) {
+        if (parseTimelineTime(receipt.timestamp) <= limit) immediate.push(receipt);
+        else queuedCaptures.push({
+          key: `captures-${calls[0].invocation.id}`,
+          timestamp: receipt.timestamp || "",
+          receipt,
+        });
+      }
+      if (immediate.length) {
+        rows.push(<CaptureImageActivity key={`captures-${calls[0].invocation.id}`} receipts={immediate} />);
+      }
+    }
   };
   const includeAssistant = options.includeAssistant !== false;
   const turnElapsed = options.processTitleElapsed ?? elapsedSeconds ?? presentation.elapsedSeconds;
@@ -597,9 +657,11 @@ export function buildDurableTimelineRows(
   for (let index = 0; index < presentation.entries.length; index++) {
     const entry = presentation.entries[index];
     appendMessagesBefore(entry.startedAt);
+    flushQueuedCaptures(entry.startedAt);
     if (entry.type === "subagent") {
       if (groupedStarts.has(entry.id)) continue;
-      flushToolCalls();
+      flushToolCalls(entry.startedAt);
+      flushQueuedCaptures(entry.startedAt);
       const start = entry.event;
       if (start.payload.status === "started" && start.payload.dispatchBatchId && subAgentTimelineTaskId(start) && options.onOpenSubAgent) {
         const starts = [start];
@@ -615,31 +677,31 @@ export function buildDurableTimelineRows(
           starts.push(next.event);
         }
         if (starts.length > 1) {
-          processRows.push(<SubAgentStartRow key={entry.id} events={starts} onOpen={options.onOpenSubAgent} />);
+          rows.push(<SubAgentStartRow key={entry.id} events={starts} onOpen={options.onOpenSubAgent} />);
           for (const member of starts) groupedStarts.add(member.id);
           continue;
         }
       }
-      const row = <SubAgentTimelineRow key={entry.id} event={entry.event} activeStatus={options.activeSubAgentEvents?.get(entry.event.id)} onOpenSubAgent={options.onOpenSubAgent} />;
-      processRows.push(row);
-      if (["failed", "paused", "waiting_for_approval"].includes(entry.event.payload.status || "")) collapsedRows.push(row);
+      rows.push(<SubAgentTimelineRow key={entry.id} event={entry.event} activeStatus={options.activeSubAgentEvents?.get(entry.event.id)} onOpenSubAgent={options.onOpenSubAgent} />);
       continue;
     }
     if (entry.type === "subagent_dispatch") {
-      flushToolCalls();
+      flushToolCalls(entry.startedAt);
+      flushQueuedCaptures(entry.startedAt);
+      hasProcessActivity ||= stepStatusTone(entry.invocation.status) !== "danger";
       processInvocations.push(entry.invocation);
-      const receipt = <SubAgentReceipt key={entry.id} invocation={entry.invocation} detail={invocationResults.get(entry.id)} />;
+      const receipt = <SubAgentReceipt key={entry.id} invocation={entry.invocation} detail={invocationResults.get(entry.id)} live={options.live} />;
       if (stepStatusTone(entry.invocation.status) === "ok" && presentation.entries.some(item => item.type === "subagent")) {
         dispatchDetails.push(receipt);
-      } else {
-        processRows.push(receipt);
-        if (stepStatusTone(entry.invocation.status) === "danger") collapsedRows.push(receipt);
+      } else if (open || stepStatusTone(entry.invocation.status) === "danger") {
+        rows.push(receipt);
       }
       continue;
     }
     if (entry.type === "context_compaction") {
-      flushToolCalls();
-      processRows.push(
+      flushToolCalls(entry.startedAt);
+      flushQueuedCaptures(entry.startedAt);
+      rows.push(
         <div key={entry.id} data-agent-context-compaction className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
           <Check className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{i18n.t("compact.autoCompleted")}</span>
@@ -648,12 +710,16 @@ export function buildDurableTimelineRows(
       continue;
     }
     if (entry.type === "assistant") {
-      flushToolCalls();
+      flushToolCalls(entry.startedAt);
+      flushQueuedCaptures(entry.startedAt);
       if (!includeAssistant) continue;
       if (entry.phase === "final_answer" || entry.id === finalAssistant?.id) {
+        if (entry.id === finalAssistant?.id && options.processSupplement != null && options.historyOpen) {
+          rows.push(<Fragment key="agent-process-supplement">{options.processSupplement}</Fragment>);
+        }
         rows.push(renderFinalAssistantRow(entry, options.renderQuestionActions?.(entry.text)));
       } else {
-        processRows.push(
+        rows.push(
           <div key={entry.id} data-chat-reading-id={entry.id} className="space-y-1 px-1 text-chat-body" data-chat-quote-content>
             <ChatMarkdown text={entry.text} />
             {options.renderQuestionActions?.(entry.text)}
@@ -667,7 +733,7 @@ export function buildDurableTimelineRows(
       // Stop ends the client observation, not the tool's side effects. Without
       // a result we can say interrupted, never success or still running.
       const invocation = options.cancelled
-        && ["started", "running", "pending", "prepared", "retrying"].includes(storedInvocation.status.toLowerCase())
+        && inFlightStatus(storedInvocation.status.toLowerCase())
         ? { ...storedInvocation, status: "interrupted" }
         : storedInvocation;
       processInvocations.push(invocation);
@@ -675,65 +741,48 @@ export function buildDurableTimelineRows(
       const unresolved = !invocation.recoveredBy && ["partial", "unknown", "rollback_failed", "blocked"].includes(invocation.status);
       if (invocation.kind === "process" || unresolved
         || (["needs_user_action", "awaiting_approval"].includes(invocation.status) && pendingApprovalFromReceipt(detail))) {
-        flushToolCalls();
-        const row = renderDirectTimelineInvocation(invocation, detail, options);
-        processRows.push(row);
-        if (unresolved) collapsedRows.push(row);
+        flushToolCalls(storedInvocation.startedAt);
+        flushQueuedCaptures(storedInvocation.startedAt);
+        rows.push(renderDirectTimelineInvocation(invocation, detail, options));
       } else {
         pendingCalls.push({ invocation, detail });
       }
     }
   }
   flushToolCalls();
-  // The process fold is unshifted ahead of the final reply, so rows sent after
-  // that reply must join `rows` directly instead of the fold.
-  const finalReplyTime = parseTimelineTime(finalAssistant?.startedAt);
+  flushQueuedCaptures();
   while (nextInterleavedMessage < interleavedMessages.length) {
     const message = interleavedMessages[nextInterleavedMessage];
-    const row = <Fragment key={message.id}>{message.row}</Fragment>;
-    if (parseTimelineTime(message.timestamp) > finalReplyTime) rows.push(row);
-    else {
-      if (!message.alreadyInProcess) processRows.push(row);
-      if (message.permanent) collapsedRows.push(row);
-    }
+    rows.push(<Fragment key={message.id}>{message.row}</Fragment>);
     nextInterleavedMessage += 1;
   }
-  if (dispatchDetails.length) processRows.push(<details key="dispatch" className="px-1 text-xs text-muted-foreground">
+  if (open && dispatchDetails.length) rows.push(<details key="dispatch" className="px-1 text-xs text-muted-foreground">
     <summary className="cursor-pointer">{i18n.t("agent.timeline.details")}</summary>{dispatchDetails}
   </details>);
   if (options.processSupplement != null) {
-    processRows.push(<Fragment key="agent-process-supplement">{options.processSupplement}</Fragment>);
+    if (!options.historyOpen) {
+      rows.unshift(<Fragment key="agent-process-supplement">{options.processSupplement}</Fragment>);
+    } else if (!finalAssistant) {
+      rows.push(<Fragment key="agent-process-supplement">{options.processSupplement}</Fragment>);
+    }
   }
-  if (processRows.length) {
-    const group = options.sharedProcess ? (
-      options.sharedProcess.open ? <div key="agent-turn-process" className="space-y-1.5" data-agent-process-content>{processRows}</div> : <Fragment key="closed-process">{collapsedRows}</Fragment>
-    ) : (
-      <div key="agent-turn-process" data-agent-turn-process-group>
-        <WorkSegmentRow
-          kind="process"
-          title={turnProcessDisplayTitle(turnElapsed, i18n.t)}
-          statusLabel={historicalFailureLabel(processInvocations)}
-          showStatus={processInvocations.some((invocation) => ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(invocation.status.toLowerCase()))}
-          statusTone="muted"
-          openByDefault={options.cancelled}
-          forceOpen={Boolean(options.live)}
-          controlledOpen={options.historyOpen ?? (interleavedMessages.length ? options.interleavedUsersExpanded : undefined)}
-          onOpenChange={options.onInterleavedUsersExpandedChange}
-          collapsedContent={collapsedRows}
-          processHeader
-        >
-          {processRows}
-        </WorkSegmentRow>
-      </div>
-    );
-    rows.unshift(group);
-  } else if (!options.sharedProcess && options.renderElapsed && Number.isFinite(turnElapsed)) {
-    rows.unshift(renderTurnElapsed(turnElapsed!));
+  const captureRows = open || !hasProcessActivity ? buildCaptureImageRows(steps, publicText, events, seenCaptureUris) : [];
+  hasProcessActivity ||= captureRows.length > 0;
+  const failureText = historicalFailureLabel(options.legacyTools?.size
+    ? Array.from(options.legacyTools, ({ step }) => step) : processInvocations);
+  const hasCommentary = presentation.entries.some(entry => entry.type === "assistant" && entry.phase === "commentary");
+  if (!options.sharedProcess && (hasProcessActivity || (options.renderElapsed && (hasCommentary || Number.isFinite(turnElapsed))))) {
+    rows.unshift(hasProcessActivity ? (
+      <WorkSegmentRow key="turn-elapsed" kind="process" processHeader
+        title={turnProcessDisplayTitle(turnElapsed, i18n.t)}
+        statusLabel={failureText} showStatus={Boolean(failureText)} statusTone="muted"
+        controlledOpen={open} onOpenChange={options.onProcessOpenChange} forceOpen={forceOpen} />
+    ) : renderTurnElapsed(turnElapsed));
   }
   if (options.providerLine && finalAssistant) {
-    rows.push(<div key="agent-turn-provider" className="mt-2 px-1 text-2xs leading-relaxed text-muted-foreground/75">{options.providerLine}</div>);
+    rows.push(<div key="agent-turn-provider" className="mt-2 px-1 text-2xs leading-relaxed text-muted-foreground">{options.providerLine}</div>);
   }
-  rows.push(...buildCaptureImageRows(steps, publicText, events));
+  if (open) rows.push(...captureRows);
   return rows;
 }
 
@@ -774,7 +823,7 @@ function SubAgentTimelineRow({ event, activeStatus, onOpenSubAgent }: {
       <span className="max-w-full truncate text-xs" data-app-tooltip={event.payload.summary}>{event.payload.summary.split("\n", 1)[0]}</span>
     )}
     {routeLabel ? (
-      <span className="min-w-0 truncate text-2xs text-muted-foreground/85" data-subagent-assigned-model>
+      <span className="min-w-0 truncate text-2xs text-muted-foreground" data-subagent-assigned-model>
         {routeLabel}
       </span>
     ) : null}
@@ -789,19 +838,24 @@ function SubAgentTimelineRow({ event, activeStatus, onOpenSubAgent }: {
   </div>;
 }
 
-function SubAgentReceipt({ invocation, detail }: { invocation: TimelineInvocation; detail: unknown }) {
+function inFlightStatus(status: string): boolean {
+  return ["waiting", "pending", "running", "started", "prepared", "retrying"].includes(status);
+}
+
+function SubAgentReceipt({ invocation, detail, live }: { invocation: TimelineInvocation; detail: unknown; live?: boolean }) {
   const { t } = useTranslation();
   const status = invocation.status.toLowerCase();
   const resume = invocation.label === "vrcforge_resume_subagent";
   const wait = invocation.label === "vrcforge_wait_for_subagent";
   const failed = ["failed", "error", "denied", "rejected", "partial", "unknown", "rollback_failed"].includes(status);
+  const inFlight = inFlightStatus(status);
   const cannotResume = resume && invocation.summary === "this sub-agent role does not support history resume.";
   const title = wait ? t("chat.childWait") : failed ? t(resume ? "chat.childResumeFailed" : "chat.childStartFailed")
     : t(resume ? "chat.childResume" : "chat.childDelegate");
   const statusLabel = failed || status === "not_executed" ? outcomeLabel(invocation)
-    : ["waiting", "pending", "running", "started"].includes(status) ? t("chat.runtimeTerminal.operationAwaitingResult")
+    : inFlight ? (live ? t("chat.runtimeTerminal.operationAwaitingResult") : "")
     : stepStatusTone(status) === "ok" ? "" : invocation.status;
-  return <RunRow readingId={invocation.id} icon="subagent" title={title} statusTone={stepStatusTone(status)} statusLabel={statusLabel} detailCard>
+  return <RunRow readingId={invocation.id} icon="subagent" title={title} statusTone={inFlight && !live ? "muted" : stepStatusTone(status)} statusLabel={statusLabel} detailCard>
     {failed && !wait && <p>{t(cannotResume ? "chat.childCannotResume" : "chat.childDispatchHelp")}</p>}
     {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} />
       : <ToolInvocationOutput invocation={invocation} detail={detail}
@@ -855,10 +909,11 @@ function parseTimelineTime(value?: string): number {
 function renderDirectTimelineInvocation(
   invocation: TimelineInvocation,
   detail: unknown,
-  { activeApprovalId, approvalRuns, onOpenChatById }: {
+  { activeApprovalId, approvalRuns, onOpenChatById, live }: {
     activeApprovalId?: string;
     approvalRuns?: readonly AgentRuntimeRun[];
     onOpenChatById?: (chatId: string) => void;
+    live?: boolean;
   },
 ): ReactNode {
   if (invocation.attempts) {
@@ -887,16 +942,18 @@ function renderDirectTimelineInvocation(
     return <TimelineApprovalReceipt key={invocation.id} invocation={invocation} detail={detail}
       pendingApproval={pendingApproval} activeApprovalId={activeApprovalId} approvalRuns={approvalRuns} onOpenChatById={onOpenChatById} />;
   }
-  const danger = ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(invocation.status.toLowerCase());
-  const halted = ["interrupted", "cancelled", "canceled", "rejected", "rolled_back"].includes(invocation.status.toLowerCase());
-  const shownStatus = outcomeLabel(invocation);
+  const status = invocation.status.toLowerCase();
+  const danger = ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(status);
+  const halted = ["interrupted", "cancelled", "canceled", "rejected", "rolled_back"].includes(status);
+  const inFlight = inFlightStatus(status);
+  const shownStatus = inFlight && !live ? "" : outcomeLabel(invocation);
   return (
     <RunRow
       key={invocation.id}
       readingId={invocation.id}
       icon={workBatchIcon(invocation.kind)}
-      title={[invocationOperationTitle(invocation, i18n.t), invocation.targetLabel || invocationTarget(detail)].filter(Boolean).join(" · ")}
-      statusTone={invocation.recoveredBy ? "ok" : danger ? "danger" : halted ? "muted" : ["started", "running", "pending", "prepared", "awaiting_approval"].includes(invocation.status.toLowerCase()) ? "warn" : "ok"}
+      title={[invocationOperationTitle(invocation, i18n.t, false, Boolean(live)), invocation.targetLabel || invocationTarget(detail)].filter(Boolean).join(" · ")}
+      statusTone={invocation.recoveredBy ? "ok" : danger ? "danger" : halted ? "muted" : inFlight ? (live ? "warn" : "muted") : status === "awaiting_approval" ? "warn" : "ok"}
       statusLabel={shownStatus || invocation.status}
       showCompactStatus={Boolean(shownStatus)}
       pagination={invocation.pagination}
@@ -957,43 +1014,50 @@ function invocationTarget(detail: unknown): string {
   return typeof path === "string" ? path.trim().replace(/\\/g, "/").split("/").filter(Boolean).pop() || "" : "";
 }
 
-function invocationOperationTitle(invocation: TimelineInvocation, t: typeof i18n.t, compact = false): string {
+function summarizeToolGroup(
+  calls: Array<{ invocation: TimelineInvocation; detail: unknown }>,
+  t: typeof i18n.t,
+  live: boolean,
+): { title: string; summaryMeta?: string } {
+  const verbs = [...new Set(calls.map(({ invocation }) => invocationOperationTitle(invocation, t, true, live)))];
+  const genericVerb = t("agent.callTool");
+  if (calls.length === 1) {
+    const label = calls[0].invocation.label;
+    const hideTarget = isToolDirectoryInvocation(label) || label === "vrcforge_tool_registry";
+    const target = hideTarget ? "" : calls[0].invocation.targetLabel || invocationTarget(calls[0].detail);
+    return { title: target ? `${verbs[0]} · ${target}` : verbs[0] };
+  }
+  const specificVerbs = verbs.filter((verb) => verb !== genericVerb);
+  if (!specificVerbs.length) {
+    return { title: t("agent.timeline.callTools", { count: calls.length }) };
+  }
+  return {
+    title: specificVerbs.slice(0, 2).join(" · "),
+    summaryMeta: t("agent.timeline.callTools", { count: calls.length }),
+  };
+}
+
+function invocationOperationTitle(invocation: TimelineInvocation, t: typeof i18n.t, compact = false, live = true): string {
   if (invocation.commandTitle) return invocation.commandTitle;
   if (invocation.label === OUTFIT_INSPECTION_TOOL) return t("subagent.inspection.scanActivity");
-  const publicName = runtimeToolDisplayNameKey(invocation.label);
-  if (publicName) return t(publicName);
-  const tool = timelineInvocationDisplayLabel(invocation.label);
+  const operationKey = toolOperationDisplayKey(invocation.label, compact ? invocation.kind : undefined);
+  const tool = operationKey ? t(operationKey) : timelineInvocationDisplayLabel(invocation.label);
   const normalizedStatus = invocation.status.toLowerCase();
-  if (!compact && normalizedStatus === "prepared") return t("agent.timeline.preparedTool", { tool });
+  if (!compact && live && normalizedStatus === "prepared") return t("agent.timeline.preparedTool", { tool });
   if (!compact && ["failed", "error"].some((value) => normalizedStatus.includes(value))) {
     return invocation.kind === "tool" && ["failed", "error"].includes(normalizedStatus)
       ? tool
       : t("agent.timeline.failedTool", { tool });
   }
-  if (!compact && ["started", "running", "pending"].includes(normalizedStatus)) {
+  if (!compact && live && ["started", "running", "pending"].includes(normalizedStatus)) {
     return t("agent.timeline.runningTool", { tool });
   }
-  if (compact && invocation.kind === "command") return t("agent.timeline.runCommand");
-  if (compact && invocation.kind === "file_edit") return t("agent.timeline.editFile");
-  if (compact && invocation.kind === "subagent") return t("agent.timeline.runSubagent");
-  switch (tool) {
-    case "read_text_file": return t("agent.timeline.readFile");
-    case "list_directory": return t("agent.timeline.listDirectory");
-    case "find_files": return t("agent.timeline.findFiles");
-    case "search_text": return t("agent.timeline.searchText");
-    case "edit_file": return t("agent.timeline.editFile");
-    case "write_file": return t("agent.timeline.writeFile");
-    case "delete_path": return t("agent.timeline.deletePath");
-    case "move_path": return t("agent.timeline.movePath");
-    case "apply_patch": return t("agent.timeline.applyPatch");
-    case "execute_shell": return t("agent.timeline.runCommand");
-    case "delegate_subagent": return t("agent.timeline.runSubagent");
-    default: return compact ? t("agent.callTool") : t("agent.timeline.callTool", { tool });
-  }
+  if (operationKey) return tool;
+  return compact ? t("agent.callTool") : t("agent.timeline.callTool", { tool });
 }
 
-function historicalFailureLabel(invocations: TimelineInvocation[]): string {
-  const count = invocations.filter((invocation) => stepStatusTone(invocation.status) === "danger").length;
+function historicalFailureLabel(invocations: Array<{ status?: string }>): string {
+  const count = invocations.filter((invocation) => stepStatusTone(invocation.status || "") === "danger").length;
   return count ? i18n.t("agent.timeline.failureRecords", { count }) : "";
 }
 
@@ -1001,7 +1065,7 @@ function turnProcessDisplayTitle(
   elapsedSeconds: number | undefined,
   t: typeof i18n.t,
 ): string {
-  if (!Number.isFinite(elapsedSeconds)) return t("agent.turnDuration", { duration: "—" });
+  if (!Number.isFinite(elapsedSeconds)) return t("agent.timeline.worked");
   const seconds = Math.max(0, Math.round(elapsedSeconds!));
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
@@ -1010,10 +1074,12 @@ function turnProcessDisplayTitle(
   return t("agent.turnDuration", { duration });
 }
 
-function renderTurnElapsed(elapsedSeconds: number) {
-  return <div key="turn-elapsed" data-chat-turn-elapsed className="px-1 text-chat-detail text-muted-foreground tabular-nums">
-    {turnProcessDisplayTitle(elapsedSeconds, i18n.t)}
-  </div>;
+function renderTurnElapsed(elapsedSeconds: number | undefined) {
+  return (
+    <div key="turn-elapsed" className="flex items-center gap-x-2 px-1 text-chat-detail text-muted-foreground tabular-nums">
+      <span data-chat-turn-elapsed data-agent-turn-process-title>{turnProcessDisplayTitle(elapsedSeconds, i18n.t)}</span>
+    </div>
+  );
 }
 
 export function SharedTurnProcessHeader({ process }: { process: SharedTurnProcess }) {
@@ -1037,19 +1103,17 @@ export function SharedTurnProcessHeader({ process }: { process: SharedTurnProces
     return () => window.clearInterval(timer);
   }, [start, paused]);
   const seconds = start ? (process.elapsedSeconds ?? 0) + elapsed : process.elapsedSeconds;
-  return <div data-agent-turn-process-group>
-    <WorkSegmentRow kind="process" title={turnProcessDisplayTitle(seconds, i18n.t)}
-      statusLabel={i18n.t("agent.timeline.failureRecords", {count: process.failures})} showStatus={process.failures > 0}
-      statusTone="muted" processHeader forceOpen={process.live || process.waitingForUser || process.waitingForApproval}
-      controlledOpen={process.open} onOpenChange={process.onOpenChange} />
-  </div>;
+  return <WorkSegmentRow kind="process" processHeader title={turnProcessDisplayTitle(seconds, i18n.t)}
+    statusLabel={i18n.t("agent.timeline.failureRecords", { count: process.failures })} showStatus={process.failures > 0}
+    statusTone="muted" controlledOpen={process.open} onOpenChange={process.onOpenChange}
+    forceOpen={process.live || process.waiting || process.waitingForUser || process.waitingForApproval} />;
 }
 
 export function SharedTurnContinuationAnchor({ segmentIndex }: { segmentIndex: number }) {
   const { t } = useTranslation();
   return (
     <div
-      className="flex items-center gap-1.5 px-1 text-2xs text-muted-foreground/80"
+      className="flex items-center gap-1.5 px-1 text-2xs text-muted-foreground"
       data-chat-process-segment-anchor={segmentIndex}
     >
       <span className="h-1.5 w-1.5 rounded-full bg-border" aria-hidden="true" />
@@ -1065,7 +1129,7 @@ function renderTurnProvider(providerLine: string): ReactNode {
       data-agent-turn-metadata
       className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/60 px-1 pt-2 text-2xs leading-relaxed text-muted-foreground"
     >
-      <span className="text-muted-foreground/75">{providerLine}</span>
+      <span className="text-muted-foreground">{providerLine}</span>
     </div>
   );
 }
@@ -1497,7 +1561,7 @@ function renderPlanReplyRow(
     <div key={key} data-chat-reading-id={key} className="px-1 pt-0.5 text-chat-body text-foreground" data-vrcforge-final-reply>
       <div data-chat-quote-content><ChatMarkdown text={answer} /></div>
       {questionActions}
-      {planLabel ? <div className="mt-2 text-2xs leading-relaxed text-muted-foreground/75">{planLabel}</div> : null}
+      {planLabel ? <div className="mt-2 text-2xs leading-relaxed text-muted-foreground">{planLabel}</div> : null}
     </div>
   );
 }
@@ -1655,13 +1719,12 @@ export function WorkSegmentRow({
         }}
         className={cn(
           "group/work-segment flex w-full min-w-0 items-center gap-y-0.5 px-1 text-left transition-colors hover:text-foreground focus-visible:text-foreground",
-          kind === "tool" ? "min-h-8 gap-x-2 py-1" : "min-h-8 flex-wrap gap-x-2 py-1",
-          hasMoreResults && "flex-wrap",
+          kind === "tool" ? "min-h-8 flex-nowrap gap-x-2 overflow-hidden whitespace-nowrap py-1" : "min-h-8 flex-wrap gap-x-2 py-1",
         )}
       >
         {processHeader ? (
           <>
-            <span className="inline-flex min-w-0 items-center gap-1.5 text-chat-detail">
+            <span data-chat-turn-elapsed className="inline-flex min-w-0 items-center gap-1.5 text-chat-detail tabular-nums">
               <span className="truncate" data-agent-turn-process-title>{title}</span>
               {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
             </span>
@@ -1671,8 +1734,8 @@ export function WorkSegmentRow({
           <>
             {kind === "command" ? <TerminalSquare className="h-3.5 w-3.5 shrink-0" /> : kind === "tool" || kind === "file_edit" ? <Wrench className="h-3.5 w-3.5 shrink-0" /> : <ListChecks className="h-3.5 w-3.5 shrink-0" />}
             <span className="min-w-0 truncate text-chat-detail" data-agent-tool-group-title>{title}</span>
-            {summaryMeta ? <span className="shrink-0 text-xs opacity-70">{summaryMeta}</span> : null}
-            {hasMoreResults ? <span data-agent-tool-group-pagination className="shrink-0 text-xs opacity-70">{i18n.t("agent.timeline.toolPageHasMore")}</span> : null}
+            {summaryMeta ? <span className="shrink-0 text-xs text-muted-foreground">{summaryMeta}</span> : null}
+            {hasMoreResults ? <span data-agent-tool-group-pagination className="shrink-0 text-xs text-muted-foreground">{i18n.t("agent.timeline.toolPageHasMore")}</span> : null}
             {showStatus ? <span data-agent-operation-summary-status className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-warning" : "text-muted-foreground")}>{statusLabel}</span> : null}
             <span className="shrink-0">
               {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}

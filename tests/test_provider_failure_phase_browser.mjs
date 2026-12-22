@@ -4,7 +4,8 @@ import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import {build} from 'esbuild';
 import {pathToFileURL} from 'node:url';
-import {projectRuntimeResponseForDisplay} from '../src/lib/chat-timeline-presentation.ts';
+const projection = await build({entryPoints:['src/lib/chat-timeline-presentation.ts'], bundle:true, write:false, format:'esm', platform:'node'});
+const {projectRuntimeResponseForDisplay} = await import('data:text/javascript;base64,' + Buffer.from(projection.outputFiles[0].contents).toString('base64'));
 
 const messages=JSON.parse(await readFile('src/locales/zh-CN.json','utf8'));
 const translate=key=>key.split('.').reduce((value,part)=>value?.[part],messages)||key;
@@ -250,7 +251,7 @@ try{
    ["g-failed-history", messages.chat.toolFailure.conversationHistory]]) {
    const card = page.locator(`#${id}`);
    await card.locator("[data-vrcforge-terminal-status]").getByText(terminal).waitFor({ timeout: 5000 });
-   await card.locator("[data-agent-turn-process-group] button").first().click();
+   await card.locator("button:has([data-chat-turn-elapsed])").click();
    await card.locator("[data-agent-tool-call-group] button").first().click();
    const unopened = card.locator("[data-agent-tool-call-group] button[aria-expanded=false]");
    const count = await unopened.count();
@@ -267,7 +268,7 @@ try{
  await page.locator('#legacy-tool button[aria-expanded]').first().click();
  await page.locator('#legacy-tool').getByText(messages.chat.toolFailure.shell).waitFor();
  assert.doesNotMatch(await page.locator('#legacy-tool').textContent(), /raw tool failure sentinel/);
- await page.locator('#native-tool [data-agent-turn-process-group] button').click();
+ await page.locator('#native-tool button:has([data-chat-turn-elapsed])').click();
  await page.locator('#native-tool [data-agent-tool-call-group] button').first().click();
  await page.locator('#native-tool [data-agent-tool-call-group] button[aria-expanded="false"]').click();
  await page.locator('#native-tool').getByText(messages.chat.toolFailure.skill).waitFor();

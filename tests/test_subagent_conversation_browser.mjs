@@ -270,15 +270,11 @@ try {
     assert.equal(await page.evaluate(() => window.copiedReply), task, "attribution stays out of the copied task text");
     const summary = inspection.summary;
     const answer = `Found ${summary.unityPackageCount} Unity packages, ${summary.prefabCandidateCount} prefab candidates, and ${summary.textureCount} textures.`;
-    const process = card.locator("[data-agent-turn-process-group]");
-    const toggle = process.getByRole("button").first();
     await card.getByText(answer, { exact: true }).waitFor();
     const collapsedText = await card.innerText();
-    const elapsedTitle = await process.locator("[data-agent-turn-process-title]").innerText();
+    const elapsedTitle = await card.locator("[data-agent-turn-process-title]").innerText();
     assert.match(elapsedTitle, new RegExp(`${Math.floor((Date.parse(stoppedAt) - Date.parse(startedAt)) / 1000)}s`));
     assert(collapsedText.indexOf(task) < collapsedText.indexOf(elapsedTitle) && collapsedText.indexOf(elapsedTitle) < collapsedText.indexOf(answer));
-    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
-    assert.equal(await card.locator("[data-subagent-inspection-activity]").count(), 0);
     assert.equal(await card.getByText(answer, { exact: true }).count(), 1);
     if (summary.truncated || summary.nestedPathnamesTruncated) {
       await card.getByText("The scan covered only part of the source. The counts reflect the files it found.", { exact: true }).waitFor();
@@ -287,8 +283,7 @@ try {
     assert.equal(await card.locator("[data-chat-message-actions]").count(), 1, "only the user's timestamp remains in the thread");
     assert.equal(await surface.locator("header [data-subagent-duration]").count(), 0, "elapsed appears once in the shared process disclosure");
     assert.equal(await surface.locator("header [data-subagent-copy-reply]").count(), 0, "the structured inspection conclusion stays in its status area");
-    await toggle.click();
-    const activity = process.locator("[data-subagent-inspection-activity]");
+    const activity = card.locator("[data-subagent-inspection-activity]");
     assert.equal(await activity.locator("[data-subagent-inspection-evidence]").count(), 0);
     await activity.getByRole("button", { name: "Scan asset files" }).click();
     await activity.locator("[data-subagent-inspection-source]").getByText(inspection.source.name, { exact: true }).waitFor();
@@ -301,8 +296,6 @@ try {
       await page.evaluate(() => window.setLanguage("zh-CN"));
       await card.getByText(`共找到 ${summary.unityPackageCount} 个 Unity 包、${summary.prefabCandidateCount} 个预制体候选和 ${summary.textureCount} 张贴图。`, { exact: true }).waitFor();
       await surface.screenshot({ path: resolve(evidence, "inspection-evidence.png") });
-      await toggle.click();
-      await surface.screenshot({ path: resolve(evidence, "inspection-collapsed.png") });
       await page.evaluate(() => window.setLanguage("en-US"));
     }
     await surface.locator('[data-vrcforge-subagent-back]').click();
@@ -337,11 +330,11 @@ try {
   const childCard = surface.locator('[data-vrcforge-agent-client-turn="first"]');
   assert.equal(await childCard.locator("[data-user-message-author]").count(), 0);
   const openButton = root => root.locator(":scope > div > button[aria-expanded]").first();
-  const getProcessButton = card => openButton(card.locator("[data-agent-turn-process-group]"));
+  const processButton = card => card.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])");
   assert.equal(await childCard.locator("[data-user-message-bubble]").innerText(), await parentCard.locator("[data-user-message-bubble]").innerText());
   assert.equal(await surface.locator("[data-subagent-model]").innerText(), "Model: fixture-reported-model");
   for (const card of [parentCard, childCard]) {
-    const group = getProcessButton(card);
+    const group = processButton(card);
     assert.equal(await group.getAttribute("aria-expanded"), "false");
     await group.click();
     assert.equal(await group.getAttribute("aria-expanded"), "true");
@@ -364,7 +357,7 @@ try {
   contentOrder(parentText);
   contentOrder(childText);
   const nativeInspection = surface.locator('[data-vrcforge-agent-client-turn="second"]');
-  await getProcessButton(nativeInspection).click();
+  await processButton(nativeInspection).click();
   const inspectionGroup = nativeInspection.locator("[data-agent-tool-call-group]");
   await openButton(inspectionGroup).click();
   await inspectionGroup.getByRole("button", { name: "Scan asset files", exact: true }).last().click();

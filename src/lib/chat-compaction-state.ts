@@ -45,10 +45,22 @@ export function chatCompactionStatusForDisplay(
   state: ChatCompactionState | undefined,
   conversation: readonly ConversationItem[],
 ): ChatCompactionState | undefined {
-  if (state?.status !== "cancelled" || !state.completedAt) return state;
+  if (!state?.completedAt) return state;
+  if (state.status !== "cancelled" && !(state.status === "failed" && state.trigger !== "manual")) {
+    return state;
+  }
   const completedAt = Date.parse(state.completedAt);
-  return conversation.some((item) => item.type === "user" && !item.composerQueued
-    && Date.parse(item.createdAt || "") > completedAt) ? undefined : state;
+  if (!Number.isFinite(completedAt)) return state;
+  return conversation.some((item) => {
+    if (item.type === "user" && !item.composerQueued && Date.parse(item.createdAt || "") > completedAt) {
+      return true;
+    }
+    const timeline = item.type === "agent" ? item.timeline || item.response.timeline
+      : item.type === "streaming" ? item.timeline : undefined;
+    return Boolean(timeline?.some((event) =>
+      event.kind === "context_compaction" && event.payload?.status === "completed"
+      && Date.parse(event.timestamp || "") > completedAt));
+  }) ? undefined : state;
 }
 
 export type RevisionedChatUpdate = {

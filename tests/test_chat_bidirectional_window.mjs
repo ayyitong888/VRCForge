@@ -44,7 +44,9 @@ function Fixture() {
   const [id,setId] = useState(location.search === "?short" ? "short" : "one");
   const [version,revision] = useState(0);
   const [settings, setSettings] = useState(false);
+  const [heights, setHeights] = useState({});
   window.settings = setSettings;
+  window.setHeights = setHeights;
   const viewport = useRef(null);
   const [link,setLink] = useState();
   window.link = setLink;
@@ -53,7 +55,7 @@ function Fixture() {
   const scroll = useConversationScroll({chatKey: id, endRef, onReaderInput:link && page.pending ? ()=>setLink(undefined) : undefined,
     loadOlder: page.hasOlder ? page.loadOlder : undefined,
     loadNewer: page.hasNewer ? page.loadNewer : undefined, loadLatest: page.loadLatest, rememberAnchor:page.rememberAnchor,
-    pageCommit:page.pageCommit, scrollToMessage: id => viewport.current?.scrollToMessage(id)});
+    pageCommit:page.pageCommit, scrollToMessage: (...args) => viewport.current?.scrollToMessage(...args)});
   const items = page.chat?.items ?? [];
   window.actions = page.visibleActionIds;
   window.read = () => items.map(item => Number(item.id));
@@ -61,7 +63,7 @@ function Fixture() {
   window.refresh = () => revision(n=>n+1);
   window.latest = scroll.scrollToBottom;
   const rows=items.map(item=>({key:item.id,messageIds:[item.id],element:<div data-conversation-item-id={item.id}
-      style={{height:id==="short" ? ({35:156,37:160,38:160,39:213}[item.id] ?? 120) : 60+(Number(item.id)%4)*10}}>{item.text}</div>}));
+      style={{height:heights[item.id] ?? (id==="short" ? ({35:156,37:160,38:160,39:213}[item.id] ?? 120) : 60+(Number(item.id)%4)*10)}}>{item.text}</div>}));
   if (settings || !items.length) return null;
   return <><style>{'[data-chat-history-scroll]{height:'+(id==='short'?652:250)+'px;overflow:auto}'}</style>
     <ChatHistoryViewport deepLinkAnchor={page.pending ? undefined : link} onBeginReading={scroll.beginReading} scopeKey={id} rows={rows} markers={[]} conversationViewportRef={viewport}
@@ -79,11 +81,12 @@ const server = createServer(async (request,response) => {
     response.end(bundle.outputFiles[0].text);
   } else if (url.pathname === "/api/app/chats") {
     const chatId = url.searchParams.get("chatId");
+    const pageLimit = chatId === "small-pages" ? 4 : 12;
     const cursor = JSON.parse(url.searchParams.get("before"));
     const anchor = cursor && Number(cursor[1]);
-    let start = cursor?.[2] === "after" ? anchor + 1 : Math.max(0, (cursor ? anchor : available.length) - 12);
+    let start = cursor?.[2] === "after" ? anchor + 1 : Math.max(0, (cursor ? anchor : available.length) - pageLimit);
     if (cursor?.[2] === "around") start = Math.max(0,anchor - 5);
-    let end = start + 12;
+    let end = start + pageLimit;
     if (chatId === "short" && !cursor?.[2]) {
       end = anchor ?? 40;
       start = ({40:39,39:37,37:36,36:34})[end] ?? Math.max(0,end-12);
@@ -454,6 +457,177 @@ try {
   assert.deepEqual(await visible(), reading, "switching chats retains the old reading position");
   await page.evaluate(() => window.latest());
   await page.waitForFunction(()=>window.read().at(-1)===144);
+  // Regression 1: 4-item small pages still retain up to MAX_WINDOW_ITEMS=36.
+  await page.evaluate(() => window.change("small-pages"));
+  await page.waitForFunction(() => window.read().length === 4);
+  for (let k = 0; k < 10; k++) {
+    const first = (await read())[0];
+    await history.evaluate(el => el.scrollTop = 0);
+    await page.waitForFunction(f => window.read()[0] < f, first);
+  }
+  assert.equal((await read()).length, 36, "small pages retain up to MAX_WINDOW_ITEMS=36");
+  // Regression 2: 2400px row crossing loadNewer + mixed 80px..1800px upward wheel + live-streaming unpin.
+  await page.evaluate(() => { window.change("one"); window.setHeights({ "95": 1800, "98": 80, "100": 2400 }); });
+  await page.waitForFunction(() => window.read().at(-1) === 144);
+  while ((await read())[0] > 84) {
+    const first = (await read())[0];
+    await history.evaluate(el => el.scrollTop = 0);
+    await page.waitForFunction(f => window.read()[0] < f, first);
+  }
+  while (!(await history.evaluate(el => Boolean(el.querySelector('[data-conversation-item-id="100"]'))))) {
+    await history.evaluate(el => { el.scrollTop += 240; });
+    await page.waitForTimeout(40);
+  }
+  await history.evaluate(() => {
+    const el = document.querySelector("[data-chat-history-scroll]");
+    const row = el.querySelector('[data-conversation-item-id="100"]');
+    if (row) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top + 900;
+  });
+  await page.waitForTimeout(120);
+  const top100Before = await history.evaluate(() => {
+    const el = document.querySelector("[data-chat-history-scroll]");
+    return Math.round(el.querySelector('[data-conversation-item-id="100"]').getBoundingClientRect().top - el.getBoundingClientRect().top);
+  });
+  const tailBeforeNewer = (await read()).at(-1);
+  await history.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight; });
+  await page.waitForFunction(last => window.read().at(-1) > last, tailBeforeNewer);
+  await page.waitForTimeout(120);
+  const row100After = await history.evaluate(() => {
+    const el = document.querySelector("[data-chat-history-scroll]");
+    const row = el.querySelector('[data-conversation-item-id="100"]');
+    return row ? Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top) : null;
+  });
+  if (row100After !== null) {
+    assert.ok(Math.abs(row100After - top100Before) <= 2 || row100After <= 0, `2400px row must not teleport to center/top across loadNewer: before=${top100Before}, after=${row100After}`);
+  }
+  await history.hover();
+  for (let tick = 0; tick < 12; tick++) {
+    const beforeTick = await history.evaluate(el => {
+      const top = el.getBoundingClientRect().top;
+      const anchor = [...el.querySelectorAll("[data-conversation-item-id]")].find(r => r.getBoundingClientRect().bottom > top);
+      return anchor ? [anchor.dataset.conversationItemId, Math.round(anchor.getBoundingClientRect().top - top)] : null;
+    });
+    await page.mouse.wheel(0, -160);
+    await page.waitForTimeout(55);
+    const afterTick = await history.evaluate((el, id) => {
+      const row = id ? el.querySelector('[data-conversation-item-id="' + id + '"]') : null;
+      return row ? Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top) : null;
+    }, beforeTick?.[0] ?? null);
+    if (beforeTick && afterTick !== null) {
+      assert.ok(afterTick >= beforeTick[1] - 1, `upward wheel over mixed heights must not reverse: before=${beforeTick[1]}, after=${afterTick}`);
+    }
+  }
+  await page.evaluate(() => { window.setHeights({}); window.latest(); });
+  await page.waitForFunction(() => window.read().at(-1) === 144);
+  available.push({ type: "user", id: "145", text: "streaming tail 1" });
+  await page.evaluate(() => window.refresh());
+  await page.waitForFunction(() => window.read().at(-1) === 145);
+  await page.mouse.wheel(0, -140);
+  await page.waitForTimeout(80);
+  const gapAfterUnpin = await history.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  assert.ok(gapAfterUnpin > 40, `upward wheel while streaming must unpin immediately (gap=${gapAfterUnpin})`);
+  const anchorBeforeGrowth = await visible();
+  await page.evaluate(() => window.setHeights({ "145": 420 }));
+  await page.waitForTimeout(120);
+  const gapAfterGrowth = await history.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  assert.deepEqual(await visible(), anchorBeforeGrowth, "live tail growth must not pull an unpinned reader back to bottom");
+  assert.ok(gapAfterGrowth > gapAfterUnpin + 200, `unpinned live tail growth must leave reader stationary (before=${gapAfterUnpin}, after=${gapAfterGrowth})`);
+  available.push({ type: "user", id: "146", text: "streaming tail 2" });
+  await page.evaluate(() => window.refresh());
+  await page.waitForTimeout(120);
+  const gapAfterRefresh = await history.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  assert.ok(gapAfterRefresh >= gapAfterUnpin - 2, `background refresh while unpinned must not pull reader to bottom (gap=${gapAfterRefresh})`);
+  available.length = 145;
+  await page.evaluate(() => { window.setHeights({}); window.refresh(); window.latest(); });
+  await page.waitForFunction(() => window.read().at(-1) === 144);
+  await page.waitForFunction(() => document.querySelector("[data-chat-history-scroll]").scrollHeight - document.querySelector("[data-chat-history-scroll]").clientHeight - document.querySelector("[data-chat-history-scroll]").scrollTop < 2);
+  // Regression 3a: Live in-place row growth (2600px) without changing rows prop must never evict or show blank spacer frames.
+  await history.evaluate(el => {
+    const row = el.querySelector('[data-conversation-item-id="138"]');
+    if (row) row.style.height = "2600px";
+  });
+  await page.waitForTimeout(100);
+  await history.evaluate(el => {
+    const row = el.querySelector('[data-conversation-item-id="138"]');
+    if (row) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  });
+  await page.waitForTimeout(80);
+  await history.hover();
+  for (let tick = 0; tick < 24; tick++) {
+    const snap = await history.evaluate(el => {
+      const cr = el.getBoundingClientRect();
+      const mounted = el.querySelectorAll("[data-conversation-item-id]");
+      const firstRow = mounted[0].getBoundingClientRect();
+      const lastRow = mounted[mounted.length - 1].getBoundingClientRect();
+      const row138 = el.querySelector('[data-conversation-item-id="138"]');
+      const r138 = row138 ? row138.getBoundingClientRect() : null;
+      return {
+        topIntrude: firstRow.top > cr.top + 1,
+        botIntrude: lastRow.bottom < cr.bottom - 1,
+        rowMounted: Boolean(row138),
+        rowBottom: r138 ? r138.bottom - cr.top : null,
+        gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+      };
+    });
+    assert.equal(snap.topIntrude, false, `top spacer must never intrude into visible viewport on in-place growth (tick=${tick})`);
+    assert.equal(snap.botIntrude, false, `bottom spacer must never intrude into visible viewport on in-place growth (tick=${tick})`);
+    if (snap.gap <= 2) break;
+    await page.mouse.wheel(0, 180);
+    await page.waitForTimeout(50);
+  }
+  await history.evaluate(el => {
+    const row = el.querySelector('[data-conversation-item-id="138"]');
+    if (row) row.style.height = "";
+  });
+  // Regression 3b: Continuous upward wheel from bottom over unmeasured wildly varying rows (70px user + 900..1500px agent) stays smooth with 0 reverse jumps or >220px lurches.
+  const mixedUpHeights = {};
+  for (let i = 100; i <= 144; i++) {
+    mixedUpHeights[String(i)] = i % 2 === 0 ? 70 : (900 + (i % 4) * 200);
+  }
+  await page.evaluate(h => { window.change("two"); window.setHeights(h); }, mixedUpHeights);
+  await page.waitForFunction(() => window.read().length > 0);
+  await page.evaluate(() => { window.change("one"); window.latest(); });
+  await page.waitForFunction(() => window.read().at(-1) === 144);
+  await page.waitForFunction(() => document.querySelector("[data-chat-history-scroll]").scrollHeight - document.querySelector("[data-chat-history-scroll]").clientHeight - document.querySelector("[data-chat-history-scroll]").scrollTop < 2);
+  const reqCountBeforeUp = requests.length;
+  await history.hover();
+  let prevUp = await history.evaluate(el => {
+    const cr = el.getBoundingClientRect();
+    return [...el.querySelectorAll("[data-conversation-item-id]")].flatMap(r => {
+      const rr = r.getBoundingClientRect();
+      return rr.bottom > cr.top && rr.top < cr.bottom ? [[r.dataset.conversationItemId, Math.round(rr.top - cr.top)]] : [];
+    });
+  });
+  for (let tick = 0; tick < 100; tick++) {
+    if ((await read())[0] <= 108) break;
+    await page.mouse.wheel(0, -120);
+    await page.waitForTimeout(40);
+    const snap = await history.evaluate(el => {
+      const cr = el.getBoundingClientRect();
+      const mounted = el.querySelectorAll("[data-conversation-item-id]");
+      const firstRow = mounted[0].getBoundingClientRect();
+      const lastRow = mounted[mounted.length - 1].getBoundingClientRect();
+      const vis = [...el.querySelectorAll("[data-conversation-item-id]")].flatMap(r => {
+        const rr = r.getBoundingClientRect();
+        return rr.bottom > cr.top && rr.top < cr.bottom ? [[r.dataset.conversationItemId, Math.round(rr.top - cr.top)]] : [];
+      });
+      return { vis, topIntrude: firstRow.top > cr.top + 1, botIntrude: lastRow.bottom < cr.bottom - 1 };
+    });
+    assert.equal(snap.topIntrude, false, `upward wheel over mixed unmeasured rows left blank top spacer (tick=${tick})`);
+    assert.equal(snap.botIntrude, false, `upward wheel over mixed unmeasured rows left blank bottom spacer (tick=${tick})`);
+    const shared = prevUp.find(([id]) => snap.vis.some(([nid]) => nid === id));
+    if (shared) {
+      const nextPos = snap.vis.find(([nid]) => nid === shared[0])[1];
+      const movedDown = nextPos - shared[1];
+      assert.ok(movedDown >= -1, `upward wheel reversed on row ${shared[0]}: prev=${shared[1]}, next=${nextPos}`);
+      assert.ok(movedDown <= 220, `upward wheel lurched on row ${shared[0]}: delta=${movedDown}`);
+    }
+    prevUp = snap.vis;
+  }
+  assert.equal(requests.slice(reqCountBeforeUp).filter(q => q.direction === "after").length, 0, "upward wheel must trigger zero loadNewer requests");
+  await page.evaluate(() => { window.setHeights({}); window.latest(); });
+  await page.waitForFunction(() => window.read().at(-1) === 144);
+  await page.waitForFunction(() => document.querySelector("[data-chat-history-scroll]").scrollHeight - document.querySelector("[data-chat-history-scroll]").clientHeight - document.querySelector("[data-chat-history-scroll]").scrollTop < 2);
   calls=requests.length;
   await page.clock.install();
   await page.evaluate(()=>window.change("two"));

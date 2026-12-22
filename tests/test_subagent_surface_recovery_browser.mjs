@@ -814,13 +814,9 @@ try {
     const page = await open();
     const composer = page.locator("[data-chat-composer-dock] textarea:not([disabled])").first();
     await composer.fill("Draft kept in the parent chat");
-    const process = page.locator("[data-agent-turn-process-group]");
-    await process.waitFor();
-    assert.equal(await page.locator("[data-subagent-activity]").count(), 0);
-    await process.getByRole("button").click();
     const row = page.locator('[data-subagent-status="completed"]');
     await row.getByText("Completed", { exact: true }).waitFor();
-    assert.equal(await row.count(), 1);
+    assert.equal(await row.count(), 1, "the worker report is visible without opening tool details");
     assert.match(await row.innerText(), /Surface worker A/);
     assert.equal(await page.locator("[data-agent-waiting-for-subagent]").count(), 0);
     await row.getByRole("button").click();
@@ -962,11 +958,11 @@ try {
     await page.getByText("Other project transcript", { exact: true }).waitFor();
     await page.locator('[data-open-conversation="surface-A"]').click();
     await page.getByRole("link", { name: chatB.title, exact: true }).click();
-    const processGroup = page.locator("[data-agent-turn-process-group] > div > button[aria-expanded]");
+    const processGroup = page.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])");
     if (await processGroup.first().getAttribute("aria-expanded") === "false") await processGroup.first().click();
     const toolGroup = page.locator("[data-agent-tool-call-group] > div > button[aria-expanded]");
     if (await toolGroup.first().getAttribute("aria-expanded") === "false") await toolGroup.first().click();
-    await page.getByRole("button", { name: "Called unity_send_message" }).click();
+    await page.getByRole("button", { name: "Called unity_send_message", expanded: false }).click();
     await page.locator('[data-open-conversation="surface-C"]').click();
     await page.getByText("Other project transcript", { exact: true }).waitFor();
     await page.evaluate(() => window.subAgentEvent("deep-link://new-url", ["vrcforge://chat/surface-A"]));

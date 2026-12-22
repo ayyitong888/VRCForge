@@ -568,12 +568,13 @@ try {
     1,
     "Sample B shared round container must render its entries wrapper",
   );
-  const roundHeaderToggle = urbanGraceRound.locator("> [data-agent-turn-process-group] button").first();
-  const initialRoundExpanded = await roundHeaderToggle.getAttribute("aria-expanded");
+  const roundHeaderToggle = urbanGraceRound.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])");
+  assert.equal(await roundHeaderToggle.getAttribute("aria-expanded"), "false");
   await roundHeaderToggle.click();
-  const toggledRoundExpanded = await roundHeaderToggle.getAttribute("aria-expanded");
-  assert.notEqual(toggledRoundExpanded, initialRoundExpanded, "Shared process round header toggle must expand/collapse cleanly");
+  assert.equal(await roundHeaderToggle.getAttribute("aria-expanded"), "true");
   await roundHeaderToggle.click();
+  assert.equal(await roundHeaderToggle.getAttribute("aria-expanded"), "false");
+  assert.equal(countOccurrences(await workText(), sampleBPrompt2), 1, "the second prompt stays visible when activity collapses");
 
   // =========================================================================
   // 2) Batch 1–2 Performance Check: 79 items + active prediction + typing 20 chars
@@ -937,10 +938,6 @@ try {
   assert.equal(serverRequests.agentMessages[1].subAgentRoute, undefined);
 
   // Subagent timeline row, sidebar, and detail workspace surface display role + assigned + reported models
-  const timelineProcessToggle = page.locator("[data-test-worker-timeline] button[aria-expanded]").first();
-  if ((await timelineProcessToggle.getAttribute("aria-expanded")) === "false") {
-    await timelineProcessToggle.click();
-  }
   const workerRow = page.locator("[data-test-worker-timeline] [data-subagent-activity]").last();
   await workerRow.waitFor();
   assert.match(await workerRow.locator("[data-subagent-role]").innerText(), /执行 Worker|Execution worker/);

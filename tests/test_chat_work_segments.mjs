@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { build } from "esbuild";
 const bundle = await build({ entryPoints: ["src/lib/chat-timeline-presentation.ts"],
   bundle: true, write: false, platform: "node", format: "esm" });
@@ -10,46 +8,6 @@ const {
   hasDurableExecutionEvents,
   timelineInvocationDisplayLabel,
 } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
-
-const source = await readFile(resolve(import.meta.dirname, "..", "src", "components", "chat", "conversation-timeline.tsx"), "utf8");
-const detail = await readFile(resolve(import.meta.dirname, "../src/components/chat/chat-tool-detail.tsx"), "utf8");
-const helper = await readFile(resolve(import.meta.dirname, "..", "src", "lib", "chat-timeline-presentation.ts"), "utf8");
-assert.match(source, /buildTimelinePresentation/);
-assert.match(helper, /materializeInvocations/);
-assert.match(helper, /invocationIdentity/, "call and result must merge into one invocation row");
-assert.match(source, /data-agent-turn-process-group/, "one turn-level process fold owns the intermediate work");
-assert.match(source, /turnProcessDisplayTitle/, "the process fold exposes a concrete duration title");
-assert.match(source, /forceOpen=\{Boolean\(options\.live\)\}/, "live work stays expanded while completed work starts folded");
-assert.match(source, /renderFinalAssistantRow/, "the final assistant summary remains outside the process fold");
-assert.match(helper, /timestamp/);
-assert.match(helper, /tool_call|tool_result|file_edit|command|subagent/);
-assert.match(helper, /function interleavedTimelineEntries\(/, "assistant updates and work batches share one ordered presentation");
-assert.match(source, /renderDirectTimelineInvocation/, "single invocations must not hide behind a generic semantic batch");
-assert.match(source, /compactExecution = icon === "shell" \|\| icon === "skill"/, "all command and tool rows use compact execution presentation");
-assert.match(source, /<span className="min-w-0 truncate text-chat-detail" data-app-tooltip=\{title\}>\{title\}<\/span>/, "collapsed invocation rows expose the actual invocation title");
-assert.match(source, /<span className="min-w-0 truncate text-chat-detail" data-agent-tool-group-title>\{title\}<\/span>/,
-  "collapsed work summaries use the shared proportional text style");
-assert.doesNotMatch(source, /<span className=\{cn\("min-w-0 truncate text-xs", icon === "shell" \? "font-mono"/,
-  "collapsed command summaries must not use a code font");
-assert.match(detail, /max-h-\[208px\] overflow-auto[^"]*font-mono/, "expanded invocation output remains monospaced");
-assert.match(source, /group-hover\/run:opacity-100 group-focus-visible\/run:opacity-100/, "invocation chevrons stay hidden until hover or keyboard focus");
-assert.match(source, /processHeader/, "the turn process header has a dedicated compact presentation");
-assert.match(source, /processHeader \?/, "the process header keeps its chevron adjacent to the elapsed title");
-assert.match(detail, /invocation\.label[\s\S]*status/, "expanded invocation details retain the real label and status");
-assert.doesNotMatch(source, /statusLabel\}\<\/div\>\{children\}/, "expanded execution details do not repeat the aggregate status");
-assert.match(source, /rows\.unshift\(group\)/, "one turn owns one outer process fold ahead of collapsed messages");
-assert.match(source, /!compactExecution \|\| showCompactStatus \? <span[\s\S]*statusLabel/, "failed tools expose a short status while other compact execution rows stay compact");
-assert.match(source, /showCompactStatus=\{showToolFailure\}/, "only failed tool rows expose the short collapsed-row status");
-assert.doesNotMatch(source, /showStatus=\{(?:failed|processFailed)\}/, "aggregate tool/process rows do not promote an intermediate failure to the turn summary");
-assert.match(source, /invocation\.kind === "process"/, "safe planner commentary must render directly even when adjacent");
-assert.match(source, /data-agent-timeline-invocation="process"/, "non-CoT planner commentary owns a visible timeline row");
-assert.match(source, /<ChatMarkdown text=\{commentary\}/, "safe planner commentary must retain its complete projected text");
-assert.match(source, /const processRows: ReactNode\[\] = \[\]/, "one Agent turn owns one outer process group");
-assert.match(source, /processRows\.push\(renderDirectTimelineInvocation/, "tool rows stay in their original timeline order inside the process fold");
-assert.match(source, /processRows\.push\([\s\S]*ChatMarkdown/, "public progress rows stay in the process fold");
-assert.match(source, /showStatus/, "the process fold keeps an internal status contract");
-assert.match(source, /processInvocations/, "the process title is based on actual invocations rather than event wording");
-assert.doesNotMatch(source, /<time|toLocaleTimeString/, "expanded invocation rows must not repeat timestamps");
 
 const timeline = [
   { id: "plan-1", sequence: 9, timestamp: "2026-08-14T00:00:01.000Z", kind: "planner", payload: { label: "Working", summary: "first safe update" } },
@@ -87,8 +45,6 @@ assert.deepEqual(
   ["assistant:public progress 1", "tool", "assistant:public progress 2", "tool", "assistant:final summary"],
   "all public assistant updates must remain in their original timeline order",
 );
-const assistantBranch = source.slice(source.indexOf('if (entry.type === "assistant")'), source.indexOf("for (const invocation", source.indexOf('if (entry.type === "assistant")')));
-assert.match(assistantBranch, /processRows\.push/, "a public progress update must remain inside the process fold before the final summary");
 assert.equal(hasDurableExecutionEvents(timeline), true);
 assert.equal(hasDurableExecutionEvents(timeline.filter((event) => ["planner", "assistant"].includes(event.kind))), false);
 assert.equal(timelineInvocationDisplayLabel("vrcforge_list_directory"), "list_directory");

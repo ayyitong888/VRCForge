@@ -8,7 +8,7 @@ export type TranscriptViewportRow = {
 };
 
 export type TranscriptViewportHandle = {
-  scrollToMessage: (messageId: string, align?: "start" | "center") => boolean;
+  scrollToMessage: (messageId: string, align?: "start" | "center", offset?: number) => boolean;
 };
 
 const FIRST_INDEX = 1_000_000;
@@ -37,13 +37,16 @@ export const ChatTranscriptViewport = forwardRef<TranscriptViewportHandle, {
   useLayoutEffect(() => { committed.current = { keys: rows.map(row => row.key), first, generation }; }, [rows, first, generation]);
 
   useImperativeHandle(ref, () => ({
-    scrollToMessage(messageId, align = "center") {
+    scrollToMessage(messageId, align = "center", offset = 0) {
       const index = rows.findIndex(row => row.messageIds.includes(messageId));
       if (index < 0 || !list.current) return false;
       // Ask Virtuoso for the offscreen row geometry without starting its
       // scrollToIndex retries. The caller owns alignment once the row mounts.
       list.current.scrollIntoView({ index, calculateViewLocation({ itemTop, itemBottom }) {
-        const top = align === "start" ? itemTop : (itemTop + itemBottom - scroller.clientHeight) / 2;
+        // The old offset can exceed the estimated height of an unmeasured row.
+        // Land inside the row first, then let the reading anchor correct it.
+        const top = align === "start" ? Math.min(itemTop - offset, itemBottom - 1)
+          : (itemTop + itemBottom - scroller.clientHeight) / 2;
         list.current?.scrollTo({ top });
         return null;
       } });

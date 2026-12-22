@@ -1172,3 +1172,55 @@ def test_old_timeline_only_tool_detail_and_trimmed_public_message_patch(chat_sto
     full = client.get("/api/app/chats", params={"chatId": "chat", "full": "1"}).json()["chats"][0]["items"][0]
     assert full["response"]["plan"]["publicMessages"] == [*messages[:-1], {**messages[-1], "text": "Updated"}]
     assert full["timeline"] == item["timeline"]
+
+
+def test_archived_large_agent_items_pack_into_single_display_page(chat_store):
+    from chat_transcript_pages import packed_chat_page
+
+    client, path, *_ = chat_store
+    items = [
+        {"id": f"big-{i}", "type": "agent", "response": {
+            "steps": [{"result": "result " * 400_000}],
+            "plan": {"reply": f"Done {i}", "summary": f"Done {i}", "planner": "runtime", "shellNeeded": False},
+        }}
+        for i in range(12)
+    ]
+    packed_chats = write_store(path, [{"id": "big-chat", "title": "Big", "items": items}])
+    raw_chat, raw_start = packed_chat_page(packed_chats[0], len(items), projected=False)
+    assert len(raw_chat["items"]) == 1 and raw_start > 0
+    loaded = client.get("/api/app/chats", params={"chatId": "big-chat"}).json()
+    assert [entry["id"] for entry in loaded["chats"][0]["items"]] == [f"big-{i}" for i in range(12)]
+    assert loaded["hasOlder"] is False
+
+
+def test_display_projection_keeps_earlier_captures_and_full_duration_when_truncated():
+    from chat_display_projection import PREVIEW_EVENTS, display_chat_item
+
+    capture_uri = "vrcforge://scene-capture-preview/11111111-1111-4111-8111-111111111111?context=runtime%3As&revision=1&store=" + ("a" * 32)
+    timeline = [
+        {"id": f"e-{i}", "sequence": i, "kind": "tool_result",
+         "timestamp": f"2026-12-20T12:{i // 6:02d}:{(i % 6) * 10:02d}Z",
+         "payload": {
+             "tool": "vrcforge_capture_screenshot" if i == 5 else "vrcforge_find_files",
+             **({"captures": [{"angle": "front", "preview": {
+                 "schema": "vrcforge.scene_capture_preview.v1",
+                 "mimeType": "image/png",
+                 "captureId": "11111111-1111-4111-8111-111111111111",
+                 "resourceUri": capture_uri,
+             }}]} if i == 5 else {}),
+         }}
+        for i in range(50)
+    ]
+    item = {
+        "id": "turn-1",
+        "type": "agent",
+        "elapsedSeconds": 28,
+        "timeline": timeline,
+        "response": {"sessionId": "s", "clientTurnId": "c", "turnId": "t", "plan": {"reply": "Check please"}},
+    }
+    projected = display_chat_item(item, {"id": "chat-1", "projectPath": ""})
+    assert len(projected["timeline"]) <= PREVIEW_EVENTS
+    assert any(row["id"] == "e-5" and row["payload"].get("captures") for row in projected["timeline"])
+    assert projected["response"]["startedAt"] == "2026-12-20T12:00:00Z"
+    assert projected["response"]["completedAt"] == "2026-12-20T12:08:10Z"
+    assert projected["elapsedSeconds"] == 490

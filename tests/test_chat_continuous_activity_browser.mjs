@@ -68,12 +68,15 @@ try {
   assert.deepEqual(reads, []);
   const legacy = page.locator("#legacy");
   assert.doesNotMatch(await legacy.innerText(), /old arguments|old output/);
+  await legacy.locator("button:has([data-chat-turn-elapsed])").click();
   await legacy.locator('[class~="group/run"]').click();
   assert.match(await legacy.innerText(), /old arguments[\s\S]*old output/);
   const cancelled = page.locator("#cancelled");
   assert.equal(await cancelled.getByText("Accepted answer", { exact: true }).count(), 1);
   assert.equal(await cancelled.locator("[data-agent-turn-cancelled]").count(), 1);
   await header.click();
+  assert.deepEqual(reads, [], "expanding a saved preview does not fetch earlier activity");
+  await history.locator("[data-chat-show-earlier-activity]").click();
   const retry = history.getByRole("button", { name:"Retry loading activity" });
   await retry.waitFor();
   await page.waitForTimeout(120);

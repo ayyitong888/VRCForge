@@ -1,4 +1,4 @@
-"""Bounded immutable image Resources for already approved scene captures."""
+"""Bounded image Resources for approved scene captures and authorized local reads."""
 from __future__ import annotations
 
 import base64
@@ -9,6 +9,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from PIL import Image
 
@@ -17,6 +18,67 @@ from backend.common.media import MAX_PREVIEW_BYTES, MAX_PREVIEW_EDGE, make_image
 
 RESOURCE_TYPE = "scene_capture_preview"
 SCHEMA = "vrcforge.scene_capture_preview.v1"
+
+
+def _publish_png_preview_record(
+    registry, *, image: Mapping[str, Any], source_hash: str | None, project_path: str, session_id: str,
+    approval_id: str, context_id: str, name: str, source_mode: str, refresh_rule: str, description: str,
+) -> dict[str, Any]:
+    capture_id = str(uuid.uuid4())
+    project_root = os.path.abspath(project_path)
+    identity = {
+        "projectRoot": project_root,
+        "captureId": capture_id,
+        "sessionId": session_id,
+        "approvalId": approval_id,
+    }
+    data = {
+        "schema": SCHEMA,
+        **({"sourceSha256": source_hash} if source_hash else {}),
+        "sha256": image["sha256"],
+        "width": image["width"],
+        "height": image["height"],
+        "mimeType": "image/png",
+        "captureId": capture_id,
+        "sourceWidth": image["sourceWidth"], "sourceHeight": image["sourceHeight"],
+        "downscaled": image["downscaled"], "truncated": image["downscaled"],
+        "pngBase64": image["data"],
+    }
+    record = registry.publish(
+        base_uri=f"vrcforge://scene-capture-preview/{capture_id}",
+        name=name,
+        resource_type=RESOURCE_TYPE,
+        data=data,
+        identity=identity,
+        source_mode=source_mode,
+        refresh_rule=refresh_rule,
+        description=description,
+        context_id=context_id,
+    )
+    return {key: value for key, value in data.items() if key != "pngBase64"} | {
+        "resourceUri": record["uri"],
+        "revision": record["revision"],
+        "contentHash": record["contentHash"],
+    }
+
+
+def publish_local_image_preview(registry, image_content, *, project_path: str, session_id: str, context_id: str):
+    """Publish one bounded PNG preview from an authorized vrcforge_read_local_image read."""
+    if not isinstance(project_path, str) or not project_path or not Path(project_path).is_absolute():
+        raise ValueError("Local image preview requires an absolute project path.")
+    session = str(session_id or "").strip()
+    context = str(context_id or "").strip()
+    if not session or not context:
+        raise ValueError("Local image preview requires session and Resource context identity.")
+    if not isinstance(image_content, Mapping) or image_content.get("mimeType") != "image/png":
+        raise ValueError("Local image preview requires PNG image content.")
+    return _publish_png_preview_record(
+        registry, image=image_content, source_hash=None,
+        project_path=project_path, session_id=session, approval_id="local_image_read", context_id=context,
+        name="Local image preview", source_mode="local_image_read",
+        refresh_rule="Immutable preview from one local image read.",
+        description="Bounded PNG preview from one authorized local image read.",
+    )
 
 
 def publish_scene_capture_preview(registry, image_path, project_path, binding, context_id):
@@ -38,47 +100,17 @@ def publish_scene_capture_preview(registry, image_path, project_path, binding, c
     raw = read_image_source(source)
     for identity in ancestors:
         verify_directory(identity, label="Approved scene capture ancestor")
-    image, mime, preview_width, preview_height = make_image_content(raw, MAX_PREVIEW_EDGE)
+    image, mime, _preview_width, _preview_height = make_image_content(raw, MAX_PREVIEW_EDGE)
     if mime != "image/png":
         raise ValueError("Approved scene capture requires PNG image data.")
 
-    capture_id = str(uuid.uuid4())
-    project_root = os.path.abspath(project_path)
-    source_hash = hashlib.sha256(raw).hexdigest()
-    identity = {
-        "projectRoot": project_root,
-        "captureId": capture_id,
-        "sessionId": session_id,
-        "approvalId": approval_id,
-    }
-    data = {
-        "schema": SCHEMA,
-        "sourceSha256": source_hash,
-        "sha256": image["sha256"],
-        "width": preview_width,
-        "height": preview_height,
-        "mimeType": "image/png",
-        "captureId": capture_id,
-        "sourceWidth": image["sourceWidth"], "sourceHeight": image["sourceHeight"],
-        "downscaled": image["downscaled"], "truncated": image["downscaled"],
-        "pngBase64": image["data"],
-    }
-    record = registry.publish(
-        base_uri=f"vrcforge://scene-capture-preview/{capture_id}",
-        name="Approved scene capture preview",
-        resource_type=RESOURCE_TYPE,
-        data=data,
-        identity=identity,
-        source_mode="approved_scene_capture",
+    return _publish_png_preview_record(
+        registry, image=image, source_hash=hashlib.sha256(raw).hexdigest(),
+        project_path=project_path, session_id=session_id, approval_id=approval_id, context_id=context,
+        name="Approved scene capture preview", source_mode="approved_scene_capture",
         refresh_rule="Immutable approved capture; recapture through the supervised screenshot tool for new evidence.",
         description="Bounded PNG preview from one approved scene capture.",
-        context_id=context,
     )
-    return {key: value for key, value in data.items() if key != "pngBase64"} | {
-        "resourceUri": record["uri"],
-        "revision": record["revision"],
-        "contentHash": record["contentHash"],
-    }
 
 
 def read_scene_capture_preview(envelope, *, include_verified_image=False):

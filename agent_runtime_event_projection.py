@@ -9,6 +9,7 @@ from typing import Any
 
 from agent_question_service import project_user_action_summary
 from backend.providers.errors import upstream_detail
+from backend.sessions.display_projection import timeline_preview_indices
 from chat_resource_image import public_capture_previews
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES
 
@@ -250,39 +251,6 @@ def capture_timeline_from_steps(timeline: list, steps: list) -> list:
     return output
 
 
-def timeline_preview_indices(timeline: list, limit: int = _TIMELINE_EVENT_LIMIT, *, tail=False) -> list[int]:
-    if len(timeline) <= limit:
-        return list(range(len(timeline)))
-
-    ordinary = deque(maxlen=limit)
-    captures = deque(maxlen=limit)
-    issues = deque(maxlen=limit)
-    last_final = None
-    for index, item in enumerate(timeline):
-        if not isinstance(item, Mapping):
-            continue
-        kind = item.get("kind")
-        payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
-        if kind == "assistant" and payload.get("phase") == "final_answer":
-            last_final = index
-        if kind == "tool_result" and (payload.get("status") in ("partial", "unknown", "rollback_failed", "blocked")
-                                      or payload.get("correctionForActionId")):
-            issues.append(index)
-        elif not tail and kind == "tool_result" and public_capture_previews(payload):
-            captures.append(index)
-        elif tail or len(ordinary) < limit:
-            ordinary.append(index)
-    # Keep the last answer and outstanding receipts ahead of screenshots and
-    # normal activity. Both previews can be expanded from the original ledger.
-    indices = {last_final} if last_final is not None else set()
-    for group in (reversed(issues), reversed(captures), reversed(ordinary) if tail else ordinary):
-        for index in group:
-            if len(indices) == limit:
-                break
-            indices.add(index)
-    return sorted(indices)
-
-
 def is_sub_agent_wait(plan: Mapping[str, Any]) -> bool:
     notice = plan.get("businessStatus")
     return plan.get("nextStep") == "waiting_for_tool" and (
@@ -464,7 +432,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
         result["timelineTruncated"] = True
     if isinstance(timeline, list):
         projected_timeline = []
-        for index in timeline_preview_indices(timeline) if bound_timeline else range(len(timeline)):
+        for index in timeline_preview_indices(timeline, _TIMELINE_EVENT_LIMIT) if bound_timeline else range(len(timeline)):
             raw = timeline[index]
             if not isinstance(raw, Mapping):
                 continue

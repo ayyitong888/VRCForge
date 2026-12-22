@@ -57,18 +57,18 @@ async function compileAt(resolveDir) {
 }
 
 function checkGreen(result) {
-  assert.equal((result.durable.match(/data-agent-turn-process-group/g) || []).length, 1,
-    "a completed turn folds commentary and execution into one process group");
-  assert.match(result.durable, /data-agent-turn-process-group[\s\S]*final answer/,
-    "the final answer remains after the process group");
+  assert.equal((result.durable.match(/data-chat-turn-elapsed/g) || []).length, 1,
+    "a completed turn has a single activity header");
+  assert.doesNotMatch(result.durable, /data-agent-tool-call-group/, "finished activity starts closed");
+  assert.match(result.durable, /data-chat-turn-elapsed[\s\S]*I will check the next item\.[\s\S]*final answer/,
+    "commentary and final reply remain visible in order");
   assert.equal((result.streaming.match(/final answer/g) || []).length, 1,
     "the complete streaming answer must not duplicate the durable assistant event");
-  assert.equal((result.pureFinal.match(/data-agent-turn-process-group/g) || []).length, 0,
-    "a pure final answer must not create an empty process group");
-  assert.equal((result.failed.match(/data-agent-turn-process-group/g) || []).length, 1,
-    "a failed invocation keeps the completed turn's single process group");
-  assert.match(result.failed, /data-agent-turn-process-group[\s\S]*text-destructive/,
-    "a failed invocation exposes the outer process status");
+  assert.doesNotMatch(result.pureFinal, /data-activity-toggle/, "a pure final answer has no empty disclosure");
+  assert.equal((result.failed.match(/data-chat-turn-elapsed/g) || []).length, 1,
+    "a tool failure keeps a single activity header");
+  assert.match(result.failed, /data-agent-operation-summary-status[^>]*>[^<]*1\b[^<]*failure/i,
+    "the collapsed header reports the failed invocation");
 }
 
 const current = await compileAt(root);
@@ -90,7 +90,7 @@ if (baselineArg) {
     }
     const old = await compileAt(oldRoot);
     const oldRed = {
-      processGroups: (old.durable.match(/data-agent-turn-process-group/g) || []).length,
+      processGroups: (old.durable.match(/data-chat-turn-elapsed/g) || []).length,
       streamedAnswerCopies: (old.streaming.match(/final answer/g) || []).length,
     };
     assert.equal(oldRed.processGroups, 0, "the baseline fixture must lack the unified process group");

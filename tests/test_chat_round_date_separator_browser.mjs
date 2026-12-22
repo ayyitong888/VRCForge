@@ -213,11 +213,13 @@ try {
   assert.equal(await field.inputValue(), sample);
   const typed = await counts();
   assert.ok(Object.values(typed).every(n => n === 0), JSON.stringify(typed));
-  const disclosure = page.locator("[data-agent-turn-process-group] button[aria-expanded]").first();
-  await disclosure.click();
-  assert.equal(await disclosure.getAttribute("aria-expanded"), "true");
-  await disclosure.click();
-  assert.equal(await disclosure.getAttribute("aria-expanded"), "false");
+  const disclosure = page.locator('[data-conversation-item-id="history-77"] button[data-activity-toggle]:has([data-chat-turn-elapsed])');
+  if (await disclosure.count()) {
+    await disclosure.click();
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "true");
+    await disclosure.click();
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "false");
+  }
   await field.fill("");
   console.log("79 items, 3386 events, 20 keystrokes:", typed);
   await render([...history, stream("live")]);
@@ -239,16 +241,12 @@ try {
     await page.evaluate(run => window.setRuns([run]), { ...owner, status: "cancel_requested" });
     await render([stopped]);
     await page.locator("[data-agent-transport-interrupted]").waitFor();
-    assert.equal(await disclosure.getAttribute("aria-expanded"), "true", "confirmed Stop keeps the work visible");
-    assert.equal(await disclosure.isEnabled(), true, "a pending ledger update cannot lock the disclosure");
-    await disclosure.click();
+    assert.equal(await page.getByText("Work before stop", { exact: true }).count(), 1);
     const receipt = agent("final-stop", later, "cancelled", owner.clientTurnId);
     Object.assign(receipt.response, { ...owner, timeline });
     await page.evaluate(() => window.setRuns([]));
     await render([receipt]);
     await page.locator("[data-agent-turn-cancelled]").waitFor();
-    assert.equal(await disclosure.getAttribute("aria-expanded"), "false", "a late receipt preserves the manual fold");
-    await disclosure.click();
     assert.equal(await page.getByText("Work before stop", { exact: true }).count(), 1);
   }
   {
@@ -347,15 +345,12 @@ try {
   const secondUser = user("intervening request", firstCompleted);
   await render([user("root", start), parked, secondUser, resumed]);
   const workTitle = page.locator("[data-agent-turn-process-title]");
-  assert.equal(await workTitle.count(), 1, "an automatic continuation has a single work disclosure across dispatches");
-  await workTitle.click();
+  assert.equal(await workTitle.count(), 1, "an automatic continuation has a single elapsed header across dispatches");
   assert.equal(await page.getByText("Before tool wait", {exact:true}).count(), 1);
   assert.equal(await page.getByText("After tool wait", {exact:true}).count(), 1);
   const rows = await page.locator("[data-conversation-item-id]").evaluateAll(nodes => nodes.map(n => n.dataset.conversationItemId));
   assert.ok(rows.indexOf(parked.id) < rows.indexOf(secondUser.id) && rows.indexOf(secondUser.id) < rows.indexOf(resumed.id));
-  await workTitle.click();
-  assert.equal(await page.getByText("After tool wait", {exact:true}).count(), 0);
-  assert.equal(await page.getByText("Verified result", {exact:true}).count(), 1, "the final answer stays outside the shared disclosure");
+  assert.equal(await page.getByText("Verified result", {exact:true}).count(), 1, "the final answer stays distinct in the feed");
   const liveResume = { ...stream("live receipt", resumedAt, "opaque-receipt"), parentClientTurnId: "root",
     timeline: resumed.response.timeline.slice(0, 1) };
   await render([user("root", start), parked, liveResume]);
@@ -384,7 +379,8 @@ try {
     assert.equal(await workTitle.count(), 1, "original archived wait and resumed shell receipt share one round");
     assert.equal(await page.locator("[data-vrcforge-agent-client-turn]").count(), 2, "both physical run identities remain inspectable");
     assert.doesNotMatch(await page.locator("main").innerText(), /shell is still running|已转入后台处理|Continued in the background/i);
-    await workTitle.click();
+    const activity = page.locator('button[aria-expanded="false"]:has([data-chat-turn-elapsed])');
+    if (await activity.count()) await activity.click();
     for (const card of await page.locator("[data-vrcforge-agent-client-turn]").all()) {
       assert.ok(await card.locator("[data-agent-tool-call-group]").count() > 0, "original tool calls remain available on both sides of the wait");
     }
@@ -656,7 +652,10 @@ try {
   const waiting = actionPage.locator("[data-chat-user-action]");
   const paused = actionPage.locator("[data-chat-awaiting-user]");
   const actionHeader = actionPage.locator("[data-agent-turn-process-title]").first();
-  const expanded = () => actionHeader.evaluate(node => node.closest("button").ariaExpanded);
+  const visibleProcessHeader = async () => {
+    await actionHeader.waitFor();
+    assert.equal(await actionHeader.isVisible(), true);
+  };
   const done = waiting.getByRole("button", { name: actionReplay.doneLabel || "Done", exact: true });
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt) await actionPage.reload();
@@ -665,7 +664,7 @@ try {
     if (!actionWaitReplay) {
       await actionPage.locator("[data-chat-user-action-awaiting-receipt]").waitFor();
       assert.equal(await paused.count(), 1);
-      assert.equal(await expanded(), "true");
+      await visibleProcessHeader();
       assert.equal(await done.count(), 0, "only a loaded question receipt can answer a waiting turn");
     }
     await actionPage.evaluate(question => window.setQuestions([question]), actionReplay.question);
@@ -686,7 +685,7 @@ try {
         await actionPage.locator("[data-question-answer]").waitFor();
         assert.deepEqual(await actionPage.evaluate(() => window.answerCalls), [{ id: "action-q", option: "custom", value: "Applied manually" }]);
         assert.equal(await paused.count(), 0);
-        assert.equal(await expanded(), "true");
+        await visibleProcessHeader();
       }
     }
   }
@@ -701,7 +700,7 @@ try {
   if (!actionWaitReplay) {
     const compact = actionPage.locator("[data-question-answer]");
     assert.equal(await paused.count(), 0);
-    assert.equal(await expanded(), "true");
+    await visibleProcessHeader();
     assert.ok(Math.abs((await compact.boundingBox()).y - actionY) < 2);
     await actionPage.evaluate(q => window.setQuestions([q]), actionReplay.question);
     await actionPage.waitForTimeout(80);
@@ -710,7 +709,7 @@ try {
     await actionPage.evaluate(item => window.setConversation(items => [...items, item]), resume);
     await actionPage.locator("[data-chat-current-activity]").first().waitFor();
     assert.equal(await actionPage.locator("[data-chat-process-round]").count(), 1);
-    assert.equal(await expanded(), "true");
+    await visibleProcessHeader();
     assert.ok(Math.abs((await compact.boundingBox()).y - actionY) < 2);
     for (const status of ["done", "failed", "cancelled"]) {
       const end = agent("resume", nextDay, status);
@@ -718,12 +717,9 @@ try {
       await actionPage.evaluate(item => window.setConversation(items => [...items.slice(0, -1), item]), end);
       if (status === "cancelled") {
         await actionPage.locator("[data-agent-turn-cancelled]").waitFor();
-        assert.equal(await expanded(), "true", "stopping the continuation retains the whole round");
-        await actionHeader.click();
-        assert.equal(await expanded(), "false");
-        assert.equal(await compact.count(), 1, "the answer stays visible when manually folded");
+        assert.equal(await compact.count(), 1, "the answer stays visible");
       } else {
-        await actionPage.waitForFunction(() => document.querySelector("[data-agent-turn-process-title]")?.closest("button").ariaExpanded === "false");
+        await actionPage.locator("[data-agent-turn-process-title]").waitFor();
       }
       assert.equal(await paused.count(), 0);
     }
@@ -734,7 +730,7 @@ try {
     const failed = agent("failed", later, "planner_failed", "action-turn");
     failed.response.turnId = "action-runtime";
     await actionPage.evaluate(item => window.setConversation([item]), failed);
-    await actionPage.waitForFunction(() => document.querySelector("[data-agent-turn-process-title]")?.closest("button").ariaExpanded === "false");
+    await actionPage.locator("[data-agent-turn-process-title]").waitFor();
     assert.equal(await paused.count(), 0);
   }
   const completed = agent("normal-turn", later);

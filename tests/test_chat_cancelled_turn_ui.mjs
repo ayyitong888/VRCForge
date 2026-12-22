@@ -141,32 +141,22 @@ try {
       }
       assert.doesNotMatch(text.history, /UNACCEPTED_FINAL_MUST_NOT_APPEAR/, `${fixture.name}: an unaccepted final is not injected into model history`);
       if (fixture.final) assert.equal((await card.innerText()).split(fixture.final).length - 1, 1, `${fixture.name}: real model answer survives once`);
-      const group = card.locator("[data-agent-turn-process-group]");
-      if (fixture.tools) assert.equal(await group.count(), 1, `${fixture.name}: tool history remains in one process fold`);
-      if (await group.count()) {
-        const toggle = group.locator("button").first();
-        assert.equal(await toggle.getAttribute("aria-expanded"), "true", `${fixture.name}: Stop leaves the process open`);
-        assert.equal(await toggle.isEnabled(), true, "a stopped process can be folded manually");
-        await toggle.click();
-        assert.equal(await toggle.getAttribute("aria-expanded"), "false");
-        assert.equal(await group.locator("[data-agent-process-content]").count(), 0);
-        assert.equal(await status.count(), 1, "the stop notice remains visible when folded");
-        await toggle.click();
-        assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+      const toolGroups = card.locator("[data-agent-tool-call-group]");
+      if (fixture.tools) {
         if (fixture.spoken) assert.equal((await card.innerText()).split(fixture.spoken).length - 1, 1, `${fixture.name}: original commentary survives once`);
         assert.doesNotMatch(await card.innerText(), /UNACCEPTED_FINAL_MUST_NOT_APPEAR|Completed or in flight before cancellation:|Request cancelled\./,
-          `${fixture.name}: expansion does not resurrect cancellation prose or an unaccepted final`);
-        for (const calls of await group.locator("[data-agent-tool-call-group]").all()) {
+          `${fixture.name}: cancelled turn never resurrects cancellation prose or an unaccepted final`);
+        for (const calls of await toolGroups.all()) {
           await calls.locator("button").first().click();
         }
-        if (fixture.tools) assert.match(await group.innerText(), /inspect_avatar/, `${fixture.name}: original tools remain inspectable`);
+        assert.match(await card.innerText(), /inspect_avatar/, `${fixture.name}: original tools remain inspectable`);
         if (fixture.name === "commentary") {
-          await group.locator("button.group\\/run").first().click();
-          assert.match(await group.innerText(), /READ_RESULT_RETAINED/, "expanding the tool keeps its full original result");
+          await card.locator("button.group\\/run").first().click();
+          assert.match(await card.innerText(), /READ_RESULT_RETAINED/, "expanding the tool keeps its full original result");
         }
         if (fixture.expectedInvocationStatusKey) {
-          if (fixture.name !== "commentary") await group.locator("button.group\\/run").first().click();
-          const detail = group.locator("[data-agent-invocation-output-card]").first();
+          if (fixture.name !== "commentary") await card.locator("button.group\\/run").first().click();
+          const detail = card.locator("[data-agent-invocation-output-card]").first();
           const footer = detail.locator(":scope > div").last();
           const label = await page.evaluate((key) => window.invocationStatusLabel(key), fixture.expectedInvocationStatusKey);
           assert.equal((await footer.innerText()).trim(), label,
@@ -177,7 +167,6 @@ try {
             `${fixture.name}: settled tool must not remain in a running visual state`);
         }
         assert.equal(await status.count(), 1, `${fixture.name}: expansion never duplicates the status`);
-        await toggle.click();
       }
     } catch (error) {
       failures.push(`${fixture.name}: ${error.message}`);

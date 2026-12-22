@@ -138,7 +138,7 @@ try {
   assert.ok(reads <= itemCount * 2,
     `one switch scanned ${reads} history entries; target-only lastViewed scan budget is ${itemCount * 2}`);
   await page.getByRole("button", { name: "open archive" }).click();
-  const processHeader = page.locator("[data-agent-turn-process-group] button").first();
+  const processHeader = page.locator("button[data-activity-toggle]:has([data-chat-turn-elapsed])");
   const reply = page.getByText(originalTimeline.terminal.plan.reply, { exact: true }).first();
   await reply.waitFor();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -147,6 +147,7 @@ try {
 
   const loadMore = page.getByRole("button", { name: "Load more activity" });
   await processHeader.click();
+  await page.locator("[data-chat-show-earlier-activity]").click();
   await loadMore.waitFor();
   assert.deepEqual(timelineCursors, [0], "expansion requests only the first page");
   const watchedId = (await page.evaluate(() => window.readProjectedEventIds())).find(id => !previewIds.includes(id));

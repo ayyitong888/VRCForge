@@ -1135,6 +1135,8 @@
     "slashGoal": "创建或管理长期目标",
     "slashHandoff": "打开会话交接发送卡片",
     "scrollToBottom": "回到最新消息",
+    "viewedImages": "已查看 {{count}} 张图像",
+    "showEarlierActivity": "查看更早的过程",
     "slashMemory": "保存显式记忆",
     "slashDelegate": "把范围明确的只读工作委派给子 agent",
     "editHistoryChanged": "保存期间对话已更新，请确认编辑内容后重试。",
@@ -1233,7 +1235,17 @@
       "runningTool": "正在处理 {{tool}}",
       "failedTool": "{{tool}} 执行失败",
       "failedTools": "{{count}} 个操作失败",
-      "progressUpdates": "进度更新（{{count}}）"
+      "progressUpdates": "进度更新（{{count}}）",
+      "worked": "已处理",
+      "viewImage": "查看图片",
+      "captureScene": "截取画面",
+      "visualAudit": "视觉检查",
+      "discoverTools": "查找可用工具",
+      "updateProgress": "更新进度",
+      "desktopAction": "执行界面操作",
+      "inspectScene": "检查场景与资产",
+      "modifyScene": "修改场景与资产",
+      "readHistory": "读取历史结果"
     }
   },
   "approval": {

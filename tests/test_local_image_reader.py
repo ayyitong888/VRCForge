@@ -200,3 +200,54 @@ def test_tool_schema_is_exported_and_documents_both_read_modes():
     assert UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_read_local_image"] == INPUT_SCHEMA
     assert INPUT_SCHEMA["required"] == ["path"]
     assert "entryPath" in INPUT_SCHEMA["properties"]
+
+
+def test_registered_local_image_read_publishes_chat_preview_when_runtime_bound(tmp_path):
+    from chat_resource_image import public_capture_previews, read_chat_scene_image_resource
+
+    project = tmp_path / "project"
+    project.mkdir()
+    image_path = project / "frame-000.png"
+    expected = _png((40, 180, 90, 255))
+    image_path.write_bytes(expected)
+
+    unbound = _read_via_registered_tool({"path": str(image_path)}, project)
+    assert "preview" not in unbound
+
+    session_id = "session-local-image-preview"
+    client_turn_id = "turn-local-image-preview"
+    token = composition.AGENT_GATEWAY.resources.context.set(f"runtime:{session_id}")
+    try:
+        bound = _read_via_registered_tool({
+            "path": str(image_path),
+            "_localImagePreviewContext": {"sessionId": session_id, "projectRoot": str(project)},
+        }, project)
+    finally:
+        composition.AGENT_GATEWAY.resources.context.reset(token)
+    captures = public_capture_previews(bound)
+    assert len(captures) == 1
+    assert captures[0]["angle"] == "frame-000.png"
+    uri = captures[0]["preview"]["resourceUri"]
+    chat = {
+        "sessionId": session_id,
+        "projectPath": str(project),
+        "items": [{
+            "id": "reply-1",
+            "type": "agent",
+            "timeline": [{
+                "id": "evt-1", "kind": "tool_result", "sequence": 0,
+                "payload": {"tool": "vrcforge_read_local_image", "captures": captures},
+            }],
+            "response": {"sessionId": session_id, "clientTurnId": client_turn_id, "plan": {"reply": "Done"}},
+        }],
+    }
+    resource = read_chat_scene_image_resource(
+        composition.AGENT_GATEWAY.resources.registry,
+        uri=uri,
+        session_id=session_id,
+        client_turn_id=client_turn_id,
+        project_path=str(project),
+        chat=chat,
+    )
+    assert resource["mimeType"] == "image/png"
+    assert base64.b64decode(resource["pngBase64"]) == expected

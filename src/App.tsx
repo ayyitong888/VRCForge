@@ -300,7 +300,11 @@ export default function App() {
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; text: string } | null>(null);
   const conversationEndRef = useRef<HTMLDivElement | null>(null);
   const conversationViewportRef = useRef<TranscriptViewportHandle>(null);
-  const scrollToConversationMessage = useCallback((itemId: string) => Boolean(conversationViewportRef.current?.scrollToMessage(itemId)), []);
+  const scrollToConversationMessage = useCallback(
+    (itemId: string, align?: "start" | "center", offset?: number) =>
+      Boolean(conversationViewportRef.current?.scrollToMessage(itemId, align, offset)),
+    [],
+  );
   const projectInitRef = useRef(false);
   const refreshRuntimeRunsRef = useRef<(includeEvents?: boolean, target?: string) => Promise<void>>(async () => undefined);
   const previousChatRunSendingRef = useRef<{ endpoint: string; sending: boolean } | null>(null);
@@ -735,7 +739,7 @@ export default function App() {
   const conversation = displayChat?.items ?? [];
   const visibleChat = displayChat ?? previewChat;
   const historyPages = {
-    historyTimelinePageFor, chatNavigationTurns,
+    historyTimelinePageFor, chatNavigationTurns, hasNewerHistory: hasNewerChatMessages,
     onLoadNavigationTurn: loadChatNavigationTurn, onPreviewNavigationTurn: previewChatNavigationTurn,
     conversationEndRef, conversationViewportRef,
   };

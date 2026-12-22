@@ -2,9 +2,10 @@
 from collections import defaultdict, deque
 from datetime import datetime
 
-from agent_runtime_event_projection import project_provider_failure, timeline_preview_indices
+from agent_runtime_event_projection import project_provider_failure
 from backend.approval.review import manual_import_card
 from chat_resource_image import public_capture_previews
+from backend.sessions.display_projection import apply_timeline_span_metadata, timeline_preview_indices
 from chat_transcript_archive import MODEL_CONTEXT_FIELDS
 
 # Expanded history uses the existing timeline page size. Closed cards only need a preview.
@@ -248,10 +249,11 @@ def shell_summary(result):
             "cwd": "", "stdout": "", "stderr": ""}
 
 
-def project_response(response, *, source=None, outer=None, context=False):
+def project_response(response, *, source=None, events=None, context=False):
     owner = source or run_owner(response)
     plan = response.get("plan") or {}
-    events = response_events(response, outer)
+    if events is None:
+        events = response_events(response)
     steps = stored_steps(response)
     info = pick(response, "schema continuationSource parentTurnId parentClientTurnId sessionId session_id clientTurnId turnId turn_id ok consumedSteerInputIds deferredSteerFollowups deferredSteerFollowupOutcomes dispatchStopped unityWriteMayHaveExecuted goalDeliveryId backgroundGoalSkipped backgroundGoalDeferred status turnStatus timelineTruncated model provider providerLabel projectRoot completedAt startedAt providerWarningKey approval_id approvalId choicePrompt contextUsage memoryUsage reasoning agentMode exposureLayer planMode modelReplyCount attachments resumedApprovalId harnessJourneyReceipt error")
     info["plan"] = pick(plan, "summary reply reason pauseStatus outputTruncation businessStatus hardError publicMessages planner plannerLabel plannerFailed shellNeeded skillNeeded skillTool skillCategory skillReason nextStep choices plannerFailure unresolvedArgumentValidation completionGate visionStatus")
@@ -336,9 +338,11 @@ def display_chat_item(item, chat, *, context=False):
     source = {"chatId": chat["id"], "itemId": item["id"], "projectPath": chat.get("projectPath", "")}
     result["displaySource"] = {**source, "context": True} if context else source
     if item.get("type") == "agent":
-        response = project_response(item["response"], source=source, outer=item.get("timeline"), context=context)
+        events = response_events(item["response"], item.get("timeline"))
+        response = project_response(item["response"], source=source, events=events, context=context)
         if "timeline" in response:
             result["timeline"] = response.pop("timeline")
+        apply_timeline_span_metadata(events, response, result)
         result["response"] = response
     return result
 

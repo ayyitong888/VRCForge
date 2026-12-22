@@ -22,6 +22,18 @@ const MAX_DELIVERED_CONTINUATIONS = 512;
 const PLANNER_FAILURE_RETRY_ATTEMPTS_LIMIT = 100;
 const SAFE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 
+function elapsedSecondsForMergedTurn(
+  timeline: Array<{ timestamp?: string }> | undefined,
+  startedAt?: string,
+  completedAt?: string,
+): number | undefined {
+  return elapsedSecondsFromTimeline([
+    ...(startedAt ? [{ timestamp: startedAt }] : []),
+    ...(timeline || []),
+    ...(completedAt ? [{ timestamp: completedAt }] : []),
+  ]);
+}
+
 type PlannerFailure = NonNullable<AgentRuntimeResponse["plan"]["plannerFailure"]>;
 
 function safePlannerIdentifier(value: unknown): string | undefined {
@@ -728,18 +740,23 @@ export function useRuntimeTurnContinuationDelivery({
     const replaceStored = deliveryState === "replace-failed" || deliveryState === "replace-stopped";
     if (replaceStored) {
       const response = responseFromRuntimeTurnEvent(event);
-      const elapsedSeconds = elapsedSecondsFromTimeline(response.timeline);
       const completedAt = event.completedAt;
       const replaced = updateChatRef.current?.(ownerChat.id, (chat) => {
         const streams = chat.items.filter((item) => continuationMatchesStream(event, item));
         const streamTimeline = streams.flatMap((item) => item.type === "streaming" ? item.timeline || [] : []);
+        const streamStartedAt = streams.map((item) => item.type === "streaming" ? item.createdAt : undefined).find(Boolean);
         return { ...chat, items: chat.items.filter((item) => !streams.includes(item)).map((item) => {
           if (item.type !== "agent" || !continuationMatchesResponse(event, item.response)) return item;
           const previousTurnId = item.response.turnId || item.response.turn_id;
           if (deliveryState === "replace-stopped" && previousTurnId !== event.turnId) return item;
           const sameRun = !previousTurnId || previousTurnId === event.turnId || previousTurnId === event.clientTurnId;
           const timeline = mergeRuntimeTimelines(sameRun ? item.timeline || [] : [], streamTimeline, materializeRuntimeTimeline(response));
-          const nextResponse = deliveryState === "replace-stopped" ? {
+          const startedAt = (sameRun ? item.response.startedAt : undefined) || response.startedAt || streamStartedAt || timeline[0]?.timestamp;
+          const mergedElapsed = elapsedSecondsForMergedTurn(timeline, startedAt, completedAt);
+          const priorElapsed = sameRun ? item.elapsedSeconds : undefined;
+          const elapsedSeconds = mergedElapsed !== undefined || priorElapsed !== undefined
+            ? Math.max(mergedElapsed ?? 0, priorElapsed ?? 0) : undefined;
+          const baseResponse = deliveryState === "replace-stopped" ? {
             ...item.response,
             status: response.status,
             continuationSource: response.continuationSource,
@@ -749,14 +766,14 @@ export function useRuntimeTurnContinuationDelivery({
             plan: { ...item.response.plan, ...response.plan,
               publicMessages: response.plan.publicMessages ?? item.response.plan.publicMessages },
           } : response;
-          return { ...item, ...chatTurnFields(nextResponse, timeline), completedAt, elapsedSeconds: elapsedSeconds ?? (sameRun ? item.elapsedSeconds : undefined) };
+          const nextResponse = !baseResponse.startedAt && startedAt ? { ...baseResponse, startedAt } : baseResponse;
+          return { ...item, ...chatTurnFields(nextResponse, timeline), completedAt, ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }) };
         }) };
       }, released);
       if (replaced) return finish();
     }
     if (deliveryState === "append" || replaceStored) {
       const response = responseFromRuntimeTurnEvent(event);
-      const elapsedSeconds = elapsedSecondsFromTimeline(response.timeline);
       const completedAt = event.completedAt;
       const externalStream = ownerChat.items.find((item) => continuationMatchesStream(event, item));
       const earlierInput = event.clientTurnId && ownerChat.items.some((item, index) =>
@@ -767,8 +784,11 @@ export function useRuntimeTurnContinuationDelivery({
           const stream = chat.items.find((item) => continuationMatchesStream(event, item));
           if (!stream && chat.items.some((item) => item.type === "agent" && continuationMatchesResponse(event, item.response))) return chat;
           const timeline = mergeRuntimeTimelines(stream?.type === "streaming" ? stream.timeline || [] : [], materializeRuntimeTimeline(response));
+          const startedAt = response.startedAt || (stream?.type === "streaming" ? stream.createdAt : undefined) || timeline[0]?.timestamp;
+          const nextResponse = !response.startedAt && startedAt ? { ...response, startedAt } : response;
+          const elapsedSeconds = elapsedSecondsForMergedTurn(timeline, startedAt, completedAt);
           const receipt: ConversationItem = {
-            id: runtimeReplyItemId(continuationId), type: "agent", ...chatTurnFields(response, timeline),
+            id: runtimeReplyItemId(continuationId), type: "agent", ...chatTurnFields(nextResponse, timeline),
             ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
             ...(completedAt ? { completedAt } : {}),
           };
@@ -781,6 +801,7 @@ export function useRuntimeTurnContinuationDelivery({
         });
         return finish();
       }
+      const elapsedSeconds = elapsedSecondsForMergedTurn(response.timeline, response.startedAt, completedAt);
       appendToChatRef.current(ownerChat.id, {
         // Keep the app-owned identifier outside the bridge's secret-prefix
         // filter (the previous task- prefix contains sk-).

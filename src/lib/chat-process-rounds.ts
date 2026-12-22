@@ -154,8 +154,10 @@ export function projectProcessRounds(items: ConversationItem[], sessionId = "", 
       const start = Date.parse((segment.type === "agent" && segment.response.startedAt) || segment.createdAt || events?.[0]?.timestamp || "");
       if (segment.type === "agent") {
         const end = Date.parse(segment.completedAt || segment.response.completedAt || events?.[events.length - 1]?.timestamp || "");
-        const duration = segment.elapsedSeconds ?? (end - start) / 1000;
-        if (Number.isFinite(duration) && duration >= 0) round.elapsedSeconds = (round.elapsedSeconds || 0) + duration;
+        const span = Number.isFinite(start) && Number.isFinite(end) && end >= start ? Math.round((end - start) / 1000) : undefined;
+        const duration = segment.elapsedSeconds !== undefined || span !== undefined
+          ? Math.max(segment.elapsedSeconds ?? 0, span ?? 0) : undefined;
+        if (duration !== undefined && Number.isFinite(duration) && duration >= 0) round.elapsedSeconds = (round.elapsedSeconds || 0) + duration;
       } else if (segment === last && Number.isFinite(start)) round.liveStartedAt = start;
     });
   }

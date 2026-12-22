@@ -19,7 +19,7 @@ import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline"
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
-import { buildTimelinePresentation, responseWithItemTimeline, chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId, runtimeToolDisplayNameKey } from "../../lib/chat-timeline-presentation";
+import { buildTimelinePresentation, responseWithItemTimeline, chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId, toolOperationDisplayKey } from "../../lib/chat-timeline-presentation";
 import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } from "../../lib/chat-relay-presentation";
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
@@ -74,7 +74,7 @@ function HistoricalConversationCard(props: CardProps & { historyTimelinePage: Hi
   const page = props.historyTimelinePage;
   const [localOpen, setLocalOpen] = useState(false);
   const setOpen = props.onHistoryOpenChange ?? setLocalOpen;
-  const open = props.sharedProcess?.open ?? (props.runtimeActive || (props.historyOpen ?? localOpen));
+  const open = Boolean(props.runtimeActive || (props.historyOpen ?? localOpen));
   const version = useSyncExternalStore(page.subscribe, page.getVersion, page.getVersion);
   useEffect(() => {
     if (open) page.loadFirst();
@@ -115,6 +115,8 @@ function ConversationCardView({
   initialUserContent,
   sharedProcess,
   historyTimelinePage,
+  processOpen,
+  onProcessOpenChange,
   historyOpen,
   onHistoryOpenChange,
   activeSubAgentEvents,
@@ -172,6 +174,8 @@ function ConversationCardView({
   initialUserContent?: ReactNode;
   sharedProcess?: SharedTurnProcess;
   historyTimelinePage?: HistoryTimelinePage;
+  processOpen?: boolean;
+  onProcessOpenChange?: (open: boolean) => void;
   historyOpen?: boolean;
   onHistoryOpenChange?: (open: boolean) => void;
   activeSubAgentEvents?: ReadonlyMap<string, string>;
@@ -256,8 +260,23 @@ function ConversationCardView({
   const visionFailure = useMemo(() => response ? projectVisionFailureNotice(response, key => t(key)) : null, [response, t]);
   const pageVersion = historyTimelinePage?.getVersion();
   const processSupplement = useMemo(() => historyTimelinePage ? (
-    <>{agentProcessSupplement}<TimelineContinuation page={historyTimelinePage} /></>
-  ) : agentProcessSupplement, [historyTimelinePage, pageVersion, agentProcessSupplement]);
+    <>
+      {!historyOpen && !historyTimelinePage.complete ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-chat-show-earlier-activity
+          className="h-7 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+          onClick={() => onHistoryOpenChange?.(true)}
+        >
+          {t("chat.showEarlierActivity")}
+        </Button>
+      ) : null}
+      {agentProcessSupplement}
+      {historyOpen ? <TimelineContinuation page={historyTimelinePage} /> : null}
+    </>
+  ) : agentProcessSupplement, [historyTimelinePage, historyTimelinePage?.complete, historyOpen, onHistoryOpenChange, pageVersion, agentProcessSupplement, t]);
   const questionRows = useMemo(() => timelineQuestions?.filter(message =>
     message.kind !== "ask" || message.answer.questionId !== pendingQuestionId
   ).map(({ kind, answer, timestamp }) => {
@@ -316,10 +335,13 @@ function ConversationCardView({
   const streamingCreatedAt = item.type === "streaming" && runtimeActive !== false && !sharedProcess
     ? item.createdAt || item.timeline?.[0]?.timestamp : undefined;
   const [streamingNowMs, setStreamingNowMs] = useState(() => Date.now());
-  const [interleavedUsersExpanded, setInterleavedUsersExpanded] = useState<boolean | undefined>(undefined);
+  const [localProcessOpen, setLocalProcessOpen] = useState<boolean>();
+  const changeProcessOpen = onProcessOpenChange ?? setLocalProcessOpen;
   useLayoutEffect(() => {
-    if (steeringRevealSequence !== undefined) (onHistoryOpenChange ?? setInterleavedUsersExpanded)(true);
-  }, [steeringRevealSequence]);
+    if (steeringRevealSequence !== undefined && historyTimelinePage && !historyTimelinePage.complete && !historyOpen) {
+      onHistoryOpenChange?.(true);
+    }
+  }, [steeringRevealSequence, historyTimelinePage, historyOpen, onHistoryOpenChange]);
   useEffect(() => {
     if (!streamingCreatedAt) return undefined;
     setStreamingNowMs(Date.now());
@@ -367,7 +389,7 @@ function ConversationCardView({
       : item.queueStatus === "cancelled" ? t("chat.cancelled") : t("chat.queued");
     const deliveryMetadata = item.queueStatus ? (
       <span
-        className="inline-flex items-center gap-1 text-2xs text-muted-foreground/80"
+        className="inline-flex items-center gap-1 text-2xs text-muted-foreground"
         data-user-message-status={item.queueStatus}
         role="status"
         data-app-tooltip={deliveryLabel}
@@ -469,7 +491,7 @@ function ConversationCardView({
             </div>
           ) : null}
           {files.length ? (
-            <div className="max-w-full rounded-xl bg-muted/70 px-3 py-2 text-sm">
+            <div className="max-w-full rounded-xl border border-border/60 bg-background/80 px-2.5 py-1.5 text-sm backdrop-blur-[2px]">
               <AttachmentStrip attachments={files} compact />
             </div>
           ) : null}
@@ -698,6 +720,7 @@ function ConversationCardView({
     presentation,
     processSupplement,
     live: runtimeActive ?? true,
+    waiting: waitingForUser || item.phase === "waiting_for_approval",
     renderElapsed: true,
     processTitleElapsed: elapsedSecondsSince(streamingCreatedAt, streamingNowMs),
     sharedProcess,
@@ -705,8 +728,8 @@ function ConversationCardView({
     questionRows,
     providerLine: "",
     interleavedUserMessages,
-    interleavedUsersExpanded,
-    onInterleavedUsersExpandedChange: setInterleavedUsersExpanded,
+    processOpen: processOpen ?? localProcessOpen,
+    onProcessOpenChange: changeProcessOpen,
     renderInterleavedUserMessage: renderSteeringMessage,
     onOpenChatById: onOpenChatById ? openChat : undefined,
     onOpenSubAgent: onOpenSubAgent ? openChild : undefined,
@@ -726,17 +749,22 @@ function ConversationCardView({
     planLabel: replySource,
     providerLine,
     awaitingApproval,
-    elapsedSeconds: item.elapsedSeconds ?? (Number.isFinite(completedAtMs)
-      ? elapsedSecondsSince(response!.startedAt || response!.timeline?.[0]?.timestamp || item.createdAt, completedAtMs) : undefined),
+    waitingForUser: waitingForUser || ownsQuestionCard,
+    elapsedSeconds: (() => {
+      const computed = Number.isFinite(completedAtMs)
+        ? elapsedSecondsSince(response!.startedAt || response!.timeline?.[0]?.timestamp || item.createdAt, completedAtMs) : undefined;
+      if (item.elapsedSeconds === undefined && computed === undefined) return undefined;
+      return Math.max(item.elapsedSeconds ?? 0, computed ?? 0);
+    })(),
     hideTurnMetadata: compactAgentReply,
     sharedProcess,
     activeSubAgentEvents: activeSubAgentEvents?.size ? activeSubAgentEvents : undefined,
     automaticWait,
     questionRows,
     interleavedUserMessages,
-    interleavedUsersExpanded,
+    processOpen: processOpen ?? localProcessOpen,
     historyOpen,
-    onInterleavedUsersExpandedChange: onHistoryOpenChange ?? setInterleavedUsersExpanded,
+    onProcessOpenChange: changeProcessOpen,
     renderInterleavedUserMessage: interleavedUserMessages.length ? renderSteeringMessage : undefined,
     onOpenChatById: onOpenChatById ? openChat : undefined,
     onOpenSubAgent: onOpenSubAgent ? openChild : undefined,
@@ -832,7 +860,7 @@ function AgentRelayAttribution({ sourceChatId, lookupChatTitle, onOpenChatById }
   if (sourceChatId === undefined) return null;
   const title = sourceChatId && (lookupChatTitle?.(sourceChatId)?.trim() || sourceChatId);
   return (
-    <div className="flex w-full flex-wrap items-center gap-1.5 text-2xs text-muted-foreground/80" data-forwarded-agent-attribution>
+    <div className="flex w-full flex-wrap items-center gap-1.5 text-2xs text-muted-foreground" data-forwarded-agent-attribution>
       <span>{t("chat.forwardedByAgent")}</span>
       {sourceChatId ? (
         <ChatDeepLink chatId={sourceChatId} href={chatDeepLink(sourceChatId)}
@@ -962,13 +990,14 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
   const modelWaiting = item.phase === "waiting_for_model";
   const awaitingUser = waitingForUser || item.phase === "waiting_for_approval";
   const timedPhase = !awaitingUser && (modelWaiting || item.phase === "compacting_context");
+  const workingActive = !awaitingUser && !timedPhase && !item.stopRequested;
   const [activityNow, setActivityNow] = useState(() => Date.now());
   useEffect(() => {
-    if (nowMs !== undefined || runtimeActive === false || suppressed || !timedPhase || item.stopRequested) return;
+    if (nowMs !== undefined || runtimeActive === false || suppressed || (!timedPhase && !workingActive) || item.stopRequested) return;
     setActivityNow(Date.now());
     const timer = window.setInterval(() => setActivityNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [nowMs, runtimeActive, suppressed, timedPhase, item.phaseStartedAt, item.stopRequested]);
+  }, [nowMs, runtimeActive, suppressed, timedPhase, workingActive, item.phaseStartedAt, item.createdAt, item.stopRequested]);
   const { t } = useTranslation();
   if (item.stopRequested) {
     return <div className="mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase="stopping" role="status">{t("chat.stopping")}</div>;
@@ -986,11 +1015,20 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
   const waitingWindow = reconnectAttempt === undefined && modelWaiting
     ? providerWaitingWindow(item.providerLastActivityAt, nowMs ?? activityNow)
     : undefined;
-  const phaseElapsed = timedPhase ? elapsedSecondsSince(item.phaseStartedAt, nowMs ?? activityNow) : undefined;
-  const elapsedLabel = phaseElapsed === undefined ? null : (
-    <span className="tabular-nums" data-chat-phase-elapsed>
-      {phaseElapsed >= 60 ? t("format.minutesSeconds", { m: Math.floor(phaseElapsed / 60), s: phaseElapsed % 60 })
-        : t("format.seconds", { n: phaseElapsed })}
+  const effectiveNow = nowMs ?? activityNow;
+  const phaseElapsed = timedPhase ? elapsedSecondsSince(item.phaseStartedAt, effectiveNow) : undefined;
+  const workingElapsed = workingActive
+    ? elapsedSecondsSince(item.createdAt || item.timeline?.[0]?.timestamp, effectiveNow) : undefined;
+  const displayedElapsed = phaseElapsed ?? workingElapsed;
+  const formatElapsed = (seconds: number) => seconds >= 3600
+    ? t("format.hoursMinutes", { h: Math.floor(seconds / 3600), m: Math.floor((seconds % 3600) / 60) })
+    : seconds >= 60
+      ? t("format.minutesSeconds", { m: Math.floor(seconds / 60), s: seconds % 60 })
+      : t("format.seconds", { n: seconds });
+  const elapsedLabel = displayedElapsed === undefined ? null : (
+    <span className="tabular-nums"
+      {...(phaseElapsed !== undefined ? { "data-chat-phase-elapsed": true } : { "data-chat-working-elapsed": true })}>
+      {formatElapsed(displayedElapsed)}
     </span>
   );
   const phaseLabel = emptyResponse
@@ -1003,7 +1041,7 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
           ? t("chat.runtimePhase.thinking")
           : streamingPhaseLabel(item.phase, t);
   const activeOperation = item.phase === "running_tool" ? currentStreamingOperation(item.timeline || []) : undefined;
-  const operationNameKey = activeOperation && runtimeToolDisplayNameKey(activeOperation.label);
+  const operationNameKey = activeOperation && toolOperationDisplayKey(activeOperation.label, activeOperation.kind);
   const operation = operationNameKey ? t(operationNameKey)
     : activeOperation ? t("chat.runtimePhase.callingTool", { tool: activeOperation.label }) : phaseLabel;
   const label = [operation, activeOperation?.targetLabel].filter(Boolean).join(" · ");
@@ -1026,7 +1064,7 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
             {elapsedLabel}
             <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" aria-hidden="true" />
           </summary>
-          <p className="mt-1 pl-5 text-xs text-muted-foreground/80">{reconnectDetail}</p>
+          <p className="mt-1 pl-5 text-xs text-muted-foreground">{reconnectDetail}</p>
         </details>
       ) : (
         <div className="flex items-center gap-2">{content}{elapsedLabel}</div>
@@ -1141,7 +1179,7 @@ function MessageActions({
   const timestamp = typeof createdAt === "number" ? createdAt : parseMessageTimestamp(createdAt);
   const timeLabel = formatLocalMessageTime(timestamp, i18n.language, align === "left");
   const time = timestamp !== undefined && timeLabel ? (
-    <time dateTime={new Date(timestamp).toISOString()} className="shrink-0 px-1 text-xs text-muted-foreground/80">{timeLabel}</time>
+    <time dateTime={new Date(timestamp).toISOString()} className="shrink-0 px-1 text-xs text-muted-foreground">{timeLabel}</time>
   ) : null;
   const hasActions = Boolean(metadata || time || onCopy || onFork || onRetry || onEdit || onSaveAsSkill || memoryLabel);
   if (!hasActions) {

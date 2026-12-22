@@ -14,6 +14,7 @@ type ActiveScroll = {
   navigation?: AbortController;
   latest?: AbortController;
   dragTop?: number;
+  downwardInput?: boolean;
   frame?: number;
   awaitingRows?: boolean;
   fillDirection?: "older" | "newer";
@@ -107,7 +108,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
   loadLatest?: (commitToken: object, signal: AbortSignal) => Promise<boolean>;
   rememberAnchor?: (itemId?: string) => void;
   pageCommit?: object;
-  scrollToMessage?: (itemId: string) => boolean;
+  scrollToMessage?: (itemId: string, align?: "start" | "center", offset?: number) => boolean;
   onReaderInput?: () => void;
   loadAround?: (itemId: string, signal: AbortSignal) => Promise<boolean>;
 }) {
@@ -141,7 +142,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       if (retry) {
         if (scroll.frame) cancelAnimationFrame(scroll.frame);
         scroll.frame = requestAnimationFrame(() => {
-          if (active.current === scroll) capture(scroll, false);
+          if (active.current === scroll && scroll.awaitingRows) capture(scroll, false);
         });
       }
       return;
@@ -191,7 +192,9 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     }
     if (scroll.latest) stopPositioning(scroll);
     scroll.fillDirection = undefined;
-    scroll.pinned = !edgeLoad && delta > 0 && !loadNewer && remaining < 24;
+    // Near the bottom, only a deliberate downward gesture resumes following.
+    // A small rebound after scrolling up must not recapture a live stream.
+    scroll.pinned = !edgeLoad && delta > 0 && !loadNewer && (remaining < 1 || (scroll.downwardInput === true && remaining < 24));
     captureReadingPosition(scroll);
     setPinned(scroll.pinned);
 
@@ -255,7 +258,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     // Keep the saved target until the viewport can locate an offscreen row.
     if (scroll.restoring && !anchor && !node.querySelector(itemSelector)) return;
     if (scroll.restoring || shifted) {
-      if (!anchor && scrollToMessage?.(saved.anchorId)) {
+      if (!anchor && scrollToMessage?.(saved.anchorId, "start", saved.offset)) {
         scroll.restoring = true;
         // A location from estimated row sizes can still miss. Reconcile on
         // the next mount or measurement, until the actual target is present.
@@ -360,6 +363,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       if (rect.bottom <= viewport.top || rect.top >= viewport.bottom) return;
     }
     onReaderInput?.();
+    scroll.downwardInput = input === "down";
     const moving = scroll.latest || scroll.restoring || (scroll.navigation && !scroll.navigation.signal.aborted);
     if (!moving && !navigation && !title && input !== "drag" && (input === "down" || !scroll.pinned)) return;
     stopPositioning(scroll);

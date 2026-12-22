@@ -1,7 +1,7 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../../lib/utils";
-import { ChatImagePreview, type ChatImageSource } from "./chat-image-preview";
+import type { ChatImageSource } from "./chat-image-preview";
 import { loadChatResourceImage, type ChatResourceImageScope } from "./load-chat-resource-image";
 
 export const ChatResourceImageContext = createContext<ChatResourceImageScope | null>(null);
@@ -23,15 +23,8 @@ function CaptureThumbnailPlaceholder({ className, label }: { className: string; 
   </span>;
 }
 
-export function ChatCaptureResourcePreview({ uri, alt, onClose }: { uri: string; alt: string; onClose: () => void }) {
-  const context = useContext(ChatResourceImageContext);
-  const { t } = useTranslation();
-  if (!context || !isChatResourceImageUri(uri)) return <span role="status">{t("chat.imageUnavailable")}</span>;
-  return <AuthenticatedChatResourceImage uri={uri} alt={alt} context={context} onClosePreview={onClose} />;
-}
-
 export function AuthenticatedChatResourceImage({
-  uri, alt, context, className, tooltip, thumbnail, onClosePreview,
+  uri, alt, context, className, tooltip, thumbnail,
 }: {
   uri: string;
   alt: string;
@@ -39,12 +32,27 @@ export function AuthenticatedChatResourceImage({
   className?: string;
   tooltip?: string;
   thumbnail?: { className: string; onOpen: (image: ChatImageSource) => void };
-  onClosePreview?: () => void;
 }) {
   const [src, setSrc] = useState("");
   const [status, setStatus] = useState<"loading" | "loaded" | "unavailable">("loading");
+  const slotRef = useRef<HTMLSpanElement | null>(null);
+  const [visible, setVisible] = useState(() => !thumbnail || typeof IntersectionObserver === "undefined");
   const { t } = useTranslation();
   useEffect(() => {
+    if (!thumbnail || visible) return;
+    const el = slotRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "200px" });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [thumbnail, visible]);
+  useEffect(() => {
+    if (!visible) return;
     const controller = new AbortController();
     setSrc("");
     setStatus("loading");
@@ -54,15 +62,19 @@ export function AuthenticatedChatResourceImage({
         if (!controller.signal.aborted) setStatus("unavailable");
       });
     return () => controller.abort();
-  }, [context.endpoint, context.chatId, context.projectPath, context.sessionId, context.clientTurnId, uri]);
+  }, [context.endpoint, context.chatId, context.projectPath, context.sessionId, context.clientTurnId, uri, visible]);
   const unavailable = status === "unavailable";
   if (!src || unavailable) {
-    if (thumbnail) return <CaptureThumbnailPlaceholder className={thumbnail.className} label={t(unavailable ? "chat.imageUnavailable" : "common.loading")} />;
+    if (thumbnail) {
+      return (
+        <span ref={slotRef} className={cn("block", thumbnail.className)}>
+          <CaptureThumbnailPlaceholder className="h-full w-full" label={t(unavailable ? "chat.imageUnavailable" : "common.loading")} />
+        </span>
+      );
+    }
     if (unavailable) return <span role="status">{alt ? `${alt} · ${t("chat.imageUnavailable")}` : t("chat.imageUnavailable")}</span>;
-    if (onClosePreview) return <span role="status">{t("common.loading")}</span>;
     return alt ? <span>{alt}</span> : null;
   }
-  if (onClosePreview) return <ChatImagePreview src={src} alt={alt} onClose={onClosePreview} />;
   // Inline images have no reserved box. Reveal them at their intrinsic size
   // in one DOM update, so the transcript can follow the new last line.
   const image = <img className={className} src={src} alt={alt} data-app-tooltip={tooltip}

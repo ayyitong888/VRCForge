@@ -10,6 +10,7 @@ from session_store_integrity import is_valid_chat_record
 
 PAGE_ITEMS = 12
 PAGE_BYTES = 2 * 1024 * 1024
+PROJECTED_ARCHIVED_ITEM_BYTES = 32 * 1024
 
 
 def sidebar_entry(chat: dict[str, Any]) -> dict[str, Any]:
@@ -65,8 +66,10 @@ def last_actionable_items(chat: dict[str, Any]) -> dict[str, str]:
     return result
 
 
-def _item_bytes(item: dict[str, Any]) -> int:
+def _item_bytes(item: dict[str, Any], *, projected: bool = False) -> int:
     if REF_FIELD in item:
+        if projected and item[REF_FIELD].get("itemType") in ("agent", "compact"):
+            return PROJECTED_ARCHIVED_ITEM_BYTES
         return item[REF_FIELD]["uncompressedBytes"]
     return len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
@@ -83,7 +86,9 @@ def read_chat_page(chat: dict[str, Any], path: Path, end: int) -> tuple[dict[str
     return hydrate_chat(page, path), start
 
 
-def packed_chat_page(chat: dict[str, Any], boundary: int, *, forward: bool = False) -> tuple[dict[str, Any], int]:
+def packed_chat_page(
+    chat: dict[str, Any], boundary: int, *, forward: bool = False, projected: bool = False,
+) -> tuple[dict[str, Any], int]:
     items = chat["items"]
     cursor = boundary
     remaining_bytes = PAGE_BYTES
@@ -101,7 +106,7 @@ def packed_chat_page(chat: dict[str, Any], boundary: int, *, forward: bool = Fal
             continue
         if len(tail) >= PAGE_ITEMS:
             break
-        size = _item_bytes(item)
+        size = _item_bytes(item, projected=projected)
         # A single large item stays whole; the existing IPC transport pages it.
         if tail and size > remaining_bytes:
             break

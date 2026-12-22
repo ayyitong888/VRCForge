@@ -294,7 +294,7 @@ try {
     && i.timeline?.some(event => event.kind === "tool_call")), continuation.clientTurnId, { timeout: 3000 });
   await page.evaluate(() => window.__appendLifecycle([]));
   assert.equal(await page.locator("[data-agent-waiting-for-subagent]").count(), 0);
-  assert.equal(await page.locator("[data-agent-turn-process-group]").count(), 1,
+  assert.equal(await page.locator("[data-chat-turn-elapsed]").count(), 1,
     "the parent and live continuation share one visible process header");
   assert.ok(await page.evaluate(cid => window.__items().find(i => i.clientTurnId === cid)?.timeline?.some(event => event.kind === "tool_call"), continuation.clientTurnId),
     "the parent's resumed tools remain available to the live timeline before terminal delivery");
@@ -306,7 +306,7 @@ try {
   await page.locator("[data-vrcforge-terminal-status=provider_timeout]").waitFor({ state: "visible", timeout: 3000 });
   assert.equal(await page.locator("[data-agent-waiting-for-subagent]").count(), 0);
   assert.equal(await page.locator("[data-conversation-streaming-turn]").count(), 0);
-  assert.equal(await page.locator("[data-agent-turn-process-group]").count(), 1);
+  assert.equal(await page.locator("[data-chat-turn-elapsed]").count(), 1);
   const accepted = await page.evaluate(cid => window.__items().find(i => i.type === "agent" && i.response.clientTurnId === cid)?.timeline?.map(e => e.id), continuation.clientTurnId);
   assert.ok(events.every(event => accepted.includes(event.id)), "terminal delivery retains the original live tool timeline");
   assert.equal(pageErrors.length, 0, pageErrors.join("\n"));

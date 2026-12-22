@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from backend.common import atomic_io
 from backend.sessions import attachments, history, project_index
 from backend.sessions.project_index import CHAT_TRANSCRIPTS_MAX_BYTES
-from chat_display_projection import project_chat_page
+from chat_display_projection import display_chat_item, project_chat_page
 from chat_snapshot_transport import chat_content_digest, chat_digests, chat_metadata_shapes
 from chat_transcript_archive import (
     DOCUMENT_VERSIONS as CHAT_DOCUMENT_VERSIONS,
@@ -649,12 +649,13 @@ def read_single_chat(
             end = anchors[0]
         else:
             start = anchors[0] + (direction == "after")
+    display_projected = not full and not owner and not context
     if full:
         page = chat
     elif direction == "before":
-        page, start = packed_chat_page(chat, end)
+        page, start = packed_chat_page(chat, end, projected=display_projected)
     else:
-        page, end = packed_chat_page(chat, start, forward=True)
+        page, end = packed_chat_page(chat, start, forward=True, projected=display_projected)
     refs = record.get("compactionRecoveryRefs")
     discovering = (full or owner) and not missing_project_key and (
         record.get("compactionRecoveryRefsIncomplete")
@@ -662,26 +663,40 @@ def read_single_chat(
         or (isinstance(refs, list) and any(isinstance(ref, dict) and not ref.get("recoveryKeys") for ref in refs))
     )
     unavailable = {}
+    already_projected = False
     try:
-        # Owner CAS hashes the decoded record. Decode once and select the tail
-        # locally; an ordinary display page only decodes the selected shards.
-        [raw], _ = decode_archived_chats_with_reuse(
-            [chat if owner else page], target.path, unavailable=unavailable,
-            include_model_context=full or owner or context,
-        )
-        if not is_valid_chat_record(raw):
-            raise ValueError("Invalid archived chat")
-        if owner and not full:
-            included = {item["id"] for item in page["items"]} | set(owner_items)
-            page["items"] = [item for item in raw["items"] if item["id"] in included or (
-                item.get("type") == "user" and item.get("clientTurnId") and isinstance(item.get("queueEnvelope"), dict)
-                and item.get("queueStatus") in ("queued", "waiting_for_resources", "paused", "steering"))]
-            if raw.get("attachmentPayloads"):
-                hashes = {attachment.get("payloadHash") for item in page["items"]
-                          if item.get("type") in ("user", "question_answer") for attachment in item.get("attachments", [])}
-                page["attachmentPayloads"] = {key: value for key, value in raw["attachmentPayloads"].items() if key in hashes}
+        if display_projected and any(CHAT_ARCHIVE_REF_FIELD in item for item in page["items"]):
+            # Decode and project one archived item at a time so multi-megabyte shards never accumulate in memory.
+            projected_items = []
+            for item in page["items"]:
+                [decoded], _ = decode_archived_chats_with_reuse(
+                    [{**page, "items": [item]}], target.path, unavailable=unavailable, include_model_context=False,
+                )
+                if not is_valid_chat_record(decoded):
+                    raise ValueError("Invalid archived chat")
+                projected_items.append(display_chat_item(decoded["items"][0], page, context=False))
+            page = {**page, "items": projected_items}
+            already_projected = True
         else:
-            page = raw
+            # Owner CAS hashes the decoded record. Decode once and select the tail
+            # locally; an ordinary display page only decodes the selected shards.
+            [raw], _ = decode_archived_chats_with_reuse(
+                [chat if owner else page], target.path, unavailable=unavailable,
+                include_model_context=full or owner or context,
+            )
+            if not is_valid_chat_record(raw):
+                raise ValueError("Invalid archived chat")
+            if owner and not full:
+                included = {item["id"] for item in page["items"]} | set(owner_items)
+                page["items"] = [item for item in raw["items"] if item["id"] in included or (
+                    item.get("type") == "user" and item.get("clientTurnId") and isinstance(item.get("queueEnvelope"), dict)
+                    and item.get("queueStatus") in ("queued", "waiting_for_resources", "paused", "steering"))]
+                if raw.get("attachmentPayloads"):
+                    hashes = {attachment.get("payloadHash") for item in page["items"]
+                              if item.get("type") in ("user", "question_answer") for attachment in item.get("attachments", [])}
+                    page["attachmentPayloads"] = {key: value for key, value in raw["attachmentPayloads"].items() if key in hashes}
+            else:
+                page = raw
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=409, detail={"code": "chat_archive_unavailable", "chatId": chat_id}) from exc
     if discovering:
@@ -709,7 +724,7 @@ def read_single_chat(
         response.update(chatDigests=chat_digests([page]), chatMetadataShapes=chat_metadata_shapes([page]))
     if full and context:
         page = history._restore_public_chat_history(page)
-    if not full or context:
+    if not already_projected and (not full or context):
         response["chats"] = [project_chat_page(page, context=context)]
     return response
 

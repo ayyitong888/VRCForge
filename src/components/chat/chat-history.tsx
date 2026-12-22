@@ -68,6 +68,7 @@ export function ChatHistory({
   onLoadNavigationTurn,
   onPreviewNavigationTurn,
   historyTimelinePageFor,
+  hasNewerHistory = false,
   sending,
   developerOptionsEnabled,
   onOpenSubAgent,
@@ -129,6 +130,7 @@ export function ChatHistory({
   onLoadNavigationTurn?: ComponentProps<typeof ChatHistoryViewport>["onLoadTurn"];
   onPreviewNavigationTurn?: ComponentProps<typeof ChatHistoryViewport>["onPreviewTurn"];
   historyTimelinePageFor?: (item: ConversationItem) => HistoryTimelinePage | undefined;
+  hasNewerHistory?: boolean;
   sending: boolean;
   developerOptionsEnabled?: boolean;
   onOpenSubAgent?: (taskId: string) => void;
@@ -192,7 +194,7 @@ export function ChatHistory({
   const expandProcess = useCallback((key: string, open = true) => setExpandedProcesses(current => ({ ...current, [key]: open })), []);
   const indexedNavigation = useMemo(() => chatNavigationTurns?.(), [chatNavigationTurns]);
   const { navigationMarkers, steeringAnchorsByOwner, steeringReveal } = useChatTurnMarkers(
-    conversationItems, conversationRenderScope, indexedNavigation, steeringProjection, processRounds, expandProcess,
+    conversationItems, conversationRenderScope, indexedNavigation, steeringProjection, processRounds,
   );
   const taskProjection = useMemo(() => projectConversationTasks(conversationItems, steeringProjection.initialUsersByTurnId, projectedAgentQuestions, processRounds), [conversationItems, steeringProjection, projectedAgentQuestions, processRounds]);
   const roundDateSeparators = useMemo(() => conversationRoundDateSeparators(conversationItems, steeringProjection.initialUsersByTurnId, projectedAgentQuestions, taskProjection), [conversationItems, steeringProjection, projectedAgentQuestions, taskProjection]);
@@ -210,25 +212,39 @@ export function ChatHistory({
   function renderHistoryRows() {
     const conversationItemKeyOccurrences = new Map<string, number>();
     const shownStandaloneQuestionIds = new Set<string>();
-    const renderInitialUserNode = (initialUser: Extract<ConversationItem, { type: "user" }>) => (
-      <div data-chat-nav-anchor={conversationItemRenderKey(initialUser, conversationRenderScope, conversationItemKeyOccurrences)} data-conversation-item-id={initialUser.id} data-turn-initial-user>
-        <ConversationCard
-          item={initialUser}
-          onOpenChatById={onOpenChatById}
-          lookupChatTitle={lookupChatTitle}
-          attachmentPayloads={attachmentPayloads}
-          {...messageActions(initialUser)}
-        />
-      </div>
-    );
-    const latest = [...conversationItems].reverse().find(item =>
+    const renderedInitialUserIds = new Set<string>();
+    const renderInitialUserNode = (initialUser: Extract<ConversationItem, { type: "user" }>) => {
+      if (renderedInitialUserIds.has(initialUser.id)) return null;
+      renderedInitialUserIds.add(initialUser.id);
+      return (
+        <div data-chat-nav-anchor={conversationItemRenderKey(initialUser, conversationRenderScope, conversationItemKeyOccurrences)} data-conversation-item-id={initialUser.id} data-turn-initial-user>
+          <ConversationCard
+            item={initialUser}
+            onOpenChatById={onOpenChatById}
+            lookupChatTitle={lookupChatTitle}
+            attachmentPayloads={attachmentPayloads}
+            {...messageActions(initialUser)}
+          />
+        </div>
+      );
+    };
+    const latest = hasNewerHistory ? undefined : [...conversationItems].reverse().find(item =>
       item.type === "agent" || item.type === "streaming" || item.type === "user" || item.type === "error");
     const reserveAnswerSpace = (key: string, actions: HTMLElement) => {
-      // Keep the viewport bottom in range while a shorter receipt replaces the card.
+      // Keep the viewport bottom in range while a shorter receipt replaces the card,
+      // capped to visible space below the action block so tall scrolled cards leave no void.
       const section = actions.parentElement;
-      if (section?.closest("[data-chat-history-scroll]")?.scrollTop) {
-        setAnswerSpace({ key, height: section.offsetHeight });
+      const scroller = section?.closest<HTMLElement>("[data-chat-history-scroll]");
+      if (!section || !scroller || !scroller.scrollTop) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const sectionRect = section.getBoundingClientRect();
+      const actionsRect = actions.getBoundingClientRect();
+      if (actionsRect.top < scrollerRect.top - 1) {
+        setAnswerSpace(undefined);
+        return;
       }
+      const maxHeight = Math.round(actionsRect.top - sectionRect.top + Math.max(0, scrollerRect.bottom - actionsRect.top));
+      setAnswerSpace({ key, height: Math.min(section.offsetHeight, maxHeight) });
     };
     const buildRoundSharedProcess = (round: ChatProcessRound, managedByContainer: boolean) => {
       const last = round.last;
@@ -246,7 +262,7 @@ export function ChatHistory({
           || !questionOwnership.suppressedNoticeQuestionIds.has(questionId)))
         || pendingQuestionsByOrigin.get(last)?.some(q => blockingQuestionIds.has(q.questionId)));
       const live = !ended && (isLiveTurn(last) || waiting || continuing);
-      const open = live || waitingForUser || waitingForApproval
+      const open = live || waiting || waitingForUser || waitingForApproval
         || (expandedProcesses[round.key] ?? Boolean(response && isStoppedRuntimeResponse(response)));
       let shared = sharedRounds.get(round);
       if (!shared || shared.header.open !== open || shared.header.live !== live
@@ -344,7 +360,7 @@ export function ChatHistory({
       const historyPage = readOnlyHistory ? undefined : historyTimelinePageFor?.(item);
       // A late receipt can replace the local Stop item and change its history page.
       const stopped = item.type === "agent" && isStoppedRuntimeResponse(item.response);
-      const processKey = stopped ? renderKey : historyPage?.key;
+      const historyKey = historyPage?.key;
       const questionPreparing = questionRuntime
         && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
       const initialUser = !options?.suppressInitialUser && turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
@@ -360,7 +376,6 @@ export function ChatHistory({
       return (
         <div key={renderKey} data-chat-viewport-mounted
           data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
-
           data-fork-inherited={item.forkInherited || undefined}
           {...historyInteraction}
           tabIndex={item.type === "agent" ? -1 : undefined}
@@ -374,8 +389,10 @@ export function ChatHistory({
             developerOptionsEnabled={developerOptionsEnabled}
             sharedProcess={sharedProcess}
             historyTimelinePage={historyPage}
-            historyOpen={processKey ? expandedProcesses[processKey] ?? stopped : undefined}
-            onHistoryOpenChange={processKey ? open => expandProcess(processKey, open) : undefined}
+            processOpen={expandedProcesses[renderKey]}
+            onProcessOpenChange={open => expandProcess(renderKey, open)}
+            historyOpen={historyKey ? expandedProcesses[historyKey] : undefined}
+            onHistoryOpenChange={historyKey ? open => expandProcess(historyKey, open) : undefined}
             timelineQuestions={turnId ? steeringProjection.questionMessages.get(turnId) : undefined}
             activeSubAgentEvents={activeSubAgentEvents}
             automaticWait={automaticWait}
@@ -472,8 +489,10 @@ export function ChatHistory({
             <div className="space-y-1" data-chat-round-pending-actions
               onClickCapture={event => {
                 // Opening the composer leaves the question in place.
-                if ((event.target as Element).closest("[data-chat-answer-question]")) return;
-                reserveAnswerSpace(block.round.key, event.currentTarget);
+                const button = event.target instanceof Element && event.target.closest("button");
+                if (button && !button.closest("[data-chat-answer-question]")) {
+                  reserveAnswerSpace(block.round.key, event.currentTarget);
+                }
               }}
               onSubmitCapture={event => reserveAnswerSpace(block.round.key, event.currentTarget)}>
               {roundPendingQuestions.map(question => renderQuestionEntry(question, true))}
@@ -540,7 +559,10 @@ export function ChatHistory({
       scopeKey={conversationRenderScope} markers={navigationMarkers}
       onLoadTurn={onLoadNavigationTurn} onPreviewTurn={onPreviewNavigationTurn}
       deepLinkAnchor={conversationPending ? undefined : deepLinkAnchor}
-      onBeginReading={onBeginReading}
+      onBeginReading={(navigation, title, input) => {
+        if (answerSpace && input !== "release") setAnswerSpace(undefined);
+        onBeginReading(navigation, title, input);
+      }}
       onDeepLinkAnchorMissing={onDeepLinkAnchorMissing} onRevealConversationItem={onRevealConversationItem}
       conversationEndRef={conversationEndRef} conversationViewportRef={conversationViewportRef}
       onConversationMouseUp={readOnlyHistory ? undefined : onConversationMouseUp}

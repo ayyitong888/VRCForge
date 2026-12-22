@@ -448,10 +448,13 @@ export function textContextAttachment(name: string, text: string): ChatAttachmen
 }
 
 export function cloneChatAttachments(attachments: ChatAttachment[]): ChatAttachment[] {
-  return attachments.map((attachment) => ({
-    ...attachment,
-    id: `att-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-  }));
+  return attachments.map((attachment) => {
+    const prefix = isSelectedTextAttachment(attachment) ? "selection" : "att";
+    return {
+      ...attachment,
+      id: `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    };
+  });
 }
 
 export function copyableAgentDialogueText(response: RuntimeDisplayResponse): string {
