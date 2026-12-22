@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 from backend.agent.shell_receipts import is_shell_process_observation, shell_stop_outcome
+from backend.diagnostics.doctor import agent_read_receipt
 from agent_tool_result_contract import normalize_agent_tool_result
 from desktop_operations import (
     DESKTOP_REPLAY_SAFE_OPERATIONS,
@@ -212,6 +213,8 @@ class AgentRuntimeSkillExecutor:
         self, tool: RuntimeSkillTool, result: Any, params: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], str, str]:
         write = _actual_write_effect(tool, params or {}, result)
+        if tool.name == "vrcforge_doctor_report" and isinstance(result, dict):
+            result = agent_read_receipt(result)
         outcome = shell_stop_outcome(params, result) if tool.name == "vrcforge_shell_process" else None
         if outcome is None:
             outcome = normalize_agent_tool_result(result, write=write, tool_name=tool.name)

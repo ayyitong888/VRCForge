@@ -216,6 +216,41 @@ def _doctor_summary(checks: list[dict[str, Any]]) -> dict[str, int]:
     }
 
 
+def agent_read_receipt(report: dict[str, Any]) -> dict[str, Any]:
+    """Doctor's ok flag describes the environment, not success of the read."""
+    checks = report.get("checks")
+    if report.get("schema") != "vrcforge.doctor.v1" or not checks:
+        return report
+    degraded = next((check for check in checks if check["id"] == "doctor.degraded"), None)
+    if degraded:
+        return {"status": "failed", "error": degraded["message"], "summary": degraded["message"]}
+    counts = report["summary"]
+    return {"status": "ok", "summary": (
+        f"Doctor results — errors {counts['errorCount']}, warnings {counts['warningCount']}, "
+        f"unknown {counts['unknownCount']}, passed {counts['okCount']}."
+    )}
+
+
+def agent_report_evidence(report: dict[str, Any]) -> dict[str, Any]:
+    """Show findings first. Pointers address the original, unsorted retained report."""
+    evidence = {key: report[key] for key in (
+        "generatedAt", "scope", "selectedUnityEnvironment", "projectContentInspected", "summary",
+    ) if key in report}
+    evidence["findings"] = [
+        {"id": check["id"], "status": status, "title": check["title"], "message": check["message"],
+         "fixable": check["fixable"], "jsonPointer": f"/checks/{index}"}
+        for status in ("error", "warning", "unknown")
+        for index, check in enumerate(report["checks"]) if check["status"] == status
+    ]
+    recovery = report.get("restoreFailureDiagnostics")
+    if recovery and (recovery.get("recoveries") or recovery.get("error")):
+        evidence["restoreFailureDiagnostics"] = {
+            "jsonPointer": "/restoreFailureDiagnostics", "count": len(recovery.get("recoveries", [])),
+            **({"error": recovery["error"]} if recovery.get("error") else {}),
+        }
+    return evidence
+
+
 def _doctor_sections(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     sections: dict[str, list[dict[str, Any]]] = {}
     for check in checks:

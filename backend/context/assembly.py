@@ -12,6 +12,7 @@ from backend.common import redaction
 from backend.common.values import ensure_dict, ensure_list
 from backend.context import instructions as context_instructions
 from backend.context import observations
+from backend.diagnostics.doctor import agent_report_evidence
 from backend.tools import contracts as tool_contracts
 from backend.tools import scoped_catalog
 from backend.tools.contracts import EXPOSURE_LAYER_PLANNING
@@ -161,6 +162,9 @@ def complete_model_information(
     if superseded_by:
         fields.append("supersededBy=" + observations.sanitize_planner_observation_text(superseded_by, None))
     tool_name = str(step.get("tool") or "").strip()
+    if (tool_name == "vrcforge_doctor_report" and isinstance(result, dict)
+            and result.get("schema") == "vrcforge.doctor.v1"):
+        result = agent_report_evidence(result)
     if removal := removed_check_receipt(step):
         fields.append("removalReceipt=" + json.dumps(removal, ensure_ascii=False, separators=(",", ":")))
         result = {k: v for k, v in result.items() if k != "removedCompletionChecks"}

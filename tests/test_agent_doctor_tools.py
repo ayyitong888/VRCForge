@@ -1,12 +1,18 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
+from dataclasses import replace
+import json
 
 import pytest
 
-from backend.tools.contracts import AgentGatewayError
+from backend.agent.planner import RuntimePlannerService
+from backend.diagnostics import doctor
 from backend.host import composition as ds
-from doctor_service import DoctorRule, DoctorService, DoctorServiceError
+from backend.tools.contracts import AgentGatewayError
+from backend.tools.scoped_catalog import CatalogScope
+from doctor_service import DoctorRule, DoctorService
+from tests.test_dashboard_server import _TestRuntimePlannerDesktop
+from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish, run
 from tests.test_phase1_7_interrupted_recovery_settlement import _make_gateway
 
 
@@ -29,6 +35,73 @@ def test_agent_doctor_report_tool_returns_report_with_optional_project_scope(tmp
     assert default_report["ok"] is True
     assert scoped_report["projectPath"] == str(tmp_path / "Avatar")
     assert calls == [None, str(tmp_path / "Avatar")]
+
+
+@pytest.mark.parametrize("project", [False, True])
+def test_doctor_reports_findings_before_healthy_details_and_keeps_project_scope(tmp_path, monkeypatch, project):
+    gateway = _make_gateway(tmp_path)
+    calls = []
+    checks = [
+        doctor._doctor_check("backend.online", "Online", "ok", "Connected", "", "", {"detail": "healthy" * 4000}),
+        doctor._doctor_check("unity.plugin", "Plugin", "unknown", "No project selected", "", ""),
+        doctor._doctor_check("skills.registry", "Skills", "warning", "Invalid skill manifest", "", ""),
+        doctor._doctor_check("checkpoint.backend", "Rollback", "error", "Backend unavailable", "", "Inspect the store",
+                             {"detail": "retained for inspection"}, fixable=True),
+    ]
+    report = {"schema": "vrcforge.doctor.v1", "ok": False, "projectContentInspected": False,
+              "summary": doctor._doctor_summary(checks), "checks": checks}
+
+    def read(*, projectPath=None):
+        calls.append(projectPath)
+        return report
+
+    monkeypatch.setattr(ds, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(ds.DIAGNOSTICS, "read_agentic_app_doctor", read)
+    catalog, scope = ds.create_runtime_planner_catalog(), CatalogScope()
+    blocks = replace(ds.INTERNAL_TOOL_BLOCKS, catalog=catalog, scope=scope, sessions=gateway.runtime_sessions,
+                     skill_scope=gateway.turns.scope._runtime_skill_scope)
+    monkeypatch.setattr(ds, "INTERNAL_TOOL_BLOCKS", blocks)
+    ds.register_agent_gateway_tools()
+    params = {"tools": [], "projectContextActive": project, "exposureLayer": "planning"}
+    matches = blocks.load({**params, "query": "doctor"})["matches"]
+    route = next(m["loadCall"] for m in matches if m["loadCall"]["tools"] == ["doctor_report"])
+    def read_detail(request):
+        receipt = next(m["content"] for m in request["messages"] if m.get("tool_call_id") == "report")
+        item, = json.loads(receipt)["observations"]
+        return call("detail", "read_tool_result", {"resultRef": item["handoffReceipt"]["resultRef"],
+                                                   "jsonPointer": "/checks/3/howToFix", "offset": 0})
+
+    model = NativeModel([call("load", "load_internal_tool_block", route), call("report", "doctor_report", {}),
+                         read_detail, finish])
+    gateway.bind_runtime_planner(RuntimePlannerService(
+        catalog=catalog, catalog_scope=scope, desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn()))
+    run(gateway, tmp_path, projectRoot=str(tmp_path) if project else "", message="看看 Doctor 有啥问题")
+    assert calls == [str(tmp_path) if project else None] and not gateway._approvals
+    receipt = next(m["content"] for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "report")
+    item, = json.loads(receipt)["observations"]
+    assert item["outcome"]["status"] == "ok"
+    text = item["observation"]
+    assert text.index("Backend unavailable") < text.index("Invalid skill manifest") < text.index("No project selected")
+    assert "healthyhealthy" not in text and "retained for inspection" not in text
+    assert "checkpoint.backend" in text and "read_tool_result" in text and "/checks/3" in text
+    detail = next(m["content"] for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "detail")
+    assert "Inspect the store" in detail
+    assert report["ok"] is False
+    assert route in [m["loadCall"] for m in blocks.load({**params, "query": "诊断"})["matches"]]
+
+
+def test_doctor_collection_failure_is_not_a_successful_diagnosis(tmp_path, monkeypatch):
+    gateway = _make_gateway(tmp_path)
+    monkeypatch.setattr(ds, "AGENT_GATEWAY", gateway)
+    ds.register_agent_gateway_tools()
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("Cannot collect health data")
+
+    monkeypatch.setattr(type(ds.DIAGNOSTICS.readiness_report), "build_app_doctor_report", unavailable)
+    receipt = gateway.runtime_skills.execute("vrcforge_doctor_report", {}, "test")
+    assert receipt["status"] == "failed"
+    assert "Cannot collect health data" in receipt["summary"]
 
 
 def test_agent_doctor_safe_fix_tool_runs_safe_mode_and_respects_approval_modes(tmp_path, monkeypatch):

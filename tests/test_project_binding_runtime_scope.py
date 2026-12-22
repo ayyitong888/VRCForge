@@ -68,6 +68,7 @@ def test_optional_project_read_schemas_are_known_and_project_bindable() -> None:
         'vrcforge_avatar_encryption_preview',
         'vrcforge_avatar_encryption_scan',
         'vrcforge_diagnose_package_install_errors',
+        'vrcforge_doctor_report',
         'vrcforge_find_assets',
         'vrcforge_find_files',
         'vrcforge_gesture_manager_status',

@@ -54,6 +54,7 @@ _QUERY_ALIASES = {
     "纹理": "texture", "动画": "animation", "菜单": "menu", "表情": "expression", "参数": "parameter",
     "衣柜": "wardrobe", "骨骼": "bone", "头像": "avatar", "混合形状": "blendshape",
     "衣服": "outfit", "导入": "import", "任务": "job", "状态": "status",
+    "诊断": "doctor", "診斷": "doctor",
     "材質": "material", "動畫": "animation", "選單": "menu", "參數": "parameter", "頭像": "avatar",
 }
 _QUERY_ALIAS_PATTERN = re.compile("|".join(sorted(_QUERY_ALIASES, key=len, reverse=True)))

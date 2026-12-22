@@ -83,7 +83,7 @@ def register_workspace_reads(
     registry.register_tool("vrcforge_health", "Read VRCForge backend and component health.", "read/debug", lambda _params: build_full_health_payload(), write=False)
     registry.register_tool(
         "vrcforge_doctor_report",
-        "When to use: inspect the structured VRCForge Doctor report (runtime, Unity bridge, skills registry, checkpoint backend, session storage, and fixable check IDs) when diagnosing environment or connection issues instead of asking the user to open Doctor manually. When NOT to use: do not use it to mutate files, inspect Unity scene hierarchy/assets, or run repairs. Negative example: do not call this to scan avatar meshes or materials.",
+        "When to use: read VRCForge Doctor to identify current environment or connection problems in the runtime, providers, Unity bridge, packages, skills, checkpoints and session storage. Report errors, warnings and unknown checks separately. Use a finding's jsonPointer with read_tool_result for its full check, cause and guidance when available. When NOT to use: do not use it to mutate files, inspect Unity scene hierarchy/assets, or run repairs. Negative example: a fixable check does not authorize a repair.",
         "read/debug",
         doctor_report_for_agent_sync,
         write=False,
