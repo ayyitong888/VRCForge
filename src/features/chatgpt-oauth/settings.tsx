@@ -1,5 +1,5 @@
 import { Card } from "../../components/ui/card";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Loader2, LogIn, LogOut, RefreshCw, UserPlus } from "lucide-react";
 import {
@@ -238,7 +238,8 @@ export function ChatGptOAuthSettings({
     setFastMode(supportsFastMode && selectedAccountId === activeAccountId && selectedModel === activeModel && activeFastMode);
   }, [activeAccountId, activeFastMode, activeModel, selectedAccountId, selectedModel, supportsFastMode]);
 
-  useEffect(() => {
+  // Commit the loading state before the new account's actions can be painted.
+  useLayoutEffect(() => {
     const account = selectedAccount;
     if (
       !runtimeConnected

@@ -248,9 +248,18 @@ try {
   await wait(() => activations.length === 4, "succeeding activation clears prior save error");
   assert.equal(await page.getByRole("alert").getByText("Synthetic activation rejection.", { exact: true }).count(), 0);
   const account = page.getByRole("combobox").first();
+  const signOut = page.getByRole("button", { name: "Sign out", exact: true });
+  // Capture the first account change, before a later render can hide an enabled button.
+  await account.evaluate((control, button) => {
+    const observer = new MutationObserver(() => {
+      observer.disconnect();
+      window.logoutDisabledOnSelection = button.disabled;
+    });
+    observer.observe(control, { attributes: true, attributeFilter: ["value"] });
+  }, await signOut.elementHandle());
   await selectAppOption(account, "account-b");
   await wait(() => modelRequests.some(request => request.accountId === "account-b"), "pending B catalog");
-  const signOut = page.getByRole("button", { name: "Sign out", exact: true });
+  assert.equal(await page.evaluate(() => window.logoutDisabledOnSelection), true, "logout is disabled on account change");
   assert.equal(await signOut.isDisabled(), true, "logout waits for the selected catalog");
   // Switch away to cancel B's first read. Its server response arrives after logout.
   await selectAppOption(account, "account-a");
