@@ -2,19 +2,56 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from mcp import ClientSession
+    from mcp.shared.message import SessionMessage
+
+_call_id: ContextVar[int | str | None] = ContextVar("mcp_call_id", default=None)
+
+
+class _CallWriter:
+    """Observe the SDK-assigned ID in the calling task, after a successful send."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self.changed = asyncio.Event()
+        self.closed = False
+
+    async def __aenter__(self):
+        await self._stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc):
+        self.closed = True
+        self.changed.set()
+        return await self._stream.__aexit__(*exc)
+
+    async def send(self, message: SessionMessage):
+        from mcp.types import JSONRPCRequest
+
+        await self._stream.send(message)
+        request = message.message.root
+        if isinstance(request, JSONRPCRequest) and request.method == "tools/call":
+            _call_id.set(request.id)
 
 
 class _Client:
-    def __init__(self, session: ClientSession):
+    def __init__(self, session: ClientSession, writer: _CallWriter):
         self._session = session
+        self._writer = writer
+
+    async def wait_for_update(self) -> None:
+        await self._writer.changed.wait()
+        self._writer.changed.clear()
+        if self._writer.closed:
+            raise ConnectionError("MCP transport closed.")
 
     async def list_tools(self) -> list[dict]:
         from mcp.types import PaginatedRequestParams
@@ -29,8 +66,23 @@ class _Client:
             params = PaginatedRequestParams(cursor=page.nextCursor)
 
     async def call_tool(self, name: str, arguments: dict) -> dict:
-        result = await self._session.call_tool(name, arguments)
-        return result.model_dump(mode="json", by_alias=True, exclude_none=True)
+        from mcp.types import CancelledNotification, CancelledNotificationParams, ClientNotification
+
+        token = _call_id.set(None)
+        try:
+            result = await self._session.call_tool(name, arguments)
+            return result.model_dump(mode="json", by_alias=True, exclude_none=True)
+        except asyncio.CancelledError:
+            if (request_id := _call_id.get()) is not None:
+                # Best effort only. The peer may already have applied changes.
+                with suppress(Exception):
+                    async with asyncio.timeout(1):
+                        await self._session.send_notification(ClientNotification(
+                            CancelledNotification(params=CancelledNotificationParams(requestId=request_id))
+                        ))
+            raise
+        finally:
+            _call_id.reset(token)
 
 
 @asynccontextmanager
@@ -70,10 +122,18 @@ async def connect(config: dict):
         else:
             raise ValueError("Unsupported MCP transport")
 
-        session = await stack.enter_async_context(ClientSession(read, write))
+        from mcp.types import ServerNotification, ToolListChangedNotification
+
+        writer = _CallWriter(write)
+
+        async def on_message(message):
+            if isinstance(message, ServerNotification) and isinstance(message.root, ToolListChangedNotification):
+                writer.changed.set()
+
+        session = await stack.enter_async_context(ClientSession(read, writer, message_handler=on_message))
         await session.initialize()
         token = in_sdk.set(False)
         try:
-            yield _Client(session)
+            yield _Client(session, writer)
         finally:
             in_sdk.reset(token)

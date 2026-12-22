@@ -38,6 +38,8 @@ GENERAL_READ_TOOLS = frozenset(
 
 def bind_action_arguments(action_kind: str, planned_tool: str, arguments: dict[str, Any], *, project_root, is_child, write_input_schema) -> dict[str, Any]:
     execution_arguments = dict(arguments)
+    if planned_tool.startswith("mcp__"):
+        return execution_arguments
     if action_kind == "skill" and planned_tool in GENERAL_READ_TOOLS:
         # General projectPath describes the source workspace, not the
         # Unity execution target. Resolve it without granting access:

@@ -25,7 +25,7 @@ from backend.tools import contracts as tool_contracts
 from backend.tools import schemas as planner_schemas
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
 from context_compaction import MODEL_HANDOFF_PREFIX
-from internal_tool_blocks import canonical_tool_tree
+from internal_tool_blocks import MCP_SERVER_BLOCK, canonical_tool_tree
 from native_request_composition import (
     attach_native_request_origin,
     composition_metrics,
@@ -186,6 +186,8 @@ def build_native_plan_request(
                                  tools_only=queued_names is not None)
     if tool_block_ids is None:
         tool_block_ids = sorted({"core", *(row["id"] for row in canonical_tool_tree()["roots"])})
+    if any(tool.block == MCP_SERVER_BLOCK for tool in catalog.visible_tools):
+        tool_block_ids = [*tool_block_ids, "mcp", MCP_SERVER_BLOCK]
     blocks, selected = tool_selection.select_plan_tools(catalog, internal_tool_blocks, observe, project_context_active=project_context_active, preloaded=inputs.catalog.allowed is not None)
     mode_constraint = context_instructions._read_only_runtime_constraint(observe)
     child_read_only = observe.get("childReadOnly") is True
@@ -478,7 +480,10 @@ def build_native_plan_request(
     if view := persistent_knowledge_view(observe.get("relatedContext"), projected_messages):
         knowledge_message = marker + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))
         projected_messages.append(native_runtime_observation(knowledge_message))
-    if not child_read_only and blocks is not None and any(model_handoff_payload(row) is not None for row in messages):
+    if not child_read_only and blocks is not None and (
+        any(tool.block == MCP_SERVER_BLOCK for tool in selected)
+        or any(model_handoff_payload(row) is not None for row in messages)
+    ):
         retained_definitions = retained_tool_definitions(projected_messages)
         loaded_definitions = loaded_native_tool_definitions(selected)
         desired_by_name = {item["name"]: item for item in loaded_definitions}

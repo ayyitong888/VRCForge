@@ -10,7 +10,6 @@ from backend.application.turn_completion import TurnCompletion
 from backend.application.compaction import ManualCompaction
 from backend.application.tool_blocks import InternalToolBlocks
 from backend.application.mcp_selection import McpSelection
-from backend.tools.mcp_client.manager import McpClients
 from backend.transport.http.mcp_client import build_mcp_client_router
 from backend.transport.http import turns as turn_routes, mcp_selection as selection_routes
 from profiled_tool_registry import ProfiledToolRegistry
@@ -1270,7 +1269,7 @@ CONNECTOR_MANAGEMENT = ExternalAgentConnections(
     audit=AGENT_GATEWAY.audit, logs=DASHBOARD_LOGS,
 )
 app.include_router(build_app_connectors_router(CONNECTOR_MANAGEMENT))
-MCP_CLIENTS = McpClients(runtime_paths.CONFIG_DIR / "mcp-client.json", AGENT_GATEWAY.local_state_write_guard)
+MCP_CLIENTS = AGENT_GATEWAY.mcp_clients
 app.include_router(build_mcp_client_router(MCP_CLIENTS))
 
 
@@ -2452,6 +2451,7 @@ def create_runtime_planner_catalog() -> scoped_catalog.RuntimePlannerCatalog:
         package_service=SKILL_PACKAGES.skill_package_service,
         vision_capability=vision_audit.PROVIDER_VISION.capability,
         project_selection_available=channel_project_selection_available,
+        mcp_tools=MCP_CLIENTS.planner_tools,
     )
 
 RUNTIME_CATALOG = create_runtime_planner_catalog()

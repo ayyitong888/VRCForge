@@ -19,7 +19,7 @@ def group_tool_selection(
     unavailable: list[str] = []
     for name in dict.fromkeys(requested):
         owner = owners.get(name)
-        if owner in CANONICAL_TOOL_LEAVES:
+        if owner in CANONICAL_TOOL_LEAVES or owner == MCP_SERVER_BLOCK:
             groups.setdefault(owner, []).append(name)
         else:
             unavailable.append(name)
@@ -27,6 +27,7 @@ def group_tool_selection(
 
 
 INTERNAL_DEFAULT_TOOL_BLOCK = "core"
+MCP_SERVER_BLOCK = "mcp/servers"
 
 ROUTING_FIELDS = ("useWhen", "doNotUse", "provides", "planningExposure", "executionExposure")
 
@@ -258,7 +259,7 @@ def canonical_tool_owner(block: str, name: str) -> str:
 
 INTERNAL_LOADABLE_TOOL_BLOCKS = frozenset(
     {f"{root}/{leaf}" for root, spec in CANONICAL_TOOL_BLOCKS.items() for leaf in spec["children"]}
-    | {INTERNAL_DEFAULT_TOOL_BLOCK}
+    | {INTERNAL_DEFAULT_TOOL_BLOCK, MCP_SERVER_BLOCK}
 )
 
 _SELECTORS = {name.casefold(): name for name in INTERNAL_LOADABLE_TOOL_BLOCKS}
@@ -408,6 +409,8 @@ def internal_tool_block_for_name(name: str, tool_set: str) -> str:
     """Classify one internal model tool without changing handler ownership."""
 
     normalized_name = str(name or "").strip()
+    if normalized_name.startswith("mcp__"):
+        return MCP_SERVER_BLOCK
     if normalized_name in CONVERSATION_TOOL_NAMES:
         return "project_environment/conversations"
     if normalized_name in _CORE_TOOLS or normalized_name in MEMORY_TOOL_NAMES:
@@ -440,36 +443,45 @@ def build_internal_tool_block_tree(
     # leaf, so existing lazy-load calls remain valid during the transition.
     loaded = set(normalize_internal_tool_blocks(loaded_blocks))
     leaf_items = [dict(item) for item in leaves]
-    canonical_leaves: dict[str, list[dict[str, Any]]] = {f"{root}/{leaf}": [] for root, spec in CANONICAL_TOOL_BLOCKS.items() for leaf in spec["children"]}
+    # The Gateway consumes the canonical maps directly. Extend only this scoped view.
+    roots = CANONICAL_TOOL_BLOCKS
+    leaf_specs = CANONICAL_TOOL_LEAVES
+    if any(item.get("block") == MCP_SERVER_BLOCK for item in leaf_items):
+        roots = {**roots, "mcp": {"title": "MCP", "children": ["servers"]}}
+        leaf_specs = {**leaf_specs, MCP_SERVER_BLOCK: {"title": "Connected MCP servers"}}
+    canonical_leaves: dict[str, list[dict[str, Any]]] = {leaf: [] for leaf in leaf_specs}
     for item in leaf_items:
         name = str(item.get("name") or "").strip()
         # Core reads are resident and remain available through block=core. Do
         # not misrepresent them as owned by a lazy capability leaf.
         if str(item.get("block") or "").strip().casefold() == INTERNAL_DEFAULT_TOOL_BLOCK:
             continue
-        owner = canonical_tool_owner(str(item.get("block") or ""), name)
+        owner = str(item.get("block") or "")
+        if owner != MCP_SERVER_BLOCK:
+            owner = canonical_tool_owner(owner, name)
         if owner in canonical_leaves and name:
             canonical_leaves[owner].append(item)
     selected = canonical_leaf_id(selector) if selector is not None and str(selector).strip() else ""
-    if selected and selected not in canonical_leaves and selected not in CANONICAL_TOOL_BLOCKS:
-        # Preserve the old nested Unity index/detail selectors for callers not
-        # yet migrated; the canonical root remains the default first level.
-        selected = canonical_leaf_id(selected)
+    def description(block: str) -> str:
+        if block in {"mcp", MCP_SERVER_BLOCK}:
+            return "Tools from connected MCP servers. Select exact names. Writes require execution mode."
+        return canonical_tool_block_description(block)
+
     children = []
-    for root_id, spec in CANONICAL_TOOL_BLOCKS.items():
+    for root_id, spec in roots.items():
         children.append({
             "id": root_id,
             "name": root_id,
             "title": spec["title"],
             "depth": 1,
-            "description": canonical_tool_block_description(root_id),
+            "description": description(root_id),
             "loaded": any(f"{root_id}/{leaf}" in loaded for leaf in spec["children"]),
             "expandable": True,
             "children": [
                 {
                     "id": f"{root_id}/{leaf}", "name": f"{root_id}/{leaf}", "depth": 2,
-                    "title": CANONICAL_TOOL_LEAVES[f"{root_id}/{leaf}"]["title"],
-                    "description": canonical_tool_block_description(f"{root_id}/{leaf}"),
+                    "title": leaf_specs[f"{root_id}/{leaf}"]["title"],
+                    "description": description(f"{root_id}/{leaf}"),
                     "loaded": f"{root_id}/{leaf}" in loaded,
                     "toolNames": [str(item.get("name")) for item in sorted(canonical_leaves[f"{root_id}/{leaf}"], key=lambda v: str(v.get("name") or ""))],
                     "loadCall": {"skill_tool": "load_internal_tool_block", "skill_params": {"block": f"{root_id}/{leaf}", "tools": [str(item.get("name")) for item in sorted(canonical_leaves[f"{root_id}/{leaf}"], key=lambda v: str(v.get("name") or ""))]}},
@@ -478,10 +490,10 @@ def build_internal_tool_block_tree(
             ],
         })
     tree: dict[str, Any] = {"index": "0", "name": "internal", "children": children}
-    if selected in CANONICAL_TOOL_BLOCKS:
+    if selected in roots:
         tree = next(item for item in children if item["name"] == selected)
     if selected in canonical_leaves:
-        tree = {"index": selected, "name": selected, "depth": 2, "loaded": selected in loaded, "description": canonical_tool_block_description(selected), "tools": [{"index": f"{selected}.{i}", **item} for i, item in enumerate(sorted(canonical_leaves[selected], key=lambda v: str(v.get("name") or "")), 1)]}
+        tree = {"index": selected, "name": selected, "depth": 2, "loaded": selected in loaded, "description": description(selected), "tools": [{"index": f"{selected}.{i}", **item} for i, item in enumerate(sorted(canonical_leaves[selected], key=lambda v: str(v.get("name") or "")), 1)]}
     if selected == INTERNAL_DEFAULT_TOOL_BLOCK:
         tree = {"name": selected, "loaded": True, "tools": [item for item in leaf_items if item.get("block") == selected]}
     return {"ok": True, "schema": "vrcforge.internal_tool_blocks.v1", "loadedBlocks": sorted(loaded), "blocks": children, "tree": tree}
@@ -494,21 +506,22 @@ def project_internal_tool_block_level(directory: dict[str, Any]) -> dict[str, An
     if (directory.get("ok") is not True
         or directory.get("schema") != "vrcforge.internal_tool_blocks.v1"
         or not isinstance(tree, dict) or not isinstance(roots, list)
-        or [node.get("id") for node in roots if isinstance(node, dict)] != list(CANONICAL_TOOL_BLOCKS)):
+        or [node.get("id") for node in roots if isinstance(node, dict)] not in (
+            list(CANONICAL_TOOL_BLOCKS), [*CANONICAL_TOOL_BLOCKS, "mcp"])):
         return directory
     name = tree.get("name")
     if not isinstance(name, str):
         return directory
     if name == "internal" and tree.get("children") == roots:
         nodes = roots
-    elif name in CANONICAL_TOOL_BLOCKS and isinstance(tree.get("children"), list):
+    elif name in (*CANONICAL_TOOL_BLOCKS, "mcp") and isinstance(tree.get("children"), list):
         nodes = tree["children"]
-    elif name in (*CANONICAL_TOOL_LEAVES, INTERNAL_DEFAULT_TOOL_BLOCK) and isinstance(tree.get("tools"), list):
+    elif name in INTERNAL_LOADABLE_TOOL_BLOCKS and isinstance(tree.get("tools"), list):
         return {**directory, "blocks": [], "view": "selected_leaf"}
     else:
         return directory
     rows = []
-    expose_leaf_names = name in CANONICAL_TOOL_BLOCKS
+    expose_leaf_names = name != "internal"
     for node in nodes:
         if not isinstance(node, dict) or not node.get("id"):
             return directory

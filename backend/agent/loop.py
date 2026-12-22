@@ -2350,7 +2350,7 @@ def run_turn_body(
                 checkpoint_user_policy = None
                 checkpoint_resolved_execution_target = None
                 action_arguments = dict(execution_arguments)
-                argument_checkpoint_choice = action_arguments.pop("checkpointChoice", None)
+                argument_checkpoint_choice = None if step_tool.startswith("mcp__") else action_arguments.pop("checkpointChoice", None)
                 if step_tool in {
                     "vrcforge_edit_file",
                     "vrcforge_write_file",

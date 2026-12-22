@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
 from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CATEGORY, normalize_execution_mode
 from backend.approval.audit import iter_applied_events
+from backend.tools.mcp_client.runtime import McpAgentTools
 from backend.approval.review import review_decision, review_failure_reason
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
@@ -1095,6 +1096,7 @@ class ApprovalTransactionPorts:
     runtime_scene_save_deferred: Callable[[str, str], bool] = lambda _session, _project: False
     runtime_turn_context: Callable[[], dict[str, str]] = dict
     runtime_steer_pending: Callable[..., bool] = lambda **_scope: False
+    mcp_tools: McpAgentTools | None = None
 
 
     # Read-only and recovery inspection hooks follow here; no global write block helper.
@@ -1879,7 +1881,8 @@ class AgentApprovalTransactionService:
             return {"status": "not_executed", "reason": "No write tool was resolved.", "tool": "", "error": "No write tool was resolved."}
         params_summary = self._ports.tool_params_audit(tool_name, params)
         try:
-            if tool_name in self._ports.state.write_handlers:
+            remote = tool_name.startswith("mcp__") and self._ports.mcp_tools is not None
+            if remote or tool_name in self._ports.state.write_handlers:
                 # The runtime planner may route the explicitly typed chat-store
                 # repair handler through this supervised path.  Keep the
                 # wrapper-only boundary closed for every other handler.
@@ -1892,7 +1895,7 @@ class AgentApprovalTransactionService:
                 outcome = self.create_apply_request(
                     {
                         "target_tool": tool_name,
-                        "arguments": params,
+                        "arguments": self._ports.mcp_tools.prepare_write(tool_name, params) if remote else params,
                         "reason": f"Agent proposed supervised write: {tool_name}",
                         "agent_name": agent_name,
                         "goalDeliveryId": goal_delivery_id,
@@ -2109,6 +2112,8 @@ class AgentApprovalTransactionService:
             )
 
         write_handler = self._ports.state.write_handlers.get(target_tool)
+        if internal_runtime and target_tool.startswith("mcp__") and self._ports.mcp_tools:
+            write_handler = self._ports.mcp_tools.write_handler(target_tool)
         if not write_handler or not self._ports.write_handler_visible(write_handler, config):
             raise _write_rejection(target_tool, f"Unknown or unavailable write target: {target_tool}", status_code=404)
 
@@ -2866,6 +2871,8 @@ class AgentApprovalTransactionService:
                     "high",
                     self._ports.shell_execute_payload,
                 )
+            elif target_tool.startswith("mcp__") and self._ports.mcp_tools:
+                write_handler = self._ports.mcp_tools.write_handler(target_tool, ensure_dict(approval.get("taskContext")))
             else:
                 write_handler = self._ports.state.write_handlers.get(target_tool)
             if not write_handler:

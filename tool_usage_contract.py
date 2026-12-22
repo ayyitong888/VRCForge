@@ -5,6 +5,11 @@ from __future__ import annotations
 
 def tool_usage_description(name: str, summary: str, *, write: bool) -> str:
     text = str(summary or name).strip()
+    if name.startswith("mcp__"):
+        operation = "a supervised write in execution mode" if write else "a read"
+        return (f"When to use: {text} This is {operation} on the connected MCP server. "
+                "When NOT to use: the user has not requested this operation. "
+                "Negative example: mentioning the tool does not authorize a call.")
     if all(section in text for section in ("When to use:", "When NOT to use:", "Negative example:")):
         description = text
     else:

@@ -216,7 +216,7 @@ RUNTIME_PLANNER_CORE_AGENT_TOOLS = frozenset(
 def runtime_tool_set(tool_name: str) -> ToolSet:
     if tool_name in RUNTIME_PLANNER_CORE_AGENT_TOOLS:
         return ToolSet.CORE
-    if tool_name in RUNTIME_PLANNER_GENERAL_AGENT_TOOLS:
+    if tool_name in RUNTIME_PLANNER_GENERAL_AGENT_TOOLS or tool_name.startswith("mcp__"):
         return ToolSet.GENERAL
     return ToolSet.UNITY
 
@@ -296,6 +296,7 @@ class RuntimePlannerCatalog:
     package_service: Callable[[], SkillPackageService]
     vision_capability: Callable[[], dict[str, Any]]
     project_selection_available: Callable[[], bool]
+    mcp_tools: Callable[[], tuple[PlannerTool, ...]] = tuple
 
     def read_tools(self, exposure_layer: str, *, project_context_active: bool = True) -> PlannerCatalogSnapshot:
         return self.read(exposure_layer, project_context_active=project_context_active, include_skills=False)
@@ -344,8 +345,12 @@ class RuntimePlannerCatalog:
                 routable_write_tools.append(entry)
                 if self.definitions.write_handler_available(handler, gateway_config, layer):
                     visible_write_tools.append(entry)
-        visible_tools = (*visible_direct_tools, *visible_write_tools)
-        routable_tools = (*routable_direct_tools, *routable_write_tools)
+        # Client tools belong to the internal planner only, never the Gateway registry.
+        mcp_tools = self.mcp_tools()
+        visible_mcp = (tool for tool in mcp_tools
+                       if layer == RUNTIME_PLANNER_EXECUTION_LAYER or tool.effective_effect is ToolEffect.READ)
+        visible_tools = (*visible_direct_tools, *visible_write_tools, *visible_mcp)
+        routable_tools = (*routable_direct_tools, *routable_write_tools, *mcp_tools)
         if not include_skills:
             return PlannerCatalogSnapshot(visible_tools=visible_tools, routable_tools=routable_tools,
                                          computer_use_model_invocable=computer_use_model_invocable)

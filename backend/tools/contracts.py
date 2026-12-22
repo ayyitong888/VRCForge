@@ -251,9 +251,11 @@ class PlannerTool:
             dict.fromkeys(str(item).strip() for item in self.capabilities if str(item).strip())
         )
         contract = tuple(self.input_contract or schemas.planner_tool_input_contract(runtime_name))
-        schema = schemas.bounded_planner_tool_schema(
-            self.input_schema or schemas._contract_shallow_schema(contract)
-        )
+        schema = self.input_schema or schemas._contract_shallow_schema(contract)
+        if runtime_name.startswith("mcp__") and schema.get("type") == "object" and "properties" not in schema:
+            # MCP permits no-argument schemas that omit properties.
+            schema = {**schema, "properties": {}}
+        schema = schemas.bounded_planner_tool_schema(schema)
         object.__setattr__(self, "runtime_name", runtime_name)
         object.__setattr__(self, "block", str(self.block or "core").strip() or "core")
         object.__setattr__(self, "capabilities", capabilities)

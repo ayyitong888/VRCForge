@@ -27,15 +27,27 @@ async def exercise(config, tmp_path):
         error = await client.call_tool("echo", {})
         assert error["isError"] and "text" in error["content"][0]["text"]
 
-        pending = asyncio.create_task(client.call_tool("wait", {}))
-        while not (tmp_path / "waiting").exists():
-            if pending.done():
-                await pending
-                pytest.fail("Tool returned before cancellation")
-            await asyncio.sleep(0.01)
-        pending.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pending
+        async def wait_for_marker(name):
+            async with asyncio.timeout(2):
+                while not (tmp_path / name).exists():
+                    await asyncio.sleep(0.01)
+
+        # The server must observe the right cancellation while the session is
+        # still open. Closing either transport would also interrupt both tools.
+        first = asyncio.create_task(client.call_tool("wait", {}))
+        await wait_for_marker("waiting")
+        second = asyncio.create_task(client.call_tool("wait", {"second": True}))
+        try:
+            await wait_for_marker("waiting-second")
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            await wait_for_marker("cancelled")
+            assert not (tmp_path / "cancelled-second").exists()
+        finally:
+            second.cancel()
+            await asyncio.gather(second, return_exceptions=True)
+        await wait_for_marker("cancelled-second")
 
 
 def test_stdio_roundtrip_environment_and_shutdown(tmp_path, monkeypatch, capfd):

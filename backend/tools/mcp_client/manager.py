@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import secrets
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,6 +11,7 @@ from typing import Any
 
 from backend.common.atomic_io import atomic_write_json
 from backend.tools.mcp_client import config, transport
+from backend.tools.mcp_client.tools import RemoteTool, project_tools
 
 
 @dataclass
@@ -17,6 +20,7 @@ class Connection:
     error: str = ""
     client: Any = None
     tools: dict[str, dict] = field(default_factory=dict)
+    bindings: dict[str, RemoteTool] = field(default_factory=dict)
     task: asyncio.Task | None = None
     calls: set[asyncio.Task] = field(default_factory=set)
 
@@ -44,6 +48,68 @@ class McpClients:
         self._load_error = ""
         self._loop: asyncio.AbstractEventLoop | None = None
         self._changes = asyncio.Lock()
+        self._published: dict[str, RemoteTool] = {}
+
+    def _publish(self) -> None:
+        # Planner threads read one complete snapshot. They never traverse active
+        # clients or wait for process/network I/O while a turn lock is held.
+        self._published = {
+            tool.name: tool.with_trust(tool.original in self._servers[name]["readOnlyTools"])
+            for name, connection in self._connections.items()
+            for tool in connection.bindings.values()
+        }
+
+    def planner_tools(self):
+        return tuple(tool.planner for tool in self._published.values())
+
+    def lookup(self, name: str) -> RemoteTool | None:
+        return self._published.get(name)
+
+    def call(self, tool: RemoteTool, arguments: dict, cancelled) -> dict:
+        """Bridge a synchronous planner/approval worker to the owning app loop."""
+        loop = self._loop
+        if not loop or not loop.is_running() or cancelled():
+            return _not_sent("The MCP connection or turn is no longer active.")
+        pending = asyncio.run_coroutine_threadsafe(self._call(tool, arguments), loop)
+        try:
+            while True:
+                try:
+                    return pending.result(timeout=0.1)
+                except concurrent.futures.TimeoutError:
+                    if cancelled():
+                        pending.cancel()
+                        return _interrupted(tool, "The user stopped the MCP call.")
+        except concurrent.futures.CancelledError:
+            return _interrupted(tool, "The MCP connection was closed.")
+
+    async def _call(self, tool: RemoteTool, arguments: dict) -> dict:
+        connection = self._connections.get(tool.server)
+        if not connection or self.lookup(tool.name) != tool:
+            return _not_sent("The MCP connection or tool permissions changed.")
+        task = asyncio.current_task()
+        connection.calls.add(task)
+        try:
+            async with asyncio.timeout(300):
+                result = await connection.client.call_tool(tool.original, arguments)
+        except Exception as exc:
+            return _interrupted(tool, _failure(exc))
+        finally:
+            connection.calls.discard(task)
+        # Tool data stays nested. A remote status, approvalId or nextAction
+        # cannot become a control field in the local execution receipt.
+        content = {key: result[key] for key in ("content", "structuredContent", "isError") if key in result}
+        if result.get("isError"):
+            message = next((item["text"] for item in result.get("content", []) if item.get("type") == "text"), "")
+            return {**_interrupted(tool, message or "The MCP tool returned an error."), "mcpResult": content}
+        return {
+            "status": "done" if tool.planner.write else "ok",
+            "summary": f"{tool.server} / {tool.original} returned successfully.",
+            "mcpResult": content, "rollbackAvailable": False,
+            # Only the tools/call response was observed. Never attest persistence
+            # or a target change on behalf of a third-party service.
+            "readback": {"scope": "mcp_response", "server": tool.server, "tool": tool.original,
+                         "isError": False, "externalChangesVerified": False},
+        }
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -59,32 +125,41 @@ class McpClients:
 
     def _start(self, name: str, entry: dict) -> None:
         connection = self._connections[name] = Connection()
-        connection.task = asyncio.create_task(self._serve(connection, entry))
+        connection.task = asyncio.create_task(self._serve(name, connection, entry))
 
-    async def _serve(self, connection: Connection, entry: dict) -> None:
+    async def _serve(self, name: str, connection: Connection, entry: dict) -> None:
         try:
             async with asyncio.timeout(30) as setup:
                 # The SDK's async context must enter and exit in this same task.
                 async with transport.connect(entry) as client:
-                    tools = await client.list_tools()
-                    connection.tools = {tool["name"]: tool for tool in tools}
-                    if len(connection.tools) != len(tools):
-                        raise ValueError("Duplicate tool name.")
-                    setup.reschedule(None)
                     connection.client = client
-                    connection.status = "connected"
-                    await asyncio.Event().wait()
+                    while True:
+                        tools = await client.list_tools()
+                        connection.bindings = project_tools(name, secrets.token_hex(12), tools)
+                        connection.tools = {tool["name"]: tool for tool in tools}
+                        setup.reschedule(None)
+                        connection.status = "connected"
+                        self._publish()
+                        await client.wait_for_update()
+                        setup.reschedule(asyncio.get_running_loop().time() + 30)
+                        connection.bindings = {}
+                        connection.tools = {}
+                        connection.status = "connecting"
+                        self._publish()
         except Exception as exc:
             connection.error = _failure(exc)
         finally:
             connection.client = None
             connection.tools = {}
+            connection.bindings = {}
             connection.status = "error"
+            self._publish()
 
     async def _stop(self, name: str) -> None:
         connection = self._connections.pop(name, None)
         if connection is None:
             return
+        self._publish()
         calls = tuple(connection.calls)
         for call in calls:
             call.cancel()
@@ -136,8 +211,23 @@ class McpClients:
                     await self._stop(name)
                     if entry and entry["enabled"]:
                         self._start(name, entry)
+                else:
+                    self._publish()
             return self.status()
 
 
 def _connection_settings(entry: dict | None) -> dict:
     return {k: v for k, v in (entry or {}).items() if k != "readOnlyTools"}
+
+
+def _not_sent(error: str) -> dict:
+    return {"status": "not_executed", "error": error, "toolRoutingStarted": False,
+            "mutationStarted": False, "committed": False}
+
+
+def _interrupted(tool: RemoteTool, error: str) -> dict:
+    if tool.planner.write:
+        return {"status": "unknown", "error": error, "toolRoutingStarted": True,
+                "commitState": "unknown", "safeToRetry": False, "rollbackAvailable": False,
+                "summary": "The remote effect is unknown. Check the destination before retrying."}
+    return {"status": "failed", "error": error, "toolRoutingStarted": True}

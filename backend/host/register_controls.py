@@ -258,21 +258,21 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_list_internal_tool_blocks",
-        "When to use: discover available internal Agent tools by browsing categories. Expand a returned node with its exact block selector to read the next level; inspect a leaf for its complete tool names before loading needed tools. When NOT to use: do not use this external MCP; the external Unity catalogue has separate controls. Negative example: do not assume listing a block loads its tool schemas.",
+        "When to use: discover available internal Agent tools by browsing categories. Expand a returned node with its exact block selector to read the next level; inspect a leaf for its complete tool names before loading needed tools. Connected MCP tools appear under mcp/servers when available. When NOT to use: the public Unity catalogue has separate controls. Negative example: do not assume listing a block loads its tool schemas.",
         "read/debug",
         lambda params: tool_blocks.inventory(params or {}),
         write=False,
     )
     register_tool(
         "vrcforge_load_internal_tool_block",
-            'When to use: discover and load internal Agent tools through one tree. tools is REQUIRED. Browse roots with {"tools":[]}; browse a category or leaf with {"block":"project_environment/files","tools":[]}, without loading definitions. Load only needed exact names, e.g. {"block":"project_environment/files","tools":["read_installed_skill"]}. New tools become callable on the next model request. Explicitly request ALL tools in the current leaf with {"block":"project_environment/files","tools":[],"allTools":true}; this never expands other leaves. When a plan needs most of one leaf, loading it once can avoid repeated tool-definition changes. Browsing without loading does not change tool definitions. Adding tool definitions can reduce reuse of the conversation cache prefix even when old messages are unchanged; neither a load call itself nor browsing necessarily invalidates the cache. When NOT to use: do not use for external MCP or assume discovery executes a tool. Negative example: do not omit tools, use a wildcard, combine allTools:true with non-empty tools, or load a whole authoring leaf just to read one Skill. Do not pass a runtime tool name as block or invent block_index.',
+            'When to use: discover and load internal Agent tools through one tree. tools is REQUIRED. Browse roots with {"tools":[]}; browse a category or leaf with {"block":"project_environment/files","tools":[]}, without loading definitions. Load only needed exact names, e.g. {"block":"project_environment/files","tools":["read_installed_skill"]}. New tools become callable on the next model request. Explicitly request ALL tools in the current leaf with {"block":"project_environment/files","tools":[],"allTools":true}; this never expands other leaves. When a plan needs most of one leaf, loading it once can avoid repeated tool-definition changes. Browsing without loading does not change tool definitions. Adding tool definitions can reduce reuse of the conversation cache prefix even when old messages are unchanged; neither a load call itself nor browsing necessarily invalidates the cache. Use mcp/servers for connected MCP tools when available. When NOT to use: do not manage the public gateway or assume discovery executes a tool. Negative example: do not omit tools, use a wildcard, combine allTools:true with non-empty tools, or load a whole authoring leaf just to read one Skill. Do not pass a runtime tool name as block or invent block_index.',
         "plan/preview",
         lambda params: tool_blocks.load(params or {}),
         effect="session",
     )
     register_tool(
         "vrcforge_unload_internal_tool_block",
-        "When to use: remove one no-longer-needed internal Agent leaf block from this session to reduce context. When NOT to use: do not unload core or affect an external MCP session. Negative example: unloading files must not hide external Unity tools.",
+        "When to use: remove one no-longer-needed internal Agent leaf block from this session to reduce context. When NOT to use: do not unload core or use this to disconnect an MCP server. Negative example: unloading files must not hide external Unity tools.",
         "plan/preview",
         lambda params: tool_blocks.unload(params or {}),
         effect="session",

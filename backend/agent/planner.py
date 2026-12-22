@@ -849,11 +849,26 @@ class RuntimePlannerService:
                     "expectedResult": "Write tools will become visible without executing a tool.",
                     "nextStep": "enter_execution",
                 }
-            if action == "skill":
+            if action == "skill" or (action == "write" and exposure_layer == EXPOSURE_LAYER_EXECUTION):
                 catalog = self.catalog_view.read(
                     exposure_layer,
                     project_context_active=project_context_active, tools_only=True,
                 )
+                # Legacy JSON actions bypass native dispatch. Restrict them to the
+                # same selected client tools that were projected into the prompt.
+                target = skill_tool if action == "skill" else write_tool
+                if not native and target.startswith("mcp__"):
+                    _, selected = tool_selection.select_plan_tools(
+                        catalog, internal_tool_blocks, observe, preloaded=self.catalog_scope.allowed.get() is not None,
+                    )
+                    if not any(tool.name == target for tool in selected):
+                        return planner_failures.planner_argument_error_plan(
+                            base=base, action_kind=action, tool_name=target, phase=phase,
+                            arguments=skill_params if action == "skill" else write_params,
+                            validation={"summary": "Load the exact MCP tool before calling it.",
+                                        "issues": [{"path": "tool", "code": "tool_not_visible"}]},
+                        )
+            if action == "skill":
                 visible_tool = tool_contracts.resolve_catalog_tool(catalog.visible_tools, skill_tool)
                 routable_tool = tool_contracts.resolve_catalog_tool(catalog.routable_tools, skill_tool)
                 selected_tool = visible_tool or routable_tool
@@ -1007,10 +1022,6 @@ class RuntimePlannerService:
                         "nextStep": "call_skill",
                     }
             elif action == "write" and exposure_layer == EXPOSURE_LAYER_EXECUTION:
-                catalog = self.catalog_view.read(
-                    exposure_layer,
-                    project_context_active=project_context_active, tools_only=True,
-                )
                 known_write_tool = tool_contracts.resolve_catalog_tool(catalog.visible_tools, write_tool)
                 if known_write_tool is not None and known_write_tool.write:
                     argument_validation = planner_schemas.validate_planner_tool_arguments(

@@ -97,6 +97,8 @@ from backend.tasks.goals import (
 from backend.tasks.progress import AgentProgressDomain
 from backend.tools import contracts as tool_contracts
 from backend.tools.audit import tool_params_audit
+from backend.tools.mcp_client.manager import McpClients
+from backend.tools.mcp_client.runtime import McpAgentTools
 from backend.tools.contracts import (
     EXPOSURE_LAYER_EXECUTION,
     AgentDesktopGatewayError,
@@ -115,7 +117,7 @@ from mcp_resource_registry import McpResourceRegistry
 from unity_mcp_core_client import list_connected_project_roots
 
 
-RUNTIME_DIRECT_SKILL_CATEGORIES = {"read/debug", "plan/preview", "runtime/observation"}
+RUNTIME_DIRECT_SKILL_CATEGORIES = {"read/debug", "plan/preview", "runtime/observation", "mcp"}
 
 
 class AgentGateway(ExternalMcpApproval, GatewayRegistry):
@@ -350,6 +352,9 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         # this must be re-entrant.
         self._checkpoint_storage_lock = threading.RLock()
         self.local_state_write_guard = partial(local_state_write_guard, self._checkpoint_storage_lock)
+        self.mcp_clients = McpClients(config_path.parent / "mcp-client.json", self.local_state_write_guard)
+        mcp_tools = McpAgentTools(self.mcp_clients, self._tools.get, self._runtime_session_state.stream_context,
+                                  self._runtime_session_state.cancel_requested)
         # The host replaces this with the writer lock for project chat
         # transcripts. Checkpoint operations always acquire storage first and
         # this lock second; chat writers must never enter checkpoint storage
@@ -472,6 +477,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 validated_memory_evidence_for_applied_write=validated_memory_evidence_for_applied_write,
                 with_user_constraints=with_user_constraints,
                 write_handler_visible=self.external_catalog.write_handler_available,
+                mcp_tools=mcp_tools,
                 append_audit=self.audit.append,
                 authenticate=partial(authenticate, self.external_config),
                 call_tool=partial(self.tool_calls.call_tool, require_external_gateway=False),
@@ -634,7 +640,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         self._runtime_skill_executor = AgentRuntimeSkillExecutor(
             AgentRuntimeSkillExecutorPorts(
                 ensure_config=self.external_config.ensure_config,
-                tool_for_name=self._tools.get,
+                tool_for_name=mcp_tools.find,
                 package_write_lock=self._skill_package_write_lock,
                 prepare_runtime_skill=self.skills.prepare_runtime_skill,
                 package_audit_context=lambda skill: skill_catalog.runtime_skill_package_audit_context(
@@ -698,7 +704,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
             project_knowledge=self.project_knowledge,
             _selection_recorded=self._selection_recorded,
             signal_background_activity=self.signal_background_activity,
-            tool_for_name=self._tools.get,
+            tool_for_name=mcp_tools.find,
             registered_tools=self._tools.values,
             has_write_handler=self._write_handlers.__contains__,
             write_handler=self._write_handlers.get,

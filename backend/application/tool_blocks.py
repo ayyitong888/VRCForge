@@ -80,7 +80,7 @@ class InternalToolBlocks:
                 available_tool_names=self._available_names(catalog) or set(),
             )
         infer_leaf = bool(requested_tools) and "block" not in params and "index" not in params
-        if (not branch and not infer_leaf) or branch in CANONICAL_TOOL_BLOCKS:
+        if (not branch and not infer_leaf) or branch in (*CANONICAL_TOOL_BLOCKS, "mcp"):
             if requested_tools or all_tools:
                 return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Select a leaf before specifying tools.", "mutationStarted": False}
             return project_internal_tool_block_level(self.inventory({**params, "block": branch}))

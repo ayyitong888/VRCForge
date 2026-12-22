@@ -8,6 +8,7 @@ from backend.common.values import _unique_model_json_object, ensure_dict
 from backend.context import instructions as context_instructions
 from backend.tools import contracts as tool_contracts
 from backend.tools import schemas as planner_schemas
+from internal_tool_blocks import MCP_SERVER_BLOCK
 from provider_runtime_adapters import shell_poll_arguments
 from responses_native_protocol import public_assistant_messages
 from tool_effect import ToolEffect
@@ -39,10 +40,14 @@ def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context
             continue
         if observe.get("childReadOnly") is True and tool.runtime_name in SUB_AGENT_TASK_TOOLS:
             continue
-        if not child_read_tool(observe, tool):
+        if not child_read_tool(observe, tool) or tool.block == MCP_SERVER_BLOCK:
             if selected_blocks is not None and tool.block not in selected_blocks:
                 continue
             selection = selections.get(tool.block)
+            # Even allTools records an exact list. Never include newly connected
+            # servers implicitly, including in unrestricted child reads.
+            if tool.block == MCP_SERVER_BLOCK and not preloaded and not isinstance(selection, list):
+                continue
             if tool.block != "core" and isinstance(selection, list) and tool.name not in selection:
                 continue
         if tool.requires_user_activation and not catalog.computer_use_model_invocable:

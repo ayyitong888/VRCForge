@@ -15,6 +15,7 @@ from mcp.server.stdio import stdio_server
 
 def make_server(directory: Path) -> Server:
     server = Server("local-fixture")
+    wait_name = "wait"
 
     @server.list_tools()
     async def list_tools(request: types.ListToolsRequest):
@@ -30,15 +31,27 @@ def make_server(directory: Path) -> Server:
         if cursor != "next/page":
             raise ValueError("Unexpected cursor")
         return types.ListToolsResult(tools=[
-            types.Tool(name="wait", description="Wait until shutdown", inputSchema={"type": "object"}),
+            types.Tool(name=wait_name, description="Wait until cancelled", inputSchema={"type": "object"}),
         ])
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict):
+        nonlocal wait_name
         if name == "wait":
-            (directory / "waiting").touch()
-            await asyncio.Event().wait()
+            suffix = "-second" if arguments.get("second") else ""
+            (directory / f"waiting{suffix}").touch()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                (directory / f"cancelled{suffix}").touch()
+                raise
         text = arguments["text"]
+        if text == "switch catalog":
+            wait_name = "wait_updated"
+            await server.request_context.session.send_tool_list_changed()
+        if text == "disconnect" and os.environ.get("FIXTURE_VALUE") == "fixture-only" and __name__ == "__main__":
+            (directory / "dispatched").touch()
+            os._exit(0)  # Simulate loss of the isolated child after receiving tools/call.
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=text)],
             structuredContent={"echo": text},
