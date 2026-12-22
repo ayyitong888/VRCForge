@@ -20,9 +20,9 @@ VRCForge 是给 VRChat Avatar 创作者使用的开源改模工具。你可以�
 
 > 使用任何会写入 Unity 资产的功能前，请先备份 Unity / VRChat Avatar 工程。
 
-[下载正式版 v1.12.1](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.1) · [正式版说明](docs/RELEASE_NOTES_1.12.1.md)
+[下载正式版 v1.12.2](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [正式版说明](docs/RELEASE_NOTES_1.12.2.md)
 
-**从 v1.12.0 升级只需更新 App。** 从更早的正式版升级时，请同时更新 Unity 插件。配套插件使用工具契约 204。
+**从 v1.12.1 或更早版本升级时，请同时更新 App 和 Unity 插件。** 在每个要连接的工程里重新导入本版的 `VRCForge.unitypackage`。配套插件使用工具契约 206。
 
 ## 下载：App 和 Unity 插件都要装
 
