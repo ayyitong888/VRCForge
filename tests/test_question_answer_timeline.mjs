@@ -42,7 +42,9 @@ assert.deepEqual(fixture.exports.missingTimelineAnswerSources([answer,owner], []
 assert.deepEqual(fixture.exports.missingTimelineAnswerSources([answer,owner], [question]), []);
 const storedAnswer = fixture.exports.questionAnswerItem({ ...question, answeredAt:stamp(16), updatedAt:stamp(28) }, "Blue");
 assert.equal(storedAnswer.updatedAt, stamp(16));
-assert.deepEqual(fixture.exports.missingTimelineAnswerSources([owner,storedAnswer], []), []);
+assert.deepEqual(fixture.exports.missingTimelineAnswerSources([owner,storedAnswer], []), ["q"],
+  "a stored answer still fetches its question receipt for historical reviewed captures");
+assert.deepEqual(fixture.exports.missingTimelineAnswerSources([owner,storedAnswer], [question]), []);
 function inOrder(html, words) {
   const offsets = words.map(word => html.indexOf(word));
   assert.ok(offsets.every((position, i) => position >= 0 && (!i || position > offsets[i-1])),

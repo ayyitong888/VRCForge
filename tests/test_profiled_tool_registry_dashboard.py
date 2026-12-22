@@ -5,7 +5,7 @@ from backend.host import composition as dashboard
 import pytest
 from agent_unity_path_guard import UnityPathGuard
 from backend.workspace import guard as workspace_guard
-from profiled_tool_registry import CapabilityProfile, UNITY_PROJECT_ACCESS
+from profiled_tool_registry import CapabilityProfile
 
 
 def test_runtime_profiles_keep_general_capabilities_and_add_unity_tools() -> None:
@@ -42,8 +42,10 @@ def test_runtime_profiles_keep_general_capabilities_and_add_unity_tools() -> Non
     assert set(general) < set(unity)
     assert all(not name.startswith("vrcforge_") for name in unity)
     assert unity["list_directory"].handler is general["list_directory"].handler
-    assert unity["unity_shell"].internal_name == "vrcforge_execute_shell"
-    assert unity["unity_shell"].capabilities == {UNITY_PROJECT_ACCESS}
+    assert unity["shell"].internal_name == "vrcforge_execute_shell"
+    assert unity["shell"].capabilities == frozenset()
+    assert "unity_shell" not in unity
+    assert general["shell"].capabilities == frozenset()
 
 
 def test_planner_catalog_preserves_model_alias_and_internal_runtime_name() -> None:
@@ -57,8 +59,9 @@ def test_planner_catalog_preserves_model_alias_and_internal_runtime_name() -> No
     assert by_name["get_goal"].runtime_name == "vrcforge_get_goal"
     assert by_name["create_goal"].runtime_name == "vrcforge_create_goal"
     assert by_name["update_goal"].runtime_name == "vrcforge_update_goal"
-    assert by_name["unity_shell"].runtime_name == "vrcforge_execute_shell"
-    assert by_name["unity_shell"].capabilities == (UNITY_PROJECT_ACCESS,)
+    assert by_name["shell"].runtime_name == "vrcforge_execute_shell"
+    assert by_name["shell"].capabilities == ()
+    assert "unity_shell" not in by_name
 
 
 def test_registered_path_guard_uses_unity_projects_but_not_general_projects(monkeypatch) -> None:

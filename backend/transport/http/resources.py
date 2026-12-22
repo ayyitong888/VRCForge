@@ -9,12 +9,13 @@ from backend.application import chats
 from backend.transport.models import ChatResourceFileRequest, ChatResourceImageRequest
 
 
-def build_resources_router(registry: Callable, read_timeline: Callable, artifact_root: Callable[[], Path]) -> APIRouter:
+def build_resources_router(registry: Callable, read_timeline: Callable, artifact_root: Callable[[], Path],
+                           child_turn_sessions: Callable) -> APIRouter:
     router = APIRouter()
 
     @router.post("/api/app/agent/resource-image")
     def app_agent_resource_image(request: ChatResourceImageRequest) -> dict[str, Any]:
-        return chats.read_resource_image(request, registry(), read_timeline)
+        return chats.read_resource_image(request, registry(), read_timeline, child_turn_sessions)
 
     @router.post("/api/app/agent/resource-file")
     def app_agent_resource_file(request: ChatResourceFileRequest) -> dict[str, Any]:

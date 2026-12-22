@@ -2263,6 +2263,60 @@ def test_observation_failure_without_requirement_is_history_across_all_gates():
     assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "tool_failed"
 
 
+def test_optional_shell_failure_stays_in_history_without_blocking_a_supported_claim():
+    from backend.agent.settlement import apply_completion_gates
+
+    receipt = {"processTreeIdle": True, "exitCode": 1, "timedOut": False,
+               "cancelled": False, "terminationFailed": False}
+    outcome = {"status": "failed", "summary": "Shell command returned exit code 1.",
+               "verification": {"state": "not_required", "checks": []}}
+
+    optional = AgentTaskLoop("inspect the project")
+    failed = optional.record_action(kind="shell", tool="shell", arguments={"command": "Get-Content file"},
+                                    raw_result=receipt, outcome=outcome)
+    assert failed["outcome"]["exitCode"] == 1
+    assert optional.action_blocks_completion(failed["actionId"])
+    assert optional.gate_terminal({"nextStep": "done"})["nextStep"] == "tool_failed"
+    assert optional.pending_obligations() == []
+
+    recovered = AgentTaskLoop("inspect the project")
+    failed = recovered.record_action(kind="shell", tool="shell", arguments={"command": "Get-Content file"},
+                                     raw_result=receipt, outcome=outcome, action_id="failed-probe")
+    success = recovered.record_action(
+        kind="shell", tool="shell", arguments={"command": "Get-Content file", "cwd": "project"}, action_id="later-read",
+        raw_result={**receipt, "exitCode": 0}, outcome={"status": "done", "persistenceState": "not_applicable"},
+    )
+    proposal = {"nextStep": "done", "completionClaim": {
+        "satisfied": True, "evidence_action_ids": [success["actionId"]],
+    }}
+    gated = apply_completion_gates(
+        proposal, pending_question=None, unresolved_completion_outcomes={failed["actionId"]: failed["outcome"]},
+        task_loop=recovered, pending_approval_outcome=None, native_binding=True, loop_state=[],
+    )
+    terminal = recovered.gate_terminal(gated)
+    assert terminal["nextStep"] == "done" and terminal["task"]["status"] == "completed"
+    failed_snapshot = next(item for item in terminal["task"]["actions"] if item["actionId"] == failed["actionId"])
+    assert failed_snapshot["status"] == "failed"
+
+    required = AgentTaskLoop("inspect the required file")
+    required.require_action(kind="shell", tool="shell", verification_profile="shell_exit_zero")
+    failed = required.record_action(kind="shell", tool="shell", arguments={"command": "Get-Content file"},
+                                    raw_result=receipt, outcome=outcome, action_id="failed-shell")
+    assert required.action_blocks_completion(failed["actionId"])
+    assert required.pending_obligations()
+    success = required.record_action(
+        kind="shell", tool="shell", arguments={"command": "Get-Content file"}, action_id="verified-shell",
+        raw_result={**receipt, "exitCode": 0}, outcome={"status": "done", "persistenceState": "not_applicable"},
+    )
+    assert not required.has_unmet_requirements()
+    assert not required.action_blocks_completion(failed["actionId"])
+    assert required.pending_obligations() == []
+    settled = required.gate_terminal({"nextStep": "done", "completionClaim": {
+        "satisfied": True, "evidenceActionIds": [success["actionId"]],
+    }})
+    assert settled["task"]["status"] == "completed"
+
+
 def test_repeated_required_read_is_resolved_only_by_a_new_successful_receipt():
     loop = AgentTaskLoop("verify the selected item")
     args = {"path": "item"}

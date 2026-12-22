@@ -3810,7 +3810,7 @@ class DashboardServerTests(unittest.TestCase):
             guard = UnityPathGuard([workspace_path], current_root=workspace_path)
             past = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
             shell_command = "Set-Content -Path Assets/background-goal.txt -Value guarded -Encoding utf8"
-            responses = iter([PlannerModelResult(text=json.dumps({"action": "write", "write_tool": "unity_shell", "write_params": {"command": shell_command, "cwd": str(workspace_path), "workspace_root": str(workspace_path), "projectRoot": str(workspace_path)}}))])
+            responses = iter([PlannerModelResult(text=json.dumps({"action": "write", "write_tool": "shell", "write_params": {"command": shell_command, "cwd": str(workspace_path), "workspace_root": str(workspace_path), "projectRoot": str(workspace_path)}}))])
             with (
                 bind_test_unity_path_guard(guard),
                 use_test_runtime_planner(
@@ -9408,7 +9408,7 @@ class DashboardServerTests(unittest.TestCase):
                         text=json.dumps(
                             {
                                 "action": "write",
-                                "write_tool": "unity_shell",
+                                "write_tool": "shell",
                                 "write_params": {
                                     "command": high_command,
                                     "cwd": str(project),
@@ -9504,8 +9504,8 @@ class DashboardServerTests(unittest.TestCase):
             command = "Set-Content -Path Assets/revision.txt -Value hi -Encoding utf8"
             revised_command = "Set-Content -Path Assets/revision-v2.txt -Value hi -Encoding utf8"
             responses = iter([
-                PlannerModelResult(text=json.dumps({"action": "write", "write_tool": "unity_shell", "write_params": {"command": command, "cwd": str(project), "workspace_root": str(project), "projectRoot": str(project)}})),
-                PlannerModelResult(text=json.dumps({"action": "write", "write_tool": "unity_shell", "write_params": {"command": revised_command, "cwd": str(project), "workspace_root": str(project), "projectRoot": str(project)}})),
+                PlannerModelResult(text=json.dumps({"action": "write", "write_tool": "shell", "write_params": {"command": command, "cwd": str(project), "workspace_root": str(project), "projectRoot": str(project)}})),
+                PlannerModelResult(text=json.dumps({"action": "write", "write_tool": "shell", "write_params": {"command": revised_command, "cwd": str(project), "workspace_root": str(project), "projectRoot": str(project)}})),
             ])
             with (
                 bind_test_unity_path_guard(guard),
@@ -9602,7 +9602,7 @@ class DashboardServerTests(unittest.TestCase):
             target = project / "Assets" / "terminal.txt"
             guard = UnityPathGuard([project], current_root=project)
             command = "Set-Content -Path Assets/terminal.txt -Value hi -Encoding utf8"
-            responses = iter([PlannerModelResult(text=json.dumps({"action": "write", "write_tool": "unity_shell", "write_params": {"command": command, "cwd": str(project), "workspace_root": str(project), "projectRoot": str(project)}}))])
+            responses = iter([PlannerModelResult(text=json.dumps({"action": "write", "write_tool": "shell", "write_params": {"command": command, "cwd": str(project), "workspace_root": str(project), "projectRoot": str(project)}}))])
             with (
                 bind_test_unity_path_guard(guard),
                 use_test_runtime_planner(

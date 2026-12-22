@@ -22,6 +22,39 @@ from tests.test_native_runtime_gateway import call, setup_gateway
 from backend.tasks.subagents import child_terminal_result
 
 
+def test_unsatisfied_child_completion_claim_returns_report_for_parent_review():
+    report = "The child report still has an item awaiting confirmation."
+    raw = {"steps": [{"actionId": "failed-probe", "kind": "shell", "tool": "shell",
+                      "outcome": {"status": "failed", "error": {"code": "tool_failed"},
+                                  "summary": "The path was unavailable from the selected directory."}},
+                     {"actionId": "later-read", "kind": "shell", "tool": "unity_shell",
+                      "outcome": {"status": "ok", "exitCode": 0}}]}
+    plan = {"nextStep": "done", "reply": report,
+            "completionClaim": {"satisfied": False, "evidenceActionIds": ["later-read"]},
+            "task": {"status": "completed", "actions": [
+                {"actionId": "failed-probe", "kind": "shell", "status": "failed"},
+                {"actionId": "later-read", "kind": "shell", "status": "completed"},
+            ]}}
+
+    result = child_terminal_result(raw, plan, "failed", execution_worker=True)
+
+    assert result["ok"] is False
+    assert result["status"] == "paused"
+    assert result["reason"] == "completion_claim_unsatisfied"
+    assert result["errorCode"] == "completion_claim_unsatisfied"
+    assert result["finalReport"] == report
+    assert result["completionClaim"]["satisfied"] is False
+
+    gated = child_terminal_result(raw, {**plan, "completionGate": {"reason": "tool_failed"},
+                                     "businessStatus": {"code": "tool_failed", "message": "A live action failed."}},
+                                  "failed", execution_worker=True)
+    assert gated["status"] == "failed"
+
+    reported_read = child_terminal_result(raw, plan, "failed", execution_worker=False)
+    assert reported_read["status"] == "completed"
+    assert reported_read["finalReport"] == report
+
+
 class ParentChildFixtureModel:
     """Route deterministic fixture replies through the real native runtime."""
 

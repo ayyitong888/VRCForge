@@ -38,6 +38,8 @@ import { DataLine } from "../ui/data-line";
 import { OutputBlock } from "../ui/output-block";
 import { ChatMarkdown } from "./chat-markdown";
 import { ChatResourceImageContext } from "../../features/chat/media/chat-resource-image";
+import { capturePreviewsForQuestion } from "../../features/chat/questions/capture-previews";
+import { QuestionCaptureGallery } from "../../features/chat/questions/question-capture-gallery";
 import { ChatToolDetail, ToolDiagnosticsContext } from "./chat-tool-detail";
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { ChatDeepLink } from "./chat-deep-link";
@@ -279,19 +281,29 @@ function ConversationCardView({
   ) : agentProcessSupplement, [historyTimelinePage, historyTimelinePage?.complete, historyOpen, onHistoryOpenChange, pageVersion, agentProcessSupplement, t]);
   const questionRows = useMemo(() => timelineQuestions?.filter(message =>
     message.kind !== "ask" || message.answer.questionId !== pendingQuestionId
-  ).map(({ kind, answer, timestamp }) => {
+      || Boolean(message.question?.reviewedCaptures?.length || message.question?.unavailableCaptureIds?.length)
+  ).map(({ kind, answer, timestamp, question }) => {
     if (kind === "ask") {
       const prompt = answer.question || "";
+      const capturePreviews = question ? capturePreviewsForQuestion(question, []) : [];
+      const captureContext = chatResourceImageContext && capturePreviews[0] ? {
+        ...chatResourceImageContext,
+        sessionId: capturePreviews[0].sessionId,
+        clientTurnId: capturePreviews[0].clientTurnId || response?.clientTurnId || "",
+      } : undefined;
       const businessStatus = item.type === "agent" ? item.response.plan.businessStatus : undefined;
       const actionSummary = businessStatus?.questionId === answer.questionId ? businessStatus.userActionSummary : undefined;
       const timeline = item.type === "agent" ? item.timeline || item.response.timeline
         : item.type === "streaming" ? item.timeline : undefined;
-      const alreadyInProcess = !actionSummary && timeline?.some(event => event.kind === "assistant" && event.payload?.phase !== "final_answer"
+      const promptAlreadyInProcess = !actionSummary && timeline?.some(event => event.kind === "assistant" && event.payload?.phase !== "final_answer"
         && Date.parse(event.timestamp || "") <= Date.parse(timestamp) && includesQuestionText(event.payload?.summary || "", prompt));
+      const hasCaptureEvidence = Boolean(capturePreviews.length || question?.unavailableCaptureIds?.length);
       return {
-        id: `ask-${answer.questionId}`, timestamp, alreadyInProcess,
+        id: `ask-${answer.questionId}`, timestamp, alreadyInProcess: Boolean(promptAlreadyInProcess && !hasCaptureEvidence),
         row: <div data-chat-question-prompt={answer.questionId} className="px-1 text-chat-body" data-chat-quote-content>
-          {actionSummary ? <UserActionSummaryDetails summary={actionSummary} /> : <ChatMarkdown text={prompt} />}
+          {actionSummary ? <UserActionSummaryDetails summary={actionSummary} /> : !promptAlreadyInProcess ? <ChatMarkdown text={prompt} /> : null}
+          {hasCaptureEvidence ? <QuestionCaptureGallery captures={capturePreviews} context={captureContext}
+            unavailableCaptureIds={question?.unavailableCaptureIds} historyQuestionId={answer.questionId} /> : null}
         </div>,
       };
     }
@@ -301,7 +313,7 @@ function ConversationCardView({
         <ConversationCard item={answer} attachmentPayloads={attachmentPayloads} questionAlreadyShown onCopyItem={onCopyItem} />
       </div>,
     };
-  }), [timelineQuestions, item, pendingQuestionId, attachmentPayloads, onCopyItem]);
+  }), [timelineQuestions, item, pendingQuestionId, attachmentPayloads, onCopyItem, chatResourceImageContext]);
   const rowActions = useRef({ onOpenSubAgent, onOpenChatById, onModifyApproval, onCopyItem });
   rowActions.current = { onOpenSubAgent, onOpenChatById, onModifyApproval, onCopyItem };
   const openChild = useCallback((id: string) => rowActions.current.onOpenSubAgent?.(id), []);

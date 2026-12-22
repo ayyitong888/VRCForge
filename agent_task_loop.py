@@ -463,7 +463,7 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         "what", "why", "next",
         "coreActionBinding",
         "importProgress",
-        "invocationWindow",
+        "invocationWindow", "invokedMenuItemPath",
         "coreReadyBinding",
         "questionId",
         "reason",
@@ -910,28 +910,6 @@ def _bounded_skill_context(value: Any) -> dict[str, Any]:
     }
 
 
-def _invocation_window(raw_result):
-    # The capture owner attaches only windows opened during this dispatch.
-    # This establishes a visible window, never a plugin's durable effects.
-    receipt = pending_execution_receipt(raw_result)
-    if not receipt or receipt.get("triggered") is not True or receipt.get("checkpointRecoveryRequired") is not False:
-        return
-    opened = receipt.get("newUnityWindows")
-    if not isinstance(opened, Mapping) or type(opened.get("processId")) is not int or opened["processId"] <= 0:
-        return
-    for window in opened.get("windows") or ():
-        if not isinstance(window, Mapping) or window.get("captureStatus") != "captured":
-            continue
-        handle = window.get("windowHandle")
-        if (type(handle) is int and handle > 0 and window.get("processId", opened["processId"]) == opened["processId"]
-                and any(isinstance(item, Mapping) and item.get("type") == "image" and item.get("data")
-                        and isinstance(capture := item.get("windowCapture"), Mapping)
-                        and capture.get("windowHandle") == handle
-                        and capture.get("processId", opened["processId"]) == opened["processId"]
-                        for item in receipt.get("content") or ())):
-            return {"processId": opened["processId"], "windowHandle": handle, "menuItemPath": receipt.get("menuItemPath")}
-
-
 def apply_declared_verification(
     tool: str,
     raw_result: Any,
@@ -943,10 +921,8 @@ def apply_declared_verification(
     """Apply a Runtime-owned postcondition profile, if one was declared."""
 
     bounded = _bounded_outcome(outcome)
-    if tool == "vrcforge_execute_unity_editor_menu":
-        bounded.pop("invocationWindow", None)
-        if bounded.get("status") == "pending" and (window := _invocation_window(raw_result)):
-            bounded["invocationWindow"] = window
+    if tool == menu_receipts.TOOL:
+        menu_receipts.bind_invocation(bounded, pending_execution_receipt(raw_result))
     if tool == "vrcforge_import_outfit_package" and bounded.get("status") in {"failed", "partial", "unknown", "not_executed"}:
         if poll := interrupted_import_poll(raw_result, write_project):
             bounded.update(status="pending", nextAction=poll, jobId=poll["arguments"]["jobId"],
@@ -1911,7 +1887,7 @@ class AgentTaskLoop:
             ),
             **({"target": current_target} if current_target else {}),
         }
-        menu_receipts.record_window(current_seed)
+        menu_receipts.record_invocation(current_seed)
         if (current_seed["status"] == "running" and isinstance(completion_outcome, Mapping)
                 and completion_outcome.get("jobId")):
             current_seed["runtimeStatus"] = "polling"
@@ -1937,7 +1913,6 @@ class AgentTaskLoop:
                 self._supersede(corrected, current["actionId"])
             args = context.get("requestedArguments") or {}
             self._supersede(observe_write(self._actions.values(), current, args, views, canonical_action_id), current["actionId"])
-            menu_receipts.observe(self._actions.values(), current, views)
             self._actions[current["actionId"]] = current
             self._bind_opened_core_process(current)
             if (
@@ -2331,7 +2306,7 @@ class AgentTaskLoop:
                     and normcase(normpath(receipt["projectPath"])) == normcase(normpath(str(arguments.get("projectPath") or "")))
                     and (receipt.get("installedAt") or "") == (arguments.get("installedAt") or "")):
                 self._record_core_readiness(record, receipt)
-        menu_receipts.record_window(record)
+        menu_receipts.record_invocation(record)
         if import_job or tool in {import_receipts.IMPORT, import_receipts.REFRESH}:
             views = () if import_job else _mapping_views(raw_result)
             import_receipts.observe_import(self._actions.values(), record, views, import_job)
@@ -2384,7 +2359,6 @@ class AgentTaskLoop:
             corrected_ids = correction_candidates
         corrected_ids.extend(observe_write(self._actions.values(), record, arguments, views, canonical_action_id))
         self._supersede(corrected_ids, action_id)
-        menu_receipts.observe(self._actions.values(), record, views)
         if tool == "vrcforge_capture_multi_screenshot" and lifecycle == "completed":
             self._remember_managed_visual_capture(action_id)
         result = dict(record)
@@ -2676,6 +2650,13 @@ class AgentTaskLoop:
             outcome = action["outcome"]
             if outcome.get("status") == "awaiting_approval" and outcome.get("approvalId"):
                 continue
+            if (action.get("kind") == "shell" and finished_shell_failure(outcome)
+                    and not self._requires_execution_resolution(action)
+                    and not completion_feedback.unresolved_observation(
+                        action, self._requirements.values(), self._requirement_matched)):
+                # Keep a settled process error in history for the model to correct,
+                # but do not turn an optional probe into a required retry next turn.
+                continue
             if action_id in required_ids or not (
                 action["status"] == "failed" or action["status"] == "needs_user_action" and action["kind"] == "write"
             ) or not self.action_blocks_completion(action_id):
@@ -2763,7 +2744,7 @@ class AgentTaskLoop:
             return action_id, action["outcome"]
         return None
 
-    def action_blocks_completion(self, action_id: str) -> bool:
+    def action_blocks_completion(self, action_id: str, claim=None) -> bool:
         """A failed observation is history unless it blocks an actual obligation."""
         action = self._actions.get(action_id)
         if action is None:
@@ -2781,13 +2762,26 @@ class AgentTaskLoop:
             if not finished_without_commit and not rejected_write_proposal(outcome):
                 return True
         elif action.get("kind") == "shell":
-            if not shell_not_executed(outcome) and not (
-                finished_shell_failure(outcome) and self._requirements and not self.has_unmet_requirements()
-            ):
-                return True
+            if not shell_not_executed(outcome):
+                if not finished_shell_failure(outcome) or self._requires_execution_resolution(action):
+                    return True
+                if not (self._requirements and not self.has_unmet_requirements()) and not self._later_evidence(action_id, claim):
+                    return True
         elif action.get("kind") != "skill":
             return True
         return completion_feedback.unresolved_observation(action, self._requirements.values(), self._requirement_matched)
+
+    def _later_evidence(self, action_id, claim):
+        if not isinstance(claim, Mapping) or claim.get("satisfied") is not True:
+            return False
+        cited = claim.get("evidenceActionIds") or claim.get("evidence_action_ids")
+        if isinstance(cited, list):
+            for key, row in reversed(self._actions.items()):
+                if key == action_id:
+                    break
+                if key in cited and self._action_completion_confirmed(row):
+                    return True
+        return False
 
     def _remember_pagination_receipt(self, action_id: str, raw_result: Any, outcome: Mapping[str, Any]) -> dict[str, Any] | None:
         # Use the same receipt route as the tool outcome. Prefer a page agreeing
@@ -2974,7 +2968,8 @@ class AgentTaskLoop:
                 continue
             if status == "failed" and running:
                 continue
-            if status == "failed" and not self.action_blocks_completion(str(action.get("actionId") or "")):
+            claim = gated.get("completionClaim") or gated.get("completion_claim")
+            if status == "failed" and not self.action_blocks_completion(action["actionId"], claim):
                 continue
             outcome = action.get("outcome")
             if status in {"pending", "partial", "unknown"}:

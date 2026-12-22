@@ -29,6 +29,7 @@ function Fixture() {
   const [answer, setAnswer] = useState(null);
   const [replyQuestionId, setReplyQuestionId] = useState("");
   const [dismissed, setDismissed] = useState(false);
+  window.markCaptureUnavailable = () => setQuestion(current => ({ ...current, unavailableCaptureIds: ["missing-capture-fixture"] }));
   async function onAnswerQuestion(questionId, optionId, value) {
     if (window.failNextAnswer) {
       window.failNextAnswer = false;
@@ -60,7 +61,7 @@ await build({
   plugins: [{ name: "visual-checkpoint-mocks", setup(plugin) {
     plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: "translation", namespace: "checkpoint" }));
     plugin.onLoad({ filter: /.*/, namespace: "checkpoint" }, () => ({
-      contents: 'export const initReactI18next={type:"3rdParty",init(){}}; export const useTranslation=()=>({t:(key,fallback)=>({"questionCard.visualCheckpoint.options.pass":"Pass","questionCard.visualCheckpoint.options.fail":"Fail","questionCard.visualCheckpoint.options.uncertain":"Uncertain","questionCard.visualCheckpoint.options.later":"Later","questionCard.visualCheckpoint.notePlaceholder":"Optional visual-checkpoint note...","questionCard.customPlaceholder":"Type another answer...","chat.send":"Send","questionCard.skip":"Skip","questionCard.skipAnswer":"Skipped","questionCard.replyInChat":"Reply in chat"}[key]||(typeof fallback==="string"?fallback:key))});',
+      contents: 'export const initReactI18next={type:"3rdParty",init(){}}; export const useTranslation=()=>({t:(key,fallback)=>({"chat.imageUnavailable":"Image unavailable","questionCard.visualCheckpoint.options.pass":"Pass","questionCard.visualCheckpoint.options.fail":"Fail","questionCard.visualCheckpoint.options.uncertain":"Uncertain","questionCard.visualCheckpoint.options.later":"Later","questionCard.visualCheckpoint.notePlaceholder":"Optional visual-checkpoint note...","questionCard.customPlaceholder":"Type another answer...","chat.send":"Send","questionCard.skip":"Skip","questionCard.skipAnswer":"Skipped","questionCard.replyInChat":"Reply in chat"}[key]||(typeof fallback==="string"?fallback:key))});',
       loader: "js",
     }));
   } }],
@@ -95,6 +96,10 @@ try {
   assert.equal(await page.locator("[data-answer]").textContent(), "", "previewing a capture never answers the question");
   await preview.getByRole("button", { name: "chat.closeImagePreview" }).click();
   await preview.waitFor({ state: "detached" });
+  await page.evaluate(() => window.markCaptureUnavailable());
+  await page.locator("[data-question-capture-unavailable]").waitFor();
+  assert.equal(await page.locator("[data-question-capture-unavailable]").count(), 1, "unavailable source ids appear once beside the preview gallery");
+  assert.match(await page.locator("[data-question-capture-unavailable]").innerText(), /Image unavailable.*missing-capture-fixture/);
   await page.getByRole("button", { name: "common.close", exact: true }).click();
   assert.equal(await page.getByRole("region", { name: "questionCard.label" }).count(), 0, "X hides the question card");
   assert.equal(await page.locator("[data-question-reopen='visual-1']").count(), 0, "X does not leave a collapsed card in the dock");

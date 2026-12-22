@@ -21,6 +21,7 @@ def read_chat_scene_image_resource(
     project_path: str,
     chat: Mapping[str, object],
     runtime_timeline_reader: Callable[..., dict] | None = None,
+    child_turn_sessions: Callable[[str, str, str], dict[str, str]] | None = None,
 ) -> dict[str, str]:
     """Read a captured scene image only when its exact URI belongs to this chat turn."""
     session_id = _required(session_id, "sessionId")
@@ -46,12 +47,19 @@ def read_chat_scene_image_resource(
     ):
         raise ValueError("Chat image Resource URI is not a supported scene capture.")
 
-    if str(chat.get("sessionId") or "") != session_id:
-        raise ValueError("Chat image Resource belongs to a different chat session.")
     chat_project = str(chat.get("projectPath") or "")
     if not chat_project or _normalized_project(chat_project) != _normalized_project(project_path):
         raise ValueError("Chat image Resource belongs to a different project.")
-    response = _matching_chat_response(chat, session_id, client_turn_id, uri)
+    parent = str(chat.get("sessionId") or "")
+    if session_id == parent:
+        response = _matching_chat_response(chat, session_id, client_turn_id, uri)
+    else:
+        # Child turns are owned by the task registry, never by parent message text.
+        if not child_turn_sessions or child_turn_sessions(
+            str(chat.get("id") or ""), parent, project_path,
+        ).get(client_turn_id) != session_id:
+            raise ValueError("Chat image Resource belongs to a different chat session.")
+        response = None
     if response is None and not _runtime_capture_has_uri(runtime_timeline_reader, session_id, client_turn_id, project_path, uri):
         raise ValueError("Chat image Resource is not present in this assistant reply.")
 

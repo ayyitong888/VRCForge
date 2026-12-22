@@ -18,6 +18,18 @@ SUB_AGENT_LIST_SCHEMA = "vrcforge.sub_agent_tasks.v2"
 class SubAgentTaskReads:
     """Reads share the registry's lock, live records and archive readers."""
 
+    def child_turn_sessions(self, chat_id: str, session_id: str, project_path: str) -> dict[str, str]:
+        """Map each delegated turn to its session without loading its full result."""
+        if not chat_id or not session_id or not project_path:
+            return {}
+        with self._lock:
+            candidates = [(task.id, task.child_session_id, task.project_path) for task in self._tasks.values()
+                          if task.parent_chat_id == chat_id and task.parent_session_id == session_id
+                          and task.child_session_id and task.project_path]
+        project = normalize_filesystem_path(project_path)
+        return {turn: child for turn, child, path in candidates
+                if path == project_path or normalize_filesystem_path(path) == project}
+
     def recent_resumable_tasks(self, session_id: str, project_path: str) -> list[dict[str, str]]:
         """Project only live lineage tips the parent can address, without loading reports."""
         if not session_id:
@@ -130,8 +142,18 @@ def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status:
         (plan.get("task") or {}).get("status") == "completed"
         or all(action.get("status") in {"completed", "superseded"} for action in settled)
     )
+    claim = plan.get("completionClaim") or plan.get("completion_claim")
+    claim_satisfied = not (isinstance(claim, dict) and claim.get("satisfied") is False)
+    if (execution_worker and report.strip() and run_status in {"completed", "failed"}
+            and next_step == "done" and not claim_satisfied
+            and not notice and not gate and not plan.get("scopeDenied")):
+        message = "The child returned a report but marked its completion claim unsatisfied. Parent review or continuation is required."
+        return {"ok": False, "status": "paused", "reason": "completion_claim_unsatisfied",
+                "finalReport": report, "summaryText": report, "error": message,
+                "errorCode": "completion_claim_unsatisfied", "completionClaim": claim}
     ordinary_final = (next_step == "done" and run_status == "completed" and not notice
-                      and not plan.get("scopeDenied") and not gate and (not failure or settled_worker))
+                      and not plan.get("scopeDenied") and not gate and claim_satisfied
+                      and (not failure or settled_worker))
     if report.strip() and (ordinary_final or reported_reads):
         return {"ok": True, "status": "completed", "finalReport": report}
 

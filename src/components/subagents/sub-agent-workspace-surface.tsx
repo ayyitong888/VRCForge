@@ -18,6 +18,7 @@ import { SubAgentConversation, subAgentConversationModel, type SubAgentTimelineC
 import { subAgentInspectionConclusion } from "./sub-agent-inspection-report";
 import { SubAgentMark } from "./sub-agent-panel";
 import { useConversationScroll } from "../../hooks/use-conversation-scroll";
+import { capturePreviewsForQuestion } from "../../features/chat/questions/capture-previews";
 
 export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = "", developerOptionsEnabled = false,
   onCancel, onRetry, onResume, onMerge, busyTaskIds, onClose, onCloseSidebar, onCopyItem, onOpenChatById, emptyMessage, timelineCache,
@@ -57,6 +58,11 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
   const activeTask = activeThread ? latestSubAgentTask(selected, activeThread.task) : null;
   const childSessionId = activeTask?.childSessionId || "";
   const projectRoot = activeTask?.projectPath || "";
+  const chatResourceImageContext = activeTask?.parentChatId && projectRoot ? {
+    endpoint,
+    chatId: activeTask.parentChatId,
+    projectPath: projectRoot,
+  } : undefined;
   const waitingForQuestion = activeTask?.status === "waiting_for_continuation";
   const childQuestions = activeTask?.status === "cancelled" ? []
     : filterQuestionsForRuntimeScope(questions, { sessionId: childSessionId, projectRoot });
@@ -155,9 +161,22 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
           <div className="mx-auto max-w-3xl space-y-6">
           {childQuestions.length > 0 && onAnswerQuestion && onDismissQuestion ? (
             <AgentQuestionCard questions={childQuestions} onAnswerQuestion={onAnswerQuestion}
-              onDismissQuestion={onDismissQuestion} onStopContinuation={onStopQuestionContinuation} />
+              onDismissQuestion={onDismissQuestion} onStopContinuation={onStopQuestionContinuation}
+              capturePreviewsForQuestion={question => capturePreviewsForQuestion(question)}
+              resourceImageContextForQuestion={question => {
+                const captures = capturePreviewsForQuestion(question);
+                if (!endpoint || !activeTask?.parentChatId || !projectRoot || !captures.length) return undefined;
+                return {
+                  endpoint,
+                  chatId: activeTask.parentChatId,
+                  projectPath: projectRoot,
+                  sessionId: captures[0].sessionId,
+                  clientTurnId: captures[0].clientTurnId || question.originClientTurnId || "",
+                };
+              }} />
           ) : null}
           <SubAgentConversation key={activeThread.id} endpoint={endpoint} developerOptionsEnabled={developerOptionsEnabled} onCopyItem={onCopyItem} onOpenChatById={onOpenChatById}
+            chatResourceImageContext={chatResourceImageContext}
             timelineCache={timelineCache} selectedTaskId={activeTask.id} onTurnRead={recordReadTurn}
             turns={activeThread.turns.map((turn) => turn.id === activeTask.id ? activeTask : turn)} />
           <div ref={conversationEndRef} />

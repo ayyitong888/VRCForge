@@ -5,7 +5,7 @@ import { conversationItemStart as itemStart } from "./chat-process-rounds";
 type UserConversationItem = Extract<ConversationItem, { type: "user" }>;
 type TurnItem = Extract<ConversationItem, { type: "agent" | "streaming" }>;
 type AnswerItem = Extract<ConversationItem, { type: "question_answer" }>;
-export type TimelineQuestionMessage = { kind: "ask" | "answer"; answer: AnswerItem; timestamp: string };
+export type TimelineQuestionMessage = { kind: "ask" | "answer"; answer: AnswerItem; timestamp: string; question?: AgentQuestion };
 
 export type ConversationSteeringProjection = {
   items: ConversationItem[];
@@ -149,7 +149,7 @@ export function projectConversationSteeringMessages(items: ConversationItem[], q
     if (!(answered >= parseTime(askedAt))) continue;
     const answer = { ...item, updatedAt: answerTime, question: item.question ?? question?.question };
     if (answer.question && !placedQuestionIds.has(answer.questionId) && hasTimeline(askingTurn)
-      && place(askingTurn, { kind: "ask", answer, timestamp: askedAt })) {
+      && place(askingTurn, { kind: "ask", answer, timestamp: askedAt, ...(question ? { question } : {}) })) {
       placedQuestionIds.add(answer.questionId);
     }
     // A person can reply while a different run is working. Its timeline owns the
@@ -196,8 +196,7 @@ export function missingTimelineAnswerSources(items: ConversationItem[], known: A
     .map(question => question.questionId));
   if (!items.some(item => item.type === "agent" || item.type === "streaming")) return [];
   return [...new Set(items.flatMap(item => {
-    if (item.type !== "question_answer" || knownIds.has(item.questionId)
-      || (item.askedAt && (item.originClientTurnId || item.originTurnId))) return [];
+    if (item.type !== "question_answer" || knownIds.has(item.questionId)) return [];
     return Number.isFinite(parseTime(item.updatedAt)) ? [item.questionId] : [];
   }))];
 }

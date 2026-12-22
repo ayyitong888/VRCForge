@@ -30,7 +30,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
                 "shellNeeded": True,
                 "shellCommand": "Get-ChildItem",
                 "shellParams": {"cwd": str(project)},
-                "completionRequirement": {"kind": "shell", "tool": "unity_shell"},
+                "completionRequirement": {"kind": "shell", "tool": "shell"},
                 "continueLoop": True,
                 "nextStep": "call_shell",
             },
@@ -86,7 +86,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
         for action in result["task"]["actions"]
     )
     assert any(
-        requirement.get("kind") == "shell" and requirement.get("tool") == "unity_shell"
+        requirement.get("kind") == "shell" and requirement.get("tool") == "shell"
         for requirement in result["task"]["requirements"]
     )
     assert any(

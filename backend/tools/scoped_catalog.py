@@ -253,7 +253,6 @@ def build_runtime_profiled_tool_registry(
             model_name="unity_open_project" if handler.name == "vrcforge_open_unity_project" else None,
             metadata={"source": "write"},
         )
-    registry.add_unity_shell("vrcforge_execute_shell")
     # These host-side operations take an explicit template or project path.
     # They allow setup before a Unity conversation exists.
     setup_tools = {

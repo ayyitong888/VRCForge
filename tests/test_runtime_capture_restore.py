@@ -20,7 +20,7 @@ from mcp_resource_registry import McpResourceRegistry
 
 def ledger(path):
     return AgentRuntimeRunLedger(SimpleNamespace(log_path=lambda: path, redact=lambda value: value,
-        error_factory=lambda message, status: ValueError(message), shared_state_lock=RLock()))
+        error_factory=lambda message, status: ValueError(message), ledger_lock=RLock()))
 
 
 def fixture():

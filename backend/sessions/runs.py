@@ -936,14 +936,18 @@ class AgentRuntimeRunLedger:
         return fields
 
     def read_approval_step(self, approval_id: str) -> dict[str, Any]:
-        with self._ports.ledger_lock:
-            events, _, _ = self._read_index_window(lambda index, source: (
-                [index.event_at(source, row) for row in index.approvals.get(approval_id, [])], set(),
-            ))
-        for event in reversed(events):
-            if event.get("approvalId") == approval_id and "chatToolResult" in event:
-                return {"kind": "shell" if event.get("targetTool") == "vrcforge_shell_execute" else "write",
-                        "tool": event.get("targetTool"), "result": event["chatToolResult"]}
+        try:
+            with self.log_path.open("rb") as source:
+                with self._ports.ledger_lock:
+                    index = self._ensure_scope_index(source)
+                    rows = tuple(index.approvals.get(approval_id, ()))
+                for row in reversed(rows):
+                    event = index.event_at(source, row)
+                    if event.get("approvalId") == approval_id and "chatToolResult" in event:
+                        return {"kind": "shell" if event.get("targetTool") == "vrcforge_shell_execute" else "write",
+                                "tool": event.get("targetTool"), "result": event["chatToolResult"]}
+        except FileNotFoundError:
+            pass
         raise LookupError("Approval result was not found.")
 
     def read_chat_turn(self, session_id: str, client_turn_id: str, turn_id: str, *, live_event: str = "", live_step=None, include_recovery=True) -> dict[str, Any]:

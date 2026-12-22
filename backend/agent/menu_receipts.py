@@ -1,94 +1,47 @@
-"""Settle windowless Unity editor menu invocations upon scene/asset readback or verified save."""
+"""Keep a confirmed Unity menu invocation distinct from its unverified effects."""
 from __future__ import annotations
 
 from collections.abc import Mapping
-from ntpath import normcase, normpath
-
-from backend.agent import scene_save_receipts
 
 TOOL = "vrcforge_execute_unity_editor_menu"
 
-_SCENE_ASSET_READBACK_TOOLS = frozenset({
-    "vrcforge_get_gameobject",
-    "vrcforge_get_property",
-    "vrcforge_get_asset_info",
-    "vrcforge_read_avatar_descriptor",
-    "vrcforge_inspect_modular_avatar_component",
-    "vrcforge_inspect_material_properties",
-    "vrcforge_inspect_unity_yaml",
-    "vrcforge_inspect_blendshape_impact",
-    "vrcforge_inspect_skinned_mesh_deformation",
-    "vrcforge_inspect_skinned_mesh_bone_usage",
-    "vrcforge_find_assets",
-    "vrcforge_list_avatars",
-    "vrcforge_gesture_manager_status",
-    "vrcforge_get_runtime_observation",
-    "vrcforge_capture_screenshot",
-    "vrcforge_capture_multi_screenshot",
-    "vrcforge_capture_multi_view",
-    "vrcforge_run_validation_report",
-})
+
+def bind_invocation(outcome: dict, receipt: Mapping | None) -> None:
+    outcome.pop("invocationWindow", None)
+    outcome.pop("invokedMenuItemPath", None)
+    if outcome.get("status") != "pending" or not receipt or receipt.get("triggered") is not True:
+        return
+    if receipt.get("checkpointRecoveryRequired") is not False or outcome.get("checkpointRecoveryRequired"):
+        return
+    opened = receipt.get("newUnityWindows")
+    if not opened or isinstance(opened, Mapping) and not opened.get("windows"):
+        outcome["invokedMenuItemPath"] = receipt.get("menuItemPath")
+        return
+    # Only attribute a captured window to its actual owning process and handle.
+    if not isinstance(opened, Mapping) or type(opened.get("processId")) is not int or opened["processId"] <= 0:
+        return
+    for window in opened.get("windows") or ():
+        if not isinstance(window, Mapping) or window.get("captureStatus") != "captured":
+            continue
+        handle = window.get("windowHandle")
+        if (type(handle) is int and handle > 0 and window.get("processId", opened["processId"]) == opened["processId"]
+                and any(isinstance(item, Mapping) and item.get("type") == "image" and item.get("data")
+                        and isinstance(capture := item.get("windowCapture"), Mapping)
+                        and capture.get("windowHandle") == handle
+                        and capture.get("processId", opened["processId"]) == opened["processId"]
+                        for item in receipt.get("content") or ())):
+            outcome["invocationWindow"] = {"processId": opened["processId"], "windowHandle": handle,
+                                           "menuItemPath": receipt.get("menuItemPath")}
+            return
 
 
-def _project(path: object) -> str:
-    return normcase(normpath(path)) if isinstance(path, str) and path.strip() else ""
-
-
-def record_window(action: dict) -> None:
+def record_invocation(action: dict) -> None:
     if action["tool"] != TOOL or action["status"] not in {"pending", "running"}:
         return
-    window = action["outcome"].get("invocationWindow")
-    if window and window.get("menuItemPath") and window["menuItemPath"] == action.get("target", {}).get("menuItemPath"):
+    outcome = action["outcome"]
+    invoked = outcome.get("invokedMenuItemPath") or (outcome.get("invocationWindow") or {}).get("menuItemPath")
+    if invoked and invoked == action.get("target", {}).get("menuItemPath") and not outcome.get("checkpointRecoveryRequired"):
         action["status"] = "completed"
-
-
-def _is_scene_asset_readback(current: Mapping, views: tuple[Mapping, ...]) -> str:
-    tool = str(current.get("tool") or "")
-    if current.get("kind") not in {"read", "skill"} or current.get("status") != "completed":
-        return ""
-    if tool not in _SCENE_ASSET_READBACK_TOOLS and not tool.startswith("vrcforge_scan_"):
-        return ""
-    outcome = current.get("outcome")
-    if not isinstance(outcome, Mapping) or str(outcome.get("status") or "").strip().lower() not in {"ok", "done", ""}:
-        return ""
-    if any(view.get("ok") is False for view in views):
-        return ""
-    project = _project((current.get("target") or {}).get("projectPath"))
-    if not project:
-        for view in views:
-            if project := _project(view.get("projectPath")):
-                break
-    return project
-
-
-def observe(actions, current: Mapping, views: tuple[Mapping, ...]) -> list[str]:
-    """Close pending windowless menu dispatches after a matching scene save or asset readback."""
-    if current.get("tool") == scene_save_receipts.TOOL and current.get("kind") == "write":
-        verified, save_project = scene_save_receipts.is_verified_save(current, views)
-        settled_project = _project(save_project) if verified else ""
-    else:
-        settled_project = _is_scene_asset_readback(current, views)
-    if not settled_project:
-        return []
-    settled: list[str] = []
-    for prior in actions:
-        outcome = prior.get("outcome") or {}
-        awaiting_readback = (
-            prior.get("status") == "pending"
-            or (prior.get("status") == "running" and outcome.get("status") == "pending")
-        )
-        if (
-            prior.get("tool") == TOOL
-            and prior.get("kind") == "write"
-            and prior.get("actionId") != current.get("actionId")
-            and awaiting_readback
-            and outcome.get("checkpointRecoveryRequired") is not True
-            and _project((prior.get("target") or {}).get("projectPath")) == settled_project
-        ):
-            prior["status"] = "completed"
-            prior["completionReadActionId"] = current["actionId"]
-            settled.append(prior["actionId"])
-    return settled
 
 
 def unverified_notice(actions) -> str:

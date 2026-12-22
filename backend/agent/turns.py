@@ -3,16 +3,15 @@ from __future__ import annotations
 
 import contextvars
 import json
-from chat_resource_image import public_capture_previews
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_channel
 import threading
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from backend.memory.instructions import UserInstructions
 from backend.memory.store import AcceptedMemory
-import agent_command_safety as command_safety
 from backend.agent import failures as planner_failures
 from backend.agent import observe as runtime_observation
 from agent_investigation_context import investigation_query
@@ -26,7 +25,7 @@ from credential_redaction import redact_credential_text
 from agent_shell_service import AgentShellService
 from backend.tasks.goals import AgentGoalService
 from backend.tasks import questions as question_tasks
-from agent_question_service import AgentQuestionService
+from agent_question_service import AGENT_QUESTION_MAX_ITEMS, AgentQuestionService
 from backend.tasks.progress import AgentProgressDomain, require_agent_item_scope
 from desktop_computer_use_service import DesktopComputerUseService
 from desktop_worker import DesktopActionBrokerError
@@ -42,19 +41,14 @@ from backend.sessions.queue import AgentRuntimeFollowupQueue
 from backend.sessions.runs import AgentRuntimeRunLedger
 from agent_runtime_event_projection import project_runtime_turn_event
 from agent_runtime_skill_executor import AgentRuntimeSkillExecutor
-from agent_general_no_progress import (
-    is_visual_checkpoint,
-    reviewed_visual_observations,
-    visual_review_objection,
-    visual_review_observations,
-)
+from agent_general_no_progress import is_visual_checkpoint
 from backend.external.gateway_catalog import ExternalMcpGatewayCatalog
 from unity_mcp_core_client import bind_runtime_core_dispatch
 from backend.external.resources import ExternalResources
 from backend.tools.results import ToolResults
 from backend.workspace.guard import WorkspaceGuard
 from backend.approval.audit import AuditService
-from backend.agent import loop, settlement, steering
+from backend.agent import loop, settlement, steering, visual_review
 from backend.agent.cancellation import TurnCancellation
 from backend.agent.steering import RuntimeSteering
 from backend.agent.turn_scope import TurnScope
@@ -165,6 +159,7 @@ class TurnEngine:
     _runtime_planner: TurnPlannerPort | None = None
     vision_analyze_fn: Callable | None = None
     recent_resumable_tasks: Callable[[str, str], list[dict[str, str]]] | None = None
+    child_turn_sessions: Callable[[str, str, str], dict[str, str]] | None = None
     _runtime_subagent_adopted_task: Callable | None = None
     _worker_turn_settled: Callable | None = None
     _runtime_subagent_parent_delivery_pending: Callable | None = None
@@ -760,21 +755,6 @@ class TurnEngine:
             })
         return resolved
 
-    def _visual_review_history(
-        self, session_id: str, project_root: str, action_ids: set[str], capture_ids: set[str],
-    ) -> list[dict[str, Any]]:
-        project = command_safety.normalize_filesystem_path(project_root)
-        rows = self._runtime_run_ledger.read_events(
-            session_id=session_id, contains='"steps"', limit=0,
-            predicate=lambda row: row.get("event") in {"runtime_turn_completed", "runtime_turn_parked", "runtime_turn_waiting_user"}
-            and row.get("projectRoot") and command_safety.normalize_filesystem_path(str(row["projectRoot"])) == project,
-        )
-        return [{**step, "clientTurnId": row.get("clientTurnId")} for row in rows for step in ensure_list(row.get("steps")) if isinstance(step, dict)
-                and (not step.get("historical") or step.get("visualObservedAt"))
-                and (step.get("actionId") in action_ids or capture_ids and any(
-                    frame["preview"]["captureId"] in capture_ids for frame in public_capture_previews(step.get("result"))
-                ))]
-
     def _runtime_visual_feedback(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
         if not project_root:
             return []
@@ -783,41 +763,40 @@ class TurnEngine:
 
     def _prepare_runtime_visual_checkpoint(
         self, arguments: dict[str, Any], session_id: str, project_root: str, steps: list[dict[str, Any]],
-        feedback: list[dict[str, Any]], *, client_turn_id: str,
+        feedback: list[dict[str, Any]], *, client_turn_id: str, chat_id: str = "",
     ) -> None:
-        if not project_root or not is_visual_checkpoint(arguments):
-            return
-        current = [step for step in steps if not step.get("historical") or step.get("visualObservedAt")]
-        observations = visual_review_observations(current)
-        requested_ids = {value for value in ensure_list(arguments.get("reviewedActionIds")) if isinstance(value, str)}
-        captures = {value for value in ensure_list(arguments.get("reviewedCaptureIds")) if isinstance(value, str)}
-        missing = requested_ids - {step.get("actionId") for step in current}
-        missing_captures = captures - {row.get("captureId") for row in observations}
-        if missing or missing_captures:
-            history = self._visual_review_history(session_id, project_root, action_ids=missing, capture_ids=missing_captures)
-            current = history + current
-            observations = visual_review_observations(current)
-        shown = reviewed_visual_observations(current, observations, requested_ids, captures)
-        if rechecks := arguments.get("rechecksQuestionId"):
-            issue = next((item for item in feedback if item.get("questionId") == rechecks), None)
-        else:
-            issue = visual_review_objection(arguments, feedback, shown)
-        if issue:
-            arguments["rechecksQuestionId"] = issue["questionId"]
-        selected = [row for row in observations if row["actionId"] in requested_ids]
-        frames = {row["resourceUri"]: {"resourceUri": row["resourceUri"], "label": row["angle"],
-                  "clientTurnId": row.get("clientTurnId") or client_turn_id} for row in shown if row.get("resourceUri")}
-        target = str(arguments.get("visualEvidenceTarget") or "").strip()
-        if not any(row.get("targetPath") == target and row.get("previewAvailable") for row in shown):
-            target = (issue or {}).get("visualEvidenceTarget", "")
-        arguments["_validatedVisualEvidence"] = {
-            "reviewedActionIds": list(dict.fromkeys(row["actionId"] for row in selected)),
-            "reviewedVisualActionIds": list(dict.fromkeys(row["actionId"] for row in selected + shown
-                                                          if row.get("previewAvailable") or row.get("auditQuestion"))),
-            "reviewedVisualReceiptIds": list(dict.fromkeys(row["receiptId"] for row in shown)),
-            "reviewedCaptures": list(frames.values()),
-            **({"visualEvidenceTarget": target} if target else {}),
-        }
+        if project_root and is_visual_checkpoint(arguments):
+            visual_review.prepare(arguments, session_id, project_root, steps, feedback,
+                                  client_turn_id, chat_id, self._runtime_run_ledger, self.child_turn_sessions)
+
+    @cached_property
+    def _restored_frames(self) -> dict[str, tuple[Mapping[str, Any], dict[str, Any]]]:
+        return {}
+
+    def review_captures(self, question: Mapping[str, Any]) -> dict[str, Any]:
+        """Rebuild only the presentation of a stored question from its original request."""
+        if question.get("kind") != "visual_checkpoint" or question.get("reviewedCaptures"):
+            return {}
+        seed = ensure_dict(question.get("runtimeTaskSeed"))
+        arguments = ensure_dict(seed.get("requestedArguments"))
+        if not question.get("projectRoot") or not (arguments.get("reviewedCaptureIds") or arguments.get("reviewedActionIds")):
+            return {}
+        # Answered projection rows are replaced on update. Repeated history reads
+        # can reuse the same frames without modifying the question or its journal.
+        key = str(question.get("questionId") or "")
+        previous, images = self._restored_frames.get(key, (None, {}))
+        if previous is question:
+            return images
+        _, _, images = visual_review.resolve(
+            arguments, str(question.get("sessionId") or ""), str(question["projectRoot"]), [],
+            str(question.get("originClientTurnId") or ""), str(seed.get("parentChatId") or ""),
+            self._runtime_run_ledger, self.child_turn_sessions,
+        )
+        if images.get("reviewedCaptures") and question.get("status") == "answered":
+            if len(self._restored_frames) >= AGENT_QUESTION_MAX_ITEMS:
+                self._restored_frames.clear()
+            self._restored_frames[key] = (question, images)
+        return images
 
     def _settle_async_question_steers(
         self, input_ids: list[str], *, session_id: str, client_turn_id: str, turn_id: str = "", **fields: Any,

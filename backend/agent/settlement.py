@@ -329,9 +329,10 @@ def apply_completion_gates(
     # Re-evaluate after all actions: later requirements can make an earlier
     # observation mandatory. Missing technical readback is reported at delivery.
     reported = task_loop.unconfirmed_actions()
+    claim = top_plan.get("completionClaim") or top_plan.get("completion_claim")
     blocking_completion_outcomes = [
         (action_id, outcome) for action_id, outcome in unresolved_completion_outcomes.items()
-        if action_id not in reported and task_loop.action_blocks_completion(action_id)
+        if action_id not in reported and task_loop.action_blocks_completion(action_id, claim)
     ]
     planner_failure = ensure_dict(top_plan.get("plannerFailure"))
     terminal_planner_failure = (

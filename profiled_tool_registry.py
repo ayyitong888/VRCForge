@@ -126,14 +126,6 @@ class ProfiledToolRegistry:
         self._extra[profile][model_name] = projection
         return projection
 
-    def add_unity_shell(self, internal_shell_name: str) -> ToolProjection:
-        return self.add_projection(
-            internal_shell_name,
-            profile=CapabilityProfile.UNITY_PROJECT,
-            model_name="unity_shell",
-            capabilities=(UNITY_PROJECT_ACCESS,),
-        )
-
     def project(self, profile: CapabilityProfile) -> tuple[ToolProjection, ...]:
         profile = CapabilityProfile(profile)
         included = {ToolSet.CORE, ToolSet.GENERAL}

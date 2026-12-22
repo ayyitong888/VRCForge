@@ -14,6 +14,7 @@ import { displaySubAgentStatus, hasIncompleteChildReport, subAgentTaskIssueText 
 import { subAgentResultSummaryText } from "../../lib/subagent-merge";
 import { copyableAgentDialogueText, formatPayload } from "../../lib/conversation-utils";
 import { ConversationCard, MessageDateSeparator, StreamingPhaseStatus } from "../chat/conversation-card";
+import type { ChatResourceImageScope } from "../../features/chat/media/load-chat-resource-image";
 import { WorkSegmentRow } from "../chat/conversation-timeline";
 import { Button } from "../ui/button";
 import { OutputBlock } from "../ui/output-block";
@@ -181,9 +182,11 @@ function TurnTechnicalDetails({ turn, readError }: { turn: SubAgentTask; readErr
 }
 
 /** Read the child's existing public ledger; opening a conversation never starts a turn. */
-export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled = false, onCopyItem, onOpenChatById, selectedTaskId, onTurnRead, timelineCache }: {
+export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled = false, onCopyItem, onOpenChatById,
+  chatResourceImageContext, selectedTaskId, onTurnRead, timelineCache }: {
   endpoint: string;
   turns: SubAgentTask[];
+  chatResourceImageContext?: Pick<ChatResourceImageScope, "endpoint" | "chatId" | "projectPath">;
   developerOptionsEnabled?: boolean;
   onCopyItem?: (item: ConversationItem) => Promise<boolean>;
   onOpenChatById?: (chatId: string) => void;
@@ -343,6 +346,7 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
                 </div>
               ) : undefined}
               compactAgentReply developerOptionsEnabled={developerOptionsEnabled}
+              chatResourceImageContext={chatResourceImageContext}
               initialUserContent={<div data-subagent-user-message data-subagent-task-source={input.type === "user" ? "user" : "subagent"}>
                 <ConversationCard item={input} userMessageAuthor={taskSourceLabel(turn, t)} onCopyItem={onCopyItem} />
               </div>} />

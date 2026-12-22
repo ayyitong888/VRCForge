@@ -188,14 +188,16 @@ def test_captured_dispatch_closes_only_the_window_action(dispatch_case):
         assert row["outcome"]["resultVerification"] == "pending"
 
 
-def test_windowless_menu_settles_after_matching_readback_or_verified_scene_save(dispatch_case):
+def test_windowless_menu_reports_invocation_without_verifying_its_effect(dispatch_case):
     _, _, args, *_ = dispatch_case
     result = _execute(dispatch_case, "internal")
     assert result["status"] == result["outcome"]["status"] == "pending"
 
     resumed = AgentTaskLoop("Invoke silent menu then inspect.", session_id="menu-readback")
     resumed.record_action(kind="write", tool=MENU, arguments=args, raw_result=_invoked_menu(), outcome=result["outcome"])
-    assert resumed.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["completionGate"]["reason"] == "write_readback_pending"
+    assert not resumed.pending_receipts()
+    assert not resumed.completed_action_ids()
+    assert resumed.gate_terminal({"nextStep": "done"})["nextStep"] == "done"
 
     project_alt = args["projectPath"].replace("\\", "/").upper()
     inspected = resumed.record_action(
@@ -208,6 +210,7 @@ def test_windowless_menu_settles_after_matching_readback_or_verified_scene_save(
     assert not resumed.pending_receipts()
     menu_action = next(a for a in resumed.snapshot()["actions"] if a["tool"] == MENU)
     assert menu_action["status"] == "completed"
+    assert "completionReadActionId" not in menu_action
     assert menu_action["outcome"]["resultVerification"] == "pending"
     assert menu_action["actionId"] not in resumed.completed_action_ids()
     assert not resumed.action_blocks_completion(menu_action["actionId"])
@@ -229,8 +232,10 @@ def test_windowless_menu_settles_after_matching_readback_or_verified_scene_save(
     resumed.require_action(kind="write", tool=MENU, arguments=args)
     assert resumed.has_unmet_requirements()
 
-    # Approval-continuation menu (status="running", outcome.status="pending") also settles on matching readback.
+    # Resuming an approval must preserve the same invocation and verification boundary.
     approval_resumed = AgentTaskLoop.from_approval_context(result["approval"]["taskContext"], result["taskCompletion"])
+    assert not approval_resumed.pending_receipts()
+    assert not approval_resumed.completed_action_ids()
     approval_resumed.record_action(
         kind="read", tool="vrcforge_get_gameobject",
         arguments={"projectPath": project_alt, "gameObjectPath": "Avatar/Setup"},
@@ -240,7 +245,7 @@ def test_windowless_menu_settles_after_matching_readback_or_verified_scene_save(
     assert not approval_resumed.pending_receipts()
     assert approval_resumed.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["nextStep"] == "done"
 
-    # Verified vrcforge_scene_save on the same project also settles a pending windowless menu.
+    # A scene save confirms only the save, even in the same project.
     save_loop = AgentTaskLoop("Invoke silent menu then save scene.", session_id="menu-save")
     save_loop.record_action(kind="write", tool=MENU, arguments=args, raw_result=_invoked_menu(), outcome=result["outcome"])
     save_args = {"projectPath": args["projectPath"], "scenePath": "Assets/Main.unity"}
@@ -255,13 +260,18 @@ def test_windowless_menu_settles_after_matching_readback_or_verified_scene_save(
         outcome={"status": "done", "persistenceState": "persisted", "committed": True},
     )
     assert not save_loop.pending_receipts()
+    assert all(row["tool"] != MENU or "completionReadActionId" not in row for row in save_loop.snapshot()["actions"])
     assert save_loop.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["nextStep"] == "done"
 
 
-def test_windowless_menu_does_not_settle_on_mismatch_failure_subagent_or_recovery(dispatch_case):
+def test_unmatched_menu_receipt_cannot_be_resolved_by_an_unrelated_read_or_save(dispatch_case):
     _, _, args, *_ = dispatch_case
     result = _execute(dispatch_case, "internal")
     cases = [
+        ("skill", "vrcforge_list_avatars", {"projectPath": args["projectPath"]},
+         {"ok": True}, {"status": "ok"}),
+        ("skill", "vrcforge_capture_screenshot", {"projectPath": args["projectPath"]},
+         {"ok": True, "readbackVerified": True}, {"status": "ok"}),
         ("read", "vrcforge_get_gameobject", {"projectPath": args["projectPath"] + "_other", "gameObjectPath": "Avatar"},
          {"ok": True}, {"status": "ok"}),
         ("read", "vrcforge_get_gameobject", {"projectPath": args["projectPath"], "gameObjectPath": "Avatar"},
@@ -277,7 +287,8 @@ def test_windowless_menu_does_not_settle_on_mismatch_failure_subagent_or_recover
     ]
     for kind, tool, call_args, raw, outcome in cases:
         loop = AgentTaskLoop("Check negative boundaries.", session_id="neg")
-        loop.record_action(kind="write", tool=MENU, arguments=args, raw_result=_invoked_menu(), outcome=result["outcome"])
+        receipt = {**_invoked_menu(), "menuItemPath": "GameObject/Plugin/Other"}
+        loop.record_action(kind="write", tool=MENU, arguments=args, raw_result=receipt, outcome=result["outcome"])
         loop.record_action(kind=kind, tool=tool, arguments=call_args, raw_result=raw, outcome=outcome)
         assert loop.gate_terminal({"nextStep": "done", "completionClaim": {"satisfied": True}})["completionGate"]["reason"] == "write_readback_pending"
 

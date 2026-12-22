@@ -753,6 +753,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         self.progress.visual_answers = self.questions.visual_acceptances
         self.questions.bind_runtime_resolution(RuntimeQuestionResolutionPort(
             accepted_reviews=self.progress.accepted_reviews,
+            review_captures=self.turns.review_captures,
             resolve=self.continuations._resume_runtime_task_after_question,
             interrupt=self.continuations.interrupt_question,
             settle_skip=partial(NativeRuntimeTurn.cancel_question, self._runtime_session_state, skipped=True),
@@ -798,6 +799,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         worker_turn_settled: Callable[[str, dict[str, Any]], None] | None = None,
         parent_delivery_pending: Callable[[str], bool] | None = None,
         recent_resumable_tasks: Callable[[str, str], list[dict[str, str]]] | None = None,
+        child_turn_sessions: Callable[[str, str, str], dict[str, str]] | None = None,
     ) -> None:
         """Bind the app-owned cooperative sub-agent cancellation port."""
 
@@ -809,6 +811,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         self.turns._worker_turn_settled = worker_turn_settled
         self.turns._runtime_subagent_parent_delivery_pending = parent_delivery_pending
         self.turns.recent_resumable_tasks = recent_resumable_tasks
+        self.turns.child_turn_sessions = child_turn_sessions
 
     def bind_runtime_subagent_adoption(self, get_task: Callable[[str], dict[str, Any]]) -> None:
         self.turns._runtime_subagent_adopted_task = get_task

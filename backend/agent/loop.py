@@ -1922,9 +1922,9 @@ def run_turn_body(
                 project_root if project_context_active and is_unity_project_root(Path(project_root)) else ""
             )
             shell_workspace_root = (
-                params.get("workspace_root")
+                bound_shell_project
+                or params.get("workspace_root")
                 or params.get("workspaceRoot")
-                or (bound_shell_project if unity_shell_access else "")
                 or (str(self.shell.default_workspace_root) if project_context_active else general_shell_root)
             )
             shell_cwd = shell_step_params.get("cwd") or params.get("cwd") or shell_workspace_root
@@ -2103,7 +2103,7 @@ def run_turn_body(
                 continue
 
             if action_kind == "shell":
-                planned_tool = "unity_shell" if shell_protection_scope == "unity_project" else "shell"
+                planned_tool = "shell"
             else:
                 planned_tool = str(plan.get("writeTool") or plan.get("skillTool") or "")
             planned_arguments: dict[str, Any] = (
@@ -2437,7 +2437,7 @@ def run_turn_body(
                             nonlocal visual_feedback
                             visual_feedback = self._runtime_visual_feedback(session_id, project_root)
                             self._prepare_runtime_visual_checkpoint(step_params, session_id, project_root, steps, visual_feedback,
-                                                                    client_turn_id=client_turn_id)
+                                                                    client_turn_id=client_turn_id, chat_id=chat_id)
 
                         dispatched = dispatch.execute_skill(
                             self._runtime_skill_executor, step_tool, step_params, action_arguments=action_arguments,

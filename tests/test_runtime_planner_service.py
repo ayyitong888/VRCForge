@@ -2624,11 +2624,11 @@ def test_profiled_tool_alias_returns_internal_runtime_name() -> None:
     assert plan["writeDisplayTool"] == "edit_file"
 
 
-def test_unity_shell_projection_becomes_capability_bound_shell_step() -> None:
-    unity_shell = PlannerTool(
-        name="unity_shell",
+def test_shell_projection_becomes_supervised_shell_step() -> None:
+    shell_tool = PlannerTool(
+        name="shell",
         runtime_name="vrcforge_execute_shell",
-        capabilities=("unity_project_access",),
+        capabilities=(),
         description="Run Shell for the current Unity project.",
         category="supervised-write",
         write=True,
@@ -2636,8 +2636,8 @@ def test_unity_shell_projection_becomes_capability_bound_shell_step() -> None:
     )
     catalog = FakeCatalog(
         execution=PlannerCatalogSnapshot(
-            visible_tools=(unity_shell,),
-            routable_tools=(unity_shell,),
+            visible_tools=(shell_tool,),
+            routable_tools=(shell_tool,),
         )
     )
     model = FakeModel(
@@ -2645,7 +2645,7 @@ def test_unity_shell_projection_becomes_capability_bound_shell_step() -> None:
             json.dumps(
                 {
                     "action": "write",
-                    "write_tool": "unity_shell",
+                    "write_tool": "shell",
                     "write_params": {"command": "git status", "cwd": "C:/Unity/Avatar"},
                 }
             )
@@ -2662,8 +2662,8 @@ def test_unity_shell_projection_becomes_capability_bound_shell_step() -> None:
     assert plan["shellNeeded"] is True
     assert plan["shellCommand"] == "git status"
     assert plan["shellParams"] == {"cwd": "C:/Unity/Avatar"}
-    assert plan["toolCapabilities"] == ["unity_project_access"]
-    assert plan["writeDisplayTool"] == "unity_shell"
+    assert plan["toolCapabilities"] == []
+    assert plan["writeDisplayTool"] == "shell"
 
 
 @pytest.mark.parametrize(

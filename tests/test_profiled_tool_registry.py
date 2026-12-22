@@ -28,15 +28,16 @@ def test_general_and_unity_profiles_are_layered_without_copying_handlers():
     assert unity["read_text_file"].handler is general["read_text_file"].handler is _handler
 
 
-def test_unity_shell_is_an_extra_projection_of_the_same_implementation():
+def test_shell_has_one_name_in_both_profiles():
     registry = ProfiledToolRegistry()
     registered = registry.register("vrcforge_execute_shell", _handler, ToolSet.CORE, model_name="shell")
-    unity_shell = registry.add_unity_shell(registered.internal_name)
 
     assert registry.resolve(CapabilityProfile.GENERAL, "unity_shell") is None
-    assert registry.resolve(CapabilityProfile.UNITY_PROJECT, "shell").capabilities == frozenset()
-    assert unity_shell.handler is registered.handler
-    assert unity_shell.capabilities == {UNITY_PROJECT_ACCESS}
+    assert registry.resolve(CapabilityProfile.UNITY_PROJECT, "unity_shell") is None
+    assert registry.resolve(CapabilityProfile.GENERAL, "shell").capabilities == frozenset()
+    unity_profile_shell = registry.resolve(CapabilityProfile.UNITY_PROJECT, "shell")
+    assert unity_profile_shell.handler is registered.handler
+    assert unity_profile_shell.capabilities == frozenset()
 
 
 def test_duplicate_internal_or_profile_name_is_rejected():

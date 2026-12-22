@@ -204,6 +204,7 @@ class RuntimeQuestionResolutionPort:
     pending_visual: Callable[[Mapping[str, object]], object] | None = None
     separate_user_message: bool = False
     accepted_reviews: Callable[[str, str], set[tuple[str, str]]] | None = None
+    review_captures: Callable[[Mapping[str, object]], dict[str, object]] | None = None
 
 
 class AgentQuestionPersistence:
@@ -674,7 +675,7 @@ class AgentQuestionService:
         event["blocking"] = blocking
         if kind == "visual_checkpoint" and isinstance(review := values.get("_validatedVisualEvidence"), Mapping):
             event.update({key: review[key] for key in ("visualEvidenceTarget", "reviewedActionIds", "reviewedVisualActionIds",
-                                                       "reviewedVisualReceiptIds", "reviewedCaptures")
+                                                       "reviewedVisualReceiptIds", "reviewedCaptures", "unavailableCaptureIds")
                           if key in review})
         if isinstance(runtime_seed, Mapping) and runtime_seed:
             event["runtimeTaskSeed"] = dict(runtime_seed)
@@ -1173,7 +1174,7 @@ class AgentQuestionService:
         return {
             "ok": True,
             "schema": "vrcforge.agent_questions.v1",
-            "questions": [self._redact(item) for item in questions],
+            "questions": [self._redact(item, history=True) for item in questions],
             "count": len(questions),
         }
 
@@ -1185,7 +1186,7 @@ class AgentQuestionService:
         question = self._project(include_answered=True).get(normalized)
         if not isinstance(question, Mapping):
             question = self._find_archived_question(normalized)
-        return self._redact(question) if isinstance(question, Mapping) else None
+        return self._redact(question, history=True) if isinstance(question, Mapping) else None
 
     def rechecked_questions(self, question_id: str) -> tuple[dict[str, str], ...]:
         if not question_id:
@@ -1223,7 +1224,7 @@ class AgentQuestionService:
                 or bool(owner_project) != bool(project_root)
                 or (project_root and self._scope.normalize_path(owner_project) != self._scope.normalize_path(project_root))):
             raise AgentQuestionServiceError("Question does not belong to this session and project.", status_code=404)
-        return self._redact(question)
+        return self._redact(question, history=True)
 
     def skipped_native_questions(self, *, session_id: str, project_root: str, binding: str) -> list[dict[str, str]]:
         """Return saved skips with their owner call identity for a native request."""
@@ -1385,8 +1386,10 @@ class AgentQuestionService:
     def _summarize(self, value: object, limit: int) -> str:
         return self._scope.summarize(str(value or "").strip(), limit)
 
-    def _redact(self, value: object) -> dict[str, object]:
+    def _redact(self, value: object, *, history: bool = False) -> dict[str, object]:
         source = value if isinstance(value, Mapping) else {}
+        if history and self._runtime_resolution and self._runtime_resolution.review_captures:
+            source = {**source, **self._runtime_resolution.review_captures(source)}
         public = deepcopy({key: item for key, item in source.items() if key not in _PRIVATE_QUESTION_FIELDS})
         redacted = self._persistence.redact(public)
         result = dict(redacted) if isinstance(redacted, Mapping) else {}

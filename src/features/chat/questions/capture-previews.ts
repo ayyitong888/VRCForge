@@ -10,6 +10,17 @@ export type QuestionCapturePreview = {
   clientTurnId?: string;
 };
 
+function runtimeSessionForCapture(uri: string): string | null {
+  try {
+    const parsed = new URL(uri);
+    if (parsed.protocol !== "vrcforge:" || parsed.hostname !== "scene-capture-preview") return null;
+    const context = parsed.searchParams.get("context") || "";
+    return context.startsWith("runtime:") ? context.slice("runtime:".length) || null : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Re-associate already-persisted capture previews with their owning Question.
  * Question records intentionally keep the runtime task seed private, so the
@@ -21,11 +32,16 @@ export function capturePreviewsForQuestion(
   items: readonly ConversationItem[] = [],
 ): QuestionCapturePreview[] {
   const ownerTurn = String(question.originClientTurnId || "").trim();
-  if (!ownerTurn) return [];
   const questionSession = String(question.sessionId || "").trim();
   if (question.reviewedCaptures) {
-    return question.reviewedCaptures.map(capture => ({ ...capture, sessionId: questionSession }));
+    return question.reviewedCaptures.flatMap(capture => {
+      const uriSession = runtimeSessionForCapture(capture.resourceUri);
+      const sessionId = String(capture.sessionId || questionSession).trim();
+      if (!uriSession || !sessionId || uriSession !== sessionId) return [];
+      return [{ ...capture, sessionId }];
+    });
   }
+  if (!ownerTurn) return [];
   const actions = question.reviewedVisualActionIds ?? question.reviewedActionIds;
   if ((actions && !actions.length) || question.kind === "decision") return [];
   const groups = new Map<string, Map<string, QuestionCapturePreview[]>>();

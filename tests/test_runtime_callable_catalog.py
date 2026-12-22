@@ -24,9 +24,9 @@ def test_runtime_catalog_and_directory_exclude_non_callable_control_endpoints(la
     assert "vrcforge_agent_message" in host.AGENT_GATEWAY._tools
 
 
-def test_runtime_catalog_retains_the_separately_owned_shell_route():
+def test_runtime_catalog_exposes_one_shell_route():
     catalog = host.create_runtime_planner_catalog().read("execution", project_context_active=True)
-    assert {tool.name for tool in catalog.routable_tools if tool.runtime_name == "vrcforge_execute_shell"} == {"shell", "unity_shell"}
+    assert {tool.name for tool in catalog.routable_tools if tool.runtime_name == "vrcforge_execute_shell"} == {"shell"}
 
 
 def test_managed_write_schema_rejects_preview_without_changing_external_contract():

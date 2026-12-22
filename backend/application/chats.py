@@ -19,7 +19,7 @@ from session_handoff_chat_port import ChatPortConflict
 from session_store_integrity import SessionStoreTarget
 
 
-def read_resource_image(request, registry, read_timeline) -> dict[str, Any]:
+def read_resource_image(request, registry, read_timeline, child_turn_sessions) -> dict[str, Any]:
     if registry is None:
         raise HTTPException(status_code=503, detail="Chat image Resources are unavailable.")
     try:
@@ -37,6 +37,7 @@ def read_resource_image(request, registry, read_timeline) -> dict[str, Any]:
             project_path=request.project_path,
             chat=chat,
             runtime_timeline_reader=read_timeline,
+            child_turn_sessions=child_turn_sessions,
         )
     except (ValueError, McpResourceError) as exc:
         raise HTTPException(status_code=404, detail="Chat image Resource is unavailable.") from exc

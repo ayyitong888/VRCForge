@@ -1146,7 +1146,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         task_context = approval["taskContext"]
         self.assertEqual(task_context["taskId"], initial["task"]["taskId"])
         self.assertEqual(task_context["kind"], "shell")
-        self.assertEqual(task_context["tool"], "unity_shell")
+        self.assertEqual(task_context["tool"], "shell")
         self.assertEqual(
             initial["task"]["actions"][0]["actionId"],
             task_context["requestedActionId"],
@@ -2853,7 +2853,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(result["plan"]["completionClaim"]["evidenceActionIds"], [result["steps"][0]["actionId"]])
         self.assertEqual(result["task"]["requirements"], [])
         self.assertEqual(result["steps"][0]["actionId"], canonical_action_id(
-            "shell", "unity_shell", {"command": "Get-ChildItem -LiteralPath Assets", "cwd": str(project)},
+            "shell", "shell", {"command": "Get-ChildItem -LiteralPath Assets", "cwd": str(project)},
         ))
 
     def test_native_negative_final_never_overwrites_live_human_question(self) -> None:
@@ -5521,7 +5521,48 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(planner.call_count, 4, result)
         self.assertEqual(shell.call_count, 3)
         self.assertEqual(result["steps"][1]["outcome"]["status"], "ok", result)
+        self.assertEqual([step["tool"] for step in result["steps"]], ["shell", "shell", "shell"])
         self.assertNotIn("scopeDenied", result["plan"])
+
+    def test_shell_command_correction_keeps_one_identity_across_cwd_change(self) -> None:
+        project = self._unity_project()
+        host = Path(self.temp_dir.name)
+        command = "Get-Content Assets/cwd-correction.txt"
+        target = project / "Assets" / "cwd-correction.txt"
+        target.write_text("fixture", encoding="utf-8")
+        first_action_id = canonical_action_id(
+            "shell", "shell", {"command": command, "cwd": str(host), "yieldMs": 10_000, "timeout": 1800}
+        )
+        plans = [
+            {"planner": "llm", "action": "shell", "shellNeeded": True,
+             "shellCommand": command, "shellParams": {"cwd": str(host)},
+             "continueLoop": True, "nextStep": "call_shell"},
+            {"planner": "llm", "action": "shell", "shellNeeded": True,
+             "shellCommand": command, "shellParams": {"cwd": str(project)},
+             "correctionForActionId": first_action_id,
+             "continueLoop": True, "nextStep": "call_shell"},
+            {"planner": "llm", "reply": "The corrected read succeeded.",
+             "continueLoop": False, "nextStep": "done"},
+        ]
+        failed = {"ok": False, "status": "failed", "exitCode": 1, "stdout": "", "stderr": "missing path",
+                  "processTreeIdle": True, "toolRoutingStarted": True, "mutationStarted": False,
+                  "committed": False, "commitState": "not_started", "safeToRetry": True}
+        succeeded = {"ok": True, "status": "completed", "exitCode": 0, "stdout": "fixture", "stderr": "",
+                     "processTreeIdle": True}
+        with patch.object(self.gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plans) as planner, patch.object(
+            self.gateway.shell, "execute", side_effect=[failed, succeeded],
+        ) as shell:
+            result = self.gateway.turns.run_turn({
+                "message": "Read Assets/cwd-correction.txt", "projectRoot": str(project),
+                "session_id": "shell-cwd-correction-identity",
+            })
+
+        self.assertEqual(planner.call_count, 3, result)
+        self.assertEqual(shell.call_count, 2)
+        self.assertEqual([step["tool"] for step in result["steps"][:2]], ["shell", "shell"])
+        self.assertEqual(result["steps"][0]["actionId"], first_action_id)
+        self.assertEqual(result["steps"][1]["correctionForActionId"], first_action_id)
+        self.assertEqual(result["task"]["actions"][0]["status"], "superseded")
 
     def test_general_shell_defaults_match_with_unity_selected(self) -> None:
         project = self._unity_project()
@@ -5590,7 +5631,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(applied["status"], "done", applied)
         self.assertEqual(target.read_text(encoding="utf-8"), "host file text")
 
-    def test_unity_context_does_not_default_host_shell_into_protected_project(self) -> None:
+    def test_unity_context_defaults_shell_to_the_current_project(self) -> None:
         project = self._unity_project()
         plan = {"planner": "llm", "shellNeeded": True, "shellCommand": "echo fixture",
                 "continueLoop": False, "nextStep": "call_shell"}
@@ -5600,10 +5641,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             self.gateway.turns.run_turn({"message": "Run echo fixture", "projectRoot": str(project),
                                           "session_id": "host-shell-default-location"})
         params = shell.call_args.args[0]
-        self.assertEqual(Path(params["cwd"]), self.gateway.shell.default_workspace_root)
-        self.assertNotEqual(Path(params["cwd"]), project)
-        self.assertEqual(params["yieldMs"], 10_000)
-        self.assertEqual(params["timeout"], 1800)
+        self.assertEqual(Path(params["cwd"]), project)
+        self.assertEqual(shell.call_args.kwargs["bound_project_root"], str(project))
 
     def test_nonretryable_argument_error_can_still_be_corrected(self) -> None:
         project = self._unity_project()

@@ -827,6 +827,7 @@ AGENT_GATEWAY.bind_runtime_subagent_control(
     worker_turn_settled=SUB_AGENT_COLLABORATION.settle_worker_turn,
     parent_delivery_pending=SUB_AGENT_COLLABORATION.parent_delivery_pending,
     recent_resumable_tasks=SUB_AGENT_COLLABORATION.recent_resumable_tasks,
+    child_turn_sessions=SUB_AGENT_COLLABORATION.child_turn_sessions,
 )
 AGENT_GATEWAY.bind_runtime_subagent_adoption(
     lambda task_id: SUB_AGENT_COLLABORATION.get_task(task_id, include_events=False)
@@ -966,6 +967,7 @@ app.include_router(runtime_run_http_routes.session)
 app.include_router(build_resources_router(
     lambda: AGENT_GATEWAY.resources.registry,
     lambda **kwargs: AGENT_GATEWAY.runtime_runs.read_timeline(**kwargs), lambda: ARTIFACTS_DIR,
+    SUB_AGENT_COLLABORATION.child_turn_sessions,
 ))
 app.include_router(runtime_run_http_routes.reads)
 

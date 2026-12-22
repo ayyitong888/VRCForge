@@ -1269,7 +1269,8 @@ export type AgentQuestion = {
   questionId: string;
   originClientTurnId?: string;
   originTurnId?: string;
-  reviewedCaptures?: Array<{ resourceUri: string; clientTurnId: string; label: string }>;
+  reviewedCaptures?: Array<{ resourceUri: string; clientTurnId: string; label: string; sessionId?: string }>;
+  unavailableCaptureIds?: string[];
   reviewedVisualActionIds?: string[];
   reviewedActionIds?: string[];
   blocking?: boolean;

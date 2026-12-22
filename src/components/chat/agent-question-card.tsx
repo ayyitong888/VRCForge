@@ -5,10 +5,10 @@ import type { AgentQuestion, UserActionSummary } from "../../lib/api";
 import { cn, formatCount } from "../../lib/utils";
 import { questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { ChatMarkdown } from "./chat-markdown";
-import { ChatCaptureThumbnail, ChatResourceImageContext } from "../../features/chat/media/chat-resource-image";
-import { ChatImagePreview, type ChatImageSource } from "../../features/chat/media/chat-image-preview";
+import { ChatResourceImageContext } from "../../features/chat/media/chat-resource-image";
 import type { ChatResourceImageScope } from "../../features/chat/media/load-chat-resource-image";
 import type { QuestionCapturePreview } from "../../features/chat/questions/capture-previews";
+import { QuestionCaptureGallery } from "../../features/chat/questions/question-capture-gallery";
 
 export function isManualActionQuestion(question: AgentQuestion): boolean {
   return question.sourceTool === "call_user" && question.kind !== "visual_checkpoint";
@@ -58,7 +58,6 @@ export function AgentQuestionCard({
   const [index, setIndex] = useState(0);
   const [customValues, setCustomValues] = useState<Record<string, string>>({});
   const [busyChoice, setBusyChoice] = useState("");
-  const [capturePreview, setCapturePreview] = useState<(ChatImageSource & { questionId: string }) | null>(null);
   const submittingRef = useRef(false);
   const cardRef = useRef<HTMLElement>(null);
   const [questionErrors, setQuestionErrors] = useState<Record<string, string>>({});
@@ -81,7 +80,6 @@ export function AgentQuestionCard({
   useLayoutEffect(() => {
     onVisibilityChange?.(visible);
   }, [onVisibilityChange, visible]);
-  const activeCapturePreview = capturePreview?.questionId === question?.questionId ? capturePreview : null;
   if (!question || !visible) {
     return null;
   }
@@ -175,21 +173,13 @@ export function AgentQuestionCard({
         {question.question || question.questionId}
       </div> : null}
 
-      {!continuationActive && !continuationSettled && capturePreviews.length ? (
-        <div className="mb-3 flex gap-2 overflow-x-auto" data-question-capture-previews>
-          {capturePreviews.map((capture) => (
-            <div key={capture.resourceUri} className="w-40 shrink-0">
-              <ChatResourceImageContext.Provider value={resourceImageContext ? { ...resourceImageContext,
-                clientTurnId: capture.clientTurnId || resourceImageContext.clientTurnId } : null}>
-                <ChatCaptureThumbnail uri={capture.resourceUri} alt={capture.label} className="h-36" onOpen={(image) => setCapturePreview({ ...image, questionId: question.questionId })} />
-              </ChatResourceImageContext.Provider>
-            </div>
-          ))}
-        </div>
+      {!continuationActive && !continuationSettled && (capturePreviews.length || question.unavailableCaptureIds?.length) ? (
+        <QuestionCaptureGallery key={question.questionId} captures={capturePreviews} context={resourceImageContext}
+          unavailableCaptureIds={question.unavailableCaptureIds} />
       ) : null}
       {!continuationActive && !continuationSettled && isVisualCheckpoint && !capturePreviews.length &&
+        !question.unavailableCaptureIds?.length &&
         Boolean(question.reviewedVisualActionIds?.length) ? <span role="status">{t("chat.imageUnavailable")}</span> : null}
-      {activeCapturePreview ? <ChatImagePreview {...activeCapturePreview} onClose={() => setCapturePreview(null)} /> : null}
 
       {continuationActive || continuationSettled ? (
         <div className="mb-3 flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs" role="status">

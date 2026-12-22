@@ -63,5 +63,18 @@ const comparison = { ...cited, reviewedCaptures: [
 ] };
 assert.deepEqual(capturePreviewsForQuestion(comparison, []), comparison.reviewedCaptures.map(c => ({ ...c, sessionId: current.sessionId })),
   "explicit comparison uses both owning turns without loading their timelines into the question");
+const childUri = uri.replace("session-a", "sub-session-task-1");
+const childReview = { ...current, reviewedCaptures: [
+  { resourceUri: childUri, label: "child front", clientTurnId: "sub_task_1", sessionId: "sub-session-task-1" },
+] };
+assert.deepEqual(capturePreviewsForQuestion(childReview, []), [{
+  resourceUri: childUri, label: "child front", clientTurnId: "sub_task_1", sessionId: "sub-session-task-1",
+}], "reviewed child captures retain their source session and task owner");
+assert.deepEqual(capturePreviewsForQuestion({ ...current, reviewedCaptures: [
+  { ...childReview.reviewedCaptures[0], sessionId: current.sessionId },
+] }, []), [], "capture session must match the runtime session encoded in its URI");
+assert.deepEqual(capturePreviewsForQuestion({ ...current, reviewedCaptures: [
+  { resourceUri: childUri, label: "child front", clientTurnId: "sub_task_1" },
+] }, []), [], "missing source session keeps the parent session and rejects a child URI");
 await fs.rm(temp, { recursive: true, force: true });
 console.log("question capture projection: new/old turn binding, no-image fallback, and cross-session isolation passed");

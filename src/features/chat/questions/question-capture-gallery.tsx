@@ -1,0 +1,41 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { ChatCaptureThumbnail, ChatResourceImageContext } from "../media/chat-resource-image";
+import { ChatImagePreview, type ChatImageSource } from "../media/chat-image-preview";
+import type { ChatResourceImageScope } from "../media/load-chat-resource-image";
+import type { QuestionCapturePreview } from "./capture-previews";
+
+export function QuestionCaptureGallery({ captures, context, unavailableCaptureIds = [], historyQuestionId }: {
+  captures: QuestionCapturePreview[];
+  context?: ChatResourceImageScope | null;
+  unavailableCaptureIds?: string[];
+  historyQuestionId?: string;
+}) {
+  const [preview, setPreview] = useState<ChatImageSource | null>(null);
+  const { t } = useTranslation();
+  const unavailable = [...new Set(unavailableCaptureIds.map(id => id.trim()).filter(Boolean))];
+  if (!captures.length && !unavailable.length) return null;
+  return <>
+    <div className="mb-3" data-question-capture-previews={captures.length ? "" : undefined}
+      data-question-history-captures={historyQuestionId}>
+      {captures.length ? <div className="flex gap-2 overflow-x-auto">
+        {captures.map(capture => (
+        <div key={capture.resourceUri} className="w-40 shrink-0">
+          <ChatResourceImageContext.Provider value={context ? {
+            ...context,
+            sessionId: capture.sessionId,
+            clientTurnId: capture.clientTurnId || context.clientTurnId,
+          } : null}>
+            <ChatCaptureThumbnail uri={capture.resourceUri} alt={capture.label} className="h-36"
+              onOpen={setPreview} />
+          </ChatResourceImageContext.Provider>
+        </div>
+        ))}
+      </div> : null}
+      {unavailable.length ? <p className="mt-1 text-xs text-muted-foreground" role="status" data-question-capture-unavailable>
+        {t("chat.imageUnavailable")}: {unavailable.join(", ")}
+      </p> : null}
+    </div>
+    {preview ? <ChatImagePreview {...preview} onClose={() => setPreview(null)} /> : null}
+  </>;
+}

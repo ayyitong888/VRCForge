@@ -262,13 +262,31 @@ def test_host_read_with_selected_unity_context_executes_outside_project(tmp_path
         "cwd": str(tmp_path),
         "workspace_root": str(current),
         "projectRoot": str(current),
-    })
+    }, bound_project_root=current)
 
     assert result["status"] == "executed"
     assert result["classification"]["readOnly"] is True
     assert result["classification"]["protectionScope"] == "host"
     assert len(processes.spawn_calls) == 1
     assert approvals.requests == []
+
+
+def test_relative_cwd_uses_the_bound_workspace_root(tmp_path: Path) -> None:
+    project = tmp_path / "UnityProjects" / "Avatar"
+    internal = project / "internal test"
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        (project / marker).mkdir(parents=True, exist_ok=True)
+    internal.mkdir()
+    shell, _approvals, _processes, _audits = service(tmp_path)
+
+    result = shell.classify(
+        {"command": "Get-ChildItem", "cwd": "internal test", "workspace_root": str(project)},
+        bound_project_root=project,
+    )
+
+    assert result["risk"] == "low", result
+    assert Path(result["cwd"]) == internal.resolve()
+    assert result["protectionScope"] == "unity_project"
 
 
 @pytest.mark.parametrize("target_in_command", [False, True])

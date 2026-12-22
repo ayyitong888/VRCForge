@@ -328,6 +328,8 @@ class AgentShellService:
         command = str(params.get("command") or "").strip()
         workspace_root = self._resolve_workspace_root(params)
         cwd = self._resolve_cwd(params, workspace_root)
+        if bound_project_root and not unity_project_access:
+            unity_project_access = is_path_within(cwd, Path(bound_project_root).expanduser())
 
         def rejected(denial: ShellDenial) -> dict[str, Any]:
             receipt = denial.receipt(command, cwd)
@@ -1122,7 +1124,7 @@ class AgentShellService:
     def _resolve_cwd(params: dict[str, Any], workspace_root: Path) -> Path:
         raw = str(params.get("cwd") or "").strip()
         if raw:
-            return Path(raw).expanduser().resolve()
+            return (workspace_root / Path(raw).expanduser()).resolve()
         return workspace_root
 
     def _classification(
