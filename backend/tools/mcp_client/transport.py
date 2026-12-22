@@ -38,14 +38,16 @@ class _CallWriter:
 
         await self._stream.send(message)
         request = message.message.root
-        if isinstance(request, JSONRPCRequest) and request.method == "tools/call":
+        if isinstance(request, JSONRPCRequest):
             _call_id.set(request.id)
 
 
 class _Client:
-    def __init__(self, session: ClientSession, writer: _CallWriter):
+    def __init__(self, session: ClientSession, writer: _CallWriter, capabilities):
         self._session = session
         self._writer = writer
+        self.capabilities = frozenset(name for name in ("tools", "resources", "prompts")
+                                      if getattr(capabilities, name) is not None)
 
     async def wait_for_update(self) -> None:
         await self._writer.changed.wait()
@@ -56,6 +58,8 @@ class _Client:
     async def list_tools(self) -> list[dict]:
         from mcp.types import PaginatedRequestParams
 
+        if "tools" not in self.capabilities:
+            return []
         tools = []
         params = None
         while True:
@@ -66,12 +70,23 @@ class _Client:
             params = PaginatedRequestParams(cursor=page.nextCursor)
 
     async def call_tool(self, name: str, arguments: dict) -> dict:
+        async with self._cancellable():
+            result = await self._session.call_tool(name, arguments)
+            return result.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+    async def read_content(self, operation: str, arguments: dict) -> dict:
+        from backend.tools.mcp_client import content
+
+        async with self._cancellable():
+            return await content.request(self._session, operation, arguments)
+
+    @asynccontextmanager
+    async def _cancellable(self):
         from mcp.types import CancelledNotification, CancelledNotificationParams, ClientNotification
 
         token = _call_id.set(None)
         try:
-            result = await self._session.call_tool(name, arguments)
-            return result.model_dump(mode="json", by_alias=True, exclude_none=True)
+            yield
         except asyncio.CancelledError:
             if (request_id := _call_id.get()) is not None:
                 # Best effort only. The peer may already have applied changes.
@@ -86,7 +101,7 @@ class _Client:
 
 
 @asynccontextmanager
-async def connect(config: dict):
+async def connect(config: dict, *, auth=None):
     from mcp import ClientSession
 
     async with AsyncExitStack() as stack:
@@ -115,7 +130,7 @@ async def connect(config: dict):
             from mcp.client.streamable_http import streamable_http_client
 
             http = await stack.enter_async_context(httpx.AsyncClient(
-                headers=config["headers"], trust_env=False, follow_redirects=False,
+                headers=config["headers"], auth=auth, trust_env=False, follow_redirects=False,
                 timeout=httpx.Timeout(30, read=300),
             ))
             read, write, _ = await stack.enter_async_context(streamable_http_client(config["url"], http_client=http))
@@ -131,9 +146,9 @@ async def connect(config: dict):
                 writer.changed.set()
 
         session = await stack.enter_async_context(ClientSession(read, writer, message_handler=on_message))
-        await session.initialize()
+        initialized = await session.initialize()
         token = in_sdk.set(False)
         try:
-            yield _Client(session, writer)
+            yield _Client(session, writer, initialized.capabilities)
         finally:
             in_sdk.reset(token)

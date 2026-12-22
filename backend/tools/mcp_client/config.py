@@ -106,6 +106,16 @@ def apply_change(current: dict[str, dict], request: dict, available: set[str]) -
         raise ValueError("Unknown MCP server.")
     elif action == "remove":
         del servers[name]
+    elif action in ("login", "logout"):
+        if old["type"] != "http":
+            raise ValueError("OAuth requires an HTTP MCP server.")
+        if action == "login":
+            if not old["enabled"]:
+                raise ValueError("Enable the HTTP server before signing in.")
+            if has_authorization(old):
+                raise ValueError("Remove the Authorization header before using browser sign-in.")
+        else:
+            servers[name] = {**old, "enabled": False}
     elif action in ("enable", "disable", "retry"):
         if action == "retry" and not old["enabled"]:
             raise ValueError("Enable this server before reconnecting.")
@@ -118,3 +128,7 @@ def apply_change(current: dict[str, dict], request: dict, available: set[str]) -
     else:
         raise ValueError("Unknown MCP client action.")
     return servers
+
+
+def has_authorization(entry: dict) -> bool:
+    return any(key.strip().lower() == "authorization" for key in entry.get("headers", {}))

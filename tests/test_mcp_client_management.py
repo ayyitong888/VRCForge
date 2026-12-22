@@ -1,6 +1,7 @@
 """Desktop MCP management from app authentication through live server shutdown."""
 import asyncio
 import json
+import os
 
 import httpx
 import pytest
@@ -13,7 +14,7 @@ async def ready(clients, index=0):
     async with asyncio.timeout(20):
         while True:
             row = clients.status()["servers"][index]
-            if row["status"] != "connecting":
+            if row["status"] not in ("connecting", "authorizing"):
                 return row
             await asyncio.sleep(0.02)
 
@@ -89,6 +90,50 @@ def test_saved_http_settings_reconnect_without_leaking_auth_to_new_target(tmp_pa
                 row = changed["servers"][0]
                 assert not row["enabled"] and not row["readOnlyTools"] and not row["headerKeys"]
                 assert not any(path.endswith("/other") for _, path in requests)
+            finally:
+                await clients.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows user credential storage")
+def test_browser_login_requires_a_click_and_logout_removes_access(tmp_path, monkeypatch):
+    from tests.fixtures.mcp_oauth_server import oauth_server
+
+    async def run():
+        async with oauth_server(tmp_path, monkeypatch) as service:
+            path = tmp_path / "connections.json"
+            clients = McpClients(path)
+            await clients.start()
+
+            async def change(action, **settings):
+                return (await clients.change({"action": action, "name": "music", **settings}))["servers"][0]
+
+            try:
+                await change("save", config=service.config)
+                await change("enable")
+                row = await ready(clients)
+                assert row["status"] == "error" and not row["oauthSignedIn"] and not service.opens, row
+                assert (await change("login"))["status"] == "authorizing"
+                row = await ready(clients)
+                assert row["status"] == "connected" and row["oauthSignedIn"], row
+                assert service.token not in json.dumps(row) + path.read_text()
+                assert clients.lookup("mcp__music__echo").planner.write
+                await clients.close()
+                clients = McpClients(path)
+                await clients.start()
+                assert (await ready(clients))["status"] == "connected" and service.opens == 1
+                row = await change("logout")
+                assert row["status"] == "disabled" and not row["oauthSignedIn"] and not clients.planner_tools()
+                await change("enable")
+                assert (await ready(clients))["status"] == "error" and service.opens == 1
+                service.mode = "pause"
+                await change("login")
+                async with asyncio.timeout(5):
+                    while service.opens < 2:
+                        await asyncio.sleep(0.01)
+                assert (await change("disable"))["status"] == "disabled"
+                assert not clients.planner_tools()
             finally:
                 await clients.close()
 

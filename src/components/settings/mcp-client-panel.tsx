@@ -9,7 +9,20 @@ import { Card } from "../ui/card";
 import { Checkbox } from "../ui/checkbox";
 import { McpImportForm, McpServerEditor } from "./mcp-server-editor";
 
-const tones = { disabled: "muted", connecting: "info", connected: "ok", error: "danger" } as const;
+const tones = { disabled: "muted", connecting: "info", authorizing: "info", connected: "ok", error: "danger" } as const;
+
+function canSignIn(server: McpServer) {
+  if (server.type !== "http" || !server.enabled || server.status === "authorizing" || !server.url) return false;
+  if (server.headerKeys.some((key) => key.trim().toLowerCase() === "authorization")) return false;
+  if (server.oauthSignedIn && server.status !== "error") return false;
+  try {
+    const { protocol, hostname } = new URL(server.url);
+    const loopback = hostname === "localhost" || hostname === "[::1]" || /^127(\.\d+){3}$/.test(hostname);
+    return protocol === "https:" || (protocol === "http:" && loopback);
+  } catch {
+    return false;
+  }
+}
 
 function ToolList({ server, busy, onSubmit }: {
   server: McpServer;
@@ -84,7 +97,7 @@ export function McpClientPanel({ endpoint, runtimeConnected }: { endpoint: strin
   }, [request, runtimeConnected]);
 
   useEffect(() => {
-    if (!runtimeConnected || busy || error || !servers?.some((server) => server.status === "connecting")) return;
+    if (!runtimeConnected || busy || error || !servers?.some((server) => server.status === "connecting" || server.status === "authorizing")) return;
     const timer = window.setTimeout(() => void request(undefined, true), 1000);
     return () => window.clearTimeout(timer);
   }, [runtimeConnected, busy, error, servers, request]);
@@ -120,7 +133,9 @@ export function McpClientPanel({ endpoint, runtimeConnected }: { endpoint: strin
             {!servers && busy && <p role="status" className="text-sm">{t("common.loading")}</p>}
             {servers?.length === 0 && <p className="border-t border-border pt-4 text-sm">{t("mcp.empty")}</p>}
             {servers?.map((server) => {
-              const { name, type, enabled, status } = server;
+              const { name, type, enabled, status, capabilities, oauthSignedIn } = server;
+              const login = canSignIn(server);
+              const logout = type === "http" && oauthSignedIn && status !== "authorizing";
               const Icon = type === "stdio" ? Terminal : Globe;
               return (
                 <section key={name} aria-label={name} className="border-t border-border py-4 last:pb-0">
@@ -137,7 +152,7 @@ export function McpClientPanel({ endpoint, runtimeConnected }: { endpoint: strin
                       )}
                       <Button size="sm" variant={enabled ? "outline" : "secondary"} disabled={busy}
                         onClick={() => void request({ action: enabled ? "disable" : "enable", name })}>
-                        {t(enabled ? "mcp.disable" : "mcp.enable")}
+                        {t(status === "authorizing" ? "mcp.cancelLogin" : enabled ? "mcp.disable" : "mcp.enable")}
                       </Button>
                       <Button size="sm" variant="ghost" disabled={busy} onClick={() => open(server)}>{t("mcp.edit")}</Button>
                       <Button size="sm" variant="ghost" disabled={busy} className="text-destructive" onClick={() => setRemove(name)}>{t("mcp.remove")}</Button>
@@ -147,6 +162,25 @@ export function McpClientPanel({ endpoint, runtimeConnected }: { endpoint: strin
                     {type === "stdio" ? [server.command, ...(server.args ?? [])].join(" ") : server.url}
                   </p>
                   {server.error && <p className="mt-2 text-sm text-destructive">{server.error}</p>}
+                  {(login || logout) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {login && (
+                        <Button size="sm" variant="outline" disabled={busy} onClick={() => void request({ action: "login", name })}>
+                          {t(oauthSignedIn ? "mcp.loginAgain" : "mcp.login")}
+                        </Button>
+                      )}
+                      {logout && (
+                        <>
+                          <Button size="sm" variant="outline" disabled={busy} onClick={() => void request({ action: "logout", name })}>
+                            {t("mcp.logout")}
+                          </Button>
+                          <span className="text-xs text-muted-foreground">{t("mcp.logoutHint")}</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {capabilities?.includes("resources") && <p className="mt-2 text-xs text-muted-foreground">{t("mcp.resources")}</p>}
+                  {capabilities?.includes("prompts") && <p className="mt-2 text-xs text-muted-foreground">{t("mcp.prompts")}</p>}
                   {(status === "connected" || server.readOnlyTools.length > 0) && (
                     <ToolList key={JSON.stringify(server.readOnlyTools)} server={server} busy={busy} onSubmit={request} />
                   )}

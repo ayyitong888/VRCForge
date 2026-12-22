@@ -28,6 +28,12 @@ pub(crate) enum McpClientAction {
     Disable {
         name: String,
     },
+    Login {
+        name: String,
+    },
+    Logout {
+        name: String,
+    },
     Retry {
         name: String,
     },
@@ -56,6 +62,8 @@ fn public_status(mut response: Value) -> Value {
                         | "enabled"
                         | "status"
                         | "error"
+                        | "oauthSignedIn"
+                        | "capabilities"
                         | "tools"
                         | "readOnlyTools"
                         | "command"
@@ -123,6 +131,27 @@ mod tests {
             let request: McpClientAction = serde_json::from_value(action.clone()).unwrap();
             assert_eq!(json!(request), action);
         }
+    }
+
+    #[test]
+    fn browser_login_only_exchanges_server_name_and_public_status() {
+        for action in ["login", "logout"] {
+            let request: McpClientAction = serde_json::from_value(json!({
+                "action":action, "name":"docs", "token":"fixture", "url":"https://example.org"
+            }))
+            .unwrap();
+            assert_eq!(json!(request), json!({"action": action, "name": "docs"}));
+        }
+        let status = public_status(json!({"ok":true,"servers":[{
+            "status":"authorizing","oauthSignedIn":false,"capabilities":["resources","prompts"],
+            "accessToken":"fixture","refreshToken":"fixture","authorizationUrl":"https://example.org"
+        }]}));
+        assert_eq!(
+            status["servers"][0],
+            json!({
+                "status":"authorizing","oauthSignedIn":false,"capabilities":["resources","prompts"]
+            })
+        );
     }
 
     #[test]

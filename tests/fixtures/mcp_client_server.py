@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 
 from mcp import types
 from mcp.server.lowlevel import Server
+from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.stdio import stdio_server
 
 
@@ -46,6 +47,8 @@ def make_server(directory: Path) -> Server:
                 (directory / f"cancelled{suffix}").touch()
                 raise
         text = arguments["text"]
+        if text == "text only":
+            return [types.TextContent(type="text", text="The title is Moonlight")]
         if text == "switch catalog":
             wait_name = "wait_updated"
             await server.request_context.session.send_tool_list_changed()
@@ -57,6 +60,39 @@ def make_server(directory: Path) -> Server:
             structuredContent={"echo": text},
             _meta={"fixture": True},
         )
+
+    return server
+
+
+def content_server() -> Server:
+    """A legitimate service with no tools/call or tools/list implementation."""
+    server = Server("library")
+
+    @server.list_resources()
+    async def list_resources():
+        return [types.Resource(name="Verse", uri="score://music/verse")]
+
+    @server.list_resource_templates()
+    async def list_templates():
+        return [types.ResourceTemplate(name="Part", uriTemplate="score://music/{part}")]
+
+    @server.read_resource()
+    async def read_resource(uri):
+        if str(uri) != "score://music/verse":
+            raise ValueError("Unknown part")
+        return [ReadResourceContents("Verse in F minor", "text/plain")]
+
+    @server.list_prompts()
+    async def list_prompts():
+        return [types.Prompt(name="arrange", arguments=[types.PromptArgument(name="part", required=True)])]
+
+    @server.get_prompt()
+    async def get_prompt(name, arguments):
+        if name != "arrange":
+            raise ValueError("Unknown template")
+        text = f"Arrange {arguments['part']} for piano"
+        return types.GetPromptResult(messages=[types.PromptMessage(
+            role="user", content=types.TextContent(type="text", text=text))])
 
     return server
 
@@ -73,7 +109,7 @@ async def run_stdio(directory: Path):
     if "MCP_FIXTURE_HOST_SECRET" in os.environ or os.environ.get("FIXTURE_VALUE") != "fixture-only":
         raise RuntimeError("Unexpected child environment")
     print(os.environ["FIXTURE_VALUE"], file=sys.stderr, flush=True)
-    server = make_server(directory)
+    server = content_server() if os.environ.get("FIXTURE_CONTENT_ONLY") else make_server(directory)
     async with stdio_server() as (read, write):
         await server.run(read, write, server.create_initialization_options())
     (directory / "closed").touch()

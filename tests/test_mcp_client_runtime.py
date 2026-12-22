@@ -76,16 +76,54 @@ def load_and_call(text="actual reply"):
             call("echo", ECHO, {"text": text})]
 
 
-def test_general_turn_uses_selected_tool_and_delivers_content_to_model(tmp_path):
+def test_agent_can_read_resources_and_get_prompt_data_from_a_server_without_tools(tmp_path):
     async def exercise():
-        gateway, model = runtime(tmp_path, [*load_and_call(), finish])
+        config = stdio_config(tmp_path)
+        config["env"]["FIXTURE_CONTENT_ONLY"] = "yes"
+        reads = {
+            "list_resources": ({}, "score://music/verse"),
+            "list_resource_templates": ({}, "score://music/{part}"),
+            "read_resource": ({"uri": "score://music/verse"}, "Verse in F minor"),
+            "list_prompts": ({}, "arrange"),
+            "get_prompt": ({"name": "arrange", "arguments": {"part": "verse"}}, "Arrange verse for piano"),
+        }
+        names = {op: "mcp__data__music__" + op for op in reads}
+        gateway, model = runtime(tmp_path, [
+            call("load", "load_internal_tool_block", {"block": "mcp/servers", "tools": list(names.values())}),
+            *(call(op, names[op], args) for op, (args, _) in reads.items()), finish,
+        ])
+        await enable(gateway, config)
+        try:
+            server = gateway.mcp_clients.status()["servers"][0]
+            assert set(server["capabilities"]) == {"resources", "prompts"} and not server["tools"]
+            result = await asyncio.to_thread(run, gateway, tmp_path, projectRoot="", maxAgenticTurns=len(reads) + 2,
+                                             message="Read the verse and show the arrange template for it.")
+            messages = model.requests[-1]["messages"]
+            receipts = {m["tool_call_id"]: m["content"] for m in messages if m.get("role") == "tool"}
+            for op, (_, text) in reads.items():
+                assert text in receipts.get(op, ""), (op, receipts.get(op), result.get("plan"))
+            assert not any("Arrange verse for piano" in str(m["content"]) for m in messages
+                           if m["role"] in ("system", "user", "developer"))
+            assert not gateway._approvals
+        finally:
+            await gateway.mcp_clients.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("query, expected", [("actual reply", "structuredContent"), ("text only", "The title is Moonlight")])
+def test_general_turn_uses_selected_tool_and_delivers_content_to_model(tmp_path, query, expected):
+    async def exercise():
+        gateway, model = runtime(tmp_path, [*load_and_call(query), finish])
         await enable(gateway, stdio_config(tmp_path))
         try:
             await gateway.mcp_clients.change({"action": "trust", "name": "music", "readOnlyTools": ["echo"]})
             result = await asyncio.to_thread(run, gateway, tmp_path, projectRoot="", message="Echo the supplied text")
             assert len(model.requests) == 3, result.get("plan")
             returned = [m for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "echo"]
-            assert returned and "structuredContent" in returned[0]["content"] and "actual reply" in returned[0]["content"], returned
+            assert returned and expected in returned[0]["content"], returned
+            if query == "actual reply":
+                assert "actual reply" in returned[0]["content"]
             assert not gateway._approvals
             assert not any(t["name"].startswith("mcp__") for t in gateway.build_external_mcp_tools("execution", ["*"]))
             with pytest.raises(AgentGatewayError):

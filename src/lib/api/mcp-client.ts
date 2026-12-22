@@ -4,8 +4,10 @@ export type McpServer = {
   name: string;
   type: "stdio" | "http";
   enabled: boolean;
-  status: "disabled" | "connecting" | "connected" | "error";
+  status: "disabled" | "connecting" | "authorizing" | "connected" | "error";
   error?: string;
+  oauthSignedIn?: boolean;
+  capabilities?: string[];
   tools: { name: string; description: string }[];
   readOnlyTools: string[];
   command?: string;
@@ -24,7 +26,7 @@ export type McpAction =
   | { action: "save"; name: string; config: Config }
   | { action: "trust"; name: string; readOnlyTools: string[] }
   | { action: "import"; mcpServers: Record<string, unknown> }
-  | { action: "enable" | "disable" | "retry" | "remove"; name: string };
+  | { action: "enable" | "disable" | "login" | "logout" | "retry" | "remove"; name: string };
 
 type McpResponse = { ok: true; servers: McpServer[] };
 

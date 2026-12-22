@@ -161,11 +161,57 @@ try {
   await selectAppOption(page.getByRole("combobox"), "http");
   await field("Server URL").waitFor();
   await button("Cancel").click();
-  for (const [locale, client] of [["zh-CN", "客户端"], ["zh-TW", "用戶端"], ["ja-JP", "クライアント"], ["en-US", "Client"]]) {
+  const http = { ...remote, headerKeys: [], enabled: true, status: "error" };
+  servers = [
+    http, connected,
+    { ...http, name: "off", enabled: false, status: "disabled" },
+    { ...http, name: "custom", headerKeys: ["aUtHoRiZaTiOn"] },
+    { ...http, name: "insecure", url: "http://127.0.0.1.example.org/mcp" },
+    { ...http, name: "ipv4", url: "http://127.0.0.1:9001/mcp" },
+    { ...http, name: "ipv6", url: "http://[::1]:9002/mcp" },
+    { ...http, name: "hostname", url: "http://localhost:9003/mcp" },
+  ];
+  const login = (name) => button("Sign in with browser", row(name));
+  await button("Refresh").click();
+  await login("remote").waitFor();
+  for (const name of ["ipv4", "ipv6", "hostname"]) assert.ok(await login(name).isVisible(), name);
+  for (const name of ["local", "off", "custom", "insecure"]) assert.equal(await login(name).count(), 0, name);
+  const authorizing = { ...http, status: "authorizing" };
+  servers = [authorizing];
+  await login("remote").click();
+  await page.getByText("Waiting for browser sign-in").waitFor();
+  assert.deepEqual(last(), { action: "login", name: "remote" });
+  assert.equal(await login("remote").count(), 0);
+  servers = [{ ...http, enabled: false, status: "disabled" }];
+  await button("Cancel sign-in and disable").click();
+  await button("Enable").waitFor();
+  assert.deepEqual(last(), { action: "disable", name: "remote" });
+  servers = [{ ...http, oauthSignedIn: true, error: "Session expired" }];
+  await button("Enable").click();
+  await page.getByText("Session expired").waitFor();
+  assert.ok(await button("Sign out").isEnabled());
+  servers = [authorizing];
+  await button("Sign in again with browser").click();
+  await page.getByText("Waiting for browser sign-in").waitFor();
+  assert.deepEqual(last(), { action: "login", name: "remote" });
+  servers = [{ ...http, status: "connected", oauthSignedIn: true, capabilities: ["resources", "prompts"] }];
+  await page.getByText("The agent can read resources from this server.").waitFor();
+  assert.equal(last(), "GET");
+  assert.ok(await page.getByText("The agent can retrieve prompt templates from this server.").isVisible());
+  assert.ok(await page.getByText("Tools (0)").isVisible());
+  assert.equal(await login("remote").count(), 0);
+  for (const [locale, client, logout] of [["zh-CN", "客户端", "退出登录"], ["zh-TW", "用戶端", "登出"], ["ja-JP", "クライアント", "ログアウト"], ["en-US", "Client", "Sign out"]]) {
     await page.evaluate((locale) => window.setLocale(locale), locale);
     await tab(client).waitFor();
+    await button(logout).waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), locale);
   }
+  servers = [{ ...http, enabled: false, status: "disabled", oauthSignedIn: false }];
+  await button("Sign out").click();
+  await button("Enable").waitFor();
+  assert.deepEqual(last(), { action: "logout", name: "remote" });
+  assert.equal(await button("Sign out").count(), 0);
+  assert.equal(await page.getByText("The agent can read resources from this server.").count(), 0);
   await tab("Server").click();
   await page.evaluate(() => {
     window.calls = [];
@@ -186,7 +232,7 @@ try {
   ]);
   assert.equal(requests.length, count);
   assert.deepEqual(errors, []);
-  console.log("PASS MCP client: authenticated HTTP, typed IPC, editing, secrets, import, lifecycle, polling, tool trust, locales and narrow layout.");
+  console.log("PASS MCP client: authenticated HTTP, typed IPC, editing, secrets, import, lifecycle, polling, tool trust, browser login, capabilities, locales and narrow layout.");
 } finally {
   await browser.close();
 }

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.common.atomic_io import atomic_write_json
-from backend.tools.mcp_client import config, transport
+from backend.tools.mcp_client import config, content, oauth, transport
 from backend.tools.mcp_client.tools import RemoteTool, project_tools
 
 
@@ -90,6 +90,10 @@ class McpClients:
         connection.calls.add(task)
         try:
             async with asyncio.timeout(300):
+                if tool.content_read:
+                    data = await connection.client.read_content(tool.original, arguments)
+                    return {"status": "ok", "mcpResult": data,
+                            "summary": f"{tool.server} / {tool.original} returned untrusted reference material."}
                 result = await connection.client.call_tool(tool.original, arguments)
         except Exception as exc:
             return _interrupted(tool, _failure(exc))
@@ -97,14 +101,17 @@ class McpClients:
             connection.calls.discard(task)
         # Tool data stays nested. A remote status, approvalId or nextAction
         # cannot become a control field in the local execution receipt.
-        content = {key: result[key] for key in ("content", "structuredContent", "isError") if key in result}
+        # The generic evidence reader reserves "content" for opaque bodies.
+        # MCP returns typed blocks here, often the only text in the response.
+        payload = {key: result[key] for key in ("structuredContent", "isError") if key in result}
+        payload["blocks"] = [content.model_part(part) for part in result.get("content", [])]
         if result.get("isError"):
             message = next((item["text"] for item in result.get("content", []) if item.get("type") == "text"), "")
-            return {**_interrupted(tool, message or "The MCP tool returned an error."), "mcpResult": content}
+            return {**_interrupted(tool, message or "The MCP tool returned an error."), "mcpResult": payload}
         return {
             "status": "done" if tool.planner.write else "ok",
             "summary": f"{tool.server} / {tool.original} returned successfully.",
-            "mcpResult": content, "rollbackAvailable": False,
+            "mcpResult": payload, "rollbackAvailable": False,
             # Only the tools/call response was observed. Never attest persistence
             # or a target change on behalf of a third-party service.
             "readback": {"scope": "mcp_response", "server": tool.server, "tool": tool.original,
@@ -123,19 +130,35 @@ class McpClients:
             if entry["enabled"]:
                 self._start(name, entry)
 
-    def _start(self, name: str, entry: dict) -> None:
-        connection = self._connections[name] = Connection()
+    def _oauth_store(self, name: str, entry: dict) -> oauth.OAuthStore:
+        return oauth.OAuthStore(self._path, name, entry["url"], self._write_guard)
+
+    def _start(self, name: str, entry: dict, *, login: bool = False) -> None:
+        connection = self._connections[name] = Connection(status="authorizing" if login else "connecting")
         connection.task = asyncio.create_task(self._serve(name, connection, entry))
 
     async def _serve(self, name: str, connection: Connection, entry: dict) -> None:
         try:
-            async with asyncio.timeout(30) as setup:
+            interactive = connection.status == "authorizing"
+            authorization = nullcontext()
+            if entry["type"] == "http" and not config.has_authorization(entry):
+                store = self._oauth_store(name, entry)
+                if interactive or store.has_tokens():
+                    authorization = oauth.authorization(store, interactive=interactive)
+            # Manual sign-in owns its callback deadline. Regular startup and
+            # refreshes must never wait for a browser or open one on their own.
+            async with asyncio.timeout(210 if interactive else 30) as setup, authorization as auth:
                 # The SDK's async context must enter and exit in this same task.
-                async with transport.connect(entry) as client:
+                async with transport.connect(entry, auth=auth) as client:
                     connection.client = client
                     while True:
                         tools = await client.list_tools()
-                        connection.bindings = project_tools(name, secrets.token_hex(12), tools)
+                        generation = secrets.token_hex(12)
+                        reads = content.definitions(client.capabilities)
+                        connection.bindings = {
+                            **project_tools(name, generation, tools),
+                            **project_tools(name, generation, reads, content_read=True),
+                        }
                         connection.tools = {tool["name"]: tool for tool in tools}
                         setup.reschedule(None)
                         connection.status = "connected"
@@ -183,11 +206,17 @@ class McpClients:
             row.update(
                 name=name, envKeys=list(entry.get("env", {})), headerKeys=list(entry.get("headers", {})),
                 status=connection.status if connection else "disabled",
+                capabilities=sorted(connection.client.capabilities) if connection and connection.client else [],
                 tools=[{"name": t["name"], "description": t.get("description") or ""}
                        for t in connection.tools.values()] if connection else [],
             )
             if connection and connection.error:
                 row["error"] = connection.error
+            if entry["type"] == "http" and not config.has_authorization(entry):
+                try:
+                    row["oauthSignedIn"] = self._oauth_store(name, entry).has_tokens()
+                except (OSError, ValueError):
+                    row["error"] = "Could not read saved MCP sign-in credentials."
             servers.append(row)
         return {"ok": True, "servers": servers}
 
@@ -205,12 +234,19 @@ class McpClients:
                     atomic_write_json(self._path, updated)
             old = self._servers
             self._servers = updated
-            if request["action"] != "import":
+            action = request["action"]
+            if action != "import":
                 entry = updated.get(name)
-                if request["action"] == "retry" or _connection_settings(entry) != _connection_settings(old.get(name)):
+                previous = old.get(name, {})
+                if action in ("retry", "login", "logout") or _connection_settings(entry) != _connection_settings(previous):
                     await self._stop(name)
+                    if previous.get("type") == "http" and (
+                        action == "logout" or not entry or entry.get("url") != previous["url"]
+                        or (config.has_authorization(entry) and not config.has_authorization(previous))
+                    ):
+                        self._oauth_store(name, previous).clear()
                     if entry and entry["enabled"]:
-                        self._start(name, entry)
+                        self._start(name, entry, login=action == "login")
                 else:
                     self._publish()
             return self.status()
