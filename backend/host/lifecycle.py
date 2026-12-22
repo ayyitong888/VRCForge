@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from backend.sessions.runs import AgentRuntimeRunLedger
     from backend.skills.packages import SkillPackages
     from backend.tasks.goals import AgentGoalService
+    from backend.tools.mcp_client.manager import McpClients
     from backend.transport.ws import DashboardEventBus
     from backend_owner_lease import BackendOwnerLease
     from background_goal_delivery import BackgroundGoalDeliveryCoordinator
@@ -66,6 +67,7 @@ class DashboardLifecycle:
     reconcile_trace_policy: Callable[[], bool]
     emit_safety_posture: Callable[[str], Awaitable[None]]
     initialize_mcp_mount: Callable[[], Awaitable[None]]
+    mcp_clients: McpClients
     clear_mcp_mount: Callable[[], None]
     monitor_status: Callable[[], Awaitable[None]]
 
@@ -198,6 +200,7 @@ async def on_startup() -> None:
     runtime.start_continuations()
     if BACKEND_OWNER_LEASE.owned:
         runtime.start_cross_session()
+    await runtime.mcp_clients.start()
     # Recovery belongs to startup; ordinary status reads must not replay the
     # complete ledger or mutate interrupted-run state on every refresh.
     if BACKEND_OWNER_LEASE.owned:
@@ -298,6 +301,7 @@ async def on_shutdown() -> None:
         await asyncio.shield(STARTUP_DEFERRED_MAINTENANCE_TASK)
     STARTUP_DEFERRED_MAINTENANCE_TASK = None
     await asyncio.to_thread(runtime.checkpoint_recovery.stop_archive_maintenance)
+    await runtime.mcp_clients.close()
 
     try:
         await runtime.telegram.stop()

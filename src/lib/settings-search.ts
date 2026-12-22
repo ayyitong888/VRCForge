@@ -19,6 +19,7 @@ export const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
 };
 
 export const SETTINGS_SEARCH_CONTEXT_LABELS: Record<string, string> = {
+  "mcp-client": "mcp.client", connectors: "mcp.server",
   account: "chatgptOAuth.title", api: "provider.apiProvider", vision: "settings.visionProfile", telegram: "connector.telegramRemoteAccess",
 };
 
@@ -63,6 +64,9 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     ["settings.checkpointArchiveListTitle"], ["settings.checkpointArchiveCleanSelected"], ["settings.checkpointArchiveNewDirectory", "settings.checkpointArchiveNewDirectoryHint"],
   ]),
   ...group("storage", "data-root", [["settings.dataRootTitle", "settings.dataRootDesc"]]),
+  ...group("connectors", "mcp-client", [
+    ["mcp.title", "mcp.hint"], ["mcp.add", "mcp.transport"], ["mcp.import", "mcp.importHint"],
+  ]),
   ...group("connectors", "connectors", [
     ["connector.title", "connector.configStatusHint"], ["connector.gateway", "connector.permissionModeHint"],
     ["connector.chooseHost"], ["connector.genericPathLabel", "connector.genericPathPlaceholder"], ["connector.agentSetupTitle", "connector.agentSetupHint"],

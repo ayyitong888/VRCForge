@@ -1,0 +1,40 @@
+import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
+
+export type McpServer = {
+  name: string;
+  type: "stdio" | "http";
+  enabled: boolean;
+  status: "disabled" | "connecting" | "connected" | "error";
+  error?: string;
+  tools: { name: string; description: string }[];
+  readOnlyTools: string[];
+  command?: string;
+  args?: string[];
+  url?: string;
+  envKeys: string[];
+  headerKeys: string[];
+};
+
+type Config = (
+  | { type: "stdio"; command: string; args: string[]; env?: Record<string, string> }
+  | { type: "http"; url: string; headers?: Record<string, string> }
+);
+
+export type McpAction =
+  | { action: "save"; name: string; config: Config }
+  | { action: "trust"; name: string; readOnlyTools: string[] }
+  | { action: "import"; mcpServers: Record<string, unknown> }
+  | { action: "enable" | "disable" | "retry" | "remove"; name: string };
+
+type McpResponse = { ok: true; servers: McpServer[] };
+
+export function requestMcpServers(endpoint: string, action?: McpAction, signal?: AbortSignal): Promise<McpResponse> {
+  if (hasTauriInternals()) {
+    return action
+      ? invokeTauriWithAbort("update_mcp_client", { request: action }, signal)
+      : invokeTauriWithAbort("fetch_mcp_client", {}, signal);
+  }
+  return requestJson(`${endpoint}/api/app/mcp-client`, action ? {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(action), signal,
+  } : { signal });
+}

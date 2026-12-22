@@ -11,6 +11,7 @@ import { BackgroundGoalSettings } from "./background-goal-settings";
 import { CheckpointStoragePanel } from "./checkpoint-storage-panel";
 import { DeveloperOptionsControl } from "./developer-options-control";
 import { DiagnosticsSettingsPanel } from "./diagnostics-settings-panel";
+import { McpSettingsSection } from "./mcp-settings-section";
 import { ExternalAgentConnectorsPanel } from "./external-agent-connectors-panel";
 import { MemoryReviewSettings } from "./memory-review-settings";
 import { DataRootSettingsPanel } from "./data-root-settings-panel";
@@ -232,27 +233,29 @@ export function SettingsWorkspace({
         ) : null}
 
         {visibleSection === "connectors" ? (
-          <section className="grid gap-6 pb-6" data-settings-panel="connectors">
-            <ExternalAgentConnectorsPanel
-              status={connectors.connectorStatus}
-              loading={connectors.loadingConnectors}
-              runtimeConnected={runtimeConnected}
-              message={connectors.connectorMessage}
-              selectedProjectPath={selectedProjectPath}
-              onRefresh={connectors.onLoadConnectors}
-              onToggleGateway={(enabled) => connectors.onUpdateGatewaySettings({ enabled })}
-              onRevoke={() => connectors.onUpdateGatewaySettings({ revokeToken: true })}
-              onInstall={(client) => connectors.onRunConnectorAction(client, "install")}
-              onUninstall={(client) => connectors.onRunConnectorAction(client, "uninstall")}
-              onCopy={connectors.onCopyConnectorText}
-            />
-            <Card as="details" className="p-3" data-settings-panel="telegram">
-              <summary className="cursor-pointer text-sm font-semibold">{t("connector.telegramRemoteAccess")}</summary>
-              <div className="mt-4">
-                <TelegramSettingsPanel endpoint={endpoint} selectedProjectPath={selectedProjectPath} />
-              </div>
-            </Card>
-          </section>
+          <McpSettingsSection endpoint={endpoint} runtimeConnected={runtimeConnected} searchSelection={searchSelection}>
+            <section className="grid gap-6" data-settings-panel="connectors">
+              <ExternalAgentConnectorsPanel
+                status={connectors.connectorStatus}
+                loading={connectors.loadingConnectors}
+                runtimeConnected={runtimeConnected}
+                message={connectors.connectorMessage}
+                selectedProjectPath={selectedProjectPath}
+                onRefresh={connectors.onLoadConnectors}
+                onToggleGateway={(enabled) => connectors.onUpdateGatewaySettings({ enabled })}
+                onRevoke={() => connectors.onUpdateGatewaySettings({ revokeToken: true })}
+                onInstall={(client) => connectors.onRunConnectorAction(client, "install")}
+                onUninstall={(client) => connectors.onRunConnectorAction(client, "uninstall")}
+                onCopy={connectors.onCopyConnectorText}
+              />
+              <Card as="details" className="p-3" data-settings-panel="telegram">
+                <summary className="cursor-pointer text-sm font-semibold">{t("connector.telegramRemoteAccess")}</summary>
+                <div className="mt-4">
+                  <TelegramSettingsPanel endpoint={endpoint} selectedProjectPath={selectedProjectPath} />
+                </div>
+              </Card>
+            </section>
+          </McpSettingsSection>
         ) : null}
 
         {visibleSection === "instructions" ? <InstructionsSettingsSection {...instructions} /> : null}

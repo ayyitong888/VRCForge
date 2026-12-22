@@ -1158,6 +1158,22 @@
       },
       {
         "kind": "APIRoute",
+        "name": "mcp_client_status",
+        "path": "/api/app/mcp-client",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "configure_mcp_client",
+        "path": "/api/app/mcp-client",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "app_list_skill_packages",
         "path": "/api/app/skill-packages",
         "methods": [
@@ -6666,6 +6682,66 @@
             "422": {
               "description": "Validation Error",
               "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}
+            }
+          }
+        }
+      },
+      "/api/app/mcp-client": {
+        "get": {
+          "summary": "Mcp Client Status",
+          "operationId": "mcp_client_status_api_app_mcp_client_get",
+          "responses": {
+            "200": {
+              "description": "Successful Response",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "type": "object",
+                    "title": "Response Mcp Client Status Api App Mcp Client Get"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "post": {
+          "summary": "Configure Mcp Client",
+          "operationId": "configure_mcp_client_api_app_mcp_client_post",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Request"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "description": "Successful Response",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "type": "object",
+                    "title": "Response Configure Mcp Client Api App Mcp Client Post"
+                  }
+                }
+              }
+            },
+            "422": {
+              "description": "Validation Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              }
             }
           }
         }

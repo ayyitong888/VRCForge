@@ -136,7 +136,13 @@ try {
  await application.getByRole('button',{name:'About & Support',exact:true}).click();
  assert.equal(await page.locator('[data-settings-panel="diagnostics"]').count(),1);
  assert.equal(await page.locator('[data-settings-panel="developer-toggle"]').count(),1);
- await agent.getByRole('button',{name:'Connectors',exact:true}).click();
+ await agent.getByRole('button',{name:'MCP',exact:true}).click();
+ assert.equal(await page.getByRole('tab',{name:'Server',exact:true}).getAttribute('aria-selected'),'true');
+ assert.ok(await page.locator('[data-onboarding-external="gateway"]').isVisible());
+ await page.getByRole('tab',{name:'Client',exact:true}).click();
+ assert.ok(await page.getByRole('heading',{name:'MCP servers',exact:true}).isVisible());
+ await page.getByRole('tab',{name:'Client',exact:true}).press('ArrowLeft');
+ assert.ok(await page.locator('[data-onboarding-external="gateway"]').isVisible());
  const targetAgent=page.getByRole('combobox',{name:'Target Agent'});
  const install=page.getByRole('button',{name:'Install MCP config',exact:true});
  const targetBox=await targetAgent.boundingBox();

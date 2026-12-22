@@ -10,6 +10,8 @@ from backend.application.turn_completion import TurnCompletion
 from backend.application.compaction import ManualCompaction
 from backend.application.tool_blocks import InternalToolBlocks
 from backend.application.mcp_selection import McpSelection
+from backend.tools.mcp_client.manager import McpClients
+from backend.transport.http.mcp_client import build_mcp_client_router
 from backend.transport.http import turns as turn_routes, mcp_selection as selection_routes
 from profiled_tool_registry import ProfiledToolRegistry
 from backend.host import cli as host_cli, settings as host_settings
@@ -1268,6 +1270,8 @@ CONNECTOR_MANAGEMENT = ExternalAgentConnections(
     audit=AGENT_GATEWAY.audit, logs=DASHBOARD_LOGS,
 )
 app.include_router(build_app_connectors_router(CONNECTOR_MANAGEMENT))
+MCP_CLIENTS = McpClients(runtime_paths.CONFIG_DIR / "mcp-client.json", AGENT_GATEWAY.local_state_write_guard)
+app.include_router(build_mcp_client_router(MCP_CLIENTS))
 
 
 app.include_router(build_package_list_router(SKILL_PACKAGES))
@@ -2540,6 +2544,7 @@ host_lifecycle.runtime = host_lifecycle.DashboardLifecycle(
     reconcile_trace_policy=DIAGNOSTIC_SETTINGS.reconcile_diagnostic_trace_policy,
     emit_safety_posture=DIAGNOSTIC_SETTINGS.emit_safety_posture_snapshot,
     initialize_mcp_mount=initialize_agent_mcp_mount,
+    mcp_clients=MCP_CLIENTS,
     clear_mcp_mount=partial(AGENT_MCP_MOUNT.publish, None),
     monitor_status=partial(
         workspace_readiness.status_monitor_loop,

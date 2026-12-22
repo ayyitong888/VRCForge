@@ -34,6 +34,7 @@ mod chatgpt_oauth;
 mod commands;
 mod event_bridge;
 mod focused_webview_edit;
+mod mcp_client;
 mod renderer_recovery;
 #[cfg(windows)]
 mod restart_manager_windows;
@@ -54,6 +55,7 @@ use chatgpt_oauth::{
 };
 use commands::*;
 use event_bridge::*;
+use mcp_client::{fetch_mcp_client, update_mcp_client};
 #[cfg(windows)]
 use restart_manager_windows::*;
 use sanitize::*;
@@ -341,6 +343,8 @@ fn main() {
             fetch_doctor,
             fix_doctor_check,
             fetch_external_agent_connectors,
+            fetch_mcp_client,
+            update_mcp_client,
             fetch_checkpoint_archive_usage,
             fetch_optimization_proof,
             fetch_optimization_proofs,
