@@ -1372,6 +1372,8 @@ export type DoctorSummary = {
   unknownCount: number;
 };
 
+export type DoctorUnityReadiness = Pick<ScopedUnityReadiness, "projectPath" | "components"> & { requestId?: string };
+
 export type DoctorReport = {
   ok: boolean;
   schema: "vrcforge.doctor.v1" | string;
@@ -1383,6 +1385,7 @@ export type DoctorReport = {
     configured: boolean;
     label?: string;
   };
+  unityReadiness?: Pick<ScopedUnityReadiness, "components">;
   summary: DoctorSummary;
   sections?: Array<{
     id?: string;

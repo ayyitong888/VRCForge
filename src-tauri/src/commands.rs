@@ -3616,6 +3616,16 @@ pub async fn acknowledge_agent_goal_background_state(
 }
 
 #[tauri::command]
+pub async fn acknowledge_doctor_sidebar(
+    request: DesktopJsonBodyRequest,
+) -> Result<serde_json::Value, String> {
+    blocking_backend_json_request(move || {
+        post_json_body_command("/api/app/doctor/sidebar", request, 2_000)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn materialize_agent_goal_delivery(
     request: DesktopIdJsonBodyRequest,
 ) -> Result<serde_json::Value, String> {

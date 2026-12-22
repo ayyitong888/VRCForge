@@ -234,7 +234,7 @@ def agent_read_receipt(report: dict[str, Any]) -> dict[str, Any]:
 def agent_report_evidence(report: dict[str, Any]) -> dict[str, Any]:
     """Show findings first. Pointers address the original, unsorted retained report."""
     evidence = {key: report[key] for key in (
-        "generatedAt", "scope", "selectedUnityEnvironment", "projectContentInspected", "summary",
+        "generatedAt", "scope", "selectedUnityEnvironment", "projectContentInspected", "summary", "unitySidebar",
     ) if key in report}
     evidence["findings"] = [
         {"id": check["id"], "status": status, "title": check["title"], "message": check["message"],

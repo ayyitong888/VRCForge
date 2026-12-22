@@ -32,11 +32,12 @@ const bundle = await build({
         const currentChat = chats.find((chat) => chat.id === active);
         const runtimeReviews = runtimeReviewTargets(chats, runtimeAttention, questions);
         const scoped = useScopedUnityReadiness(location.origin, projectPath, Boolean(projectPath));
+        window.applyDoctorUnityReadiness = scoped.applyDoctorReadiness;
         return <><RightRuntimeSidebar
-        runtimeConnected loadingUnityStatus={projectPath ? scoped.loading : state === "checking"} workspaceProjectLabel={projectPath || "VRCForge"}
+        runtimeConnected loadingUnityStatus={projectPath ? scoped.loading : state === "checking"} workspaceProjectLabel={projectPath || "VRCForge"} workspaceProjectPath={projectPath}
         workspaceProjectType={projectType} projectWorkspace
         selectedProjectComponent={{status:"ok"}} backendComponent={{status:"ok"}} mcpPackageComponent={{status:"ok"}}
-        unityBridgeComponent={projectPath ? scoped.components.unityMcpBridgeReachable : {status:bridge}} unityInstanceComponent={{status:bridge}}
+        unityBridgeComponent={projectPath ? scoped.components.unityMcpBridgeReachable : {status:bridge}} unityInstanceComponent={projectPath ? scoped.components.unityMcpInstance : {status:bridge}}
         unityToolsComponent={projectPath ? scoped.components.vrcForgeUnityTools : {status:tools, message:state === "ready" ? "Avatar tools are ready" : undefined, detail:state === "checking" ? undefined : {readiness:{
           ready:state === "ready", blockerCode:state === "offline" ? "unity_core_connection_failed" : "unknown",
         }}}}
@@ -83,6 +84,7 @@ try {
   await page.addStyleTag({ content: css.css });
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   const show = (...args) => page.evaluate((sidebarArgs) => window.showSidebar(...sidebarArgs), args);
+  await verifyDoctorReadback(page, show);
   await show("blocked", 1);
   const blocked = page.locator('[data-unity-readiness="blocked"]');
   await blocked.waitFor({ timeout: 4000 });
@@ -324,4 +326,56 @@ try {
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));
+}
+
+async function verifyDoctorReadback(page, show) {
+  const projectPath = "D:/fixture/projects/Avatar";
+  const snapshot = (ready) => ({
+    projectPath, components: {
+      unityMcpInstance: { status: ready ? "ok" : "warning" },
+      unityMcpBridgeReachable: { status: ready ? "ok" : "warning" },
+      vrcForgeUnityTools: { status: ready ? "ok" : "warning", detail: { readiness: { ready } } },
+    },
+  });
+  await page.evaluate(() => {
+    window.receipts = [];
+    window.__TAURI_INTERNALS__ = { invoke: async (command, { request }) => {
+      if (command === "acknowledge_doctor_sidebar") return window.receipts.push(request.body);
+      if (command === "refresh_unity_readiness") return new Promise(resolve => { window.resolvePoll = resolve; });
+      throw new Error(command);
+    } };
+  });
+  await show("offline", 0, "unity", false, null, projectPath);
+  await page.waitForFunction(() => Boolean(window.resolvePoll));
+  const report = (data) => page.evaluate(payload => window.applyDoctorUnityReadiness(payload), data);
+  const details = page.getByRole("button", { name: "Environment details" });
+  const row = page.locator('[data-vrcforge-status="unity"]');
+  const notice = page.locator('[data-unity-readiness="unavailable"]');
+  await report(snapshot(false)); // Manual Doctor read. The previous poll is still pending.
+  await notice.waitFor({ timeout: 3000 });
+  await report({ ...snapshot(true), requestId: "a".repeat(32) });
+  assert.equal(await details.getAttribute("aria-expanded"), "false");
+  assert.equal(await notice.count(), 0);
+  assert.equal(await row.isVisible(), false);
+  const [collapsed] = await page.evaluate(() => window.receipts);
+  assert.equal(collapsed.panel, "collapsed");
+  assert.equal(collapsed.previousNotice, "unavailable");
+  assert.equal(collapsed.currentNotice, "none");
+  assert.equal(collapsed.currentStatus, undefined);
+  await details.click();
+  await report({ ...snapshot(false), requestId: "b".repeat(32) });
+  const expanded = await page.evaluate(() => window.receipts[1]);
+  assert.equal(expanded.panel, "visible");
+  assert.equal(expanded.previousStatus, "ok");
+  assert.equal(expanded.currentStatus, "warning");
+  assert.equal(expanded.currentNotice, "unavailable");
+  await report({ ...snapshot(true), projectPath: "E:/other/Avatar", requestId: "c".repeat(32) });
+  assert.equal(await page.evaluate(() => window.receipts[2].panel), "different_project");
+  await page.evaluate(data => window.resolvePoll({ ...data, ok: true }), snapshot(true));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await row.getAttribute("data-vrcforge-unity-row-status"), "warning");
+  assert.equal(await notice.count(), 1, "a different project or a late poll must not overwrite Doctor");
+  await show("ready");
+  await page.evaluate(() => { delete window.__TAURI_INTERNALS__; });
+  console.log("Doctor sidebar notices, collapsed and visible rows, project scope and stale polls passed");
 }

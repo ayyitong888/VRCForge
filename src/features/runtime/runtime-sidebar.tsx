@@ -28,6 +28,7 @@ export function RightRuntimeSidebar({
   loadingUnityStatus,
   unityRefreshError,
   workspaceProjectLabel,
+  workspaceProjectPath,
   workspaceProjectType,
   selectedProjectComponent,
   backendComponent,
@@ -62,6 +63,7 @@ export function RightRuntimeSidebar({
   loadingUnityStatus: boolean;
   unityRefreshError?: string;
   workspaceProjectLabel: string;
+  workspaceProjectPath?: string;
   workspaceProjectType: ProjectType;
   selectedProjectComponent: ComponentStatus;
   backendComponent: ComponentStatus;
@@ -108,6 +110,7 @@ export function RightRuntimeSidebar({
       className="flex h-full min-w-0 flex-col overflow-hidden border-l border-border/80 bg-sidebar"
       data-vrcforge-environment-status={projectWorkspace ? undefined : true}
       data-vrcforge-project-workbench={projectWorkspace || undefined}
+      data-vrcforge-project-path={workspaceProjectPath || ""}
     >
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border/80 px-3">
         <div className="min-w-0 flex-1 truncate text-sm font-semibold">
@@ -211,7 +214,7 @@ export function RightRuntimeSidebar({
                 </div>
                 {workspaceProjectType === "unity" ? (
                   <>
-                    <div data-vrcforge-status="unity">
+                    <div data-vrcforge-status="unity" data-vrcforge-unity-row-status={normalizedStatus(unityInstanceComponent)}>
                       <RuntimeInfoRow
                         icon={<Monitor className="h-4 w-4" />}
                         label={t("workspace.unityEditor")}

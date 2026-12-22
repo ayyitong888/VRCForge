@@ -250,6 +250,7 @@ fn main() {
             take_renderer_recovery,
             acknowledge_sub_agent_handoff,
             acknowledge_agent_goal_background_state,
+            acknowledge_doctor_sidebar,
             abort_chat_attachment_upload,
             append_chat_attachment_upload,
             apply_adjustment_checkpoint,

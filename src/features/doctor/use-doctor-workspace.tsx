@@ -1,6 +1,6 @@
 import { lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { fetchDoctor, type ChatRecoveryMarker, type DoctorReport } from "../../lib/api";
+import { fetchDoctor, type ChatRecoveryMarker, type DoctorReport, type DoctorUnityReadiness } from "../../lib/api";
 import { formatPayload } from "../../lib/conversation-utils";
 import { normalizeProjectPathKey } from "../../lib/project-path";
 import { useDoctorFixController } from "./use-doctor-fix-controller";
@@ -30,6 +30,7 @@ type DoctorWorkspaceInputs = {
   createSupportBundle: () => Promise<string | undefined>;
   developerOptionsEnabled: boolean;
   openGeneralSettings: () => void;
+  onUnityReadiness: (payload: DoctorUnityReadiness) => void;
 };
 
 export function useDoctorWorkspace({
@@ -37,6 +38,7 @@ export function useDoctorWorkspace({
   refreshWithRetry, setError, actionErrorMessage, chatRecoveries, chatPersistenceBlocked,
   resolvingChatStorageConflict, reloadChatStorageState, resolveChatStorageConflict, reportChatSaveError,
   exportingSupportBundle, createSupportBundle, developerOptionsEnabled, openGeneralSettings,
+  onUnityReadiness,
 }: DoctorWorkspaceInputs) {
   const { t } = useTranslation();
   const scope = JSON.stringify([endpoint, normalizeProjectPathKey(projectPath)]);
@@ -74,7 +76,9 @@ export function useDoctorWorkspace({
       if (!target || request !== requestId.current) return;
       const payload = await fetchDoctor(target, projectPath);
       if (request !== requestId.current) return;
-      setReport(payload);
+      const { unityReadiness, ...visibleReport } = payload;
+      if (unityReadiness) onUnityReadiness({ projectPath, components: unityReadiness.components });
+      setReport(visibleReport);
       clearStartupIssue();
     } catch (cause) {
       if (request === requestId.current) setError(actionErrorMessage("appActionError.loadDoctor", cause));

@@ -778,47 +778,11 @@ class WorkspaceSnapshots:
                 {"corePath": str(selected_project / "Assets" / "VRCForge" / "Core" / "MCP")},
             )
 
-        dependency_preflight = unity_status.get("dependencyPreflight") if isinstance(unity_status, dict) else None
-        dependency_blocked = (
-            not unity_status.get("connected")
-            and isinstance(dependency_preflight, dict)
-            and dependency_preflight.get("status") == "error"
-        )
-        if unity_status.get("connected"):
-            components["unityMcpBridgeReachable"] = health_component("ok", "Unity MCP bridge is reachable.", unity_status)
-        else:
-            components["unityMcpBridgeReachable"] = health_component(
-                "error" if dependency_blocked else "warning",
-                str(dependency_preflight.get("message") or "Unity project dependencies are missing.")
-                if dependency_blocked
-                else "Unity MCP bridge is not reachable.",
-                unity_status.get("error") or unity_status,
-            )
-        components["unityMcpInstance"] = health_component(
-            "ok" if unity_status.get("unityInstanceRegistered") else "warning",
-            "Unity instance is registered with MCP." if unity_status.get("unityInstanceRegistered") else "Selected Unity project is not connected.",
-            {
-                "activeInstance": unity_status.get("activeInstance"),
-                "activeInstanceCount": unity_status.get("activeInstanceCount"),
-                "selectedInstanceMatched": unity_status.get("selectedInstanceMatched"),
-            },
-        )
-        missing_tools = unity_status.get("missingRequiredVrcForgeTools") or []
-        vrcforge_tools_registered = bool(unity_status.get("vrcForgeToolsRegistered"))
-        unity_readiness = unity_status.get("readiness") if isinstance(unity_status.get("readiness"), dict) else self.unity.readiness(unity_status)
-        components["vrcForgeUnityTools"] = health_component(
-            "ok" if unity_readiness.get("ready") is True else "warning",
-            "VRCForge Unity tools are ready."
-            if unity_readiness.get("ready") is True
-            else "VRCForge Unity tools are not ready.",
-            {
-                "readiness": unity_readiness,
-                "totalTools": (unity_status.get("tools") or {}).get("totalTools"),
-                "vrcForgeToolsCount": (unity_status.get("tools") or {}).get("vrcForgeToolsCount"),
-                "missingRequiredVrcForgeTools": missing_tools,
-                "dependencyPreflight": dependency_preflight,
-            },
-        )
+        components.update(self.build_bootstrap_unity_connection_components(unity_status))
+        components["vrcForgeUnityTools"]["detail"].update({
+            "totalTools": (unity_status.get("tools") or {}).get("totalTools"),
+            "missingRequiredVrcForgeTools": unity_status.get("missingRequiredVrcForgeTools") or [],
+        })
 
         api_config = self.providers.serialize_app_api_config()
         components["providerConfigPresent"] = health_component(

@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useLayoutEffect, useRef } from "react";
 import type { RuntimeTurnEvent } from "../hooks/use-runtime-turn-continuation";
 import type { useRuntimeWorkspace } from "../hooks/use-runtime-workspace";
-import type { AgentQuestion, AppBootstrap } from "../lib/api";
+import type { AgentQuestion, AppBootstrap, DoctorUnityReadiness } from "../lib/api";
 import type { AgentRuntimeDeltaEvent } from "../lib/chat-streaming";
 
 type ConnectionComponent = AppBootstrap["health"]["components"][string];
@@ -27,6 +27,7 @@ type DesktopEventActions = {
   runtimeQueueChanged(): void;
   memoryReviewChanged(): void;
   resumeContinuations(): void;
+  doctorUnityReadiness(payload: DoctorUnityReadiness): void;
 };
 
 const runtimeEvents = new Set([
@@ -92,6 +93,10 @@ export function useDesktopEvents(endpoint: string | null, actions: DesktopEventA
       if (eventType === "agentConnection") {
         const { component } = message.payload as { component: ConnectionComponent };
         actions.updateAgentConnection(component);
+        return;
+      }
+      if (eventType === "doctorUnityReadiness") {
+        actions.doctorUnityReadiness(message.payload as DoctorUnityReadiness);
         return;
       }
       if (eventType === "agentRuntimeDelta") {

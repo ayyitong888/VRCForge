@@ -2,22 +2,44 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 
 from backend.application.diagnostics import Diagnostics, TraceLoggingRequiresDeveloperOptions
+from backend.transport.auth import DashboardAuth
 from backend.transport.errors import http_error_detail
 from dashboard_api_models import DiagnosticsConfigRequest, DoctorFixRequest, SupportBundleRequest, SupportFeedbackPreviewRequest, UnityMcpRepairRequest
 from doctor_service import DoctorServiceError
 
 
-def build_router(diagnostics: Diagnostics) -> APIRouter:
+UnityStatus = Literal["ok", "warning", "error", "unknown"]
+UnityNotice = Literal["checking", "unavailable", "blocked", "none"]
+
+
+class SidebarReceipt(BaseModel):
+    requestId: str
+    projectPath: str
+    panel: Literal["visible", "collapsed", "hidden", "different_project"]
+    previousStatus: UnityStatus | None = None
+    currentStatus: UnityStatus | None = None
+    previousNotice: UnityNotice | None = None
+    currentNotice: UnityNotice | None = None
+
+
+def build_router(diagnostics: Diagnostics, auth: DashboardAuth) -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/app/doctor")
     def read_agentic_app_doctor(projectPath: str | None = None) -> dict[str, Any]:
         return diagnostics.read_agentic_app_doctor(projectPath)
+
+    @router.post("/api/app/doctor/sidebar")
+    async def acknowledge_doctor_sidebar(request: Request, receipt: SidebarReceipt) -> dict[str, bool]:
+        if auth.request_transport_component(request) != "ipc":
+            raise HTTPException(status_code=403, detail="A desktop sidebar receipt is required.")
+        return {"ok": diagnostics.sidebar.acknowledge(receipt.model_dump(exclude_none=True))}
 
     @router.post("/api/app/doctor/unity-mcp/repair")
     async def repair_agentic_app_unity_mcp(request: UnityMcpRepairRequest) -> dict[str, Any]:

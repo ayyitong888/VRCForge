@@ -53,10 +53,23 @@ def test_doctor_reports_findings_before_healthy_details_and_keeps_project_scope(
 
     def read(*, projectPath=None):
         calls.append(projectPath)
-        return report
+        if not projectPath:
+            return report
+        return {**report, "unityReadiness": {"components": {
+            "unityMcpInstance": {"status": "ok", "message": "Unity instance is registered with MCP."},
+            "unityMcpBridgeReachable": {"status": "ok"}, "vrcForgeUnityTools": {"status": "ok"},
+        }}}
+
+    def send(event, payload):
+        assert event == "doctorUnityReadiness" and payload["projectPath"] == str(tmp_path)
+        return ds.DIAGNOSTICS.sidebar.acknowledge({
+            "requestId": payload["requestId"], "projectPath": payload["projectPath"], "panel": "collapsed",
+            "previousNotice": "unavailable", "currentNotice": "none",
+        })
 
     monkeypatch.setattr(ds, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(ds.DIAGNOSTICS, "read_agentic_app_doctor", read)
+    monkeypatch.setattr(ds.DIAGNOSTICS.sidebar, "send", send)
     catalog, scope = ds.create_runtime_planner_catalog(), CatalogScope()
     blocks = replace(ds.INTERNAL_TOOL_BLOCKS, catalog=catalog, scope=scope, sessions=gateway.runtime_sessions,
                      skill_scope=gateway.turns.scope._runtime_skill_scope)
@@ -87,7 +100,13 @@ def test_doctor_reports_findings_before_healthy_details_and_keeps_project_scope(
     detail = next(m["content"] for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "detail")
     assert "Inspect the store" in detail
     assert report["ok"] is False
-    assert route in [m["loadCall"] for m in blocks.load({**params, "query": "诊断"})["matches"]]
+    if project:
+        assert "unitySidebar" in text and "collapsed" in text and "previousNotice" in text
+        assert "currentStatus" not in text
+    else:
+        assert "unitySidebar" not in text
+    for query in ("诊断", "体检", "右边未连接"):
+        assert route in [m["loadCall"] for m in blocks.load({**params, "query": query})["matches"]]
 
 
 def test_doctor_collection_failure_is_not_a_successful_diagnosis(tmp_path, monkeypatch):

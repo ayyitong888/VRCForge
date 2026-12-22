@@ -22,6 +22,7 @@ from backend.common.paths import path_is_reparse_or_link
 from backend.common.values import ensure_dict, utc_now_iso
 from backend.diagnostics import doctor as doctor_checks
 from backend.diagnostics.logs import DashboardLogs
+from backend.diagnostics.sidebar import DoctorSidebar, unity_readiness
 from backend.diagnostics.support import SupportArchive
 from backend.sessions import project_index, transcripts
 from backend.tools.contracts import AgentGatewayError
@@ -230,6 +231,7 @@ class Diagnostics:
     build_health: Callable[..., dict[str, Any]]
     build_bootstrap: Callable[..., dict[str, Any]]
     readiness_report: DoctorReadinessReportService
+    sidebar: DoctorSidebar
     reload_config: Callable[[], Any]
     unity_status: UnityStatusService
     unity_repair_lock: Lock
@@ -920,12 +922,13 @@ class Diagnostics:
     def read_agentic_app_doctor(self, projectPath: str | None = None) -> dict[str, Any]:
         project_path = projectPath.strip() if projectPath is not None else None
         try:
-            report = (
-                self.readiness_report.build_app_doctor_report() if project_path is None
-                else self.readiness_report.build_app_doctor_report(
-                    health=self.build_health(project_path), project_path=project_path,
-                )
-            )
+            if project_path is None:
+                report = self.readiness_report.build_app_doctor_report()
+            else:
+                health = self.build_health(project_path)
+                report = self.readiness_report.build_app_doctor_report(health=health, project_path=project_path)
+                if project_path and (snapshot := unity_readiness(health)):
+                    report["unityReadiness"] = doctor_checks._redact_doctor_detail(snapshot)
             report["dataRoot"] = self.data_root_status(self.log_dir)
             try:
                 diagnostic_params = {"includeResolved": True}
@@ -1020,7 +1023,11 @@ class Diagnostics:
         params = dict(params or {})
         raw_project = params.get("projectPath") if "projectPath" in params else params.get("project_path")
         project_path = str(raw_project).strip() if isinstance(raw_project, str) else None
-        return self.read_agentic_app_doctor(projectPath=project_path or None if project_path is not None else None)
+        report = self.read_agentic_app_doctor(projectPath=project_path or None)
+        snapshot = report.pop("unityReadiness", None)
+        if project_path and snapshot and (receipt := self.sidebar.observe({"projectPath": project_path, **snapshot})):
+            report["unitySidebar"] = receipt
+        return report
 
     def doctor_safe_fix_for_agent_sync(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = dict(params or {})

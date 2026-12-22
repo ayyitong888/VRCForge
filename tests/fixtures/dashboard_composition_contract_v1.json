@@ -1526,6 +1526,14 @@
       },
       {
         "kind": "APIRoute",
+        "name": "acknowledge_doctor_sidebar",
+        "path": "/api/app/doctor/sidebar",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "repair_agentic_app_unity_mcp",
         "path": "/api/app/doctor/unity-mcp/repair",
         "methods": [
@@ -8026,6 +8034,34 @@
           }
         }
       },
+      "/api/app/doctor/sidebar": {
+        "post": {
+          "summary": "Acknowledge Doctor Sidebar",
+          "operationId": "acknowledge_doctor_sidebar_api_app_doctor_sidebar_post",
+          "requestBody": {
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SidebarReceipt"}}},
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "description": "Successful Response",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": {"type": "boolean"},
+                    "type": "object",
+                    "title": "Response Acknowledge Doctor Sidebar Api App Doctor Sidebar Post"
+                  }
+                }
+              }
+            },
+            "422": {
+              "description": "Validation Error",
+              "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}
+            }
+          }
+        }
+      },
       "/api/app/doctor/unity-mcp/repair": {
         "post": {
           "summary": "Repair Agentic App Unity Mcp",
@@ -13018,6 +13054,20 @@
           },
           "type": "object",
           "title": "ShaderVisionReviewRequest"
+        },
+        "SidebarReceipt": {
+          "properties": {
+            "requestId": {"type": "string", "title": "Requestid"},
+            "projectPath": {"type": "string", "title": "Projectpath"},
+            "panel": {"type": "string", "enum": ["visible", "collapsed", "hidden", "different_project"], "title": "Panel"},
+            "previousStatus": {"anyOf": [{"type": "string", "enum": ["ok", "warning", "error", "unknown"]}, {"type": "null"}], "title": "Previousstatus"},
+            "currentStatus": {"anyOf": [{"type": "string", "enum": ["ok", "warning", "error", "unknown"]}, {"type": "null"}], "title": "Currentstatus"},
+            "previousNotice": {"anyOf": [{"type": "string", "enum": ["checking", "unavailable", "blocked", "none"]}, {"type": "null"}], "title": "Previousnotice"},
+            "currentNotice": {"anyOf": [{"type": "string", "enum": ["checking", "unavailable", "blocked", "none"]}, {"type": "null"}], "title": "Currentnotice"}
+          },
+          "type": "object",
+          "required": ["requestId", "projectPath", "panel"],
+          "title": "SidebarReceipt"
         },
         "SingleChatTranscriptRequest": {
           "properties": {

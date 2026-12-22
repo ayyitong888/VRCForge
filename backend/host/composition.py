@@ -177,6 +177,7 @@ from backend.transport.http.settings import build_settings_router
 from backend.diagnostics import logs as dashboard_log_operations
 from backend.application import diagnostics as diagnostic_workflow
 from backend.diagnostics import doctor as doctor_checks, support as diagnostic_support
+from backend.diagnostics.sidebar import DoctorSidebar
 from backend.host import diagnostics as host_diagnostics
 from backend.transport.http import diagnostics as diagnostic_routes
 from backend.agent import events as runtime_events
@@ -1347,6 +1348,11 @@ DIAGNOSTICS = diagnostic_workflow.Diagnostics(
     build_health=lambda *args: WORKSPACE.build_agentic_app_health(*args),
     build_bootstrap=lambda **kwargs: WORKSPACE.build_agentic_app_bootstrap_payload(**kwargs),
     readiness_report=DOCTOR_READINESS_REPORT,
+    sidebar=DoctorSidebar(
+        EVENT_BUS.send_to_desktop_from_sync,
+        lambda: AGENT_GATEWAY.runtime_sessions.stream_context(),
+        lambda **keys: AGENT_GATEWAY.runtime_sessions.cancel_requested(**keys),
+    ),
     reload_config=PROVIDER_CONFIGURATION.reload_from_disk,
     unity_status=UNITY_STATUS,
     unity_repair_lock=UNITY_MCP_REPAIR_LOCK,
@@ -1360,7 +1366,7 @@ DIAGNOSTICS = diagnostic_workflow.Diagnostics(
     ),
 )
 DIAGNOSTICS.doctor_service = partial(host_diagnostics.app_doctor_service, DIAGNOSTICS)
-app.include_router(diagnostic_routes.build_router(DIAGNOSTICS))
+app.include_router(diagnostic_routes.build_router(DIAGNOSTICS, APP_AUTH))
 
 
 app.include_router(build_external_catalog_router(
@@ -1382,6 +1388,7 @@ attach_ws(
     app,
     EVENT_BUS,
     validate_request=APP_AUTH.validate_app_request_auth,
+    desktop_bridge=lambda socket: APP_AUTH.request_transport_component(socket) == "ipc",
     startup_error=host_lifecycle.dashboard_runtime_startup_error,
     hello_snapshot=lambda: WORKSPACE.build_dashboard_socket_payload(),
 )

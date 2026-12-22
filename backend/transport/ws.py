@@ -13,6 +13,7 @@ from backend.transport.auth import extract_websocket_auth_token
 class DashboardEventBus:
     def __init__(self, write_warning: Callable[[str, dict[str, Any]], None]) -> None:
         self._clients: set[WebSocket] = set()
+        self._desktop: WebSocket | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self.write_warning = write_warning
 
@@ -22,26 +23,40 @@ class DashboardEventBus:
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
-    async def connect(self, websocket: WebSocket) -> None:
+    async def connect(self, websocket: WebSocket, *, desktop: bool = False) -> None:
         await websocket.accept()
         self._clients.add(websocket)
+        if desktop:
+            self._desktop = websocket
 
     async def disconnect(self, websocket: WebSocket) -> None:
         self._clients.discard(websocket)
+        if self._desktop is websocket:
+            self._desktop = None
 
     async def _send(self, websocket: WebSocket, message: dict[str, Any], warning: str) -> bool:
         try:
             await asyncio.wait_for(websocket.send_json(message), timeout=2.0)
             return True
         except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError):
-            self._clients.discard(websocket)
+            await self.disconnect(websocket)
         except Exception as exc:  # Transport failures go only to the diagnostic log.
-            self._clients.discard(websocket)
+            await self.disconnect(websocket)
             self.write_warning(warning, {"error": str(exc)})
         return False
 
     async def send_to_client(self, websocket: WebSocket, event_type: str, payload: Any) -> bool:
         return await self._send(websocket, build_event_message(event_type, payload), "Dropped stale websocket client.")
+
+    def send_to_desktop_from_sync(self, event_type: str, payload: Any) -> bool:
+        socket, loop = self._desktop, self._loop
+        if socket is None or loop is None or not loop.is_running():
+            return False
+        try:
+            loop.call_soon_threadsafe(lambda: loop.create_task(self.send_to_client(socket, event_type, payload)))
+        except RuntimeError:  # The desktop closed while its worker was finishing.
+            return False
+        return True
 
     async def broadcast(self, event_type: str, payload: Any) -> None:
         if not self._clients:
@@ -60,6 +75,7 @@ def attach_ws(
     bus: DashboardEventBus,
     *,
     validate_request: Callable[..., None],
+    desktop_bridge: Callable[[WebSocket], bool] | None = None,
     startup_error: Callable[[], Awaitable[dict[str, Any] | None]],
     hello_snapshot: Callable[[], dict[str, Any]],
 ) -> None:
@@ -78,7 +94,8 @@ def attach_ws(
         if error is not None:
             await websocket.close(code=1011, reason=error["message"])
             return
-        await bus.connect(websocket)
+        desktop = origin == "tauri://localhost" and desktop_bridge is not None and desktop_bridge(websocket)
+        await bus.connect(websocket, desktop=desktop)
         try:
             payload = {} if origin == "tauri://localhost" else await asyncio.to_thread(hello_snapshot)
             if await bus.send_to_client(websocket, "hello", payload):

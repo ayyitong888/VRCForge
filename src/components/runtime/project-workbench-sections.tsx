@@ -335,7 +335,7 @@ export function ProjectWorkbenchSections({
                     />
                   )}
                 </div>
-                <div data-vrcforge-status="unity">
+                <div data-vrcforge-status="unity" data-vrcforge-unity-row-status={normalizedStatus(unityInstanceComponent)}>
                   <RuntimeInfoRow
                     icon={<Monitor className="h-4 w-4" />}
                     label={t("workspace.unityEditor")}

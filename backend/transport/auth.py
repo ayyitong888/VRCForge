@@ -9,7 +9,7 @@ from http.cookies import SimpleCookie
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse
 
 import vrcforge_runtime_paths as runtime_paths
@@ -55,7 +55,7 @@ def authenticate_agent_request(
         raise runtime_http_error("authentication_failed", exc.status_code, exc) from exc
 
 
-def raw_request_path_and_query(request: Request) -> str:
+def raw_request_path_and_query(request: Request | WebSocket) -> str:
     raw_path = request.scope.get("raw_path")
     if isinstance(raw_path, bytes):
         try:
@@ -169,7 +169,7 @@ class DashboardAuth:
             return False
         return True
 
-    def request_transport_component(self, request: Request) -> Literal["ipc", "http"]:
+    def request_transport_component(self, request: Request | WebSocket) -> Literal["ipc", "http"]:
         # Cooperative diagnostic attribution only. The persistent local session
         # token makes this replayable by another same-user process; request
         # authentication remains a separate boundary.
@@ -180,7 +180,8 @@ class DashboardAuth:
         raw_target = raw_request_path_and_query(request)
         if not raw_target:
             return "http"
-        message = f"vrcforge.tauri-ipc-bridge.v1\n{request.method.upper()}\n{raw_target}".encode("utf-8")
+        method = "GET" if isinstance(request, WebSocket) else request.method.upper()
+        message = f"vrcforge.tauri-ipc-bridge.v1\n{method}\n{raw_target}".encode("utf-8")
         expected = hmac.new(self.session_token.encode("utf-8"), message, hashlib.sha256).hexdigest()
         return "ipc" if hmac.compare_digest(proof.lower(), expected) else "http"
 

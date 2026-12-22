@@ -160,6 +160,10 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
         event["payload"] = package_progress_payload(payload.get("payload")?)?;
         return Some(event);
     }
+    if event_type == "doctorUnityReadiness" {
+        event["payload"] = doctor_unity_readiness_payload(payload.get("payload")?)?;
+        return Some(event);
+    }
     if let Some(timestamp) = payload.get("timestamp") {
         if event_type != "agentMemoryReview" {
             event["timestamp"] = timestamp.clone();
@@ -367,6 +371,41 @@ fn package_progress_payload(value: &serde_json::Value) -> Option<serde_json::Val
         }
     }
     Some(projected)
+}
+
+fn doctor_unity_readiness_payload(value: &serde_json::Value) -> Option<serde_json::Value> {
+    let request_id = value.get("requestId")?.as_str()?;
+    if request_id.len() != 32 || !request_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let project_path = value.get("projectPath")?.as_str()?;
+    if project_path.is_empty() {
+        return None;
+    }
+    let components = value.get("components")?.as_object()?;
+    let mut safe_components = serde_json::Map::new();
+    for name in [
+        "selectedUnityProject", "mcpPackageConfigured", "unityMcpBridgeReachable",
+        "unityMcpInstance", "vrcForgeUnityTools",
+    ] {
+        let component = components.get(name)?.as_object()?;
+        let status = component.get("status")?.as_str()?;
+        let message = component.get("message")?.as_str()?;
+        if !matches!(status, "ok" | "warning" | "error" | "unknown") {
+            return None;
+        }
+        let mut safe = serde_json::json!({"status": status, "message": message});
+        if name == "vrcForgeUnityTools" {
+            if let Some(detail) = component.get("detail").and_then(serde_json::Value::as_object) {
+                safe["detail"] = serde_json::json!({
+                    "readiness": detail.get("readiness"),
+                    "vrcForgeToolsCount": detail.get("vrcForgeToolsCount"),
+                });
+            }
+        }
+        safe_components.insert(name.to_string(), safe);
+    }
+    Some(serde_json::json!({"requestId": request_id, "projectPath": project_path, "components": safe_components}))
 }
 
 fn display_package_spec(spec: &str) -> bool {
@@ -1107,6 +1146,7 @@ pub(crate) fn desktop_backend_event_allowed(event_type: &str) -> bool {
             | "agentRuntimeQueue"
             | "agentRuntimeRuns"
             | "agentRuntimeTurn"
+            | "doctorUnityReadiness"
             | "chatStorageChanged"
             | "config"
             | "hello"
@@ -1136,6 +1176,30 @@ mod tests {
             "type":"packageProgress","timestamp":{"unrelated":"discard"},"payload":payload
         }));
         assert_eq!(projected, Some(serde_json::json!({"type":"packageProgress","payload":expected})));
+    }
+
+    #[test]
+    fn doctor_unity_readiness_projects_only_scoped_status_fields() {
+        let component = |status| serde_json::json!({"status":status,"message":"checked","private":"discard"});
+        let payload = serde_json::json!({
+            "requestId":"0123456789abcdef0123456789abcdef", "projectPath":"D:\\Project",
+            "components": {
+                "selectedUnityProject":component("ok"), "mcpPackageConfigured":component("ok"),
+                "unityMcpBridgeReachable":component("warning"), "unityMcpInstance":component("unknown"),
+                "vrcForgeUnityTools": {
+                    "status":"ok", "message":"ready",
+                    "detail":{"readiness":{"ready":true}, "vrcForgeToolsCount":12, "secret":"discard"}
+                }
+            }, "extra":"discard"
+        });
+        let event = sanitize_backend_event(serde_json::json!({"type":"doctorUnityReadiness","payload":payload})).unwrap();
+        assert!(event["payload"].get("extra").is_none());
+        assert!(event["payload"]["components"]["selectedUnityProject"].get("private").is_none());
+        assert_eq!(event["payload"]["components"]["vrcForgeUnityTools"]["detail"]["readiness"]["ready"], true);
+        assert!(event["payload"]["components"]["vrcForgeUnityTools"]["detail"].get("secret").is_none());
+        let mut invalid = payload;
+        invalid["requestId"] = "bad".into();
+        assert!(sanitize_backend_event(serde_json::json!({"type":"doctorUnityReadiness","payload":invalid})).is_none());
     }
 
     #[test]

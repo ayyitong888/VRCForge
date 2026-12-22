@@ -1551,6 +1551,7 @@ export default function App() {
   }, [endpoint, notifyPendingAgentQuestions, runtimeConnected, upsertAgentQuestion]);
 
   useDesktopEvents(runtimeConnected && isTauriRuntime() ? endpoint : null, {
+    doctorUnityReadiness: scopedUnityReadiness.applyDoctorReadiness,
     updateAgentConnection,
     applyRuntimeDelta,
     applyQuestionRuntimeDelta,
@@ -2053,6 +2054,7 @@ export default function App() {
     showDoctor: () => setActiveView("doctor"),
     endpoint,
     projectPath: workspaceUnityProjectPath,
+    onUnityReadiness: scopedUnityReadiness.applyDoctorReadiness,
     runtimeConnected,
     startRuntime,
     clearStartupIssue,
@@ -2210,6 +2212,7 @@ export default function App() {
           loadingUnityStatus={hasScopedUnityProject ? scopedUnityReadiness.loading : loadingUnityStatus}
           unityRefreshError={hasScopedUnityProject ? scopedUnityReadiness.error : unityRefreshError}
           workspaceProjectLabel={workspaceProjectLabel}
+          workspaceProjectPath={sidebarProjectPath}
           workspaceProjectType={sidebarProjectType}
           selectedProjectComponent={selectedProjectComponent}
           backendComponent={backendComponent}
