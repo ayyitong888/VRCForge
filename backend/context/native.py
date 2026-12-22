@@ -16,6 +16,7 @@ from backend.common import values
 from backend.common.values import ensure_dict
 from backend.context import assembly as context_assembly
 from backend.context import attachments as context_attachments
+from backend.context import child_instructions
 from backend.context import instructions as context_instructions
 from backend.context import observations
 from backend.context import selection as tool_selection
@@ -312,7 +313,7 @@ def build_native_plan_request(
     if blocks is not None:
         state["loadedToolBlocks"] = sorted(blocks)
     shell = ensure_dict(observe.get("shellExecutor"))
-    if shell:
+    if shell and not child_read_only:
         state["shellExecutor"] = {key: shell[key] for key in (
             "available", "shell", "shellRole", "defaultRunner", "fallbackRunner", "timeoutSeconds"
         ) if isinstance(shell.get(key), (str, int, float, bool))}
@@ -333,25 +334,23 @@ def build_native_plan_request(
         if binding_definition and binding_definition["name"] not in {d["name"] for d in resident_definitions}:
             resident_definitions.append(deepcopy(binding_definition))
     state["availableToolNames"] = [tool.name for tool in selected]
-    instructions = (
-        context_instructions.build_runtime_behavior_instruction()
-        + "\n\n" + context_instructions.RUNTIME_NATIVE_TOOL_PROTOCOL
-    )
-    if observe.get("agentMode") == "orchestrator":
-        instructions += "\n\n" + context_instructions.RUNTIME_ORCHESTRATOR_INSTRUCTION
     if child_read_only:
-        instructions += (
-            "Read-only child report: finish when the investigation has a useful answer or a real blocker. "
-            "Report what the observed evidence supports, cite actual receipts, and describe missing coverage. "
-            "Do not claim verified completion of unperformed or unconfirmed work.\n"
-        )
+        instructions = "\n\n".join((
+            child_instructions.REPORT, child_instructions.NATIVE, child_instructions.workspace(project_context_active),
+        ))
     else:
+        instructions = (
+            context_instructions.build_runtime_behavior_instruction()
+            + "\n\n" + context_instructions.RUNTIME_NATIVE_TOOL_PROTOCOL
+        )
+        if observe.get("agentMode") == "orchestrator":
+            instructions += "\n\n" + context_instructions.RUNTIME_ORCHESTRATOR_INSTRUCTION
         instructions += context_instructions.RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION + context_instructions.RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION
-    instructions += "\nWorkspace tools\n" + context_instructions.build_runtime_scope_instruction(
-        project_context_active, native=True, orchestrator=observe.get("agentMode") == "orchestrator",
-    )
-    if "projectPath" in state and not child_read_only:
-        instructions += "\n" + context_instructions.RUNTIME_UNITY_CORE_SETUP_INSTRUCTION
+        instructions += "\nWorkspace tools\n" + context_instructions.build_runtime_scope_instruction(
+            project_context_active, native=True, orchestrator=observe.get("agentMode") == "orchestrator",
+        )
+        if "projectPath" in state:
+            instructions += "\n" + context_instructions.RUNTIME_UNITY_CORE_SETUP_INSTRUCTION
     for block in (
         global_instruction_prompt_block(global_instructions),
         project_instruction_prompt_block(project_instructions),

@@ -127,7 +127,7 @@ def test_fresh_gateway_reloads_native_history_and_resumes_same_child(tmp_path):
     assert "fixture-body" in history
 
 
-def test_small_window_compaction_emits_one_durable_child_timeline_marker(tmp_path):
+def test_small_window_compaction_records_one_start_and_completion_before_child_reply(tmp_path):
     from tests.test_native_context_compaction import Compactor
 
     old_report = "Earlier child evidence: " + " historical observation excerpt" * 6400
@@ -154,8 +154,7 @@ def test_small_window_compaction_emits_one_durable_child_timeline_marker(tmp_pat
     assert "Verified historical observation" in json.dumps(model.requests[0]["messages"])
     timeline = reopened.runtime_runs.read_timeline(session_id="resumable-child", client_turn_id="second")["events"]
     markers = [event for event in timeline if event["kind"] == "context_compaction"]
-    assert len(markers) == 1
-    assert markers[0]["payload"] == {"status": "completed"}
+    assert [marker["payload"] for marker in markers] == [{"status": "started"}, {"status": "completed"}]
     assert timeline[-1]["kind"] == "assistant"
 
 
@@ -201,6 +200,8 @@ def test_registry_resume_retains_authoritative_child_scope_after_compaction(tmp_
     state = runtime_state(model.requests[0])
     assert state["projectPath"] == str(tmp_path / "runtime")
     assert "Read-only child" in state["modeConstraint"]
+    assert "shellExecutor" not in state
+    assert state["allowedRuntimeActions"] == ["reply", "correct"]
     assert "vrcforge_read_text_file" in state["availableToolNames"]
     assert "vrcforge_shell_execute" not in state["availableToolNames"]
     assert len(active_context) == 1

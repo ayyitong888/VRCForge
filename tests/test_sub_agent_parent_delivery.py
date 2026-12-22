@@ -471,7 +471,15 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
         worker_thread.join(5)
         assert len(model.requests) == 1
         if stop_position != "after_admission":
-            assert results == [None]
+            assert results == [{
+                "dispatchStopped": True,
+                "plan": {
+                    "businessStatus": {"code": "cancelled", "message": "Request cancelled."},
+                    "planner": "runtime",
+                    "shellNeeded": False,
+                    "nextStep": "cancelled",
+                },
+            }]
         else:
             assert results[0]["plan"]["nextStep"] == "cancelled"
             assert results[0]["parentClientTurnId"] == parent["clientTurnId"]

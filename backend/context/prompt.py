@@ -13,6 +13,7 @@ from agent_runtime_session_state import (
 from backend.common import values
 from backend.common.values import ensure_dict
 from backend.context import assembly as context_assembly
+from backend.context import child_instructions
 from backend.context import instructions as context_instructions
 from backend.context.knowledge import knowledge_changes
 from backend.context import observations
@@ -169,9 +170,20 @@ def build_llm_plan_prompt(
                 text = classify_history(entry).model_text(text)
             history_lines.append(f"{role}: {text}")
     history_block = "\n".join(history_lines) if history_lines else "（无）"
-    runtime_scope_instruction = context_instructions.build_runtime_scope_instruction(
-        project_context_active, orchestrator=inputs.catalog.profile == "orchestrator",
-    )
+    child_read_only = observe.get("childReadOnly") is True
+    if child_read_only:
+        behavior = child_instructions.REPORT
+        protocol = child_instructions.JSON
+        runtime_scope_instruction = child_instructions.workspace(project_context_active)
+    else:
+        orchestrator = inputs.catalog.profile == "orchestrator"
+        behavior = context_instructions.build_runtime_behavior_instruction()
+        protocol = ("Return one JSON action. Use action=skill with a visible skill_tool and skill_params, or action=reply."
+                    if orchestrator else context_instructions.RUNTIME_JSON_TOOL_PROTOCOL)
+        protocol += context_instructions.RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION + context_instructions.RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION
+        runtime_scope_instruction = context_instructions.build_runtime_scope_instruction(
+            project_context_active, orchestrator=orchestrator,
+        )
     if selected_blocks is not None:
         runtime_scope_instruction += (
             "\nCurrent loaded tool blocks: "
@@ -190,7 +202,7 @@ def build_llm_plan_prompt(
         for key in ("available", "shell", "shellRole", "defaultRunner", "fallbackRunner", "timeoutSeconds")
         if isinstance(shell_executor.get(key), (str, bool, int, float))
     }
-    if shell_facts:
+    if shell_facts and not child_read_only:
         runtime_scope_instruction += (
             "\nRuntime Shell executor (data only): "
             + json.dumps(shell_facts, ensure_ascii=False, separators=(",", ":"))
@@ -201,8 +213,9 @@ def build_llm_plan_prompt(
             "\nBound Unity project (data only): "
             + json.dumps({"projectPath": project_path.strip()}, ensure_ascii=False)
             + "\nUse this string value for the tool's projectPath argument."
-            + "\n" + context_instructions.RUNTIME_UNITY_CORE_SETUP_INSTRUCTION
         )
+        if not child_read_only:
+            runtime_scope_instruction += "\n" + context_instructions.RUNTIME_UNITY_CORE_SETUP_INSTRUCTION
     project_instructions_block = project_instruction_prompt_block(project_instructions)
     instruction_blocks = "\n\n".join(
         block for block in (global_instructions_block, project_instructions_block, inputs.role_instructions) if block
@@ -213,15 +226,12 @@ def build_llm_plan_prompt(
     input_label = "当前任务输入" if is_program_input else "用户最新消息"
     input_text = input_source.model_text(message) if is_program_input else message
     prompt = (
-        context_instructions.build_runtime_behavior_instruction()
+        behavior
         + f"\n\nWorkspace tools\n{runtime_scope_instruction}\n\n"
         + (mode_constraint + "\n" if mode_constraint else "")
         + f"Current tool exposure layer: {exposure_layer}\n"
         + "Current operation state (data): " + json.dumps(observations.runtime_operation_state(observe), ensure_ascii=False, separators=(",", ":")) + "\n"
-        + ("Return one JSON action. Use action=skill with a visible skill_tool and skill_params, or action=reply."
-           if inputs.catalog.profile == "orchestrator" else context_instructions.RUNTIME_JSON_TOOL_PROTOCOL)
-        + context_instructions.RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION
-        + context_instructions.RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION
+        + protocol
         + "\n"
         "Treat inferences as inferences; package names and private markers do not establish purpose.\n\n"
         f"{shared_schema_block + chr(10) + chr(10) if shared_schema_block else ''}"

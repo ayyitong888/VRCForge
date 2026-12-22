@@ -2279,6 +2279,20 @@ def test_optional_shell_failure_stays_in_history_without_blocking_a_supported_cl
     assert optional.gate_terminal({"nextStep": "done"})["nextStep"] == "tool_failed"
     assert optional.pending_obligations() == []
 
+    progress = optional.record_action(
+        kind="skill", tool="vrcforge_progress_update", arguments={"status": "completed"},
+        raw_result={"ok": True, "readbackVerified": True}, outcome={"status": "ok"},
+    )
+    cited = [progress["actionId"]]
+    claim = {"nextStep": "done", "completionClaim": {"satisfied": True, "evidence_action_ids": cited}}
+    assert optional.gate_terminal(claim)["nextStep"] == "tool_failed"
+    read = optional.record_action(
+        kind="skill", tool="vrcforge_read_text_file", arguments={"path": "file"},
+        raw_result={"text": "contents"}, outcome={"status": "ok"},
+    )
+    cited.append(read["actionId"])
+    assert optional.gate_terminal(claim)["task"]["status"] == "completed"
+
     recovered = AgentTaskLoop("inspect the project")
     failed = recovered.record_action(kind="shell", tool="shell", arguments={"command": "Get-Content file"},
                                      raw_result=receipt, outcome=outcome, action_id="failed-probe")

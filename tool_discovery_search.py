@@ -404,8 +404,9 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
         "ok": True, "schema": "vrcforge.internal_tool_search.v1", "query": query,
         **truncation,
         "status": "truncated" if more_matches else "ok" if results else "empty", "matches": results,
-        "hasMore": more_matches,
+        # This ranked shortlist has no continuation. Browsing starts a new search.
+        "truncated": more_matches, "hasMore": False,
         "fallbackCall": {"tools": []},
-        **({"nextAction": "Search again with one operation and one target (for example, inspect material), or use fallbackCall to browse."} if not results else {}),
+        **({"nextAction": "Search again with one operation and one target (for example, inspect material), or use fallbackCall to browse."} if more_matches or not results else {}),
         "policy": "Copy a loadCall once for the needed leaf bundle; reuse loaded definitions. Loading never authorizes execution or writes.",
     }

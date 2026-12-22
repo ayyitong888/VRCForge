@@ -2779,7 +2779,8 @@ class AgentTaskLoop:
             for key, row in reversed(self._actions.items()):
                 if key == action_id:
                     break
-                if key in cited and self._action_completion_confirmed(row):
+                if (key in cited and not row["tool"].startswith("vrcforge_progress_")
+                        and self._action_completion_confirmed(row)):
                     return True
         return False
 

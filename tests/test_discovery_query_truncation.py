@@ -2,6 +2,8 @@
 from backend.agent import responses as planner_responses
 import pytest
 
+from agent_task_loop import AgentTaskLoop
+from agent_tool_result_contract import normalize_agent_tool_result
 from backend.host import composition
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from backend.tools.schemas import planner_tool_input_schema, validate_planner_tool_arguments
@@ -38,7 +40,7 @@ def test_actual_overlong_query_searches_leading_whole_keywords_and_marks_truncat
     assert result["matches"][0]["toolNames"] == ["unity_scan_materials"]
 
 
-def test_more_than_five_matching_leaves_reports_truncated():
+def test_ranked_search_reports_truncation_without_requesting_a_nonexistent_page():
     tools = tuple(
         PlannerTool(f"inspect_material_{i}", "Inspect material properties.", "read",
                     runtime_name=f"vrcforge_inspect_material_{i}", block=f"material/catalogue_{i}", write=False)
@@ -47,8 +49,15 @@ def test_more_than_five_matching_leaves_reports_truncated():
     result = search_tool_leaves("inspect material", tools, {})
     assert result["ok"] is True
     assert result["status"] == "truncated"
-    assert result["hasMore"] is True
     assert len(result["matches"]) == 5
+    tool = "vrcforge_load_internal_tool_block"
+    outcome = normalize_agent_tool_result(result, write=False, tool_name=tool)
+    loop = AgentTaskLoop("Report the available tools")
+    loop.record_action(kind="skill", tool=tool, arguments={"query": "inspect material", "tools": []},
+                       raw_result=result, outcome=outcome)
+    assert loop.unfinished_pagination_info() is None
+    assert outcome["truncated"] is True
+    assert "fallbackCall" in outcome["next"]["instruction"]
 
 
 def test_native_admission_accepts_overlong_query_before_search_normalization():

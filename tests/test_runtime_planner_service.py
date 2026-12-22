@@ -1063,6 +1063,27 @@ def test_tool_profile_binding_is_host_owned_and_restores_nested_scope() -> None:
     assert planner.tool_profile == "worker"
 
 
+def test_read_only_child_keeps_role_and_project_without_parent_workflows() -> None:
+    planner = service()
+    options = dict(
+        observe={"childReadOnly": True, "shellExecutor": {"available": True, "shell": "host-shell"}},
+        exposure_layer=EXPOSURE_LAYER_PLANNING, project_context_active=True, project_path="fixture-project",
+        internal_tool_blocks=None, global_instructions="global-scope", project_instructions="project-scope",
+    )
+    with planner.bind_role_instructions("Inspect only the assigned component."):
+        request, _ = native_context.build_native_plan_request(planner.projection, [], **options)
+        prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect", [], **options)
+    for instructions in (request["instructions"], prompt):
+        assert "Inspect only the assigned component." in instructions
+        assert "global-scope" in instructions and "project-scope" in instructions
+        assert guidance.RUNTIME_USER_INTERACTION_INSTRUCTION not in instructions
+        assert guidance.RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION not in instructions
+        assert guidance.RUNTIME_UNITY_CORE_SETUP_INSTRUCTION not in instructions
+        assert "host-shell" not in instructions
+    assert native_runtime_state(request)["projectPath"] == "fixture-project"
+    assert "fixture-project" in prompt
+
+
 def test_orchestrator_native_request_advertises_mode_and_coordination_instruction() -> None:
     planner = service()
     request, _ = native_context.build_native_plan_request(planner.projection,
