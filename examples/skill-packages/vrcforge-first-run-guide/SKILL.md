@@ -26,6 +26,7 @@ allowed-tools:
   - vrcforge_shell_process
   - vrcforge_execute_approved_shell
   - vrcforge_know_yourself
+  - vrcforge_doctor_report
   - vrcforge_health
   - vrcforge_unity_status
   - vrcforge_unity_tools
@@ -70,7 +71,9 @@ Start from the requested outcome in ordinary chat. Discover the project, install
 
 For “connect this project,” start with that project. Call the narrowest status tool for the failing layer, or use `vrcforge_know_yourself` if several layers are unknown. If the user only asked for a diagnosis or a download, stop at that outcome.
 
-Report the connection evidence for the exact project, including readiness when the tool verifies it. A matching Core response verifies contact with the Editor. Describe the App sidebar or its indicator only if you observed it. If the user asks about a display you did not observe, say that the display is unverified.
+Report verified project readiness separately from the App display. For a Unity warning in the right sidebar, the embedded Agent can refresh and read it with `vrcforge_doctor_report` (internal `doctor_report` in `diagnostics_build/compile_logs`) using the exact `projectPath`. Computer Use cannot inspect VRCForge itself.
+
+In `unitySidebar`, compare `previousNotice` and `currentNotice` for the top warning. Only `panel=visible` reports expanded instance details (`previousStatus`, `currentStatus`). A collapsed panel can still report the notice. Report only returned fields. Without a matching display receipt the UI is unverified, even if Core is ready.
 
 When Unity is closed, discover `vrcforge_open_unity_project` (internal `unity_open_project`) and open the selected project in its matching Editor. If it is already open or starting, follow that instance through dependency resolution, compilation and the Core handshake. A new project's first import can take time. Use the actual package or compile error to decide whether a repair is needed.
 

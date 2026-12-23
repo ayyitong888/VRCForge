@@ -490,6 +490,7 @@ def test_connection_completion_contract_requires_observed_ui_and_plain_markdown(
     for parameters in (runtime_action["parameters"], _TOOL_SCHEMA["parameters"]):
         assert parameters["properties"]["reply"] == {"type": "string", "description": REPLY_FORMAT_DESCRIPTION}
     assert request["instructions"].count(RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION) == 1
+    assert "doctor_report" in request["instructions"] and "unitySidebar" in request["instructions"]
     assert request["messages"][0]["content"] == "Unity connects but the sidebar says disconnected."
     assert native_runtime_state(request)["projectPath"] == r"E:\fixture\projects\internal test"
 

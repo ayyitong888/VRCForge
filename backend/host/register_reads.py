@@ -86,8 +86,9 @@ def register_workspace_reads(
     registry.register_tool(
         "vrcforge_doctor_report",
         "When to use: read VRCForge Doctor for environment or connection problems in the runtime, providers, Unity bridge, packages, skills, checkpoints and session storage. "
-        "For a disconnected Unity warning in the right sidebar, the embedded Agent also refreshes this project's sidebar. "
-        "Use unitySidebar for the actual notice and expanded instance row before/after refresh. A healthy backend alone cannot confirm what is displayed. "
+        "For a disconnected Unity warning in the right sidebar, pass projectPath. The embedded Agent refreshes that project's "
+        "unitySidebar. Read currentNotice even when collapsed and currentStatus only when panel=visible. "
+        "Missing display evidence leaves the UI unverified. "
         "Report errors, warnings and unknown checks separately. Use a finding's jsonPointer with read_tool_result for its full check, cause and guidance when available. "
         "When NOT to use: do not use it to mutate files, inspect Unity scene hierarchy/assets, or run repairs. Negative example: a fixable check does not authorize a repair.",
         "read/debug",

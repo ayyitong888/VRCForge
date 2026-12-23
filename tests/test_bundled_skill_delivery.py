@@ -52,6 +52,7 @@ def test_fresh_normal_profile_loads_complete_guide_internally_and_external_promp
     assert skill["packageId"] == delivery.PACKAGE_ID
     assert skill["validation"]["status"] != "error"
     assert {
+        "vrcforge_doctor_report",
         "vrcforge_list_user_unity_tools",
         "vrcforge_install_user_unity_tools",
         "vrcforge_invoke_user_unity_tool",
