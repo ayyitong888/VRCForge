@@ -26,6 +26,7 @@ SCENE_EXECUTION_PLAN_TARGETS = frozenset(
         "vrcforge_reparent_gameobject",
         "vrcforge_delete_gameobject",
         "vrcforge_set_gameobject_active",
+        "vrcforge_set_gameobject_layer",
         "vrcforge_instantiate_prefab",
         "vrcforge_duplicate_scene_object",
         "vrcforge_unpack_prefab",
@@ -306,6 +307,9 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
         return [("vrc_remove_component", request)]
 
     gameobject_tools = {
+        "vrcforge_set_gameobject_layer": ("vrc_set_gameobject_layer", lambda: {
+            **build_scene_object_selector(params), "layer": params["layer"], "preview": False,
+        }),
         "vrcforge_rename_gameobject": ("vrc_rename_gameobject", lambda: {**build_scene_object_selector(params), "newName": _text(params.get("new_name") or params.get("newName")), "preview": False}),
         "vrcforge_reparent_gameobject": ("vrc_reparent_gameobject", lambda: build_reparent_arguments(params, preview=False)),
         "vrcforge_delete_gameobject": (
@@ -326,7 +330,7 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
         tool, factory = gameobject_tools[target_name]
         return [(tool, factory())]
     if target_name == "vrcforge_create_gameobject":
-        return [("vrc_create_gameobject", {"name": _text(params.get("name")), "parentPath": str(params.get("parent_path") or params.get("parentPath") or ""), "preview": False})]
+        return [("vrc_create_gameobject", {**({"primitiveType": params["primitiveType"]} if "primitiveType" in params else {}), "name": _text(params.get("name")), "parentPath": str(params.get("parent_path") or params.get("parentPath") or ""), "preview": False})]
     if target_name == "vrcforge_instantiate_prefab":
         return [("vrc_instantiate_prefab", build_instantiate_prefab_request(params, preview=False))]
     if target_name == "vrcforge_duplicate_scene_object":

@@ -434,6 +434,7 @@ namespace VRCForge.Editor
             switch (property.propertyType)
             {
                 case SerializedPropertyType.Boolean: return property.boolValue;
+                case SerializedPropertyType.LayerMask:
                 case SerializedPropertyType.Integer:
                     return property.type == "long" || property.type == "ulong"
                         ? (object)property.longValue
@@ -468,6 +469,7 @@ namespace VRCForge.Editor
             switch (property.propertyType)
             {
                 case SerializedPropertyType.Boolean: return token.ToObject<bool>();
+                case SerializedPropertyType.LayerMask:
                 case SerializedPropertyType.Integer:
                 case SerializedPropertyType.ArraySize:
                     return property.type == "long" || property.type == "ulong"
@@ -513,6 +515,7 @@ namespace VRCForge.Editor
             switch (property.propertyType)
             {
                 case SerializedPropertyType.Boolean: property.boolValue = (bool)value; return;
+                case SerializedPropertyType.LayerMask:
                 case SerializedPropertyType.Integer:
                     if (property.type == "long" || property.type == "ulong") property.longValue = Convert.ToInt64(value, CultureInfo.InvariantCulture);
                     else property.intValue = Convert.ToInt32(value, CultureInfo.InvariantCulture);
@@ -589,6 +592,7 @@ namespace VRCForge.Editor
                 return Enum.Parse(targetType, token.ToString(), true);
             }
 
+            if (targetType == typeof(LayerMask)) return (LayerMask)token.ToObject<int>();
             if (targetType == typeof(Vector2))
             {
                 var v = ReadFloats(token, 2);
@@ -832,6 +836,7 @@ namespace VRCForge.Editor
                     return b;
                 case Enum e:
                     return e.ToString();
+                case LayerMask mask: return mask.value;
                 case Vector2 v2:
                     return new { x = v2.x, y = v2.y };
                 case Vector3 v3:
@@ -951,6 +956,7 @@ namespace VRCForge.Editor
                     ["value"] = Convert.ChangeType(enumValue, Enum.GetUnderlyingType(enumValue.GetType()))
                 };
             }
+            if (value is LayerMask mask) return mask.value;
             if (value is Material material && material != null)
                 return ShaderMaterialScanner.DescribeMaterialReference(material, DescribeUnityObject(material));
             if (value == null || value is string || value is bool || value is Enum
@@ -1168,7 +1174,7 @@ namespace VRCForge.Editor
                 || type == typeof(ulong) || type == typeof(float) || type == typeof(double)
                 || type == typeof(char) || type.IsEnum
                 || type == typeof(Vector2) || type == typeof(Vector3) || type == typeof(Vector4)
-                || type == typeof(Quaternion) || type == typeof(Color)
+                || type == typeof(Quaternion) || type == typeof(Color) || type == typeof(LayerMask)
                 || typeof(UnityEngine.Object).IsAssignableFrom(type))
             {
                 return true;

@@ -150,6 +150,20 @@ def execute_unity_editor_menu_sync(params: dict[str, Any]) -> dict[str, Any]:
         settings, "vrc_execute_unity_editor_menu", request, preserve_tool_error=True)), "execute editor menu")
 
 
+def physics_query_sync(params: dict[str, Any]) -> dict[str, Any]:
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    request = {key: params[key] for key in (
+        "scenePath", "queryType", "origin", "direction", "distance", "center", "halfExtents",
+        "rotation", "layerMask", "triggerPolicy", "maxItems",
+    ) if key in params}
+    payload = ensure_dict_payload(
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_physics_query", request)),
+        "scene physics query",
+    )
+    payload.setdefault("ok", True)
+    return payload
+
+
 def list_execution_targets_sync(params: dict[str, Any]) -> dict[str, Any]:
     raw = dict(params or {})
     project_path = str(raw.get("projectPath") or "").strip()
@@ -165,6 +179,7 @@ def list_execution_targets_sync(params: dict[str, Any]) -> dict[str, Any]:
             "avatarGlobalObjectId",
             "objectGlobalObjectId",
             "componentGlobalObjectId",
+            "scenePath", "parentGlobalObjectId", "name", "sceneSearch",
             "componentType",
         )
         if key in raw and raw[key] not in (None, "")

@@ -33,10 +33,10 @@ from unity_shared_input_schemas import (
     _GAME_OBJECT_PATH_PROPERTY,
 )
 from package_input_schemas import PACKAGE_INSTALL_INPUT_SCHEMA
+from backend.unity.scene_schemas import SCENE_WRITE_SCHEMAS, _SCENE_OBJECT_REQUIRED, _SCENE_OBJECT_SELECTOR
 from backend.unity.capture_visibility import HIDE_RENDERER_PATHS_SCHEMA
 from backend.unity.visibility_batch import (
     EDIT_MODE_PREVIEW_PROPERTY,
-    SET_GAMEOBJECT_ACTIVE_ITEMS_SCHEMA,
     TOGGLE_SCENE_OBJECT_ITEMS_SCHEMA,
 )
 
@@ -46,14 +46,6 @@ MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA["properties"]["sourceStateName"] = {
     "type": "string",
     "description": "Optional exact source state for a directed transition; omit to target from Any State.",
 }
-
-_SCENE_OBJECT_SELECTOR = {
-    "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
-    "scenePath": {"type": "string", "description": "Exact loaded scene asset path, e.g. Assets/Avatar.unity."},
-    "globalObjectId": {"type": "string", "description": "Exact Unity GlobalObjectId; the hierarchy path may be omitted."},
-}
-_SCENE_OBJECT_REQUIRED = [{"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]}]
-
 
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_create_project_checkpoint": MANUAL_PROJECT_CHECKPOINT_INPUT_SCHEMA,
@@ -456,37 +448,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
         },
     },
-    "vrcforge_reparent_gameobject": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["projectPath"],
-        "anyOf": _SCENE_OBJECT_REQUIRED,
-        "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY,
-            **_SCENE_OBJECT_SELECTOR,
-            "newParentPath": {**_GAME_OBJECT_PATH_PROPERTY, "description": "Exact destination parent hierarchy path within the source scene. Omit both destination parent selectors to make the object a scene root."},
-            "newParentScenePath": {"type": "string", "description": "Exact destination scene asset path. It must be the same loaded scene as the source."},
-            "newParentGlobalObjectId": {"type": "string", "description": "Exact Unity GlobalObjectId of the destination parent."},
-            "worldPositionStays": {"type": "boolean", "default": True},
-            "siblingIndex": {"type": "integer", "minimum": 0, "description": "Optional zero-based destination index. For sorting while preserving animation paths, supply the object's current parent as newParentPath. Requires Core contract 175."},
-        },
-    },
-    "vrcforge_set_gameobject_active": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["projectPath"],
-        "oneOf": [
-            {"required": ["active"], "anyOf": _SCENE_OBJECT_REQUIRED, "not": {"required": ["items"]}},
-            {"required": ["items"], "not": {"anyOf": [{"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]}, {"required": ["active"]}]}},
-        ],
-        "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY,
-            **_SCENE_OBJECT_SELECTOR,
-            "active": {"type": "boolean"},
-            "items": SET_GAMEOBJECT_ACTIVE_ITEMS_SCHEMA,
-            "editModePreview": EDIT_MODE_PREVIEW_PROPERTY,
-        },
-    },
+    **SCENE_WRITE_SCHEMAS,
     "vrcforge_set_property": {
         "type": "object",
         "additionalProperties": False,
@@ -777,8 +739,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "captureScope": {
                 "type": "string",
-                "enum": ["face", "avatar"],
-                "description": "Exact Core capture scope. It is an alias of framing and must match framing when both are supplied.",
+                "enum": ["face", "avatar", "scene"],
+                "description": "Use scene with cameraMode=free without an avatar. It is an alias of framing and must match framing when both are supplied.",
             },
             "pitch": {
                 "type": "number",

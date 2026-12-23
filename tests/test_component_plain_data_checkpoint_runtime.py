@@ -29,7 +29,8 @@ namespace UnityEngine {
  public class SerializeField:Attribute {} public class SerializeReference:Attribute {}
  [AttributeUsage(AttributeTargets.Class,Inherited=true)] public class ExecuteAlways:Attribute {}
  [AttributeUsage(AttributeTargets.Class,Inherited=true)] public class ExecuteInEditMode:Attribute {}
- public struct Vector2{} public struct Vector3{} public struct Vector4{} public struct Quaternion{} public struct Color{}
+ public struct Vector2{} public struct Vector3{} public struct Vector4{} public struct Quaternion{} public struct LayerMask { public int value; }
+ public struct Color{}
 }
 namespace UnityEditor {
  public sealed class SerializedProperty {public bool editable {get;set;}}

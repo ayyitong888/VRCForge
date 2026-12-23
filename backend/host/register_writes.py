@@ -915,7 +915,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_create_gameobject",
-        "Create a new empty GameObject in the scene through VRCForge.",
+        "when-to-use: Create an empty GameObject or Unity primitive with explicit approval. when-NOT-to-use: Do not instantiate assets. Negative example: clone a prefab.",
         "medium",
         unity_scene.create_gameobject_sync,
         unity_undo_tool="vrc_create_gameobject",
@@ -948,6 +948,15 @@ def register_writes(
         "high",
         unity_scene.delete_gameobject_sync,
         unity_undo_tool="vrc_delete_gameobject",
+        verification_profile="persisted_scene_write_console",
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
+    )
+    register_write_handler(
+        "vrcforge_set_gameobject_layer",
+        "when-to-use: Set one scene object's layer with explicit user instruction and quote. Keep the checkpoint unless explicitly waived. when-NOT-to-use: Do not edit project settings. Negative example: change the collision matrix.",
+        "low",
+        unity_scene.set_gameobject_layer_sync,
+        unity_undo_tool="vrc_set_gameobject_layer",
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )

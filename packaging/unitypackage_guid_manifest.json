@@ -330,6 +330,10 @@
       "guid": "3483e46633564305800020a6ee03a9ee"
     },
     {
+      "path": "Assets/VRCForge/Editor/Generic/ScenePhysicsQuery.cs",
+      "guid": "7942f28a6a3b49f18829b6d369c153c5"
+    },
+    {
       "path": "Assets/VRCForge/Editor/Generic/UnityGameObjectCrud.cs",
       "guid": "9840237206a64e8bb7360a086df0aaec"
     },

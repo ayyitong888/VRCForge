@@ -295,8 +295,12 @@ namespace VRCForge.Editor
                         if (mode == OpenSceneMode.Additive && !EditorSceneManager.CloseScene(target, true))
                             throw new SceneObjectCopyException("Could not close the exact clean scene for reload.");
                         target = EditorSceneManager.OpenScene(path, mode);
-                        if (wasActive && !SceneManager.SetActiveScene(target))
-                            throw new SceneObjectCopyException("Reloaded the scene but could not restore its active identity.");
+                        if (wasActive && SceneManager.GetActiveScene().handle != target.handle)
+                        {
+                            SceneManager.SetActiveScene(target);
+                            if (SceneManager.GetActiveScene().handle != target.handle)
+                                throw new SceneObjectCopyException("Reloaded the scene but could not restore its active identity.");
+                        }
                     }
                 }
                 if (!loadedSceneOnly)

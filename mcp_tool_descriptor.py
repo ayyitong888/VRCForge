@@ -63,6 +63,10 @@ def identity_scope(name: str, *, write: bool = False, arguments: Mapping[str, An
     # First save creates the scene asset identity. The project/editor binding
     # protects discovery; the authoritative preview locks the unsaved scene's
     # handle, hierarchy and absent destination before approval and mutation.
+    if normalized.endswith("physics_query") or (
+        normalized.endswith("capture_screenshot") and (values.get("captureScope") or values.get("capture_scope")) == "scene"
+    ):
+        return "scene"
     if normalized.endswith("save_new_scene"):
         return "project"
     if normalized.endswith("unpack_prefab"):

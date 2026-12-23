@@ -8,6 +8,7 @@ from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONEN
 
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
 from backend.external.catalog import CONTEXT_PROPERTY
+from backend.unity.scene_schemas import SCENE_READ_SCHEMAS
 from backend.tasks.todo_progress_schema import COMPLETION_CHECKS, SCOPE_CHANGES
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA
 from pdf_document_reader import PDF_READ_PROPERTIES
@@ -450,36 +451,12 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                             "description": "Choose the Unity view whose capture readiness should be checked. auto allows view selection."},
         },
     },
-    "vrcforge_get_gameobject": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["projectPath", "gameObjectPath"],
-        "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": {"type": "string", "pattern": r"[^/\\\s]", "description": "Exact hierarchy path or unique scene GameObject name."},
-        },
-    },
+    **SCENE_READ_SCHEMAS,
     "vrcforge_get_scene_view_display": {
         "type": "object",
         "additionalProperties": False,
         "required": ["projectPath"],
         "properties": {"projectPath": {"type": "string"}},
-    },
-    "vrcforge_list_execution_targets": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["projectPath"],
-        "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY,
-            "scope": {"type": "string", "enum": ["project", "scene", "avatar", "object", "component"], "default": "avatar",
-                      "description": "Exact kind of execution target to list."},
-            "avatarGlobalObjectId": {"type": "string"},
-            "objectGlobalObjectId": {"type": "string"},
-            "componentGlobalObjectId": {"type": "string"},
-            "componentType": {"type": "string"},
-            "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Zero-based page offset for Avatar-scoped component discovery."},
-            "maxItems": {"type": "integer", "minimum": 1, "maximum": 128, "default": 50, "description": "Maximum exact component targets returned in one page."},
-        },
     },
     "vrcforge_get_property": {
         "type": "object",

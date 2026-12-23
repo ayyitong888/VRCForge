@@ -217,9 +217,9 @@ namespace VRCForge.Editor
                     {
                         return VRCForgeToolResult.RejectedBeforeMutation("free_camera_invalid", freeError, "unity_capture", "argument_validation");
                     }
-                    if (setRotation || captureScope != "avatar")
+                    if (setRotation || captureScope == "face")
                     {
-                        return VRCForgeToolResult.RejectedBeforeMutation("free_camera_parameters_conflict", "cameraMode=free is mutually exclusive with setRotation and non-avatar captureScope.", "unity_capture", "argument_validation");
+                        return VRCForgeToolResult.RejectedBeforeMutation("free_camera_parameters_conflict", "cameraMode=free is mutually exclusive with setRotation and face captureScope.", "unity_capture", "argument_validation");
                     }
                     if (!string.IsNullOrEmpty(avatarPath) && ResolveTransform(avatarPath) == null)
                     {
@@ -397,7 +397,7 @@ namespace VRCForge.Editor
                         }
                         return VRCForgeToolResult.Completed($"Captured Game View screenshot: {absolutePath}", new
                         {
-                            imagePath = absolutePath.Replace("\\", "/"), width, height, cameraMode, projection = freeCamera.ProjectionName,
+                            imagePath = absolutePath.Replace("\\", "/"), width, height, cameraMode, captureScope, projection = freeCamera.ProjectionName,
                             cameraPosition = ToObject(freeCamera.Position), targetPosition = ToObject(freeCamera.Target), upVector = ToObject(freeCamera.Up),
                             cameraBasis = playFreeObservation.Basis, cameraQuaternion = ToObject(playFreeObservation.Rotation), projectionMatrix = FlattenRowMajor(playFreeObservation.Projection),
                             viewMatrix = FlattenRowMajor(playFreeObservation.View), cameraEvidence = BuildCameraEvidence(playFreeObservation),
@@ -533,7 +533,7 @@ namespace VRCForge.Editor
                     }
                     return VRCForgeToolResult.Completed($"Captured SceneView screenshot: {absolutePath}", new
                     {
-                        imagePath = absolutePath.Replace("\\", "/"), width, height, cameraMode, projection = freeCamera.ProjectionName,
+                        imagePath = absolutePath.Replace("\\", "/"), width, height, cameraMode, captureScope, projection = freeCamera.ProjectionName,
                         cameraPosition = ToObject(freeCamera.Position), targetPosition = ToObject(freeCamera.Target), upVector = ToObject(freeCamera.Up),
                         cameraBasis = freeObservation.Basis, cameraQuaternion = ToObject(freeObservation.Rotation), projectionMatrix = FlattenRowMajor(freeObservation.Projection),
                         viewMatrix = FlattenRowMajor(freeObservation.View), cameraEvidence = BuildCameraEvidence(freeObservation),

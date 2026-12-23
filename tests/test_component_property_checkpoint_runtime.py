@@ -62,7 +62,8 @@ namespace UnityEngine {
  public interface ISerializationCallbackReceiver {void OnBeforeSerialize();void OnAfterDeserialize();}
  public class SerializeField:Attribute {} public class SerializeReference:Attribute {}
  public class ExecuteAlways:Attribute {} public class ExecuteInEditMode:Attribute {}
- public struct Vector2{} public struct Vector3{} public struct Vector4{} public struct Quaternion{} public struct Color{}
+ public struct Vector2{} public struct Vector3{} public struct Vector4{} public struct Quaternion{} public struct LayerMask { public int value; }
+ public struct Color{}
 }
 namespace UnityEditor {
  public sealed class SerializedProperty {public bool editable {get;set;}}
@@ -80,6 +81,7 @@ class FixtureDataComponent:UnityEngine.MonoBehaviour {
  [UnityEngine.SerializeField] public FixtureSettings settings;
  [UnityEngine.SerializeField] public List<FixtureEntry> entries;
  [UnityEngine.SerializeField] public UnityEngine.GameObject linkedObject;
+ [UnityEngine.SerializeField] public UnityEngine.LayerMask mask;
 }
 [Serializable] class RecursiveFixtureData {public RecursiveFixtureData next;}
 class RecursiveFixtureComponent:UnityEngine.MonoBehaviour {[UnityEngine.SerializeField] public RecursiveFixtureData recursive;}
@@ -95,8 +97,8 @@ class Probe {
   Check(scope["archiveAssetPaths"].ToString()==new JArray("Assets/Actual.unity").ToString(),"exact footprint");
   var custom=new MonoBehaviour{gameObject=go};Reject(custom,typeof(MonoBehaviour).GetProperty("custom"),scene);Check(MonoBehaviour.setterCalls==0,"custom setter not called");
   var data=new FixtureDataComponent{gameObject=go};
-  foreach(var name in new[]{"settings","entries","linkedObject"}){
-   var leaf=name=="settings"?"settings.count":name=="entries"?"entries.Array.data[1].weight":"linkedObject";
+  foreach(var name in new[]{"settings","entries","linkedObject","mask"}){
+   var leaf=name=="settings"?"settings.count":name=="entries"?"entries.Array.data[1].weight":name;
    var field=typeof(FixtureDataComponent).GetField(name);
    var property=new SerializedProperty{editable=true};
    var serializedScope=JObject.FromObject(BuildPropertyCheckpointScope(data,field,0,leaf,scene,property));

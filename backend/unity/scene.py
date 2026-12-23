@@ -36,10 +36,9 @@ def build_gameobject_target(params: dict[str, Any]) -> str:
 
 def get_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
-    go_path = build_gameobject_target(params)
-    if not go_path:
-        return {"ok": False, "error": "gameObjectPath is required."}
-    request = {"gameObjectPath": go_path}
+    request = build_scene_object_selector(params)
+    if not (request["gameObjectPath"] or request.get("globalObjectId")):
+        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     result = invoke_unity_mcp(
         settings,
@@ -210,12 +209,25 @@ def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def set_gameobject_layer_sync(params: dict[str, Any]) -> dict[str, Any]:
+    request = {**build_scene_object_selector(params), "layer": params["layer"], "preview": bool(params.get("preview", False))}
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    payload = ensure_dict_payload(
+        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_set_gameobject_layer", request, preserve_tool_error=True)),
+        "set gameobject layer",
+    )
+    payload.setdefault("ok", True)
+    return payload
+
+
 def create_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     name = str(params.get("name") or "").strip()
     parent_path = str(params.get("parent_path") or params.get("parentPath") or "")
     preview = bool(params.get("preview", False))
     request = {"name": name, "parentPath": parent_path, "preview": preview}
+    if "primitiveType" in params:
+        request["primitiveType"] = params["primitiveType"]
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_create_gameobject", request, preserve_tool_error=True)),

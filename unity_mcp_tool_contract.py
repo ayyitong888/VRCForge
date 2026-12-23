@@ -16,7 +16,9 @@ CORE_CONTRACT_UNKNOWN_MESSAGE = "无法确认 Unity Core 的工具合同版本�
 
 BLENDSHAPE_FACT_TOOL_NAMES = frozenset({"vrc_inspect_blendshape_impact", "vrc_scan_blendshape_drivers"})
 
-EXPECTED_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
+SCENE_ATOMIC_TOOL_NAMES = frozenset({"vrc_physics_query", "vrc_set_gameobject_layer"})
+
+EXPECTED_TOOL_NAMES = SCENE_ATOMIC_TOOL_NAMES | BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {
         "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties", "vrc_execute_unity_editor_menu", "vrc_apply_diagnostic_fix",
         "vrc_start_runtime_observation", "vrc_get_runtime_observation",
@@ -56,7 +58,7 @@ EXPECTED_TOOL_COUNT = len(EXPECTED_TOOL_NAMES)
 # Revision 205 adds batch visibility toggles, temporary capture hideRendererPaths,
 # and Spine + auxiliary child bone coverage in skinned mesh region inspection.
 # Older revisions remain identifiable for upgrades.
-PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
+PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = SCENE_ATOMIC_TOOL_NAMES | BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {"vrc_scan_avatar_reference_diagnostics", "vrc_move_asset", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_inspect_editor_ui"}
 )
 PREVIOUS_CORE_TOOL_NAMES = EXPECTED_TOOL_NAMES - PREVIOUS_CORE_UPGRADE_MISSING_TOOLS
@@ -95,6 +97,7 @@ READ_ONLY_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
         "vrc_get_execution_targets",
         "vrc_get_ndmf_errors",
         "vrc_get_gameobject",
+        "vrc_physics_query",
         "vrc_get_scene_view_display",
         "vrc_get_property",
         "vrc_inspect_skinned_mesh_bone_usage",

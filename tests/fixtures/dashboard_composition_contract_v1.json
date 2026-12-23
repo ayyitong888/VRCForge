@@ -13514,7 +13514,7 @@
             "angle": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Angle"},
             "framing": {"anyOf": [{"type": "string", "enum": ["face", "avatar"]}, {"type": "null"}], "title": "Framing"},
             "captureScope": {
-              "anyOf": [{"type": "string", "enum": ["face", "avatar"]}, {"type": "null"}],
+              "anyOf": [{"type": "string", "enum": ["face", "avatar", "scene"]}, {"type": "null"}],
               "title": "Capturescope"
             },
             "pitch": {

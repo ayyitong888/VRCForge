@@ -110,8 +110,15 @@ def register_workspace_reads(
         write=False,
     )
     registry.register_tool(
+        "vrcforge_physics_query",
+        "when-to-use: Query colliders in one loaded scene with raycast or overlapBox, signed layerMask and trigger policy. when-NOT-to-use: Do not infer player movement. Negative example: certify a doorway from one ray.",
+        "read/debug",
+        unity_editor.physics_query_sync,
+        write=False,
+    )
+    registry.register_tool(
         "vrcforge_list_execution_targets",
-        "When to use: List current Unity execution targets to inspect the exact identity of the running project, Scene, Avatar, object or component before binding. When NOT to use: Do not use hierarchy names as identity or treat candidates as write approval. Negative example: Choose one of two same-named Avatars without an exact GlobalObjectId.",
+        "When to use: List current Unity execution targets to inspect the exact identity of the running project, Scene, Avatar, object or component before binding. Use sceneSearch=true with scope=object or component for paged scene discovery by scenePath, parentGlobalObjectId, name or componentType. When NOT to use: Do not use hierarchy names as identity or treat candidates as write approval. Negative example: Choose one of two same-named Avatars without an exact GlobalObjectId.",
         "read/debug",
         unity_editor.list_execution_targets_sync,
         write=False,

@@ -596,6 +596,25 @@ namespace VRCForge.Editor
                 new GameObjectNameRecord(target, beforeName, agentWrittenName));
         }
 
+        public static string RecordGameObjectLayer(
+            string toolId,
+            string operationName,
+            Scene scene,
+            GameObject target,
+            int beforeLayer,
+            int agentWrittenLayer)
+        {
+            if (target == null)
+            {
+                return string.Empty;
+            }
+            return CommitSingleRecord(
+                toolId,
+                operationName,
+                scene,
+                new GameObjectLayerRecord(target, beforeLayer, agentWrittenLayer));
+        }
+
         public static string RecordGameObjectActive(
             string toolId,
             string operationName,
@@ -2420,6 +2439,7 @@ namespace VRCForge.Editor
                     case "created_go": return CreatedGameObjectRecord.FromJson(obj);
                     case "deleted_go": return DeletedGameObjectRecord.FromJson(obj);
                     case "go_name": return GameObjectNameRecord.FromJson(obj);
+                    case "go_layer": return GameObjectLayerRecord.FromJson(obj);
                     case "go_active": return GameObjectActiveRecord.FromJson(obj);
                     case "go_parent": return GameObjectParentRecord.FromJson(obj);
                     case "created_comp": return CreatedComponentRecord.FromJson(obj);
@@ -2736,6 +2756,69 @@ namespace VRCForge.Editor
                 EditorUtility.SetDirty(target);
                 context.TouchedScenes.Add(target.scene);
                 context.AddReverted("gameobject_name", ComponentCrudCore.GetHierarchyPath(target.transform), $"Restored name '{_agentWrittenName}' -> '{_beforeName}'.");
+            }
+        }
+
+        private sealed class GameObjectLayerRecord : MutationRecord
+        {
+            private readonly int _targetId;
+            private readonly int _beforeLayer;
+            private readonly int _agentWrittenLayer;
+            private readonly string _targetPath;
+
+            public GameObjectLayerRecord(GameObject target, int beforeLayer, int agentWrittenLayer)
+                : this(target.GetInstanceID(), beforeLayer, agentWrittenLayer, ComponentCrudCore.GetHierarchyPath(target.transform))
+            {
+            }
+
+            private GameObjectLayerRecord(int targetId, int beforeLayer, int agentWrittenLayer, string targetPath)
+            {
+                _targetId = targetId;
+                _beforeLayer = beforeLayer;
+                _agentWrittenLayer = agentWrittenLayer;
+                _targetPath = targetPath ?? string.Empty;
+            }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "go_layer",
+                ["targetId"] = _targetId,
+                ["beforeLayer"] = _beforeLayer,
+                ["agentWrittenLayer"] = _agentWrittenLayer,
+                ["targetPath"] = _targetPath
+            };
+
+            public new static GameObjectLayerRecord FromJson(JObject obj) => new GameObjectLayerRecord(
+                obj["targetId"]?.Value<int>() ?? 0,
+                obj["beforeLayer"]?.Value<int>() ?? -1,
+                obj["agentWrittenLayer"]?.Value<int>() ?? -1,
+                obj["targetPath"]?.Value<string>() ?? string.Empty);
+
+            public override void ApplyRollback(RollbackExecutionContext context)
+            {
+                var target = ResolveByInstanceId(_targetId) as GameObject;
+                if (target == null)
+                {
+                    context.AddSkipped("gameobject_layer", _targetPath, "object_deleted_by_user");
+                    return;
+                }
+                if (target.layer != _agentWrittenLayer)
+                {
+                    context.AddSkipped("gameobject_layer", _targetPath, "field_modified_by_user", new JObject
+                    {
+                        ["field"] = "layer",
+                        ["beforeValue"] = _beforeLayer,
+                        ["agentWrittenValue"] = _agentWrittenLayer,
+                        ["currentValue"] = target.layer
+                    });
+                    return;
+                }
+                Undo.RecordObject(target, "Rollback GameObject Layer");
+                target.layer = _beforeLayer;
+                if (PrefabUtility.IsPartOfPrefabInstance(target)) PrefabUtility.RecordPrefabInstancePropertyModifications(target);
+                EditorUtility.SetDirty(target);
+                context.TouchedScenes.Add(target.scene);
+                context.AddReverted("gameobject_layer", _targetPath, $"Restored layer {_agentWrittenLayer} -> {_beforeLayer}.");
             }
         }
 
