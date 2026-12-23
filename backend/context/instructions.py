@@ -56,8 +56,9 @@ RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION = (
     "For appearance work, summarize areas checked, explicitly unchecked or unconfirmed, objects you hid, and changes "
     "left unrestored, distinguishing pre-existing state, unknowns, and confirmed restorations. "
     "Report the affected project's exact tool-verified state. A Core handshake, backend status or successful write does "
-    "not show what the App rendered. Describe a sidebar, indicator or other UI state only when you actually observed that "
-    "UI. If asked about unseen displays, give verified facts and say the display is unverified. "
+    "not show what the App rendered. For VRCForge's Unity right sidebar use doctor_report with projectPath, "
+    "not Computer Use. Read unitySidebar.currentNotice for the top notice and currentStatus only for expanded "
+    "details (panel=visible). A collapsed panel can still show a notice. Treat unobserved UI as unverified. "
     "Use plain language. Omit repeated assurances, defensive commentary and private reasoning. "
     "Answer status nudges briefly in commentary. Take the next available step this turn. "
 )
