@@ -49,8 +49,9 @@ namespace VRCForge.Editor
                 files.Add(file);
                 files.Add(file + ".meta");
             }
-            if (go) Asset(go.scene.path);
-            else if (ensure && newGuid == null) Asset(programPath);
+            if (go) return new JObject { ["scenePath"] = go.scene.path, ["project"] = Directory.GetCurrentDirectory(),
+                ["scriptGuid"] = AssetDatabase.AssetPathToGUID(path), ["programPath"] = programPath };
+            if (ensure && newGuid == null) Asset(programPath);
             else
             {
                 if (source)

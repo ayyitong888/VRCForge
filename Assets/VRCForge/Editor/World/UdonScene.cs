@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using Newtonsoft.Json.Linq;
@@ -84,9 +83,9 @@ namespace VRCForge.Editor
             UdonSharpProgramAsset program, bool variable, bool preview)
         {
             var scene = go.scene;
-            Require(scene.isLoaded && !scene.isDirty && scene.path.EndsWith(".unity", StringComparison.Ordinal)
-                && !EditorUtility.IsPersistent(go) && !PrefabUtility.IsPartOfPrefabInstance(go),
-                "A saved, clean, non-prefab scene target is required.");
+            Require(scene.isLoaded && scene.path.EndsWith(".unity", StringComparison.Ordinal)
+                && !EditorUtility.IsPersistent(go),
+                "A loaded scene target with a .unity path is required.");
             Require(UdonDiagnostics.Current(program), "Program has no confirmed current compilation.");
             var type = program.sourceCsScript.GetClass();
             Require(type != null && typeof(UdonSharpBehaviour).IsAssignableFrom(type), "Missing proxy class.");
@@ -123,6 +122,7 @@ namespace VRCForge.Editor
                 else next = ConvertInput(args["value"], field.FieldType);
                 result["requested"] = Value(next);
             }
+            result["sceneSaved"] = false;
             result["objectId"] = Id(go);
             if (proxy) result["binding"] = Describe(proxy);
             if (preview || (!variable && backing && backing.programSource == program)) return;
@@ -130,21 +130,29 @@ namespace VRCForge.Editor
             result["mutationStarted"] = true;
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
-            var original = File.ReadAllBytes(scene.path);
-            bool saving = false;
+            const string label = "VRCForge: Edit UdonSharp behaviour";
+            Undo.SetCurrentGroupName(label);
             try
             {
-                Undo.RegisterFullObjectHierarchyUndo(go, "UdonSharp binding");
-                bool created = !proxy;
-                if (created)
+                if (!proxy)
                 {
-                    proxy = UdonSharpComponentExtensions.AddUdonSharpComponent(go, type);
-                    Undo.RegisterCreatedObjectUndo(proxy, "Create UdonSharp proxy");
-                    backing = UdonSharpEditorUtility.GetBackingUdonBehaviour(proxy);
-                    Require(backing, "SDK created no backing behaviour.");
-                    Undo.RegisterCreatedObjectUndo(backing, "Create Udon backing");
+                    var warnings = new JArray();
+                    void CaptureWarning(string message, string stack, LogType kind)
+                    {
+                        if (kind == LogType.Warning) warnings.Add(message);
+                    }
+                    Application.logMessageReceived += CaptureWarning;
+                    try { proxy = UdonSharpUndo.AddComponent(go, type); }
+                    finally { Application.logMessageReceived -= CaptureWarning; }
+                    backing = proxy ? UdonSharpEditorUtility.GetBackingUdonBehaviour(proxy) : null;
+                    if (!backing && warnings.Count > 0)
+                    {
+                        result["warnings"] = warnings;
+                        throw new InvalidOperationException((string)warnings[0]);
+                    }
                 }
                 Require(backing, "No backing behaviour.");
+                Undo.RegisterCompleteObjectUndo(new Object[] { proxy, backing }, label);
                 if (!variable)
                 {
                     backing.programSource = program;
@@ -164,50 +172,21 @@ namespace VRCForge.Editor
                     result["after"] = Value(field.GetValue(proxy));
                     Require(JToken.DeepEquals(result["after"], result["requested"]), "Variable readback failed.");
                 }
-                EditorUtility.SetDirty(proxy);
-                EditorUtility.SetDirty(backing);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(proxy);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(backing);
                 EditorSceneManager.MarkSceneDirty(scene);
-                saving = true;
-                // SDK RunBehaviourSetup queues its HideInInspector and SetDirty calls.
-                // Save on that same delay queue, after the SDK, exactly once.
-                if (created)
-                {
-                    string id = (string)args["operationId"];
-                    string path = (string)args["scriptPath"];
-                    UdonDiagnostics.Begin(path, id, false, null);
-                    result["settling"] = true;
-                    EditorApplication.delayCall += () =>
-                    {
-                        try
-                        {
-                            Require(proxy && backing && backing.programSource == program && scene.isLoaded
-                                && EditorSceneManager.SaveScene(scene), "SDK binding save failed.");
-                            Undo.CollapseUndoOperations(group);
-                            UdonDiagnostics.Settled(id, "done");
-                        }
-                        catch (Exception ex)
-                        {
-                            Undo.RevertAllDownToGroup(group);
-                            UdonDiagnostics.Settled(id, ex.Message);
-                        }
-                    };
-                    result["changed"] = true;
-                    return;
-                }
-                Require(EditorSceneManager.SaveScene(scene), "Scene save failed.");
                 result["binding"] = Describe(proxy);
-                result["changed"] = true;
+                Undo.FlushUndoRecordObjects();
                 Undo.CollapseUndoOperations(group);
+                result["changed"] = true;
             }
             catch
             {
+                Undo.FlushUndoRecordObjects();
                 Undo.RevertAllDownToGroup(group);
-                if (saving && !File.ReadAllBytes(scene.path).SequenceEqual(original))
-                {
-                    var temp = scene.path + Guid.NewGuid().ToString("N") + "~";
-                    File.WriteAllBytes(temp, original);
-                    File.Replace(temp, scene.path, null);
-                }
+                result["executed"] = true;
+                result["mutationStarted"] = false;
+                result["rolledBack"] = true;
                 throw;
             }
         }

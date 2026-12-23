@@ -19,12 +19,12 @@ def test_world_approval_and_discovery():
     assert {contract.CORE[name] for name in contract.WRITES}.isdisjoint(PLANNING_TOOL_NAMES)
     for name in contract.WRITES:
         handler = gateway._write_handlers[name]
-        assert handler.requires_approved_execution_context and handler.pre_write_checkpoint_required
+        assert handler.requires_approved_execution_context
         assert handler.checkpoint_prepare_handler
         assert name not in gateway._tools
 
 
-@pytest.mark.parametrize("kind", ["source", "program", "compile", "binding"])
+@pytest.mark.parametrize("kind", ["source", "program", "compile"])
 def test_exact_world_rollback(tmp_path, monkeypatch, kind):
     generated = "Assets/SerializedUdonPrograms"
     existing, absent, directories, tool = {
@@ -33,11 +33,11 @@ def test_exact_world_rollback(tmp_path, monkeypatch, kind):
         "compile": (["Assets/Lamp.asset", "Assets/Lamp.asset.meta"],
                     [generated + ".meta", generated + "/lamp.asset", generated + "/lamp.asset.meta"],
                     [generated], "compile_udonsharp"),
-        "binding": (["Assets/Room.unity", "Assets/Room.unity.meta"], [], [], "bind_udonsharp"),
     }[kind]
     service, project, record = case(tmp_path, existing)
     name = "vrcforge_" + tool
     handler = composition.AGENT_GATEWAY._write_handlers[name]
+    assert handler.pre_write_checkpoint_required
     scope = {"existing": existing, "absent": absent, "directories": directories}
     def prepare(root, *, checkpoint_files):
         assert root == project and checkpoint_files == existing + absent
@@ -99,7 +99,7 @@ def test_source_preview_and_compile_failure_are_separate(monkeypatch, tmp_path):
                                                   "line": 1, "column": 5, "message": "CS1002: ; expected"}]
     assert calls == [name, diagnostics]
 
-@pytest.mark.parametrize("command", ["bind_udonsharp", "compile_udonsharp", "ensure_udonsharp_program"])
+@pytest.mark.parametrize("command", ["compile_udonsharp", "ensure_udonsharp_program"])
 def test_delayed_sdk_completion_never_replays_write(monkeypatch, command):
     name = "vrcforge_" + command
     args = {"operationId": "op", "scriptPath": "Assets/Lamp.cs", "programGuid": "p", "objectId": "o"}
@@ -113,8 +113,7 @@ def test_delayed_sdk_completion_never_replays_write(monkeypatch, command):
             assert payload["operationId"] == "op"
             return {"ok": True, "state": "error" if command == "compile_udonsharp" else "completed",
                     "settlement": "" if len(calls) == 2 else "done"}
-        return {"ok": True, "programs": [{"guid": "op", "compiled": True}],
-                "bindings": [{"programGuid": "p", "objectId": "o", "backingId": "b"}]}
+        return {"ok": True, "programs": [{"guid": "op", "compiled": True}]}
 
     monkeypatch.setattr(udon, "invoke", invoke)
     monkeypatch.setattr(udon.time, "sleep", lambda seconds: None)
@@ -122,8 +121,6 @@ def test_delayed_sdk_completion_never_replays_write(monkeypatch, command):
     assert calls.count(name) == 1 and calls.count("vrcforge_get_udonsharp_diagnostics") == 2
     if command == "compile_udonsharp":
         assert receipt["compilation"] == "error" and not receipt["verified"] and not receipt["ok"]
-    elif command == "bind_udonsharp":
-        assert receipt["verified"] and receipt["binding"]["backingId"] == "b"
     else:
         assert receipt["verified"] and receipt["program"]["compiled"]
 
@@ -215,3 +212,40 @@ def test_source_compilation_receipt(monkeypatch, state):
         assert outcome["status"] == "done"
     else:
         assert outcome["status"] == "pending" and outcome["nextAction"]["arguments"] == args
+
+
+@pytest.mark.parametrize("name, arguments", [
+    ("vrcforge_bind_udonsharp", dict(scriptPath="Assets/Lamp.cs", scriptGuid="s", programGuid="p",
+                                     objectId="o", operation="create")),
+    ("vrcforge_set_udonsharp_variable", dict(behaviourId="b", variable="power", declaredType="System.Int32", value=2)),
+])
+def test_scene_approval_uses_unity_undo(tmp_path, monkeypatch, name, arguments):
+    from approved_unity_execution import current_approved_unity_execution
+    from test_runtime_checkpoint_policy import _project, _service
+
+    project = _project(tmp_path)
+    service = _service(tmp_path)
+    handler = composition.AGENT_GATEWAY._write_handlers[name]
+    service._ports.state.write_handlers[name] = handler
+    assert service._write_handler_rollback_policy(handler)["kind"] == "unity_undo"
+    scope = {"scenePath": "Assets/Room.unity"}
+    monkeypatch.setattr(udon.asset_previews, "_invoke_authoritative_unity_preview",
+                        lambda *_: {"ok": True, "scope": scope})
+    calls = []
+
+    def invoke(tool, params, payload):
+        assert tool == name and payload["scope"] == scope and payload["preview"] is False
+        current_approved_unity_execution().claim(contract.CORE[name], payload, project).complete()
+        calls.append(tool)
+        return {"ok": True, "executed": True, "changed": True, "sceneSaved": False,
+                "binding": {"backingId": "b"}}
+
+    monkeypatch.setattr(udon, "invoke", invoke)
+    request = service.create_apply_request({"target_tool": name, "arguments": dict(arguments, projectPath=str(project))})
+    approval_id = request["approval"]["id"]
+    assert service.apply_approved({"approval_id": approval_id})["status"] == "awaiting_approval"
+    service.approve(approval_id)
+    result = service.apply_approved({"approval_id": approval_id})
+    assert result["status"] == "done", result
+    assert result["approval"]["checkpointSkipReason"] == "unity_undo"
+    assert not result["approval"].get("checkpointId") and calls == [name]
