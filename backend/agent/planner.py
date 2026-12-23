@@ -399,15 +399,15 @@ class RuntimePlannerService:
                     state_index = native_context._latest_native_state_index(native_request["messages"])
                     state_message = native_request["messages"][state_index]
                     following_observations = native_request["messages"][state_index + 1:]
-                    provider_messages = context_instructions.project_provider_history(self.turn_scope.metadata, native_request["messages"], handoff_snapshot=native_turn.snapshot(),
-                                                                       resume_read_projection=project_resume_reads,
-                                                                       following_observations=following_observations,
-                                                                       related_context=observe.get("relatedContext"),
-                                                                       todo_items=observe.get("activeTodo"))
+                    provider_messages, shortened = context_budget.project_native_history(
+                        self.turn_scope.metadata, self.work_context_budget, native_request["messages"],
+                        session_id=native_turn.session_id, handoff_snapshot=native_turn.snapshot(),
+                        resume_read_projection=project_resume_reads, following_observations=following_observations,
+                        related_context=observe.get("relatedContext"), todo_items=observe.get("activeTodo"))
                     native_request = copy_native_request(native_request, {"messages": provider_messages})
                     mark("plan.projection")
                     native_guard = context_budget.native_context_guard(self.turn_scope.metadata, self.work_context_budget,
-                        native_request, context_usage=context_usage, messages_projected=True,
+                        native_request, context_usage=context_usage, messages_projected=True, shortened_tool_results=shortened,
                         prior_measurement=getattr(native_turn, "input_measurement", None),
                         session_id=native_turn.session_id,
                     )
