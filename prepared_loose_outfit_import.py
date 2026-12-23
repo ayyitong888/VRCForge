@@ -88,6 +88,7 @@ def prepare_loose_outfit_import(
     source_root: Path,
     project_root: Path,
     target_folder: str,
+    single_file: bool = False,
     max_files: int = DEFAULT_MAX_FILES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
 ) -> dict[str, Any]:
@@ -96,10 +97,10 @@ def prepare_loose_outfit_import(
     if max_files < 1 or max_total_bytes < 1:
         raise ValueError("Loose outfit import limits must be positive.")
     normalized_folder = loose_outfit_target_folder(target_folder)
-    source_identity = capture_directory(source, label="Loose outfit source root")
+    source_identity = capture_directory(source.parent if single_file else source, label="Loose outfit source root")
     project_identity = capture_directory(project, label="Unity project")
     assets_identity = capture_directory(project / "Assets", label="Unity Assets")
-    selected = loose_outfit_files(source)
+    selected = [(source, source.name)] if single_file else loose_outfit_files(source)
     if not selected:
         raise ValueError("Loose outfit import source folder has no files.")
     if len(selected) > max_files:
@@ -109,7 +110,10 @@ def prepare_loose_outfit_import(
     seen_targets: set[str] = set()
     from prepared_file_imports import prepare_project_asset_target  # narrow dependency at plan time
     for path, relative in selected:
-        identity = capture_file_identity(path, label="Loose outfit source")
+        if single_file:
+            identity, digest = capture_regular_file(path, label="Loose outfit source")
+        else:
+            identity = capture_file_identity(path, label="Loose outfit source")
         total_size += int(identity["size"])
         if total_size > max_total_bytes:
             raise ValueError("Loose outfit import exceeds the total-size limit.")
@@ -118,7 +122,10 @@ def prepare_loose_outfit_import(
             raise ValueError("Loose outfit import has duplicate target paths.")
         seen_targets.add(target_relative.lower())
         target = prepare_project_asset_target(project, normalized_folder.as_posix(), relative)
-        files.append({"relativePath": relative, "sourceIdentity": identity, "target": target})
+        item = {"relativePath": relative, "sourceIdentity": identity, "target": target}
+        if single_file:
+            item["sourceSha256"] = digest
+        files.append(item)
     return {
         "schema": "vrcforge.prepared-loose-outfit-import.v1",
         "sourceRoot": source_identity,
@@ -149,8 +156,10 @@ def execute_loose_outfit_import(plan: dict[str, Any]) -> dict[str, Any]:
         source_root = verify_directory(plan.get("sourceRoot") or {}, label="Loose outfit source root")
         project = verify_directory(plan.get("project") or {}, label="Unity project")
         verify_directory(plan.get("assets") or {}, label="Unity Assets")
-        live = [relative for _path, relative in loose_outfit_files(source_root)]
         planned = [item["relativePath"] for item in files]
+        live = planned if "sourceSha256" in files[0] else [
+            relative for _path, relative in loose_outfit_files(source_root)
+        ]
         if live != planned:
             planned_paths = set(planned)
             unavailable_sources = planned_paths.difference(live)
@@ -159,7 +168,10 @@ def execute_loose_outfit_import(plan: dict[str, Any]) -> dict[str, Any]:
         for item in files:
             target_plan = item["target"]
             current_path = target_plan["targetRelativePath"]
-            source, content = capture_regular_file(source_root / item["relativePath"], label="Loose outfit source")
+            if "sourceSha256" in item:
+                source, content = item["sourceIdentity"], item["sourceSha256"]
+            else:
+                source, content = capture_regular_file(source_root / item["relativePath"], label="Loose outfit source")
             target, _, ownership = copy_approved_file_create_new(
                 source_identity=source,
                 source_sha256=content,

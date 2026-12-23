@@ -1752,3 +1752,42 @@ def test_loose_import_review_uses_prepared_copy_manifest(tmp_path):
         "targetFolders": ["Assets/Loose"], "fileCount": 3, "overwriteFiles": [],
         "codePayloadPaths": ["Assets/Loose/Editor.cs", "Assets/Loose/Plugin.dll"],
     }
+
+
+@pytest.mark.parametrize("extension", ["png", "JPG", "jpeg"])
+def test_standalone_texture_uses_turn_grant_and_current_project(tmp_path, monkeypatch, extension):
+    project = _project(tmp_path)
+    source = _project(tmp_path / "source")
+    image = source / "Assets" / f"Body.{extension}"
+    image.write_bytes(b"selected")
+    meta = image.with_name(image.name + ".meta")
+    meta.write_bytes(b"guid: original")
+    sibling = image.with_name("Other.png")
+    sibling.write_bytes(b"other")
+    args = {"packagePath": str(image), "projectPath": str(project),
+            "targetFolder": "Assets/New/Textures", "avatarTexturePaths": [image.name]}
+    scope = composition.AGENT_GATEWAY.turns.scope
+    loop = SimpleNamespace(session_id="test", project_root=str(project))
+    plan = composition.WARDROBE_OUTFIT_WORKFLOWS.plan_outfit_import
+    with scope._bind_runtime_skill_scope(loop, subagent_read_roots=(str(project), str(image))):
+        with pytest.raises(PermissionError):
+            plan({**args, "packagePath": str(sibling)})
+        with pytest.raises(PermissionError):
+            plan({**args, "projectPath": str(source)})
+        assert not plan({**args, "targetFolder": "../Assets"})["ok"]
+        target = f"Assets/New/Textures/{image.name}"
+        assert plan(args)["plan"]["expectedAssetPaths"] == [target]
+        prepared, preview = composition.PREPARED_OUTFIT_IMPORT_PREPARER.prepare(args, None)
+    assert not (project / "Assets/New").exists()
+    assert preview["plan"]["avatarTextureAssets"] == [target]
+    rows = [{"assetPath": target, "mipmapEnabled": True, "streamingMipmaps": True, "mipmapCount": 10}]
+    monkeypatch.setattr(composition, "load_dashboard_settings",
+                        lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(composition, "invoke_unity_mcp", lambda *_args, **_kwargs:
+                        backend_values.McpResult(0, "", "", {"ok": True, "after": {"avatarTextureReadback": rows}}))
+    result = _approved().execute(prepared)
+    assert result["ok"], result
+    assert result["avatarTextureReadback"] == rows
+    assert list((project / target).parent.iterdir()) == [project / target]
+    assert (project / target).read_bytes() == image.read_bytes() == b"selected"
+    assert meta.read_bytes() == b"guid: original"

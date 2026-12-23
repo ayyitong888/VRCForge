@@ -2418,7 +2418,7 @@ def run_turn_body(
                 selection_token = self._selection_recorded.set(False)
                 try:
                     with validation_scope, self.scope._bind_runtime_skill_scope(
-                        task_loop, subagent_read_roots=general_allowed_roots if step_tool in SUB_AGENT_TASK_TOOLS else (),
+                        task_loop, subagent_read_roots=general_allowed_roots,
                         legacy_progress_graph=legacy_progress_graph, progress_binding=native_binding,
                         progress_steps=todo_gate_hooks.progress_scope_steps(step_tool, step_params, task_loop, steps),
                         progress_epoch=native_turn.compaction_epoch() if step_tool in {"vrcforge_progress_update", "vrcforge_progress_replace"} else 0,
