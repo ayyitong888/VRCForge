@@ -1291,7 +1291,7 @@ namespace VRCForge.Editor
             var root = avatarPath.Length > 0 ? ResolveTransform(avatarPath) : renderer != null ? FindAvatarOrientationRoot(renderer.transform) : null;
             if (avatarPath.Length == 0 && renderer == null)
             {
-                var avatars = UnityEngine.Object.FindObjectsOfType<Animator>().Where(item => item.isActiveAndEnabled && item.isHuman).Take(2).ToArray();
+                var avatars = UnityEngine.Object.FindObjectsByType<Animator>(FindObjectsSortMode.InstanceID).Where(item => item.isActiveAndEnabled && item.isHuman).Take(2).ToArray();
                 root = avatars.Length == 1 ? avatars[0].transform : null;
             }
             if (root == null || (renderer != null && !renderer.transform.IsChildOf(root))) return false;

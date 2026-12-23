@@ -239,7 +239,7 @@ def test_provider_test_uses_configuration_owner_without_claiming_test_success():
         assert check["status"] == expected
 
 
-def test_newtonsoft_projection_is_error_only_for_known_blocked_preflight():
+def test_optional_newtonsoft_does_not_block_core():
     ports = _ports(calls=[])
     blocked_health = {
         **ports.build_health(),
@@ -262,7 +262,8 @@ def test_newtonsoft_projection_is_error_only_for_known_blocked_preflight():
     }
     report = DoctorReadinessReportService(replace(ports, build_health=lambda: blocked_health)).build_app_doctor_report()
     check = next(item for item in report["checks"] if item["id"] == "package.newtonsoft")
-    assert check["status"] == "error"
+    assert check["status"] == "ok"
+    assert "optional" in check["message"]
     assert "Newtonsoft" in check["message"]
     assert "VCC" not in check["message"]
 

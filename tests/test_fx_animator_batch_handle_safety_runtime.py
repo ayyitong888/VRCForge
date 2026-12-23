@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "Assets" / "VRCForge" / "Editor" / "Generic" / "UnityFxAnimatorBatch.cs"
+SOURCE = ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/UnityFxAnimatorBatch.cs"
 
 
 def extract_method(source: str, signature: str) -> str:
@@ -179,7 +179,7 @@ def compile_and_run(source: str, output: Path) -> subprocess.CompletedProcess:
     # These pure planning/readback methods are replaced by deterministic test stubs;
     # HandleCommand and the production preflight methods remain the code under test.
     replacements = r'''
-private static JArray ValidateEnvelope(JObject arguments) => (JArray)arguments["edits"].DeepClone();
+private static class FxBatchInput { public static JArray ValidateEnvelope(JObject arguments) => (JArray)arguments["edits"].DeepClone(); }
 private static string Required(JObject value, string name) => value[name]?.ToString() ?? throw new InvalidOperationException(name + " is required.");
 private static JObject Snapshot(AnimatorController controller) => new JObject();
 private static JObject BuildPlan(JObject before, JArray edits, ISet<string> existingMotions, ISet<string> emptyMotions, IEnumerable<bool> avatarValues) => new JObject();
@@ -191,7 +191,7 @@ private static JObject Projection(JObject value) => value;
 private static void Verify(JObject expected, JObject actual) {}
 private static void ApplyLayerDeletion(AnimatorController controller, string layerName) {}
 '''
-    save_source = (SOURCE.parent / "UnityAssetSaveTool.cs").read_text(encoding="utf-8")
+    save_source = (SOURCE.parent.parent / "Generic/UnityAssetSaveTool.cs").read_text(encoding="utf-8")
     save_helper = extract_method(save_source, "internal static void SaveAssetIfDirtyOrThrow")
     program = (STUBS + "public static class UnityAssetSaveTool {\n" + save_helper + "\n}\n"
                + "public class Probe {\n" + "\n".join(selected) + replacements + PROBE + "\n}")

@@ -82,7 +82,7 @@ namespace VRCForge.Setup
                     ((packages.TryGetValue(AvatarPackage, out var avatars) && avatars.version == "3.5.0") ||
                      (packages.TryGetValue(AvatarBasePackage, out var avatarBase) && avatarBase.version == "3.5.0")),
                 true,
-                string.Empty);
+                string.Empty) { HasWorlds = packages.ContainsKey("com.vrchat.worlds") };
         }
 
         private void OnGUI()
@@ -98,8 +98,8 @@ namespace VRCForge.Setup
 
             var compiling = EditorApplication.isCompiling || EditorApplication.isUpdating;
             var compilationFailed = EditorUtility.scriptCompilationFailed;
-            var needsSdk = state.ReadSucceeded && (!state.HasBase || !state.HasAvatars);
-            var needsTestFramework = state.ReadSucceeded && !state.HasTestFramework;
+            var needsSdk = state.ReadSucceeded && !state.HasAvatars && !state.HasWorlds;
+            var needsTestFramework = state.MissingLegacyTestFramework;
             if (compiling)
             {
                 EditorGUILayout.HelpBox(Text(
@@ -121,17 +121,22 @@ namespace VRCForge.Setup
             else if (state.Ready)
             {
                 EditorGUILayout.HelpBox(Text(
-                    "VRChat Avatar SDK is registered and Unity reports no compilation errors.",
-                    "VRChat Avatar SDK 已注册，Unity 当前未报告编译错误。"), MessageType.Info);
+                    "Unity Core is ready. Avatar and World SDKs are optional.",
+                    "Unity Core 已就绪。Avatar 和 World SDK 均为可选项。"), MessageType.Info);
             }
             else
             {
                 EditorGUILayout.HelpBox(Text(
-                    "VRChat Avatar SDK or a required package is missing. Follow the manual SDK installation and missing-package instructions below.",
-                    "VRChat Avatar SDK 或所需包尚未齐全，请按下方手动安装及缺项指引补齐。"), MessageType.Warning);
+                    "The installed legacy SDK needs Unity Test Framework.",
+                    "当前旧版 SDK 需要 Unity Test Framework。"), MessageType.Warning);
             }
 
-            DrawPackageStatus("VRChat Avatar SDK", state.Ready, state.ReadSucceeded, compiling, compilationFailed);
+            DrawPackageStatus("Unity Core", state.Ready, state.ReadSucceeded, compiling, compilationFailed);
+            DrawPackageStatus("VRChat Base", state.HasBase, state.ReadSucceeded, compiling, compilationFailed);
+            DrawPackageStatus("VRChat Worlds", state.HasWorlds, state.ReadSucceeded, compiling, compilationFailed);
+            DrawPackageStatus("UdonSharp", Type.GetType("UdonSharp.UdonSharpBehaviour, UdonSharp.Runtime") != null, state.ReadSucceeded, compiling, compilationFailed);
+            DrawPackageStatus("ClientSim", Type.GetType("VRC.SDK3.ClientSim.ClientSimMain, VRC.ClientSim") != null, state.ReadSucceeded, compiling, compilationFailed);
+            DrawPackageStatus("VRChat Avatar SDK", state.HasAvatars, state.ReadSucceeded, compiling, compilationFailed);
             EditorGUILayout.LabelField("Unity Test Framework", !state.ReadSucceeded
                 ? Text("Unknown", "未知")
                 : state.HasTestFramework ? Text("Installed", "已安装") : Text("Not installed", "未安装"));
@@ -139,21 +144,11 @@ namespace VRCForge.Setup
             if (!state.ReadSucceeded && !string.IsNullOrEmpty(state.Error))
                 EditorGUILayout.HelpBox(state.Error, MessageType.Warning);
 
-            if (state.ReadSucceeded && (state.HasBase || state.HasAvatars) && !state.HasNewtonsoft)
-                EditorGUILayout.HelpBox(Text(
-                    "Missing JSON package: open Window > Package Manager, click + > Add package by name, enter com.unity.nuget.newtonsoft-json, and click Add.",
-                    "缺少 JSON 包：打开 Window > Package Manager，点击 + > Add package by name，输入 com.unity.nuget.newtonsoft-json 并点击 Add。"), MessageType.Warning);
             if (state.ReadSucceeded && state.MissingLegacyTestFramework)
                 EditorGUILayout.HelpBox(Text(
                     "SDK 3.5.0 needs Unity Test Framework for its NUnit references. Open Window > Package Manager > + > Add package by name, enter com.unity.test-framework (version 1.1.33), and click Add.",
                     "SDK 3.5.0 的 NUnit 引用需要 Unity Test Framework。打开 Window > Package Manager > + > Add package by name，输入 com.unity.test-framework（版本 1.1.33），点击 Add。"), MessageType.Warning);
-            else if (needsTestFramework)
-                EditorGUILayout.HelpBox(Text(
-                    "Installing the older manual Avatar SDK 3.5.0 may also require Unity Test Framework for NUnit references. Unity provides it through Package Manager, not an SDK unitypackage. Use the button below if this package is needed; newer SDK versions do not all require it.",
-                    "手动安装旧版 Avatar SDK 3.5.0 时，NUnit 引用可能还需要 Unity Test Framework。它由 Unity Package Manager 提供，不是 SDK unitypackage。需要时可用下方按钮补齐，并非所有新版 SDK 都需要它。"), MessageType.Info);
-
-            if (needsTestFramework ||
-                (state.ReadSucceeded && (state.HasBase || state.HasAvatars) && !state.HasNewtonsoft))
+            if (needsTestFramework)
                 EditorGUILayout.LabelField(Text(
                     "These buttons copy the package name to your clipboard and open Package Manager; you choose whether to install.",
                     "以下按钮会将包名复制到剪贴板并打开 Package Manager，由你自行决定是否安装。"), EditorStyles.wordWrappedLabel);
@@ -162,13 +157,6 @@ namespace VRCForge.Setup
             {
                 EditorGUIUtility.systemCopyBuffer = TestFrameworkPackage;
                 copiedPackageName = TestFrameworkPackage;
-                EditorApplication.ExecuteMenuItem("Window/Package Manager");
-            }
-            if (state.ReadSucceeded && (state.HasBase || state.HasAvatars) && !state.HasNewtonsoft && GUILayout.Button(Text(
-                "Add missing JSON package in Unity", "在 Unity 中补齐 JSON 包")))
-            {
-                EditorGUIUtility.systemCopyBuffer = NewtonsoftPackage;
-                copiedPackageName = NewtonsoftPackage;
                 EditorApplication.ExecuteMenuItem("Window/Package Manager");
             }
             if (!string.IsNullOrEmpty(copiedPackageName))
@@ -188,12 +176,9 @@ namespace VRCForge.Setup
             }
 
             if (needsSdk)
-            {
-                EditorGUILayout.Space(6f);
                 EditorGUILayout.LabelField(Text(
-                "1. Click Download Avatar SDK. On the official page, find Manual SDK Installation and select Download Avatars SDK.\n2. In this Unity project, use Assets > Import Package > Custom Package to import the downloaded SDK package.\n3. Add any missing packages listed above in Package Manager, then wait for Unity compilation. Check Console errors if compilation fails.",
-                "1. 点击下载 Avatar SDK，在官方页面找到 Manual SDK Installation，选择 Download Avatars SDK。\n2. 在当前 Unity 工程中，通过 Assets > Import Package > Custom Package 导入下载的 SDK 包。\n3. 在 Package Manager 中补齐上方提示的缺失包，然后等待 Unity 编译完成；失败时查看 Console 错误。"), EditorStyles.wordWrappedLabel);
-            }
+                    "Optional Avatar tools: use Manual SDK Installation > Download Avatars SDK, then Assets > Import Package > Custom Package.",
+                    "如需 Avatar 工具，可在官方下载页选择 Manual SDK Installation > Download Avatars SDK，再通过 Assets > Import Package > Custom Package 导入。"), EditorStyles.wordWrappedLabel);
             EditorGUILayout.EndScrollView();
         }
 
@@ -211,6 +196,7 @@ namespace VRCForge.Setup
 
         private sealed class DependencyState
         {
+            internal bool HasWorlds;
             internal readonly bool HasBase;
             internal readonly bool HasAvatars;
             internal readonly bool HasNewtonsoft;
@@ -221,7 +207,7 @@ namespace VRCForge.Setup
 
             internal bool Ready
             {
-                get { return ReadSucceeded && HasBase && HasAvatars && HasNewtonsoft && !MissingLegacyTestFramework; }
+                get { return ReadSucceeded && !MissingLegacyTestFramework; }
             }
 
             internal DependencyState(bool hasBase, bool hasAvatars, bool hasNewtonsoft, bool hasTestFramework, bool missingLegacyTestFramework, bool readSucceeded, string error)

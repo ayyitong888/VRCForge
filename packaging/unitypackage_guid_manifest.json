@@ -552,6 +552,138 @@
     {
       "path": "Assets/VRCForge/Editor/Generic/UnityEditorUiInspect.cs",
       "guid": "ef7d606300f60af1a6104c829af3c444"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar",
+      "guid": "1748ea189da5600f50623bc1ef08eb02"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/AaoMergePhysBoneTool.cs",
+      "guid": "aa843acf73d4917bd42eb1fca9dbb905"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/AvatarControlScanner.cs",
+      "guid": "fea849c0200de051fde5d92c8f5006ef"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/AvatarModule.cs",
+      "guid": "cee9d99fe7f8265f1172d7ce2112e858"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/AvatarParameterScanner.cs",
+      "guid": "7373198c536e8468615be68a03280874"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs",
+      "guid": "3eaba8b13f5a5bba64d67c839a57820f"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/AvatarPerformanceTool.cs",
+      "guid": "addb59dcd031040557d72e75b867b2d0"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/ClothingFxAuthor.cs",
+      "guid": "8e3ed0643d7d77815e634836311bdc82"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/ComponentTools.cs",
+      "guid": "f3ba40c8c7d00dd745a8bb1a17ca2e71"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/MAComponentWriter.cs",
+      "guid": "af8ac724c3ad1152819c2e519e56d29c"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/NativeSdkFixActions.cs",
+      "guid": "a9cd7728d9e999ad5c1fe7b8dcd7459e"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/ParameterBitPackingEvidence.cs",
+      "guid": "3f8683a5a6729f4837f4228aa0b900a4"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/ParameterBitPackingTool.cs",
+      "guid": "ab9ef053046f5391509d9324f313d5d4"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/SetupOutfitTool.cs",
+      "guid": "63dbfd9f1626dccd277a5bb53e7d6014"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs",
+      "guid": "54f61df3ddec66b75fac5bbb9eecbf62"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs",
+      "guid": "c0dd8de0465723a6e437186d7509ad37"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/UnityAvatarReferenceDiagnostics.cs",
+      "guid": "84a6bad16d76e023e8d2340c210b9418"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/UnityFxAnimatorBatch.cs",
+      "guid": "76754f9b414c97d84d8ec78333981b97"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/VRCForge.Avatar.Editor.asmdef",
+      "guid": "033ec4bb86ea19685a1bcb741a0ea6bd"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/VrchatBuildTestTool.cs",
+      "guid": "7dc938b0e72a6c0e842a7e7af87bfeeb"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/VrchatConstraintConversionTool.cs",
+      "guid": "7f2e2fe51f2d48b7d0a2b73476e73fda"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/VrchatSdkBuilderAlertsTool.cs",
+      "guid": "bbb261732389c064d530af8c0da6faf8"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/VrmExporter.cs",
+      "guid": "8ffa17ff58d63edc6ea127de7de0a0c6"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/WardrobeManagerWriter.cs",
+      "guid": "c68e0ebb719b6151441f051b8d057a3e"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/WardrobeOutfitPartWriter.cs",
+      "guid": "2b598a49cb831878e1e9a8045e879579"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs",
+      "guid": "b4658a2a899f98e00cf7c5ca68d16ee3"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Avatar/WardrobeScanner.cs",
+      "guid": "3d834e79c0ff8e8c954b7d1f1587c80f"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/MCP/BuildTestJobs.cs",
+      "guid": "81c92b418308e8c719d0b9d8603dfb20"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/VRCForge.Editor.Json.dll",
+      "guid": "cd413be0fc67d988e40efb0557ff1bbb"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/VRCForge.Editor.Json.dll.LICENSE.txt",
+      "guid": "69e581628b2faf74f22dfe36b226fbec"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World",
+      "guid": "a23dbcdf9b450a5bcc98e82a2364c856"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/VRCForge.World.Editor.asmdef",
+      "guid": "d1d2a894d76cf94c02e75de8e6bcfd30"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/WorldModule.cs",
+      "guid": "da988cc6de6ff4c0d098d678aef8b764"
     }
   ]
 }

@@ -612,7 +612,7 @@ namespace VRCForge.Editor
                     ["_meta"] = metadata
                 });
             }
-            var response = new JObject { ["tools"] = result, ["exposureLayer"] = exposureLayer };
+            var response = new JObject { ["tools"] = result, ["enabledModules"] = new JArray(VRCForgeMcpToolContract.EnabledModules), ["exposureLayer"] = exposureLayer };
             if (modern)
             {
                 response["ttlMs"] = 3000;

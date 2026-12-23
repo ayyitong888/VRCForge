@@ -14,11 +14,11 @@ def test_binding_targets_report_missing_relative_object_component_and_property(t
     source = SOURCE.read_text(encoding="utf-8-sig")
     helpers = "\n".join(method(source, signature) for signature in (
         "internal static void ValidateBindingTarget(", "internal static void ValidateClipBindings("))
-    wd_source = SOURCE.with_name("UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8-sig")
+    wd_source = source
     timing = [line for line in wd_source.splitlines() if "private const string Timing" in line]
     start = wd_source.index("internal static bool IsTimingCurve")
     timing.append(wd_source[start:wd_source.index(";", start) + 1])
-    helpers += "\nstatic class AnimatorWriteDefaults {" + "\n".join(timing) + "}"
+    helpers += "\n" + "\n".join(timing)
     program = r'''
 using System;using System.Linq;using System.Collections.Generic;
 class GameObject {public string name;public Transform transform;public bool component=true;public GameObject(string n){name=n;transform=new Transform{gameObject=this};}}
@@ -59,7 +59,7 @@ class Probe {
 
 
 def test_fx_attachment_checks_existing_motion_before_asset_mutation():
-    source = SOURCE.read_text(encoding="utf-8-sig")
+    source = (SOURCE.parent.parent / "Avatar" / SOURCE.name).read_text(encoding="utf-8-sig")
     handler = method(source[source.index("public static class ManageFxAnimatorTool"):], "public static object HandleCommand(")
     assert handler.index("WriteAnimationCurveTool.ValidateClipBindings(descriptor.gameObject") < handler.index("if (preview)")
     assert handler.index("WriteAnimationCurveTool.ValidateClipBindings(descriptor.gameObject") < handler.index("recovery.Capture(controllerPath)")

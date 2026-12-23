@@ -16,9 +16,9 @@ def test_menu_control_failure_preserves_existing_and_preview_rejects(tmp_path):
     dotnet=shutil.which("dotnet")
     if not dotnet or not compilers or not refs: pytest.skip("Local .NET SDK/reference pack required")
     compiler=compilers[-1]; newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
-    source=(ROOT/"Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8").split("public static class ManageExpressionMenuTool",1)[1].split("public static class ManageFxAnimatorTool",1)[0]
+    source=(ROOT/"Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8").split("public static class ManageExpressionMenuTool",1)[1].split("public static class ManageFxAnimatorTool",1)[0]
     if os.environ.get("VRCFORGE_MENU_TEST_REF"):
-        source=subprocess.check_output(["git","show",os.environ["VRCFORGE_MENU_TEST_REF"]+":Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs"],cwd=ROOT,text=True,encoding="utf-8").split("public static class ManageExpressionMenuTool",1)[1].split("public static class ManageFxAnimatorTool",1)[0]
+        source=subprocess.check_output(["git","show",os.environ["VRCFORGE_MENU_TEST_REF"]+":Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs"],cwd=ROOT,text=True,encoding="utf-8").split("public static class ManageExpressionMenuTool",1)[1].split("public static class ManageFxAnimatorTool",1)[0]
     signatures=["private static VRCExpressionsMenu.Control BuildControl", "private static VRCExpressionsMenu.Control.ControlType ParseControlType", "private static T LoadAssetOrNull<T>", "private static void SetSubParameters", "private static List<string> PlanMenuAssetPaths", "private static int ResolveControlIndex"]
     if "private static void ValidateReorder" in source:
         signatures.append("private static void ValidateReorder")

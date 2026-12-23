@@ -581,7 +581,7 @@ namespace VRCForge.Editor
                 if (!tool.StartsWith("vrcforge_scan_", StringComparison.Ordinal) && tool != "vrcforge_read_avatar_descriptor")
                     throw new InvalidDataException("scan_scope_undeclared");
                 var path = avatarPath;
-                var avatars = Resources.FindObjectsOfTypeAll<VRC.SDK3.Avatars.Components.VRCAvatarDescriptor>()
+                var avatars = AvatarServices.Descriptors()
                     .Where(item => !EditorUtility.IsPersistent(item) && item.gameObject.scene.IsValid())
                     .Where(item => path.Length == 0 || AvatarPrimitiveCrudCore.GetTransformPath(item.transform) == path).ToArray();
                 if (avatars.Length == 0 || (path.Length > 0 && avatars.Length != 1)) throw new InvalidDataException("avatar_scope_unavailable");

@@ -11,12 +11,12 @@ from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "validate_unity_mcp_64_success_matrix.py"
-AVATAR_PRIMITIVE_CRUD = (
-    ROOT / "Assets" / "VRCForge" / "Editor" / "Generic" / "UnityAvatarPrimitiveCrud.cs"
+AVATAR_PRIMITIVE_CRUD = (ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf8") + (
+    ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/UnityAvatarPrimitiveCrud.cs"
 ).read_text(encoding="utf-8-sig")
-VRCHAT_BUILD_TEST = (ROOT / "Assets" / "VRCForge" / "Editor" / "VrchatBuildTestTool.cs").read_text(encoding="utf-8-sig")
-VRCHAT_ALERTS = (ROOT / "Assets" / "VRCForge" / "Editor" / "VrchatSdkBuilderAlertsTool.cs").read_text(encoding="utf-8-sig")
-VRCHAT_CONSTRAINT = (ROOT / "Assets" / "VRCForge" / "Editor" / "VrchatConstraintConversionTool.cs").read_text(encoding="utf-8-sig")
+VRCHAT_BUILD_TEST = (ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/VrchatBuildTestTool.cs").read_text(encoding="utf-8-sig")
+VRCHAT_ALERTS = (ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/VrchatSdkBuilderAlertsTool.cs").read_text(encoding="utf-8-sig")
+VRCHAT_CONSTRAINT = (ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/VrchatConstraintConversionTool.cs").read_text(encoding="utf-8-sig")
 
 
 def load_validator():

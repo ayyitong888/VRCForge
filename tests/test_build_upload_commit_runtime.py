@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.parametrize('success_event', [False, True])
 def test_upload_requires_sdk_success_event_not_existing_pipeline_id(tmp_path, success_event):
-    source=(ROOT/'Assets/VRCForge/Editor/VrchatBuildTestTool.cs').read_text(encoding='utf-8')
+    source=(ROOT/'Assets/VRCForge/Editor/Avatar/VrchatBuildTestTool.cs').read_text(encoding='utf-8')
     start=source.index('job.TaskCompleted = true;')
     body=source[start:source.index('var remoteAfter = await VRCApi.GetAvatar',start)]
     flag=str(success_event).lower()
@@ -17,7 +17,7 @@ def test_upload_requires_sdk_success_event_not_existing_pipeline_id(tmp_path, su
 
 @pytest.mark.parametrize('late_destination', [False, True])
 def test_vrm_create_new_commit_never_replaces_late_file(tmp_path, late_destination):
-    source=(ROOT/'Assets/VRCForge/Editor/VrmExporter.cs').read_text(encoding='utf-8')
+    source=(ROOT/'Assets/VRCForge/Editor/Avatar/VrmExporter.cs').read_text(encoding='utf-8')
     helpers='\n'.join(method(source,s) for s in ['private static void CommitValidatedOutput','private static void DeleteTemporaryFile'])
     start=source.index('CommitValidatedOutput(temporaryPath, outputPath, replacementBackupPath')
     call=source[start:source.index(';',start)+1]

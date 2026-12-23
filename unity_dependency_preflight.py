@@ -57,22 +57,12 @@ def build_unity_dependency_preflight_report(
 
     checks: dict[str, dict[str, Any]] = {}
     specs = (
-        (
-            "vrchatSdk",
-            "VRChat Avatar SDK",
-            VRCHAT_SDK_PACKAGE_IDS,
-            "unity_vrchat_sdk_missing",
-            "Check the package plan for the missing SDK package and resolve it in the selected project.",
-        ),
-        (
-            "newtonsoft",
-            "Newtonsoft JSON",
-            NEWTONSOFT_PACKAGE_IDS,
-            "unity_newtonsoft_missing",
-            "Open the selected project in its matching Editor and inspect Unity Package Manager resolution.",
-        ),
+        ("base", "VRChat Base", ["com.vrchat.base"]),
+        ("vrchatSdk", "VRChat Avatar SDK", VRCHAT_SDK_PACKAGE_IDS),
+        ("worlds", "VRChat Worlds SDK", ["com.vrchat.worlds", "com.vrchat.base"]),
+        ("newtonsoft", "Newtonsoft JSON", NEWTONSOFT_PACKAGE_IDS),
     )
-    for key, title, package_ids, _blocker_code, guidance in specs:
+    for key, title, package_ids in specs:
         installed, info = _detect_required_packages(project_path, list(package_ids), detect_package)
         package_status = "installed" if installed else "missing" if installed is False else "unknown"
         if info.get("resolution") == "pending":
@@ -92,8 +82,6 @@ def build_unity_dependency_preflight_report(
             "version": str(info.get("version") or ""),
             "source": str(info.get("source") or ""),
         }
-        if package_status != "installed":
-            check["guidance"] = guidance
         if info.get("declaredBy"):
             check["declaredBy"] = info["declaredBy"]
         if info.get("readErrors"):
@@ -114,39 +102,33 @@ def build_unity_dependency_preflight_report(
             check["message"] = f"{title} is detected{suffix}."
         checks[key] = check
 
-    missing_keys = [key for key, check in checks.items() if check["status"] == "missing"]
-    unknown_keys = [key for key, check in checks.items() if check["status"] == "unknown"]
-    missing = ["vrchat_sdk" if key == "vrchatSdk" else "newtonsoft" for key in missing_keys]
-    unknown = ["vrchat_sdk" if key == "vrchatSdk" else "newtonsoft" for key in unknown_keys]
-    pending = ["vrchat_sdk" if key == "vrchatSdk" else key for key, check in checks.items() if check["status"] == "pending"]
-    blocker_key = next(
-        (key for key in ("vrchatSdk", "newtonsoft") if checks[key]["status"] == "missing"),
-        "",
-    )
-    blocker_codes = {key: code for key, _title, _ids, code, _guidance in specs}
-    blocker_code = blocker_codes.get(blocker_key, "")
-    if blocker_code:
-        message = f"{checks[blocker_key]['message']} {checks[blocker_key]['guidance']}"
-        status = "error"
-        ready: bool | None = False
-    elif unknown:
-        message = checks[unknown_keys[0]]["message"]
-        status = "unknown"
-        ready = None
-    elif pending:
-        message = "Open the selected project in its matching Editor so Unity can resolve the declared packages."
-        status = "pending"
-        ready = None
-    else:
-        message = "Required Unity project dependencies are detected."
-        status = "ok"
-        ready = True
+    # Worlds ships these integrations inside its package, without standalone package IDs.
+    worlds = checks["worlds"]
+    for key, title, relative in (
+        ("udonSharp", "UdonSharp", "UdonSharp/Runtime/UdonSharp.Runtime.asmdef"),
+        ("clientSim", "ClientSim", "ClientSim/Runtime/VRC.ClientSim.asmdef"),
+    ):
+        locations = [project_path / "Packages" / "com.vrchat.worlds"]
+        locations.extend((project_path / "Library/PackageCache").glob("com.vrchat.worlds@*"))
+        state = worlds["status"]
+        if state == "installed":
+            state = "installed" if any((path / "Integrations" / relative).is_file() for path in locations) else "missing"
+        checks[key] = {"title": title, "status": state,
+                       "installed": None if state in ("pending", "unknown") else state == "installed"}
+
+    def keys(state):
+        return ["vrchat_sdk" if key == "vrchatSdk" else key
+                for key, value in checks.items() if value["status"] == state]
+
+    pending, unknown = keys("pending"), keys("unknown")
+    status = "unknown" if unknown else "pending" if pending else "ok"
     return {
-        "ready": ready,
+        "ready": True if status == "ok" else None,
         "status": status,
-        "blockerCode": blocker_code,
-        "message": message,
-        "missing": missing,
+        "blockerCode": "",
+        "message": "Unity Core includes JSON. Avatar and World SDKs are optional.",
+        "missing": [],
+        "optionalMissing": keys("missing"),
         "unknown": unknown,
         "pending": pending,
         "checks": checks,

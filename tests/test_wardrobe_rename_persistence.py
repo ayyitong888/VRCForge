@@ -6,7 +6,7 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'Assets/VRCForge/Editor/WardrobeManagerWriter.cs'
+SOURCE = ROOT / 'Assets/VRCForge/Editor/Avatar/WardrobeManagerWriter.cs'
 
 
 def source():

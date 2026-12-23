@@ -8,15 +8,28 @@
     "VRC.SDKBase",
     "VRC.SDK3A",
     "UnityEngine.TestRunner",
-    "UnityEditor.TestRunner"
+    "UnityEditor.TestRunner",
+    "VRCForge.Avatar.Editor"
   ],
   "includePlatforms": [
     "Editor"
   ],
   "excludePlatforms": [],
   "allowUnsafeCode": false,
-  "overrideReferences": false,
-  "precompiledReferences": [],
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "VRCForge.Editor.Json.dll",
+    "VRCSDKBase.dll",
+    "VRCSDKBase-Editor.dll",
+    "VRCSDK3A.dll",
+    "VRCSDK3A-Editor.dll",
+    "VRCCore-Editor.dll",
+    "VRC.Dynamics.dll",
+    "VRC.SDK3.Dynamics.Constraint.dll",
+    "VRC.SDK3.Dynamics.PhysBone.dll",
+    "VRC.SDK3.Dynamics.Contact.dll",
+    "nunit.framework.dll"
+  ],
   "autoReferenced": true,
   "defineConstraints": [
     "UNITY_INCLUDE_TESTS"

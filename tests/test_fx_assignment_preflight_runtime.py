@@ -11,7 +11,7 @@ from test_parameter_writer_runtime import _extract_method
 
 def test_fx_assignment_rejects_unresolved_reference_before_creating_assets(tmp_path):
     root = Path(__file__).resolve().parents[1]
-    path = "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
+    path = "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
     revision = os.environ.get("VRCFORGE_FX_ASSIGNMENT_GIT_REF")
     source = subprocess.check_output(["git", "show", f"{revision}:{path}"], text=True) if revision else (root / path).read_text(encoding="utf-8-sig")
     methods = "\n".join(_extract_method(source, signature) for signature in [

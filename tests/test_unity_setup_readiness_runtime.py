@@ -69,14 +69,14 @@ class Probe {
   UnityEditor.EditorGUILayout.Rows.Clear(); UnityEditor.EditorGUILayout.Help.Clear(); UnityEditor.EditorGUILayout.Labels.Clear(); UnityEngine.GUILayout.Buttons.Clear(); Invoke(window,"OnGUI");
   if(!UnityEditor.EditorGUILayout.UsedScroll || UnityEditor.EditorGUILayout.ScrollDepth!=0) throw new Exception("setup guidance must stay in a balanced scroll view");
   var rows=UnityEditor.EditorGUILayout.Rows;
-  if(rows.Count!=2 || rows[0]!="VRChat Avatar SDK:"+status) throw new Exception("Expected SDK row "+status+", actual: "+string.Join("|",rows));
+  if(rows.Count!=7 || rows[0]!="Unity Core:"+status) throw new Exception("Expected SDK row "+status+", actual: "+string.Join("|",rows));
   var expectedTestFramework=UnityEditor.PackageManager.PackageInfo.TestFramework ? "Installed" : "Not installed";
-  if(rows[1]!="Unity Test Framework:"+expectedTestFramework) throw new Exception("Test Framework status must depend on package registration, not SDK/compiler status");
-  if(UnityEngine.GUILayout.Buttons.Contains("Add Test Framework in Unity")==UnityEditor.PackageManager.PackageInfo.TestFramework) throw new Exception("Test Framework action must depend only on its own missing package");
+  if(rows[6]!="Unity Test Framework:"+expectedTestFramework) throw new Exception("Test Framework status must depend on package registration, not SDK/compiler status");
+  if(UnityEngine.GUILayout.Buttons.Contains("Add Test Framework in Unity")!=(UnityEditor.PackageManager.PackageInfo.Complete && UnityEditor.PackageManager.PackageInfo.SdkVersion=="3.5.0" && !UnityEditor.PackageManager.PackageInfo.TestFramework)) throw new Exception("Test Framework action must depend only on its own missing package");
   if(status!="Ready" && UnityEditor.EditorGUILayout.Help.Exists(x=>x.Contains("Core can compile and start"))) throw new Exception("premature readiness guidance");
   bool hasDownload=UnityEngine.GUILayout.Buttons.Contains("Download Avatar SDK");
   bool hasSteps=UnityEditor.EditorGUILayout.Labels.Exists(x=>x.Contains("Manual SDK Installation"));
-  if(hasDownload==UnityEditor.PackageManager.PackageInfo.Complete || hasSteps==UnityEditor.PackageManager.PackageInfo.Complete) throw new Exception("SDK import guidance must appear only while SDK missing");
+  if(hasDownload==UnityEditor.PackageManager.PackageInfo.Complete || hasSteps!=hasDownload) throw new Exception("SDK import guidance must appear only while SDK missing");
  }
  static int Main() {
   UnityEngine.Application.systemLanguage=UnityEngine.SystemLanguage.English;
@@ -92,7 +92,7 @@ class Probe {
   Expect(window,"Ready");
   // Package changes must be picked up without manually pressing Refresh.
   UnityEditor.PackageManager.PackageInfo.Complete=false; UnityEditor.EditorApplication.timeSinceStartup=2;
-  Invoke(window,"OnInspectorUpdate"); Expect(window,"Missing");
+  Invoke(window,"OnInspectorUpdate"); Expect(window,"Ready");
   UnityEditor.PackageManager.PackageInfo.Complete=true; UnityEditor.EditorApplication.timeSinceStartup=4;
   Invoke(window,"OnInspectorUpdate"); Expect(window,"Ready");
   // Newer SDKs must not acquire a speculative Test Framework requirement.
@@ -101,15 +101,9 @@ class Probe {
   if(!UnityEditor.EditorGUILayout.Help.Exists(x=>x.Contains("com.unity.test-framework"))) throw new Exception("SDK 3.5.0 missing Test Framework guidance");
   if(!UnityEngine.GUILayout.Buttons.Contains("Add Test Framework in Unity")) throw new Exception("missing Test Framework repair entry");
   UnityEditor.PackageManager.PackageInfo.TestFramework=true; Invoke(window,"OnEnable"); Expect(window,"Ready");
-  UnityEditor.PackageManager.PackageInfo.Json=false; Invoke(window,"OnEnable"); Expect(window,"Missing");
-  if(!UnityEditor.EditorGUILayout.Help.Exists(x=>x.Contains("com.unity.nuget.newtonsoft-json"))) throw new Exception("missing JSON guidance");
-  UnityEngine.GUILayout.Click="Add missing JSON package in Unity"; Expect(window,"Missing");
-  if(UnityEditor.EditorGUIUtility.systemCopyBuffer!="com.unity.nuget.newtonsoft-json" || UnityEditor.EditorApplication.Menu!="Window/Package Manager") throw new Exception("JSON button must copy package name and open Package Manager");
-  window=new VRCForgeSetupWindow();
-  UnityEditor.PackageManager.PackageInfo.Complete=false; UnityEditor.PackageManager.PackageInfo.TestFramework=false;
-  Invoke(window,"OnEnable"); Expect(window,"Missing");
-  if(UnityEditor.EditorGUILayout.Help.Exists(x=>x.Contains("com.unity."))) throw new Exception("empty project should guide SDK import before transitive packages");
-  if(!UnityEditor.EditorGUILayout.Help.Exists(x=>x.Contains("older manual Avatar SDK 3.5.0"))) throw new Exception("optional old SDK guidance must be visible before SDK import");
+  UnityEditor.PackageManager.PackageInfo.Json=false; Invoke(window,"OnEnable"); Expect(window,"Ready");
+  if(UnityEngine.GUILayout.Buttons.Contains("Add missing JSON package in Unity")) throw new Exception("private JSON must work offline");
+  UnityEditor.PackageManager.PackageInfo.TestFramework=false; Invoke(window,"OnEnable");
   UnityEngine.GUILayout.Click="Add Test Framework in Unity"; Expect(window,"Missing");
   if(UnityEditor.EditorGUIUtility.systemCopyBuffer!="com.unity.test-framework" || UnityEditor.EditorApplication.Menu!="Window/Package Manager") throw new Exception("Test Framework button must copy package name and open Package Manager");
   if(!UnityEditor.EditorGUILayout.Help.Exists(x=>x.Contains("Package name copied:") && x.Contains("1.1.33"))) throw new Exception("copied Test Framework instruction missing");
@@ -119,7 +113,8 @@ class Probe {
   UnityEditor.PackageManager.PackageInfo.SdkVersion="3.9.0";
   foreach(var sdk in new[]{false,true}) foreach(var tf in new[]{false,true}) {
    UnityEditor.PackageManager.PackageInfo.Complete=sdk; UnityEditor.PackageManager.PackageInfo.TestFramework=tf;
-   window=new VRCForgeSetupWindow(); Invoke(window,"OnEnable"); Expect(window,sdk ? "Ready" : "Missing");
+   window=new VRCForgeSetupWindow(); Invoke(window,"OnEnable"); Expect(window,"Ready");
+   if(!VRCForgeSetupWindow.DependenciesReady()) throw new Exception("optional Avatar SDK blocked Core");
    if(tf && UnityEditor.EditorGUILayout.Help.Exists(x=>x.Contains("older manual Avatar SDK 3.5.0"))) throw new Exception("installed Test Framework must not show install guidance even without SDK");
   }
   // Language selection remains a display preference and survives new windows.
@@ -169,7 +164,6 @@ def test_setup_registered_packages_do_not_mask_compilation_failure(tmp_path: Pat
 def test_setup_manual_install_guidance_uses_official_sdk_entry():
     source = SOURCE.read_text(encoding="utf-8")
     assert '"https://vrchat.com/home/download"' in source
-    assert "Manual SDK Installation" in source
-    assert "Download Avatars SDK" in source
-    assert "Assets > Import Package > Custom Package" in source
-    assert "VCC" not in source and "ALCOM" not in source
+    assert "Download Avatar SDK" in source
+    assert "Avatar and World SDKs are optional" in source
+    assert "Add missing JSON package" not in source

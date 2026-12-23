@@ -15,7 +15,7 @@ import unity_write_input_schemas
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8-sig")
+SOURCE = (ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8-sig")
 
 
 def test_directed_transition_uses_real_state_edges_and_preserves_any_state_compatibility() -> None:
@@ -65,7 +65,7 @@ def test_optional_interruption_source_uses_unity_enum_and_is_read_back() -> None
     assert "TransitionInterruptionSource.Destination" in SOURCE
     assert "transition.interruptionSource = ParseInterruptionSource" in SOURCE
     assert "interruptionSource = FormatInterruptionSource" in SOURCE
-    scan = (ROOT / "Assets/VRCForge/Editor/ComponentTools.cs").read_text(encoding="utf-8-sig")
+    scan = (ROOT / "Assets/VRCForge/Editor/Avatar/ComponentTools.cs").read_text(encoding="utf-8-sig")
     assert "interruption_source = stateTransition != null" in scan
     assert "? FormatInterruptionSource(stateTransition.interruptionSource)" in scan
     assert 'private static string FormatInterruptionSource(TransitionInterruptionSource value)' in scan

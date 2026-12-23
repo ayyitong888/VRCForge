@@ -83,7 +83,7 @@ def test_production_fx_graph_scan_runtime(tmp_path: Path) -> None:
     refs = sorted((dotnet_root / "packs/Microsoft.NETCore.App.Ref").glob("8.*/ref/net8.0"))
     if not dotnet.exists() or not compilers or not refs:
         pytest.skip(".NET 8 SDK/reference pack required")
-    source = (ROOT / "Assets/VRCForge/Editor/ComponentTools.cs").read_text(encoding="utf-8-sig")
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/ComponentTools.cs").read_text(encoding="utf-8-sig")
     selected = "\n".join(_method(source, signature) for signature in (
         "private static void ScanStateMachine", "private static void BuildStatePathIndex",
         "private static TransitionItem BuildTransitionItem", "private static string FormatInterruptionSource",

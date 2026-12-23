@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATH = "Assets/VRCForge/Editor/MAComponentWriter.cs"
+SOURCE_PATH = "Assets/VRCForge/Editor/Avatar/MAComponentWriter.cs"
 
 
 def _csharp_block(source: str, signature: str) -> str:

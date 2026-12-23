@@ -18,7 +18,7 @@ def cls(raw):
 def test_wardrobe_asset_save_scope_runtime(tmp_path):
  dotnet=shutil.which('dotnet'); pf=Path(os.environ.get('ProgramFiles','C:/Program Files')); cs=sorted((pf/'dotnet/sdk').glob('*/Roslyn/bincore/csc.dll')); refs=sorted((pf/'dotnet/packs/Microsoft.NETCore.App.Ref').glob('*/ref/netcoreapp3.1'))
  if not dotnet or not cs or not refs: pytest.skip('Local .NET SDK/reference pack required')
- product='namespace VRCForge.Editor { using System;using System.Collections.Generic;using System.Linq;using UnityEngine;using UnityEditor;using VRC.SDK3.Avatars.ScriptableObjects;'+cls((ROOT/'Assets/VRCForge/Editor/WardrobeManagerWriter.cs').read_text(encoding='utf-8-sig'))+'}'
+ product='namespace VRCForge.Editor { using System;using System.Collections.Generic;using System.Linq;using UnityEngine;using UnityEditor;using VRC.SDK3.Avatars.ScriptableObjects;'+cls((ROOT/'Assets/VRCForge/Editor/Avatar/WardrobeManagerWriter.cs').read_text(encoding='utf-8-sig'))+'}'
  stubs=r'''namespace UnityEngine { public class Object { public string name="";public bool dirty;public int GetInstanceID()=>GetHashCode(); } }
 namespace UnityEditor { using UnityEngine;public struct GUID { public string value; public GUID(string s){value=s;} }public static class EditorUtility { public static bool IsDirty(Object o)=>o!=null&&o.dirty; }public static class AssetDatabase { public static Dictionary<string,List<Object>> Files=new Dictionary<string,List<Object>>();public static int Saves,GlobalSaves;public static string GetAssetPath(Object o)=>Files.FirstOrDefault(x=>x.Value.Contains(o)).Key??"";public static Object[] LoadAllAssetsAtPath(string p)=>Files.TryGetValue(p,out var a)?a.ToArray():Array.Empty<Object>();public static Object LoadMainAssetAtPath(string p)=>Files.TryGetValue(p,out var a)&&a.Count>0?a[0]:null;public static string AssetPathToGUID(string p)=>"guid:"+p;public static void SaveAssetIfDirty(GUID g){Saves++;foreach(var a in Files[g.value.Substring(5)])a.dirty=false;}public static void SaveAssets(){GlobalSaves++;foreach(var a in Files.Values.SelectMany(x=>x))a.dirty=false;} } }
 namespace VRC.SDK3.Avatars.ScriptableObjects { using System.Collections.Generic;using UnityEngine;public class VRCExpressionsMenu:Object { public List<Control> controls=new List<Control>();public class Control { public VRCExpressionsMenu subMenu; } } }
@@ -28,7 +28,7 @@ namespace VRC.SDK3.Avatars.ScriptableObjects { using System.Collections.Generic;
  statements=[]
  revision=os.environ.get("VRCFORGE_WARDROBE_SAVE_GIT_REF")
  for name in ("WardrobeManagerWriter", "WardrobeOutfitPartWriter", "WardrobeOutfitWriter"):
-  path=f"Assets/VRCForge/Editor/{name}.cs"
+  path=f"Assets/VRCForge/Editor/Avatar/{name}.cs"
   raw=subprocess.check_output(["git","show",f"{revision}:{path}"],cwd=ROOT,text=True,encoding="utf-8") if revision else (ROOT/path).read_text(encoding="utf-8-sig")
   statement=re.search(r"AssetDatabase\.SaveAssets\(\);|saveScope\.Save\([\s\S]*?\);",raw)
   assert statement, name

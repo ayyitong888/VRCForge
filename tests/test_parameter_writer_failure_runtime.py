@@ -23,13 +23,13 @@ def test_parameter_writer_runtime_failure_and_readback_paths(tmp_path: Path) -> 
     source_ref = os.environ.get("VRCFORGE_PARAMETER_WRITER_GIT_REF", "")
     if source_ref:
         checked_out = subprocess.run(
-            ["git", "show", f"{source_ref}:Assets/VRCForge/Editor/AvatarParameterWriter.cs"],
+            ["git", "show", f"{source_ref}:Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs"],
             cwd=ROOT, capture_output=True, text=True, timeout=30, check=False,
         )
         assert checked_out.returncode == 0, checked_out.stderr
         raw_product = checked_out.stdout
     else:
-        raw_product = (ROOT / "Assets/VRCForge/Editor/AvatarParameterWriter.cs").read_text(encoding="utf-8-sig")
+        raw_product = (ROOT / "Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs").read_text(encoding="utf-8-sig")
     product = "\n".join(line for line in raw_product.splitlines() if not line.startswith("using "))
     stubs = r'''
 namespace VRCForge.Core.MCP {
@@ -94,7 +94,7 @@ class Probe {
 }
 '''
     cs = tmp_path / "Probe.cs"
-    cs.write_text("using System;using System.Linq;using System.Collections.Generic;using Newtonsoft.Json.Linq;using VRCForge.Core.MCP;using UnityEditor;using UnityEngine;using VRC.SDK3.Avatars.Components;using VRC.SDK3.Avatars.ScriptableObjects;" + stubs + product + runner, encoding="utf-8")
+    cs.write_text("using System;using System.Linq;using System.Collections.Generic;using Newtonsoft.Json.Linq;using VRCForge.Core.MCP;using UnityEditor;using UnityEngine;using VRC.SDK3.Avatars.Components;using VRC.SDK3.Avatars.ScriptableObjects;" + stubs + (ROOT / "Assets/VRCForge/Editor/AvatarParameterWriter.cs").read_text(encoding="utf8") + product + runner, encoding="utf-8")
     dll = tmp_path / "Probe.dll"
     command = [dotnet, str(compilers[-1]), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}"] + [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")]
     compiled = subprocess.run(command, capture_output=True, text=True, timeout=60)

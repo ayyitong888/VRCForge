@@ -32,22 +32,24 @@ def _owner(source: Path) -> Path:
     raise AssertionError(f"Default assembly escaped dependency isolation: {source}")
 
 
-def test_sdk_and_json_sources_require_the_complete_avatar_dependency_set():
-    definition = ASSETS / "VRCForge.Editor.asmdef"
-    assembly = _assembly(definition)
-    assert assembly["includePlatforms"] == ["Editor"]
-    defines = {item["name"]: item["define"] for item in assembly["versionDefines"]}
-    for package in (
-        "com.vrchat.base",
-        "com.vrchat.avatars",
-        "com.unity.nuget.newtonsoft-json",
-    ):
-        assert defines[package] in assembly["defineConstraints"], package
+def test_core_has_private_editor_json_and_sdk_modules_are_independent():
+    core = ASSETS / "VRCForge.Editor.asmdef"
+    assert not _assembly(core)["defineConstraints"]
+    assert not any(name.startswith("VRC.") for name in _assembly(core)["references"])
+    for module, sdk in (("Avatar", "avatars"), ("World", "worlds")):
+        definition = ASSETS / "Editor" / module / f"VRCForge.{module}.Editor.asmdef"
+        assembly = _assembly(definition)
+        assert "VRCForge.Editor" in assembly["references"]
+        defines = {item["name"]: item["define"] for item in assembly["versionDefines"]}
+        assert set(assembly["defineConstraints"]) == {defines["com.vrchat.base"], defines["com.vrchat." + sdk]}
     for source in ASSETS.rglob("*.cs"):
         code = source.read_text(encoding="utf-8-sig")
-        code = re.sub(r"/\*.*?\*/|//[^\r\n]*", "", code, flags=re.DOTALL)
-        if re.search(r"^\s*using\s+(?:Newtonsoft|VRC)\.", code, re.MULTILINE):
-            assert _owner(source) == definition, source
+        owner = _assembly(_owner(source))
+        if re.search(r"^\s*using\s+Newtonsoft\.", code, re.MULTILINE):
+            assert owner["includePlatforms"] == ["Editor"]
+            assert owner["overrideReferences"] and "VRCForge.Editor.Json.dll" in owner["precompiledReferences"]
+        if re.search(r"^\s*using\s+VRC\.", code, re.MULTILINE):
+            assert owner["name"] in {"VRCForge.Avatar.Editor", "VRCForge.World.Editor"}
 
 
 def test_setup_compiles_without_the_core_or_external_packages():

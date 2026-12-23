@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from backend.unity.core_inventory import apply_core_inventory, required_for_project
 from backend.unity.editor_compile_log import read_project_compile_errors
 from core_upgrade_readiness import (
     CORE_COMPILE_BLOCKER, CORE_COMPILE_FAILURE_MESSAGE, compile_snapshot_is_fresh,
@@ -194,7 +195,7 @@ class UnityStatusService:
                     "inspectionSkipped": False, "error": str(exc)}
         names = [tool["name"] for tool in tools]
         owned = [name for name in names if name.startswith("vrc_")]
-        missing = sorted(set(self._ports.required_tools) - set(names))
+        missing = sorted(required_for_project(self._ports.required_tools, status.get("enabledModules", ())) - set(names))
         return {**result, "ok": not missing, "inspectionMode": "tools_list", "inspectionSkipped": False,
                 "toolNameNamespace": "unity_core", "agentCallable": False,
                 "totalTools": len(names), "defaultToolsCount": len(names) - len(owned),
@@ -268,6 +269,7 @@ class UnityStatusService:
                 "parsed": None,
                 "error": "",
             }
+            apply_core_inventory(status, core_info, self._ports.required_tools)
             compile_snapshot = core_info.get("compileSnapshot")
             if (
                 compile_snapshot_is_fresh(compile_snapshot, "")

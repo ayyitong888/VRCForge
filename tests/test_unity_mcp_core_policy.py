@@ -53,10 +53,10 @@ EDITOR_STATE_TOOLS = (
     ROOT / "Assets" / "VRCForge" / "Editor" / "EditorStateTools.cs"
 ).read_text(encoding="utf-8-sig")
 BUILD_TEST_TOOL = (
-    ROOT / "Assets" / "VRCForge" / "Editor" / "VrchatBuildTestTool.cs"
+    ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/VrchatBuildTestTool.cs"
 ).read_text(encoding="utf-8-sig")
 CONSTRAINT_CONVERSION_TOOL = (
-    ROOT / "Assets" / "VRCForge" / "Editor" / "VrchatConstraintConversionTool.cs"
+    ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/VrchatConstraintConversionTool.cs"
 ).read_text(encoding="utf-8-sig")
 COMPONENT_CRUD = (
     ROOT / "Assets" / "VRCForge" / "Editor" / "Generic" / "UnityComponentCrud.cs"
@@ -113,7 +113,7 @@ def test_animation_binding_compact_mode_does_not_write_default_inventory() -> No
 
 
 def test_avatar_parameter_scan_uses_ndmf_parameter_introspection_for_merged_usage() -> None:
-    scanner = (ROOT / "Assets" / "VRCForge" / "Editor" / "AvatarParameterScanner.cs").read_text(
+    scanner = (ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/AvatarParameterScanner.cs").read_text(
         encoding="utf-8-sig"
     )
     bridge = (ROOT / "Assets" / "VRCForge" / "Editor" / "NdmfParameterUsageBridge.cs").read_text(
@@ -669,7 +669,7 @@ def test_safety_control_remains_a_managed_lane_and_rechecks_registered_effects()
 
 
 def test_setup_outfit_poll_is_an_instance_bound_continuation_of_the_managed_write() -> None:
-    setup = (ROOT / "Assets/VRCForge/Editor/SetupOutfitTool.cs").read_text(encoding="utf-8")
+    setup = (ROOT / "Assets/VRCForge/Editor/Avatar/SetupOutfitTool.cs").read_text(encoding="utf-8")
     assert 'JobPollLane = "app_setup_outfit_poll"' in setup
     assert "InvocationLane.AppJobPoll" in SCHEDULING
     assert "ValidateManagedAppInstanceContext(pending.ExecutionContext)" in DISPATCH

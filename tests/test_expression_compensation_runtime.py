@@ -11,7 +11,7 @@ from test_curve_fx_authoring_runtime_contract import method
 
 def test_expression_failures_attempt_recovery_and_preserve_original_error(tmp_path):
     root = Path(__file__).resolve().parents[1]
-    path = "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
+    path = "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
     ref = os.environ.get("VRCFORGE_EXPRESSION_RECOVERY_GIT_REF")
     source = subprocess.check_output(["git", "show", f"{ref}:{path}"], text=True) if ref else (root / path).read_text(encoding="utf-8-sig")
     parameter = source.split("public static class EnsureExpressionParameterTool", 1)[1].split("public static class EnsureExpressionMenuControlTool", 1)[0]

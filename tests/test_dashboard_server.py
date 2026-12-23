@@ -11021,7 +11021,7 @@ class DashboardServerTests(unittest.TestCase):
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor"
         expected_tools = {
             "GameObjectTools.cs": "vrc_scan_avatar_items",
-            "ComponentTools.cs": "vrc_scan_fx_animator",
+            "Avatar/ComponentTools.cs": "vrc_scan_fx_animator",
             "AssetTools.cs": "vrc_scan_animation_bindings",
             "ConsoleTools.cs": "vrc_create_safe_backup",
             "PrefabTools.cs": "vrc_restore_safe_backup",
@@ -11062,21 +11062,21 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("Assets/VRCForge", guard_source)
         for filename in (
             "GameObjectTools.cs",
-            "ComponentTools.cs",
+            "Avatar/ComponentTools.cs",
             "AssetTools.cs",
             "ShaderMaterialScanner.cs",
             "BlendshapeExporter.cs",
-            "AvatarParameterScanner.cs",
-            "AvatarControlScanner.cs",
-            "WardrobeScanner.cs",
-            "AvatarPerformanceTool.cs",
+            "Avatar/AvatarParameterScanner.cs",
+            "Avatar/AvatarControlScanner.cs",
+            "Avatar/WardrobeScanner.cs",
+            "Avatar/AvatarPerformanceTool.cs",
         ):
             source = (editor_dir / filename).read_text(encoding="utf-8-sig")
             self.assertIn("VRCForgeOutputPathGuard.ResolveManagedProjectOutputPath", source)
 
     def test_wardrobe_scanner_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor"
-        source = (editor_dir / "WardrobeScanner.cs").read_text(encoding="utf-8")
+        source = (editor_dir / "Avatar/WardrobeScanner.cs").read_text(encoding="utf-8")
         # Declares the read-only int-exclusive wardrobe detection tool.
         self.assertIn("[VRCForgeCommand(", source)
         self.assertIn('toolId: "vrc_scan_wardrobe"', source)
@@ -11247,7 +11247,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_avatar_authoring_primitives_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor" / "Generic"
-        source = (editor_dir / "UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8")
+        source = (editor_dir.parent / "Avatar/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8")
         self.assertIn("[VRCForgeCommand(", source)
         self.assertIn('toolId: "vrc_ensure_expression_parameter"', source)
         self.assertIn('toolId: "vrc_ensure_expression_menu_control"', source)
@@ -11865,6 +11865,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_avatar_primitive_crud_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor" / "Generic"
         source = (editor_dir / "UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8")
+        source += (editor_dir.parent / "Avatar/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8")
         for tool_name in (
             "vrc_read_avatar_descriptor",
             "vrc_write_avatar_descriptor",
@@ -13605,7 +13606,7 @@ class DashboardServerTests(unittest.TestCase):
             / "Assets"
             / "VRCForge"
             / "Editor"
-            / "SetupOutfitTool.cs"
+            / "Avatar/SetupOutfitTool.cs"
         ).read_text(encoding="utf-8")
         self.assertIn("nadena.dev.modular_avatar.core.editor.SetupOutfit", source)
         self.assertIn('"SetupOutfitUI"', source)
@@ -13620,7 +13621,7 @@ class DashboardServerTests(unittest.TestCase):
             / "Assets"
             / "VRCForge"
             / "Editor"
-            / "SetupOutfitTool.cs"
+            / "Avatar/SetupOutfitTool.cs"
         ).read_text(encoding="utf-8")
         self.assertIn("EditorSceneManager.MarkSceneDirty(outfit.gameObject.scene)", source)
         self.assertIn('payload["inMemoryReadback"] = true', source)
@@ -13633,7 +13634,7 @@ class DashboardServerTests(unittest.TestCase):
             / "Assets"
             / "VRCForge"
             / "Editor"
-            / "SetupOutfitTool.cs"
+            / "Avatar/SetupOutfitTool.cs"
         ).read_text(encoding="utf-8")
         self.assertIn("avatarHasHumanoidHips", source)
         self.assertIn('["ready"] = hasSkinnedMesh && avatarHasHumanoidHips', source)
@@ -14419,8 +14420,7 @@ class DashboardServerTests(unittest.TestCase):
             / "Assets"
             / "VRCForge"
             / "Editor"
-            / "Generic"
-            / "UnityAvatarPrimitiveCrud.cs"
+            / "Avatar/UnityAvatarPrimitiveCrud.cs"
         ).read_text(encoding="utf-8")
         avatar_write_source = avatar_source[
             avatar_source.index("public static class WriteAvatarDescriptorTool") :

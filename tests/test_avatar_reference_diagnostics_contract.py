@@ -16,7 +16,7 @@ from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOL = ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarReferenceDiagnostics.cs"
+TOOL = ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarReferenceDiagnostics.cs"
 CONTRACT = ROOT / "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs"
 
 

@@ -5,7 +5,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from test_wardrobe_scanner_runtime import STUBS,_method
 
 def test_wardrobe_layer_state_identity(tmp_path):
-    root=Path(__file__).resolve().parents[1];ref=os.environ.get('VRCFORGE_WARDROBE_SELECTION_GIT_REF');s=subprocess.check_output(['git','show',ref+':Assets/VRCForge/Editor/WardrobeOutfitWriter.cs'],cwd=root,text=True) if ref else (root/'Assets/VRCForge/Editor/WardrobeOutfitWriter.cs').read_text(encoding='utf-8-sig')
+    root=Path(__file__).resolve().parents[1];ref=os.environ.get('VRCFORGE_WARDROBE_SELECTION_GIT_REF');s=subprocess.check_output(['git','show',ref+':Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs'],cwd=root,text=True) if ref else (root/'Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs').read_text(encoding='utf-8-sig')
     selected='\n'.join(_method(s,x) for x in ['private static int FindWardrobeLayerIndex','private static bool LayerHasEquals','private static void CollectStatesByName'])
     program=STUBS+'class AnimatorController {public AnimatorControllerLayer[] layers;} class AnimatorControllerLayer {public AnimatorStateMachine stateMachine;} class Probe {'+selected+r'''
     static bool Reject(Action a){try{a();return false;}catch(InvalidOperationException){return true;}}
@@ -18,6 +18,6 @@ def test_wardrobe_layer_state_identity(tmp_path):
 
 def test_scanner_uses_strict_avatar_identity(tmp_path, monkeypatch):
     import test_wardrobe_avatar_identity_runtime as h
-    monkeypatch.setitem(h.WRITERS, 'part', 'Assets/VRCForge/Editor/WardrobeScanner.cs')
+    monkeypatch.setitem(h.WRITERS, 'part', 'Assets/VRCForge/Editor/Avatar/WardrobeScanner.cs')
     result = h._run(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr

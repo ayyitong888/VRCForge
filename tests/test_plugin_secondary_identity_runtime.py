@@ -9,7 +9,7 @@ def source(path):
     return subprocess.check_output(['git','show',f'{ref}:{path}'],cwd=ROOT,text=True,encoding='utf-8') if ref else (ROOT/path).read_text(encoding='utf-8-sig')
 
 def test_ma_root_rejects_duplicate_descriptor_paths(tmp_path):
-    raw=source('Assets/VRCForge/Editor/MAComponentWriter.cs')
+    raw=source('Assets/VRCForge/Editor/Avatar/MAComponentWriter.cs')
     bodies='\n'.join(method(raw,m) for m in ['private static Transform ResolveAvatarRoot','private static GameObject ResolveSceneObject','private static string GetTransformPath','private static string NormalizePath','private static Type FindType'])
     run(tmp_path,r'''using System;using System.Linq;using System.Collections.Generic;
 class GameObject{public Transform transform;}
@@ -25,7 +25,7 @@ Resources.Items.RemoveAll(c=>c.transform==b || c.transform==intended);if(Resolve
 }'''.replace("BODIES",bodies))
 
 def test_descriptor_viseme_rejects_duplicate_renderer_paths(tmp_path):
-    raw=source("Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs")
+    raw=source("Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs")
     raw=raw[raw.index("public static class WriteAvatarDescriptorTool"):]
     body=method(raw,"private static T ResolveSceneComponent")
     normalize=method(source("Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs"), "internal static string NormalizePath(")

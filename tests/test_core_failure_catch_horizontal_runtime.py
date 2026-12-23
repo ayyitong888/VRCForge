@@ -33,8 +33,8 @@ def test_tool_error_branches_preserve_inner_reason_and_existing_diagnostics(tmp_
         ("Object", "Generic/UnityGameObjectCrud.cs", "Get GameObject failed:"),
         ("Asset", "Generic/UnityAssetPrefabCrud.cs", "Find assets failed:"),
         ("Material", "Generic/UnityMaterialPropertyInspect.cs", "Material property inspection failed:"),
-        ("MA", "MAComponentWriter.cs", "Inspect Modular Avatar component failed:"),
-        ("Setup", "SetupOutfitTool.cs", "Setup Outfit failed:"),
+        ("MA", "Avatar/MAComponentWriter.cs", "Inspect Modular Avatar component failed:"),
+        ("Setup", "Avatar/SetupOutfitTool.cs", "Setup Outfit failed:"),
         ("Checkpoint", "CheckpointRecoveryTool.cs", "Checkpoint preparation failed:"),
         ("Compile", "CompileErrorReader.cs", "Compile error check failed:"),
     ]
@@ -43,7 +43,7 @@ def test_tool_error_branches_preserve_inner_reason_and_existing_diagnostics(tmp_
         + failure_catch(relative, text) + " }" for name, relative, text in catches)
     core = method(source("Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs"), "private static JObject ToolError(")
     checks = "\n".join(f'CheckFailure("{name}", {name}(failure));' for name, _, _ in catches)
-    async_catch = failure_catch("SetupOutfitTool.cs", 'CompleteJob(jobId, "error", payload);')
+    async_catch = failure_catch("Avatar/SetupOutfitTool.cs", 'CompleteJob(jobId, "error", payload);')
     program = r'''
 using System;using System.Reflection;using Newtonsoft.Json.Linq;using VRCForge.Core.MCP;
 CONTRACT

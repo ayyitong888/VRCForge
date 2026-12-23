@@ -101,15 +101,27 @@ namespace VRCForge.Editor
             {
                 return Unavailable("pending_compile", "The approved user-tool type is not loaded by the current Core assembly set.");
             }
-            var identity = ValidateLoadedType(type, record, tool, recordPath);
+            var identity = ValidateLoadedType(type, record, tool, recordPath, out var handler);
             if (identity != null)
             {
                 return Unavailable(identity, "The loaded user-tool identity no longer matches its approved record.");
             }
             try
             {
-                var handler = type.GetMethod("HandleCommand", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(JObject) }, null);
-                var value = handler.Invoke(null, new object[] { toolArguments });
+                // User scripts can bind to the project's Json.NET, while Core uses its private copy.
+                var argumentType = handler.GetParameters()[0].ParameterType;
+                object input = toolArguments;
+                if (argumentType != typeof(JObject))
+                    input = argumentType.GetMethod("Parse", new[] { typeof(string) })
+                        .Invoke(null, new object[] { toolArguments.ToString(Formatting.None) });
+                var value = handler.Invoke(null, new[] { input });
+                if (value != null && argumentType != typeof(JObject)
+                    && value.GetType().Assembly == argumentType.Assembly)
+                {
+                    var serialize = argumentType.Assembly.GetType("Newtonsoft.Json.JsonConvert")
+                        .GetMethod("SerializeObject", new[] { typeof(object) });
+                    value = JToken.Parse((string)serialize.Invoke(null, new[] { value }));
+                }
                 if (value is VRCForgeToolResult toolResult) return toolResult.ToStructuredContent();
                 if (value is JObject returned && ((returned["success"] != null && returned.Value<bool>("success") == false) || (returned["status"] != null && !string.Equals((string)returned["status"], "complete", StringComparison.Ordinal)))) return returned;
                 return new JObject
@@ -165,7 +177,7 @@ namespace VRCForge.Editor
                 if (type == null) tool["reason"] = "pending_compile";
                 else
                 {
-                    var identity = ValidateLoadedType(type, record, entry, recordPathValue);
+                    var identity = ValidateLoadedType(type, record, entry, recordPathValue, out _);
                     if (identity == null) { tool["available"] = true; tool["reason"] = "ready"; }
                     else tool["reason"] = identity;
                 }
@@ -201,8 +213,9 @@ namespace VRCForge.Editor
             return result;
         }
 
-        private static string ValidateLoadedType(Type type, JObject record, JObject tool, string recordPath)
+        private static string ValidateLoadedType(Type type, JObject record, JObject tool, string recordPath, out MethodInfo handler)
         {
+            handler = null;
             var stampType = FindLoadedType((string)record["stampType"]);
             if (stampType == null || stampType.Assembly != type.Assembly) return "stale_generated_stamp";
             if (!string.Equals(ReadConst(stampType, StampPackageIdField), (string)record["packageId"], StringComparison.Ordinal)) return "package_identity_mismatch";
@@ -210,9 +223,17 @@ namespace VRCForge.Editor
             var attribute = (VRCForgeCommandAttribute)Attribute.GetCustomAttribute(type, typeof(VRCForgeCommandAttribute), false);
             if (attribute == null || !string.Equals(attribute.ToolId, (string)tool["toolId"], StringComparison.Ordinal)) return "tool_identity_mismatch";
             VRCForgeToolDescriptor descriptor;
-            try { descriptor = VRCForgeToolRegistry.Describe(type); }
+            try
+            {
+                var jsonType = type.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                    .Where(method => method.Name == "HandleCommand" && method.GetParameters().Length == 1)
+                    .Select(method => method.GetParameters()[0].ParameterType)
+                    .Single(parameter => parameter == typeof(JObject) ||
+                        (parameter.FullName == typeof(JObject).FullName && parameter.Assembly.GetName().Name == "Newtonsoft.Json"));
+                descriptor = VRCForgeToolRegistry.Describe(type, jsonType);
+            }
             catch { return "handler_invalid"; }
-            var handler = descriptor.Handler;
+            handler = descriptor.Handler;
             if (handler == null || handler.ReturnType != typeof(object)) return "handler_invalid";
             var expectedSchema = tool["inputSchema"] as JObject;
             if (expectedSchema == null || !JToken.DeepEquals(descriptor.CreateInputSchema(), expectedSchema)) return "schema_hash_mismatch";

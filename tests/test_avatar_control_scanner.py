@@ -8,7 +8,7 @@ SOURCE_PATH = (
     / "Assets"
     / "VRCForge"
     / "Editor"
-    / "AvatarControlScanner.cs"
+    / "Avatar/AvatarControlScanner.cs"
 )
 
 

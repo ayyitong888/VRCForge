@@ -481,7 +481,7 @@ def recent_unity_mcp_execution_error(logs: DashboardLogs, window_seconds: int = 
 def build_unity_repair_quick_summary(
     settings: Settings, project_root: Path, status_service: UnityStatusService, logs: DashboardLogs,
 ) -> dict[str, Any]:
-    from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES
+    from unity_mcp_tool_contract import CORE_TOOL_NAMES
 
     instances = status_service.build_unity_status_snapshot(settings, project_root)
     health = instances.get("mcpHealth") or {}
@@ -504,7 +504,7 @@ def build_unity_repair_quick_summary(
         "vrcForgeToolsRegistered": False,
         "totalTools": 0,
         "vrcForgeToolsCount": 0,
-        "missingRequiredVrcForgeTools": sorted(EXPECTED_TOOL_NAMES),
+        "missingRequiredVrcForgeTools": sorted(CORE_TOOL_NAMES),
         "toolsError": str(recent_error.get("message") or recent_error.get("detail") or ""),
         "error": str(health.get("error") or instances.get("error") or ""),
     }

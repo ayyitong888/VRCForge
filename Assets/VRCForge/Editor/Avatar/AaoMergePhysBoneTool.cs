@@ -1,0 +1,702 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Reflection;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEditor.PackageManager;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using VRCForge.Core.MCP;
+
+namespace VRCForge.Editor
+{
+    [VRCForgeCommand(
+        toolId: "vrc_configure_aao_merge_physbone",
+        PreviewMode = VRCForgePreviewMode.Explicit,
+        Access = VRCForgeCommandAccess.RequiresApproval,
+        Summary = AvatarCommandDescriptions.ConfigureAaoMergePhysbone
+    )]
+    public static class AaoMergePhysBoneTool
+    {
+        public const string ToolName = "vrc_configure_aao_merge_physbone";
+        private const string ResultSchema = "vrcforge.aao_merge_physbone_result.v1";
+        private const string AaoPackageName = "com.anatawa12.avatar-optimizer";
+        private const string MergeTypeName = "Anatawa12.AvatarOptimizer.MergePhysBone";
+        private const string PhysBoneBaseTypeName = "VRC.Dynamics.VRCPhysBoneBase";
+        private const int MinimumSources = 2;
+        private const int MaximumSources = 16;
+
+        private static readonly HashSet<string> RequestKeys = new HashSet<string>(
+            new[]
+            {
+                "scenePath", "gameObjectPath", "sourcePhysBonePaths", "makeParent",
+                "preview"
+            },
+            StringComparer.Ordinal);
+
+        private static readonly HashSet<string> ExpectedKeys = new HashSet<string>(
+            new[]
+            {
+                "expectedProjectPath", "expectedSceneGuid", "expectedSceneHandle",
+                "expectedHostObjectId", "expectedAaoPackageVersion",
+                "expectedComponentIndex"
+            },
+            StringComparer.Ordinal);
+
+        public class Parameters
+        {
+            [VRCForgeInput("Saved scene asset path.", IsRequired = true)] public string scenePath { get; set; } = "";
+            [VRCForgeInput("Exact scene object path that receives the AAO component.", IsRequired = true)] public string gameObjectPath { get; set; } = "";
+            [VRCForgeInput("Two to sixteen exact scene object paths, each containing exactly one VRCPhysBone.", IsRequired = true)] public string[] sourcePhysBonePaths { get; set; } = new string[0];
+            [VRCForgeInput("AAO Make Parent value.", IsRequired = true)] public bool makeParent { get; set; }
+            [VRCForgeInput("Return a verified non-mutating plan.", IsRequired = true)] public bool preview { get; set; }
+            [VRCForgeInput("Must be false for preview and true for apply.", IsRequired = true)] public bool saveScene { get; set; }
+            [VRCForgeInput("Verified project path from preview; optional target check for apply.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
+            [VRCForgeInput("Verified scene GUID from preview; optional target check for apply.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
+            [VRCForgeInput("Verified scene handle from preview; optional target check for apply.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
+            [VRCForgeInput("Verified host object identity from preview; optional target check for apply.", IsRequired = false)] public string expectedHostObjectId { get; set; } = "";
+            [VRCForgeInput("Verified AAO package version from preview; optional target check for apply.", IsRequired = false)] public string expectedAaoPackageVersion { get; set; } = "";
+            [VRCForgeInput("Verified new component index from preview; optional target check for apply.", IsRequired = false)] public int? expectedComponentIndex { get; set; }
+        }
+
+        public static object HandleCommand(JObject @params)
+        {
+            try
+            {
+                var parameters = @params ?? throw new InvalidOperationException(
+                    "AAO Merge PhysBone arguments are required.");
+                var preview = ReadBoolean(parameters, "preview");
+                var saveScene = parameters["saveScene"] == null ? false : ReadBoolean(parameters, "saveScene");
+                if (preview && saveScene)
+                {
+                    throw new InvalidOperationException(
+                        "AAO Merge PhysBone preview cannot save a scene.");
+                }
+                ValidateKeys(parameters, preview);
+                var request = ParseRequest(parameters);
+                var snapshot = BuildPreview(request);
+                if (preview)
+                {
+                    return Success(snapshot.PreviewPayload);
+                }
+                ValidateExpected(parameters, snapshot);
+                return Apply(snapshot);
+            }
+            catch (VRCForgeTargetChangedException exception)
+            {
+                return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
+            }
+            catch (Exception exception)
+            {
+                return VRCForgeToolResult.RejectedBeforeMutation(
+                    "aao_merge_physbone_rejected", exception.Message, "unity_core", "write_preflight");
+            }
+        }
+
+        private static MergeRequest ParseRequest(JObject parameters)
+        {
+            var paths = parameters["sourcePhysBonePaths"] as JArray
+                ?? throw new InvalidOperationException("sourcePhysBonePaths must be an array.");
+            if (paths.Count < MinimumSources || paths.Count > MaximumSources)
+            {
+                throw new InvalidOperationException("sourcePhysBonePaths exceeds its fixed bound.");
+            }
+            var normalized = paths.Select((token, index) =>
+                NormalizeHierarchyPath(
+                    token.Type == JTokenType.String ? token.Value<string>() : null,
+                    "sourcePhysBonePaths[" + index.ToString(CultureInfo.InvariantCulture) + "]"))
+                .ToArray();
+            if (normalized.Distinct(StringComparer.Ordinal).Count() != normalized.Length)
+            {
+                throw new InvalidOperationException("sourcePhysBonePaths must be unique.");
+            }
+            return new MergeRequest
+            {
+                ScenePath = NormalizeScenePath(parameters["scenePath"]?.ToString() ?? string.Empty),
+                HostPath = NormalizeHierarchyPath(ReadText(parameters, "gameObjectPath", 2048), "gameObjectPath"),
+                SourcePaths = normalized,
+                MakeParent = ReadBoolean(parameters, "makeParent")
+            };
+        }
+
+        private static MergeSnapshot BuildPreview(MergeRequest request)
+        {
+            var compatibility = ValidateCompatibility();
+            var scene = ComponentFeatureWriteCore.ResolveSavedScene(request.ScenePath);
+            var host = ComponentFeatureWriteCore.ResolveUniqueGameObject(scene.Scene, request.HostPath, "AAO host");
+            var existing = host.GetComponents(compatibility.MergeType);
+            if (existing.Length != 0)
+            {
+                throw new InvalidOperationException("The AAO Merge PhysBone CreateNew target already exists.");
+            }
+            var sources = request.SourcePaths.Select(path => ResolveSource(scene.Scene, path, compatibility)).ToArray();
+            if (sources.Select(source => source.Id).Distinct(StringComparer.Ordinal).Count() != sources.Length)
+            {
+                throw new InvalidOperationException("Resolved VRCPhysBone identities must be unique.");
+            }
+            var hostId = ComponentFeatureWriteCore.StableGlobalObjectId(host, "AAO host");
+            var sourcePayload = new JArray(sources.Select(source => source.ToPayload()));
+            var before = new JObject
+            {
+                ["present"] = false,
+                ["componentType"] = MergeTypeName
+            };
+            var target = new JObject
+            {
+                ["present"] = true,
+                ["componentType"] = MergeTypeName,
+                ["makeParent"] = request.MakeParent,
+                ["sources"] = sourcePayload.DeepClone()
+            };
+            var snapshot = new MergeSnapshot
+            {
+                Request = request,
+                Compatibility = compatibility,
+                Scene = scene,
+                Host = host,
+                HostId = hostId,
+                ComponentIndex = 0,
+                Sources = sources,
+                Before = before,
+                Target = target,
+                ProjectPath = ComponentFeatureWriteCore.CurrentProjectPath()
+            };
+            snapshot.PreviewPayload = snapshot.BuildPreviewPayload();
+            return snapshot;
+        }
+
+        private static object Apply(MergeSnapshot snapshot)
+        {
+            Undo.IncrementCurrentGroup();
+            var undoGroup = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("VRCForge: Configure AAO Merge PhysBone");
+            Component created = null;
+            try
+            {
+                created = Undo.AddComponent(snapshot.Host, snapshot.Compatibility.MergeType);
+                if (created == null || created.GetType() != snapshot.Compatibility.MergeType)
+                {
+                    throw new InvalidOperationException("AAO Merge PhysBone component creation failed.");
+                }
+                InvokeExact(snapshot.Compatibility.InitializeMethod, created, 1);
+                snapshot.Compatibility.MakeParentProperty.SetValue(created, snapshot.Request.MakeParent, null);
+                var accessor = snapshot.Compatibility.PhysBonesProperty.GetValue(created, null);
+                foreach (var source in snapshot.Sources)
+                {
+                    InvokeExact(snapshot.Compatibility.AccessorAddMethod, accessor, source.Component);
+                }
+                EditorSceneManager.MarkSceneDirty(snapshot.Scene.Scene);
+                var after = ComponentFeatureWriteCore.ResolveSavedScene(snapshot.Request.ScenePath, priorScene: snapshot.Scene);
+                if (after.Guid != snapshot.Scene.Guid
+                    || after.Handle != snapshot.Scene.Handle)
+                {
+                    throw new InvalidOperationException("AAO Merge PhysBone scene evidence is invalid.");
+                }
+                // Independent post-write readback: re-resolve scene, host and component;
+                // do not trust the object returned by Undo.AddComponent or the write accessor.
+                var readbackHost = ComponentFeatureWriteCore.ResolveUniqueGameObject(
+                    after.Scene,
+                    snapshot.Request.HostPath,
+                    "AAO post-write host");
+                var readback = ReadConfiguredState(snapshot, readbackHost);
+                VerifyReadback(snapshot, readback);
+                Undo.CollapseUndoOperations(undoGroup);
+                var journalEntryId = SceneMutationJournal.RecordCreatedComponent(
+                    ToolName,
+                    "Configure AAO Merge PhysBone",
+                    after.Scene,
+                    readbackHost,
+                    created);
+                return Success(new JObject
+                {
+                    ["schema"] = ResultSchema,
+                    ["preview"] = false,
+                    ["verified"] = true,
+                    ["changed"] = true,
+                    ["saved"] = false,
+                    ["sceneSaved"] = false,
+                    ["inMemoryReadback"] = true,
+                    ["readbackVerified"] = true,
+                    ["persistedReadback"] = false,
+                    ["persistenceState"] = "in_memory",
+                    ["sceneSaveNotice"] = SceneObjectCopyCore.SceneNotSavedNotice,
+                    ["message"] = SceneObjectCopyCore.SceneNotSavedNotice,
+                    ["sceneMutationJournalId"] = journalEntryId,
+                    ["coreInstanceId"] = SceneMutationJournal.EffectiveInstanceId,
+                    ["mutationCount"] = 1,
+                    ["projectPath"] = snapshot.ProjectPath,
+                    ["scene"] = ScenePayload(snapshot.Scene, after),
+                    ["host"] = HostPayload(snapshot),
+                    ["before"] = snapshot.Before.DeepClone(),
+                    ["target"] = snapshot.Target.DeepClone(),
+                    ["readback"] = readback,
+                    ["committed"] = true,
+                    ["commitState"] = "committed",
+                    ["checkpointRestoreRequired"] = false
+                });
+            }
+            catch (Exception exception)
+            {
+                var restored = TryRestore(snapshot, created, undoGroup);
+                return Failure(
+                    restored
+                        ? "AAO Merge PhysBone apply failed and the original scene was restored: " + exception.Message
+                        : "AAO Merge PhysBone apply failed; checkpoint restore is required: " + exception.Message,
+                    !restored);
+            }
+        }
+
+        private static bool TryRestore(MergeSnapshot snapshot, Component created, int undoGroup)
+        {
+            try
+            {
+                if (created != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(created);
+                }
+                Undo.RevertAllDownToGroup(undoGroup);
+                var after = ComponentFeatureWriteCore.ResolveSavedScene(snapshot.Request.ScenePath, priorScene: snapshot.Scene);
+                var host = ComponentFeatureWriteCore.ResolveUniqueGameObject(
+                    after.Scene,
+                    snapshot.Request.HostPath,
+                    "restored AAO host");
+                return ComponentFeatureWriteCore.SceneEvidenceMatches(snapshot.Scene, after)
+                    && snapshot.Scene.Dirty == after.Dirty
+                    && host.GetComponents(snapshot.Compatibility.MergeType).Length == 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static JObject ReadConfiguredState(MergeSnapshot snapshot, GameObject host)
+        {
+            var components = host.GetComponents(snapshot.Compatibility.MergeType);
+            if (components.Length != 1)
+            {
+                throw new InvalidOperationException("AAO Merge PhysBone readback is missing or ambiguous.");
+            }
+            var component = components[0];
+            var makeParent = (bool)snapshot.Compatibility.MakeParentProperty.GetValue(component, null);
+            var accessor = snapshot.Compatibility.PhysBonesProperty.GetValue(component, null);
+            var readbackComponents = ((IEnumerable)accessor).Cast<object>()
+                .Select(value => value as Component)
+                .ToArray();
+            if (readbackComponents.Any(value => value == null))
+            {
+                throw new InvalidOperationException("AAO Merge PhysBone returned an invalid PhysBone reference.");
+            }
+            var sourcesById = snapshot.Sources.ToDictionary(source => source.Id, StringComparer.Ordinal);
+            var payload = new JArray();
+            foreach (var readbackComponent in readbackComponents)
+            {
+                var id = ComponentFeatureWriteCore.StableGlobalObjectId(readbackComponent, "AAO source PhysBone");
+                SourceEvidence source;
+                if (!sourcesById.TryGetValue(id, out source))
+                {
+                    throw new InvalidOperationException("AAO Merge PhysBone returned an unexpected PhysBone reference.");
+                }
+                payload.Add(source.ToPayload());
+            }
+            return new JObject
+            {
+                ["present"] = true,
+                ["componentType"] = MergeTypeName,
+                ["makeParent"] = makeParent,
+                ["sources"] = new JArray(payload.OrderBy(token => token.Value<string>("objectPath"), StringComparer.Ordinal))
+            };
+        }
+
+        private static void VerifyReadback(MergeSnapshot snapshot, JObject readback)
+        {
+            var expected = (JObject)snapshot.Target.DeepClone();
+            expected["sources"] = new JArray(((JArray)expected["sources"])
+                .OrderBy(token => token.Value<string>("objectPath"), StringComparer.Ordinal));
+            if (!JToken.DeepEquals(expected, readback))
+            {
+                throw new InvalidOperationException("AAO Merge PhysBone readback does not match the exact target.");
+            }
+        }
+
+        private static CompatibilityEvidence ValidateCompatibility()
+        {
+            var mergeType = RequireUniqueType(MergeTypeName);
+            var physBoneType = RequireUniqueType(PhysBoneBaseTypeName);
+            if (!typeof(Component).IsAssignableFrom(mergeType)
+                || !typeof(Component).IsAssignableFrom(physBoneType))
+            {
+                throw new InvalidOperationException("AAO or VRCPhysBone public type is not a Unity component.");
+            }
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(mergeType.Assembly);
+            if (package == null || package.name != AaoPackageName || !IsAao19(package.version))
+            {
+                throw new InvalidOperationException("AAO 1.9.x is required for Merge PhysBone public API writes.");
+            }
+            var initialize = RequirePublicMethod(mergeType, "Initialize", typeof(void), typeof(int));
+            var makeParent = RequirePublicProperty(mergeType, "MakeParent", typeof(bool), true);
+            var physBones = mergeType.GetProperty("PhysBones", BindingFlags.Instance | BindingFlags.Public)
+                ?? throw new InvalidOperationException("AAO PhysBones public accessor is unavailable.");
+            if (!physBones.CanRead || physBones.GetIndexParameters().Length != 0)
+            {
+                throw new InvalidOperationException("AAO PhysBones public accessor is unsupported.");
+            }
+            var add = RequirePublicMethod(physBones.PropertyType, "Add", typeof(void), physBoneType);
+            if (!typeof(IEnumerable).IsAssignableFrom(physBones.PropertyType))
+            {
+                throw new InvalidOperationException("AAO PhysBones public accessor is not enumerable.");
+            }
+            return new CompatibilityEvidence
+            {
+                PackageVersion = package.version,
+                MergeType = mergeType,
+                PhysBoneBaseType = physBoneType,
+                InitializeMethod = initialize,
+                MakeParentProperty = makeParent,
+                PhysBonesProperty = physBones,
+                AccessorAddMethod = add
+            };
+        }
+
+        private static SourceEvidence ResolveSource(
+            UnityEngine.SceneManagement.Scene scene,
+            string path,
+            CompatibilityEvidence compatibility)
+        {
+            var gameObject = ComponentFeatureWriteCore.ResolveUniqueGameObject(scene, path, "source PhysBone");
+            var components = gameObject.GetComponents(compatibility.PhysBoneBaseType);
+            if (components.Length != 1)
+            {
+                throw new InvalidOperationException(
+                    "Each sourcePhysBonePaths object must contain exactly one VRCPhysBone.");
+            }
+            return new SourceEvidence
+            {
+                Path = path,
+                Component = components[0],
+                Id = ComponentFeatureWriteCore.StableGlobalObjectId(components[0], "source PhysBone")
+            };
+        }
+
+        private static void ValidateExpected(JObject parameters, MergeSnapshot snapshot)
+        {
+            var projectPath = (parameters["expectedProjectPath"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(projectPath)
+                && !ComponentFeatureWriteCore.ProjectPathMatches(projectPath))
+            {
+                throw new VRCForgeTargetChangedException("AAO Merge PhysBone target project changed before execution.");
+            }
+            var sceneGuid = (parameters["expectedSceneGuid"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(sceneGuid)
+                && !string.Equals(sceneGuid, snapshot.Scene.Guid, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new VRCForgeTargetChangedException("AAO Merge PhysBone target scene changed before execution.");
+            }
+            if (parameters["expectedSceneHandle"] != null
+                && parameters["expectedSceneHandle"].Type != JTokenType.Null
+                && ReadInteger(parameters, "expectedSceneHandle") != snapshot.Scene.Handle)
+            {
+                throw new VRCForgeTargetChangedException("AAO Merge PhysBone target scene handle changed before execution.");
+            }
+            var hostObjectId = (parameters["expectedHostObjectId"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(hostObjectId)
+                && !string.Equals(hostObjectId, snapshot.HostId, StringComparison.Ordinal))
+            {
+                throw new VRCForgeTargetChangedException("AAO Merge PhysBone target host changed before execution.");
+            }
+            var packageVersion = (parameters["expectedAaoPackageVersion"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(packageVersion)
+                && !string.Equals(packageVersion, snapshot.Compatibility.PackageVersion, StringComparison.Ordinal))
+            {
+                throw new VRCForgeTargetChangedException("AAO package version changed before execution.");
+            }
+            if (parameters["expectedComponentIndex"] != null
+                && parameters["expectedComponentIndex"].Type != JTokenType.Null
+                && ReadInteger(parameters, "expectedComponentIndex") != snapshot.ComponentIndex)
+            {
+                throw new VRCForgeTargetChangedException("AAO Merge PhysBone component index changed before execution.");
+            }
+        }
+
+        private static void ValidateKeys(JObject parameters, bool preview)
+        {
+            var allowed = new HashSet<string>(RequestKeys, StringComparer.Ordinal);
+            allowed.Add("saveScene");
+            if (preview)
+            {
+                allowed.Add("expectedProjectPath");
+            }
+            else
+            {
+                allowed.UnionWith(ExpectedKeys);
+            }
+            if (parameters.Properties().Any(property => !allowed.Contains(property.Name)))
+            {
+                throw new InvalidOperationException("AAO Merge PhysBone arguments contain unsupported fields.");
+            }
+            if (RequestKeys.Any(key => parameters.Property(key, StringComparison.Ordinal) == null))
+            {
+                throw new InvalidOperationException("AAO Merge PhysBone arguments are incomplete.");
+            }
+        }
+
+        private static JObject ScenePayload(
+            ComponentFeatureSceneEvidence before,
+            ComponentFeatureSceneEvidence after)
+        {
+            return before.ToPreviewPayload(after);
+        }
+
+        private static JObject HostPayload(MergeSnapshot snapshot)
+        {
+            return new JObject
+            {
+                ["objectPath"] = snapshot.Request.HostPath,
+                ["objectId"] = snapshot.HostId,
+                ["componentType"] = MergeTypeName,
+                ["componentIndex"] = snapshot.ComponentIndex
+            };
+        }
+
+        private static object Success(JObject payload)
+        {
+            return VRCForgeToolResult.Completed(
+                payload.Value<bool?>("preview") == true
+                    ? "AAO Merge PhysBone preview completed."
+                    : "AAO Merge PhysBone component configured and verified.",
+                payload);
+        }
+
+        private static object Failure(string message, bool checkpointRestoreRequired)
+        {
+            return VRCForgeToolResult.Failed(
+                message,
+                new JObject
+                {
+                    ["schema"] = ResultSchema,
+                    ["ok"] = false,
+                    ["committed"] = false,
+                    ["commitState"] = checkpointRestoreRequired
+                        ? "checkpoint_restore_required"
+                        : "not_started_or_restored",
+                    ["checkpointRestoreRequired"] = checkpointRestoreRequired
+                });
+        }
+
+        private static Type RequireUniqueType(string fullName)
+        {
+            var matches = AppDomain.CurrentDomain.GetAssemblies()
+                .Select(assembly =>
+                {
+                    try { return assembly.GetType(fullName, false, false); }
+                    catch { return null; }
+                })
+                .Where(type => type != null)
+                .Distinct()
+                .ToArray();
+            if (matches.Length != 1)
+            {
+                throw new InvalidOperationException("Required public type is missing or ambiguous: " + fullName);
+            }
+            return matches[0];
+        }
+
+        private static MethodInfo RequirePublicMethod(
+            Type type,
+            string name,
+            Type returnType,
+            params Type[] parameterTypes)
+        {
+            var method = type.GetMethod(
+                name,
+                BindingFlags.Instance | BindingFlags.Public,
+                null,
+                parameterTypes,
+                null);
+            if (method == null || method.ReturnType != returnType || method.IsStatic)
+            {
+                throw new InvalidOperationException("Required public method is unavailable: " + name);
+            }
+            return method;
+        }
+
+        private static PropertyInfo RequirePublicProperty(
+            Type type,
+            string name,
+            Type propertyType,
+            bool writable)
+        {
+            var property = type.GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
+            if (property == null || property.PropertyType != propertyType || !property.CanRead
+                || (writable && !property.CanWrite) || property.GetIndexParameters().Length != 0)
+            {
+                throw new InvalidOperationException("Required public property is unavailable: " + name);
+            }
+            return property;
+        }
+
+        private static object InvokeExact(MethodInfo method, object target, params object[] arguments)
+        {
+            try
+            {
+                return method.Invoke(target, arguments);
+            }
+            catch (TargetInvocationException exception)
+            {
+                throw new InvalidOperationException(
+                    "AAO public API call failed: " + (exception.InnerException?.Message ?? exception.Message));
+            }
+        }
+
+        private static bool IsAao19(string version)
+        {
+            var parts = (version ?? string.Empty).Split('.', '-', '+');
+            return parts.Length >= 2 && parts[0] == "1" && parts[1] == "9";
+        }
+
+        private static bool ReadBoolean(JObject parameters, string key)
+        {
+            var token = parameters[key];
+            if (token == null || token.Type != JTokenType.Boolean)
+            {
+                throw new InvalidOperationException(key + " must be a boolean.");
+            }
+            return token.Value<bool>();
+        }
+
+        private static int ReadInteger(JObject parameters, string key)
+        {
+            var token = parameters[key];
+            if (token == null || token.Type != JTokenType.Integer)
+            {
+                throw new InvalidOperationException(key + " must be an integer.");
+            }
+            return token.Value<int>();
+        }
+
+        private static string ReadText(JObject parameters, string key, int maximumLength)
+        {
+            var token = parameters[key];
+            if (token == null || token.Type != JTokenType.String)
+            {
+                throw new InvalidOperationException(key + " must be text.");
+            }
+            var value = token.Value<string>() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(value) || value.Length > maximumLength)
+            {
+                throw new InvalidOperationException(key + " is empty or exceeds its fixed bound.");
+            }
+            return value.Trim();
+        }
+
+        private static string NormalizeScenePath(string value)
+        {
+            return ComponentFeatureWriteCore.NormalizeScenePath(value);
+        }
+
+        private static string NormalizeHierarchyPath(string value, string label)
+        {
+            var normalized = (value ?? string.Empty).Trim();
+            if (normalized.Length == 0 || normalized.Length > 2048
+                || normalized[0] == '/' || normalized[normalized.Length - 1] == '/'
+                || normalized.Contains("\\") || normalized.Contains("//")
+                || normalized.Split('/').Any(part => part.Length == 0 || part == "." || part == ".."))
+            {
+                throw new InvalidOperationException(label + " must be a canonical exact hierarchy path.");
+            }
+            return normalized;
+        }
+
+        private sealed class MergeRequest
+        {
+            internal string ScenePath = string.Empty;
+            internal string HostPath = string.Empty;
+            internal string[] SourcePaths = new string[0];
+            internal bool MakeParent;
+        }
+
+        private sealed class SourceEvidence
+        {
+            internal string Path = string.Empty;
+            internal Component Component;
+            internal string Id = string.Empty;
+
+            internal JObject ToPayload()
+            {
+                return new JObject
+                {
+                    ["objectPath"] = Path,
+                    ["componentType"] = PhysBoneBaseTypeName,
+                    ["componentId"] = Id
+                };
+            }
+        }
+
+        private sealed class CompatibilityEvidence
+        {
+            internal string PackageVersion = string.Empty;
+            internal Type MergeType;
+            internal Type PhysBoneBaseType;
+            internal MethodInfo InitializeMethod;
+            internal PropertyInfo MakeParentProperty;
+            internal PropertyInfo PhysBonesProperty;
+            internal MethodInfo AccessorAddMethod;
+
+            internal JObject ToPayload()
+            {
+                return new JObject
+                {
+                    ["packageName"] = AaoPackageName,
+                    ["packageVersion"] = PackageVersion,
+                    ["mergeType"] = MergeTypeName,
+                    ["physBoneBaseType"] = PhysBoneBaseTypeName,
+                    ["initializeSignature"] = "System.Void Initialize(System.Int32)",
+                    ["makeParentProperty"] = "System.Boolean MakeParent",
+                    ["physBonesAddSignature"] = "System.Void Add(VRC.Dynamics.VRCPhysBoneBase)"
+                };
+            }
+        }
+
+        private sealed class MergeSnapshot
+        {
+            internal MergeRequest Request;
+            internal CompatibilityEvidence Compatibility;
+            internal ComponentFeatureSceneEvidence Scene;
+            internal GameObject Host;
+            internal string HostId = string.Empty;
+            internal int ComponentIndex;
+            internal SourceEvidence[] Sources;
+            internal JObject Before;
+            internal JObject Target;
+            internal string ProjectPath = string.Empty;
+            internal JObject PreviewPayload;
+
+            internal JObject BuildPreviewPayload()
+            {
+                var payload = new JObject
+                {
+                    ["schema"] = ResultSchema,
+                    ["preview"] = true,
+                    ["verified"] = true,
+                    ["changed"] = false,
+                    ["saved"] = false,
+                    ["mutationCount"] = 0,
+                    ["projectPath"] = ProjectPath,
+                    ["compatibility"] = Compatibility.ToPayload(),
+                    ["scene"] = ScenePayload(Scene, Scene),
+                    ["host"] = HostPayload(this),
+                    ["before"] = Before.DeepClone(),
+                    ["target"] = Target.DeepClone(),
+                    ["wouldChange"] = true,
+                    ["committed"] = false,
+                    ["commitState"] = "not_started",
+                    ["checkpointRestoreRequired"] = false
+                };
+                return payload;
+            }
+        }
+    }
+}

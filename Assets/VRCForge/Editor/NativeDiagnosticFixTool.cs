@@ -29,7 +29,7 @@ namespace VRCForge.Editor
                 CheckpointPrepareTool.ValidateProject(parameters);
                 if (source == "ndmf") action = NativeNdmfFixActions.Resolve(parameters);
 #if !VRC_CLIENT
-                else if (source == "sdk") action = NativeSdkFixActions.Resolve(parameters);
+                else if (source == "sdk") action = AvatarServices.ResolveFix?.Invoke(parameters) ?? throw new InvalidOperationException("Avatar SDK is unavailable.");
 #endif
                 else throw new ArgumentException("source must be ndmf or sdk.");
             }
@@ -63,7 +63,7 @@ namespace VRCForge.Editor
 #if !VRC_CLIENT
                 if (source == "sdk")
                 {
-                    var report = (VRCForgeToolResult)VrchatSdkBuilderAlertsTool.HandleCommand(parameters);
+                    var report = (VRCForgeToolResult)AvatarServices.ReadAlerts(parameters);
                     payload["validationReadback"] = JToken.FromObject(report.Payload);
                     payload["validationReadSucceeded"] = report.IsSuccessful;
                 }

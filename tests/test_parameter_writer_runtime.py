@@ -6,14 +6,14 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATH = ROOT / "Assets/VRCForge/Editor/AvatarParameterWriter.cs"
+SOURCE_PATH = ROOT / "Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs"
 
 
 def _source() -> str:
     revision = os.environ.get("VRCFORGE_PARAMETER_WRITER_GIT_REF", "").strip()
     if revision:
         return subprocess.check_output(
-            ["git", "show", f"{revision}:Assets/VRCForge/Editor/AvatarParameterWriter.cs"],
+            ["git", "show", f"{revision}:Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs"],
             text=True,
         )
     return SOURCE_PATH.read_text(encoding="utf-8-sig")

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_ensure_resolver_rejects_ambiguity_and_preserves_unique_selection(tmp_path, monkeypatch):
-    relative = "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
+    relative = "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
     revision = os.environ.get("VRCFORGE_HIERARCHY_GIT_REF")
     source = subprocess.check_output(["git", "show", f"{revision}:{relative}"], cwd=ROOT, text=True, encoding="utf-8") if revision else (ROOT / relative).read_text(encoding="utf-8-sig")
     resolver = harness._extract_method(source, "internal static VRCAvatarDescriptor ResolveAvatarDescriptor")

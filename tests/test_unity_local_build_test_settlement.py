@@ -180,7 +180,7 @@ PROBE = r'''
 
 
 def test_build_test_uses_sdk_terminal_callbacks_and_holds_write_until_settled(tmp_path):
-    source = (ROOT / "Assets/VRCForge/Editor/VrchatBuildTestTool.cs").read_text(encoding="utf-8-sig")
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/VrchatBuildTestTool.cs").read_text(encoding="utf-8-sig")
     production = "\n".join(method(source, signature) for signature in (
         "internal sealed class SdkLocalTestDispatch", "internal static async Task WaitForSdkSettlement",
     ))

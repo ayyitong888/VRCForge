@@ -485,7 +485,10 @@ def vrcforge_mcp_core_installed(project_root: Path) -> bool:
             "VRCForgeToolRegistry.cs",
             "VRCForgeToolResult.cs",
         )
-    ) and (project_root / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs").is_file()
+    ) and all((core_root.parent.parent / name).is_file() for name in (
+        "VRCForge.Editor.asmdef", "Editor/VRCForge.Editor.Json.dll", "Editor/MCP/VRCForgeMcpCoreServer.cs",
+        "Editor/Avatar/VRCForge.Avatar.Editor.asmdef", "Editor/World/VRCForge.World.Editor.asmdef",
+    ))
 
 
 def resolve_target_project(project_path: str | None) -> str:

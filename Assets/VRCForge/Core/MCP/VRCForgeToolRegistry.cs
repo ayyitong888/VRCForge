@@ -164,7 +164,9 @@ namespace VRCForge.Core.MCP
         }
 
         /// <summary>Build one descriptor with the same parameter-schema rules as discovery.</summary>
-        public static VRCForgeToolDescriptor Describe(Type toolType)
+        public static VRCForgeToolDescriptor Describe(Type toolType) => Describe(toolType, typeof(JObject));
+
+        internal static VRCForgeToolDescriptor Describe(Type toolType, Type argumentType)
         {
             if (toolType == null)
             {
@@ -180,10 +182,10 @@ namespace VRCForge.Core.MCP
             {
                 throw new InvalidOperationException("A VRCForge tool has no valid name: " + (toolType.FullName ?? toolType.Name));
             }
-            return new VRCForgeToolDescriptor(toolType, FindHandler(toolType), attribute, DiscoverParameters(toolType));
+            return new VRCForgeToolDescriptor(toolType, FindHandler(toolType, argumentType), attribute, DiscoverParameters(toolType));
         }
 
-        private static VRCForgeToolRegistry Discover(
+        internal static VRCForgeToolRegistry Discover(
             IEnumerable<Assembly> assemblies,
             Action<string> reportIssue)
         {
@@ -261,10 +263,10 @@ namespace VRCForge.Core.MCP
             }
         }
 
-        private static MethodInfo FindHandler(Type toolType)
+        private static MethodInfo FindHandler(Type toolType, Type argumentType)
         {
             var handler = toolType.GetMethod("HandleCommand", BindingFlags.Public | BindingFlags.Static,
-                null, new[] { typeof(JObject) }, null);
+                null, new[] { argumentType }, null);
             if (handler == null || handler.ReturnType != typeof(object))
             {
                 throw new InvalidOperationException("VRCForge tool requires public static object HandleCommand(JObject): "

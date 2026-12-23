@@ -370,11 +370,11 @@ namespace VRCForge.Editor
             var owner = Volatile.Read(ref publishedWriteOwner);
             var requested = IsSessionTokenAuthorized(session.SessionToken)
                 && ValidateManagedAppInstanceContext(context)
-                && (string)owner?["tool"] == VrchatBuildTestTool.ToolName
+                && (string)owner?["tool"] is string tool
                 && (string)owner?["jobId"] is string jobId
                 && new[] { "sessionId", "turnId", "clientTurnId" }.All(key =>
                     HasNonEmptyString(parameters, key) && JToken.DeepEquals(parameters[key], owner[key]))
-                && VrchatBuildTestTool.RequestStop(jobId);
+                && BuildTestJobs.RequestStop(tool, jobId);
             return new JObject { ["stopRequested"] = requested };
         }
 
@@ -385,7 +385,7 @@ namespace VRCForge.Editor
             if (!IsSessionTokenAuthorized(session.SessionToken) || !ValidateManagedAppInstanceContext(context)
                 || !Guid.TryParseExact(jobId, "N", out _))
                 return new JObject { ["status"] = "unavailable" };
-            var completion = VrchatBuildTestTool.CompletionFor(jobId);
+            var completion = BuildTestJobs.CompletionFor(jobId);
             if (completion == null) return new JObject { ["status"] = "unavailable" };
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
             while (!completion.Wait(100))

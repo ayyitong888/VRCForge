@@ -15,13 +15,13 @@ def source(path):
 
 
 def test_avatar_readers_reject_ambiguous_identity_and_list_shapeless_avatars(tmp_path):
-    shared = source("Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs")
+    shared = source("Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs")
     component = source("Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs")
     classes = ["static class ComponentCrudCore {" + _extract(component, "internal static string NormalizePath") + "}"]
     for label, path, marker in [
-        ("Descriptor", "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs", "internal static VRCAvatarDescriptor ResolveAvatarDescriptor"),
-        ("Controls", "Assets/VRCForge/Editor/AvatarControlScanner.cs", "private static Component ResolveAvatarDescriptor"),
-        ("Performance", "Assets/VRCForge/Editor/AvatarPerformanceTool.cs", "private static Component ResolveAvatarDescriptor"),
+        ("Descriptor", "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs", "internal static VRCAvatarDescriptor ResolveAvatarDescriptor"),
+        ("Controls", "Assets/VRCForge/Editor/Avatar/AvatarControlScanner.cs", "private static Component ResolveAvatarDescriptor"),
+        ("Performance", "Assets/VRCForge/Editor/Avatar/AvatarPerformanceTool.cs", "private static Component ResolveAvatarDescriptor"),
     ]:
         text = source(path)
         methods = [_public(text, marker)]
@@ -29,6 +29,7 @@ def test_avatar_readers_reject_ambiguous_identity_and_list_shapeless_avatars(tmp
             if signature in text:
                 methods.append(_extract(text, signature))
         if label == "Descriptor":
+            text = source("Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs")
             methods += [_extract(text, "internal static string GetTransformPath"), _extract(text, "internal static string NormalizePath")]
         classes.append("static class " + label + " { " + "\n".join(methods) + " }")
     shared_methods = "\n".join(_extract(shared, s) for s in ["internal static VRCAvatarDescriptor ResolveAvatarDescriptor", "internal static string GetTransformPath", "internal static string NormalizePath"])

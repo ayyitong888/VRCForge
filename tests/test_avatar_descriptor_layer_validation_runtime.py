@@ -7,7 +7,7 @@ from test_constraint_conversion_scope_runtime import run
 ROOT=Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize('preview',[True,False])
 def test_descriptor_rejects_invalid_layer_before_any_layer_update(tmp_path,preview):
-    path='Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs';ref=os.environ.get('VRCFORGE_DESCRIPTOR_LAYER_GIT_REF')
+    path='Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs';ref=os.environ.get('VRCFORGE_DESCRIPTOR_LAYER_GIT_REF')
     raw=subprocess.check_output(['git','show',f'{ref}:{path}'],cwd=ROOT,text=True,encoding='utf-8') if ref else (ROOT/path).read_text(encoding='utf-8-sig')
     source=raw[raw.index('public static class WriteAvatarDescriptorTool'):]
     markers=['private static DescriptorPlan BuildPlan','private static VRCAvatarDescriptor.CustomAnimLayer[] ApplyLayers','private static T ParseEnum']
@@ -19,7 +19,7 @@ class JObject:Token {public Dictionary<string,Token> data=new Dictionary<string,
 class JArray:Token,IEnumerable<Token> {public List<Token> items=new List<Token>();public IEnumerator<Token> GetEnumerator()=>items.GetEnumerator();IEnumerator IEnumerable.GetEnumerator()=>GetEnumerator();}
 class RuntimeAnimatorController {}
 class VRCAvatarDescriptor {public object transform;public string name="Avatar";public enum AnimLayerType{Base,Additive,Gesture,Action,FX,Sitting,TPose,IKPose};public struct CustomAnimLayer{public AnimLayerType type;public bool isDefault;public RuntimeAnimatorController animatorController;}}
-class AvatarPrimitiveCrudCore{public static string GetTransformPath(object t)=>"Avatar";public static VRCAvatarDescriptor ResolveAvatarDescriptor(string p)=>new VRCAvatarDescriptor();}
+class AvatarPrimitiveCrudCore{public static string GetTransformPath(object t)=>"Avatar";} class AvatarDescriptorCrudCore{public static VRCAvatarDescriptor ResolveAvatarDescriptor(string p)=>new VRCAvatarDescriptor();}
 class Probe {BODIES
 class DescriptorPlan{public string avatarPath,avatarName,sourceDescriptorAvatarPath,eyeLookSettingsSourceAvatarPath;public List<string> changedFields;}
 static int loads;static T LoadAssetOrNull<T>(string p) where T:class{loads++;return null;}

@@ -12,13 +12,13 @@ from stage1_atomic_writes import SCENE_SAVE_TOOL, SCENE_TRANSITION_TOOL, TEXTURE
 from model_import_settings import TOOL_NAME as MODEL_IMPORT_SETTINGS_TOOL
 from project_asset_copy import TOOL_NAME as PROJECT_ASSET_COPY_TOOL
 from scene_asset_duplicate import TOOL_NAME as SCENE_ASSET_DUPLICATE_TOOL
-from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES
+from unity_mcp_tool_contract import CORE_TOOL_NAMES, EXPECTED_TOOL_NAMES
 
 
 VRCFORGE_UNITY_TOOL_REGISTRY = tuple(sorted(EXPECTED_TOOL_NAMES))
 # The Core registry is the installation acceptance fact: all registered
 # VRCForge tools must be discoverable from the project-scoped descriptor.
-REQUIRED_VRCFORGE_UNITY_TOOLS = VRCFORGE_UNITY_TOOL_REGISTRY
+REQUIRED_VRCFORGE_UNITY_TOOLS = tuple(sorted(CORE_TOOL_NAMES))
 VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS = frozenset(
     {
         "vrcforge_apply_blendshapes",

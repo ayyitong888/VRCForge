@@ -193,9 +193,9 @@ def test_avatar_descriptor_projection_preserves_full_copy_source(source_key):
 
 
 def test_avatar_descriptor_eye_look_copy_is_reference_preserving_and_enable_flag_is_real():
-    source = Path("Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8")
+    source = Path("Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8")
     start = source.index("public static class WriteAvatarDescriptorTool")
-    end = source.index("public static class WriteAnimationCurveTool", start)
+    end = source.index("public static class ManageExpressionParametersTool", start)
     descriptor_source = source[start:end]
 
     assert "eyeLookSettingsSourceAvatarPath" in source

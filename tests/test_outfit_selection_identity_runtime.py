@@ -5,7 +5,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from test_wardrobe_scanner_runtime import STUBS,_method
 
 def test_outfit_part_layer_state_identity(tmp_path):
-    root=Path(__file__).resolve().parents[1];ref=os.environ.get('VRCFORGE_OUTFIT_SELECTION_GIT_REF');s=subprocess.check_output(['git','show',ref+':Assets/VRCForge/Editor/WardrobeOutfitPartWriter.cs'],cwd=root,text=True) if ref else (root/'Assets/VRCForge/Editor/WardrobeOutfitPartWriter.cs').read_text(encoding='utf-8-sig')
+    root=Path(__file__).resolve().parents[1];ref=os.environ.get('VRCFORGE_OUTFIT_SELECTION_GIT_REF');s=subprocess.check_output(['git','show',ref+':Assets/VRCForge/Editor/Avatar/WardrobeOutfitPartWriter.cs'],cwd=root,text=True) if ref else (root/'Assets/VRCForge/Editor/Avatar/WardrobeOutfitPartWriter.cs').read_text(encoding='utf-8-sig')
     selected='\n'.join(_method(s,x) for x in ['private static int FindWardrobeLayerIndex','private static bool LayerHasEquals','private static void CollectStatesByName'])
     program=STUBS+'class AnimatorController {public AnimatorControllerLayer[] layers;} class AnimatorControllerLayer {public AnimatorStateMachine stateMachine;} class Probe {'+selected+r'''
     static bool Reject(Action a){try{a();return false;}catch(InvalidOperationException){return true;}}
@@ -20,7 +20,7 @@ def test_setup_avatar_identity(tmp_path):
     from pathlib import Path
     import sys,subprocess
     sys.path.insert(0,'tests');from test_wardrobe_avatar_identity_runtime import _public
-    ref=os.environ.get('VRCFORGE_OUTFIT_SELECTION_GIT_REF');s=subprocess.check_output(['git','show',ref+':Assets/VRCForge/Editor/SetupOutfitTool.cs'],text=True) if ref else Path('Assets/VRCForge/Editor/SetupOutfitTool.cs').read_text(encoding='utf-8-sig');methods='\n'.join(_public(s,'private static '+x) for x in ['Component ResolveAvatarDescriptor','Type FindType','bool IsSceneComponent','string GetTransformPath','string NormalizePath'])
+    ref=os.environ.get('VRCFORGE_OUTFIT_SELECTION_GIT_REF');s=subprocess.check_output(['git','show',ref+':Assets/VRCForge/Editor/Avatar/SetupOutfitTool.cs'],text=True) if ref else Path('Assets/VRCForge/Editor/Avatar/SetupOutfitTool.cs').read_text(encoding='utf-8-sig');methods='\n'.join(_public(s,'private static '+x) for x in ['Component ResolveAvatarDescriptor','Type FindType','bool IsSceneComponent','string GetTransformPath','string NormalizePath'])
     t=Path('tests/test_animation_reader_identity_runtime.py').read_text();prefix=t.split("program=r'''",1)[1].split("'''+",1)[0]
     program=prefix+'static class Setup {'+methods+'}'+r'''
     class Probe {static void Main(){foreach(var paths in new[]{new[]{"One/A","Two/B"},new[]{"One/Avatar","Two/Avatar"},new[]{"Root/Avatar","Root/Avatar"}}){Resources.Items.Clear();foreach(var path in paths){Transform t=null;foreach(var part in path.Split('/'))t=new Transform{name=part,parent=t};Resources.Items.Add(new VRCAvatarDescriptor{transform=t,gameObject=new GameObject{name=t.name}});}var selector=paths[0]=="One/A"?"":paths[0]=="One/Avatar"?"Avatar":"Root/Avatar";bool rejected=false;try{Setup.ResolveAvatarDescriptor(selector);}catch(InvalidOperationException){rejected=true;}if(!rejected)throw new Exception("ambiguous setup Avatar accepted");Resources.Items.RemoveAt(1);if(Setup.ResolveAvatarDescriptor("")==null||Setup.ResolveAvatarDescriptor(paths[0])==null)throw new Exception("unique Avatar regressed");Console.WriteLine("PASS setup selector ambiguity and unique identity preserved");}}}

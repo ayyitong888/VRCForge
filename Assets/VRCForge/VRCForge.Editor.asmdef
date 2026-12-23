@@ -3,26 +3,16 @@
   "rootNamespace": "VRCForge",
   "references": [
     "VRCForge.Runtime",
-    "VRC.SDKBase",
-    "VRC.SDKBase.Editor",
-    "VRC.SDKBase.Editor.BuildPipeline",
-    "VRC.SDK3A",
-    "VRC.SDK3A.Editor",
     "VRCForge.Setup.Editor"
   ],
   "includePlatforms": [
     "Editor"
   ],
-  "excludePlatforms": [],
-  "allowUnsafeCode": false,
-  "overrideReferences": false,
-  "precompiledReferences": [],
-  "autoReferenced": true,
-  "defineConstraints": [
-    "VRCFORGE_SDK_BASE",
-    "VRCFORGE_SDK_AVATARS",
-    "VRCFORGE_NEWTONSOFT_JSON"
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "VRCForge.Editor.Json.dll"
   ],
+  "defineConstraints": [],
   "versionDefines": [
     {
       "name": "com.vrchat.base",
@@ -35,10 +25,9 @@
       "define": "VRCFORGE_SDK_AVATARS"
     },
     {
-      "name": "com.unity.nuget.newtonsoft-json",
+      "name": "com.vrchat.worlds",
       "expression": "0.0.0",
-      "define": "VRCFORGE_NEWTONSOFT_JSON"
+      "define": "VRCFORGE_SDK_WORLDS"
     }
-  ],
-  "noEngineReferences": false
+  ]
 }

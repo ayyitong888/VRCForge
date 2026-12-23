@@ -236,8 +236,8 @@ namespace VRCForge.Editor
 
             if (!string.IsNullOrWhiteSpace(avatarPath) || (result.Count == 0 && !includeAllProjectClips))
             {
-                var descriptor = ResolveAvatarDescriptor(avatarPath);
-                result.AddRange(ReadControllerClips(ResolveFxController(descriptor)));
+                var descriptor = AvatarServices.ResolveDescriptor(avatarPath);
+                result.AddRange(ReadControllerClips(AvatarServices.FxController(descriptor) ?? throw new InvalidOperationException("No FX AnimatorController found on the avatar.")));
             }
 
             if (includeAllProjectClips)
@@ -519,19 +519,6 @@ namespace VRCForge.Editor
             }
 
             return result;
-        }
-
-        private static Component ResolveAvatarDescriptor(string avatarPath)
-        {
-            return AvatarAuthoringCrudCore.ResolveAvatarDescriptor(avatarPath);
-        }
-
-        private static AnimatorController ResolveFxController(Component descriptor)
-        {
-            var avatar = descriptor as VRC.SDK3.Avatars.Components.VRCAvatarDescriptor
-                ?? throw new InvalidOperationException("The selected component is not a VRChat avatar descriptor.");
-            return AvatarAuthoringCrudCore.GetFxController(avatar)
-                ?? throw new InvalidOperationException("No FX AnimatorController found on the avatar.");
         }
 
         private static object GetMemberValue(object source, string name)

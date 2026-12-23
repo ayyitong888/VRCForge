@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "Assets" / "VRCForge" / "Editor" / "Generic" / "UnityFxAnimatorBatch.cs"
+SOURCE = ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/UnityFxAnimatorBatch.cs"
 
 
 def extract_method(source: str, signature: str) -> str:

@@ -11,7 +11,7 @@ def _tool_block(source: str, class_name: str, next_marker: str | None = None) ->
 
 
 def _assert_expression_persistence_save_import_readback() -> None:
-    source = (ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8")
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8")
     start = source.index("internal static object SaveAndVerify(")
     save = source.index("AssetDatabase.SaveAssetIfDirty(asset);", start)
     reimport = source.index("AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport", save)
@@ -99,7 +99,7 @@ def test_material_shader_returns_disk_readback_and_renderer_impact() -> None:
 
 
 def test_parameter_optimization_returns_reimported_before_after() -> None:
-    source = (ROOT / "Assets/VRCForge/Editor/AvatarParameterWriter.cs").read_text(
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs").read_text(
         encoding="utf-8"
     )
     block = _tool_block(
@@ -121,7 +121,7 @@ def test_parameter_optimization_returns_reimported_before_after() -> None:
 
 
 def test_parameter_rollback_returns_reimported_before_after() -> None:
-    source = (ROOT / "Assets/VRCForge/Editor/AvatarParameterWriter.cs").read_text(
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs").read_text(
         encoding="utf-8"
     )
     block = _tool_block(source, "AvatarParameterRollbackTool")
@@ -139,7 +139,7 @@ def test_parameter_rollback_returns_reimported_before_after() -> None:
 
 def test_manage_expression_parameters_returns_reimported_state() -> None:
     source = (
-        ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs"
+        ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs"
     ).read_text(encoding="utf-8")
     block = _tool_block(
         source,
@@ -160,12 +160,12 @@ def test_manage_expression_parameters_returns_reimported_state() -> None:
 
 def test_write_avatar_descriptor_verifies_the_live_descriptor_and_preserves_unsaved_state() -> None:
     source = (
-        ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs"
+        ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs"
     ).read_text(encoding="utf-8")
     block = _tool_block(
         source,
         "WriteAvatarDescriptorTool",
-        "public static class WriteAnimationCurveTool",
+        "public static class ManageExpressionParametersTool",
     )
 
     assert "AssetDatabase.SaveAssets();" not in block
@@ -225,7 +225,7 @@ def test_scan_avatar_materials_returns_fresh_file_readback() -> None:
 
 def test_manage_expression_menu_returns_reimported_state() -> None:
     source = (
-        ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs"
+        ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs"
     ).read_text(encoding="utf-8")
     block = _tool_block(
         source,
@@ -274,7 +274,7 @@ def test_scan_avatar_items_returns_fresh_file_readback() -> None:
 
 
 def test_scan_fx_animator_returns_fresh_file_readback() -> None:
-    source = (ROOT / "Assets/VRCForge/Editor/ComponentTools.cs").read_text(encoding="utf-8")
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/ComponentTools.cs").read_text(encoding="utf-8")
     block = _tool_block(source, "ComponentTools")
     write_index = block.index("File.WriteAllText")
     save_index = block.index("AssetDatabase.SaveAssets();", write_index)

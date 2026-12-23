@@ -3,9 +3,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CRUD = (ROOT / "Assets" / "VRCForge" / "Editor" / "Generic" / "UnityAssetPrefabCrud.cs").read_text(encoding="utf-8")
-SCANNER = (ROOT / "Assets" / "VRCForge" / "Editor" / "WardrobeScanner.cs").read_text(encoding="utf-8")
-WRITER = (ROOT / "Assets" / "VRCForge" / "Editor" / "WardrobeOutfitWriter.cs").read_text(encoding="utf-8")
-SETUP = (ROOT / "Assets" / "VRCForge" / "Editor" / "SetupOutfitTool.cs").read_text(encoding="utf-8")
+SCANNER = (ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/WardrobeScanner.cs").read_text(encoding="utf-8")
+WRITER = (ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/WardrobeOutfitWriter.cs").read_text(encoding="utf-8")
+SETUP = (ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/SetupOutfitTool.cs").read_text(encoding="utf-8")
 CONTINUATION = (ROOT / "Assets" / "VRCForge" / "Core" / "MCP" / "VRCForgeApprovedObjectReceipt.cs").read_text(encoding="utf-8")
 
 

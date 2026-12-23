@@ -57,7 +57,7 @@ def test_material_tuning_reports_adapter_memory_readback_without_changing_save_b
 
 
 def test_add_modular_avatar_component_reports_memory_state_without_adding_saveassets() -> None:
-    source = (ROOT / "Assets/VRCForge/Editor/MAComponentWriter.cs").read_text(
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/MAComponentWriter.cs").read_text(
         encoding="utf-8"
     )
     write_index = source.index("Undo.AddComponent(target, componentType)")

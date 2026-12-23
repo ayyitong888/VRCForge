@@ -7,7 +7,7 @@ from test_constraint_conversion_scope_runtime import run
 ROOT=Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize("scenario", ["binding", "menu"])
 def test_clothing_preflight_relative_bindings_and_menu_capacity(tmp_path, scenario):
-    path='Assets/VRCForge/Editor/ClothingFxAuthor.cs';ref=os.environ.get('VRCFORGE_CLOTHING_BINDING_GIT_REF')
+    path='Assets/VRCForge/Editor/Avatar/ClothingFxAuthor.cs';ref=os.environ.get('VRCFORGE_CLOTHING_BINDING_GIT_REF')
     raw=subprocess.check_output(['git','show',f'{ref}:{path}'],cwd=ROOT,text=True,encoding='utf-8') if ref else (ROOT/path).read_text(encoding='utf-8-sig')
     markers=['private static string FirstNonEmpty','private static string SanitizeName','private static string GetTransformPath','private static string NormalizePath','private static void EnsureMenuToggle']
     preflight=''
@@ -36,7 +36,7 @@ static void Main(){var root=new Transform{name="Avatar"};var hat=new Transform{n
 '''.replace('BODIES',bodies).replace('PREFLIGHT',preflight).replace('BINDING',binding).replace('MENU_ONLY','true' if scenario == 'menu' else 'false'))
 
 def test_clothing_avatar_selector_requires_unique_root(tmp_path):
-    path='Assets/VRCForge/Editor/ClothingFxAuthor.cs';ref=os.environ.get('VRCFORGE_CLOTHING_BINDING_GIT_REF')
+    path='Assets/VRCForge/Editor/Avatar/ClothingFxAuthor.cs';ref=os.environ.get('VRCFORGE_CLOTHING_BINDING_GIT_REF')
     raw=subprocess.check_output(['git','show',f'{ref}:{path}'],cwd=ROOT,text=True,encoding='utf-8') if ref else (ROOT/path).read_text(encoding='utf-8-sig')
     bodies='\n'.join(method(raw,m) for m in ['private static VRCAvatarDescriptor ResolveAvatarDescriptor','private static string GetTransformPath','private static string NormalizePath'])
     run(tmp_path,r'''using System;using System.Linq;using System.Collections.Generic;
@@ -50,7 +50,7 @@ static void Main(){var a=new VRCAvatarDescriptor{name="Avatar",transform=new Tra
 
 
 def test_wardrobe_toggle_readback_requires_the_exact_reloaded_curve(tmp_path):
-    source = (ROOT / 'Assets/VRCForge/Editor/WardrobeOutfitPartWriter.cs').read_text(encoding='utf-8-sig')
+    source = (ROOT / 'Assets/VRCForge/Editor/Avatar/WardrobeOutfitPartWriter.cs').read_text(encoding='utf-8-sig')
     animation = (ROOT / 'Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs').read_text(encoding='utf-8-sig')
     bodies = '\n'.join(method(source, marker) for marker in (
         'internal static Dictionary<string, AnimationCurve> CaptureActiveCurves',
@@ -128,7 +128,7 @@ class Probe {
 
 
 def test_clothing_toggle_applies_resolved_write_defaults_only_to_new_states(tmp_path):
-    relative = 'Assets/VRCForge/Editor/ClothingFxAuthor.cs'
+    relative = 'Assets/VRCForge/Editor/Avatar/ClothingFxAuthor.cs'
     revision = os.environ.get('VRCFORGE_CLOTHING_BINDING_GIT_REF')
     source = (subprocess.check_output(['git', 'show', f'{revision}:{relative}'], cwd=ROOT, text=True, encoding='utf-8')
               if revision else (ROOT / relative).read_text(encoding='utf-8-sig'))

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
-using VRC.SDK3.Avatars.Components;
 
 namespace VRCForge.Editor
 {
@@ -332,8 +331,7 @@ namespace VRCForge.Editor
                 left.FullnessMeasured && right.FullnessMeasured ? "measured" : "partial";
             if (shapeApplicable) result.apexLateralSeparationMeters = Mathf.Abs(left.ApexPoint.x - right.ApexPoint.x);
             result.status = result.bustMinusUnderbustMeters.HasValue ? "measured" : "missing_closed_torso_slice";
-            var descriptor = renderer.GetComponentInParent<VRCAvatarDescriptor>(true);
-            var headMesh = descriptor == null ? null : descriptor.VisemeSkinnedMesh;
+            var headMesh = AvatarServices.VisemeMesh?.Invoke(renderer);
             if (headMesh != null && headMesh.sharedMesh != null)
             {
                 var head = headMesh == renderer ? points : frame.MeshPoints(headMesh, SkinnedMeshRegionInspection.BakeVertices(headMesh));

@@ -65,7 +65,7 @@ def test_handler_rejects_nested_core_failure_and_invalid_count(monkeypatch: pyte
 
 
 def test_csharp_parameter_identity_is_exact_and_validated_before_mutation() -> None:
-    source = (ROOT / "Assets/VRCForge/Editor/AvatarParameterWriter.cs").read_text(encoding="utf-8-sig")
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs").read_text(encoding="utf-8-sig")
     assert "name == requestedName" in source
     assert "StringComparer.Ordinal" in source
     assert "Exact parameter not found" in source
@@ -76,7 +76,7 @@ def test_csharp_parameter_identity_is_exact_and_validated_before_mutation() -> N
 def test_parameter_identity_harness_runs_mood_mood_missing_and_duplicate_cases(tmp_path: Path) -> None:
     """Compile/run the exact product identity method; Unity editor types are absent."""
     fixture = ROOT / "tests/fixtures/parameter_identity/ParameterIdentityHarness.cs"
-    product = (ROOT / "Assets/VRCForge/Editor/AvatarParameterWriter.cs").read_text(encoding="utf-8-sig")
+    product = (ROOT / "Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs").read_text(encoding="utf-8-sig")
     marker = "internal static List<string> ValidateRequestedParameterNames"
     start = product.index(marker)
     brace = product.index("{", start)

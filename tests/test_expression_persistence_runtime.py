@@ -17,7 +17,7 @@ def test_expression_persistence_rejects_corrupt_readback_and_scopes_saves(tmp_pa
     if not dotnet or not compilers or not refs: pytest.skip("Local .NET SDK/reference pack required")
     compiler=compilers[-1]; newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
 
-    source=(ROOT/"Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8")
+    source=(ROOT/"Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8")
     helper=source.split("internal static class ExpressionWritePersistence",1)[1].split("internal static class AvatarAuthoringCrudCore",1)[0]
     helper="internal static class ExpressionWritePersistence"+helper
     stubs=r'''
@@ -161,7 +161,7 @@ __MENU_WRITE_WRAPPER__
  }
 }
 '''
-    menu_source=(ROOT/"Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8").split("public static class ManageExpressionMenuTool",1)[1].split("public static class ManageFxAnimatorTool",1)[0]
+    menu_source=(ROOT/"Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8").split("public static class ManageExpressionMenuTool",1)[1].split("public static class ManageFxAnimatorTool",1)[0]
     handler=menu_source.split("public static object HandleCommand(JObject @params)",1)[1].split("catch (Exception ex)",1)[0]
     menu_methods=method(menu_source,"private static VRCExpressionsMenu ResolveMenu")+method(menu_source,"private static void Apply(string action, VRCExpressionsMenu menu")
     write_start="var plannedMenuPaths = new Queue<string>(newMenuAssetPaths);"

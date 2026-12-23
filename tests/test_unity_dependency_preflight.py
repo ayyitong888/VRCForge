@@ -70,7 +70,27 @@ def test_readable_package_facts_keep_installed_and_missing_semantics(tmp_path, p
         read_utf8_sig_text=lambda path: path.read_text(encoding="utf-8-sig"),
     ))
     result = build_unity_dependency_preflight_report(tmp_path, detect_package=detector.detect)
-    assert result["ready"] is present
-    assert result["status"] == ("ok" if present else "error")
+    assert result["ready"] is True
+    assert result["status"] == "ok"
     assert result["unknown"] == []
-    assert result["missing"] == ([] if present else ["vrchat_sdk", "newtonsoft"])
+    assert result["missing"] == []
+    assert ("vrchat_sdk" in result["optionalMissing"]) is not present
+
+
+def test_worlds_embedded_integrations_without_avatar_or_json(tmp_path):
+    packages = tmp_path / "Packages"
+    for name in ("com.vrchat.base", "com.vrchat.worlds"):
+        path = packages / name
+        path.mkdir(parents=True)
+        (path / "package.json").write_text(json.dumps({"name": name, "version": "3.10.7"}))
+    (packages / "packages-lock.json").write_text('{"dependencies":{}}')
+    for name in ("UdonSharp/Runtime/UdonSharp.Runtime.asmdef", "ClientSim/Runtime/VRC.ClientSim.asmdef"):
+        path = packages / "com.vrchat.worlds/Integrations" / name
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+    detector = PackageDetectionService(PackageDetectionPorts(
+        path_exists=lambda path: path.exists(), read_utf8_sig_text=lambda path: path.read_text()))
+    result = build_unity_dependency_preflight_report(tmp_path, detect_package=detector.detect)
+    assert result["ready"] and not result["blockerCode"]
+    assert all(result["checks"][key]["installed"] for key in ("base", "worlds", "udonSharp", "clientSim"))
+    assert result["checks"]["vrchatSdk"]["installed"] is False

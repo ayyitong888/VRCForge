@@ -1069,7 +1069,7 @@ def test_apply_rejects_cost_exclusion_source_output_or_capability_drift(mutator)
 
 def test_authoritative_backend_registers_preview_and_supervised_write() -> None:
     assert TOOL_NAME in authoritative_writes.AUTHORITATIVE_UNITY_WRITE_TOOLS
-    assert TOOL_NAME in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
+    assert TOOL_NAME in write_contract.VRCFORGE_UNITY_TOOL_REGISTRY
     assert TOOL_NAME in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
     assert "vrcforge_preview_parameter_bit_packing" in composition.AGENT_GATEWAY._tools
 
@@ -1275,8 +1275,8 @@ def test_fastapi_preview_request_and_approved_execution_chain(
 
 
 def test_public_csharp_tool_uses_only_public_build_dispatch_and_rejects_deprecated_path() -> None:
-    source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
-    evidence = Path("Assets/VRCForge/Editor/ParameterBitPackingEvidence.cs").read_text(encoding="utf-8")
+    source = Path("Assets/VRCForge/Editor/Avatar/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
+    evidence = Path("Assets/VRCForge/Editor/Avatar/ParameterBitPackingEvidence.cs").read_text(encoding="utf-8")
 
     assert "VRCBuildPipelineCallbacks.OnPreprocessAvatar" in source
     assert "PrefabUtility.SaveAsPrefabAsset" in source
@@ -1455,7 +1455,7 @@ def test_public_csharp_tool_uses_only_public_build_dispatch_and_rejects_deprecat
 
 
 def test_cache_restore_requires_owned_snapshot_before_deleting_with_any_baseline() -> None:
-    source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
+    source = Path("Assets/VRCForge/Editor/Avatar/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
     transaction = source.split("private sealed class CacheTransaction", 1)[1]
     restore = transaction.split("internal bool Restore()", 1)[1].split("AssetDatabase.DeleteAsset", 1)[0]
     guard = restore.index("restoreTarget.ContentDigest == ReframeContentDigest(observed")
@@ -1463,7 +1463,7 @@ def test_cache_restore_requires_owned_snapshot_before_deleting_with_any_baseline
 
 
 def test_protected_tree_uses_only_fixed_persistent_project_roots() -> None:
-    source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
+    source = Path("Assets/VRCForge/Editor/Avatar/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
     roots_start = source.index("private static readonly string[] ProtectedProjectRoots")
     roots_end = source.index("private static readonly HashSet<string> PreviewKeys")
     roots_block = source[roots_start:roots_end]
@@ -1480,7 +1480,7 @@ def test_protected_tree_uses_only_fixed_persistent_project_roots() -> None:
 
 
 def test_csharp_tool_owns_only_the_fixed_auxiliary_generated_root_transactionally() -> None:
-    source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
+    source = Path("Assets/VRCForge/Editor/Avatar/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
     fixture = Path(
         "tests/fixtures/primitive_basis/parameter_bit_packing/ParameterBitPackingFixtureProbe.cs"
     ).read_text(encoding="utf-8")
@@ -1535,7 +1535,7 @@ def test_csharp_tool_owns_only_the_fixed_auxiliary_generated_root_transactionall
 
 
 def test_failure_cleanup_breaks_owned_dirty_scope_cycles_and_fails_closed_on_unknown_output() -> None:
-    source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
+    source = Path("Assets/VRCForge/Editor/Avatar/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
     fixture = Path(
         "tests/fixtures/primitive_basis/parameter_bit_packing/ParameterBitPackingFixtureProbe.cs"
     ).read_text(encoding="utf-8")
@@ -1583,7 +1583,7 @@ def test_failure_cleanup_breaks_owned_dirty_scope_cycles_and_fails_closed_on_unk
 
 
 def test_transaction_close_is_idempotent_and_receipts_follow_verified_terminal_state() -> None:
-    source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
+    source = Path("Assets/VRCForge/Editor/Avatar/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
 
     success_start = source.index('operationStage = "final_input_verification";')
     success_end = source.index("return VRCForgeToolResult.Completed(", success_start)
@@ -1674,7 +1674,7 @@ def test_transaction_close_is_idempotent_and_receipts_follow_verified_terminal_s
 
 
 def test_parameter_saves_cover_callback_and_cleanup_and_read_back_outputs() -> None:
-    source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
+    source = Path("Assets/VRCForge/Editor/Avatar/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
     fixture = Path("tests/fixtures/primitive_basis/parameter_bit_packing/ParameterBitPackingFixtureProbe.cs").read_text(encoding="utf-8")
     assert source.index("NewSceneSaveAssets.RestrictSaves") < source.index("VRCBuildPipelineCallbacks.OnPreprocessAvatar")
     assert source.index("var restored = TryCleanupFailure") < source.index("finally { outputSaves?.Dispose(); }")
@@ -1684,7 +1684,7 @@ def test_parameter_saves_cover_callback_and_cleanup_and_read_back_outputs() -> N
 
 
 def test_parameter_capability_does_not_lock_on_callback_quantity() -> None:
-    source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
+    source = Path("Assets/VRCForge/Editor/Avatar/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
     capability = source[source.index("private static CapabilitySnapshot CaptureCapability()"):source.index("private static PreferenceSnapshot CapturePreferences()")]
     assert "hooks.Length == 1" not in capability
     assert "VRCBuildPipelineCallbacks.OnPreprocessAvatar" not in capability

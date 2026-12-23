@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_sdk_native_fix_adapter_resolves_once_and_replays_sdk_button_order(tmp_path):
-    adapter = (ROOT / "Assets/VRCForge/Editor/NativeSdkFixActions.cs").read_text(encoding="utf-8-sig")
+    adapter = (ROOT / "Assets/VRCForge/Editor/Avatar/NativeSdkFixActions.cs").read_text(encoding="utf-8-sig")
     adapter = "\n".join(line for line in adapter.splitlines() if not line.startswith("using ") and line not in ("#if !VRC_CLIENT", "#endif"))
     stubs = r'''
 namespace UnityEngine { public class Object {} }

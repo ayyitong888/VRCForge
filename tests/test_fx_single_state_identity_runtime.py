@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_single_fx_edit_rejects_ambiguous_state_before_mutation(tmp_path):
-    source = (ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8-sig")
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8-sig")
     fx = source[source.index("public static class ManageFxAnimatorTool"):]
     handler = method(fx, "public static object HandleCommand(")
     assert handler.index("ValidateEdit(controller, action, @params)") < handler.index("recovery.Begin()") < handler.index("Apply(action, controller")
@@ -20,7 +20,7 @@ def test_single_fx_edit_rejects_ambiguous_state_before_mutation(tmp_path):
     selected += method(fx, "internal static void ValidateTimeParameter(")
     if "private static void ValidateStateNameIdentity(" in fx:
         selected += method(fx, "private static void ValidateStateNameIdentity(")
-    core = source[:source.index("public static class ManageFxAnimatorTool")]
+    core = (ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf8")
     lookup = method(core, "internal static AnimatorState FindState(")
     program = r'''
 using System; using System.Linq; using System.Collections.Generic; using Newtonsoft.Json.Linq;

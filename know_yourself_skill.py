@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 
 KNOW_YOURSELF_SCHEMA = "vrcforge.know_yourself.v1"
-VERIFIED_UNITY_EDITOR_SERIES = ("2022.3",)
+VERIFIED_UNITY_EDITOR_SERIES = ("2022.3", "6000.0")
 
 _CALLER_CONTEXT: contextvars.ContextVar[str] = contextvars.ContextVar(
     "vrcforge_know_yourself_caller", default="internal_agent"
@@ -31,7 +31,6 @@ _PREPARATION_CHECKS: tuple[tuple[str, str, str], ...] = (
     ("provider_configured", "provider.configured", "Provider configured"),
     ("project_selected", "unity.project_root", "Unity project selected"),
     ("editor_plugin_present", "unity.plugin", "VRCForge editor plugin present"),
-    ("required_sdk_present", "package.vrchat_sdk", "Required avatar SDK present"),
     ("mcp_dependency_present", "unity.mcp.package", "Unity MCP dependency present"),
 )
 
@@ -66,20 +65,6 @@ _PREPARATION_ACTIONS: dict[str, dict[str, Any]] = {
             "Use vrcforge_install_unity_core to install or repair the bundled Core in the selected project."
         ),
         "approvalRequired": True,
-    },
-    "required_sdk_present": {
-        "id": "install_required_sdk",
-        "kind": "supervised_dependency_install",
-        "instruction": (
-            "Use vrcforge_package_install_plan for the missing SDK package and follow its executable installation route."
-        ),
-        "approvalRequired": True,
-    },
-    "newtonsoft_dependency_present": {
-        "id": "diagnose_unity_package_resolution",
-        "kind": "read_only_diagnosis_then_supervised_fix",
-        "instruction": "Check Unity package resolution and the project Editor log for the Newtonsoft dependency.",
-        "approvalRequired": False,
     },
 }
 
@@ -158,7 +143,7 @@ def _preparation_action(step: Mapping[str, Any]) -> dict[str, Any]:
             "approvalRequired": False,
         }
     if step["status"] == "unknown" and step["id"] in {
-        "editor_plugin_present", "required_sdk_present", "mcp_dependency_present",
+        "editor_plugin_present", "mcp_dependency_present",
     }:
         return {
             "id": "inspect_project_packages",
@@ -223,18 +208,6 @@ def _preparation_steps(
                     "supportedSeries": list(VERIFIED_UNITY_EDITOR_SERIES),
                 }
             )
-    newtonsoft = checks.get("package.newtonsoft", {})
-    if _normalized_status(newtonsoft.get("status")) == "error":
-        steps.append(
-            {
-                "id": "newtonsoft_dependency_present",
-                "title": "Unity Newtonsoft JSON",
-                "source": "doctor",
-                "sourceCheck": "package.newtonsoft",
-                "status": "error",
-                "ready": False,
-            }
-        )
     return steps
 
 
