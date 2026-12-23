@@ -530,3 +530,29 @@ def test_external_search_continuation_uses_external_arguments_only():
         assert page["nextCall"]["name"] == "vrcforge_list_tool_blocks"
         page = search_external_tools(items=items, displayed_tools={}, **page["nextCall"]["arguments"])
     assert sorted(seen) == sorted(item["name"] for item in items)
+
+
+@pytest.mark.parametrize("modules", [["core"], ["core", "world"], ["core", "avatar"]])
+def test_compiled_commands_do_not_grant_avatar_workflows(monkeypatch, modules):
+    from optimization_service import STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES
+    from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES
+
+    gateway = composition.AGENT_GATEWAY
+    monkeypatch.setattr(gateway.external_catalog, "unity_status", lambda: {
+        "connected": True, "enabledModules": modules, "tools": {"vrcForgeToolNames": sorted(EXPECTED_TOOL_NAMES)}})
+    avatar = {"vrcforge_scan_avatar_items", "vrcforge_gesture_manager_enter_play_mode",
+              "vrcforge_gesture_manager_set_parameter", "vrcforge_create_component_feature",
+              "vrcforge_get_runtime_observation", "vrcforge_start_runtime_observation", "vrcforge_build_test_avatar"}
+    sdk = {"vrcforge_build_test_readiness", "vrcforge_get_build_test_status"}
+    common = {"vrcforge_get_gameobject", "vrcforge_add_component", "vrcforge_create_gameobject",
+              "vrcforge_scene_save", "vrcforge_save_new_scene", "vrcforge_scan_materials",
+              "vrcforge_set_material_shader", "vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"}
+    internal = {t.runtime_name for t in composition.RUNTIME_CATALOG.read_tools("execution").visible_tools}
+    external = {t["name"] for t in gateway.build_external_mcp_tools("execution", ["*"])}
+    for names in (internal, external):
+        assert common <= names
+        assert names & avatar == (avatar if "avatar" in modules else set())
+        assert names & sdk == (sdk if set(modules) & {"avatar", "world"} else set())
+    requests = set(STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES)
+    assert internal & requests == (requests if "avatar" in modules else set())
+    assert not external & requests  # these are internal approval request tools
