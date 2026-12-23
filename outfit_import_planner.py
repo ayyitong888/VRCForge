@@ -238,6 +238,11 @@ def build_outfit_import_plan(
     candidate = Path(package_path).expanduser()
     single_texture = candidate.suffix.casefold() in AVATAR_TEXTURE_EXTENSIONS and not candidate.is_dir()
     if single_texture:
+        if not read_roots:
+            raise PermissionError(
+                "External MCP has no single-file source grant. Import an unpacked folder or UnityPackage, "
+                "or use the built-in Agent with read access to the image."
+            )
         package_path = authorized_path(candidate, read_roots)
         if not bound_project or (project_path and Path(project_path).resolve() != Path(bound_project).resolve()):
             raise PermissionError("A standalone texture can only be imported into the current Unity project.")

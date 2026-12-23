@@ -2,6 +2,8 @@
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from outfit_import_planner import build_outfit_import_plan
 from test_outfit_import_planner import make_project
 
@@ -23,7 +25,7 @@ def test_texture_folder_is_importable_without_a_prefab_or_material_assignment(tm
     assert not (project/'Assets/Textures').exists()
 
 
-def test_texture_zip_and_single_image_still_need_an_unpacked_folder(tmp_path):
+def test_texture_zip_needs_folder_and_external_single_image_explains_missing_read_grant(tmp_path):
     project=tmp_path/'Project'
     make_project(project)
     source=tmp_path/'Textures.zip'
@@ -31,9 +33,18 @@ def test_texture_zip_and_single_image_still_need_an_unpacked_folder(tmp_path):
         archive.writestr('Body.png',b'body source')
     image=tmp_path/'Body.png'
     image.write_bytes(b'body source')
-    for path in (source,image):
-        result=build_outfit_import_plan(path,project_path=project)
-        assert not result['plan']['readyToApply']
+    zip_plan=build_outfit_import_plan(source,project_path=project)['plan']
+    assert not zip_plan['readyToApply']
+    with pytest.raises(PermissionError,match='External MCP has no single-file source grant'):
+        build_outfit_import_plan(image,project_path=project)
+
+    authorized_plan=build_outfit_import_plan(
+        image,project_path=project,target_folder='Assets/Textures',
+        read_roots=(str(tmp_path),),bound_project=str(project)
+    )['plan']
+    assert authorized_plan['readyToApply']
+    assert authorized_plan['expectedAssetPaths']==['Assets/Textures/Body.png']
+    assert authorized_plan['requiresApproval'] and authorized_plan['requiresCheckpoint']
     assert list((project/'Assets').iterdir())==[]
 
 
