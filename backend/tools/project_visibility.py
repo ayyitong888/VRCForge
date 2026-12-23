@@ -19,6 +19,8 @@ _COMMANDS = {
     "scan_materials": "scan_avatar_materials", "scene_object_duplicate": "duplicate_scene_object",
     "scene_object_prefab": "save_scene_object_as_prefab", "constraint_sources": "set_constraint_sources",
     "unity_constraint_conversion": "convert_unity_constraint", "list_execution_targets": "get_execution_targets",
+    "scan_blendshapes": "export_blendshapes",
+    "undo_blendshapes": "apply_blendshapes",
     "blendshape_apply": "apply_blendshapes",
 }
 
