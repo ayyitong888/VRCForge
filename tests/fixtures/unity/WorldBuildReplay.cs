@@ -19,6 +19,7 @@ namespace UnityEditor
         public static bool ExecuteMenuItem(string path)
         {
             Opens++;
+            if (VRC.Core.APIUser.IsLoggedIn) VRCSdkControlPanel.window = new();
             return path == "VRChat SDK/Show Control Panel";
         }
     }
@@ -148,16 +149,19 @@ class Probe
         foreach (var mode in new[] { "cold", "cancel", "signedOut", "timeout", "validation" })
         {
             VRCSdkControlPanel.window = null;
-            VRC.Core.APIUser.IsLoggedIn = false;
+            VRC.Core.APIUser.IsLoggedIn = mode == "cold";
             var start = Call(args);
             if (start.Kind == VRCForgeToolResultKind.Failed) throw new Exception("Closed panel rejected before SDK initialization");
             var request = new JObject { ["jobId"] = ((JObject)start.Payload)["jobId"] };
             EditorApplication.update();
-            var panel = VRCSdkControlPanel.window = new();
+            var panel = VRCSdkControlPanel.window ??= new();
             var selected = new IVRCSdkWorldBuilderApi();
             VRC.Core.APIUser.IsLoggedIn = mode != "signedOut";
             void Tick(double seconds = 1) { EditorApplication.timeSinceStartup += seconds; EditorApplication.update?.Invoke(); }
-            Tick();
+            Check(panel.BuilderSelections == 0);
+            Tick(0.5);
+            Check(panel.BuilderSelections == 0);
+            Tick(0.5);
             Check(EditorPrefs.Value == null && EditorApplication.update != null);
             if (mode == "cancel") { Check(BuildTestJobs.Stop((string)request["jobId"])); Tick(); }
             else if (mode == "cold")

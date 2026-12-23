@@ -98,6 +98,7 @@ namespace VRCForge.Editor
                         State["panelRequested"] = true;
                         if (!EditorApplication.ExecuteMenuItem("VRChat SDK/Show Control Panel"))
                             throw new InvalidOperationException("The installed VRChat SDK control-panel menu could not be opened.");
+                        return;
                     }
                     var panel = VRCSdkControlPanel.window;
                     if (panel != null && APIUser.IsLoggedIn && !builderTabSelected)
