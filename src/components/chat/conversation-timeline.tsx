@@ -405,9 +405,11 @@ function buildCaptureImageRows(
   return receipts.length ? [<CaptureImageActivity key={receipts[0].images[0].uri} receipts={receipts} />] : [];
 }
 
-function CaptureImageActivity({ receipts }: { receipts: CaptureReceipt[] }) {
+const AUTO_PREVIEW_LIMIT = 6;
+
+function CaptureImageActivity({ receipts, compact }: { receipts: CaptureReceipt[]; compact?: boolean }) {
   const { t, i18n } = useTranslation();
-  const [expanded, setExpanded] = useState(true);
+  const [userExpanded, setExpanded] = useState<boolean>();
   const [preview, setPreview] = useState<ChatImageSource | null>(null);
   const angleCounts = new Map<string, number>();
   for (const { images } of receipts) {
@@ -430,13 +432,14 @@ function CaptureImageActivity({ receipts }: { receipts: CaptureReceipt[] }) {
     ...image,
     tooltip: groups.length > 1 ? (group.time ? `${image.label} · ${group.time}` : image.label) : image.caption,
   })));
+  const expanded = userExpanded ?? (!compact && flatImages.length <= AUTO_PREVIEW_LIMIT);
   return (
     <div data-agent-capture-images data-agent-process-content className="text-muted-foreground">
       <button
         type="button"
         className="flex min-h-7 items-center gap-1.5 rounded-sm px-1 py-1 text-chat-detail text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-expanded={expanded}
-        onClick={() => setExpanded(value => !value)}
+        onClick={() => setExpanded(!expanded)}
       >
         <Images data-activity-icon="image" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>{t("chat.viewedImages", { count: flatImages.length })}</span>
@@ -511,11 +514,13 @@ export function buildDurableTimelineRows(
   const publicText = [options.planReply || "", ...events.filter(event => event.kind === "assistant" && !isRuntimeAssistantEvent(event))
     .map(event => event.payload.summary || "")].join("\n");
   const seenCaptureUris = new Set<string>();
+  let captureCount = 0;
   const captureEventsById = new Map<string, ChatTimelineEvent>();
   const captureQueuesByActionId = new Map<string, ChatTimelineEvent[]>();
   const consumedCaptureEvents = new Set<ChatTimelineEvent>();
   for (const event of events) {
     if (event.kind !== "tool_result" || !event.payload.captures?.length) continue;
+    captureCount += event.payload.captures.length;
     captureEventsById.set(event.id, event);
     const actionId = String(event.payload.actionId || "").trim();
     if (actionId) {
@@ -524,6 +529,7 @@ export function buildDurableTimelineRows(
       captureQueuesByActionId.set(actionId, queue);
     }
   }
+  const compactCaptures = captureCount > AUTO_PREVIEW_LIMIT;
   const takeCaptureReceipts = (calls: Array<{ invocation: TimelineInvocation; detail: unknown }>): CaptureReceipt[] => {
     const receipts: CaptureReceipt[] = [];
     for (const { invocation } of calls) {
@@ -558,7 +564,7 @@ export function buildDurableTimelineRows(
     if (!ready.length) return;
     queuedCaptures = remaining;
     hasProcessActivity = true;
-    rows.push(<CaptureImageActivity key={ready[0].key} receipts={ready.map(item => item.receipt)} />);
+    rows.push(<CaptureImageActivity compact={compactCaptures} key={ready[0].key} receipts={ready.map(item => item.receipt)} />);
   };
   const appendMessagesBefore = (timestamp: string) => {
     const eventTime = parseTimelineTime(timestamp);
@@ -588,10 +594,25 @@ export function buildDurableTimelineRows(
       ? i18n.t("agent.timeline.notExecutedCount", { count: skipped }) : ""].filter(Boolean).join(" · ")
       || (issue ? outcomeLabel(issue) : invocations.some(item => item.recoveredBy) ? i18n.t("agent.timeline.recovered") : "");
     const groupSummary = summarizeToolGroup(calls, i18n.t, Boolean(options.live));
+    const immediate: CaptureReceipt[] = [];
+    const batchReceipts = takeCaptureReceipts(calls);
+    if (batchReceipts.length) {
+      const limit = upToTimestamp !== undefined ? parseTimelineTime(upToTimestamp) : Number.POSITIVE_INFINITY;
+      for (const receipt of batchReceipts) {
+        if (parseTimelineTime(receipt.timestamp) <= limit) immediate.push(receipt);
+        else queuedCaptures.push({
+          key: `captures-${calls[0].invocation.id}`,
+          timestamp: receipt.timestamp || "",
+          receipt,
+        });
+      }
+    }
     rows.push(
-      <div key={`tools-${calls[0].invocation.id}`} data-agent-tool-call-group data-agent-process-content data-chat-reading-id={"group:" + calls[0].invocation.id}>
+      <div key={`tools-${calls[0].invocation.id}`} className={compactCaptures && immediate.length ? "flex flex-wrap items-center gap-x-2 [&>div:has(button[aria-expanded=true])]:w-full" : undefined}
+        data-agent-tool-call-group data-agent-process-content data-chat-reading-id={"group:" + calls[0].invocation.id}>
         <WorkSegmentRow
           kind="tool"
+          scrollTools={calls.length > 6}
           activity={issue?.commandTitle ? "command" : groupSummary.icon}
           title={issue?.commandTitle || groupSummary.title}
           summaryMeta={issue?.commandTitle && calls.length > 1 ? i18n.t("agent.timeline.callTools", { count: calls.length }) : undefined}
@@ -602,24 +623,9 @@ export function buildDurableTimelineRows(
         >
           {() => calls.map(({ invocation, detail }) => renderDirectTimelineInvocation(invocation, detail, options))}
         </WorkSegmentRow>
+        {immediate.length ? <CaptureImageActivity compact={compactCaptures} receipts={immediate} /> : null}
       </div>,
     );
-    const batchReceipts = takeCaptureReceipts(calls);
-    if (batchReceipts.length) {
-      const limit = upToTimestamp !== undefined ? parseTimelineTime(upToTimestamp) : Number.POSITIVE_INFINITY;
-      const immediate: CaptureReceipt[] = [];
-      for (const receipt of batchReceipts) {
-        if (parseTimelineTime(receipt.timestamp) <= limit) immediate.push(receipt);
-        else queuedCaptures.push({
-          key: `captures-${calls[0].invocation.id}`,
-          timestamp: receipt.timestamp || "",
-          receipt,
-        });
-      }
-      if (immediate.length) {
-        rows.push(<CaptureImageActivity key={`captures-${calls[0].invocation.id}`} receipts={immediate} />);
-      }
-    }
   };
   const includeAssistant = options.includeAssistant !== false;
   const turnElapsed = options.processTitleElapsed ?? elapsedSeconds ?? presentation.elapsedSeconds;
@@ -1501,6 +1507,7 @@ export function WorkSegmentRow({
   forceOpen = false,
   controlledOpen,
   onOpenChange,
+  scrollTools,
   processHeader = false,
   children,
   collapsedContent,
@@ -1517,6 +1524,7 @@ export function WorkSegmentRow({
   forceOpen?: boolean;
   controlledOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
+  scrollTools?: boolean;
   processHeader?: boolean;
   children?: ReactNode | (() => ReactNode);
   collapsedContent?: ReactNode;
@@ -1567,6 +1575,7 @@ export function WorkSegmentRow({
       {open && children ? (
         <div
           className={cn(
+            scrollTools && "max-h-[min(40vh,20rem)] overflow-y-auto",
             kind === "tool" ? "relative mt-1 pl-6 before:pointer-events-none before:absolute before:inset-y-0 before:left-[11px] before:border-l before:border-border/70 before:content-['']" : "mt-1.5 space-y-1.5",
           )}
           data-agent-process-content

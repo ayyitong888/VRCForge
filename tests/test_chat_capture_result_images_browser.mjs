@@ -48,7 +48,8 @@ try{
  assert.equal(await page.locator('[data-agent-capture-link]').count(),0,'capture galleries do not render orange link buttons');
  const headerToggle=groups.locator('button[aria-expanded]').first();
  assert.equal(await headerToggle.locator('svg.lucide-images').count(),1,'viewed images use the gallery icon');
- assert.equal(await headerToggle.getAttribute('aria-expanded'),'true','capture strip starts expanded inline');
+ if(unique.size>6) await headerToggle.click();
+ assert.equal(await headerToggle.getAttribute('aria-expanded'),'true','small capture strips start expanded inline');
  await page.waitForFunction(count=>document.querySelectorAll('[data-agent-capture-image] img').length===count,unique.size);
  if(!process.env.VRCFORGE_CAPTURE_RECEIPT) {
    assert.match(await headerToggle.innerText(), /Viewed 3 images/);
@@ -153,6 +154,54 @@ try{
  await page.locator('[data-agent-capture-images]').waitFor();
  assert.equal(await page.locator('[data-agent-tool-call-group]').count(),1,'capture receipts do not split a consecutive tool group');
  assert.equal(await page.locator('[data-agent-capture-images]').count(),1,'consecutive captures have one row');
+ const originalCount=unique.size;
+ const shots=Array.from({length:86},(_,i)=>{
+   const captureId=preview.captureId.slice(0,-4)+i.toString(16).padStart(4,'0');
+   const resourceUri=uri.replace(preview.captureId,captureId);
+   unique.add(resourceUri);
+   return {angle:'front',preview:{...preview,captureId,resourceUri}};
+ });
+ const replay=async(id,segments)=>{
+   const timeline=[];
+   const add=(kind,payload)=>{const sequence=timeline.length;timeline.push({id:id+sequence,sequence,kind,payload,timestamp:new Date(Date.UTC(2026,9,25,0,0,sequence)).toISOString()});};
+   for(let i=0;i<62;i++){
+     const tool={tool:'unity_capture_screenshot',actionId:'shot-'+i};
+     add('tool_call',{...tool,status:'started'});
+     add('tool_result',{...tool,status:i===45?'failed':'ok',captures:shots.slice(Math.floor(i*86/62),Math.floor((i+1)*86/62))});
+     if(segments && i%3===2)add('assistant',{phase:'commentary',summary:'Checking outfit '+i});
+   }
+   await page.evaluate(({item,context})=>window.mount(item,context),{item:{...ordered,id,timeline},context});
+   await page.locator('[data-agent-tool-call-group]').first().waitFor();
+ };
+ const record=async name=>{
+   const size=await page.evaluate(()=>({height:document.body.scrollHeight,images:document.querySelectorAll('[data-agent-capture-image]').length,groups:document.querySelectorAll('[data-agent-tool-call-group]').length}));
+   if(process.env.CHAT_SHOT)await page.screenshot({path:process.env.CHAT_SHOT+'-'+name+'.png',fullPage:true});
+   console.log(name,size);
+   return size;
+ };
+ await page.setViewportSize({width:820,height:650});
+ await replay('many',false);
+ const group=page.locator('[data-agent-tool-call-group]');
+ await group.locator('button').first().click();
+ const many=await record('expanded');
+ const list=group.locator('[data-agent-process-content]').first();
+ assert.equal(await list.locator('[data-activity-toggle]').count(),62);
+ assert.ok(await list.evaluate(el=>el.scrollHeight>el.clientHeight && getComputedStyle(el).overflowY==='auto'));
+ assert.match(await group.innerText(),/1 failure/);
+ assert.match(await groups.innerText(),/86 images/);
+ await headerToggle.click();
+ const thumbnails=groups.locator('[data-agent-capture-image]');
+ assert.equal(await thumbnails.count(),86);
+ await thumbnails.last().scrollIntoViewIfNeeded();
+ await thumbnails.last().locator('img').waitFor();
+ await headerToggle.click();
+ await replay('split',true);
+ const split=await record('split');
+ assert.equal(many.images,0);
+ assert.ok(many.height<=650);
+ assert.equal(split.images,0);
+ assert.equal(split.groups,21);
+ assert.equal(await page.locator('[data-chat-quote-content]').count(),20);
  const retired={id:'retired-preview',type:'agent',response:{...response,timeline:[],steps:[
    {kind:'tool',actionId:'retired-shot',result:{captures:[{angle:'front',preview:{...preview,resourceUri:uri.replace(/\?.*$/, '?legacy=1')}}]}},
  ]}};
@@ -167,5 +216,5 @@ try{
  const callCount=calls.length;
  assert.equal(await retiredGallery.locator('[data-agent-capture-link]').count(),0);
  assert.equal(calls.length,callCount,'an obsolete reference does not cross the image resource boundary');
- assert.deepEqual(errors,[]);console.log(`PASS final/live capture activities, dialog, ${unique.size} previews, exact turn context, commentary dedup and result-time ordering`);
+ assert.deepEqual(errors,[]);console.log(`PASS final/live capture activities, dialog, ${originalCount} previews plus 86-image replay, exact turn context, commentary dedup and result-time ordering`);
 }finally{await browser?.close();await new Promise(r=>server.close(r));}
