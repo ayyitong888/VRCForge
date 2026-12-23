@@ -33,20 +33,22 @@ def test_vertex_native_tool_round_trip_uses_sdk_wire(monkeypatch, streaming):
     sdk_client = genai.Client
     credentials = AnonymousCredentials()
     credentials.token = "fixture-token"
-    monkeypatch.setattr(genai, "Client", lambda **kwargs: sdk_client(
-        **kwargs, credentials=credentials,
-        http_options={"httpx_client": httpx.Client(transport=httpx.MockTransport(transport))},
-    ))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda _self, request: transport(request))
+    monkeypatch.setattr(genai, "Client", lambda **kwargs: sdk_client(**kwargs, credentials=credentials))
     settings = make_llm_settings("vertexai", model="gemini-test", base_url="test-project/asia-northeast1")
     history = [{"role": "system", "content": "Use available tools."},
                {"role": "user", "content": "Read the instructions."}]
     tools = [{"type": "function", "function": {"name": "read_file", "description": "Read a file",
               "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}]
     deltas = []
+    activity = []
     callback = deltas.append if streaming else None
     first = _request_llm_protocol_with_metadata(
-        settings, "generate_content", "fallback", [], callback, native_messages=history, native_tools=tools,
+        settings, "generate_content", "fallback", [], callback, stream_activity_callback=activity.append,
+        native_messages=history, native_tools=tools,
     )
+    if streaming:
+        assert activity, "The watchdog must see a tool-only response before it can retry a timeout"
     declaration = requests[0]["tools"][0]["functionDeclarations"][0]
     assert declaration["name"] == "read_file"
     assert requests[0]["systemInstruction"]["parts"][0]["text"] == "Use available tools."
@@ -111,18 +113,21 @@ def test_google_native_stream_keeps_ordered_parallel_calls_and_wire_ids(monkeypa
             credentials = AnonymousCredentials()
             credentials.token = "fixture-token"
             kwargs["credentials"] = credentials
-        return sdk_client(**kwargs, http_options={"httpx_client": httpx.Client(transport=httpx.MockTransport(transport))})
+        return sdk_client(**kwargs)
 
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda _self, request: transport(request))
     monkeypatch.setattr(genai, "Client", create_client)
     settings = make_llm_settings(provider, model="gemini-test", base_url="test-project/asia-northeast1")
     history = [{"role": "user", "content": "Read the manual and index."}]
     tools = [{"type": "function", "function": {"name": "read_file", "description": "Read a file",
               "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}]
-    deltas = []
+    deltas, activity = [], []
     first = _request_llm_protocol_with_metadata(
-        settings, "generate_content", "fallback", [], deltas.append, native_messages=history, native_tools=tools,
+        settings, "generate_content", "fallback", [], deltas.append, stream_activity_callback=activity.append,
+        native_messages=history, native_tools=tools,
     )
     assert first.finish_reason == "tool_calls"
+    assert len(activity) == 2
     assert first.text == "First. Next. "
     assert deltas == ["First. ", "Next. "]
     calls = first.assistant_message["tool_calls"]

@@ -2360,6 +2360,7 @@ def _request_google_native_plan(
     generate_config: Any,
     stream_callback: Callable[[str], None] | None,
     cancel_event: Any | None,
+    stream_activity_callback: Callable[[dict[str, Any]], None] | None,
     *,
     source: str,
 ) -> LlmPlanResponse:
@@ -2388,6 +2389,8 @@ def _request_google_native_plan(
                 text_delta = str(get_value(part, "text") or "")
                 if text_delta and get_value(part, "thought") is not True:
                     stream_callback(text_delta)
+                else:
+                    _provider_activity(stream_activity_callback)
         if last_chunk is None:
             raise ConnectionError("Gemini stream ended without a response chunk.")
         response = SimpleNamespace(
@@ -2459,7 +2462,8 @@ def request_gemini_plan_with_metadata(
             raise RuntimeError("Gemini request cancelled.")
         if native_mode:
             return _request_google_native_plan(
-                settings, client, contents, generate_config, stream_callback, cancel_event, source="gemini",
+                settings, client, contents, generate_config, stream_callback, cancel_event, stream_activity_callback,
+                source="gemini",
             )
         if stream_callback is not None and not image_paths:
             chunks: list[str] = []
@@ -2579,7 +2583,8 @@ def request_vertex_ai_plan_with_metadata(
                 raise RuntimeError("Vertex AI request cancelled.")
             if native_mode:
                 return _request_google_native_plan(
-                    settings, client, contents, generate_config, stream_callback, cancel_event, source="vertexai",
+                    settings, client, contents, generate_config, stream_callback, cancel_event, stream_activity_callback,
+                    source="vertexai",
                 )
             if stream_callback is not None and not image_paths:
                 chunks: list[str] = []

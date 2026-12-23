@@ -404,6 +404,16 @@ class ProviderWorkers:
                 self._active_calls.pop(owner.owner_id, None)
                 raise
 
+        def timeout_error(phase: str, seconds: float) -> RuntimePlannerProviderTimeoutError:
+            owner.cancellation.set()
+            stopped = owner.done.wait(self._CANCEL_JOIN_SECONDS)
+            error = RuntimePlannerProviderTimeoutError(phase, seconds)
+            if ordinary_request and phase in {"first_byte", "idle"}:
+                error.stream_started = stream_state["firstByteAt"] is not None
+                # Do not reissue a request that is still running or just returned a receipt.
+                error.no_more_retry = not stopped or owner.response is not None
+            return error
+
         started_at = time.monotonic()
         try:
             while not owner.done.wait(self._POLL_SECONDS):
@@ -418,9 +428,10 @@ class ProviderWorkers:
                                     join_seconds=self._CANCEL_JOIN_SECONDS)
                 elapsed = time.monotonic() - started_at
                 if _deadline is not None and time.monotonic() >= _deadline:
-                    owner.cancellation.set()
-                    owner.done.wait(self._CANCEL_JOIN_SECONDS)
-                    raise RuntimePlannerProviderTimeoutError("compaction", max(0.0, _deadline - started_at))
+                    raise timeout_error("compaction", max(0.0, _deadline - started_at))
+                overall_timeout = self._REVIEW_TIMEOUT_SECONDS if _review else self._OVERALL_TIMEOUT_SECONDS
+                if overall_timeout is not None and overall_timeout > 0 and elapsed >= overall_timeout:
+                    raise timeout_error("overall", overall_timeout)
                 first_byte_timeout = self._FIRST_BYTE_TIMEOUT_SECONDS
                 if (
                     first_byte_timeout is not None
@@ -428,18 +439,9 @@ class ProviderWorkers:
                     and stream_state["firstByteAt"] is None
                     and elapsed >= first_byte_timeout
                 ):
-                    owner.cancellation.set()
-                    owner.done.wait(self._CANCEL_JOIN_SECONDS)
-                    raise RuntimePlannerProviderTimeoutError("first_byte", first_byte_timeout)
+                    raise timeout_error("first_byte", first_byte_timeout)
                 if time.monotonic() - stream_state["lastActivityAt"] >= self._IDLE_TIMEOUT_SECONDS:
-                    owner.cancellation.set()
-                    owner.done.wait(self._CANCEL_JOIN_SECONDS)
-                    raise RuntimePlannerProviderTimeoutError("idle", self._IDLE_TIMEOUT_SECONDS)
-                overall_timeout = self._REVIEW_TIMEOUT_SECONDS if _review else self._OVERALL_TIMEOUT_SECONDS
-                if overall_timeout is not None and overall_timeout > 0 and elapsed >= overall_timeout:
-                    owner.cancellation.set()
-                    owner.done.wait(self._CANCEL_JOIN_SECONDS)
-                    raise RuntimePlannerProviderTimeoutError("overall", overall_timeout)
+                    raise timeout_error("idle", self._IDLE_TIMEOUT_SECONDS)
             interrupt_for_steer(owner, signals,
                                 enabled=not _review and _deadline is None,
                                 join_seconds=0)
@@ -451,6 +453,9 @@ class ProviderWorkers:
                 raise RuntimePlannerProviderTimeoutError("compaction", max(0.0, _deadline - started_at))
             if owner.error is not None:
                 if isinstance(owner.error, Exception):
+                    # SDK wrappers may omit stream state. Preserve the adapter's own observation when present.
+                    if ordinary_request:
+                        owner.error.__dict__.setdefault("stream_started", stream_state["firstByteAt"] is not None)
                     raise owner.error
                 raise RuntimeError("Provider planning failed outside the Exception hierarchy.")
             response = owner.response

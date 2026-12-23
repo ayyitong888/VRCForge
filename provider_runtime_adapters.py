@@ -488,7 +488,7 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
         return json.dumps(arguments, ensure_ascii=False)
 
     def _consume_stream(self, stream: Any, callback: Callable[[str], None], *, planner_mode: bool, activity_callback: Callable[[dict[str, Any]], None] | None = None) -> ProviderRuntimeResponse:
-        from responses_native_protocol import is_failed_stream_event, stream_failure
+        from responses_native_protocol import is_failed_stream_event, stream_activity_kind, stream_failure
 
         text_parts: list[str] = []
         tool_args: list[str] = []
@@ -511,13 +511,10 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
                 raise
         for event in events_with_state():
             event_type = str(_value(event, "type") or "")
-            if "reasoning" in event_type or "summary" in event_type:
+            if activity := stream_activity_kind(event_type, event):
                 stream_started = True
                 if activity_callback is not None:
-                    activity_callback({"kind": "reasoning_activity"})
-            if (event_type in {"response.function_call_arguments.delta", "response.function_call_arguments.done"}
-                    or _value(_value(event, "item"), "type") in {"function_call", "reasoning"}):
-                stream_started = True
+                    activity_callback({"kind": activity})
             if is_failed_stream_event(event):
                 failure = stream_failure(event, self._provider_label)
                 failure.stream_started = stream_started

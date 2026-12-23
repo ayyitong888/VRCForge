@@ -7324,7 +7324,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["plan"]["reply"], "finished after active reasoning")
         self.assertNotIn("plannerFailure", payload["plan"])
 
-    def test_provider_idle_five_of_five_closes_silent_transport_without_retry(self) -> None:
+    def test_provider_idle_timeout_after_activity_closes_transport_without_replay(self) -> None:
         client_turn_id = "client-provider-idle-timeout"
         baseline_owners = composition._RUNTIME_PLANNER_MODEL.workers.active_call_count()
         provider_calls = 0
@@ -7343,7 +7343,7 @@ class DashboardServerTests(unittest.TestCase):
             provider_calls += 1
             timing["provider_started"] = time.monotonic()
             if stream_activity_callback is not None:
-                stream_activity_callback({"type": "provider_event"})
+                stream_activity_callback({"kind": "tool_call_activity"})
             while cancel_event is None or not cancel_event.is_set():
                 time.sleep(0.002)
             transport_closed.set()
@@ -7383,8 +7383,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["plan"]["plannerFailure"]["transportPhase"], "idle")
         self.assertEqual(payload["plan"]["nextStep"], "planner_failed")
         self.assertIs(payload["plan"]["continueLoop"], False)
-        self.assertEqual(provider_calls, 1, "an idle timeout must never auto-retry or replay the Provider call")
-        self.assertTrue(transport_closed.is_set(), "the Provider transport must observe cancellation at 5/5")
+        self.assertEqual(provider_calls, 1, "a partially streamed tool call must never be replayed")
+        self.assertTrue(transport_closed.is_set(), "the Provider transport must observe cancellation at timeout")
         self.assertEqual(
             composition._RUNTIME_PLANNER_MODEL.workers.active_call_count(),
             baseline_owners,

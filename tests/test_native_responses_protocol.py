@@ -238,6 +238,18 @@ def test_stream_rebuilds_sparse_terminal_from_completed_items_and_keeps_usage():
     assert client.closed == 1
 
 
+@pytest.mark.parametrize("event", [
+    {"type": "response.output_item.added", "item": REASONING, "output_index": 0},
+    {"type": "response.function_call_arguments.delta", "output_index": 0, "delta": "{"},
+    {"type": "response.output_item.done", "item": MESSAGE, "output_index": 0},
+])
+def test_sparse_response_reports_output_to_the_watchdog_before_completion(event):
+    activity = []
+    with pytest.raises(ConnectionError):
+        _stream(FakeClient([event]), activity_callback=activity.append)
+    assert activity
+
+
 def test_failed_terminal_uses_error_factory_with_usage_and_closes_client():
     client = FakeClient([{
         "type": "response.failed",

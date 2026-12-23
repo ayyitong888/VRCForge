@@ -2,6 +2,7 @@ from __future__ import annotations
 from backend.compaction import summary as compaction_summary
 from tests.compaction_fixture import make_compactor
 from backend.providers.turn_model import RuntimePlannerProviderTurnBinding
+from backend.agent.failures import provider_retry_reason
 from tests.runtime_model_fixture import make_runtime_model
 from backend.providers.errors import RuntimePlannerProviderCancelledError
 from backend.providers.errors import RuntimePlannerProviderTimeoutError
@@ -965,7 +966,7 @@ def test_provider_activity_stops_publishing_on_accepted_runtime_cancel() -> None
     assert sum(call.args[1].get("activity") is True for call in broadcast.call_args_list) == 1
 
 
-@pytest.mark.parametrize("phase,activity", [("first_byte", False), ("idle", True), ("overall", True)])
+@pytest.mark.parametrize("phase,activity", [("first_byte", False), ("idle", True), ("overall", True), ("overall", False)])
 def test_provider_deadline_errors_are_structured_and_reclaim_worker(phase: str, activity: bool) -> None:
     binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
@@ -985,14 +986,39 @@ def test_provider_deadline_errors_are_structured_and_reclaim_worker(phase: str, 
          patch.object(RuntimeTurnSignals, "cancelled", return_value=False):
         with binding.bind({"provider":"custom", "model":"fixture-model"}):
             model = make_runtime_model(binding)
-            model.workers._FIRST_BYTE_TIMEOUT_SECONDS = 0.03
-            model.workers._IDLE_TIMEOUT_SECONDS = 0.03
-            model.workers._OVERALL_TIMEOUT_SECONDS = 0.05
+            model.workers._FIRST_BYTE_TIMEOUT_SECONDS = 0.05 if phase == "overall" else 0.03
+            model.workers._IDLE_TIMEOUT_SECONDS = 1 if phase == "overall" and not activity else 0.03
+            model.workers._OVERALL_TIMEOUT_SECONDS = 0.05 if phase == "overall" else None
             with pytest.raises(RuntimePlannerProviderTimeoutError) as raised:
                 model.plan("timeout")
             assert raised.value.code == "provider_timeout"
             assert raised.value.phase == phase
+            assert provider_retry_reason(raised.value) == ("timeout" if phase == "first_byte" else "")
             assert model.workers.active_call_count() == 0
+
+
+def test_silent_timeout_never_overlaps_a_worker_still_closing(monkeypatch):
+    release = threading.Event()
+    model = make_runtime_model(SimpleNamespace(current_config=fixture_config))
+    model.workers._IDLE_TIMEOUT_SECONDS = 0.03
+    model.workers._CANCEL_JOIN_SECONDS = 0.01
+
+    def request(*args, **kwargs):
+        release.wait(2)
+        raise RuntimeError("closed")
+
+    monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", request)
+    try:
+        waits = []
+        plan = service(model=model).plan_agent_turn(
+            "check", {}, {}, provider_retry_wait=lambda delay: waits.append(delay) or True,
+        )
+        assert model.workers.active_call_count() == 1
+        assert plan["plannerFailure"]["code"] == "provider_timeout"
+        assert not waits
+    finally:
+        release.set()
+        model.workers.shutdown()
 
 
 def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() -> None:

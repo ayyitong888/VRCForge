@@ -68,6 +68,17 @@ def test_non_transient_upstream_survives_terminal_channels_and_one_log(tmp_path,
     assert "SDK diagnostic" not in str(rows)
 
 
+def test_legacy_responses_tool_output_reaches_watchdog_before_completion():
+    activity = []
+    adapter = OpenAIResponsesAdapter(api_key="offline", base_url="https://example.invalid")
+    with pytest.raises(RuntimeError):
+        adapter._consume_stream(iter([
+            {"type": "response.output_item.added", "item": {"type": "function_call"}, "output_index": 0},
+            {"type": "error", "message": "disconnected"},
+        ]), lambda _: None, planner_mode=True, activity_callback=activity.append)
+    assert activity == [{"kind": "tool_call_activity"}]
+
+
 def test_body_is_not_a_public_error_and_logged_credentials_are_not_repeated():
     exc = failure({"error": {"code": "wrong_param", "message": "Malformed input. Bearer private_fixture_value",
                              "input": "request trace", "headers": {"authorization": "secret-header"}}}, 400)

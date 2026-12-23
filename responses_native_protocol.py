@@ -327,6 +327,20 @@ def public_assistant_messages(receipt: Mapping[str, Any]) -> list[dict[str, str]
     return projected
 
 
+def stream_activity_kind(event_type: str, event: Any) -> str:
+    """Identify model activity that can arrive without a text delta in either Responses lane."""
+    item = _value(event, "item")
+    item_type = _value(item, "type")
+    if "reasoning" in event_type or "summary" in event_type or item_type == "reasoning":
+        return "reasoning_activity"
+    if event_type.startswith("response.function_call_arguments.") or item_type == "function_call":
+        return "tool_call_activity"
+    if (event_type.startswith("response.refusal.") or (event_type == "response.output_text.done" and _value(event, "text"))
+            or (item_type == "message" and _message_text(item))):
+        return "provider_activity"
+    return ""
+
+
 def stream_response(
     client: Any,
     payload: Mapping[str, Any],
@@ -401,15 +415,14 @@ def stream_response(
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError(f"{provider_label} request cancelled.")
             event_type = str(_value(event, "type") or "")
-            if (event_type.startswith(("response.refusal.", "response.function_call_arguments."))
-                    or (event_type == "response.output_text.done" and _value(event, "text"))):
-                stream_output_seen = True
             if event_type in {"response.completed", "response.failed", "response.incomplete"}:
                 terminal_response = _value(event, "response")
-            if "reasoning" in event_type or "summary" in event_type:
+            if activity := stream_activity_kind(event_type, event):
                 stream_started = True
+                if activity != "reasoning_activity":
+                    stream_output_seen = True
                 if activity_callback is not None:
-                    activity_callback({"kind": "reasoning_activity"})
+                    activity_callback({"kind": activity})
             if is_failed_stream_event(event):
                 raise stream_failure(event, provider_label)
             if event_type == "response.incomplete":
@@ -439,15 +452,7 @@ def stream_response(
                     completed_items[index] = final_item
                     if str(_value(item, "type") or "") == "function_call":
                         completed_call_indexes.add(index)
-                item_type = str(_value(item, "type") or "")
-                if item_type == "function_call" or (item_type == "message" and _message_text(item)):
-                    stream_output_seen = True
-                if item_type in {"function_call", "reasoning"} or (item_type == "message" and _value(item, "content")):
-                    stream_started = True
-                if item_type == "function_call" and activity_callback is not None:
-                    activity_callback({"kind": "tool_call_activity"})
             if event_type == "response.function_call_arguments.done":
-                stream_started = True
                 index = _value(event, "output_index")
                 if type(index) is int and index >= 0:
                     completed_call_indexes.add(index)
@@ -455,7 +460,6 @@ def stream_response(
                     if isinstance(arguments, str):
                         completed_call_arguments[index] = arguments
             elif event_type == "response.function_call_arguments.delta":
-                stream_started = True
                 index = _value(event, "output_index")
                 delta = _value(event, "delta")
                 if type(index) is int and index >= 0 and isinstance(delta, str):
