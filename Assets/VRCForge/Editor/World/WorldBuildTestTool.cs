@@ -18,7 +18,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(toolId: "vrc_build_test_world", JobPollLane = "app_build_test_poll",
         Access = VRCForgeCommandAccess.RequiresApproval, Category = "diagnostics",
-        Summary = "When to use: local World Build & Test with explicit user instruction and quote. When NOT to use: never publish or upload.",
+        Summary = "When to use: local World Build & Test through approval. When NOT to use: never publish or upload.",
         UsesContinuation = true, ContinuationAction = "status", ContinuationTimeoutSeconds = 900)]
     public static class WorldBuildTestTool
     {

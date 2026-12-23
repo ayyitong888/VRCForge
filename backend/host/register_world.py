@@ -33,7 +33,7 @@ def register_world_writes(registry, register_write_handler) -> None:
         )
     register_write_handler(
         "vrcforge_build_test_world",
-        "When to use: with explicit user instruction and its quote, run local World Build & Test on a saved scene for 1–8 clients. Poll vrcforge_get_build_test_status with buildTool=vrc_build_test_world and the returned jobId. For desktop checks use vrcforge_agent_desktop_action only with separate VRChat authorization and verify new process candidates against the test windows. When NOT to use: never upload or publish. Negative example: do not treat a bundle as proof of successful joins.",
+        "When to use: run local World Build & Test through approval on a saved scene for 1–8 clients. Poll vrcforge_get_build_test_status with buildTool=vrc_build_test_world and the returned jobId. For desktop checks use vrcforge_agent_desktop_action only with separate VRChat authorization and verify new process candidates against the test windows. When NOT to use: never upload or publish. Negative example: do not treat a bundle as proof of successful joins.",
         "medium",
         unity_job_status.AsyncJobWriter(unity_build.build_test_world_sync,
             registry.external_catalog.tool_by_name(unity_build.BUILD_TEST_STATUS_TOOL), unity_build.WORLD_BUILD),
