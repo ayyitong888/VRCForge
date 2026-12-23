@@ -1,6 +1,7 @@
 """Exercise registered World plans and the real exact-file archive without a running Editor."""
 import pytest
 
+from agent_tool_result_contract import normalize_agent_tool_result
 from backend.host import composition
 from backend.unity import udon, udon_contract as contract
 from unity_mcp_tool_contract import PLANNING_TOOL_NAMES, required_tool_names
@@ -79,12 +80,23 @@ def test_source_preview_and_compile_failure_are_separate(monkeypatch, tmp_path):
         if tool == name:
             assert payload == args and command == contract.CORE[tool]
             return {"ok": True, "executed": True, "changed": True, "source": params["source"], "compilation": "unconfirmed"}
-        return {"ok": True, "state": "error", "csharp": [{"line": 1, "column": 5}]}
+        return {"ok": True, "state": "error", "operationId": payload["operationId"],
+                "sourceWriteConfirmed": True, "csharp": [{"file": "Assets/Lamp.cs", "severity": "error",
+                "line": 1, "column": 5, "message": "CS1002: ; expected"}]}
     monkeypatch.setattr(udon, "invoke", invoke)
     receipt = handler.handler(prepared)
-    assert receipt["verified"] and receipt["readback"]["compilation"] == "unconfirmed"
+    assert receipt["writeOccurred"] and not receipt["verified"]
+    outcome = normalize_agent_tool_result(receipt, tool_name=name, write=True)
+    assert outcome["status"] == outcome["verification"]["state"] == "pending"
+    assert outcome["mutationApplied"] is True
     diagnostics = "vrcforge_get_udonsharp_diagnostics"
-    assert udon.read(diagnostics, {"operationId": args["operationId"], "scriptPath": params["scriptPath"]})["state"] == "error"
+    route = {"tool": diagnostics, "arguments": {"operationId": args["operationId"], "scriptPath": params["scriptPath"]}}
+    assert outcome["nextAction"] == route
+    result = udon.read(route["tool"], route["arguments"])
+    assert result["state"] == "error" and result["sourceWriteConfirmed"]
+    projected = normalize_agent_tool_result(result, tool_name=diagnostics, write=False)
+    assert projected["diagnostics"]["csharp"] == [{"file": "Assets/Lamp.cs", "severity": "error",
+                                                  "line": 1, "column": 5, "message": "CS1002: ; expected"}]
     assert calls == [name, diagnostics]
 
 @pytest.mark.parametrize("command", ["bind_udonsharp", "compile_udonsharp", "ensure_udonsharp_program"])
@@ -135,3 +147,27 @@ def test_stop_after_dispatch_preserves_pending_sdk_identity(monkeypatch):
     checkpoint = composition.AGENT_GATEWAY.approval_transactions._finish_created_asset_checkpoint(
         {"assetFootprint": {"archiveAbsentFiles": ["Assets/Lamp.asset"]}}, receipt, pending=True)
     assert checkpoint["postStatePending"] and "createdAssetPostState" not in checkpoint
+
+
+@pytest.mark.parametrize("state", ["completed", "error", "unknown", "queued"])
+def test_source_compilation_receipt(monkeypatch, state):
+    name = "vrcforge_write_udonsharp_source"
+    args = {"operationId": "op", "scriptPath": "Assets/Lamp.cs"}
+    error = {"file": args["scriptPath"], "line": 7, "message": "Undefined identifier", "severity": "Error"}
+    def invoke(tool, params, payload):
+        if tool == name:
+            return {"ok": True, "changed": True, "executed": True, "settling": True, "compilation": "unconfirmed"}
+        return {"ok": True, "settlement": "done", "state": state,
+                "lastSdkDiagnostics": [error] if state == "error" else []}
+    monkeypatch.setattr(udon, "invoke", invoke)
+    receipt = udon.execute(name, {"_udon": args})
+    assert receipt["writeOccurred"] and receipt["verified"] == (state == "completed")
+    outcome = normalize_agent_tool_result(receipt, tool_name=name, write=True)
+    if state == "error":
+        assert not receipt["ok"] and "Assets/Lamp.cs:7" in receipt["error"]
+        assert "Undefined identifier" in receipt["error"]
+        assert outcome["diagnostics"]["lastSdkDiagnostics"] == [error]
+    elif state == "completed":
+        assert outcome["status"] == "done"
+    else:
+        assert outcome["status"] == "pending" and outcome["nextAction"]["arguments"] == args

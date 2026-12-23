@@ -222,7 +222,8 @@ namespace VRCForge.Editor
                         result["imported"] = AssetDatabase.LoadAssetAtPath<MonoScript>(path) != null;
                     }
                     catch (Exception e) { result["importError"] = e.Message; }
-                    result["compilation"] = "unconfirmed";
+                    result["writeOccurred"] = true;
+                    UdonDiagnostics.Pending(result, path, id);
                 }
                 if (ensure)
                 {
