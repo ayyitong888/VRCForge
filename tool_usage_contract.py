@@ -27,7 +27,7 @@ def tool_usage_description(name: str, summary: str, *, write: bool) -> str:
         description = f"When to use: {text} When NOT to use: {when_not} Negative example: {negative}"
     if write and "Checkpoint choice:" not in description:
         description += (
-            " Checkpoint choice: include checkpointChoice={mode:'skip', quote:<exact user instruction>} "
+            " Checkpoint choice: use checkpointChoice with mode:'skip' and the exact user instruction "
             "only when the user explicitly said not to use checkpoints; never decide this yourself. "
             "Use mode:'require' only when the user explicitly asks to re-enable checkpoints. The choice persists across writes in this session. Omit checkpointChoice to keep the current session setting; new sessions default to enabled. For a "
             "checkpointed write, skipping loses the retained restore point; atomic write behavior is unchanged."

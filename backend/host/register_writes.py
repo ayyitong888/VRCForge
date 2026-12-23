@@ -955,7 +955,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_set_gameobject_layer",
-        "when-to-use: Set one scene object's layer with explicit user instruction and quote. Keep the checkpoint unless explicitly waived. when-NOT-to-use: Do not edit project settings. Negative example: change the collision matrix.",
+        "When to use: set one scene object's layer through approval. Keep the checkpoint unless explicitly waived. When NOT to use: Do not edit project settings. Negative example: change the collision matrix.",
         "low",
         unity_scene.set_gameobject_layer_sync,
         unity_undo_tool="vrc_set_gameobject_layer",
@@ -1020,7 +1020,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_move_asset",
-        "When to use: move or rename one exact Unity asset or folder below Assets while preserving its GUID and .meta. Preview both paths, require the user's explicit instruction and quote through the approval flow, then inspect the verified destination and Console. When not to use: replacing an existing asset, moving an asset under Packages, or moving a scene GameObject. Negative example: use reparent_gameobject to move a GameObject under another scene parent.",
+        "When to use: move or rename one exact Unity asset or folder below Assets while preserving its GUID and .meta through approval. Preview both paths, then inspect the verified destination and Console. When NOT to use: replacing an existing asset, moving an asset under Packages, or moving a scene GameObject. Negative example: use reparent_gameobject to move a GameObject under another scene parent.",
         "medium", unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_move_asset_request,
         checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
@@ -1188,7 +1188,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_remap_skinned_mesh_bone",
-        "When to use: remap one exact SkinnedMeshRenderer bone slot or a chain via items on one renderer with one Undo after explicit approval and its quote. When NOT to use: do not guess slots, mix renderers, or bypass atomic readback. Negative example: do not call this without a confirmed expectedCurrentBonePath and expectedMeshName.",
+        "When to use: remap one exact SkinnedMeshRenderer bone slot or a chain via items on one renderer with one Undo through approval. When NOT to use: do not guess slots, mix renderers, or bypass atomic readback. Negative example: do not call this without a confirmed expectedCurrentBonePath and expectedMeshName.",
         "high",
         unity_skinning.remap_skinned_mesh_bone_sync,
         unity_undo_tool="vrc_remap_skinned_mesh_bone",

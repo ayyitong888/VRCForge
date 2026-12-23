@@ -27,6 +27,15 @@ def test_read_tool_description_does_not_advertise_checkpoint_choice() -> None:
     assert "checkpointChoice" not in description
 
 
+def test_layer_move_and_bone_descriptions_use_approval_without_a_quote() -> None:
+    from backend.host.composition import AGENT_GATEWAY
+
+    tools = {item["name"]: item for item in AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])}
+    for name in ("vrcforge_set_gameobject_layer", "vrcforge_move_asset", "vrcforge_remap_skinned_mesh_bone"):
+        description = tools[name]["description"]
+        assert "through approval" in description and "quote" not in description.lower()
+
+
 def test_native_fix_rechecks_in_existing_scope_and_reserves_quotes_for_opt_out() -> None:
     from backend.host.composition import AGENT_GATEWAY
     from unity_editor_extension_tools import diagnostic_fix_request

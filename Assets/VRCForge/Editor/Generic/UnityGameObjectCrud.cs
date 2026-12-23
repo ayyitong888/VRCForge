@@ -1001,7 +1001,7 @@ namespace VRCForge.Editor
     }
 
     [VRCForgeCommand(toolId: "vrc_set_gameobject_layer", Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "when-to-use: change one scene object layer with explicit user instruction and quote, retaining its checkpoint unless waived. when-NOT-to-use: do not edit global layers. Negative example: define a project layer.")]
+        Summary = "when-to-use: change one scene object's layer through approval, retaining its checkpoint unless waived. when-NOT-to-use: do not edit global layers. Negative example: define a project layer.")]
     public static class SetGameObjectLayerTool
     {
         public const string ToolName = "vrc_set_gameobject_layer";
