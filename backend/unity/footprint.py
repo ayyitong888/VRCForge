@@ -168,6 +168,19 @@ def validate_created_asset_post_state(project_root: Path, record: dict[str, Any]
             raise ValueError("Created asset rollback witness is invalid.")
         if _sha256(paths[name]) != expected:
             raise ValueError(f"Created asset changed after its post-write witness; preserving all files: {name}")
+    # A folder that acquired unrelated children keeps its Unity GUID. Work
+    # inside out so a surviving child folder also preserves its ancestors.
+    if record.get("targetTool") == "vrcforge_write_udonsharp_source":
+        removable = {paths[name] for name in scope["archiveAbsentFiles"]}
+        for name in sorted(scope["archiveAbsentDirectories"], key=lambda item: item.count("/"), reverse=True):
+            folder = project_root / name
+            if folder.is_dir() and any(child not in removable for child in folder.iterdir()):
+                meta = name + ".meta"
+                if meta in witness:
+                    removable.discard(paths[meta])
+                    current.pop(meta, None)
+            else:
+                removable.add(folder)
     return current
 
 
