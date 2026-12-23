@@ -116,17 +116,27 @@ class NativeBudget:
                                          session_id=session_id, prior_measurement=None if force else prior_measurement,
                                          resume_read_projection=resume_read_projection, related_context=related_context)
         forced = force or rejected_input_tokens is not None
-        if (not forced and
-            not guard["blocked"]
-            and guard.get("softProjectedTokens", guard["beforeTokens"]) < guard["triggerTokens"]
-        ):
-            return request, guard
+        projected = guard.get("softProjectedTokens", guard["beforeTokens"])
+        trigger = guard["triggerTokens"]
+        early = not forced and not guard["blocked"] and projected < trigger
+        if early:
+            # A work-budget pass is optional. A failed summary must not be
+            # retried on every tool reply or pause work below window pressure.
+            trigger = guard["workBudgetTokens"]
+            if not available or not trigger or projected < trigger or (native_turn.compaction or {}).get("failureClass"):
+                return request, guard
+            # A large user attachment or a single recent transaction has no
+            # retired tool history to summarize.
+            if sum(bool(row.get("tool_calls")) for row in request["messages"]) <= 2:
+                return request, guard
+        # The early target does not reduce the space available for exact user
+        # messages or redefine the window's post-compaction pressure limit.
         fit_limit = context_budget.fit_limit(guard["triggerTokens"], guard["contextLimit"])
         if rejected_input_tokens is not None:
             fit_limit = min(fit_limit, rejected_input_tokens - 1)
-        sizing_budget = guard["contextLimit"] or guard["workBudgetTokens"]
+        sizing_budget = trigger if early else guard["contextLimit"] or guard["workBudgetTokens"]
         snapshot = native_turn.snapshot()
-        metadata = {**guard, "attempts": 0, "trigger": "manual" if force else "auto", "phase": phase}
+        metadata = {**guard, "triggerTokens": trigger, "attempts": 0, "trigger": "manual" if force else "auto", "phase": phase}
         if expected_snapshot is not None and expected_snapshot != snapshot:
             native_turn.compaction = compaction_handoff.runtime_compaction_audit_view({**metadata, "failureClass": "snapshot_changed"})
             return request, guard

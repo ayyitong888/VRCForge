@@ -7,6 +7,7 @@ from typing import Any, Callable, Mapping
 from backend.common.values import ensure_dict
 from backend.context import attachments as context_attachments
 from backend.context import instructions as context_instructions
+from backend.context.tool_history import project_tool_history
 
 
 def usage_int(value: object) -> int | None:
@@ -69,6 +70,21 @@ RUNTIME_CONTEXT_COMPACTION_HARD_RATIO = 0.95
 DEFAULT_RUNTIME_WORK_BUDGET_TOKENS = 128_000
 
 
+def _native_work_limit(work_budget, window_trigger, session_id):
+    # Allow one budget for recent results and another for the rest of the
+    # request. Smaller windows already compact before that point.
+    return 2 * work_budget if session_id and 0 < 2 * work_budget < window_trigger else None
+
+
+def project_native_history(metadata, work_budget, messages, *, session_id, **options):
+    """Use the same recoverable history for preflight and the provider request."""
+    threshold, _ = budget_limits(work_budget, usage_int(metadata.verified_context_limit) or None)
+    shortened = 0
+    if _native_work_limit(work_budget, threshold, session_id):
+        messages, shortened = project_tool_history(messages, work_budget, estimate_runtime_context_tokens)
+    return context_instructions.project_provider_history(metadata, messages, **options), shortened
+
+
 def native_context_guard(
     metadata, work_budget,
     request: Mapping[str, object],
@@ -79,6 +95,7 @@ def native_context_guard(
     resume_read_projection: Callable[..., dict[str, Any]] | None = None,
     related_context: Mapping[str, Any] | None = None,
     messages_projected: bool = False,
+    shortened_tool_results: int = 0,
     session_id: str | None = None,
 ) -> dict[str, object]:
     """Measure one serialized native request against the active input budget.
@@ -91,9 +108,10 @@ def native_context_guard(
     trigger_tokens, hard_limit_tokens = budget_limits(work_budget, context_limit)
     messages = request.get("messages")
     if isinstance(messages, list) and not messages_projected:
-        projected_messages = context_instructions.project_provider_history(metadata, messages, handoff_snapshot=handoff_snapshot,
-                                                            resume_read_projection=resume_read_projection, related_context=related_context,
-                                                            todo_items=ensure_dict(request.get("_diagnosticOrigin")).get("handoffTodoItems"))
+        projected_messages, shortened_tool_results = project_native_history(
+            metadata, work_budget, messages, session_id=session_id, handoff_snapshot=handoff_snapshot,
+            resume_read_projection=resume_read_projection, related_context=related_context,
+            todo_items=ensure_dict(request.get("_diagnosticOrigin")).get("handoffTodoItems"))
         request = {**request, "messages": projected_messages}
     serialized = json.dumps(
         _native_measurement_projection(dict(request)),
@@ -122,9 +140,12 @@ def native_context_guard(
         or prior_guard.get("observedModel") and prior_guard["observedModel"] != metadata.model
         or prior_route != (metadata.provider_route or "")
     )
+    # Receipt deltas only model growth. Rebase when a batch of bodies leaves
+    # the request, including the first request after a restored session.
+    same_projection = prior_guard.get("shortenedToolResults", 0) == shortened_tool_results
     provider_overhead = (
         max(0, last_input_tokens - previous_prompt_tokens)
-        if not restored and usage_exact and not changed_route and not changed_session
+        if not restored and usage_exact and same_projection and not changed_route and not changed_session
         and last_input_tokens is not None and previous_prompt_tokens is not None
         else 0
     )
@@ -138,7 +159,7 @@ def native_context_guard(
         usage_exact and prior_input is not None and last_input_tokens == prior_input
         and previous_prompt_tokens is not None and prior_guard.get("requestTokens") == previous_prompt_tokens
         and prior_guard.get("contextLimit") == context_limit
-        and not changed_route and not changed_session
+        and same_projection and not changed_route and not changed_session
         and metadata.provider and prior_guard.get("observedProvider") == metadata.provider
         and metadata.model and prior_guard.get("observedModel") == metadata.model
         and prior_messages is not None and message_count >= prior_messages
@@ -158,6 +179,7 @@ def native_context_guard(
         provider_overhead = 0
         calibration_source = "provider_receipt_delta"
     projected_tokens = provider_overhead + effective_request_tokens
+    working_limit = trigger_tokens if context_limit is None else _native_work_limit(work_budget, trigger_tokens, session_id)
     return {
         "schema": RUNTIME_CONTEXT_COMPACTION_SCHEMA,
         "applied": False,
@@ -167,7 +189,8 @@ def native_context_guard(
         "phase": "mid_turn",
         "beforeTokens": projected_tokens,
         "contextLimit": context_limit,
-        "workBudgetTokens": trigger_tokens if context_limit is None else None,
+        "workBudgetTokens": working_limit,
+        **({"shortenedToolResults": shortened_tool_results} if shortened_tool_results else {}),
         "triggerTokens": trigger_tokens,
         "hardLimitTokens": hard_limit_tokens,
         "usageExact": bool(same_scope) if restored else usage_exact and last_input_tokens is not None and previous_prompt_tokens is not None,

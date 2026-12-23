@@ -331,6 +331,7 @@ def record_native_input(snapshot: dict, guard: Mapping | None) -> None:
     snapshot["inputMeasurement"] = {
         "binding": snapshot["binding"], "compactionEpoch": snapshot.get("compactionEpoch", 0),
         "historyLength": len(snapshot["messages"]),
+        **({"shortenedToolResults": guard["shortenedToolResults"]} if guard.get("shortenedToolResults") else {}),
         **{key: guard[key] for key in (
             "sessionId", "providerRoute", "observedProvider", "observedModel", "contextLimit",
             "observedInputTokens", "requestTokens", "visualBlockTokens", "messageCount",
