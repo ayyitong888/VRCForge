@@ -10,7 +10,20 @@ using VRCForge.Editor;
 namespace UnityEditor
 {
     class InitializeOnLoadMethodAttribute : Attribute { }
-    static class EditorApplication { public static Action delayCall, quitting; }
+    static class EditorApplication
+    {
+        public static Action quitting, update;
+        public static bool isPlayingOrWillChangePlaymode, isUpdating, isCompiling;
+        public static double timeSinceStartup;
+        public static int Opens;
+        public static bool ExecuteMenuItem(string path)
+        {
+            Opens++;
+            return path == "VRChat SDK/Show Control Panel";
+        }
+    }
+    static class EditorUtility { public static bool scriptCompilationFailed; }
+    static class BuildPipeline { public static bool isBuildingPlayer; }
     static class AssemblyReloadEvents { public static Action beforeAssemblyReload; }
     static class EditorPrefs
     {
@@ -30,11 +43,45 @@ namespace UnityEngine.SceneManagement
     static class SceneManager
     {
         public static int sceneCount => 1;
-        public static (string path, bool isDirty) GetActiveScene() => ("Assets/Room.unity", false);
+        public static Scene GetActiveScene() => new();
+        public class Scene
+        {
+            public string path = "Assets/Room.unity";
+            public bool isDirty;
+            public Scene[] GetRootGameObjects() => new[] { this };
+            public T[] GetComponentsInChildren<T>(bool all) => new[] { (T)(object)Probe.Descriptor };
+        }
     }
+}
+namespace UnityEngine { class Object { public string name = "fixture"; } }
+namespace VRC.Core { static class APIUser { public static bool IsLoggedIn; } }
+namespace VRC.SDKBase
+{
+    class VRC_SceneDescriptor : UnityEngine.Object
+    {
+        public VRC_SceneDescriptor gameObject => this;
+        public bool activeInHierarchy => true;
+    }
+}
+namespace UdonSharp { static class UdonSharpProgramAsset { public static bool AnyUdonSharpScriptHasError() => false; } }
+class VRCSdkControlPanel : UnityEngine.Object
+{
+    public static VRCSdkControlPanel window;
+    private IVRCSdkWorldBuilderApi _selectedBuilder;
+    enum PanelTab { Account, Builder }
+    void SelectTab(PanelTab tab) { BuilderTab = tab == PanelTab.Builder; }
+    public bool BuilderTab, CheckedForIssues;
+    public void Select(IVRCSdkWorldBuilderApi builder) => _selectedBuilder = builder;
+    public static bool TryGetBuilder(out IVRCSdkWorldBuilderApi builder) { builder = new(); return true; }
+    public class Issue { public string issueText; }
+    public string Error;
+    public Issue[] GetGuiErrorsOrIssuesForItem(UnityEngine.Object item) =>
+        item == this && Error != null ? new[] { new Issue { issueText = Error } } : Array.Empty<Issue>();
 }
 namespace VRC.SDKBase.Editor
 {
+    enum SdkBuildState { Idle, Building }
+    static class SDKClientUtilities { public static string GetSavedVRCInstallPath() => typeof(Probe).Assembly.Location; }
     static class VRCSettings
     {
         public const string editorPrefNumClients = "numClients";
@@ -45,6 +92,10 @@ namespace VRC.SDK3.Editor
 {
     class IVRCSdkWorldBuilderApi
     {
+        public SdkBuildState BuildState;
+        protected VRCSdkControlPanel _builder = VRCSdkControlPanel.window;
+        protected VRC.SDKBase.VRC_SceneDescriptor[] _scenes = { Probe.Descriptor };
+        public void SetScene(VRC.SDKBase.VRC_SceneDescriptor scene) => _scenes[0] = scene;
         public EventHandler<string> OnSdkBuildSuccess, OnSdkBuildError;
         public EventHandler<object> OnSdkBuildStart;
         public TaskCompletionSource<bool> Finish = new();
@@ -77,19 +128,11 @@ namespace VRCForge.Editor
         public static long Begin() => 0;
         public static JObject End(long cursor) => new();
     }
-    static class WorldBuilderReadiness
-    {
-        public static bool Ready;
-        public static IVRCSdkWorldBuilderApi Builder;
-        public static JObject Inspect(string path, int limit, out IVRCSdkWorldBuilderApi builder)
-        {
-            builder = Builder = new();
-            return new JObject { ["ready"] = Ready, ["clientPath"] = "NoFixtureClient.exe" };
-        }
-    }
+    static class CompileErrorMonitor { public static JObject ReadCoreInfoSnapshot(int limit) => new(); }
 }
 class Probe
 {
+    public static VRC.SDKBase.VRC_SceneDescriptor Descriptor = new();
     static void Check(bool value) { if (!value) throw new Exception("World settlement failed"); }
     static VRCForgeToolResult Call(JObject args) => (VRCForgeToolResult)WorldBuildTestTool.HandleCommand(args);
     static void Main()
@@ -97,20 +140,69 @@ class Probe
         typeof(WorldBuildTestTool).GetMethod("Register", System.Reflection.BindingFlags.NonPublic |
             System.Reflection.BindingFlags.Static).Invoke(null, null);
         var args = new JObject { ["projectPath"] = "G", ["scenePath"] = "Assets/Room.unity", ["clientCount"] = 2 };
-        Check(Call(args).Kind == VRCForgeToolResultKind.Failed && EditorApplication.delayCall == null);
-        WorldBuilderReadiness.Ready = true;
+        Check(!(bool)WorldBuilderReadiness.Inspect("Assets/Room.unity", 50, out _)["ready"] && EditorApplication.Opens == 0);
+        var invalid = (JObject)args.DeepClone();
+        invalid["scenePath"] = "Assets/Other.unity";
+        Check(Call(invalid).Kind == VRCForgeToolResultKind.Failed && EditorApplication.update == null);
+        foreach (var mode in new[] { "cold", "cancel", "signedOut", "timeout", "validation" })
+        {
+            VRCSdkControlPanel.window = null;
+            VRC.Core.APIUser.IsLoggedIn = false;
+            var start = Call(args);
+            if (start.Kind == VRCForgeToolResultKind.Failed) throw new Exception("Closed panel rejected before SDK initialization");
+            var request = new JObject { ["jobId"] = ((JObject)start.Payload)["jobId"] };
+            EditorApplication.update();
+            var panel = VRCSdkControlPanel.window = new();
+            var selected = new IVRCSdkWorldBuilderApi();
+            VRC.Core.APIUser.IsLoggedIn = mode != "signedOut";
+            void Tick(double seconds = 1) { EditorApplication.timeSinceStartup += seconds; EditorApplication.update?.Invoke(); }
+            Tick();
+            Check(EditorPrefs.Value == null && EditorApplication.update != null);
+            if (mode == "cancel") { Check(BuildTestJobs.Stop((string)request["jobId"])); Tick(); }
+            else if (mode == "cold")
+            {
+                Check(panel.BuilderTab);
+                panel.Select(selected);
+                Tick();
+                Check(EditorPrefs.Value == null);
+                selected.SetScene(new());
+                panel.CheckedForIssues = true;
+                Tick();
+                Check(EditorPrefs.Value == null);
+                selected.SetScene(Descriptor);
+                Tick();
+                Check(EditorPrefs.Value == 2);
+                selected.Finish.SetResult(true);
+            }
+            else if (mode == "validation")
+            {
+                panel.Select(selected);
+                panel.Error = "Invalid spawn point";
+                panel.CheckedForIssues = true;
+                Tick();
+            }
+            else Tick(29);
+            var result = (JObject)Call(request).Payload;
+            Check(EditorApplication.update == null && EditorPrefs.Value == null && !WorldBuildTestTool.HasActiveWrite);
+            Check((string)result["status"] == (mode == "cold" ? "completed" : mode == "cancel" ? "cancelled" : "failed"));
+            if (mode == "validation") Check((string)result["error"] == panel.Error && !(bool)result["sdkInvoked"]);
+            if (mode == "signedOut" || mode == "timeout")
+                Check(((string)result["error"]).Contains("signed out") == (mode == "signedOut"));
+        }
+        Check(EditorApplication.Opens == 5);
         foreach (var mode in new[] { "success", "failed", "stop", "before" })
         {
             int? original = mode == "failed" ? 5 : null;
             EditorPrefs.Value = original;
+            var panel = VRCSdkControlPanel.window = new() { CheckedForIssues = true };
+            var builder = new IVRCSdkWorldBuilderApi();
+            panel.Select(builder);
             var id = (string)((JObject)Call(args).Payload)["jobId"];
             var request = new JObject { ["jobId"] = id };
-            var builder = WorldBuilderReadiness.Builder;
             var wait = BuildTestJobs.Wait(id);
             Check(BuildTestJobs.Wait("other") == null && !BuildTestJobs.Stop("other"));
             if (mode == "before") Check(BuildTestJobs.Stop(id));
-            EditorApplication.delayCall();
-            EditorApplication.delayCall = null;
+            EditorApplication.update();
             if (mode == "stop")
             {
                 Check(BuildTestJobs.Stop(id) && wait.Result == null && WorldBuildTestTool.HasActiveWrite);

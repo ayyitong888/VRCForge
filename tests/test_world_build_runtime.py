@@ -104,7 +104,8 @@ def test_world_sdk_job_stop_restore_and_retained_result(tmp_path):
     root = Path(__file__).resolve().parents[1]
     core = root / "Assets/VRCForge/Core/MCP"
     files = [core / f"{name}.cs" for name in ("VRCForgeToolResult", "VRCForgeCommandAttribute", "VRCForgeInputAttribute")]
-    files += [root / "Assets/VRCForge/Editor/World/WorldBuildTestTool.cs", root / "tests/fixtures/unity/WorldBuildReplay.cs"]
+    files += [root / "Assets/VRCForge/Editor/World/WorldBuilderReadiness.cs",
+              root / "Assets/VRCForge/Editor/World/WorldBuildTestTool.cs", root / "tests/fixtures/unity/WorldBuildReplay.cs"]
     sources = "".join(f'<Compile Include="{path}" />' for path in files)
     (tmp_path / "Replay.csproj").write_text(f"""<Project Sdk="Microsoft.NET.Sdk">
         <PropertyGroup><TargetFramework>net8.0</TargetFramework><OutputType>Exe</OutputType><DefineConstants>UDON</DefineConstants></PropertyGroup>
