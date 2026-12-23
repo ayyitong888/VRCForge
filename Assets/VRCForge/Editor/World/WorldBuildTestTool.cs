@@ -77,6 +77,7 @@ namespace VRCForge.Editor
 
             private double deadline;
             private double nextProbe;
+            private bool builderTabSelected;
 
             internal void Begin()
             {
@@ -99,12 +100,13 @@ namespace VRCForge.Editor
                             throw new InvalidOperationException("The installed VRChat SDK control-panel menu could not be opened.");
                     }
                     var panel = VRCSdkControlPanel.window;
-                    if (panel != null && APIUser.IsLoggedIn)
+                    if (panel != null && APIUser.IsLoggedIn && !builderTabSelected)
                     {
                         // SDK 3.10.7 mounts its validation scheduler only on the Builder tab.
                         var select = typeof(VRCSdkControlPanel).GetMethod("SelectTab", BindingFlags.Instance | BindingFlags.NonPublic);
                         if (select == null) throw new MissingMethodException("SDK panel SelectTab is unavailable.");
                         select.Invoke(panel, new[] { Enum.Parse(select.GetParameters()[0].ParameterType, "Builder") });
+                        builderTabSelected = true;
                     }
                     var inspection = WorldBuilderReadiness.Inspect((string)State["scenePath"], 50, out var builder, out var initializing);
                     if (initializing && now < deadline) return;

@@ -69,7 +69,8 @@ class VRCSdkControlPanel : UnityEngine.Object
     public static VRCSdkControlPanel window;
     private IVRCSdkWorldBuilderApi _selectedBuilder;
     enum PanelTab { Account, Builder }
-    void SelectTab(PanelTab tab) { BuilderTab = tab == PanelTab.Builder; }
+    public int BuilderSelections;
+    void SelectTab(PanelTab tab) { BuilderSelections++; BuilderTab = tab == PanelTab.Builder; }
     public bool BuilderTab, CheckedForIssues;
     public void Select(IVRCSdkWorldBuilderApi builder) => _selectedBuilder = builder;
     public static bool TryGetBuilder(out IVRCSdkWorldBuilderApi builder) { builder = new(); return true; }
@@ -183,6 +184,7 @@ class Probe
             }
             else Tick(29);
             var result = (JObject)Call(request).Payload;
+            Check(panel.BuilderSelections == (mode == "signedOut" ? 0 : 1));
             Check(EditorApplication.update == null && EditorPrefs.Value == null && !WorldBuildTestTool.HasActiveWrite);
             Check((string)result["status"] == (mode == "cold" ? "completed" : mode == "cancel" ? "cancelled" : "failed"));
             if (mode == "validation") Check((string)result["error"] == panel.Error && !(bool)result["sdkInvoked"]);
