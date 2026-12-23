@@ -97,18 +97,12 @@ def execute(name, params):
             return _pending(args, result, "timeout")
         if diagnostic.get("settlement") != "done":
             return {**result, "ok": False, "error": diagnostic.get("settlement") or "SDK import not confirmed."}
-        if name in {"vrcforge_bind_udonsharp", "vrcforge_ensure_udonsharp_program"}:
+        if name == "vrcforge_ensure_udonsharp_program":
             inspected = read("vrcforge_inspect_udonsharp", {**params, "scriptPath": args["scriptPath"]})
-            if name == "vrcforge_bind_udonsharp":
-                matches = [item for item in inspected.get("bindings", []) if item.get("objectId") == args["objectId"]
-                           and item.get("programGuid") == args["programGuid"] and item.get("backingId")]
-                key = "binding"
-            else:
-                matches = [item for item in inspected.get("programs", []) if item.get("guid") == args["operationId"]]
-                key = "program"
+            matches = [item for item in inspected.get("programs", []) if item.get("guid") == args["operationId"]]
             if len(matches) != 1:
                 return {**result, "ok": False, "verified": False, "error": "SDK target readback failed."}
-            result[key] = matches[0]
+            result["program"] = matches[0]
         if name == "vrcforge_compile_udonsharp":
             result.update(compilation=diagnostic["state"], changed=diagnostic["state"] == "completed")
     if result.get("compilation") in {"error", "unknown"}:

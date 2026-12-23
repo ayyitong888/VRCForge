@@ -27,6 +27,7 @@ def register_world_writes(registry, register_write_handler) -> None:
     for name in udon.WRITES:
         register_write_handler(
             name, udon.description(name), "high", partial(udon.execute, name),
+            unity_undo_tool=udon.CORE[name] if name in ("vrcforge_bind_udonsharp", "vrcforge_set_udonsharp_variable") else "",
             request_preparer=partial(udon.prepare, name),
             approved_execution_plan_builder=partial(udon.plan, name),
         )
