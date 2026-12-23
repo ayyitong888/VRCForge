@@ -1,6 +1,7 @@
 """Exercise registered World plans and the real exact-file archive without a running Editor."""
 import pytest
 
+from agent_task_loop import AgentTaskLoop
 from agent_tool_result_contract import normalize_agent_tool_result
 from backend.host import composition
 from backend.unity import udon, udon_contract as contract
@@ -80,7 +81,8 @@ def test_source_preview_and_compile_failure_are_separate(monkeypatch, tmp_path):
         if tool == name:
             assert payload == args and command == contract.CORE[tool]
             return {"ok": True, "executed": True, "changed": True, "source": params["source"], "compilation": "unconfirmed"}
-        return {"ok": True, "state": "error", "operationId": payload["operationId"],
+        return {"ok": True, "state": "error", "compilation": "error", "operationId": payload["operationId"],
+                "jobId": payload["operationId"], "status": "completed", "scriptGuid": "lamp-guid",
                 "sourceWriteConfirmed": True, "csharp": [{"file": "Assets/Lamp.cs", "severity": "error",
                 "line": 1, "column": 5, "message": "CS1002: ; expected"}]}
     monkeypatch.setattr(udon, "invoke", invoke)
@@ -120,7 +122,7 @@ def test_delayed_sdk_completion_never_replays_write(monkeypatch, command):
     receipt = udon.execute(name, {"_udon": args})
     assert calls.count(name) == 1 and calls.count("vrcforge_get_udonsharp_diagnostics") == 2
     if command == "compile_udonsharp":
-        assert receipt["compilation"] == "error" and not receipt["verified"] and not receipt["ok"]
+        assert receipt["compilation"] == "error" and receipt["verified"] and receipt["ok"]
     else:
         assert receipt["verified"] and receipt["program"]["compiled"]
 
@@ -166,7 +168,7 @@ def test_nested_source_rollback_preserves_surviving_folder_identity(tmp_path, ke
     if keep_child:
         receipt.update(status="pending", waitEnded="stopped")
     else:
-        receipt.update(ok=False, compilation="error")
+        receipt.update(ok=True, verified=True, compilation="error")
     checkpoint = tx._finish_created_asset_checkpoint(checkpoint, receipt, pending=keep_child)
     if keep_child:
         (project / parent / "User.cs").write_bytes(b"user")
@@ -200,18 +202,78 @@ def test_source_compilation_receipt(monkeypatch, state):
     monkeypatch.setattr(udon.time, "sleep", lambda _: None)
     receipt = udon.execute(name, {"_udon": args})
     assert calls == [name, "vrcforge_get_udonsharp_diagnostics", "vrcforge_get_udonsharp_diagnostics"]
-    assert receipt["writeOccurred"] and receipt["verified"] == (state == "completed")
+    assert receipt["writeOccurred"] and receipt["verified"] == (state in {"completed", "error"})
     outcome = normalize_agent_tool_result(receipt, tool_name=name, write=True)
     if state in {"completed", "error"}:
         assert "jobId" not in receipt and "nextAction" not in receipt and receipt.get("status") != "pending"
     if state == "error":
-        assert not receipt["ok"] and "Assets/Lamp.cs:7" in receipt["error"]
-        assert "Undefined identifier" in receipt["error"]
+        assert receipt["ok"] and outcome["status"] == "done" and not outcome["error"]
+        assert "Assets/Lamp.cs:7" in outcome["summary"] and "Undefined identifier" in outcome["summary"]
         assert outcome["diagnostics"]["lastSdkDiagnostics"] == [error]
     elif state == "completed":
         assert outcome["status"] == "done"
     else:
         assert outcome["status"] == "pending" and outcome["nextAction"]["arguments"] == args
+
+
+@pytest.mark.parametrize("route", ["write", "compile", "pending"])
+def test_compiler_error_then_corrected_source_can_finish_task(monkeypatch, route):
+    write = "vrcforge_write_udonsharp_source"
+    compile_tool = "vrcforge_compile_udonsharp"
+    poll = "vrcforge_get_udonsharp_diagnostics"
+    loop = AgentTaskLoop("Correct the script and compile it")
+    script = {"scriptPath": "Assets/Lamp.cs", "scriptGuid": "lamp-guid"}
+    error = {"file": script["scriptPath"], "line": 7, "message": "Unknown symbol 'wrong'", "severity": "Error"}
+    errors = "lastSdkDiagnostics" if route == "compile" else "csharp"
+    source = ""
+
+    def invoke(tool, _, args):
+        nonlocal source
+        if tool == write:
+            source = args["source"]
+        op = args["operationId"]
+        state = "error" if "wrong" in source else "completed"
+        diagnostic = {**script, "ok": True, "operationId": op, "state": state, "settlement": "done",
+                      "jobId": op, "status": "completed", "compilation": state,
+                      errors: [error] if state == "error" else []}
+        if tool == poll:
+            return diagnostic
+        if tool == compile_tool:
+            return {**script, "ok": True, "executed": True, "changed": state == "completed",
+                    "compilation": state, "diagnostics": diagnostic}
+        return {**script, "ok": True, "executed": True, "changed": True, "sourceWriteConfirmed": True,
+                "settling": True, "compilation": "pending"}
+
+    monkeypatch.setattr(udon, "invoke", invoke)
+
+    def record(tool, **args):
+        writing = tool != poll
+        result = udon.execute(tool, {"_udon": args}) if writing else udon.read(tool, args)
+        outcome = normalize_agent_tool_result(result, tool_name=tool, write=writing)
+        loop.record_action(kind="write" if writing else "skill", tool=tool, arguments=args,
+                           raw_result=result, outcome=outcome)
+        return result, outcome
+
+    with monkeypatch.context() as dispatch:
+        dispatch.setattr(udon, "runtime_core_stop_requested", lambda: route == "pending")
+        result, outcome = record(write, **script, operationId="bad", source="public int lamp = wrong;")
+    if route == "compile":
+        result, outcome = record(compile_tool, **script, operationId="bad-compile")
+    if route == "pending":
+        assert outcome["status"] == "pending" and loop.gate_terminal({"nextStep": "done"})["nextStep"] == "paused"
+        result, outcome = record(poll, **outcome["nextAction"]["arguments"])
+        assert result["jobId"] == "bad" and result["status"] == "completed"
+        assert loop.snapshot()["actions"][0]["status"] == "completed"
+    assert result["compilation"] == "error" and result["ok"]
+    assert outcome["status"] == ("ok" if route == "pending" else "done")
+    assert outcome["summary"].startswith("没编译过") and "Assets/Lamp.cs:7" in outcome["summary"]
+    assert outcome["diagnostics"][errors] == [error]
+    assert outcome["diagnostics"]["scriptGuid"] == script["scriptGuid"]
+    fixed, _ = record(write, **script, operationId="fixed", source="public int lamp = 1;")
+    assert fixed["compilation"] == "completed"
+    if route == "compile":
+        assert record(compile_tool, **script, operationId="again")[0]["compilation"] == "completed"
+    assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "done"
 
 
 @pytest.mark.parametrize("name, arguments", [

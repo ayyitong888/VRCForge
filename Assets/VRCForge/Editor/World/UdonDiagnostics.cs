@@ -118,19 +118,25 @@ namespace VRCForge.Editor
                 : programs.Length == 1 && Current(programs[0]) ? "completed"
                 : errors.Any(e => (string)e["severity"] == "Error" && ((string)e["file"] ?? string.Empty).Replace('\\','/').EndsWith(path, StringComparison.Ordinal))
                     ? "error" : "unknown";
-            var result = new JObject { ["ok"] = true, ["scriptPath"] = path, ["operationId"] = id,
+            var result = new JObject { ["ok"] = true, ["scriptPath"] = path, ["scriptGuid"] = AssetDatabase.AssetPathToGUID(path),
+                ["operationId"] = id, ["compilation"] = state,
                 ["settlement"] = matched ? SessionState.GetString(Prefix + id + ".settled", "") : null,
                 ["state"] = state, ["programCount"] = programs.Length, ["sourceWriteConfirmed"] = source,
                 ["csharpCapturedAt"] = CompileErrorMonitor.CapturedAt, ["csharpCaptureChanged"] = fresh,
                 ["csharp"] = fresh ? JArray.FromObject(CompileErrorMonitor.LoadEntries()) : null,
                 ["lastSdkDiagnostics"] = errors, ["truncated"] = false };
+            bool finished = state == "completed" || state == "error";
+            if (matched && finished)
+            {
+                result["jobId"] = id;
+                result["status"] = "completed";
+            }
             if (source)
             {
                 result["writeOccurred"] = true;
                 result["compiler"] = programs.Length == 0 || EditorUtility.scriptCompilationFailed ? "csharp" : "udonsharp";
-                result["compilation"] = state;
-                result["verified"] = state == "completed";
-                if (state != "completed" && state != "error") Pending(result, path, id);
+                result["verified"] = finished;
+                if (!finished) Pending(result, path, id);
             }
             return result;
         }

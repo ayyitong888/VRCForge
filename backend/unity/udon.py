@@ -33,11 +33,31 @@ def invoke(name, params, args):
     return payload
 
 
+def _compilation_feedback(result):
+    # The Agent envelope projects diagnostics, not arbitrary top-level fields.
+    diagnostic = result.get("diagnostics") or result
+    if diagnostic.get("scriptGuid"):
+        result["scriptGuid"] = diagnostic["scriptGuid"]
+    result["diagnostics"] = {
+        "scriptGuid": result.get("scriptGuid"), "compilation": result["compilation"],
+        **{key: diagnostic[key] for key in ("scriptPath", "compiler", "csharp", "lastSdkDiagnostics") if diagnostic.get(key)},
+    }
+    if result["compilation"] == "error":
+        first = next((entry for key in ("csharp", "lastSdkDiagnostics") for entry in diagnostic.get(key) or []
+                      if str(entry.get("severity", "error")).lower() == "error"), None)
+        result["summary"] = "没编译过。"
+        if first:
+            message = first["message"]
+            # Unity already prefixes C# errors with the file and line. SDK messages omit them.
+            if first.get("file") and not message.startswith(first["file"]):
+                message = f"{first['file']}:{first['line']} {message}"
+            result["summary"] = f"没编译过，{message}"
+
+
 def read(name, params):
     result = invoke(name, params, {k: params[k] for k in ("scriptPath", "behaviourId", "operationId") if k in params})
-    if result.get("state") == "error":
-        # The Agent envelope projects diagnostics, not arbitrary top-level arrays.
-        result["diagnostics"] = {key: result[key] for key in ("csharp", "lastSdkDiagnostics") if result.get(key)}
+    if name == "vrcforge_get_udonsharp_diagnostics" and result.get("compilation") in {"completed", "error"}:
+        _compilation_feedback(result)
     return result
 
 
@@ -87,7 +107,7 @@ def execute(name, params):
         # Core has already read back the published file. Compilation is independent.
         result.update(committed=True, writeOccurred=True, mutationApplied=True)
         # The Core receipt describes the state at dispatch, before the observation below.
-        for key in ("status", "jobId", "nextAction"):
+        for key in ("status", "jobId", "nextAction", "verified"):
             result.pop(key, None)
     if result.pop("settling", False):
         deadline = time.monotonic() + 90
@@ -95,8 +115,8 @@ def execute(name, params):
             if runtime_core_stop_requested():
                 return _pending(args, result, "stopped")
             try:
-                diagnostic = read("vrcforge_get_udonsharp_diagnostics",
-                                  {**params, "operationId": args["operationId"], "scriptPath": args["scriptPath"]})
+                diagnostic = invoke("vrcforge_get_udonsharp_diagnostics", params,
+                                    {"operationId": args["operationId"], "scriptPath": args["scriptPath"]})
             except (UnityMcpError, UnityMcpCoreError) as exc:
                 if runtime_core_stop_requested():
                     return _pending(args, result, "stopped")
@@ -107,7 +127,7 @@ def execute(name, params):
                 continue
             if diagnostic.get("ok") is not True:
                 return _pending(args, result, diagnostic.get("error") or "disconnected")
-            result["diagnostics"] = diagnostic.get("diagnostics") or diagnostic
+            result["diagnostics"] = diagnostic
             if diagnostic.get("settlement"):
                 break
             time.sleep(0.25)
@@ -129,16 +149,9 @@ def execute(name, params):
             result["compilation"] = diagnostic["state"]
             result["compiler"] = diagnostic.get("compiler")
     if name in {"vrcforge_write_udonsharp_source", "vrcforge_compile_udonsharp"}:
-        if result.get("compilation") == "error":
-            diagnostics = result.get("diagnostics") or result
-            errors = [f"{entry.get('file')}:{entry.get('line')}: {entry.get('message')}"
-                      for key in ("csharp", "lastSdkDiagnostics") for entry in diagnostics.get(key) or []
-                      if str(entry.get("severity", "error")).lower() == "error"]
-            return {**result, "ok": False, "verified": False, "writeOccurred": result.get("changed"),
-                    "mutationApplied": result.get("changed"),
-                    "error": "\n".join(errors) or "UdonSharp compilation failed."}
-        if result.get("compilation") != "completed":
+        if result.get("compilation") not in {"completed", "error"}:
             return _pending(args, result, "compilation")
+        _compilation_feedback(result)
     changed = result.get("changed")
     verified = result.get("executed") is True and isinstance(changed, bool)
     return {**result, "schema": "vrcforge.udonsharp.v1", "verified": verified, "readbackVerified": verified,
