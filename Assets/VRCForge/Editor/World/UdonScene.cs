@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Newtonsoft.Json.Linq;
@@ -43,11 +44,21 @@ namespace VRCForge.Editor
             return value == null ? JValue.CreateNull() : JToken.FromObject(ComponentCrudCore.DescribeValue(value));
         }
 
+        private static IEnumerable<FieldInfo> Fields(Type type)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic
+                | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+            for (; type != typeof(UdonSharpBehaviour); type = type.BaseType)
+                foreach (var field in type.GetFields(flags))
+                    if (!field.IsNotSerialized && !field.IsInitOnly
+                        && (field.IsPublic || field.IsDefined(typeof(SerializeField), false)))
+                        yield return field;
+        }
+
         internal static JObject Describe(UdonSharpBehaviour proxy)
         {
             var backing = UdonSharpEditorUtility.GetBackingUdonBehaviour(proxy);
-            var fields = proxy.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-                .Where(f => !f.IsNotSerialized && !f.IsInitOnly);
+            var fields = Fields(proxy.GetType());
             return new JObject { ["objectId"] = Id(proxy.gameObject), ["behaviourId"] = Id(proxy),
                 ["backingId"] = Id(backing), ["scenePath"] = proxy.gameObject.scene.path,
                 ["programGuid"] = backing && backing.programSource ? AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(backing.programSource)) : null,
@@ -108,9 +119,10 @@ namespace VRCForge.Editor
             if (variable)
             {
                 Require(proxy && proxy.GetType() == type && backing && backing.programSource == program, "Program mismatch.");
-                field = type.GetField((string)args["variable"], BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
-                Require(field != null && !field.IsNotSerialized && !field.IsInitOnly
-                    && field.FieldType.FullName == (string)args["declaredType"], "Declared variable type mismatch.");
+                var name = (string)args["variable"];
+                field = Fields(type).FirstOrDefault(f => f.Name == name);
+                Require(field != null, $"Variable not found: {name}.");
+                Require(field.FieldType.FullName == (string)args["declaredType"], "Declared variable type mismatch.");
                 var old = field.GetValue(proxy);
                 result["before"] = Value(old);
                 if (args["index"] != null)
