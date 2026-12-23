@@ -167,6 +167,7 @@ export type ChatTimelineEvent = {
     callEventId?: string;
     correctionForActionId?: string;
     targetLabel?: string;
+    fileTargetId?: number;
     actionId?: string;
     pagination?: RuntimeToolPagination;
     captures?: Array<{ angle?: string; preview: { schema: string; mimeType: string; captureId: string; resourceUri: string } }>;

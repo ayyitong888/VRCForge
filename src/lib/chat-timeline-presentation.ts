@@ -12,6 +12,7 @@ export type TimelineInvocation = {
   detailRef?: ChatTimelineEvent["payload"]["detailRef"];
   actionId?: string;
   targetLabel?: string;
+  fileTargetId?: number;
   commandTitle?: string;
   correctionForActionId?: string;
   recoveredBy?: string;
@@ -165,6 +166,9 @@ const TOOL_OPERATION_KEYS: Record<string, string> = {
   progress_delete: "agent.timeline.updateProgress",
   agent_desktop_action: "agent.timeline.desktopAction",
   read_tool_result: "agent.timeline.readHistory",
+  ask_user: "agent.timeline.askUser",
+  web_search: "agent.timeline.webSearch",
+  web_fetch: "agent.timeline.webRead",
   read_text_file: "agent.timeline.readFile",
   inspect_chat_attachment: "agent.timeline.readFile",
   list_directory: "agent.timeline.listDirectory",
@@ -181,7 +185,7 @@ const TOOL_OPERATION_KEYS: Record<string, string> = {
   delegate_subagent: "agent.timeline.runSubagent",
 };
 
-const UNITY_READ_TOOL_RE = /^(?:unity_|vrc_).*(?:scan|inspect|get|list|find|check|describe|tree|summary|hierarchy|components|parameters|materials|meshes|blendshapes|read)|^list_user_unity_tools$/;
+const UNITY_READ_TOOL_RE = /^(?:unity_|vrc_)(?:\w+_)?(?:scan|inspect|get|list|find|check|describe|tree|summary|hierarchy|components|parameters|materials|meshes|blendshapes|read|preview|status|validation|audit|doctor|plan)(?:_|$)|^list_user_unity_tools$/;
 const UNITY_WRITE_TOOL_RE = /^(?:unity_|vrc_|fit_|wardrobe_|import_|facetracking_|save_|set_|create_|add_|remove_|delete_|apply_|update_|configure_|setup_|rename_|duplicate_)/;
 
 export function toolOperationDisplayKey(tool: string, kind?: TimelineBatchKind): string | undefined {

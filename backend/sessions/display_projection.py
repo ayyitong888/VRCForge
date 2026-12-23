@@ -1,7 +1,7 @@
 """Shared display selection for live and archived chat timelines."""
 from __future__ import annotations
 
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
@@ -50,6 +50,26 @@ def history_business_status(notice: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def paired_tool_calls(events, *, explicit_only=False):
+    """Resolve explicit links first. Truncated archives may lack a matching call."""
+    calls = {e["id"]: e for e in events if e.get("id") and e.get("kind") in ("tool_call", "command", "file_edit")}
+    links = {e["id"]: (e.get("payload") or {}).get("callEventId") for e in events if e.get("id") and e.get("kind") == "tool_result"}
+    pairs = {key: calls[call] for key, call in links.items() if call in calls}
+    if explicit_only:
+        return pairs
+    pending = defaultdict(deque)
+    linked = set(links.values())
+    for event in events:
+        action = (event.get("payload") or {}).get("actionId")
+        if not action or not event.get("id"):
+            continue
+        if event["id"] in calls and event["id"] not in linked:
+            pending[action].append(event)
+        elif event.get("kind") == "tool_result" and not links[event["id"]] and pending[action]:
+            pairs[event["id"]] = pending[action].popleft()
+    return pairs
+
+
 def timeline_preview_indices(timeline: list, limit: int, *, tail=False) -> list[int]:
     if len(timeline) <= limit:
         return list(range(len(timeline)))
@@ -58,6 +78,7 @@ def timeline_preview_indices(timeline: list, limit: int, *, tail=False) -> list[
     captures = deque(maxlen=limit)
     earlier_captures = deque(maxlen=8)
     issues = deque(maxlen=limit)
+    public_messages = deque(maxlen=limit)
     last_final = None
     for index, item in enumerate(timeline):
         if not isinstance(item, Mapping):
@@ -66,6 +87,8 @@ def timeline_preview_indices(timeline: list, limit: int, *, tail=False) -> list[
         payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
         if kind == "assistant" and payload.get("phase") == "final_answer":
             last_final = index
+        if kind == "assistant" and payload.get("authorRole") == "model" and payload.get("phase") in ("commentary", "final_answer"):
+            public_messages.append(index)
         if kind == "tool_result" and (payload.get("status") in ("partial", "unknown", "rollback_failed", "blocked")
                                       or payload.get("correctionForActionId")):
             issues.append(index)
@@ -78,10 +101,11 @@ def timeline_preview_indices(timeline: list, limit: int, *, tail=False) -> list[
                 captures.append(index)
         elif tail or len(ordinary) < limit:
             ordinary.append(index)
-    # Keep the last answer and outstanding receipts ahead of screenshots and
-    # normal activity. Both previews can be expanded from the original ledger.
+    # Preserve unresolved work and the most recent public dialogue before tool
+    # activity. A tail preview must always end on the latest editable message.
     indices = {last_final} if last_final is not None else set()
-    for group in (reversed(issues), reversed(captures), reversed(earlier_captures), reversed(ordinary) if tail else ordinary):
+    for group in (reversed(issues), reversed(public_messages), reversed(captures), reversed(earlier_captures),
+                  reversed(ordinary) if tail else ordinary):
         for index in group:
             if len(indices) == limit:
                 break

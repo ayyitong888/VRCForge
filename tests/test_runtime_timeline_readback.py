@@ -307,7 +307,7 @@ def test_unbound_failed_detail_reads_the_public_timeline_summary():
 
 
 def test_tool_details_follow_explicit_call_identity_even_out_of_order():
-    from chat_display_projection import paired_tool_calls
+    from backend.sessions.display_projection import paired_tool_calls
     events = [
         {"id": key, "kind": "tool_call", "payload": {"actionId": "same"}} for key in ("a", "b")
     ] + [
@@ -315,3 +315,5 @@ def test_tool_details_follow_explicit_call_identity_even_out_of_order():
         for key in ("b", "a")
     ]
     assert paired_tool_calls(events) == {"end-a": events[0], "end-b": events[1]}
+    del events[2]["payload"]["callEventId"]
+    assert paired_tool_calls(events, explicit_only=True) == {"end-a": events[0]}

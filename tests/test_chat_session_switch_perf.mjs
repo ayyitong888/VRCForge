@@ -107,6 +107,7 @@ const bundle = await build({
 // Browser and ephemeral server are both closed in finally.
 const timelineCursors = [];
 let wrongTurn = false;
+const wrongTurnCursor = 200;
 const server = createServer((request, response) => {
   const url = new URL(request.url, "http://127.0.0.1");
   if (url.pathname === "/api/app/agent/runs/timeline") {
@@ -114,7 +115,7 @@ const server = createServer((request, response) => {
     const end = Math.min(cursor + 200, originalTimeline.events.length);
     timelineCursors.push(cursor);
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ ok: true, run: wrongTurn ? { ...originalTimeline.run, turnId: "different-turn" } : originalTimeline.run,
+    response.end(JSON.stringify({ ok: true, run: wrongTurn && cursor === wrongTurnCursor ? { ...originalTimeline.run, turnId: "different-turn" } : originalTimeline.run,
       events: originalTimeline.events.slice(cursor, end), nextSequence: end, hasMore: end < originalTimeline.events.length }));
     return;
   }
@@ -145,68 +146,55 @@ try {
   assert.deepEqual(timelineCursors, [], "an unopened timeline requests no ledger pages");
   const previewIds = await page.evaluate(() => window.readProjectedEventIds());
 
-  const loadMore = page.getByRole("button", { name: "Load more activity" });
-  await processHeader.click();
-  await page.locator("[data-chat-show-earlier-activity]").click();
-  await loadMore.waitFor();
-  assert.deepEqual(timelineCursors, [0], "expansion requests only the first page");
-  const watchedId = (await page.evaluate(() => window.readProjectedEventIds())).find(id => !previewIds.includes(id));
-  if (watchedId) await page.evaluate(id => window.watchBackfill(id), watchedId);
-  await processHeader.click();
-  await page.waitForFunction(ids => JSON.stringify(ids) === JSON.stringify(window.readProjectedEventIds()), previewIds);
-  if (watchedId) {
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("HeapProfiler.collectGarbage");
-    assert.equal(await page.evaluate(() => Boolean(window.backfilledEvent.deref())), false,
-      "a closed card releases its backfilled event, including its former React props");
-    await cdp.detach();
-  }
-  await processHeader.click();
-  await loadMore.waitFor();
-  assert.deepEqual(timelineCursors, [0, 0], "reopening rereads the released page");
-
-  const beforeMismatch = await page.evaluate(() => window.readProjectedEventIds());
   wrongTurn = true;
-  await loadMore.click();
+  await processHeader.click();
   const retry = page.getByRole("button", { name: "Retry loading activity" });
   await retry.waitFor();
-  assert.deepEqual(await page.evaluate(() => window.readProjectedEventIds()), beforeMismatch, "another invocation cannot modify the receipt");
+  assert.equal(await page.locator("[data-chat-show-earlier-activity]").count(), 0, "activity expansion has no second load control");
+  assert.equal(timelineCursors[0], 0, "expansion starts automatic history loading at the first cursor");
+  assert.ok(timelineCursors.every((cursor, index) => index === 0 || cursor > timelineCursors[index - 1]), "IntersectionObserver advances cursors without a manual paging control");
+  const loadedCursors = [...timelineCursors];
+  await processHeader.click();
+  assert.equal(await page.locator('[data-agent-timeline-invocation]').count(), 0, "collapsed history hides previously loaded activity");
+  await processHeader.click();
+  await retry.waitFor();
+  assert.deepEqual(timelineCursors, loadedCursors, "reopening reuses the page read earlier and does not duplicate failed cursor");
+
+  const beforeMismatch = await page.evaluate(() => window.readProjectedEventIds());
+  const firstPage = originalTimeline.events.slice(0, wrongTurnCursor).map(event => event.id);
+  assert.deepEqual(new Set(beforeMismatch), new Set([...previewIds, ...firstPage]),
+    "reject a mismatched page without losing the preview or the first page");
   wrongTurn = false;
   const seen = new Set(beforeMismatch);
-  const expectedCursors = [0, 0, 200];
+  const expectedCursors = [...timelineCursors];
   await retry.click();
   for (let cursor = 200; cursor < originalTimeline.events.length; cursor += 200) {
-    if (cursor > 200) await loadMore.click();
+    await page.evaluate(() => { const node = document.querySelector('[data-chat-history-scroll]'); if (node) node.scrollTop = node.scrollHeight; });
     await page.waitForFunction(id => window.readProjectedEventIds().includes(id), originalTimeline.events[cursor].id);
     const ids = await page.evaluate(() => window.readProjectedEventIds());
-    assert.ok(ids.length <= 201, "only this page and the persistent final reply are projected");
+    assert.equal(ids.length, new Set(ids).size, "continuous history projection contains no duplicate events");
     for (const id of ids) seen.add(id);
     expectedCursors.push(cursor);
   }
   assert.deepEqual(seen, new Set(originalTimeline.events.map(event => event.id)));
   assert.deepEqual(timelineCursors, expectedCursors);
   assert.equal(await reply.isVisible(), true);
-  assert.equal(await loadMore.count(), 0, "the final page removes the pagination control");
-  const previous = page.getByRole("button", { name: "Previous activity page" });
-  await previous.click();
-  await loadMore.waitFor();
-  await processHeader.click();
-  await page.waitForFunction(ids => JSON.stringify(ids) === JSON.stringify(window.readProjectedEventIds()), previewIds);
-  await processHeader.click();
-  await loadMore.waitFor();
-  assert.equal(timelineCursors.at(-1), 0);
+  assert.equal(await page.locator("[data-chat-show-earlier-activity]").count(), 0, "activity has no manual history control");
   const copied = await page.evaluate(() => window.copyTimeline());
   assert.ok(originalTimeline.events.filter(event => event.kind === "assistant").every(event => copied.includes(event.id)),
     "explicit copy includes dialogue outside the displayed page");
+  const backfilled = originalTimeline.events.find(event => !previewIds.includes(event.id));
+  await page.evaluate(id => window.watchBackfill(id), backfilled.id);
   await page.getByRole("button", {name:"open live"}).click();
   await page.getByText("Live commentary 1275", {exact:true}).waitFor();
-  assert.equal(await page.getByText("Live commentary 3", {exact:true}).count(), 0);
-  await page.getByRole("button", {name:"Previous activity page"}).click();
-  await page.getByText("Live commentary 876", {exact:true}).waitFor();
-  assert.equal(await page.getByText("Live commentary 1275", {exact:true}).count(), 0);
+  assert.equal(await page.getByText("Live commentary 3", {exact:true}).count(), 1, "continuous live activity retains earlier assistant commentary");
+  const session = await page.context().newCDPSession(page);
+  await session.send("HeapProfiler.collectGarbage");
+  assert.equal(await page.evaluate(() => window.backfilledEvent.deref() === undefined), true,
+    "leaving an archived chat releases its backfilled events");
   assert.deepEqual(errors, []);
   console.log(`PASS: ${chatCount} synthetic histories × ${itemCount} entries; switching read ${reads} history entries.`);
-  console.log(`PASS: ${originalTimeline.events.length} ${process.env.VRCFORGE_BATCH2_CHAT_REPLAY ? "original replay" : "fixture"} events accessible, at most 201 visible, ${previewIds.length} after collapse; previous/next/reopen verified.`);
+  console.log(`PASS: ${originalTimeline.events.length} ${process.env.VRCFORGE_BATCH2_CHAT_REPLAY ? "original replay" : "fixture"} events accessible, ${previewIds.length} preview events, automatic pagination/reopen verified.`);
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));

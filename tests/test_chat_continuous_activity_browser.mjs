@@ -75,16 +75,15 @@ try {
   assert.equal(await cancelled.getByText("Accepted answer", { exact: true }).count(), 1);
   assert.equal(await cancelled.locator("[data-agent-turn-cancelled]").count(), 1);
   await header.click();
-  assert.deepEqual(reads, [], "expanding a saved preview does not fetch earlier activity");
-  await history.locator("[data-chat-show-earlier-activity]").click();
   const retry = history.getByRole("button", { name:"Retry loading activity" });
   await retry.waitFor();
+  assert.equal(await history.locator("[data-chat-show-earlier-activity]").count(), 0, "expanded activity has no second load control");
   await page.waitForTimeout(120);
   assert.deepEqual(reads, [0, 200], "stalled cursor stops automatic reads");
   assert.equal(await history.locator("[data-agent-context-compaction]").count(), 1);
   await retry.click();
   await history.evaluate(node => node.scrollTop = node.scrollHeight);
-  await page.waitForFunction(() => document.querySelector("#history").innerText.includes("207 tools"));
+  await page.waitForFunction(() => document.querySelector("#history").innerText.includes("Read files 207 times"));
   assert.deepEqual(reads, [0, 200, 200, 400]);
   // Keep the cursor in the transcript. No element focusing, scrolling into
   // view or clicking a continuation is allowed during either reading pass.

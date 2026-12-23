@@ -47,6 +47,7 @@ try{
  assert.equal(await groups.count(),1,'images from different capture receipts share one gallery');
  assert.equal(await page.locator('[data-agent-capture-link]').count(),0,'capture galleries do not render orange link buttons');
  const headerToggle=groups.locator('button[aria-expanded]').first();
+ assert.equal(await headerToggle.locator('svg.lucide-images').count(),1,'viewed images use the gallery icon');
  assert.equal(await headerToggle.getAttribute('aria-expanded'),'true','capture strip starts expanded inline');
  await page.waitForFunction(count=>document.querySelectorAll('[data-agent-capture-image] img').length===count,unique.size);
  if(!process.env.VRCFORGE_CAPTURE_RECEIPT) {

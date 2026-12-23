@@ -1,12 +1,13 @@
 """Read projections of durable chat items and runtime responses for the desktop."""
 from collections import defaultdict, deque
 from datetime import datetime
+import ntpath
 
 from agent_runtime_event_projection import project_provider_failure
 from backend.approval.review import manual_import_card
 from chat_resource_image import public_capture_previews
 from backend.sessions.display_projection import (
-    apply_timeline_span_metadata, history_business_status, pick, project_tool_summary, timeline_preview_indices,
+    apply_timeline_span_metadata, history_business_status, paired_tool_calls, pick, project_tool_summary, timeline_preview_indices,
 )
 from chat_transcript_archive import MODEL_CONTEXT_FIELDS
 
@@ -143,42 +144,36 @@ EVENT_DETAIL_FIELDS = "arguments params paramsSummary input result error stdout 
 
 def project_timeline(response, events, source):
     run = run_owner(response)
-    return display_events(events, [] if response.get("timelineTruncated") else stored_steps(response),
-                          source or run, ledger_owner=run if source and len(run) == 3 else None)
+    truncated = response.get("timelineTruncated") is True
+    steps = [] if truncated and not source else stored_steps(response)
+    return display_events(events, steps, source or run,
+                          ledger_owner=run if source and len(run) == 3 else None,
+                          explicit_event_bindings=truncated and bool(source))
 
 
-def paired_tool_calls(events):
-    pending = defaultdict(deque)
-    calls = {e["id"]: e for e in events if e.get("id") and e.get("kind") in ("tool_call", "command", "file_edit")}
-    links = {e["id"]: (e.get("payload") or {}).get("callEventId") for e in events if e.get("id") and e.get("kind") == "tool_result"}
-    pairs = {key: calls[call] for key, call in links.items() if call in calls}
-    linked = set(links.values())
-    for event in events:
-        action = (event.get("payload") or {}).get("actionId")
-        if not action or not event.get("id"):
-            continue
-        if event["id"] in calls and event["id"] not in linked:
-            pending[action].append(event)
-        elif event.get("kind") == "tool_result" and not links[event["id"]] and pending[action]:
-            pairs[event["id"]] = pending[action].popleft()
-    return pairs
-
-
-def display_events(events, steps, owner, *, ledger_owner=None):
+def display_events(events, steps, owner, *, ledger_owner=None, explicit_event_bindings=False):
     # Pair the two stable event IDs using their occurrence in the original
     # durable turn. A page cursor never participates in invocation identity.
     calls = defaultdict(deque)
     results = defaultdict(deque)
-    pairs = paired_tool_calls(events)
+    pairs = paired_tool_calls(events, explicit_only=explicit_event_bindings)
     projected_calls = {}
     positions = {}
+    file_target_ids = {}
+    step_file_ids = {}
     for index, step in enumerate(steps):
         if not isinstance(step, dict):
             continue
+        result = step.get("result") if isinstance(step.get("result"), dict) else {}
+        arguments = step.get("arguments") if isinstance(step.get("arguments"), dict) else {}
+        path = result.get("path") or arguments.get("path")
+        if isinstance(path, str) and path.strip():
+            normalized_path = ntpath.normcase(ntpath.normpath(path.strip().replace("/", "\\")))
+            step_file_ids[index] = file_target_ids.setdefault(normalized_path, index)
         for key, queue in (("callEventId", calls), ("resultEventId", results)):
             if step.get(key):
                 positions[step[key]] = index
-            elif step.get("actionId") and not step.get("historical"):
+            elif not explicit_event_bindings and step.get("actionId") and not step.get("historical"):
                 queue[step["actionId"]].append(index)
     result = []
     for event in events:
@@ -206,6 +201,8 @@ def display_events(events, steps, owner, *, ledger_owner=None):
             ref = {**target, "eventId": row["id"]}
             if index is not None:
                 ref["stepIndex"] = index
+                if index in step_file_ids:
+                    payload["fileTargetId"] = step_file_ids[index]
                 if is_result and not payload.get("captures") and 0 <= index < len(steps):
                     if captures := public_capture_previews(steps[index].get("result")):
                         payload["captures"] = captures
@@ -314,7 +311,7 @@ def project_response(response, *, source=None, events=None, context=False):
             if "publicMessages" in info["plan"]:
                 info["plan"]["publicMessages"] = [msg for msg in info["plan"]["publicMessages"] if msg.get("id") in visible_ids]
             info["timelineTruncated"] = True
-            if source and not response.get("timelineTruncated"):
+            if source:
                 info["timelineSource"] = dict(source)
             # Timeline events own tool rows. Retain control receipts needed to
             # group questions and answers, without a second long list of calls.

@@ -7,7 +7,7 @@ import type { ConversationItem } from "../../lib/chat-types";
 import { questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { BackgroundGoalCatchUpCard } from "./background-goal-catch-up-card";
 import { ChatPackageProgress } from "./chat-package-progress";
-import { useChildReports } from "../subagents/sub-agent-report";
+import { groupChildContinuations } from "../../lib/subagent-ui";
 import { ConversationCard, MessageDateSeparator } from "./conversation-card";
 import { approvalReceiptStatus, SharedTurnProcessHeader, type SharedTurnProcess } from "./conversation-timeline";
 import { SessionHandoffCard } from "./session-handoff-card";
@@ -172,12 +172,11 @@ export function ChatHistory({
     turnOrigins, isLiveTurn, questionOwnership, pendingQuestionsByOrigin,
     inlineActionQuestionIds, blockingQuestionIds, renderQuestionEntry, approvalsByOrigin, approvalReveal,
   } = view;
-  const childReports = useChildReports(
-    readOnlyHistory ? undefined : resourceImageEndpoint, resourceChatId, runtimeSessionId, subAgentTasks, onOpenSubAgent,
-  );
+  const childThreads = useMemo(() => new Map((subAgentTasks || []).map(task =>
+    [task.id, task.childSessionId || task.id])), [subAgentTasks]);
   const sharedRounds = useMemo(() => new WeakMap<ChatProcessRound, {
     header: SharedTurnProcess; segments: SharedTurnProcess[];
-  }>(), [conversationRenderScope]);
+  }>(), [conversationRenderScope, childThreads]);
   const [answerSpace, setAnswerSpace] = useState<{ key: string; height: number }>();
   const [expandedProcesses, setExpandedProcesses] = useState<Record<string, boolean>>({});
   const packageTurns = new Set<string>();
@@ -270,6 +269,8 @@ export function ChatHistory({
         || shared.header.waitingForApproval !== waitingForApproval || shared.header.managedByContainer !== managedByContainer) {
         const header: SharedTurnProcess = {
           first: true, last: false, live, open, waiting, failures: round.failures, elapsedSeconds: round.elapsedSeconds,
+          childThreads,
+          childGroups: groupChildContinuations(round.members, childThreads, steeringProjection.messagesByTurn),
           waitingForUser, waitingForApproval,
           liveStartedAt: live ? round.liveStartedAt : undefined, managedByContainer,
           onOpenChange: expandProcess.bind(null, round.key),
@@ -360,7 +361,6 @@ export function ChatHistory({
       const historyPage = readOnlyHistory ? undefined : historyTimelinePageFor?.(item);
       // A late receipt can replace the local Stop item and change its history page.
       const stopped = item.type === "agent" && isStoppedRuntimeResponse(item.response);
-      const historyKey = historyPage?.key;
       const questionPreparing = questionRuntime
         && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
       const initialUser = !options?.suppressInitialUser && turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
@@ -391,8 +391,6 @@ export function ChatHistory({
             historyTimelinePage={historyPage}
             processOpen={expandedProcesses[renderKey]}
             onProcessOpenChange={open => expandProcess(renderKey, open)}
-            historyOpen={historyKey ? expandedProcesses[historyKey] : undefined}
-            onHistoryOpenChange={historyKey ? open => expandProcess(historyKey, open) : undefined}
             timelineQuestions={turnId ? steeringProjection.questionMessages.get(turnId) : undefined}
             activeSubAgentEvents={activeSubAgentEvents}
             automaticWait={automaticWait}
@@ -437,7 +435,6 @@ export function ChatHistory({
             saveOperationTool={capturedOperation?.tool}
             onSaveOperationAsSkill={onSaveOperationAsSkill}
           />
-          {!item.forkInherited && turnId && turnOrigins.get(turnId) === item && childReports(turnId)}
           {decision ? <div className="mt-3 truncate rounded-lg bg-muted/30 px-2 py-1 text-xs text-muted-foreground" data-chat-approval-decision={approvalId}>
             {t("approval.requestTitle")} · {t(decision)}
           </div> : null}

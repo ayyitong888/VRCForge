@@ -6,9 +6,10 @@ from collections.abc import Callable
 from typing import Any
 
 from backend.sessions import transcripts
+from backend.sessions.display_projection import paired_tool_calls
 from backend.sessions.runs import AgentRuntimeRunLedger
 from chat_display_projection import (
-    EVENT_DETAIL_FIELDS, detail_step, display_events, paired_tool_calls, pick, project_timeline, public_tool_input,
+    EVENT_DETAIL_FIELDS, detail_step, display_events, pick, project_timeline, public_tool_input,
     response_events, run_owner, stored_steps,
 )
 
@@ -23,6 +24,7 @@ def read_tool_detail(
     runtime_ledger: Callable[[], AgentRuntimeRunLedger],
     live_tool_step: Callable[[], Callable[..., Any] | None],
 ) -> dict[str, Any]:
+    explicit_event_bindings = False
     if request.get("chatId") and request.get("itemId"):
         item = transcripts._archived_display_item(request["chatId"], request["itemId"], request.get("projectPath", ""))
         if item.get("type") == "result":
@@ -30,6 +32,7 @@ def read_tool_detail(
         if item["type"] != "agent":
             raise LookupError("The item does not contain a tool.")
         response = item["response"]
+        explicit_event_bindings = response.get("timelineTruncated") is True
         events = response_events(response, item.get("timeline"))
     elif isinstance(request.get("approvalId"), str) and request["approvalId"]:
         return {"ok": True, "step": runtime_ledger().read_approval_step(request["approvalId"])}
@@ -49,7 +52,8 @@ def read_tool_detail(
     event = next((row for row in events if row.get("id") == event_id), None)
     if event is None:
         raise LookupError("Tool invocation was not found.")
-    projected = display_events(events, stored_steps(response), {"turnId": request.get("turnId", "")})
+    projected = display_events(events, stored_steps(response), {"turnId": request.get("turnId", "")},
+                               explicit_event_bindings=explicit_event_bindings)
     display = next(row for row in projected if row.get("id") == event_id)
     bound = display["payload"].get("detailRef", {}).get("stepIndex")
     if index is not None and index != bound:
@@ -66,7 +70,7 @@ def read_tool_detail(
     step = detail_step(response, bound) if bound is not None else pick(display["payload"], "actionId tool status summary")
     fields = "arguments params paramsSummary input"
     if not pick(step, fields) and not pick(embedded, fields):
-        call = paired_tool_calls(events).get(event_id, {})
+        call = paired_tool_calls(events, explicit_only=explicit_event_bindings).get(event_id, {})
         embedded.update(pick(call.get("payload"), fields))
     for key in pick(embedded, fields):
         embedded[key] = public_tool_input(embedded[key])

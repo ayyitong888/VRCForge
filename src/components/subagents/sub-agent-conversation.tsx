@@ -13,7 +13,7 @@ import { conversationRoundDateSeparators } from "../../lib/message-time";
 import { displaySubAgentStatus, hasIncompleteChildReport, subAgentTaskIssueText } from "../../lib/subagent-ui";
 import { subAgentResultSummaryText } from "../../lib/subagent-merge";
 import { copyableAgentDialogueText, formatPayload } from "../../lib/conversation-utils";
-import { ConversationCard, MessageDateSeparator, StreamingPhaseStatus } from "../chat/conversation-card";
+import { ConversationCard, MessageDateSeparator } from "../chat/conversation-card";
 import type { ChatResourceImageScope } from "../../features/chat/media/load-chat-resource-image";
 import { WorkSegmentRow } from "../chat/conversation-timeline";
 import { Button } from "../ui/button";
@@ -340,17 +340,17 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
               agentPauseSupplement={typedBudgetPause ? pauseDetails : undefined}
               agentProcessSupplement={historicalInspection ? (
                 <div data-subagent-inspection-activity>
-                  <WorkSegmentRow kind="tool" title={t("subagent.inspection.scanActivity")} statusLabel="" statusTone="muted">
+                  <WorkSegmentRow kind="tool" activity="inspect" title={t("subagent.inspection.scanActivity")} statusLabel="" statusTone="muted">
                     <OutfitInspectionEvidence inspection={historicalInspection} />
                   </WorkSegmentRow>
                 </div>
               ) : undefined}
+              streamingStatus={item.type === "streaming" ? {} : undefined}
               compactAgentReply developerOptionsEnabled={developerOptionsEnabled}
               chatResourceImageContext={chatResourceImageContext}
               initialUserContent={<div data-subagent-user-message data-subagent-task-source={input.type === "user" ? "user" : "subagent"}>
                 <ConversationCard item={input} userMessageAuthor={taskSourceLabel(turn, t)} onCopyItem={onCopyItem} />
               </div>} />
-            {item.type === "streaming" ? <StreamingPhaseStatus item={item} nowMs={Date.now()} /> : null}
             {developerOptionsEnabled && (turn.result || turn.events?.length || turn.parentContinuationStatus || turn.error || turn.errorCode || turnReadError)
               ? <TurnTechnicalDetails turn={turn} readError={turnReadError} /> : null}
           </section>

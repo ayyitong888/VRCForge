@@ -1101,6 +1101,123 @@ def test_expanded_history_uses_each_invocations_original_detail_source(chat_stor
         assert detail.json()["step"]["result"] == {"value": value}
 
 
+def test_archived_truncated_timeline_keeps_archive_source_and_public_messages(chat_store):
+    client, path, *_ = chat_store
+    events = [{"id": f"phase-{i}", "kind": "phase", "sequence": i,
+               "payload": {"phase": "running_tool"}} for i in range(40)]
+    messages = []
+    for index, message_id, phase, text in (
+        (1, "opening", "commentary", "Starting the review."),
+        (20, "middle", "commentary", "The first result needs another check."),
+        (39, "final", "final_answer", "Review complete."),
+    ):
+        events[index] = {"id": f"assistant-{message_id}", "kind": "assistant", "sequence": index,
+                         "payload": {"messageId": message_id, "authorRole": "model", "phase": phase}}
+        messages.append({"id": message_id, "text": text, "phase": phase})
+    item = {"id": "archived-turn", "type": "agent", "timeline": events, "response": {
+        "timelineTruncated": True, "sessionId": "session", "clientTurnId": "client", "turnId": "turn",
+        "plan": {"summary": "Review complete", "reply": "Review complete.", "planner": "test",
+                 "shellNeeded": False, "publicMessages": messages}}}
+    write_store(path, [{"id": "chat", "title": "Chat", "items": [item]}])
+
+    loaded_response = client.get("/api/app/chats", params={"chatId": "chat", "owner": "1"})
+    assert loaded_response.status_code == 200, loaded_response.text
+    loaded = loaded_response.json()
+    row = loaded["chats"][0]["items"][0]
+    source = row["response"].get("timelineSource")
+    assert source == {"chatId": "chat", "itemId": "archived-turn", "projectPath": ""}
+    visible = row["timeline"]
+    assert [event["payload"].get("messageId") for event in visible if event["kind"] == "assistant"] == [
+        "opening", "middle", "final",
+    ]
+    assert row["response"]["plan"]["publicMessages"] == messages
+    from chat_display_projection import project_response
+    runtime_projection = project_response(item["response"], events=events)
+    assert runtime_projection["timelineTruncated"] is True
+    assert "timelineSource" not in runtime_projection
+    page = client.get("/api/app/agent/runs/timeline", params={**source, "afterSequence": 0, "limit": 24}).json()
+    assert page["ok"] and page["hasMore"] and page["nextSequence"] == 24
+    assert [event["id"] for event in page["events"]] == [event["id"] for event in events[:24]]
+
+
+def test_archived_truncated_timeline_binds_details_by_stable_event_ids(chat_store):
+    client, path, *_ = chat_store
+    events = []
+    steps = []
+    for index, (call_id, result_id, value) in enumerate((
+        ("call-first", "result-first", "first exact receipt"),
+        ("call-second", "result-second", "second exact receipt"),
+    )):
+        events.extend([
+            {"id": call_id, "kind": "tool_call", "sequence": index * 2,
+             "payload": {"actionId": "reused", "tool": "reader"}},
+            {"id": result_id, "kind": "tool_result", "sequence": index * 2 + 1,
+             "payload": {"actionId": "reused", "tool": "reader", "status": "completed"}},
+        ])
+        steps.append({"kind": "tool", "actionId": "reused", "tool": "reader", "callEventId": call_id,
+                      "resultEventId": result_id, "result": {"value": value}})
+    events.extend({"id": f"later-{index}", "kind": "phase", "sequence": index + len(events),
+                   "payload": {"phase": "running_tool"}} for index in range(30))
+    item = {"id": "bound-turn", "type": "agent", "timeline": events, "response": {
+        "timelineTruncated": True, "steps": steps,
+        "plan": {"summary": "Complete", "reply": "Complete.", "planner": "test", "shellNeeded": False}}}
+    write_store(path, [{"id": "chat", "title": "Chat", "items": [item]}])
+    row = client.get("/api/app/chats", params={"chatId": "chat", "owner": "1"}).json()["chats"][0]["items"][0]
+    source = row["response"]["timelineSource"]
+    full_page = client.get("/api/app/agent/runs/timeline", params={**source, "afterSequence": 0, "limit": 200}).json()
+    results = [event for event in full_page["events"] if event["kind"] == "tool_result"]
+    assert [event["payload"]["detailRef"]["stepIndex"] for event in results] == [0, 1]
+    for event, value in zip(results, ("first exact receipt", "second exact receipt"), strict=True):
+        detail = client.post("/api/app/agent/tool-detail", json=event["payload"]["detailRef"])
+        assert detail.status_code == 200
+        assert detail.json()["step"]["result"] == {"value": value}
+
+    # Without archived step evidence the archive source remains authoritative,
+    # and no coincidental actionId can manufacture a step binding.
+    item["response"]["steps"] = [{"kind": "tool", "actionId": "reused", "tool": "reader",
+                                    "result": {"value": "ambiguous, do not bind"}} for _ in steps]
+    write_store(path, [{"id": "chat", "title": "Chat", "items": [item]}])
+    row = client.get("/api/app/chats", params={"chatId": "chat", "owner": "1"}).json()["chats"][0]["items"][0]
+    page = client.get("/api/app/agent/runs/timeline", params={**row["response"]["timelineSource"], "afterSequence": 0}).json()
+    result = next(event for event in page["events"] if event["kind"] == "tool_result")
+    ref = result["payload"]["detailRef"]
+    assert ref["chatId"] == "chat" and "stepIndex" not in ref
+    ambiguous_detail = client.post("/api/app/agent/tool-detail", json=ref)
+    assert ambiguous_detail.status_code == 404
+
+
+def test_archived_file_target_ids_survive_repeated_paths_and_page_boundaries(chat_store):
+    client, path, *_ = chat_store
+    paths = ["Assets/A/controller.mat", "Assets/A/controller.mat", "Assets/B/controller.mat"]
+    events = []
+    steps = []
+    for index, target in enumerate(paths):
+        call_id, result_id = f"file-call-{index}", f"file-result-{index}"
+        events.append({"id": call_id, "kind": "tool_call", "sequence": index,
+                       "payload": {"actionId": f"file-{index}", "tool": "vrcforge_read_text_file"}})
+        steps.append({"kind": "tool", "actionId": f"file-{index}", "tool": "vrcforge_read_text_file",
+                      "callEventId": call_id, "resultEventId": result_id,
+                      "arguments": {"path": target}, "result": {"path": target, "contents": "fixture"}})
+    events.extend({"id": f"filler-{index}", "kind": "phase", "sequence": index + 3,
+                   "payload": {"phase": "running_tool"}} for index in range(198))
+    for index in range(3):
+        events.append({"id": f"file-result-{index}", "kind": "tool_result", "sequence": 201 + index,
+                       "payload": {"actionId": f"file-{index}", "tool": "vrcforge_read_text_file", "status": "completed"}})
+    item = {"id": "file-target-turn", "type": "agent", "timeline": events, "response": {
+        "timelineTruncated": True, "steps": steps,
+        "plan": {"summary": "Read files", "reply": "Read files.", "planner": "test", "shellNeeded": False}}}
+    write_store(path, [{"id": "chat", "title": "Chat", "items": [item]}])
+    row = client.get("/api/app/chats", params={"chatId": "chat", "owner": "1"}).json()["chats"][0]["items"][0]
+    source = row["response"]["timelineSource"]
+    first = client.get("/api/app/agent/runs/timeline", params={**source, "afterSequence": 0, "limit": 200}).json()
+    second = client.get("/api/app/agent/runs/timeline", params={**source, "afterSequence": first["nextSequence"], "limit": 200}).json()
+    call_ids = [event["payload"]["fileTargetId"] for event in first["events"] if event.get("id", "").startswith("file-call-")]
+    result_ids = [event["payload"]["fileTargetId"] for event in second["events"] if event.get("id", "").startswith("file-result-")]
+    assert call_ids == [0, 0, 2]
+    assert result_ids == call_ids
+    assert all("path" not in event["payload"] for event in (*first["events"], *second["events"]))
+
+
 def test_summary_only_tool_results_keep_their_own_input_and_error(chat_store):
     client, path, *_ = chat_store
     events = []

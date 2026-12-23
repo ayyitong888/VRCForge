@@ -1,5 +1,5 @@
 import { chatModelName } from "../../lib/chat-model-name";
-import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, CircleStop, Clock, Eye, Hand, ListChecks, Pencil, TerminalSquare, Wrench } from "lucide-react";
+import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, CircleStop, Clock, Hand, Images, Pencil } from "lucide-react";
 import { createContext, Fragment, ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../../i18n";
@@ -12,6 +12,7 @@ import {
   isFinalAssistantPresentationEntry,
   isRuntimeAssistantEvent,
   isStepKindAnswer,
+  isSubAgentTimelineTool,
   isToolDirectoryInvocation,
   legacyCancelledPlanPlaceholder,
   materializeRuntimeTimeline,
@@ -33,7 +34,6 @@ import { formatPayload, isCancelledRuntimeResponse, isStoppedRuntimeResponse } f
 import { isAgentShellResult } from "../../lib/runtime-parsing";
 import { automaticTurnWaitStage, isInterruptedRuntimeTurn, type AutomaticWaitStage } from "../../lib/runtime-run-status";
 import { formatLocalMessageTime } from "../../lib/message-time";
-import { displaySubAgentStatus, formatSubAgentRouteLabel, subAgentRoleLabel, subAgentStatusTone } from "../../lib/subagent-ui";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -46,6 +46,7 @@ import { ChatCaptureThumbnail } from "../../features/chat/media/chat-resource-im
 import { ChatImagePreview, type ChatImageSource } from "../../features/chat/media/chat-image-preview";
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { asAgentShellResult, outcomeLabel, LoadedInvocationOutput, ToolInvocationOutput, ToolInput, ToolDiagnostics, ToolFailure, OUTFIT_INSPECTION_TOOL } from "./chat-tool-detail";
+import { activityIcon, activityIcons, summarizeMultipleTools, type ActivityIcon } from "./tool-activity-summary";
 import { isStepKindError, normalizeAgentSteps, stepInvocation, type OrderedAgentStep } from "./agent-timeline-steps";
 
 export const TimelineApprovalRuns = createContext<readonly AgentRuntimeRun[] | undefined>(undefined);
@@ -55,6 +56,8 @@ type TimedDialogueRow = { id: string; timestamp: string; row: ReactNode; already
 
 export type SharedTurnProcess = {
   first: boolean;
+  childThreads?: ReadonlyMap<string, string>;
+  childGroups?: ReadonlyMap<string, ChatTimelineEvent[]>;
   last: boolean;
   live: boolean;
   waiting?: boolean;
@@ -80,8 +83,6 @@ export function buildAgentTimelineRows({
   approvalAction,
   approvalRuns,
   onModifyApproval,
-  planLabel,
-  providerLine,
   awaitingApproval,
   waitingForUser,
   elapsedSeconds,
@@ -115,8 +116,6 @@ export function buildAgentTimelineRows({
   approvalAction?: ApprovalActionState;
   approvalRuns?: readonly AgentRuntimeRun[];
   onModifyApproval?: (approval: AgentApproval, revisionReason?: string, denyReasonCode?: string) => void;
-  planLabel: string;
-  providerLine: string;
   awaitingApproval: boolean;
   waitingForUser?: boolean;
   elapsedSeconds?: number;
@@ -153,10 +152,6 @@ export function buildAgentTimelineRows({
   const publicFinal = publicFinalDialogue(response);
   const pause = normalizeRuntimePauseStatus(response.plan.pauseStatus);
   const truncation = normalizeRuntimeOutputTruncation(response.plan.outputTruncation);
-  if (interrupted) {
-    providerLine = "";
-    planLabel = "";
-  }
   if (cancelled) {
     response = {
       ...response,
@@ -166,8 +161,8 @@ export function buildAgentTimelineRows({
           ? { ...step, status: "interrupted" } : step),
     };
   }
-  const visibleActiveChild = response.timeline?.some(
-    (event) => event.kind === "subagent" && event.id && activeSubAgentEvents?.has(event.id),
+  const visibleChildStatus = response.timeline?.some(
+    event => event.kind === "subagent" && event.id && (wait === "handoff" || activeSubAgentEvents?.has(event.id)),
   );
   const finishTurnState = (rows: ReactNode[]): ReactNode[] => interrupted ? [...rows,
     ...(interruptedPartial && !publicFinal && !response.timeline?.some((event) => event.kind === "assistant" && event.payload?.summary?.trim() === interruptedPartial) ? [
@@ -193,7 +188,7 @@ export function buildAgentTimelineRows({
         {pauseSupplement ?? (pause.canResume ? <> {t("chat.runtimeTerminal.modelTurnBudgetResume")}</> : null)}
       </div>
     </div>,
-  ] : !response.terminalNotice && (waitingForChild ? !visibleActiveChild : backgroundWait) && (!sharedProcess || sharedProcess.last) ? [...rows,
+  ] : !response.terminalNotice && (waitingForChild ? !visibleChildStatus : backgroundWait) && (!sharedProcess || sharedProcess.last) ? [...rows,
     <div key="waiting-for-tool" data-agent-waiting-for-subagent={waitingForChild ? true : undefined} role="status" className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
       <Clock className="h-3.5 w-3.5" aria-hidden="true" />
       <span>{t(wait === "handoff" ? "subagent.parentTakingOver" : waitingForChild ? "subagent.parentWaiting" : "chat.runtimePhase.toolInBackground")}</span>
@@ -211,7 +206,7 @@ export function buildAgentTimelineRows({
     ] : []),
   ];
   const durableTimeline = preparedTimeline ?? materializeRuntimeTimeline(response);
-  const orderedSteps = normalizeAgentSteps(response.steps);
+  const orderedSteps = normalizeAgentSteps(response.steps).filter(({ step }) => !isSubAgentTimelineTool(step.tool));
   const hasDurableExecution = hasDurableExecutionEvents(durableTimeline);
   const legacyTools = new Set(hasDurableExecution ? [] : orderedSteps.filter(({ normalizedKind, step }) =>
     ["vision", "shell", "skill", "write", "result"].includes(normalizedKind)
@@ -235,7 +230,6 @@ export function buildAgentTimelineRows({
       sharedProcess,
       activeSubAgentEvents,
       questionRows,
-      providerLine,
       activeApprovalId: approval?.id,
       approvalRuns,
       renderElapsed: !hideTurnMetadata,
@@ -249,10 +243,9 @@ export function buildAgentTimelineRows({
       onOpenChatById,
       onOpenSubAgent,
       renderQuestionActions,
-      captureText: response.plan.reply,
+      planReply: response.plan.reply,
     },
   );
-  const shouldSurfaceModelIdentity = Boolean(response.plan.plannerFailure?.code);
   const missingFinalAnswer = response.plan.reason === "native_final_answer_missing";
   if (durableRows.length || (sharedProcess && (hasDurableExecution || legacyTools.size))) {
     const rows = [...durableRows];
@@ -267,17 +260,11 @@ export function buildAgentTimelineRows({
         approval,
         approvalAction,
         onModifyApproval,
-        providerLine,
-        planLabel,
         awaitingApproval,
-        elapsedSeconds,
         renderQuestionActions,
         t,
       }));
     }
-    const hasDurableAssistant = durableTimeline.some(
-      (event) => event.kind === "assistant" && !isRuntimeAssistantEvent(event) && Boolean(event.payload?.summary),
-    );
     const hasDurableFinalAssistant = durableTimeline.some(
       (event) => isFinalAssistantTimelineEvent(event) && event.payload?.summary?.trim(),
     );
@@ -285,14 +272,10 @@ export function buildAgentTimelineRows({
     const hasStepAnswer = orderedSteps.some(({ step }) => isStepKindAnswer(step.kind) && step.authorRole !== "runtime");
     if (!hasDurableFinalAssistant && !hasStepAnswer) {
       if (fallbackAnswer) {
-        rows.push(renderPlanReplyRow(fallbackAnswer, planLabel, renderQuestionActions?.(fallbackAnswer)));
+        rows.push(renderPlanReplyRow(fallbackAnswer, renderQuestionActions?.(fallbackAnswer)));
       } else if (missingFinalAnswer && !response.terminalNotice) {
         rows.push(renderMissingFinalAnswerNotice(t));
-      } else if (shouldSurfaceModelIdentity) {
-        rows.push(renderPlanIdentityRow(planLabel, elapsedSeconds, t));
       }
-    } else if (!fallbackAnswer && shouldSurfaceModelIdentity && planLabel && hasDurableAssistant) {
-      rows.push(renderPlanIdentityRow(planLabel, elapsedSeconds, t, "assistant-model"));
     }
     return [...finishStatusRows(rows), supplement];
   }
@@ -307,17 +290,13 @@ export function buildAgentTimelineRows({
       approval,
       approvalAction,
       onModifyApproval,
-      planLabel,
-      providerLine,
       awaitingApproval,
-      elapsedSeconds,
       renderQuestionActions,
       t,
     });
     if (supplement) legacyRows.push(supplement);
     if (!hideTurnMetadata && !sharedProcess) {
       if (Number.isFinite(elapsedSeconds)) legacyRows.unshift(renderTurnElapsed(elapsedSeconds!));
-      if (providerLine) legacyRows.push(renderTurnProvider(providerLine));
     }
     if (missingFinalAnswer && !response.terminalNotice) legacyRows.push(renderMissingFinalAnswerNotice(t));
     return finishRows(legacyRows);
@@ -333,10 +312,7 @@ export function buildAgentTimelineRows({
     approval,
     approvalAction,
     onModifyApproval,
-    providerLine,
-    planLabel,
     awaitingApproval,
-    elapsedSeconds,
     renderQuestionActions,
     t,
   });
@@ -344,18 +320,16 @@ export function buildAgentTimelineRows({
     rows.push(...buildAgentTimelineRowsFromSteps({
       steps: orderedSteps.filter(({ step }) => isStepKindAnswer(step.kind)),
       response, shell, vision, skill, write, approval, approvalAction,
-      onModifyApproval, providerLine, planLabel, awaitingApproval, elapsedSeconds, renderQuestionActions, t,
+      onModifyApproval, awaitingApproval, renderQuestionActions, t,
     }));
   }
   const hasAnswer = orderedSteps.some(({ step }) => isStepKindAnswer(step.kind) && step.authorRole !== "runtime");
   if (!hasAnswer) {
     const fallbackAnswer = publicFinal?.text;
     if (fallbackAnswer) {
-      rows.push(renderPlanReplyRow(fallbackAnswer, planLabel, renderQuestionActions?.(fallbackAnswer)));
+      rows.push(renderPlanReplyRow(fallbackAnswer, renderQuestionActions?.(fallbackAnswer)));
     } else if (missingFinalAnswer && !response.terminalNotice) {
       rows.push(renderMissingFinalAnswerNotice(t));
-    } else if (shouldSurfaceModelIdentity) {
-      rows.push(renderPlanIdentityRow(planLabel, elapsedSeconds, t));
     }
   }
   const fallbackRows = rows.length ? rows : buildLegacyAgentTimelineRows({
@@ -367,17 +341,13 @@ export function buildAgentTimelineRows({
     approval,
     approvalAction,
     onModifyApproval,
-    planLabel,
-    providerLine,
     awaitingApproval,
-    elapsedSeconds,
     renderQuestionActions,
     t,
   });
   if (supplement) fallbackRows.push(supplement);
   if (!hideTurnMetadata && !sharedProcess) {
     if (Number.isFinite(elapsedSeconds)) fallbackRows.unshift(renderTurnElapsed(elapsedSeconds!));
-    if (providerLine) fallbackRows.push(renderTurnProvider(providerLine));
   }
   return finishRows(fallbackRows);
 }
@@ -468,7 +438,7 @@ function CaptureImageActivity({ receipts }: { receipts: CaptureReceipt[] }) {
         aria-expanded={expanded}
         onClick={() => setExpanded(value => !value)}
       >
-        <Eye className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <Images data-activity-icon="image" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>{t("chat.viewedImages", { count: flatImages.length })}</span>
         {expanded ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
       </button>
@@ -504,7 +474,6 @@ export function buildDurableTimelineRows(
     sharedProcess?: SharedTurnProcess;
     activeSubAgentEvents?: ReadonlyMap<string, string>;
     questionRows?: TimedDialogueRow[];
-    providerLine?: string;
     activeApprovalId?: string;
     approvalRuns?: readonly AgentRuntimeRun[];
     cancelled?: boolean;
@@ -515,7 +484,7 @@ export function buildDurableTimelineRows(
     renderInterleavedUserMessage?: (message: InterleavedUserMessage) => ReactNode;
     onOpenChatById?: (chatId: string) => void;
     onOpenSubAgent?: (taskId: string) => void;
-    captureText?: string;
+    planReply?: string;
     renderQuestionActions?: (reply: string) => ReactNode;
   } = {},
 ): ReactNode[] {
@@ -531,7 +500,7 @@ export function buildDurableTimelineRows(
   }));
   const interleavedMessages = [...steeringRows, ...questionRows]
     .sort((left, right) => parseTimelineTime(left.timestamp) - parseTimelineTime(right.timestamp));
-  if (!presentation.entries.length && options.processSupplement == null && !options.legacyTools?.size) {
+  if (!presentation.entries.length && options.historyOpen === undefined && options.processSupplement == null && !options.legacyTools?.size) {
     const dialogueRows: ReactNode[] = interleavedMessages.map(({ id, row }) => <Fragment key={id}>{row}</Fragment>);
     if (!options.sharedProcess && Number.isFinite(options.processTitleElapsed)) {
       dialogueRows.unshift(renderTurnElapsed(options.processTitleElapsed!));
@@ -539,7 +508,7 @@ export function buildDurableTimelineRows(
     return dialogueRows;
   }
   const invocationResults = pairRuntimeInvocationResults(presentation.entries, steps);
-  const publicText = [options.captureText || "", ...events.filter(event => event.kind === "assistant" && !isRuntimeAssistantEvent(event))
+  const publicText = [options.planReply || "", ...events.filter(event => event.kind === "assistant" && !isRuntimeAssistantEvent(event))
     .map(event => event.payload.summary || "")].join("\n");
   const seenCaptureUris = new Set<string>();
   const captureEventsById = new Map<string, ChatTimelineEvent>();
@@ -574,7 +543,7 @@ export function buildDurableTimelineRows(
   const rows: ReactNode[] = [];
   const forceOpen = Boolean(options.live || options.waiting);
   const open = options.sharedProcess?.open ?? (forceOpen || Boolean(options.processOpen));
-  let hasProcessActivity = Boolean(options.legacyTools?.size);
+  let hasProcessActivity = Boolean(options.legacyTools?.size || options.historyOpen !== undefined);
   let nextInterleavedMessage = 0;
   let queuedCaptures: Array<{ key: string; timestamp: string; receipt: CaptureReceipt }> = [];
   const flushQueuedCaptures = (upToTimestamp?: string) => {
@@ -614,16 +583,19 @@ export function buildDurableTimelineRows(
     const issue = invocations.find(item => !item.recoveredBy && stepStatusTone(item.status) === "danger")
       || invocations.find(item => !item.recoveredBy && (options.live || !inFlightStatus(item.status)) && outcomeLabel(item));
     const failures = invocations.filter(item => !item.recoveredBy && ["failed", "error"].includes(item.status));
-    const statusLabel = issue && failures.includes(issue) ? historicalFailureLabel(failures)
-      : issue ? outcomeLabel(issue) : invocations.some(item => item.recoveredBy) ? i18n.t("agent.timeline.recovered") : "";
+    const skipped = invocations.filter(item => !item.recoveredBy && item.status === "not_executed").length;
+    const statusLabel = [historicalFailureLabel(failures), skipped && calls.length > 1
+      ? i18n.t("agent.timeline.notExecutedCount", { count: skipped }) : ""].filter(Boolean).join(" · ")
+      || (issue ? outcomeLabel(issue) : invocations.some(item => item.recoveredBy) ? i18n.t("agent.timeline.recovered") : "");
     const groupSummary = summarizeToolGroup(calls, i18n.t, Boolean(options.live));
     rows.push(
       <div key={`tools-${calls[0].invocation.id}`} data-agent-tool-call-group data-agent-process-content data-chat-reading-id={"group:" + calls[0].invocation.id}>
         <WorkSegmentRow
           kind="tool"
+          activity={issue?.commandTitle ? "command" : groupSummary.icon}
           title={issue?.commandTitle || groupSummary.title}
-          summaryMeta={groupSummary.summaryMeta}
-          hasMoreResults={calls.some(({ invocation }) => invocation.pagination?.hasMore)}
+          summaryMeta={issue?.commandTitle && calls.length > 1 ? i18n.t("agent.timeline.callTools", { count: calls.length }) : undefined}
+          hasMoreResults={(options.live || calls.length === 1) && calls.some(({ invocation }) => invocation.pagination?.hasMore)}
           statusLabel={statusLabel}
           showStatus={Boolean(statusLabel)}
           statusTone={issue ? stepStatusTone(issue.status) === "danger" ? "danger" : "warn" : "muted"}
@@ -652,49 +624,47 @@ export function buildDurableTimelineRows(
   const includeAssistant = options.includeAssistant !== false;
   const turnElapsed = options.processTitleElapsed ?? elapsedSeconds ?? presentation.elapsedSeconds;
   const finalAssistant = [...presentation.entries].reverse().find(isFinalAssistantPresentationEntry);
-  const dispatchDetails: ReactNode[] = [];
-  const groupedStarts = new Set<string>();
+  const children = presentation.entries.some(entry => entry.type === "subagent");
+  const grouped = new Set<string>();
+  const childGroup = (event: ChatTimelineEvent) =>
+    options.sharedProcess?.childGroups?.get(subAgentTimelineTaskId(event) || "") ?? [event];
   for (let index = 0; index < presentation.entries.length; index++) {
     const entry = presentation.entries[index];
     appendMessagesBefore(entry.startedAt);
     flushQueuedCaptures(entry.startedAt);
     if (entry.type === "subagent") {
-      if (groupedStarts.has(entry.id)) continue;
+      if (grouped.has(entry.id)) continue;
+      const group = [...childGroup(entry.event)];
+      if (!group.length) continue;
       flushToolCalls(entry.startedAt);
       flushQueuedCaptures(entry.startedAt);
-      const start = entry.event;
-      if (start.payload.status === "started" && start.payload.dispatchBatchId && subAgentTimelineTaskId(start) && options.onOpenSubAgent) {
-        const starts = [start];
-        const nextUser = interleavedMessages[nextInterleavedMessage];
-        for (let nextIndex = index + 1; nextIndex < presentation.entries.length; nextIndex++) {
-          const next = presentation.entries[nextIndex];
-          // A receipt can arrive between parallel starts. Keep its own place in the process.
-          if (next.type === "subagent_dispatch" && stepStatusTone(next.invocation.status) === "ok") continue;
-          if (next.type !== "subagent" || next.event.payload.status !== "started" || !subAgentTimelineTaskId(next.event)
-            || next.event.payload.dispatchBatchId !== start.payload.dispatchBatchId
-            || next.event.turnId !== start.turnId || next.event.clientTurnId !== start.clientTurnId || next.event.sessionId !== start.sessionId
-            || (nextUser && parseTimelineTime(nextUser.timestamp) <= parseTimelineTime(next.startedAt))) break;
-          starts.push(next.event);
-        }
-        if (starts.length > 1) {
-          rows.push(<SubAgentStartRow key={entry.id} events={starts} onOpen={options.onOpenSubAgent} />);
-          for (const member of starts) groupedStarts.add(member.id);
-          continue;
-        }
+      const nextUser = interleavedMessages[nextInterleavedMessage];
+      for (let j = index + 1; j < presentation.entries.length; j++) {
+        const next = presentation.entries[j];
+        if (next.type === "subagent_dispatch" && stepStatusTone(next.invocation.status) === "ok") continue;
+        if (next.type !== "subagent" || next.event.payload.dispatchBatchId !== entry.event.payload.dispatchBatchId
+          || next.event.turnId !== entry.event.turnId || next.event.clientTurnId !== entry.event.clientTurnId
+          || next.event.sessionId !== entry.event.sessionId
+          || (nextUser && parseTimelineTime(nextUser.timestamp) <= parseTimelineTime(next.startedAt))) break;
+        group.push(...childGroup(next.event));
+        grouped.add(next.id);
       }
-      rows.push(<SubAgentTimelineRow key={entry.id} event={entry.event} activeStatus={options.activeSubAgentEvents?.get(entry.event.id)} onOpenSubAgent={options.onOpenSubAgent} />);
+      rows.push(<SubAgentStartRow key={entry.id} events={group} active={options.activeSubAgentEvents}
+        threads={options.sharedProcess?.childThreads} onOpen={options.onOpenSubAgent} />);
       continue;
     }
     if (entry.type === "subagent_dispatch") {
       flushToolCalls(entry.startedAt);
       flushQueuedCaptures(entry.startedAt);
-      hasProcessActivity ||= stepStatusTone(entry.invocation.status) !== "danger";
-      processInvocations.push(entry.invocation);
-      const receipt = <SubAgentReceipt key={entry.id} invocation={entry.invocation} detail={invocationResults.get(entry.id)} live={options.live} />;
-      if (stepStatusTone(entry.invocation.status) === "ok" && presentation.entries.some(item => item.type === "subagent")) {
-        dispatchDetails.push(receipt);
-      } else if (open || stepStatusTone(entry.invocation.status) === "danger") {
-        rows.push(receipt);
+      const { label, status } = entry.invocation;
+      const failed = stepStatusTone(status) === "danger" || status === "not_executed";
+      const wait = label === "vrcforge_wait_for_subagent";
+      const resume = label === "vrcforge_resume_subagent";
+      if (!wait && (failed || (!children && !resume))) {
+        const text = failed ? (resume ? "chat.childResumeFailed" : "chat.childStartFailed") : "chat.childDelegate";
+        rows.push(<div key={entry.id} className="flex items-center gap-1.5 px-1 text-chat-detail text-muted-foreground">
+          <Bot className="size-3.5" aria-hidden />{i18n.t(text)}
+        </div>);
       }
       continue;
     }
@@ -713,10 +683,18 @@ export function buildDurableTimelineRows(
       flushToolCalls(entry.startedAt);
       flushQueuedCaptures(entry.startedAt);
       if (!includeAssistant) continue;
-      if (entry.phase === "final_answer" || entry.id === finalAssistant?.id) {
-        if (entry.id === finalAssistant?.id && options.processSupplement != null && options.historyOpen) {
-          rows.push(<Fragment key="agent-process-supplement">{options.processSupplement}</Fragment>);
-        }
+      // Back-to-back final messages can be two revisions of one answer. Keep
+      // the earlier one in the process, never across a question or user message.
+      const next = presentation.entries[index + 1];
+      const user = interleavedMessages[nextInterleavedMessage];
+      const earlier = entry.phase === "final_answer" && next?.type === "assistant" && next.phase === "final_answer"
+        && next.id === finalAssistant?.id && next.text === options.planReply
+        && (!user || parseTimelineTime(user.timestamp) > parseTimelineTime(next.startedAt));
+      if (earlier) {
+        hasProcessActivity = true;
+        if (!open) continue;
+      }
+      if (!earlier && (entry.phase === "final_answer" || entry.id === finalAssistant?.id)) {
         rows.push(renderFinalAssistantRow(entry, options.renderQuestionActions?.(entry.text)));
       } else {
         rows.push(
@@ -756,15 +734,10 @@ export function buildDurableTimelineRows(
     rows.push(<Fragment key={message.id}>{message.row}</Fragment>);
     nextInterleavedMessage += 1;
   }
-  if (open && dispatchDetails.length) rows.push(<details key="dispatch" className="px-1 text-xs text-muted-foreground">
-    <summary className="cursor-pointer">{i18n.t("agent.timeline.details")}</summary>{dispatchDetails}
-  </details>);
   if (options.processSupplement != null) {
-    if (!options.historyOpen) {
-      rows.unshift(<Fragment key="agent-process-supplement">{options.processSupplement}</Fragment>);
-    } else if (!finalAssistant) {
-      rows.push(<Fragment key="agent-process-supplement">{options.processSupplement}</Fragment>);
-    }
+    const marker = <Fragment key="agent-process-supplement">{options.processSupplement}</Fragment>;
+    if (options.historyOpen) rows.push(marker);
+    else rows.unshift(marker);
   }
   const captureRows = open || !hasProcessActivity ? buildCaptureImageRows(steps, publicText, events, seenCaptureUris) : [];
   hasProcessActivity ||= captureRows.length > 0;
@@ -779,92 +752,16 @@ export function buildDurableTimelineRows(
         controlledOpen={open} onOpenChange={options.onProcessOpenChange} forceOpen={forceOpen} />
     ) : renderTurnElapsed(turnElapsed));
   }
-  if (options.providerLine && finalAssistant) {
-    rows.push(<div key="agent-turn-provider" className="mt-2 px-1 text-2xs leading-relaxed text-muted-foreground">{options.providerLine}</div>);
-  }
   if (open) rows.push(...captureRows);
   return rows;
-}
-
-function SubAgentTimelineRow({ event, activeStatus, onOpenSubAgent }: {
-  event: ChatTimelineEvent;
-  activeStatus?: string;
-  onOpenSubAgent?: (taskId: string) => void;
-}) {
-  const taskId = subAgentTimelineTaskId(event);
-  const status = event.payload.status || event.payload.subagentStatus || "";
-  const displayStatus = activeStatus ?? status;
-  const label = event.payload.label || i18n.t("agent.subagentTask");
-  const role = event.payload.subagentRole || event.payload.tool || "";
-  const roleLabel = role ? subAgentRoleLabel(role) : "";
-  const routeLabel = formatSubAgentRouteLabel(
-    event.payload.subagentProvider,
-    event.payload.subagentModel,
-    event.payload.subagentThinkingLevel,
-  );
-  const tone = subAgentStatusTone(displayStatus);
-  const toneClass = tone === "ok"
-    ? "text-success"
-    : tone === "warn"
-      ? "text-warning"
-      : tone === "danger"
-        ? "text-destructive"
-        : "text-muted-foreground";
-  const content = <>
-    <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-    {roleLabel ? (
-      <Badge tone="muted" className="h-5 shrink-0 px-1.5 text-2xs font-normal" data-subagent-role={role}>
-        {roleLabel}
-      </Badge>
-    ) : null}
-    <span className="min-w-0 truncate text-chat-detail text-foreground/90">{label}</span>
-    <span className={cn("shrink-0 text-xs font-medium", toneClass)}>{displaySubAgentStatus(displayStatus)}</span>
-    {["failed", "paused", "completed"].includes(status) && event.payload.summary && (
-      <span className="max-w-full truncate text-xs" data-app-tooltip={event.payload.summary}>{event.payload.summary.split("\n", 1)[0]}</span>
-    )}
-    {routeLabel ? (
-      <span className="min-w-0 truncate text-2xs text-muted-foreground" data-subagent-assigned-model>
-        {routeLabel}
-      </span>
-    ) : null}
-  </>;
-  return <div data-subagent-activity={taskId || event.id} data-subagent-status={status}>
-    {taskId && onOpenSubAgent ? (
-      <button type="button" onClick={() => onOpenSubAgent(taskId)}
-        className="flex min-h-7 w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 text-left text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        {content}
-      </button>
-    ) : <div className="flex min-h-7 w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-1 px-1 text-muted-foreground">{content}</div>}
-  </div>;
 }
 
 function inFlightStatus(status: string): boolean {
   return ["waiting", "pending", "running", "started", "prepared", "retrying"].includes(status);
 }
 
-function SubAgentReceipt({ invocation, detail, live }: { invocation: TimelineInvocation; detail: unknown; live?: boolean }) {
-  const { t } = useTranslation();
-  const status = invocation.status.toLowerCase();
-  const resume = invocation.label === "vrcforge_resume_subagent";
-  const wait = invocation.label === "vrcforge_wait_for_subagent";
-  const failed = ["failed", "error", "denied", "rejected", "partial", "unknown", "rollback_failed"].includes(status);
-  const inFlight = inFlightStatus(status);
-  const cannotResume = resume && invocation.summary === "this sub-agent role does not support history resume.";
-  const title = wait ? t("chat.childWait") : failed ? t(resume ? "chat.childResumeFailed" : "chat.childStartFailed")
-    : t(resume ? "chat.childResume" : "chat.childDelegate");
-  const statusLabel = failed || status === "not_executed" ? outcomeLabel(invocation)
-    : inFlight ? (live ? t("chat.runtimeTerminal.operationAwaitingResult") : "")
-    : stepStatusTone(status) === "ok" ? "" : invocation.status;
-  return <RunRow readingId={invocation.id} icon="subagent" title={title} statusTone={inFlight && !live ? "muted" : stepStatusTone(status)} statusLabel={statusLabel} detailCard>
-    {failed && !wait && <p>{t(cannotResume ? "chat.childCannotResume" : "chat.childDispatchHelp")}</p>}
-    {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} />
-      : <ToolInvocationOutput invocation={invocation} detail={detail}
-          failureBody={invocation.summary && !cannotResume ? <p>{invocation.summary}</p> : null} />}
-  </RunRow>;
-}
-
 function renderFinalAssistantRow(entry: Extract<TimelinePresentationEntry, { type: "assistant" }>, questionActions?: ReactNode): ReactNode {
-  return questionActions ? renderPlanReplyRow(entry.text, "", questionActions, entry.id) : (
+  return questionActions ? renderPlanReplyRow(entry.text, questionActions, entry.id) : (
     <div key={entry.id} data-chat-reading-id={entry.id} className="space-y-1 px-1 pt-0.5 text-chat-body text-foreground" data-chat-quote-content data-vrcforge-final-reply>
       <ChatMarkdown text={entry.text} />
     </div>
@@ -917,7 +814,7 @@ function renderDirectTimelineInvocation(
   },
 ): ReactNode {
   if (invocation.attempts) {
-    return <RunRow key={invocation.id} readingId={invocation.id} icon="plan" title={i18n.t("agent.timeline.modelRetry")}
+    return <RunRow key={invocation.id} readingId={invocation.id} icon="retry" title={i18n.t("agent.timeline.modelRetry")}
       statusTone={invocation.status === "recovered" ? "ok" : invocation.status === "failed" ? "danger" : "warn"}
       statusLabel={invocation.status === "recovered" ? i18n.t("agent.timeline.recovered")
         : invocation.status === "failed" ? i18n.t("agent.timeline.retryFailed")
@@ -951,11 +848,11 @@ function renderDirectTimelineInvocation(
     <RunRow
       key={invocation.id}
       readingId={invocation.id}
-      icon={workBatchIcon(invocation.kind)}
+      icon={activityIcon(invocation)}
       title={[invocationOperationTitle(invocation, i18n.t, false, Boolean(live)), invocation.targetLabel || invocationTarget(detail)].filter(Boolean).join(" · ")}
       statusTone={invocation.recoveredBy ? "ok" : danger ? "danger" : halted ? "muted" : inFlight ? (live ? "warn" : "muted") : status === "awaiting_approval" ? "warn" : "ok"}
       statusLabel={shownStatus || invocation.status}
-      showCompactStatus={Boolean(shownStatus)}
+      showStatus={Boolean(shownStatus)}
       pagination={invocation.pagination}
       detailCard
     >
@@ -990,11 +887,10 @@ function TimelineApprovalReceipt({invocation, detail, pendingApproval, activeApp
   return (
     <RunRow
       readingId={invocation.id}
-      icon={workBatchIcon(invocation.kind)}
+      icon="approval"
       title={presentation.title}
       statusTone={decision === "skillStatus.failed" ? "danger" : statusKey === "approval.receiptApplied" ? "ok" : pending ? "warn" : "muted"}
       statusLabel={i18n.t(statusKey)}
-      showCompactStatus
       detailCard
     >
       <div className="space-y-1 px-2 py-1.5" data-agent-approval-receipt={pendingApproval.id}>
@@ -1018,23 +914,15 @@ function summarizeToolGroup(
   calls: Array<{ invocation: TimelineInvocation; detail: unknown }>,
   t: typeof i18n.t,
   live: boolean,
-): { title: string; summaryMeta?: string } {
-  const verbs = [...new Set(calls.map(({ invocation }) => invocationOperationTitle(invocation, t, true, live)))];
-  const genericVerb = t("agent.callTool");
+): { title: string; icon: ActivityIcon } {
   if (calls.length === 1) {
+    const verb = invocationOperationTitle(calls[0].invocation, t, true, live);
     const label = calls[0].invocation.label;
     const hideTarget = isToolDirectoryInvocation(label) || label === "vrcforge_tool_registry";
     const target = hideTarget ? "" : calls[0].invocation.targetLabel || invocationTarget(calls[0].detail);
-    return { title: target ? `${verbs[0]} · ${target}` : verbs[0] };
+    return { icon: activityIcon(calls[0].invocation), title: target ? `${verb} · ${target}` : verb };
   }
-  const specificVerbs = verbs.filter((verb) => verb !== genericVerb);
-  if (!specificVerbs.length) {
-    return { title: t("agent.timeline.callTools", { count: calls.length }) };
-  }
-  return {
-    title: specificVerbs.slice(0, 2).join(" · "),
-    summaryMeta: t("agent.timeline.callTools", { count: calls.length }),
-  };
+  return summarizeMultipleTools(calls);
 }
 
 function invocationOperationTitle(invocation: TimelineInvocation, t: typeof i18n.t, compact = false, live = true): string {
@@ -1109,37 +997,6 @@ export function SharedTurnProcessHeader({ process }: { process: SharedTurnProces
     forceOpen={process.live || process.waiting || process.waitingForUser || process.waitingForApproval} />;
 }
 
-export function SharedTurnContinuationAnchor({ segmentIndex }: { segmentIndex: number }) {
-  const { t } = useTranslation();
-  return (
-    <div
-      className="flex items-center gap-1.5 px-1 text-2xs text-muted-foreground"
-      data-chat-process-segment-anchor={segmentIndex}
-    >
-      <span className="h-1.5 w-1.5 rounded-full bg-border" aria-hidden="true" />
-      <span>{t("chat.processContinued", { defaultValue: "Continued" })}</span>
-    </div>
-  );
-}
-
-function renderTurnProvider(providerLine: string): ReactNode {
-  return (
-    <div
-      key="agent-turn-metadata"
-      data-agent-turn-metadata
-      className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/60 px-1 pt-2 text-2xs leading-relaxed text-muted-foreground"
-    >
-      <span className="text-muted-foreground">{providerLine}</span>
-    </div>
-  );
-}
-
-function workBatchIcon(kind: TimelineBatchKind): "shell" | "skill" | "plan" {
-  if (kind === "command") return "shell";
-  if (kind === "tool" || kind === "file_edit" || kind === "subagent") return "skill";
-  return "plan";
-}
-
 function buildAgentTimelineRowsFromSteps({
   steps,
   response,
@@ -1150,10 +1007,7 @@ function buildAgentTimelineRowsFromSteps({
   approval,
   approvalAction,
   onModifyApproval,
-  providerLine,
-  planLabel,
   awaitingApproval,
-  elapsedSeconds,
   renderQuestionActions,
   t,
 }: {
@@ -1166,10 +1020,7 @@ function buildAgentTimelineRowsFromSteps({
   approval?: AgentApproval | null;
   approvalAction?: ApprovalActionState;
   onModifyApproval?: (approval: AgentApproval, revisionReason?: string, denyReasonCode?: string) => void;
-  providerLine: string;
-  planLabel: string;
   awaitingApproval: boolean;
-  elapsedSeconds?: number;
   renderQuestionActions?: (reply: string) => ReactNode;
   t: typeof i18n.t;
 }): ReactNode[] {
@@ -1190,16 +1041,11 @@ function buildAgentTimelineRowsFromSteps({
     if (normalizedKind === "assistant") {
       const answer = step.authorRole !== "runtime" && step.summary;
       if (answer) {
-        rows.push(renderPlanReplyRow(answer, planLabel, renderQuestionActions?.(answer), rowKey));
+        rows.push(renderPlanReplyRow(answer, renderQuestionActions?.(answer), rowKey));
       }
       continue;
     }
-    if (normalizedKind === "plan") continue;
-    if (normalizedKind === "reasoning") {
-      rows.push(
-      );
-      continue;
-    }
+    if (normalizedKind === "plan" || normalizedKind === "reasoning") continue;
     if (normalizedKind === "vision") {
       const detailedVision = visionStepCount === 1 ? vision : undefined;
       const stepVisionStatus = step.status || detailedVision?.status || "vision";
@@ -1244,7 +1090,7 @@ function buildAgentTimelineRowsFromSteps({
       rows.push(
         <RunRow
           key={rowKey}
-          icon="shell"
+          icon="command" showStatus={false}
           title={step.tool || detailedShell?.classification?.command || "shell"}
           statusTone={stepShellResult ? (stepShellResult.ok ? "ok" : "danger") : stepStatusTone(stepShellStatus)}
           statusLabel={stepShellResult
@@ -1286,7 +1132,7 @@ function buildAgentTimelineRowsFromSteps({
       const stepSkillStatus = step.status || skill?.status || "skill";
       const stepResult = step.result !== undefined ? step.result : detailedSkill?.result;
       rows.push(
-        <RunRow key={rowKey} icon="skill" title={stepSkillTool} statusTone={detailedSkill ? skillTone(detailedSkill) : stepStatusTone(stepSkillStatus)} statusLabel={displaySkillStatus(stepSkillStatus)}>
+        <RunRow key={rowKey} icon={activityIcon({ label: stepSkillTool, kind: "tool" })} showStatus={false} title={stepSkillTool} statusTone={detailedSkill ? skillTone(detailedSkill) : stepStatusTone(stepSkillStatus)} statusLabel={displaySkillStatus(stepSkillStatus)}>
           <DataLine label={t("skills.tool")} value={stepSkillTool} mono />
           <ToolInput value={step.arguments ?? step.input ?? step.params ?? step.paramsSummary ?? detailedSkill?.paramsSummary} />
           {detailedSkill?.category ? <DataLine label={t("skills.category")} value={detailedSkill.category} /> : null}
@@ -1303,7 +1149,7 @@ function buildAgentTimelineRowsFromSteps({
       const status = step.status || write?.status || "pending";
       const stepResult = step.result !== undefined ? step.result : detailedWrite?.result;
       rows.push(
-        <RunRow key={rowKey} icon="plan" title={stepWriteTool} statusTone={stepStatusTone(status)} statusLabel={status}>
+        <RunRow key={rowKey} icon={activityIcon({ label: stepWriteTool, kind: "file_edit" })} title={stepWriteTool} statusTone={stepStatusTone(status)} statusLabel={status}>
           <DataLine label="Tool" value={stepWriteTool} mono />
           {detailedWrite?.approvalId ? <DataLine label="Approval" value={detailedWrite.approvalId} mono /> : null}
           {detailedWrite?.paramsSummary ? <PayloadDataLine label={t("skills.data")} value={detailedWrite.paramsSummary} /> : null}
@@ -1336,7 +1182,7 @@ function buildAgentTimelineRowsFromSteps({
       rows.push(
         <RunRow
           key={rowKey}
-          icon="shell"
+          icon="command" showStatus={false}
           title={typeof result === "string" ? "result" : "result"}
           statusTone={
             (result as AgentShellResult)?.ok === false
@@ -1357,7 +1203,7 @@ function buildAgentTimelineRowsFromSteps({
     }
     if (normalizedKind === "shellError" && shell?.error) {
       rows.push(
-        <RunRow key={rowKey} icon="shell" title={t("shell.executionError")} statusTone="danger" statusLabel={t("skillStatus.failed")}>
+        <RunRow key={rowKey} icon="command" showStatus={false} title={t("shell.executionError")} statusTone="danger" statusLabel={t("skillStatus.failed")}>
           <ToolFailure kind="shell" diagnostic={shell.error} />
         </RunRow>,
       );
@@ -1365,7 +1211,7 @@ function buildAgentTimelineRowsFromSteps({
     }
     if (step.summary) {
       rows.push(
-        <RunRow key={rowKey} icon="plan" title={step.kind || "step"} statusTone="muted" statusLabel={step.status || "step"}>
+        <RunRow key={rowKey} icon="progress" title={step.kind || "step"} statusTone="muted" statusLabel={step.status || "step"}>
           <DataLine label={t("agent.stepSummary")} value={step.summary} />
         </RunRow>,
       );
@@ -1373,7 +1219,7 @@ function buildAgentTimelineRowsFromSteps({
   }
   if (shell?.error && !steps.some(({ step }) => isStepKindError(step.kind))) {
     rows.push(
-      <RunRow key="shell-error-fallback" icon="shell" title={t("shell.executionError")} statusTone="danger" statusLabel={t("skillStatus.failed")}>
+      <RunRow key="shell-error-fallback" icon="command" showStatus={false} title={t("shell.executionError")} statusTone="danger" statusLabel={t("skillStatus.failed")}>
         <ToolFailure kind="shell" diagnostic={shell.error} />
       </RunRow>,
     );
@@ -1390,10 +1236,7 @@ function buildLegacyAgentTimelineRows({
   approval,
   approvalAction,
   onModifyApproval,
-  planLabel,
-  providerLine,
   awaitingApproval,
-  elapsedSeconds,
   renderQuestionActions,
   t,
 }: {
@@ -1405,21 +1248,14 @@ function buildLegacyAgentTimelineRows({
   approval?: AgentApproval | null;
   approvalAction?: ApprovalActionState;
   onModifyApproval?: (approval: AgentApproval, revisionReason?: string, denyReasonCode?: string) => void;
-  planLabel: string;
-  providerLine: string;
   awaitingApproval: boolean;
-  elapsedSeconds?: number;
   renderQuestionActions?: (reply: string) => ReactNode;
   t: typeof i18n.t;
 }): ReactNode[] {
   const rows: ReactNode[] = [];
   const shellExecutionResult = shell && isAgentShellResult(shell.result) ? shell.result : undefined;
   const planReply = publicFinalDialogue(response)?.text;
-  const shouldSurfaceModelIdentity = Boolean(response.plan.plannerFailure?.code);
-  if (planReply) rows.push(renderPlanReplyRow(planReply, planLabel, renderQuestionActions?.(planReply), "reply"));
-  if (!planReply && shouldSurfaceModelIdentity && planLabel) {
-    rows.push(renderPlanIdentityRow(planLabel, elapsedSeconds, t, "reply-model"));
-  }
+  if (planReply) rows.push(renderPlanReplyRow(planReply, renderQuestionActions?.(planReply), "reply"));
   if (vision) {
     rows.push(
       <RunRow
@@ -1458,7 +1294,7 @@ function buildLegacyAgentTimelineRows({
     rows.push(
       <RunRow
         key="shell"
-        icon="shell"
+        icon="command" showStatus={false}
         title={shell.classification.command}
         statusTone={shellExecutionResult ? (shellExecutionResult.ok ? "ok" : "danger") : awaitingApproval ? "warn" : riskTone(shell.classification.risk)}
         statusLabel={
@@ -1497,7 +1333,8 @@ function buildLegacyAgentTimelineRows({
     rows.push(
       <RunRow
         key="skill"
-        icon="skill"
+        icon={activityIcon({ label: skill.tool || "", kind: "tool" })}
+        showStatus={false}
         title={skill.tool || t("skills.skillCall")}
         statusTone={skillTone(skill)}
         statusLabel={displaySkillStatus(skill.status)}
@@ -1526,7 +1363,7 @@ function buildLegacyAgentTimelineRows({
   }
   if (shell?.error) {
     rows.push(
-      <RunRow key="shell-error" icon="shell" title={t("shell.executionError")} statusTone="danger" statusLabel={t("skillStatus.failed")}>
+      <RunRow key="shell-error" icon="command" showStatus={false} title={t("shell.executionError")} statusTone="danger" statusLabel={t("skillStatus.failed")}>
         <ToolFailure kind="shell" diagnostic={shell.error} />
       </RunRow>,
     );
@@ -1535,7 +1372,7 @@ function buildLegacyAgentTimelineRows({
     rows.push(
       <RunRow
         key="write"
-        icon="plan"
+        icon={activityIcon({ label: write.tool || "", kind: "file_edit" })}
         title={write.tool || t("skills.skillCall")}
         statusTone={stepStatusTone(write.status || "pending")}
         statusLabel={write.status || "write"}
@@ -1553,7 +1390,6 @@ function buildLegacyAgentTimelineRows({
 
 function renderPlanReplyRow(
   answer: string,
-  planLabel: string,
   questionActions?: ReactNode,
   key = "plan-reply",
 ) {
@@ -1561,7 +1397,6 @@ function renderPlanReplyRow(
     <div key={key} data-chat-reading-id={key} className="px-1 pt-0.5 text-chat-body text-foreground" data-vrcforge-final-reply>
       <div data-chat-quote-content><ChatMarkdown text={answer} /></div>
       {questionActions}
-      {planLabel ? <div className="mt-2 text-2xs leading-relaxed text-muted-foreground">{planLabel}</div> : null}
     </div>
   );
 }
@@ -1579,22 +1414,6 @@ function renderMissingFinalAnswerNotice(t: typeof i18n.t) {
   );
 }
 
-function renderPlanIdentityRow(
-  planLabel: string,
-  elapsedSeconds: number | undefined,
-  t: typeof i18n.t,
-  key = "plan-model-identity",
-) {
-  if (!planLabel) {
-    return null;
-  }
-  return (
-    <div key={key} className="px-1 text-2xs text-muted-foreground">
-      <span>{planLabel}</span>
-    </div>
-  );
-}
-
 export function RunRow({
   readingId,
   icon,
@@ -1604,23 +1423,22 @@ export function RunRow({
   children,
   timelineOrder,
   detailCard = false,
-  showCompactStatus = false,
+  showStatus = true,
   pagination,
 }: {
   readingId?: string;
-  icon: "shell" | "skill" | "plan" | "vision" | "subagent";
+  icon: ActivityIcon;
   title: string;
   statusTone: "ok" | "warn" | "danger" | "muted";
   statusLabel: string;
   children: ReactNode;
   timelineOrder?: number;
   detailCard?: boolean;
-  showCompactStatus?: boolean;
+  showStatus?: boolean;
   pagination?: RuntimeToolPagination;
 }) {
   const [open, setOpen] = useState(false);
-  const Icon = icon === "shell" ? TerminalSquare : icon === "skill" ? Wrench : icon === "vision" ? Eye : icon === "subagent" ? Bot : ListChecks;
-  const compactExecution = icon === "shell" || icon === "skill";
+  const Icon = activityIcons[icon];
   return (
     <div data-chat-reading-id={readingId} className="min-w-0 text-muted-foreground" style={timelineOrder !== undefined ? { order: timelineOrder } : undefined}>
       <button
@@ -1630,10 +1448,10 @@ export function RunRow({
         onClick={() => setOpen((value) => !value)}
         className="group/run flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:text-foreground focus-visible:text-foreground"
       >
-        <Icon className="h-3.5 w-3.5 shrink-0" />
+        <Icon data-activity-icon={icon} className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span className="min-w-0 truncate text-chat-detail" data-app-tooltip={title}>{title}</span>
         {pagination ? <ToolPageStatus pagination={pagination} /> : null}
-        {!compactExecution || showCompactStatus ? <span className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-warning" : statusTone === "ok" ? "text-success" : "text-muted-foreground")}>
+        {showStatus ? <span className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-warning" : statusTone === "ok" ? "text-success" : "text-muted-foreground")}>
           {statusLabel}
         </span> : null}
         <span className={cn("ml-auto shrink-0 transition-opacity group-hover/run:opacity-100 group-focus-visible/run:opacity-100", open ? "opacity-100" : "opacity-0")}>
@@ -1672,6 +1490,7 @@ function ToolPageStatus({ pagination }: { pagination: RuntimeToolPagination }) {
 
 export function WorkSegmentRow({
   kind,
+  activity,
   title,
   summaryMeta,
   hasMoreResults,
@@ -1687,6 +1506,7 @@ export function WorkSegmentRow({
   collapsedContent,
 }: {
   kind: TimelineBatchKind;
+  activity?: ActivityIcon;
   title: string;
   summaryMeta?: string;
   hasMoreResults?: boolean;
@@ -1701,6 +1521,7 @@ export function WorkSegmentRow({
   children?: ReactNode | (() => ReactNode);
   collapsedContent?: ReactNode;
 }) {
+  const Icon = activityIcons[activity ?? "tool"];
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = forceOpen || (controlledOpen ?? userOpen ?? openByDefault);
   return (
@@ -1724,20 +1545,20 @@ export function WorkSegmentRow({
       >
         {processHeader ? (
           <>
-            <span data-chat-turn-elapsed className="inline-flex min-w-0 items-center gap-1.5 text-chat-detail tabular-nums">
-              <span className="truncate" data-agent-turn-process-title>{title}</span>
+            <span data-chat-turn-elapsed data-agent-turn-process-title className="inline-flex min-w-0 items-center gap-1.5 text-chat-detail tabular-nums">
+              <span className="truncate">{title}</span>
               {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
             </span>
             {showStatus ? <span data-agent-operation-summary-status className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-warning" : "text-muted-foreground")}>{statusLabel}</span> : null}
           </>
         ) : (
           <>
-            {kind === "command" ? <TerminalSquare className="h-3.5 w-3.5 shrink-0" /> : kind === "tool" || kind === "file_edit" ? <Wrench className="h-3.5 w-3.5 shrink-0" /> : <ListChecks className="h-3.5 w-3.5 shrink-0" />}
+            <Icon data-activity-icon={activity} aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             <span className="min-w-0 truncate text-chat-detail" data-agent-tool-group-title>{title}</span>
             {summaryMeta ? <span className="shrink-0 text-xs text-muted-foreground">{summaryMeta}</span> : null}
             {hasMoreResults ? <span data-agent-tool-group-pagination className="shrink-0 text-xs text-muted-foreground">{i18n.t("agent.timeline.toolPageHasMore")}</span> : null}
             {showStatus ? <span data-agent-operation-summary-status className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-warning" : "text-muted-foreground")}>{statusLabel}</span> : null}
-            <span className="shrink-0">
+            <span className={cn("shrink-0 transition-opacity", !open && "[@media(hover:hover)]:opacity-0 group-hover/work-segment:opacity-100 group-focus-visible/work-segment:opacity-100")}>
               {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             </span>
           </>

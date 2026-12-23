@@ -1,7 +1,9 @@
 import i18n from "../i18n";
 import { subAgentReportedModel } from "./subagent-state";
 import type { SubAgentRole, SubAgentTask } from "./api/sub-agents";
-import { subAgentLifecycleItems } from "./chat-timeline-presentation";
+import { isSubAgentTimelineTool, subAgentLifecycleItems, subAgentTimelineTaskId } from "./chat-timeline-presentation";
+import type { ChatProcessRound } from "./chat-process-rounds";
+import type { ChatTimelineEvent } from "./chat-types";
 import { chatModelName } from "./chat-model-name";
 import { legacyHttpStatus } from "./chat-terminal-issues";
 
@@ -73,14 +75,53 @@ export function projectSubAgentRegistry(tasks: SubAgentTask[], fallbackLabel: st
     if (!task.parentClientTurnId && !task.parentTurnId) return [];
     const lifecycle = subAgentLifecycleItems(task, fallbackLabel);
     const latest = lifecycle.at(-1);
-    if (latest) {
-      const issue = subAgentTaskIssueText(task);
-      if (issue) latest.event.payload.summary = issue;
-    }
     if (latest && isActiveSubAgentStatus(task.status)) activeEvents.set(latest.id, task.status);
     return lifecycle;
   });
   return { items, activeEvents };
+}
+
+// The parent can receive a separate turn for each child receipt. Only join
+// uninterrupted dispatches. A new message or action keeps its own place.
+export function groupChildContinuations(
+  members: ChatProcessRound["members"], threads: ReadonlyMap<string, string>,
+  steering: ReadonlyMap<ChatProcessRound["members"][number], readonly unknown[]>,
+) {
+  const groups = new Map<string, ChatTimelineEvent[]>();
+  const childActivity = (event: ChatTimelineEvent) =>
+    event.kind === "subagent" || event.kind === "phase" || event.kind === "planner"
+    || (isSubAgentTimelineTool(event.payload.tool) && !["failed", "error", "not_executed"].includes(event.payload.status || ""));
+  let previous: ChatTimelineEvent[] | undefined;
+  for (const item of members) {
+    const events = item.timeline || [];
+    const children = new Map<string, ChatTimelineEvent>();
+    for (const event of events) {
+      const task = subAgentTimelineTaskId(event);
+      if (task && event.sequence >= (children.get(task)?.sequence ?? 0)) children.set(task, event);
+    }
+    if (children.size !== 1 || item.type !== "agent" || item.response.timelineTruncated || steering.get(item)?.length) {
+      previous = undefined;
+      continue;
+    }
+    const [[task, child]] = children;
+    const onlyChild = item.response.continuationSource === "sub_agent_finished" && events.every(childActivity);
+    if (previous && onlyChild) {
+      const thread = threads.get(task) || task;
+      const index = previous.findIndex(event => {
+        const id = subAgentTimelineTaskId(event)!;
+        return (threads.get(id) || id) === thread;
+      });
+      if (index === -1) previous.push(child);
+      else previous[index] = child;
+      groups.set(task, []);
+    } else {
+      previous = [child];
+      groups.set(task, previous);
+    }
+    const start = events.findIndex(event => event.kind === "subagent");
+    if (!events.slice(start).every(childActivity)) previous = undefined;
+  }
+  return groups;
 }
 
 export function displaySubAgentStatus(status: string): string {

@@ -30,6 +30,13 @@ const directoryFile=directoryRoot+String.fromCharCode(92)+'Material-'.repeat(30)
 const item={id:'history',type:'agent',response:{clientTurnId:'history-turn',plan:{nextStep:'done',reply:'The follow-up inspection completed.'},timeline,
 steps:[{actionId:'a',kind:'tool',result:{path:directoryRoot,totalCount:28,hasMore:true,truncated:true,
   entries:[{name:'Body material',path:directoryFile,type:'file'}]}}]}};
+const revised={...item,id:'revised',response:{...item.response,timeline:[
+  ...timeline.slice(0,-1),e('draft',4,'assistant',{phase:'final_answer',summary:'Earlier inspection result.'}),timeline.at(-1),
+]}};
+const mixedReceipts={...item,id:'mixed-receipts',response:{...item.response,steps:[],timeline:[
+  ...['not_executed','done','not_executed'].map((status,i)=>e('receipt-'+i,i,'tool_result',{tool:'vrcforge_set_property',actionId:'edit-'+i,status})),
+  timeline.at(-1),
+]}};
 const toolListItem=(count)=>({
   id:'tool-list-'+count,type:'agent',response:{clientTurnId:'tool-list-turn-'+count,plan:{nextStep:'done',reply:'Inspection finished.'},
   timeline:Array.from({length:count},(_,i)=>[
@@ -38,6 +45,19 @@ const toolListItem=(count)=>({
   ]).flat(),
   steps:Array.from({length:count},(_,i)=>({kind:'tool',actionId:'list-'+i,result:{path:'file-'+i+'.txt',content:'Exact receipt '+i}})),
 }});
+const mixedToolItem={id:'mixed-tools',type:'agent',response:{clientTurnId:'mixed-tools-turn',plan:{nextStep:'done',reply:'Completed.'},timeline:['vrcforge_read_text_file','vrcforge_read_text_file','vrcforge_read_text_file','vrcforge_execute_shell','vrcforge_execute_shell','vrcforge_list_internal_tool_blocks','vrcforge_progress_update'].flatMap((tool,i)=>[e('mixed-call-'+i,i*2,'tool_call',{actionId:'mixed-'+i,tool,status:'started'}),e('mixed-result-'+i,i*2+1,'tool_result',{actionId:'mixed-'+i,tool,status:'ok'})])}};
+const edits={...item,id:'mixed-edits',response:{...item.response,steps:[],timeline:[
+  'execute_shell','read_text_file','edit_file','edit_file','edit_file','search_text','find_files','execute_shell',
+].map((tool,i)=>e('action-'+i,i,'tool_result',{tool:'vrcforge_'+tool, actionId:'op-'+i, status:'ok',
+  fileTargetId:[undefined,1,2,2,3][i],targetLabel:'same-name'}))}};
+const commands={...item,id:'just-commands',response:{...item.response,steps:[],timeline:edits.response.timeline.filter(e=>e.payload.tool==='vrcforge_execute_shell')}};
+const moreActivities={...item,id:'more-activities',response:{...item.response,steps:[],timeline:[
+  ['web_search','web_fetch'],['read_local_image','read_local_image'],['capture_scene_view'],['get_property'],
+  ['list_directory'],['progress_update'],['ask_user'],['read_tool_result'],['list_internal_tool_blocks'],
+].flatMap((tools,i)=>[
+  ...tools.map((tool,j)=>e('task-'+i+'-'+j,3*i+j,'tool_result',{tool:'vrcforge_'+tool,actionId:'a-'+i+'-'+j,status:'ok'})),
+  e('comment-'+i,3*i+2,'assistant',{phase:'commentary',summary:'Step '+i}),
+])}};
 const durationItem=(id,seconds)=>({id,type:'agent',response:{clientTurnId:id+'-turn',plan:{nextStep:'done',reply:'duration fixture'},timeline:durationTimeline(seconds)}});
 const pending={id:'pending',type:'streaming',clientTurnId:'pending-turn',text:'',timeline:[e('p',0,'tool_call',{actionId:'p',tool:'vrcforge_write_file',status:'prepared'})]};
 const recovered={id:'recovered',type:'streaming',clientTurnId:'recovered-turn',text:'',timeline:[e('r1',0,'tool_call',{actionId:'r1',tool:'unity_bind_execution_target',status:'started'}),e('r1r',1,'tool_result',{actionId:'r1',tool:'unity_bind_execution_target',status:'ok'}),e('r2',2,'tool_call',{actionId:'r2',tool:'unity_get_gameobject',status:'started'}),e('r2r',190,'tool_result',{actionId:'r2',tool:'unity_get_gameobject',status:'ok'})]};
@@ -141,7 +161,12 @@ truncationRoot.id='truncated-output';
 document.getElementById('root').after(truncationRoot);
 const ready=initializeI18n();
 void ready.then(()=>createRoot(truncationRoot).render(<TruncatedTurn/>));
-void ready.then(()=>createRoot(document.getElementById('root')).render(<><section id="paginated"><PaginatedTurn/></section><section id="unknown-page-count"><ConversationCard item={{id:'unknown-page-count',type:'streaming',clientTurnId:'unknown-page-turn',text:'',timeline:[unknownPage]}}/></section><section id="transition"><RunningToTerminal/></section><section id="active-agent"><ConversationCard item={recoveredAgent} runtimeActive={true}/></section><section id="settled-stale"><ConversationCard item={settledStaleItem}/></section><HistoryFeedRegression/><section id="history"><ConversationCard item={item} developerOptionsEnabled/></section><section id="pending"><ConversationCard item={pending}/></section><section id="steps-only"><ConversationCard item={legacySteps}/></section><section id="interrupted"><ConversationCard item={interrupted}/></section><section id="question-interrupted"><ConversationCard item={questionInterrupted}/></section><section id="turn-failed"><ConversationCard item={{id:"failed",type:"agent",response:{plan:{nextStep:"failed",plannerFailure:{code:"turn_failed"},businessStatus:{code:"turn_failed",message:"The runtime turn failed before it could finish."}}}}}/></section><section id="planner-step"><ConversationCard item={withPlannerStep}/></section>{[skipped,typed,legacy,normal,longReply].map((answer,index)=><section key={index} id={'review-'+index}><ConversationCard item={answer}/></section>)}<section id="recovered"><ConversationCard item={recovered}/></section><section id="duration-59m59s"><ConversationCard item={durationItem('duration-59m59s',3599)}/></section><section id="duration-1h"><ConversationCard item={durationItem('duration-1h',3600)}/></section><section id="duration-1h10m45s"><ConversationCard item={durationItem('duration-1h10m45s',4245)}/></section>{[5,6].map(count=><section key={count} id={'tool-list-'+count}><ConversationCard item={toolListItem(count)}/></section>)}</>));
+void ready.then(()=>createRoot(document.getElementById('root')).render(<><section id="paginated"><PaginatedTurn/></section><section id="unknown-page-count"><ConversationCard item={{id:'unknown-page-count',type:'streaming',clientTurnId:'unknown-page-turn',text:'',timeline:[unknownPage]}}/></section><section id="transition"><RunningToTerminal/></section><section id="active-agent"><ConversationCard item={recoveredAgent} runtimeActive={true}/></section><section id="settled-stale"><ConversationCard item={settledStaleItem}/></section><HistoryFeedRegression/><section id="history"><ConversationCard item={item} developerOptionsEnabled/></section><section id="pending"><ConversationCard item={pending}/></section><section id="steps-only"><ConversationCard item={legacySteps}/></section><section id="interrupted"><ConversationCard item={interrupted}/></section><section id="question-interrupted"><ConversationCard item={questionInterrupted}/></section><section id="turn-failed"><ConversationCard item={{id:"failed",type:"agent",response:{plan:{nextStep:"failed",plannerFailure:{code:"turn_failed"},businessStatus:{code:"turn_failed",message:"The runtime turn failed before it could finish."}}}}}/></section><section id="planner-step"><ConversationCard item={withPlannerStep}/></section>{[skipped,typed,legacy,normal,longReply].map((answer,index)=><section key={index} id={'review-'+index}><ConversationCard item={answer}/></section>)}<section id="recovered"><ConversationCard item={recovered}/></section><section id="revised"><ConversationCard item={revised}/></section>
+<section id="mixed-receipts"><ConversationCard item={mixedReceipts}/></section>
+<section id="edits"><ConversationCard item={edits}/></section>
+<section id="commands"><ConversationCard item={commands}/></section>
+<section id="activities"><ConversationCard item={moreActivities}/></section>
+<section id="mixed-tools"><ConversationCard item={mixedToolItem}/></section><section id="duration-59m59s"><ConversationCard item={durationItem('duration-59m59s',3599)}/></section><section id="duration-1h"><ConversationCard item={durationItem('duration-1h',3600)}/></section><section id="duration-1h10m45s"><ConversationCard item={durationItem('duration-1h10m45s',4245)}/></section>{[5,6].map(count=><section key={count} id={'tool-list-'+count}><ConversationCard item={toolListItem(count)}/></section>)}</>));
 ` }, bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic", plugins: baseline ? [{name:'frozen-timeline-baseline',setup(plugin){plugin.onLoad({filter:/conversation-timeline\.tsx$/},()=>({loader:'tsx',contents:execFileSync('git',['show',baseline+':src/components/chat/conversation-timeline.tsx'],{encoding:'utf8'})}));}}] : [] });
 const server = createServer((_, response) => { response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end(`<style>${css}</style><div id="root" style="width:720px"></div><script>${result.outputFiles[0].text.replaceAll("</script", "<\\/script")}</script>`); });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -270,6 +295,15 @@ try {
     assert.notEqual(hovered.text,resting.text,'hover emphasizes the row text');
     assert.equal(hovered.background,resting.background,'hover adds no background fill');
   };
+  const revised = page.locator('#revised');
+  assert.equal(await revised.locator('[data-vrcforge-final-reply]').innerText(), 'The follow-up inspection completed.');
+  assert.doesNotMatch(await revised.innerText(), /Earlier inspection result/);
+  await expandSettledTools(revised);
+  assert.equal(await revised.getByText('Earlier inspection result.', {exact:true}).count(), 1);
+  assert.equal(await revised.locator('[data-vrcforge-final-reply]').count(), 1);
+  const receipts = page.locator('#mixed-receipts');
+  await expandSettledTools(receipts);
+  assert.match(await receipts.locator('[data-agent-tool-call-group] [data-agent-operation-summary-status]').innerText(), /2 not executed/i);
   await expandSettledTools(history);
   const group=history.locator('[data-agent-tool-call-group]');
   const title=await group.locator('[data-agent-tool-group-title]').innerText();
@@ -325,8 +359,35 @@ try {
       assert.ok(await list.evaluate(element=>element.clientHeight)>height,'opening detail grows the activity in the transcript');
     }
   }
+  const mixed=page.locator('#mixed-tools');
+  await expandSettledTools(mixed);
+  const mixedTitle=await mixed.locator('[data-agent-tool-group-title]').first().innerText();
+  assert.match(mixedTitle,/Read files 3 times, ran 2 commands/i,'unknown file identities count reads, not distinct files');
+  const edits = page.locator('#edits');
+  await expandSettledTools(edits);
+  const editGroup = edits.locator('[data-agent-tool-call-group]');
+  assert.equal(await editGroup.locator('[data-agent-tool-group-title]').innerText(), 'Edited 2 files, read a file, searched files 2 times, ran 2 commands');
+  assert.equal(await editGroup.locator('button svg').first().getAttribute('data-activity-icon'), 'edit');
+  await editGroup.locator('button').first().click();
+  const entries = editGroup.locator('button.group\\/run');
+  assert.equal(await entries.count(), 8, 'a repeated file target still has all receipts');
+  assert.match(await entries.first().innerText(), /Ran a command/, 'expanded operations preserve execution order');
+  assert.deepEqual(await entries.evaluateAll(rows=>rows.map(row=>row.querySelector('svg').dataset.activityIcon)),
+    ['command','read','edit','edit','edit','search','search','command'], 'each receipt uses the icon of its own action');
+  const activities = page.locator('#activities');
+  await expandSettledTools(activities);
+  const headers = activities.locator('[data-agent-tool-call-group] button');
+  assert.deepEqual(await headers.evaluateAll(rows=>rows.map(row=>row.querySelector('svg').dataset.activityIcon)),
+    ['web','image','capture','inspect','list','progress','question','history','tools']);
+  await headers.first().click();
+  assert.equal(await activities.locator('svg.lucide-globe').count(),3,'web summary, search and fetch all use the globe');
+  const commands = page.locator('#commands');
+  await expandSettledTools(commands);
+  assert.equal(await commands.locator('[data-agent-tool-call-group] button svg').first().getAttribute('data-activity-icon'), 'command');
+  assert.equal(await commands.locator('[data-agent-tool-group-title]').innerText(), 'Ran 2 commands');
+  assert.doesNotMatch(mixedTitle,/Called 7 tools|available tools|progress update/i,'internal discovery and progress calls do not inflate business-action summary');
   assert.deepEqual(errors,[]);
-  // Regression checks: single-line tool batch + separate subagent + settled stale normalization + hasNewerHistory gating + initialUser dedupe + explicit showEarlierActivity.
+  // Regression checks: single-line tool batch + separate subagent + settled stale normalization + hasNewerHistory gating + initialUser dedupe + automatic history loading.
   const staleSection = page.locator('#settled-stale');
   await expandSettledTools(staleSection);
   const staleToolGroups = staleSection.locator('[data-agent-tool-call-group]');
@@ -341,8 +402,8 @@ try {
   const histReg = page.locator('#history-regression');
   assert.equal(await histReg.locator('[data-turn-initial-user]').count(), 1, 'shared clientTurnId renders initialUser only once');
   assert.equal(await histReg.locator('[data-chat-awaiting-user]').count(), 0, 'hasNewerHistory=true prevents historical question_pending from becoming awaiting-user');
-  assert.equal(await histReg.getAttribute('data-backfill-calls'), '0', 'truncated historical timeline fires zero backfill calls until clicked');
-  await histReg.locator('[data-chat-show-earlier-activity]').click();
-  assert.equal(await histReg.getAttribute('data-backfill-calls'), '1', 'clicking Show earlier activity triggers history backfill');
+  await histReg.locator('button[data-activity-toggle]:has([data-chat-turn-elapsed])').last().click();
+  await page.waitForFunction(() => document.querySelector('#history-regression')?.getAttribute('data-backfill-calls') === '1');
+  assert.equal(await histReg.locator('[data-chat-show-earlier-activity]').count(), 0, 'opening activity loads earlier timeline without a second control');
   console.log('work summary, historical failure, original detail and prepared stage browser passed');
 } finally { await browser?.close(); await new Promise(resolve=>server.close(resolve)); }

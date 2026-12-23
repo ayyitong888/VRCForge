@@ -2,7 +2,7 @@ import { useEffect, useMemo } from "react";
 import { fetchAgentRunTimeline } from "../lib/api/agent-runtime";
 import type { ChatThread, ChatTimelineEvent, ConversationItem } from "../lib/chat-types";
 import { isActiveRuntimeRunStatus } from "../lib/runtime-run-status";
-import { isFinalAssistantTimelineEvent, materializeRuntimeTimeline, sortAndDedupeTimelineEvents } from "../lib/chat-timeline-presentation";
+import { materializeRuntimeTimeline, sortAndDedupeTimelineEvents } from "../lib/chat-timeline-presentation";
 import { normalizeAgentRuntimeTimelineEvent } from "../lib/chat-streaming";
 
 type TimelineBackfill = {
@@ -132,7 +132,7 @@ function createTimelinePage(
       const preview = item.timeline || materializeRuntimeTimeline(item.response);
       const pageIds = new Set(page.events.map(event => event.id));
       const visible = preview.filter(event => event.kind === "subagent" || pageIds.has(event.id)
-        || isFinalAssistantTimelineEvent(event) || event.payload.correctionForActionId
+        || event.kind === "assistant" || event.payload.correctionForActionId
         || ["unknown", "partial", "rollback_failed", "blocked"].includes(event.payload.status || ""));
       const timeline = sortAndDedupeTimelineEvents([...visible, ...page.events]);
       const { timeline: _legacy, ...response } = item.response;

@@ -129,6 +129,8 @@ try {
   assert.match(await output.innerText(), /Failed/);
   await rows.nth(1).click();
   await rows.nth(2).click();
+  await page.getByRole("button", {name:"Retry"}).waitFor();
+  assert.match(await output.innerText(), /notice-2/, "a missing detailed receipt cannot hide the public summary");
   await page.getByRole("button", {name:"Retry"}).click();
   await output.getByText("specific-error", {exact:true}).waitFor();
   assert.match(await output.innerText(), /HTTP 503 Service unavailable\. Retry after 20 seconds\./);
@@ -144,27 +146,19 @@ try {
     };
   });
   await page.locator("#children").click();
-  assert.equal(await rows.count(), 6);
-  assert.equal(await page.locator("details button.group\\/run").count(), 3, "only successful dispatch receipts are folded");
-  await page.locator("details > summary").click();
   const group = page.locator("[data-subagent-start-group]");
-  assert.equal(await page.locator("[data-subagent-activity]").count(), 2);
-  await group.getByText("two",{exact:true}).click();
+  assert.equal(await group.locator("[data-subagent-activity]").count(), 2);
+  assert.equal(await group.locator("[data-subagent-member]").count(), 0);
+  assert.equal(await rows.count(), 0, "dispatch, resume and wait receipts stay out of the main feed");
+  assert.equal(await page.locator("details").count(), 0);
+  assert.match(await page.locator("body").innerText(), /Couldn.t resume|Couldn.t continue|Failed to resume|childResumeFailed/i);
+  await group.locator("button[aria-expanded=false]").click();
+  assert.equal(await group.locator("[data-subagent-member]").count(), 2);
+  await group.locator('[data-subagent-member="two"] button').click();
   assert.equal(await page.evaluate(() => window.opened), "two");
-  assert.deepEqual(await page.evaluate(() => window.reads), []);
-  const receiptOrder = [2,3,4,0,1,5];
-  for (const [i, title] of [/Delegate/, /Resume/, /Wait.*Waiting/, /Resume.*Not executed/, /Wait.*Failed/, /^Wait for sub-agent$/].entries()) {
-    const row = rows.nth(receiptOrder.indexOf(i));
-    assert.match(await row.textContent(), title);
-    await row.click();
-    await output.getByText("output-child-"+i,{exact:false}).waitFor();
-    const visible = await page.locator("body").innerText();
-    assert.ok(visible.includes("input-child-"+i));
-    assert.doesNotMatch(visible, /private-sentinel/);
-    assert.doesNotMatch(visible, /Couldn’t|Check the task in/);
-    await row.click();
-  }
-  assert.deepEqual(await page.evaluate(() => window.reads), ["child-0","child-1","child-2","child-3","child-4","child-5"]);
+  await group.locator("button[aria-expanded=true]").click();
+  assert.equal(await group.locator("[data-subagent-member]").count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.reads), [], "opening the group does not fetch internal tool receipts");
   console.log(`PASS two repeated action IDs, close/reopen, switch and late responses. 2 MiB detail display ${elapsed.toFixed(1)} ms after delivery, ${retained} retained parsed steps after GC.`);
 } finally {
   await browser.close();

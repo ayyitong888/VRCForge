@@ -90,20 +90,19 @@ try {
   await page.goto("http://fixture.test/");
   await page.evaluate(data => { window.fixture = data; }, { chat, tasks, pages, actualWait, recovered });
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
-  await page.waitForFunction(() => document.querySelector("main [data-subagent-report]") && window.fixture.tasks.every(t =>
+  await page.waitForFunction(() => window.fixture.tasks.every(t =>
     document.querySelector('[data-subagent-conversation-turn="' + t.id + '"] [data-vrcforge-final-reply]')),
   undefined, { timeout: 5000 });
-  const report = page.locator("main [data-subagent-report]");
-  const toggle = report.locator("button[aria-expanded]");
-  assert.equal(await report.locator("[data-chat-quote-content]").count(), 0, "a long child report starts as a summary");
-  await report.locator("button:not([aria-expanded])").click({ timeout: 3000 });
+  const group = page.locator("main [data-subagent-start-group]").first();
+  assert.equal(await page.locator("main [data-subagent-report]").count(), 0);
+  await group.locator("button[aria-expanded=false]").click({ timeout: 3000 });
+  await page.locator('main [data-subagent-member="' + waiting.id + '"] button').click({ timeout: 3000 });
   assert.equal(await page.evaluate(() => window.selectedTask), waiting.id);
-  await toggle.click({ timeout: 3000 });
-  await report.locator("[data-chat-quote-content]").first().waitFor();
+  assert.doesNotMatch(await group.innerText(), /Partial result|second action remains unverified/);
   const snapshot = () => page.evaluate(() => {
     const texts = selector => [...document.querySelectorAll(selector)].map(node => node.textContent.trim());
     return {
-      parent: texts("main [data-subagent-report] [data-chat-quote-content]"),
+      parent: texts("main [data-subagent-report], main [data-subagent-start-group] [data-chat-quote-content]"),
       turns: window.fixture.tasks.map(t => ({
         expected: texts('[data-reference="' + t.id + '"] > div'),
         actual: texts('[data-subagent-conversation-turn="' + t.id + '"] [data-vrcforge-final-reply]'),
@@ -115,9 +114,9 @@ try {
   const { parent, turns } = await snapshot();
   console.log({ parentParts: parent.length, childParts: turns.map(t => t.actual.length), reads: reads.length });
   assert.deepEqual(errors, []);
-  assert.deepEqual(parent, turns[tasks.indexOf(waiting)].expected, "show only the blocked report with every part in order");
+  assert.deepEqual(parent, [], "the parent does not repeat the child transcript");
   for (const turn of turns) assert.deepEqual(turn.actual, turn.expected, "each child keeps its own full report outside the process fold");
-  assert.equal(reads.filter(([id, after]) => id === actualWait.id && !after).length, 1, "refreshing the same task must not restart the read");
+  assert.equal(reads.filter(([id]) => id === actualWait.id).length, 0, "a parent never preloads waiting child transcripts");
   await page.evaluate(() => window.refreshList());
   const elapsed = (section, session) => page.locator('[data-vrcforge-subagent-section="' + section + '"] '
     + '[data-vrcforge-subagent-thread-row="' + session + '"] .tabular-nums');
@@ -128,11 +127,9 @@ try {
   await page.waitForFunction(value => document.querySelector('[data-vrcforge-subagent-section="active"] .tabular-nums')?.innerText !== value,
     live, { timeout: 4000 });
   assert.equal(await stopped.innerText(), atStop, "a historical failure uses its recorded end time");
-  assert.deepEqual((await snapshot()).parent, parent, "recovering a blocked worker retains the full parent report once");
-  assert.equal(reads.filter(([id, after]) => id === waiting.id && !after).length, 2,
-    "the child panel and parent read once each, unrelated task changes never reload the report");
-  await toggle.click();
-  assert.equal(await report.locator("[data-chat-quote-content]").count(), 0);
+  assert.deepEqual((await snapshot()).parent, [], "recovering a blocked worker keeps the report in its own conversation");
+  assert.equal(reads.filter(([id, after]) => id === waiting.id && !after).length, 1,
+    "only the child panel fetches the report");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

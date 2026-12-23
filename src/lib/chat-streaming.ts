@@ -83,6 +83,7 @@ export function timelineCallFields(payload: ChatTimelineEvent["payload"]) {
     ...(callEventId ? { callEventId } : {}),
     ...(correctionForActionId ? { correctionForActionId } : {}),
     ...(targetLabel ? { targetLabel } : {}),
+    ...(Number.isInteger(payload.fileTargetId) ? { fileTargetId: payload.fileTargetId } : {}),
   };
 }
 

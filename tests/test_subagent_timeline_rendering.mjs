@@ -13,6 +13,7 @@ const compiled = await build({
     import { initReactI18next } from "react-i18next";
     import { ConversationCard } from "./src/components/chat/conversation-card";
     import { buildTimelinePresentation, mergeConversationTimelineItems } from "./src/lib/chat-timeline-presentation";
+    export { groupChildContinuations } from "./src/lib/subagent-ui";
     import { projectSubAgentRegistry } from "./src/lib/subagent-ui";
     import { SubAgentPanel } from "./src/components/subagents/sub-agent-panel";
     i18n.use(initReactI18next).init({lng:"en",resources:{en:{translation:{}}},interpolation:{escapeValue:false}});
@@ -93,10 +94,24 @@ const missingPackage = module.exports.renderRegistry([{
   role: "outfit_package_inspection", errorCode: "sub_agent_task_failed",
   error: "RuntimeError: outfit_package_inspection requires params.packagePath.",
 }]);
-assert.match(missingPackage, /subagent.errors.missingInput/);
+assert.match(missingPackage, /subagent.statusFailed/);
+assert.doesNotMatch(missingPackage, /missingInput|packagePath/);
 const result=module.exports.run();
 const activity = result.activity;
 const [firstStart, secondStart, firstTerminal] = activity;
+const threads = new Map([["task-a","child"],["task-b","child"]]);
+const segment = (...timeline) => ({ type: "agent", timeline, response: { continuationSource: "sub_agent_finished" } });
+const a = segment(firstStart, firstTerminal);
+const b = segment(secondStart);
+const groupedContinuations = module.exports.groupChildContinuations([a,b], threads, new Map());
+assert.deepEqual(groupedContinuations.get("task-a"), [secondStart], "a resumed thread shows its latest attempt");
+assert.deepEqual(groupedContinuations.get("task-b"), []);
+const narrator = {kind:"assistant",payload:{phase:"commentary",summary:"New instruction."}};
+const phase = {kind:"phase",payload:{phase:"waiting_for_model"}};
+const afterSpeech = module.exports.groupChildContinuations([segment(firstStart,narrator,phase),b], threads,new Map());
+assert.deepEqual(afterSpeech.get("task-b"), [secondStart], "a phase marker cannot hide a preceding speech boundary");
+const afterSteering = module.exports.groupChildContinuations([a,b],threads,new Map([[b,[{}]]]));
+assert.deepEqual(afterSteering.get("task-a"), [firstTerminal], "user steering preserves the earlier status in its place");
 const parallelStarts = [firstStart, secondStart].map(event => ({
   ...event, payload: { ...event.payload, dispatchBatchId: "same-dispatch" },
 }));
@@ -104,10 +119,16 @@ for (const streaming of [false, true]) {
   const render = events => module.exports.renderLifecycle(events, new Map(), { streaming });
   const grouped = render(parallelStarts);
   assert.match(grouped, /data-subagent-start-group/);
-  assert.deepEqual([...grouped.matchAll(/<button[^>]*data-subagent-activity="([^"]+)"/g)].map(match => match[1]), ["task-a", "task-b"]);
-  assert.doesNotMatch(render([firstStart, secondStart]), /data-subagent-start-group/);
-  assert.doesNotMatch(render([parallelStarts[0], { ...parallelStarts[1], payload: { ...parallelStarts[1].payload, dispatchBatchId: "later" } }]), /data-subagent-start-group/);
-  assert.doesNotMatch(render([parallelStarts[0], { ...firstTerminal, timestamp: parallelStarts[0].timestamp }, parallelStarts[1]]), /data-subagent-start-group/);
+  assert.deepEqual([...grouped.matchAll(/<span[^>]*data-subagent-activity="([^"]+)"/g)].map(match => match[1]), ["task-a", "task-b"]);
+  assert.equal((render([firstStart, secondStart]).match(/data-subagent-start-group/g) || []).length, 1);
+  assert.equal((render([parallelStarts[0], { ...parallelStarts[1], payload: { ...parallelStarts[1].payload, dispatchBatchId: "later" } }]).match(/data-subagent-start-group/g) || []).length, 2);
+  assert.match(grouped, /aria-expanded="false"/);
+  assert.doesNotMatch(grouped, /data-subagent-member/);
+  const many = render(["a","b","c","d"].map((id,i)=>({...firstStart,id:"subagent-event-"+id+"-1",sequence:i+1})));
+  assert.match(many, /subagent\.agentCount/);
+  assert.doesNotMatch(many, /Subagent sentinel/);
+  const finished = render(parallelStarts.map(e => ({...e,payload:{...e.payload,status:"completed"}})));
+  assert.equal((finished.match(/subagent\.statusCompleted/g) || []).length, 1);
 }
 const retryTimeline = [firstStart, { ...firstTerminal, payload: { ...firstTerminal.payload, status: "failed" } },
   { ...secondStart, timestamp: "2026-09-17T00:01:00Z", payload: { ...secondStart.payload, label: firstStart.payload.label } }];
@@ -133,7 +154,12 @@ assert.doesNotMatch(pausedAttempt, /subagent\.statusRunningOne/);
 const unverified = module.exports.renderRegistry([{id:"pending-child", parentSessionId:"session", parentTurnId:"parent",
   parentClientTurnId:"request", status:"paused", revision:3, reason:"write_readback_pending", errorCode:"tool_failed",
   error:"Shell exited with code 1.", summary:"No writes repeated.", parentContinuationStatus:"delivered"}]);
-assert.match(unverified, /agent\.timeline\.writePending · Shell exited with code 1. · No writes repeated. · agent\.timeline\.delivered/);
+assert.match(unverified, /subagent\.statusPaused/);
+assert.doesNotMatch(unverified, /writePending|Shell exited|No writes repeated|delivered/);
+for (const html of [result.completed, result.completedOpen, result.streamingMixed]) {
+  assert.doesNotMatch(html, /Child result sentinel|Resume error sentinel|data-subagent-assigned-model|data-subagent-role|agent\.timeline\.details/);
+  assert.match(html, /chat\.childResumeFailed/);
+}
 assert.match(result.completed, /data-subagent-activity/, "flat chronological feed keeps subagent rows visible");
 assert.match(result.completed, /User final answer/);
 assert.equal(result.standalone, "", "standalone lifecycle stays in the sidebar until an owning process is found");

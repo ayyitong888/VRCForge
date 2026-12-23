@@ -57,7 +57,8 @@ export function LoadedInvocationOutput({ invocation, locator, onOpenChatById }: 
   locator: ChatToolDetailRef;
   onOpenChatById?: (chatId: string) => void;
 }) {
-  return <ChatToolDetail key={JSON.stringify(locator)} locator={locator} status={invocation.status}>
+  return <ChatToolDetail key={JSON.stringify(locator)} locator={locator} status={invocation.status}
+    summary={invocation.summary ? <ToolInvocationOutput invocation={invocation} detail={undefined} /> : null}>
     {step => <ToolInvocationOutput invocation={invocation} detail={step.result ?? step}
       failureBody={failureReceipt(step, invocation.summary)}
       input={step.arguments ?? step.input ?? step.params ?? step.paramsSummary} onOpenChatById={onOpenChatById} />}
@@ -65,9 +66,10 @@ export function LoadedInvocationOutput({ invocation, locator, onOpenChatById }: 
 }
 
 /** Mounted only inside an expanded invocation. Closing it also drops the parsed step. */
-export function ChatToolDetail({ locator, status, children }: {
+export function ChatToolDetail({ locator, status, summary, children }: {
   locator: ChatToolDetailRef;
   status: string;
+  summary?: ReactNode;
   children: (step: Record<string, unknown>) => ReactNode;
 }) {
   const endpoint = useContext(ChatToolEndpoint);
@@ -85,7 +87,10 @@ export function ChatToolDetail({ locator, status, children }: {
     return () => request.abort();
   }, [endpoint, sessionId, clientTurnId, turnId, eventId, stepIndex, chatId, itemId, projectPath, approvalId, status, attempt]);
   if (result === undefined) return <span role="status">{t("common.loading")}</span>;
-  if (result === null) return <div role="status">{t("common.unavailable")} <Button type="button" variant="ghost" onClick={() => retry(value => value + 1)}>{t("doctor.retry")}</Button></div>;
+  if (result === null) return <>
+    {summary}
+    <div role="status">{t(summary ? "agent.timeline.detailUnavailable" : "common.unavailable")} <Button type="button" variant="ghost" onClick={() => retry(value => value + 1)}>{t("doctor.retry")}</Button></div>
+  </>;
   return <>{children(result)}</>;
 }
 

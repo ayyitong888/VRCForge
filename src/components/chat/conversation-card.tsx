@@ -13,7 +13,7 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline";
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
@@ -24,7 +24,7 @@ import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } fro
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
 import { elapsedSecondsSince, providerWaitingWindow, type AgentRuntimePhase } from "../../lib/chat-streaming";
-import { copyableAgentDialogueText, formatPayload, includesQuestionText } from "../../lib/conversation-utils";
+import { copyableAgentDialogueText, formatPayload, includesQuestionText, isStoppedRuntimeResponse } from "../../lib/conversation-utils";
 import { projectVisionFailureNotice } from "../../lib/vision-failure-notice";
 import { hasEndedTurn, isActiveRuntimeRunStatus, isInterruptedRuntimeTurn } from "../../lib/runtime-run-status";
 import type { PathToSkillOperationSummary } from "../../lib/path-to-skill-context";
@@ -41,6 +41,7 @@ import { ChatResourceImageContext } from "../../features/chat/media/chat-resourc
 import { capturePreviewsForQuestion } from "../../features/chat/questions/capture-previews";
 import { QuestionCaptureGallery } from "../../features/chat/questions/question-capture-gallery";
 import { ChatToolDetail, ToolDiagnosticsContext } from "./chat-tool-detail";
+import { activityIcon, activityIcons } from "./tool-activity-summary";
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { ChatDeepLink } from "./chat-deep-link";
 import { chatDeepLink } from "../../lib/chat-deep-link";
@@ -48,7 +49,7 @@ import { ComposerToolLabel } from "./composer-tool-label";
 import type { TimelineQuestionMessage } from "../../lib/chat-steering-projection";
 import type { ChatResourceImageScope } from "../../features/chat/media/load-chat-resource-image";
 import { AttachmentStrip } from "./composer";
-import { RunRow, SharedTurnContinuationAnchor, SharedTurnProcessHeader, TimelineApprovalRuns, buildAgentTimelineRows, buildDurableTimelineRows, type SharedTurnProcess } from "./conversation-timeline";
+import { RunRow, SharedTurnProcessHeader, TimelineApprovalRuns, buildAgentTimelineRows, buildDurableTimelineRows, type SharedTurnProcess } from "./conversation-timeline";
 import { useRuntimeTurnValue } from "../../lib/live-chat-turn";
 
 const UNFINISHED_TURN_STATES = new Set([
@@ -74,16 +75,21 @@ export function ConversationCard(props: CardProps) {
 
 function HistoricalConversationCard(props: CardProps & { historyTimelinePage: HistoryTimelinePage }) {
   const page = props.historyTimelinePage;
-  const [localOpen, setLocalOpen] = useState(false);
-  const setOpen = props.onHistoryOpenChange ?? setLocalOpen;
-  const open = Boolean(props.runtimeActive || (props.historyOpen ?? localOpen));
+  const [localOpen, setLocalOpen] = useState<boolean>();
+  const processOpen = props.processOpen ?? localOpen;
+  const setOpen = props.sharedProcess?.onOpenChange ?? props.onProcessOpenChange ?? setLocalOpen;
+  const open = props.sharedProcess?.open ?? Boolean(props.runtimeActive || props.waitingForUser || props.approval || props.automaticWait
+    || (processOpen ?? (props.item.type === "agent" && isStoppedRuntimeResponse(props.item.response))));
+  useEffect(() => {
+    if (props.steeringRevealSequence !== undefined && !page.complete) setOpen(true);
+  }, [props.steeringRevealSequence, page.key]);
   const version = useSyncExternalStore(page.subscribe, page.getVersion, page.getVersion);
   useEffect(() => {
     if (open) page.loadFirst();
   }, [open, page.key]);
   const item = useMemo(() => open ? page.project(props.item) : props.item, [open, props.item, page, version]);
   return <ConversationCardView {...props} item={item.type === "agent" ? item : props.item}
-    historyOpen={open} onHistoryOpenChange={setOpen} />;
+    processOpen={processOpen} onProcessOpenChange={setOpen} historyOpen={open} />;
 }
 
 // This marker observes the existing history viewport. Only the viewport controls scroll position.
@@ -113,14 +119,12 @@ function ConversationCardView({
   developerOptionsEnabled = false,
   interleavedUserMessages = EMPTY_STEERING,
   steeringNavAnchorKeys,
-  steeringRevealSequence,
   initialUserContent,
   sharedProcess,
   historyTimelinePage,
   processOpen,
   onProcessOpenChange,
   historyOpen,
-  onHistoryOpenChange,
   activeSubAgentEvents,
   automaticWait,
   timelineQuestions,
@@ -179,7 +183,6 @@ function ConversationCardView({
   processOpen?: boolean;
   onProcessOpenChange?: (open: boolean) => void;
   historyOpen?: boolean;
-  onHistoryOpenChange?: (open: boolean) => void;
   activeSubAgentEvents?: ReadonlyMap<string, string>;
   automaticWait?: import("../../lib/runtime-run-status").AutomaticWaitStage | null;
   timelineQuestions?: TimelineQuestionMessage[];
@@ -261,24 +264,9 @@ function ConversationCardView({
   } : response, [response, ownsQuestionCard, showsQuestionHistory]);
   const visionFailure = useMemo(() => response ? projectVisionFailureNotice(response, key => t(key)) : null, [response, t]);
   const pageVersion = historyTimelinePage?.getVersion();
-  const processSupplement = useMemo(() => historyTimelinePage ? (
-    <>
-      {!historyOpen && !historyTimelinePage.complete ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-chat-show-earlier-activity
-          className="h-7 px-1.5 text-xs text-muted-foreground hover:text-foreground"
-          onClick={() => onHistoryOpenChange?.(true)}
-        >
-          {t("chat.showEarlierActivity")}
-        </Button>
-      ) : null}
-      {agentProcessSupplement}
-      {historyOpen ? <TimelineContinuation page={historyTimelinePage} /> : null}
-    </>
-  ) : agentProcessSupplement, [historyTimelinePage, historyTimelinePage?.complete, historyOpen, onHistoryOpenChange, pageVersion, agentProcessSupplement, t]);
+  const processSupplement = useMemo(() => historyOpen && historyTimelinePage && !historyTimelinePage.complete ? (
+    <>{agentProcessSupplement}<TimelineContinuation page={historyTimelinePage} /></>
+  ) : agentProcessSupplement, [historyTimelinePage, historyOpen, pageVersion, agentProcessSupplement]);
   const questionRows = useMemo(() => timelineQuestions?.filter(message =>
     message.kind !== "ask" || message.answer.questionId !== pendingQuestionId
       || Boolean(message.question?.reviewedCaptures?.length || message.question?.unavailableCaptureIds?.length)
@@ -349,11 +337,6 @@ function ConversationCardView({
   const [streamingNowMs, setStreamingNowMs] = useState(() => Date.now());
   const [localProcessOpen, setLocalProcessOpen] = useState<boolean>();
   const changeProcessOpen = onProcessOpenChange ?? setLocalProcessOpen;
-  useLayoutEffect(() => {
-    if (steeringRevealSequence !== undefined && historyTimelinePage && !historyTimelinePage.complete && !historyOpen) {
-      onHistoryOpenChange?.(true);
-    }
-  }, [steeringRevealSequence, historyTimelinePage, historyOpen, onHistoryOpenChange]);
   useEffect(() => {
     if (!streamingCreatedAt) return undefined;
     setStreamingNowMs(Date.now());
@@ -607,7 +590,8 @@ function ConversationCardView({
       <div className="group flex justify-start">
         <div className="relative w-full max-w-[85%] space-y-1">
           <RunRow
-            icon="shell"
+            icon="command"
+            showStatus={false}
             title={item.result?.command || (item.error === "rejected" ? t("agent.rejected") : t("agent.executionResult"))}
             statusTone={item.result ? (item.result.ok ? "ok" : "danger") : "muted"}
             statusLabel={item.result ? t("shell.exitCode", { code: item.result.exitCode }) : item.error || "result"}
@@ -713,9 +697,9 @@ function ConversationCardView({
     ? response.plan.completionGate?.reason === "approval_pending"
       && !materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent)
     : false;
-  const providerLine = !response || compactAgentReply || approvalWaitWithoutReply ? "" : chatModelName(response.model);
-  const replySource = providerLine;
   const showReplyActions = !sharedProcess || (sharedProcess.last && !sharedProcess.live && !sharedProcess.waitingForUser && !sharedProcess.waitingForApproval);
+  const model = response && showReplyActions && !approvalWaitWithoutReply && !isInterruptedRuntimeTurn(response)
+    ? chatModelName(response.model) : "";
   const awaitingApproval = Boolean(response && !hidePendingApproval && response.shell?.status === "pending_approval");
   const completedAtMs = response
     ? Date.parse((item.type === "agent" ? item.completedAt : undefined) || response.completedAt || "")
@@ -738,7 +722,6 @@ function ConversationCardView({
     sharedProcess,
     activeSubAgentEvents,
     questionRows,
-    providerLine: "",
     interleavedUserMessages,
     processOpen: processOpen ?? localProcessOpen,
     onProcessOpenChange: changeProcessOpen,
@@ -758,8 +741,6 @@ function ConversationCardView({
     approval,
     approvalAction,
     onModifyApproval: onModifyApproval ? modifyApproval : undefined,
-    planLabel: replySource,
-    providerLine,
     awaitingApproval,
     waitingForUser: waitingForUser || ownsQuestionCard,
     elapsedSeconds: (() => {
@@ -804,9 +785,6 @@ function ConversationCardView({
         <div className="relative flex w-full flex-col gap-2.5 text-sm leading-relaxed">
           {initialUserContent}
           {sharedProcess?.first && !sharedProcess.managedByContainer ? <SharedTurnProcessHeader process={sharedProcess} /> : null}
-          {sharedProcess && !sharedProcess.first && sharedProcess.open && sharedProcess.segmentIndex ? (
-            <SharedTurnContinuationAnchor segmentIndex={sharedProcess.segmentIndex} />
-          ) : null}
           <div
             className="space-y-3 empty:hidden"
             data-vrcforge-turn-timeline
@@ -845,6 +823,7 @@ function ConversationCardView({
           {!isStreaming && response && !compactAgentReply ? <MessageActions
             preferTooltipBelow
             createdAt={showReplyActions && !approvalWaitWithoutReply ? assistantReplyTimestamp(item) : undefined}
+            metadata={model ? <span data-agent-turn-provider className="min-w-0 max-w-[45%] truncate text-2xs">{model}</span> : null}
             memoryUsage={response.memoryUsage}
             onCopy={showReplyActions && (copyableReply || response.timelineTruncated) && onCopyItem ? () =>
               onCopyItem({ ...item, response }) : undefined}
@@ -1053,6 +1032,8 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
           ? t("chat.runtimePhase.thinking")
           : streamingPhaseLabel(item.phase, t);
   const activeOperation = item.phase === "running_tool" ? currentStreamingOperation(item.timeline || []) : undefined;
+  const activeIcon = activeOperation && activityIcon(activeOperation);
+  const ActiveIcon = activeIcon && activityIcons[activeIcon];
   const operationNameKey = activeOperation && toolOperationDisplayKey(activeOperation.label, activeOperation.kind);
   const operation = operationNameKey ? t(operationNameKey)
     : activeOperation ? t("chat.runtimePhase.callingTool", { tool: activeOperation.label }) : phaseLabel;
@@ -1079,7 +1060,10 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
           <p className="mt-1 pl-5 text-xs text-muted-foreground">{reconnectDetail}</p>
         </details>
       ) : (
-        <div className="flex items-center gap-2">{content}{elapsedLabel}</div>
+        <div className="flex items-center gap-2">
+          {ActiveIcon ? <ActiveIcon data-activity-icon={activeIcon} className="size-3.5 shrink-0" aria-hidden="true" /> : null}
+          {content}{elapsedLabel}
+        </div>
       )}
     </div>
   );

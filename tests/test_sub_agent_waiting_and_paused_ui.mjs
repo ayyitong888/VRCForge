@@ -74,7 +74,7 @@ const bundle = await build({
     }]} />);
     export const typedChildWithReply = typedChild("Child model answer.");
     export const typedChildWithoutReply = typedChild("");
-    export const pendingVerificationChild = renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
+    const verificationChild = developerOptionsEnabled => renderToStaticMarkup(<SubAgentConversation endpoint="" developerOptionsEnabled={developerOptionsEnabled} turns={[{
       id: "verifying-child", childSessionId: "verifying-session", status: "completed", task: "Inspect the child result",
       result: { rawResult: { sessionId: "verifying-session", clientTurnId: "verifying-child", turnId: "verifying-run",
         plan: { ...plan, reply: "host words", publicMessages: [{ id: "verified-model", phase: "final_answer", text: "The child model completed the inspection." }],
@@ -83,6 +83,8 @@ const bundle = await build({
         },
       } },
     }]} />);
+    export const pendingVerificationChild = verificationChild(false);
+    export const developerVerificationChild = verificationChild(true);
     const legacyProtocolJson = JSON.stringify({ finalReport: "Protocol JSON field", partialEvidence: [{ jsonPointer: "/hidden" }] });
     export const legacyEmptyPaused = renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
       id: "legacy-empty", childSessionId: "empty-session", status: "paused", task: "Inspect assets", canResume: true,
@@ -120,7 +122,7 @@ const compiled = new Module(filename);
 compiled.paths = Module._nodeModulePaths(process.cwd());
 compiled._compile(bundle.outputFiles[0].text, filename);
 const { childWait, shellWait, humanWait, paused, legacyBudget, restoredQuestion,
-  typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply, legacyEmptyPaused, pendingVerificationChild,
+  typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply, legacyEmptyPaused, pendingVerificationChild, developerVerificationChild,
   childWithLegacyModelWords, copiedChildModel, noChildModelToCopy, actualHumanChild, activityMissingTaskId } = compiled.exports;
 for (const {card, events} of shellWait) {
   assert.doesNotMatch(card, /internal process polling instruction|internal shell summary/);
@@ -163,7 +165,8 @@ assert.match(legacyEmptyPaused, /data-subagent-paused-report/);
 assert.doesNotMatch(legacyEmptyPaused, /Protocol JSON field|partialEvidence|jsonPointer|\/hidden/);
 assert.match(pendingVerificationChild, /data-chat-quote-content="true"[^>]*><div[^>]*data-testid="chat-markdown-agent"[^>]*><p[^>]*>The child model completed the inspection/);
 assert.match(pendingVerificationChild, /data-vrcforge-terminal-status="tool_observation_unavailable" role="status"/);
-assert.match(pendingVerificationChild, /jobId: child-sample/);
+assert.doesNotMatch(pendingVerificationChild, /jobId|child-sample|data-chat-tool-diagnostics/);
+assert.match(developerVerificationChild, /data-chat-tool-diagnostics[^>]*>[\s\S]*?&quot;jobId&quot;: &quot;child-sample&quot;/);
 assert.doesNotMatch(pendingVerificationChild, /host words/);
 assert.match(childWithLegacyModelWords, /data-subagent-task-source="subagent"[\s\S]*?Task from omitted legacy source/);
 assert.doesNotMatch(childWithLegacyModelWords, /data-user-message-bubble/);

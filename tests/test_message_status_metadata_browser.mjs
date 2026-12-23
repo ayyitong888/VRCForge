@@ -23,7 +23,7 @@ const source = original.length ? original : [{id:'original-unverified',type:'use
 const statuses = ['steering','queued','waiting_for_resources','paused','cancelled'];
 const reply = {
  id:'reply',type:'agent',
- response:{ok:true,plan:{reply:'我会先查看脸部细节。',summary:'',planner:'fixture',shellNeeded:false,nextStep:'needs_user_action'},observe:{}},
+ response:{ok:true,model:'fixture-model',plan:{reply:'我会先查看脸部细节。',summary:'',planner:'fixture',shellNeeded:false,nextStep:'needs_user_action'},observe:{}},
  timeline:[
   {id:'progress',sequence:1,timestamp:'2026-10-19T12:04:00Z',kind:'assistant',payload:{phase:'commentary',summary:'稍等。'}},
   {id:'final',sequence:2,timestamp:'2026-10-19T12:05:00Z',kind:'assistant',payload:{phase:'final_answer',status:'needs_user_action',summary:'我会先查看脸部细节。'}},
@@ -66,6 +66,8 @@ try {
  assert.equal(await page.locator('[data-case="editing-confirmed"] [data-user-message-status]').count(),0);
  assert.equal((await page.locator('[data-case="editing-confirmed"]').innerText()).includes('已追加到对话'),false);
  const replyActions=page.locator('[data-case="reply-time"] [data-chat-message-actions]');
+ assert.equal(await replyActions.locator('[data-agent-turn-provider]').count(),1,'the model shares the reply action row');
+ assert.equal(await page.locator('[data-case="reply-time"] [data-vrcforge-turn-timeline]').getByText('fixture-model').count(),0);
  const replyTime=replyActions.locator('time');
  assert.equal(await replyTime.getAttribute('datetime',{timeout:3000}),'2026-10-19T12:05:00.000Z',
    'a saved final reply supplies the time when the turn has no completedAt');

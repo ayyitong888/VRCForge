@@ -937,11 +937,13 @@ try {
   assert.equal(secondSent.subAgentRoute, undefined);
   assert.equal(serverRequests.agentMessages[1].subAgentRoute, undefined);
 
-  // Subagent timeline row, sidebar, and detail workspace surface display role + assigned + reported models
-  const workerRow = page.locator("[data-test-worker-timeline] [data-subagent-activity]").last();
+  // The main feed summarizes a child. Assigned and reported models belong to its workspace.
+  const workerRow = page.locator("[data-test-worker-timeline] [data-subagent-start-group]").last();
   await workerRow.waitFor();
-  assert.match(await workerRow.locator("[data-subagent-role]").innerText(), /执行 Worker|Execution worker/);
-  assert.ok((await workerRow.locator("[data-subagent-assigned-model]").innerText()).includes("gpt-4.1-mini"), "Timeline subagent row must show assigned model");
+  await workerRow.locator("button[aria-expanded=false]").click();
+  await workerRow.locator("[data-subagent-member]").first().waitFor();
+  assert.equal(await workerRow.locator("[data-subagent-role], [data-subagent-assigned-model]").count(), 0);
+  assert.doesNotMatch(await workerRow.innerText(), /gpt-4.1-mini/);
 
   const sidebarSection = page.locator("[data-test-worker-sidebar]");
   assert.match(await sidebarSection.locator("[data-subagent-role]").innerText(), /执行 Worker|Execution worker/);
@@ -950,7 +952,7 @@ try {
   const workspaceSurface = page.locator("[data-test-worker-surface]");
   assert.match(await workspaceSurface.locator("[data-subagent-role]").innerText(), /执行 Worker|Execution worker/);
   assert.ok((await workspaceSurface.locator("[data-subagent-assigned-model]").innerText()).includes("gpt-4.1-mini"));
-  for (const surface of [workerRow, sidebarSection, workspaceSurface]) {
+  for (const surface of [sidebarSection, workspaceSurface]) {
     assert.doesNotMatch(await surface.locator("[data-subagent-assigned-model]").innerText(), /openai/i);
   }
   assert.ok((await workspaceSurface.locator("[data-subagent-model]").innerText()).includes("gpt-4.1-mini-2025-04-14"));
