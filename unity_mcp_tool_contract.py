@@ -16,7 +16,10 @@ CORE_CONTRACT_UNKNOWN_MESSAGE = "无法确认 Unity Core 的工具合同版本�
 
 BLENDSHAPE_FACT_TOOL_NAMES = frozenset({"vrc_inspect_blendshape_impact", "vrc_scan_blendshape_drivers"})
 
-EXPECTED_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
+from backend.unity.udon_contract import CORE as UDON_COMMANDS
+
+UDON_TOOL_NAMES = frozenset(UDON_COMMANDS.values())
+EXPECTED_TOOL_NAMES = UDON_TOOL_NAMES | BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {
         "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties", "vrc_execute_unity_editor_menu", "vrc_apply_diagnostic_fix",
         "vrc_start_runtime_observation", "vrc_get_runtime_observation",
@@ -85,7 +88,8 @@ def core_tool_contract_blocker(value: Any) -> tuple[str, str] | None:
     return None
 
 # These tools are direct reads with no effect controls to inspect.
-READ_ONLY_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
+UDON_READ_NAMES = frozenset({"vrc_inspect_udonsharp", "vrc_get_udonsharp_diagnostics"})
+READ_ONLY_TOOL_NAMES = UDON_READ_NAMES | BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {
         "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties",
         "vrc_get_runtime_observation",

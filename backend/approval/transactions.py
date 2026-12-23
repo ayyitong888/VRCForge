@@ -4090,6 +4090,10 @@ class AgentApprovalTransactionService:
         console = result.get("consoleVerification") if isinstance(result, Mapping) else None
         verified = isinstance(receipt, Mapping) and receipt.get("verified") is True
         verified = verified or (isinstance(console, Mapping) and console.get("status") in {"passed", "verified"})
+        if (isinstance(receipt, Mapping) and receipt.get("schema") == "vrcforge.udonsharp.v1"
+                and receipt.get("status") == "pending" and receipt.get("waitEnded")):
+            # A stopped observer must not claim ownership of unfinished SDK output.
+            return {**checkpoint, "postStatePending": True, "sdkOperationId": receipt["operationId"]}
         if pending or not verified:
             raise AgentGatewayError("Created-asset checkpoint requires verified terminal write completion.", status_code=409)
         from backend.approval.checkpoints import capture_created_asset_post_state

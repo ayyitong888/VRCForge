@@ -1188,6 +1188,14 @@ def register_writes(
         "high",
         execute_shell_payload,
     )
+    from backend.unity import udon
+
+    for name in udon.WRITES:
+        register_write_handler(
+            name, udon.description(name), "high", partial(udon.execute, name),
+            request_preparer=partial(udon.prepare, name),
+            approved_execution_plan_builder=partial(udon.plan, name),
+        )
     missing_core_targets = core_write_targets.difference(
         approvals.registered_write_target_names()
     )

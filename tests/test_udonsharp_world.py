@@ -1,0 +1,136 @@
+"""Exercise registered World plans and the real exact-file archive without a running Editor."""
+import pytest
+
+from backend.host import composition
+from backend.unity import udon, udon_contract as contract
+from backend.unity.write_contract import REQUIRED_VRCFORGE_UNITY_TOOLS
+from unity_mcp_tool_contract import PLANNING_TOOL_NAMES
+from test_checkpoint_created_asset_scope import case, capture, create
+
+
+def test_world_approval_and_discovery():
+    gateway = composition.AGENT_GATEWAY
+    public = {t["name"] for t in gateway.build_external_mcp_tools("execution", tool_blocks=["*"])}
+    assert set(contract.CORE) <= public
+    assert set(contract.CORE.values()) <= set(REQUIRED_VRCFORGE_UNITY_TOOLS)
+    assert {contract.CORE[name] for name in contract.READS} <= PLANNING_TOOL_NAMES
+    assert {contract.CORE[name] for name in contract.WRITES}.isdisjoint(PLANNING_TOOL_NAMES)
+    for name in contract.WRITES:
+        handler = gateway._write_handlers[name]
+        assert handler.requires_approved_execution_context and handler.pre_write_checkpoint_required
+        assert handler.checkpoint_prepare_handler
+        assert name not in gateway._tools
+
+
+@pytest.mark.parametrize("kind", ["source", "program", "compile", "binding"])
+def test_exact_world_rollback(tmp_path, monkeypatch, kind):
+    generated = "Assets/SerializedUdonPrograms"
+    existing, absent, directories, tool = {
+        "source": ([], ["Assets/Lamp.cs", "Assets/Lamp.cs.meta"], [], "write_udonsharp_source"),
+        "program": ([], ["Assets/Lamp.asset", "Assets/Lamp.asset.meta"], [], "ensure_udonsharp_program"),
+        "compile": (["Assets/Lamp.asset", "Assets/Lamp.asset.meta"],
+                    [generated + ".meta", generated + "/lamp.asset", generated + "/lamp.asset.meta"],
+                    [generated], "compile_udonsharp"),
+        "binding": (["Assets/Room.unity", "Assets/Room.unity.meta"], [], [], "bind_udonsharp"),
+    }[kind]
+    service, project, record = case(tmp_path, existing)
+    name = "vrcforge_" + tool
+    handler = composition.AGENT_GATEWAY._write_handlers[name]
+    scope = {"existing": existing, "absent": absent, "directories": directories}
+    def prepare(root, *, checkpoint_files):
+        assert root == project and checkpoint_files == existing + absent
+        return {"ok": True}
+    monkeypatch.setattr(udon.checkpoint_io, "prepare_unity_checkpoint_sync", prepare)
+    result = handler.checkpoint_prepare_handler(project, {"_checkpointTargetTool": name, "_udon": {"scope": scope}})
+    footprint = result["assetFootprint"]
+    checkpoint = create(service, project, {**record, **footprint, "assetFootprint": footprint, "targetTool": name,
+                                           "schema": "vrcforge.checkpoint.v1"})
+    for filename in existing + absent:
+        dest = project / filename
+        dest.parent.mkdir(exist_ok=True)
+        dest.write_bytes(b"after")
+    assert service._restore_archive_checkpoint(capture(project, checkpoint))["ok"]
+    assert all((project / path).read_bytes() == b"before" for path in existing)
+    assert all(not (project / path).exists() for path in absent + directories)
+    assert (project / "Assets/Unrelated.txt").read_bytes() == b"keep"
+
+
+def test_source_preview_and_compile_failure_are_separate(monkeypatch, tmp_path):
+    name = "vrcforge_write_udonsharp_source"
+    params = {"operation": "create", "scriptPath": "Assets/Lamp.cs", "source": "bad identifier",
+              "_udon": {"scope": {"existing": ["Assets/Unrelated.txt"]}}}
+    scope = {"existing": [], "absent": ["Assets/Lamp.cs", "Assets/Lamp.cs.meta"], "directories": []}
+    def preview(_, command, args):
+        assert args["preview"] and "_udon" not in args and command == "vrc_write_udonsharp_source"
+        return {"ok": True, "scope": scope, "beforeSource": ""}
+    monkeypatch.setattr(udon.asset_previews, "_invoke_authoritative_unity_preview", preview)
+    handler = composition.AGENT_GATEWAY._write_handlers[name]
+    prepared, card = handler.request_preparer(params, {})
+    command, args = handler.approved_execution_plan_builder(prepared)[0]
+    assert args["scope"] == scope and args["preview"] is False and "+bad identifier" in card["diff"]
+    (tmp_path / "Assets").mkdir()
+    monkeypatch.setattr(udon.checkpoint_io, "prepare_unity_checkpoint_sync", lambda *a, **kw: {"ok": False})
+    assert udon.checkpoint(tmp_path, prepared) == {"ok": False}
+    assert not (tmp_path / "Assets/Lamp.cs").exists()
+    calls = []
+    def invoke(tool, _, payload):
+        calls.append(tool)
+        if tool == name:
+            assert payload == args and command == contract.CORE[tool]
+            return {"ok": True, "executed": True, "changed": True, "source": params["source"], "compilation": "unconfirmed"}
+        return {"ok": True, "state": "error", "csharp": [{"line": 1, "column": 5}]}
+    monkeypatch.setattr(udon, "invoke", invoke)
+    receipt = handler.handler(prepared)
+    assert receipt["verified"] and receipt["readback"]["compilation"] == "unconfirmed"
+    diagnostics = "vrcforge_get_udonsharp_diagnostics"
+    assert udon.read(diagnostics, {"operationId": args["operationId"], "scriptPath": params["scriptPath"]})["state"] == "error"
+    assert calls == [name, diagnostics]
+
+@pytest.mark.parametrize("command", ["bind_udonsharp", "compile_udonsharp", "ensure_udonsharp_program"])
+def test_delayed_sdk_completion_never_replays_write(monkeypatch, command):
+    name = "vrcforge_" + command
+    args = {"operationId": "op", "scriptPath": "Assets/Lamp.cs", "programGuid": "p", "objectId": "o"}
+    calls = []
+
+    def invoke(tool, params, payload):
+        calls.append(tool)
+        if tool == name:
+            return {"ok": True, "executed": True, "changed": True, "settling": True}
+        if tool == "vrcforge_get_udonsharp_diagnostics":
+            assert payload["operationId"] == "op"
+            return {"ok": True, "state": "error" if command == "compile_udonsharp" else "completed",
+                    "settlement": "" if len(calls) == 2 else "done"}
+        return {"ok": True, "programs": [{"guid": "op", "compiled": True}],
+                "bindings": [{"programGuid": "p", "objectId": "o", "backingId": "b"}]}
+
+    monkeypatch.setattr(udon, "invoke", invoke)
+    monkeypatch.setattr(udon.time, "sleep", lambda seconds: None)
+    receipt = udon.execute(name, {"_udon": args})
+    assert calls.count(name) == 1 and calls.count("vrcforge_get_udonsharp_diagnostics") == 2
+    if command == "compile_udonsharp":
+        assert receipt["compilation"] == "error" and not receipt["verified"] and not receipt["ok"]
+    elif command == "bind_udonsharp":
+        assert receipt["verified"] and receipt["binding"]["backingId"] == "b"
+    else:
+        assert receipt["verified"] and receipt["program"]["compiled"]
+
+
+def test_stop_after_dispatch_preserves_pending_sdk_identity(monkeypatch):
+    from unity_mcp_core_client import bind_runtime_core_dispatch
+    from agent_tool_result_contract import pending_execution_receipt
+
+    calls = []
+    def invoke(tool, params, args):
+        calls.append(tool)
+        return {"ok": True, "settling": True, "executed": True, "changed": True}
+
+    monkeypatch.setattr(udon, "invoke", invoke)
+    args = {"operationId": "sdk", "scriptPath": "Assets/Lamp.cs"}
+    with bind_runtime_core_dispatch(lambda **kw: not calls):
+        receipt = udon.execute("vrcforge_ensure_udonsharp_program", {"_udon": args})
+    assert calls == ["vrcforge_ensure_udonsharp_program"]
+    assert receipt["waitEnded"] == "stopped" and receipt["writeOccurred"] and not receipt["verified"]
+    assert pending_execution_receipt(receipt)["jobId"] == "sdk"
+    checkpoint = composition.AGENT_GATEWAY.approval_transactions._finish_created_asset_checkpoint(
+        {"assetFootprint": {"archiveAbsentFiles": ["Assets/Lamp.asset"]}}, receipt, pending=True)
+    assert checkpoint["postStatePending"] and "createdAssetPostState" not in checkpoint

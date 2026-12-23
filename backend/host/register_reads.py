@@ -53,6 +53,11 @@ def register_workspace_reads(
     unity_status,
     wardrobe_outfit_workflows,
 ) -> None:
+    from functools import partial
+    from backend.unity import udon
+
+    for name in udon.READS:
+        registry.register_tool(name, udon.description(name), "read/debug", partial(udon.read, name), write=False)
     registry.register_tool("vrcforge_external_agent_connectors", "Generate loopback MCP connector templates for external coding agents without exposing plaintext tokens.", "read/debug", external_connectors.connector_bundle_sync, write=False)
     registry.register_tool("vrcforge_list_skill_packages", "Inspect .vsk packages installed in VRCForge and their App-level enabled state, independently of Unity Core's compiled catalog.", "read/debug", skill_packages.list_skill_packages_sync, write=False)
     registry.register_tool("vrcforge_preflight_skill_package", "When to use: inspect and verify one existing local .vsk Skill package before import. When NOT to use: do not treat preflight as proof that the package was installed. Negative example: use import, not preflight, when the requested outcome is an installed Skill.", "plan/preview", skill_packages.preflight_skill_package_sync, write=False)

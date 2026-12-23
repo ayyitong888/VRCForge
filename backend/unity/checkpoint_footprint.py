@@ -115,6 +115,10 @@ def prepare_authoritative_unity_checkpoint_sync(
     arguments = dict(arguments)
     checkpoint_target = arguments.pop("_checkpointTargetTool", "")
     approval_preview = arguments.pop("_checkpointApprovalPreview", None)
+    from backend.unity import udon
+
+    if checkpoint_target in udon.WRITES:
+        return udon.checkpoint(project_root, arguments)
     if checkpoint_target == "vrcforge_save_asset":
         nested = arguments.get("arguments")
         if not isinstance(nested, dict):

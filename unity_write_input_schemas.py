@@ -55,7 +55,10 @@ _SCENE_OBJECT_SELECTOR = {
 _SCENE_OBJECT_REQUIRED = [{"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]}]
 
 
+from backend.unity.udon_contract import SCHEMAS as UDON_SCHEMAS
+
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    **UDON_SCHEMAS,
     "vrcforge_create_project_checkpoint": MANUAL_PROJECT_CHECKPOINT_INPUT_SCHEMA,
     # Preserve existing handler aliases while publishing canonical arguments.
     # Required argument checks remain in the handlers for both naming styles.

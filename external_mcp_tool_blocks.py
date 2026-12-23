@@ -176,7 +176,11 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_gesture_manager_status",
         }
     ),
-    "behavior/interaction_generated_systems": frozenset({"vrcforge_get_runtime_observation"}),
+    "behavior/interaction_generated_systems": frozenset({
+        "vrcforge_get_runtime_observation",
+        "vrcforge_inspect_udonsharp",
+        "vrcforge_get_udonsharp_diagnostics",
+    }),
     "skills/installed": frozenset(
         {"vrcforge_list_installed_skills", "vrcforge_read_installed_skill", "vrcforge_get_knowledge_context"}
     ),
@@ -373,7 +377,14 @@ EXTERNAL_MCP_WRITE_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_gesture_manager_set_parameter",
         }
     ),
-    "behavior/interaction_generated_systems": frozenset({"vrcforge_start_runtime_observation"}),
+    "behavior/interaction_generated_systems": frozenset({
+        "vrcforge_start_runtime_observation",
+        "vrcforge_write_udonsharp_source",
+        "vrcforge_compile_udonsharp",
+        "vrcforge_ensure_udonsharp_program",
+        "vrcforge_bind_udonsharp",
+        "vrcforge_set_udonsharp_variable",
+    }),
     "skills/installed": frozenset({"vrcforge_create_installed_skill"}),
     "skills/vsk": frozenset(
         {

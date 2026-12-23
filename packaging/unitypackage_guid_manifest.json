@@ -552,6 +552,30 @@
     {
       "path": "Assets/VRCForge/Editor/Generic/UnityEditorUiInspect.cs",
       "guid": "ef7d606300f60af1a6104c829af3c444"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World",
+      "guid": "a23dbcdf9b450a5bcc98e82a2364c856"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/UdonCommands.cs",
+      "guid": "6af4911c28a045e398134b2f50402322"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/UdonDiagnostics.cs",
+      "guid": "7745b101e3d940149d8fb784b9b5de71"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/UdonOperations.cs",
+      "guid": "4c5f230dce234b49bcedefd72950c540"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/UdonScene.cs",
+      "guid": "aabc38e9a7184a8989f61f62fcd9b972"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/UdonSource.cs",
+      "guid": "bdbe6b5dd71b41ac924aec9630f2c44f"
     }
   ]
 }

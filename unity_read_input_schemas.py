@@ -94,6 +94,15 @@ _BLENDSHAPE_DRIVER_INPUT_SCHEMA = {
 }
 
 UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "vrcforge_inspect_udonsharp": {
+        "type": "object", "additionalProperties": False,
+        "properties": {key: {"type": "string"} for key in ("projectPath", "scriptPath", "behaviourId")},
+        "oneOf": [{"required": ["scriptPath"]}, {"required": ["behaviourId"]}],
+    },
+    "vrcforge_get_udonsharp_diagnostics": {
+        "type": "object", "additionalProperties": False, "required": ["scriptPath"],
+        "properties": {key: {"type": "string"} for key in ("projectPath", "scriptPath", "operationId")},
+    },
     "vrcforge_scan_blendshape_drivers": {**_BLENDSHAPE_DRIVER_INPUT_SCHEMA, "properties": {
         **_BLENDSHAPE_DRIVER_INPUT_SCHEMA["properties"],
         "clipPaths": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Exact AnimationClip asset paths for FX curves only."},

@@ -19,7 +19,9 @@ VRCFORGE_UNITY_TOOL_REGISTRY = tuple(sorted(EXPECTED_TOOL_NAMES))
 # The Core registry is the installation acceptance fact: all registered
 # VRCForge tools must be discoverable from the project-scoped descriptor.
 REQUIRED_VRCFORGE_UNITY_TOOLS = VRCFORGE_UNITY_TOOL_REGISTRY
-VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS = frozenset(
+from backend.unity.udon_contract import WRITES as UDON_WRITES
+
+VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS = frozenset(UDON_WRITES) | frozenset(
     {
         "vrcforge_apply_blendshapes",
         "vrcforge_run_face_tuning",
