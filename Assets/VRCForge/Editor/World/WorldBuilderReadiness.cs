@@ -41,6 +41,9 @@ namespace VRCForge.Editor
 
 #if UDON
         internal static JObject Inspect(string path, int limit, out IVRCSdkWorldBuilderApi builder)
+            => Inspect(path, limit, out builder, out _);
+
+        internal static JObject Inspect(string path, int limit, out IVRCSdkWorldBuilderApi builder, out bool initializing)
         {
             var scene = SceneManager.GetActiveScene();
             var reasons = new JArray();
@@ -64,16 +67,24 @@ namespace VRCForge.Editor
             if (!File.Exists(client)) reasons.Add("SDK client executable missing. Check Installed Client Path.");
             var panel = VRCSdkControlPanel.window;
             var loggedIn = APIUser.IsLoggedIn;
-            builder = null;
+            // Both legacy and V3 register the same API. TryGetBuilder returns the first
+            // match and can populate the registry. Only the selected instance runs validations.
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            builder = panel == null ? null : typeof(VRCSdkControlPanel).GetField("_selectedBuilder", flags)
+                ?.GetValue(panel) as IVRCSdkWorldBuilderApi;
+            initializing = reasons.Count == 0;
             var alerts = new JArray();
             var checkedScene = false;
-            if (panel == null || !VRCSdkControlPanel.TryGetBuilder(out builder) || builder == null)
-                reasons.Add("Open the SDK World Builder panel.");
+            if (panel == null) reasons.Add("The SDK panel is closed.");
+            else if (builder == null) reasons.Add("The SDK panel has not selected a World Builder.");
             else
             {
-                if (builder.BuildState == SdkBuildState.Building) reasons.Add("SDK build already active.");
+                if (builder.BuildState == SdkBuildState.Building)
+                {
+                    reasons.Add("SDK build already active.");
+                    initializing = false;
+                }
                 // SDK 3.10.7 validates the cached first descriptor, not an argument to BuildAndTest.
-                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
                 var cached = builder.GetType().GetField("_scenes", flags)?.GetValue(builder) as VRC_SceneDescriptor[];
                 checkedScene = panel.CheckedForIssues && descriptors.Length == 1 && cached?.Length == 1
                     && cached[0] == descriptors[0] && ReferenceEquals(panel,
@@ -91,8 +102,10 @@ namespace VRCForge.Editor
                     }
                 }
             }
-            if (!loggedIn && !checkedScene)
-                reasons.Add("The SDK Builder tab is disabled while signed out.");
+            if (!loggedIn)
+                reasons.Add("The SDK is signed out. Sign in to the VRChat SDK.");
+            initializing &= !loggedIn || !checkedScene;
+            if (alerts.Count != 0) initializing = false;
             return new JObject
             {
                 ["sdkLoggedIn"] = loggedIn, ["panelOpen"] = panel != null, ["sceneCount"] = SceneManager.sceneCount,

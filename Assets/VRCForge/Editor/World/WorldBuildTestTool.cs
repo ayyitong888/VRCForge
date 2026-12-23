@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Reflection;
+using VRC.Core;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -60,6 +62,9 @@ namespace VRCForge.Editor
             {
                 AssemblyReloadEvents.beforeAssemblyReload -= Interrupted;
                 EditorApplication.quitting -= Interrupted;
+                EditorApplication.delayCall -= Begin;
+                EditorApplication.update -= Probe;
+                if (Builder == null) return;
                 Builder.OnSdkBuildSuccess -= Succeeded;
                 Builder.OnSdkBuildError -= Failed;
                 Builder.OnSdkBuildStart -= Started;
@@ -69,6 +74,67 @@ namespace VRCForge.Editor
                 Changed = false;
                 State["clientCountRestored"] = VRCSettings.NumClients == Original &&
                     EditorPrefs.HasKey(VRCSettings.editorPrefNumClients) == HadCount;
+            }
+
+            private double deadline;
+            private double nextProbe;
+
+            internal void Begin()
+            {
+                deadline = EditorApplication.timeSinceStartup + 30;
+                EditorApplication.update += Probe;
+                Probe();
+            }
+
+            private void Probe()
+            {
+                try
+                {
+                    if (StopWaiting) throw new OperationCanceledException("Stopped before SDK dispatch.");
+                    var now = EditorApplication.timeSinceStartup;
+                    if (now < nextProbe && now < deadline) return;
+                    nextProbe = now + 1;
+                    if (VRCSdkControlPanel.window == null && State["panelRequested"] == null)
+                    {
+                        State["panelRequested"] = true;
+                        if (!EditorApplication.ExecuteMenuItem("VRChat SDK/Show Control Panel"))
+                            throw new InvalidOperationException("The installed VRChat SDK control-panel menu could not be opened.");
+                    }
+                    var panel = VRCSdkControlPanel.window;
+                    if (panel != null && APIUser.IsLoggedIn)
+                    {
+                        // SDK 3.10.7 mounts its validation scheduler only on the Builder tab.
+                        var select = typeof(VRCSdkControlPanel).GetMethod("SelectTab", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (select == null) throw new MissingMethodException("SDK panel SelectTab is unavailable.");
+                        select.Invoke(panel, new[] { Enum.Parse(select.GetParameters()[0].ParameterType, "Builder") });
+                    }
+                    var inspection = WorldBuilderReadiness.Inspect((string)State["scenePath"], 50, out var builder, out var initializing);
+                    if (initializing && now < deadline) return;
+                    EditorApplication.update -= Probe;
+                    if (!(bool)inspection["ready"] || now > deadline)
+                    {
+                        State["readiness"] = inspection;
+                        var reason = string.Join(" ", inspection["blockingReasons"].Values<string>());
+                        if (initializing && panel != null && APIUser.IsLoggedIn &&
+                            (!UpdateLayers.AreLayersSetup() || !UpdateLayers.IsCollisionLayerMatrixSetup()))
+                            reason = "SDK World validation requires VRChat Layers and Collision Matrix setup.";
+                        throw new InvalidOperationException((now >= deadline ? "SDK World Builder timed out after 30 seconds. " : "") + reason);
+                    }
+                    Builder = builder;
+                    State["clientPath"] = inspection["clientPath"];
+                    Run(this);
+                }
+                catch (Exception error)
+                {
+                    Cleanup();
+                    State["status"] = error is OperationCanceledException ? "cancelled" : "failed";
+                    State["ok"] = false;
+                    State["sdkEnded"] = null;
+                    State["error"] = error.GetBaseException().Message;
+                    State["commitState"] = "not_started";
+                    State["requestMayHaveCommitted"] = false;
+                    Finish();
+                }
             }
 
             internal void Interrupted()
@@ -125,13 +191,13 @@ namespace VRCForge.Editor
                 if (active != null || string.IsNullOrWhiteSpace(p.projectPath) ||
                     args["clientCount"]?.Type != JTokenType.Integer || p.clientCount < 1 || p.clientCount > 8)
                     throw new InvalidOperationException("Expected an idle builder, exact project and 1–8 clients.");
-                var inspection = WorldBuilderReadiness.Inspect(p.scenePath, 50, out var builder);
-                if (!(bool)inspection["ready"])
+                var inspection = WorldBuilderReadiness.Inspect(p.scenePath, 50, out _, out var initializing);
+                if (!initializing && !(bool)inspection["ready"])
                 {
                     inspection["mutationStarted"] = inspection["writeOccurred"] = false;
-                    return VRCForgeToolResult.FailedWithCode("world_not_ready", "World prerequisites failed.", inspection);
+                    return VRCForgeToolResult.FailedWithCode("world_not_ready", string.Join(" ", inspection["blockingReasons"].Values<string>()), inspection);
                 }
-                var next = new Job { Builder = builder };
+                var next = new Job();
                 next.State.Merge(new JObject
                 {
                     ["jobId"] = next.Id, ["buildTool"] = Tool, ["projectPath"] = CheckpointPrepareTool.ProjectRoot(),
@@ -143,7 +209,9 @@ namespace VRCForge.Editor
                 });
                 active = next;
                 Jobs[next.Id] = next;
-                EditorApplication.delayCall += () => Run(next);
+                AssemblyReloadEvents.beforeAssemblyReload += next.Interrupted;
+                EditorApplication.quitting += next.Interrupted;
+                EditorApplication.delayCall += next.Begin;
                 return Pending(next);
             }
             catch (Exception error)
@@ -201,8 +269,6 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("Active World changed before dispatch.");
                 job.HadCount = EditorPrefs.HasKey(VRCSettings.editorPrefNumClients);
                 job.Original = VRCSettings.NumClients;
-                AssemblyReloadEvents.beforeAssemblyReload += job.Interrupted;
-                EditorApplication.quitting += job.Interrupted;
                 job.Builder.OnSdkBuildSuccess += job.Succeeded;
                 job.Builder.OnSdkBuildError += job.Failed;
                 job.Builder.OnSdkBuildStart += job.Started;
