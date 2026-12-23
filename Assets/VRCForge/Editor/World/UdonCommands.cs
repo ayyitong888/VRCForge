@@ -35,7 +35,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(toolId: "vrc_write_udonsharp_source",
         Access = VRCForgeCommandAccess.RequiresApproval, PreviewMode = VRCForgePreviewMode.Explicit,
-        Summary = "when-to-use: write udonsharp source with explicit user approval and quote. when-NOT-to-use: never execute editor code. Negative example: do not infer runtime success from source import.")]
+        Summary = "when-to-use: write udonsharp source through approval. when-NOT-to-use: never execute editor code. Negative example: do not infer runtime success from source import.")]
     public static class WriteUdonsharpSourceTool
     {
         public const string ToolName = "vrc_write_udonsharp_source";
@@ -55,7 +55,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(toolId: "vrc_compile_udonsharp",
         Access = VRCForgeCommandAccess.RequiresApproval, PreviewMode = VRCForgePreviewMode.Explicit,
-        Summary = "when-to-use: compile udonsharp with explicit user approval and quote. when-NOT-to-use: never execute editor code. Negative example: do not infer runtime success from source import.")]
+        Summary = "when-to-use: compile udonsharp through approval. when-NOT-to-use: never execute editor code. Negative example: do not infer runtime success from source import.")]
     public static class CompileUdonsharpTool
     {
         public const string ToolName = "vrc_compile_udonsharp";
@@ -73,7 +73,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(toolId: "vrc_ensure_udonsharp_program",
         Access = VRCForgeCommandAccess.RequiresApproval, PreviewMode = VRCForgePreviewMode.Explicit,
-        Summary = "when-to-use: ensure udonsharp program with explicit user approval and quote. when-NOT-to-use: never execute editor code. Negative example: do not infer runtime success from source import.")]
+        Summary = "when-to-use: ensure udonsharp program through approval. when-NOT-to-use: never execute editor code. Negative example: do not infer runtime success from source import.")]
     public static class EnsureUdonsharpProgramTool
     {
         public const string ToolName = "vrc_ensure_udonsharp_program";
@@ -91,7 +91,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(toolId: "vrc_bind_udonsharp",
         Access = VRCForgeCommandAccess.RequiresApproval, PreviewMode = VRCForgePreviewMode.Explicit,
-        Summary = "when-to-use: bind udonsharp with explicit user approval and quote. when-NOT-to-use: never execute editor code. Negative example: do not infer runtime success from source import.")]
+        Summary = "when-to-use: bind udonsharp through approval. when-NOT-to-use: never execute editor code. Negative example: do not infer runtime success from source import.")]
     public static class BindUdonsharpTool
     {
         public const string ToolName = "vrc_bind_udonsharp";
@@ -113,7 +113,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(toolId: "vrc_set_udonsharp_variable",
         Access = VRCForgeCommandAccess.RequiresApproval, PreviewMode = VRCForgePreviewMode.Explicit,
-        Summary = "when-to-use: set udonsharp variable with explicit user approval and quote. when-NOT-to-use: never execute editor code. Negative example: do not infer runtime success from source import.")]
+        Summary = "when-to-use: set udonsharp variable through approval. when-NOT-to-use: never execute editor code. Negative example: do not infer runtime success from source import.")]
     public static class SetUdonsharpVariableTool
     {
         public const string ToolName = "vrc_set_udonsharp_variable";

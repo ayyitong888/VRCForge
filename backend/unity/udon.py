@@ -17,7 +17,7 @@ from vrchat_blendshape_agent import UnityMcpError, invoke_unity_mcp
 
 def description(name):
     purpose = (READS | WRITES)[name]
-    approval = " Requires explicit user approval and its quote." if name in WRITES else ""
+    approval = " Submit through approval." if name in WRITES else ""
     return (f"when-to-use: {purpose}{approval} when-NOT-to-use: never run editor code or infer "
             "runtime success from import. Negative example: do not retry a disconnected write to poll compilation.")
 
