@@ -40,10 +40,10 @@ namespace VRCForge.Editor
         }
 
         private static JObject Scope(string path, string programPath, GameObject go, bool source,
-            bool ensure, UdonSharpProgramAsset[] programs, string newGuid)
+            bool ensure, UdonSharpProgramAsset[] programs, string newGuid, JArray skipped)
         {
             var files = new SortedSet<string>(StringComparer.Ordinal);
-            var dirs = new JArray();
+            var dirs = new SortedSet<string>(StringComparer.Ordinal);
             void Asset(string file)
             {
                 files.Add(file);
@@ -53,7 +53,11 @@ namespace VRCForge.Editor
             else if (ensure && newGuid == null) Asset(programPath);
             else
             {
-                if (source) Asset(path);
+                if (source)
+                {
+                    Asset(path);
+                    foreach (var parent in MissingFolders(path)) dirs.Add(parent);
+                }
                 const string folder = "Assets/SerializedUdonPrograms";
                 if (newGuid != null)
                 {
@@ -63,29 +67,38 @@ namespace VRCForge.Editor
                     Asset(programPath);
                     Asset(destination);
                 }
-                if ((programs.Length > 0 || newGuid != null) && !Directory.Exists(folder))
-                {
-                    dirs.Add(folder);
-                    files.Add(folder + ".meta");
-                }
+                bool needsSerializedFolder = newGuid != null;
                 foreach (var p in programs)
                 {
                     string file = AssetDatabase.GetAssetPath(p);
                     string guid = AssetDatabase.AssetPathToGUID(file);
-                    Require((file.StartsWith("Assets/", StringComparison.Ordinal) || file.StartsWith("Packages/", StringComparison.Ordinal))
-                        && File.Exists(file) && File.Exists(file + ".meta") && !string.IsNullOrEmpty(guid),
-                        "SDK program must have a local checkpointable path: " + file);
                     string serialized = folder + "/" + guid + ".asset";
-                    var existing = p.GetSerializedUdonProgramAsset();
-                    Require(existing ? existing.name == guid && AssetDatabase.GetAssetPath(existing) == serialized
-                        : !File.Exists(serialized) && !File.Exists(serialized + ".meta"),
-                        "Conflicting serialized program ownership: " + file);
+                    string problem = null;
+                    if (!(file.StartsWith("Assets/", StringComparison.Ordinal) || file.StartsWith("Packages/", StringComparison.Ordinal))
+                        || !File.Exists(file) || !File.Exists(file + ".meta") || string.IsNullOrEmpty(guid))
+                        problem = "SDK program must have a local checkpointable path.";
+                    else
+                    {
+                        var existing = p.GetSerializedUdonProgramAsset();
+                        if (existing ? existing.name != guid || AssetDatabase.GetAssetPath(existing) != serialized
+                            : File.Exists(serialized) || File.Exists(serialized + ".meta"))
+                            problem = "Conflicting serialized program ownership.";
+                    }
+                    if (problem != null)
+                    {
+                        Require(file != programPath, problem + " " + file);
+                        skipped.Add(new JObject { ["path"] = file, ["reason"] = problem });
+                        continue;
+                    }
+                    needsSerializedFolder = true;
                     Asset(file);
                     Asset(serialized);
                 }
+                if (needsSerializedFolder && !Directory.Exists(folder)) dirs.Add(folder);
+                foreach (var dir in dirs) files.Add(dir + ".meta");
             }
             return new JObject { ["existing"] = new JArray(files.Where(File.Exists)),
-                ["absent"] = new JArray(files.Where(f => !File.Exists(f))), ["directories"] = dirs,
+                ["absent"] = new JArray(files.Where(f => !File.Exists(f))), ["directories"] = new JArray(dirs),
                 ["project"] = Directory.GetCurrentDirectory(), ["scriptGuid"] = AssetDatabase.AssetPathToGUID(path),
                 ["programPath"] = programPath, ["sourceBefore"] = source && File.Exists(path) ? File.ReadAllText(path) : "" };
         }
@@ -179,9 +192,6 @@ namespace VRCForge.Editor
                 if (source)
                 {
                     Require(create || (string)args["operation"] == "update", "Expected create or update.");
-                    if (!create && !(script && script.GetClass() != null && typeof(UdonSharpBehaviour).IsAssignableFrom(script.GetClass())))
-                        Validate(path, File.ReadAllText(path));
-                    Validate(path, (string)args["source"]);
                 }
                 else Require(script && script.GetClass() != null && typeof(UdonSharpBehaviour).IsAssignableFrom(script.GetClass()),
                     "A loaded UdonSharp script is required.");
@@ -194,8 +204,10 @@ namespace VRCForge.Editor
                 if (bind || variable) Require(go && program && (!bind || AssetDatabase.AssetPathToGUID(programPath) == (string)args["programGuid"]),
                     "Missing or mismatched binding target.");
                 if (compile) Require(program && !EditorUtility.scriptCompilationFailed, "Ensure a program and resolve C# errors first.");
-                var scope = Scope(path, programPath, go, source, ensure, programs, ensure && !program ? id : null);
+                var skipped = new JArray();
+                var scope = Scope(path, programPath, go, source, ensure, programs, ensure && !program ? id : null, skipped);
                 result["scope"] = scope;
+                result["skippedPrograms"] = skipped;
                 if (preview && source) result["beforeSource"] = (string)scope["sourceBefore"] ?? "";
                 if (!preview)
                 {

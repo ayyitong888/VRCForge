@@ -2,9 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
+using System.Collections.Generic;
 
 namespace VRCForge.Editor
 {
@@ -25,52 +23,45 @@ namespace VRCForge.Editor
                     && !part.Equals("VRCForge", StringComparison.OrdinalIgnoreCase)), "Expected a runtime Assets script path.");
             var folder = new DirectoryInfo(Path.GetDirectoryName(path));
             for (; folder != null && folder.FullName != Directory.GetCurrentDirectory(); folder = folder.Parent)
-                Require(folder.Exists && !folder.Attributes.HasFlag(FileAttributes.ReparsePoint), "Use an existing local Assets folder.");
+                Require(!folder.Exists || !folder.Attributes.HasFlag(FileAttributes.ReparsePoint), "Linked folders are unsupported.");
             Require(!File.Exists(path) || !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint), "Linked scripts are unsupported.");
         }
 
-        // Parse only. No user assembly is loaded or executed by this validator.
-        internal static void Validate(string path, string source)
+        internal static IEnumerable<string> MissingFolders(string path)
         {
-            var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
-            Require(!root.ContainsDiagnostics && root.AttributeLists.Count == 0 && !root.DescendantTrivia().Any(t => t.IsDirective)
-                && root.Externs.Count == 0 && root.Members.Count == 1, "One syntactically valid runtime class required.");
-            var type = root.Members.Single() as ClassDeclarationSyntax;
-            Require(type != null && type.Identifier.ValueText == Path.GetFileNameWithoutExtension(path)
-                && type.BaseList?.Types.Count == 1 && type.BaseList.Types[0].Type.ToString() == "UdonSharpBehaviour"
-                && type.Modifiers.All(m => m.IsKind(SyntaxKind.PublicKeyword) || m.IsKind(SyntaxKind.SealedKeyword))
-                && type.TypeParameterList == null, "Expected a single matching UdonSharpBehaviour class.");
-            string[] imports = { "UdonSharp", "UnityEngine", "UnityEngine.UI", "VRC.SDKBase", "VRC.Udon",
-                "VRC.Udon.Common", "VRC.Udon.Common.Interfaces", "VRC.SDK3.Components", "TMPro" };
-            Require(root.Usings.All(u => u.Alias == null && imports.Contains(u.Name.ToString()))
-                && root.Usings.Any(u => u.Name.ToString() == "UdonSharp"), "Only runtime namespace imports are accepted.");
-            string[] attrs = { "UdonBehaviourSyncMode", "UdonSynced", "SerializeField", "FieldChangeCallback" };
-            Require(root.DescendantNodes().OfType<AttributeSyntax>().All(a => attrs.Contains(a.Name.ToString()))
-                && !root.DescendantTokens().Any(t => new[] { "UnityEditor", "System", "unsafe", "extern", "dynamic",
-                    "GetType", "GetTypeFromHandle", "DllImport", "typeof", "SendMessage", "Invoke", "StartCoroutine", "BroadcastMessage",
-                    "SendMessageUpwards" }.Contains(t.ValueText)), "Unsupported editor or dynamic invocation.");
-            foreach (var member in type.Members)
-            {
-                if (member is FieldDeclarationSyntax field)
-                {
-                    Require(!field.Modifiers.Any(SyntaxKind.StaticKeyword)
-                        && field.Declaration.Variables.All(v => v.Initializer == null || v.Initializer.Value is LiteralExpressionSyntax),
-                        "Only literal instance field initializers are allowed.");
-                    continue;
-                }
-                var method = member as MethodDeclarationSyntax;
-                Require(method != null && !method.Modifiers.Any(SyntaxKind.StaticKeyword)
-                    && !method.Identifier.Text.Contains("\\")
-                    && !new[] { "Reset", "OnValidate", "OnEnable", "OnDisable", "OnDestroy", "OnBeforeSerialize",
-                        "OnAfterDeserialize", "OnDrawGizmos", "OnDrawGizmosSelected", "OnRenderObject", "OnGUI",
-                        "OnTransformChildrenChanged", "OnTransformParentChanged", "OnDidApplyAnimationProperties",
-                        "OnRectTransformDimensionsChange", "OnCanvasGroupChanged", "OnCanvasHierarchyChanged",
-                        "OnBeforeTransformParentChanged", "OnApplicationQuit", "OnWillRenderObject", "OnBecameVisible", "OnBecameInvisible" }.Contains(method.Identifier.ValueText),
-                    "Unsupported editor callback or member.");
-            }
+            var folders = new Stack<string>();
+            for (var parent = Path.GetDirectoryName(path); !string.IsNullOrEmpty(parent) && !Directory.Exists(parent);
+                 parent = Path.GetDirectoryName(parent))
+                folders.Push(parent.Replace('\\', '/'));
+            return folders;
         }
 
         internal static string Write(string path, string source, string previous)
+        {
+            var created = new Stack<(string path, bool hadMeta)>();
+            try
+            {
+                foreach (var folder in MissingFolders(path))
+                {
+                    bool hadMeta = File.Exists(folder + ".meta");
+                    Directory.CreateDirectory(folder);
+                    created.Push((folder, hadMeta));
+                }
+                return Publish(path, source, previous);
+            }
+            catch
+            {
+                foreach (var folder in created)
+                {
+                    if (Directory.EnumerateFileSystemEntries(folder.path).Any()) break;
+                    Directory.Delete(folder.path);
+                    if (!folder.hadMeta) File.Delete(folder.path + ".meta");
+                }
+                throw;
+            }
+        }
+
+        private static string Publish(string path, string source, string previous)
         {
             var temp = path + "." + Guid.NewGuid().ToString("N") + "~";
             var backup = temp + ".bak~";

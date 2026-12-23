@@ -135,3 +135,28 @@ def test_stop_after_dispatch_preserves_pending_sdk_identity(monkeypatch):
     checkpoint = composition.AGENT_GATEWAY.approval_transactions._finish_created_asset_checkpoint(
         {"assetFootprint": {"archiveAbsentFiles": ["Assets/Lamp.asset"]}}, receipt, pending=True)
     assert checkpoint["postStatePending"] and "createdAssetPostState" not in checkpoint
+
+@pytest.mark.parametrize("keep_child", [False, True])
+def test_nested_source_rollback_preserves_surviving_folder_identity(tmp_path, keep_child):
+    service, project, record = case(tmp_path)
+    parent = "Assets/Scripts"
+    nested = parent + "/Lights"
+    script = nested + "/Lamp.cs"
+    record.update(targetTool="vrcforge_write_udonsharp_source",
+                  archiveAbsentDirectories=[parent, nested],
+                  archiveAbsentFiles=[parent + ".meta", nested + ".meta", script, script + ".meta"])
+    checkpoint = create(service, project, record)
+    (project / nested).mkdir(parents=True)
+    for name in record["archiveAbsentFiles"]:
+        (project / name).write_bytes(b"created")
+    checkpoint = capture(project, checkpoint)
+    if keep_child:
+        (project / parent / "User.cs").write_bytes(b"user")
+    assert service._restore_archive_checkpoint(checkpoint)["ok"]
+    assert not (project / nested).exists()
+    assert not (project / (nested + ".meta")).exists()
+    assert (project / parent).exists() == keep_child
+    assert (project / (parent + ".meta")).exists() == keep_child
+    if keep_child:
+        assert (project / parent / "User.cs").read_bytes() == b"user"
+        assert (project / (parent + ".meta")).read_bytes() == b"created"
