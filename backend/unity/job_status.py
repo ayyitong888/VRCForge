@@ -26,6 +26,7 @@ class AsyncJobWriter:
 
     execute: Callable[[dict[str, Any]], Any]
     status_reader: AgentTool | None
+    build_tool: str = ""
 
     def status_receipt(self, job, project_path, session_id):
         reader = self.status_reader
@@ -33,7 +34,8 @@ class AsyncJobWriter:
         if not (reader and reader.polling and reader.effective_effect is ToolEffect.READ and project_path and session_id and job_id):
             return {}
         return {"sessionId": session_id, "tool": reader.name, "status": "unconfirmed",
-                "arguments": {"projectPath": str(project_path), "jobId": job_id}}
+                "arguments": {"projectPath": str(project_path), "jobId": job_id,
+                              **({"buildTool": self.build_tool} if self.build_tool else {})}}
 
     def __call__(self, arguments: dict[str, Any]) -> Any:
         return self.execute(arguments)
@@ -45,10 +47,14 @@ def write_job_status(writer: AgentWriteHandler | None, pending, project_path, se
     return {}
 
 
-def job_status_identity(session, tool, args):
+def job_project(args):
     path = args.get("projectPath") or args.get("project_path")
-    project = ntpath.normcase(ntpath.normpath(path)) if isinstance(path, str) and path else ""
-    return session, project, tool, args.get("jobId", args.get("job_id"))
+    return ntpath.normcase(ntpath.normpath(path)) if isinstance(path, str) and path else ""
+
+
+def job_status_identity(session, tool, args):
+    route = (tool, args["buildTool"]) if args.get("buildTool") else tool
+    return session, job_project(args), route, args.get("jobId", args.get("job_id"))
 
 
 def _phase_observation(call_id, phase):

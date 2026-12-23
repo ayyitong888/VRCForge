@@ -117,6 +117,18 @@ def register_workspace_reads(
         write=False,
     )
     registry.register_tool(
+        "vrcforge_get_clientsim_state",
+        "When to use: inspect World ClientSim configuration, scene and local player readiness. When NOT to use: do not infer remote synchronization. Negative example: Play alone proves no player joined.",
+        "read/debug", lambda params: unity_observation.world_observation_sync(params, "vrc_get_clientsim_state"),
+        write=False,
+    )
+    registry.register_tool(
+        "vrcforge_get_world_runtime_state",
+        "When to use: inspect lights and named Udon fields on one exact object in a playing World scene. When NOT to use: do not edit or infer remote state. Negative example: local intensity cannot confirm another client's view.",
+        "read/debug", lambda params: unity_observation.world_observation_sync(params, "vrc_get_world_runtime_state"),
+        write=False,
+    )
+    registry.register_tool(
         "vrcforge_get_scene_view_display",
         "When to use: inspect active Unity Scene View shading and lighting when a preview looks wrong. When NOT to use: do not use to inspect Game View or diagnose a missing material asset. Negative example: do not infer the build's lighting from Scene View settings.",
         "read/debug",

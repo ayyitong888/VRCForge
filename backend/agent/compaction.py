@@ -35,6 +35,7 @@ def retain_handoff_job_receipt(step, observation, arguments, session_id, find_wr
         route = {"tool": tool, "arguments": {
             "projectPath": arguments.get("projectPath") or arguments.get("project_path"),
             "jobId": arguments.get("jobId", arguments.get("job_id")),
+            **({"buildTool": arguments["buildTool"]} if arguments.get("buildTool") else {}),
         }}
         job_id = route["arguments"]["jobId"]
         if not job_id or job_poll_state(payload, job_id) != "terminal":

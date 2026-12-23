@@ -1569,6 +1569,8 @@ class ValidationDiagnostics:
 
 
     def build_test_readiness_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        if params and params.get("scenePath"):
+            return unity_build.world_readiness_sync(params)
         params = params or {}
         avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
         project_path = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()

@@ -1,6 +1,8 @@
 """Canonical read and preview schemas used by every Agent tool projection."""
 from __future__ import annotations
 
+from backend.unity.world_runtime_schemas import WORLD_RUNTIME_READ_SCHEMAS
+
 from typing import Any
 
 from agent_investigation_context import ATTEMPT_FIELDS, CANDIDATE_FIELDS, INVESTIGATION_LIST_FIELDS, INVESTIGATION_TEXT_FIELDS, USE_OUTCOME_FIELDS
@@ -428,11 +430,14 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+", "description": "Exact create-new asset path. Missing classified parent folders are listed in preview and created within the approved copy."}, "preview": {"type": "boolean", "const": True}, "overwrite": {"type": "boolean", "const": False},
         },
     },
+    **WORLD_RUNTIME_READ_SCHEMAS,
     "vrcforge_build_test_readiness": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "avatarPath"],
+        "required": ["projectPath"],
+        "oneOf": [{"required": ["avatarPath"]}, {"required": ["scenePath"]}],
         "properties": {
+            "scenePath": {"type": "string", "minLength": 1, "description": "Exact saved active World scene asset path."},
             "projectPath": _PROJECT_PATH_PROPERTY,
             "avatarPath": _AVATAR_PATH_PROPERTY,
             "includeQuest": {"type": "boolean", "default": True},
@@ -694,7 +699,9 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "jobId"],
         "properties": {
             "projectPath": {"type": "string", "description": "Exact Unity project root that owns the existing Build & Test job."},
-            "jobId": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$", "description": "Exact jobId returned by vrcforge_build_test_avatar."},
+            "jobId": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$", "description": "Exact jobId returned by the local build."},
+            "buildTool": {"type": "string", "enum": ["vrc_build_test_avatar", "vrc_build_test_world"],
+                          "description": "Original Core build tool. Required for World jobs. Defaults to Avatar."},
         },
     },
     "vrcforge_gesture_manager_status": {
@@ -711,8 +718,10 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_read_vrchat_sdk_builder_alerts": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "avatarPath"],
+        "required": ["projectPath"],
+        "oneOf": [{"required": ["avatarPath"]}, {"required": ["scenePath"]}],
         "properties": {
+            "scenePath": {"type": "string", "minLength": 1, "description": "Exact saved active World scene asset path."},
             "projectPath": {
                 "type": "string",
                 "description": "Exact Unity project root whose already-open SDK Builder cache will be inspected.",

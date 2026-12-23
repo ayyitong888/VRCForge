@@ -29,6 +29,13 @@ GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS = 45.0
 GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS = 0.25
 
 
+def world_observation_sync(params, command):
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    request = {key: params[key] for key in ("scenePath", "objectPath", "fields") if key in params}
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(
+        invoke_unity_mcp(settings, command, request)), "World runtime observation")
+
+
 def prepare_runtime_observation_request(arguments, _preview):
     from runtime_observation import core_artifact_root, prepare_request
     request = prepare_request(arguments, core_artifact_root())

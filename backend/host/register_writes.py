@@ -482,6 +482,15 @@ def register_writes(
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
+        "vrcforge_build_test_world",
+        "When to use: with explicit user instruction and its quote, run local World Build & Test on a saved scene for 1–8 clients. Poll vrcforge_get_build_test_status with buildTool=vrc_build_test_world and the returned jobId. For desktop checks use vrcforge_agent_desktop_action only with separate VRChat authorization and verify new process candidates against the test windows. When NOT to use: never upload or publish. Negative example: do not treat a bundle as proof of successful joins.",
+        "medium",
+        unity_job_status.AsyncJobWriter(unity_build.build_test_world_sync,
+            registry.external_catalog.tool_by_name(unity_build.BUILD_TEST_STATUS_TOOL), unity_build.WORLD_BUILD),
+        requires_approved_execution_context=True,
+        approved_execution_plan_builder=unity_build.build_test_world_execution_plan,
+    )
+    register_write_handler(
         "vrcforge_build_test_avatar",
         "When to use: start one local-only VRChat SDK Build & Test for an exact loaded avatar after readiness passes, including rechecking a repair within the authorized task. Poll vrcforge_get_build_test_status with the returned jobId. The SDK may assign a local blueprint ID and dirty the scene. Review observed writes and any recovery receipt before continuing. When NOT to use: do not upload, publish, start a second concurrent build, use an ambiguous avatar, or infer success from readiness alone. Negative example: do not call it to publish an avatar to VRChat.",
         "medium",

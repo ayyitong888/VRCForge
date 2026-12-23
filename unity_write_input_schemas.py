@@ -1,6 +1,8 @@
 """Canonical supervised-write input schemas; execution remains in registered handlers."""
 from __future__ import annotations
 
+from backend.unity.world_runtime_schemas import WORLD_RUNTIME_WRITE_SCHEMAS
+
 from typing import Any, get_args
 
 from path_to_skill_controller import PATH_TO_SKILL_WRITE_INPUT_SCHEMA
@@ -684,6 +686,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "preview": {"type": "boolean", "default": False},
         },
     },
+    **WORLD_RUNTIME_WRITE_SCHEMAS,
     "vrcforge_build_test_avatar": {
         "type": "object",
         "additionalProperties": False,

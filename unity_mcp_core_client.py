@@ -775,7 +775,7 @@ class UnityMcpCoreClient:
             if name != "vrc_import_unitypackage" or not _is_strict_job_id_poll(arguments):
                 raise ValueError("UnityPackage import job polling requires exact jobId arguments.")
         if isinstance(execution_context, dict) and execution_context.get("lane") == APP_BUILD_TEST_POLL_LANE:
-            if name != "vrc_build_test_avatar" or not _is_strict_job_id_poll(arguments):
+            if not is_readonly_job_poll(name, arguments, execution_context):
                 raise ValueError("Build & Test job polling requires exact jobId arguments.")
         if isinstance(execution_context, dict) and execution_context.get("lane") == APP_AVATAR_UPLOAD_POLL_LANE:
             if not is_readonly_job_poll(name, arguments, execution_context):
@@ -1491,13 +1491,13 @@ def is_readonly_job_poll(name: str, arguments: Any, execution_context: Any) -> b
         return _is_strict_job_poll(arguments, "job_id")
     if not isinstance(execution_context, dict):
         return False
-    tool = {
-        APP_SETUP_OUTFIT_POLL_LANE: "vrc_setup_outfit",
-        APP_UNITYPACKAGE_IMPORT_POLL_LANE: "vrc_import_unitypackage",
-        APP_BUILD_TEST_POLL_LANE: "vrc_build_test_avatar",
-        APP_AVATAR_UPLOAD_POLL_LANE: "vrc_build_and_upload_avatar",
-    }.get(execution_context.get("lane"))
-    return tool is not None and name == tool and _is_strict_job_id_poll(arguments)
+    tools = {
+        APP_SETUP_OUTFIT_POLL_LANE: ("vrc_setup_outfit",),
+        APP_UNITYPACKAGE_IMPORT_POLL_LANE: ("vrc_import_unitypackage",),
+        APP_BUILD_TEST_POLL_LANE: ("vrc_build_test_avatar", "vrc_build_test_world"),
+        APP_AVATAR_UPLOAD_POLL_LANE: ("vrc_build_and_upload_avatar",),
+    }.get(execution_context.get("lane"), ())
+    return name in tools and _is_strict_job_id_poll(arguments)
 
 
 def _is_strict_job_id_poll(arguments: Any) -> bool:

@@ -334,6 +334,26 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
         "sideEffects": "none",
         "tags": ["validation", "build-test", "readiness"],
     },
+    "vrcforge_get_clientsim_state": {
+        "title": "World ClientSim State",
+        "inputs": ["Unity project path."],
+        "outputs": ["Active scene, Play, simulator configuration and local player readiness."],
+        "sideEffects": "none", "tags": ["world", "clientsim", "read-only"],
+    },
+    "vrcforge_get_world_runtime_state": {
+        "title": "World Runtime State",
+        "inputs": ["Unity project, scene, object path and optional Udon fields."],
+        "outputs": ["Local light and Udon values with observation time and unavailable fields."],
+        "sideEffects": "none", "tags": ["world", "runtime", "read-only"],
+    },
+    "vrcforge_build_test_world": {
+        "title": "Local World Build & Test", "permissionMode": "controlled_write",
+        "inputs": ["Exact project and saved scene paths, client count from 1 through 8."],
+        "outputs": ["Local SDK job identity, requested count, build and launch evidence."],
+        "sideEffects": "Builds locally and may start or reload clients.",
+        "backupRestore": "Project checkpoint follows policy. Clients are never closed.",
+        "tags": ["world", "build-test", "write"],
+    },
     "vrcforge_build_test_avatar": {
         "title": "Local Avatar Build & Test",
         "permissionMode": "controlled_write",

@@ -552,6 +552,22 @@
     {
       "path": "Assets/VRCForge/Editor/Generic/UnityEditorUiInspect.cs",
       "guid": "ef7d606300f60af1a6104c829af3c444"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/WorldBuilderReadiness.cs",
+      "guid": "28a6962c0a1847b58d93aa2ca2e23f67"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World",
+      "guid": "a23dbcdf9b450a5bcc98e82a2364c856"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/WorldBuildTestTool.cs",
+      "guid": "5dd0402e5e5c450988711d31f4fa43d4"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/WorldRuntimeReads.cs",
+      "guid": "54ee6f4fc79649bca35af5f94352a8de"
     }
   ]
 }

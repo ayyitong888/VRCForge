@@ -240,6 +240,8 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
         {
             "vrcforge_get_ndmf_errors",
             "vrcforge_doctor_report",
+            "vrcforge_get_clientsim_state",
+            "vrcforge_get_world_runtime_state",
             "vrcforge_build_test_readiness",
             "vrcforge_capture_status",
             "vrcforge_get_build_test_status",
@@ -401,5 +403,5 @@ EXTERNAL_MCP_WRITE_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_repair_project_chat_store",
         }
     ),
-    "diagnostics": frozenset({"vrcforge_build_test_avatar", "vrcforge_capture_screenshot"}),
+    "diagnostics": frozenset({"vrcforge_build_test_world", "vrcforge_build_test_avatar", "vrcforge_capture_screenshot"}),
 }

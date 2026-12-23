@@ -142,7 +142,7 @@ def register_avatar_workflows(
         write=False,
     )
     registry.register_tool("vrcforge_run_validation_report", "When to use: read available avatar checks and the selected avatar's existing SDK Builder alert cache in one report. Unknown SDK coverage is incomplete, not a clean result. When NOT to use: do not refresh the SDK panel, fix assets, build, or treat cached checks as Build & Test success. Negative example: compile-clean alone does not establish SDK-panel readiness.", "read/debug", build_validation_report_sync, write=False)
-    registry.register_tool("vrcforge_build_test_readiness", "Run the read-only Build & Test readiness gate without building, publishing, or repairing automatically.", "read/debug", build_test_readiness_sync, write=False)
+    registry.register_tool("vrcforge_build_test_readiness", "When to use: inspect local Build & Test readiness with scenePath for World or avatarPath for Avatar. When NOT to use: do not build or publish. Negative example: readiness does not confirm launch.", "read/debug", build_test_readiness_sync, write=False)
     registry.register_tool("vrcforge_optimization_plan", "Build the read-only vrcforge.optimization.v1 model optimization dashboard plan and recommended step order without modifying the Unity project.", "plan/preview", optimization.build_plan, write=False)
     registry.register_tool("vrcforge_optimization_validation_delta", "Compare before/after/rollback vrcforge.validation.v1 reports for one optimizer step without writing project files.", "read/debug", optimization.build_validation_delta, write=False)
     for definition in OPTIMIZATION_TOOL_DEFINITIONS:
@@ -410,7 +410,7 @@ def register_unity_workflows(
     )
     registry.register_tool(
         "vrcforge_get_setup_outfit_status",
-        "When to use: read one existing Modular Avatar Setup Outfit job by its exact jobId after a timeout or reconnect. When NOT to use: do not start, retry, cancel, approve, restore, or infer completion from a missing job. Negative example: do not call it with an outfit path or without the exact project executionTarget.",
+        "When to use: read one existing Modular Avatar Setup Outfit job by its exact jobId (include buildTool=vrc_build_test_world for World) after a timeout or reconnect. When NOT to use: do not start, retry, cancel, approve, restore, or infer completion from a missing job. Negative example: do not call it with an outfit path or without the exact project executionTarget.",
         "read/debug",
         unity_job_status.get_setup_outfit_status_sync,
         polling=True,
@@ -426,7 +426,7 @@ def register_unity_workflows(
     )
     registry.register_tool(
         "vrcforge_read_vrchat_sdk_builder_alerts",
-        "When to use: after the VRChat SDK Builder has already completed Review Any Alerts for one exact selected Avatar, read every cached project/avatar error, warning, performance, info, and link entry with its original message, blocker state, target, and Select/Auto Fix availability. When NOT to use: do not open or refresh the SDK panel, select another Avatar, execute Select/Auto Fix, build, upload, or treat an unavailable/stale cache as an empty clean result. Negative example: this read does not repair a constraint warning. Use the diagnostic fix tool for the exact reported action when it is in scope of the task.",
+        "When to use: use scenePath for cached World blockers and local prerequisites, or after the VRChat SDK Builder has already completed Review Any Alerts for one exact selected Avatar, read every cached project/avatar error, warning, performance, info, and link entry with its original message, blocker state, target, and Select/Auto Fix availability. When NOT to use: do not open or refresh the SDK panel, select another Avatar, execute Select/Auto Fix, build, upload, or treat an unavailable/stale cache as an empty clean result. Negative example: this read does not repair a constraint warning. Use the diagnostic fix tool for the exact reported action when it is in scope of the task.",
         "read/debug",
         unity_build.read_vrchat_sdk_builder_alerts_sync,
         write=False,
