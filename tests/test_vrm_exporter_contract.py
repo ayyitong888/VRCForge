@@ -8,7 +8,7 @@ from backend.host import composition
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "Assets" / "VRCForge" / "Editor" / "VrmExporter.cs").read_text(
+SOURCE = (ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/VrmExporter.cs").read_text(
     encoding="utf-8-sig"
 )
 
@@ -53,7 +53,7 @@ def test_vrm_export_restricts_output_and_validates_vrm1_content_before_replace()
 
 
 def test_vrm_export_is_registered_as_a_medium_risk_approved_static_unity_write():
-    assert "vrc_export_vrm" in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
+    assert "vrc_export_vrm" in write_contract.VRCFORGE_UNITY_TOOL_REGISTRY
     assert "vrc_export_vrm" in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
     composition.register_agent_gateway_tools()
     write_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_export_vrm"]

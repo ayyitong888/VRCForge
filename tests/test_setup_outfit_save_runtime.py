@@ -5,7 +5,7 @@ import re
 
 def test_setup_save_finishes_undo_and_verifies_clean_disk_state():
     root = Path(__file__).resolve().parents[1]
-    source = (root / "Assets/VRCForge/Editor/SetupOutfitTool.cs").read_text(encoding="utf-8-sig")
+    source = (root / "Assets/VRCForge/Editor/Avatar/SetupOutfitTool.cs").read_text(encoding="utf-8-sig")
 
     assert "SaveTargetScene" not in source
     assert "EditorSceneManager.SaveScene" not in source

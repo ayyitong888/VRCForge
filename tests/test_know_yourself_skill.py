@@ -265,30 +265,14 @@ def test_untrusted_request_fields_cannot_switch_internal_caller_context() -> Non
     assert "provider_configured" in report["gaps"]
 
 
-def test_missing_required_sdk_blocks_before_editor_focus() -> None:
+def test_optional_project_packages_do_not_block_core_startup() -> None:
     report = _report(
-        doctor=_doctor(**{"package.vrchat_sdk": "error"}),
+        doctor=_doctor(**{"package.vrchat_sdk": "error", "package.newtonsoft": "error"}),
         unity=_unity(connected=False, registered=False, tools=False),
     )
-
-    assert report["stage"] == "install_required_sdk"
-    assert report["nextAction"]["kind"] == "supervised_dependency_install"
-    assert report["nextAction"]["approvalRequired"] is True
-    assert "required_sdk_present" in report["gaps"]
-    assert "unity_editor_activation" not in report["gaps"]
-
-
-def test_missing_newtonsoft_blocks_with_dependency_action_before_editor_focus() -> None:
-    report = _report(
-        doctor=_doctor(**{"package.newtonsoft": "error"}),
-        unity=_unity(connected=False, registered=False, tools=False),
-    )
-
-    assert report["stage"] == "diagnose_unity_package_resolution"
-    assert report["nextAction"]["approvalRequired"] is False
-    assert "Newtonsoft" in report["message"]
-    assert "newtonsoft_dependency_present" in report["gaps"]
-    assert "unity_editor_activation" not in report["gaps"]
+    assert report["stage"] == "retry_unity_bridge"
+    assert "required_sdk_present" not in report["gaps"]
+    assert "newtonsoft_dependency_present" not in report["gaps"]
 
 
 def test_missing_plugin_and_mcp_dependency_follow_setup_order() -> None:
@@ -320,10 +304,10 @@ def test_unsupported_unity_editor_version_blocks_before_dependency_setup() -> No
     assert report["nextAction"]["approvalRequired"] is False
     version_step = next(item for item in report["preparation"] if item["id"] == "supported_editor_version")
     assert version_step["status"] == "error"
-    assert version_step["supportedSeries"] == ["2022.3"]
+    assert version_step["supportedSeries"] == ["2022.3", "6000.0"]
 
 
-def test_unity_6_readiness_reports_pending_validation_without_downgrade_guidance() -> None:
+def test_unity_6_core_is_verified() -> None:
     report = build_know_yourself_report(
         doctor_report=_doctor(),
         unity_status=_unity(),
@@ -334,12 +318,8 @@ def test_unity_6_readiness_reports_pending_validation_without_downgrade_guidance
     )
 
     version_step = next(item for item in report["preparation"] if item["id"] == "supported_editor_version")
-    assert version_step["status"] == "pending_validation"
-    assert version_step["ready"] is False
-    assert report["readyForUnityWork"] is False
-    assert report["nextAction"]["id"] == "await_unity_editor_validation"
-    assert "2022.3" not in report["message"]
-    assert "copy" in report["message"]
+    assert version_step["status"] == "ok"
+    assert version_step["ready"] is True
 
 
 def test_starting_editor_checks_the_bridge_without_requiring_a_click() -> None:
@@ -709,7 +689,6 @@ def test_ready_report_explains_capabilities_boundaries_and_safe_probes() -> None
         "project_selected",
         "supported_editor_version",
         "editor_plugin_present",
-        "required_sdk_present",
         "mcp_dependency_present",
         "selected_unity_project_open",
         "unity_editor_activation",

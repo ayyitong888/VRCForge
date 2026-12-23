@@ -105,6 +105,7 @@ _VERIFICATION_PROFILES: dict[str, tuple[tuple[str, Any], ...]] = {
     "shell_exit_zero": (("exitCode", 0),),
 }
 _TOOL_DEFAULT_VERIFICATION_PROFILE = {
+    "vrcforge_set_gameobject_layer": "persisted_scene_write_console",
     "vrcforge_create_gameobject": "persisted_scene_write_console",
     "vrcforge_capture_multi_screenshot": "canonical_tool_result",
     "vrcforge_vision_audit_multi": "multi_angle_visual",

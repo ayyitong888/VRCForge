@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOL_PATH = ROOT / "Assets" / "VRCForge" / "Editor" / "VrchatSdkBuilderAlertsTool.cs"
+TOOL_PATH = ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/VrchatSdkBuilderAlertsTool.cs"
 TOOL = TOOL_PATH.read_text(encoding="utf-8-sig")
 
 
@@ -118,7 +118,7 @@ def test_sdk_native_auto_fix_is_a_current_row_selector_with_sdk_button_post_acti
     assert "The selected SDK alert row changed" in TOOL
     assert "The selected SDK alert row is no longer present" in TOOL
 
-    adapter_path = ROOT / "Assets" / "VRCForge" / "Editor" / "NativeSdkFixActions.cs"
+    adapter_path = ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/NativeSdkFixActions.cs"
     adapter = adapter_path.read_text(encoding="utf-8-sig")
     assert "internal static Action Resolve(JObject selector)" in adapter
     assert "VrchatSdkBuilderAlertsTool.ResolveNativeFixBinding(selector)" in adapter

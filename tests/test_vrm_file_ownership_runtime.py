@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.parametrize('scenario', ['commit_collision', 'recovery_collision', 'recovery_missing_output', 'partial_collision', 'replacement', 'failed_commit'])
 def test_vrm_preserves_unowned_files(tmp_path, scenario):
-    source = (ROOT / 'Assets/VRCForge/Editor/VrmExporter.cs').read_text(encoding='utf-8')
+    source = (ROOT / 'Assets/VRCForge/Editor/Avatar/VrmExporter.cs').read_text(encoding='utf-8')
     helpers = '\n'.join(method(source, signature) for signature in (
         'private static void CommitValidatedOutput',
         'private static void RecoverInterruptedReplacement',

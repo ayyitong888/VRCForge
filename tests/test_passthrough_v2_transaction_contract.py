@@ -39,7 +39,7 @@ def test_create_safe_backup_returns_bounded_transaction_with_copied_file_readbac
 
 def test_ensure_expression_parameter_returns_transaction_from_persisted_readback() -> None:
     source = (
-        ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
+        ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
     ).read_text(encoding="utf-8")
     block = source[
         source.index("public static class EnsureExpressionParameterTool") :
@@ -59,7 +59,7 @@ def test_ensure_expression_parameter_returns_transaction_from_persisted_readback
 
 def test_ensure_animator_state_returns_transaction_from_controller_readback() -> None:
     source = (
-        ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
+        ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
     ).read_text(encoding="utf-8")
     block = source[source.index("public static class EnsureAnimatorStateTool") :]
     assert "AssetDatabase.SaveAssets();" not in block
@@ -76,7 +76,7 @@ def test_ensure_animator_state_returns_transaction_from_controller_readback() ->
 
 def test_ensure_expression_menu_control_returns_changed_asset_transaction() -> None:
     source = (
-        ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
+        ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
     ).read_text(encoding="utf-8")
     block = source[
         source.index("public static class EnsureExpressionMenuControlTool") :
@@ -94,7 +94,7 @@ def test_ensure_expression_menu_control_returns_changed_asset_transaction() -> N
 
 
 def test_add_wardrobe_outfit_returns_bounded_multi_asset_transaction() -> None:
-    source = (ROOT / "Assets/VRCForge/Editor/WardrobeOutfitWriter.cs").read_text(
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs").read_text(
         encoding="utf-8"
     )
     assert "AssetDatabase.SaveAssets();" not in source
@@ -104,7 +104,7 @@ def test_add_wardrobe_outfit_returns_bounded_multi_asset_transaction() -> None:
     scene_save = source.index("sceneSaveScope.Save();", save_index)
     assert save_index < scene_save < controller_readback
     assert scene_save < clip_readback
-    save_helper = (ROOT / "Assets/VRCForge/Editor/WardrobeManagerWriter.cs").read_text(encoding="utf-8")
+    save_helper = (ROOT / "Assets/VRCForge/Editor/Avatar/WardrobeManagerWriter.cs").read_text(encoding="utf-8")
     helper_start = save_helper.index("internal void Save(params UnityEngine.Object[] roots)")
     helper_end = save_helper.index("private static HashSet<string> Collect", helper_start)
     assert "paths.UnionWith(Collect(roots));" in save_helper[helper_start:helper_end]
@@ -118,7 +118,7 @@ def test_add_wardrobe_outfit_returns_bounded_multi_asset_transaction() -> None:
 
 
 def test_apply_clothing_fx_returns_bounded_multi_asset_transaction() -> None:
-    source = (ROOT / "Assets/VRCForge/Editor/ClothingFxAuthor.cs").read_text(
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/ClothingFxAuthor.cs").read_text(
         encoding="utf-8"
     )
     save_index = source.index("saveScope.Save(authoredClips.Values")

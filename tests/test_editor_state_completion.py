@@ -190,3 +190,14 @@ def test_gm_parameter_uses_observed_target_value(monkeypatch, observed_value):
     monkeypatch.setattr(observation, "invoke_unity_mcp", lambda *a, **kw: backend_values.McpResult(0, "", "", {"data": raw}))
     result = observation.gesture_manager_set_parameter_sync({"avatarPath": "Avatar", "parameterName": "Drive", "value": 0.1})
     assert target_effect_verified(result) is (observed_value == 0.1)
+
+
+def test_play_exit_reports_active_scene_dirty_from_fresh_readback(monkeypatch):
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _: object())
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *a, **kw: {
+        "isPlayMode": False, "sceneDirty": True,
+    })
+    result = observation.set_play_mode_finalize(
+        {"projectPath": "D:/Project", "isPlaying": False}, {}, {"ok": True, "sceneDirty": False})
+    assert result["sceneDirty"] is True
+    assert result["readback"]["sceneDirty"] is True

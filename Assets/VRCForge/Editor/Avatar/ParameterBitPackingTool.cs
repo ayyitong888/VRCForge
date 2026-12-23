@@ -1,0 +1,4464 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEditor.Animations;
+using UnityEditor.PackageManager;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using VRC.SDK3.Avatars.Components;
+using VRC.SDK3.Avatars.ScriptableObjects;
+using VRC.SDKBase.Editor.BuildPipeline;
+using Object = UnityEngine.Object;
+using VRCForge.Core.MCP;
+
+namespace VRCForge.Editor
+{
+    [VRCForgeCommand(
+        toolId: "vrc_build_parameter_bit_packed_clone",
+        PreviewMode = VRCForgePreviewMode.Explicit,
+        Access = VRCForgeCommandAccess.RequiresApproval,
+        Summary = AvatarCommandDescriptions.BuildParameterBitPackedClone
+    )]
+    public static class ParameterBitPackingTool
+    {
+        public class Parameters
+        {
+            [VRCForgeInput("Saved source scene asset path.", IsRequired = true)] public string sourceScenePath { get; set; } = "";
+            [VRCForgeInput("Source avatar hierarchy path.", IsRequired = true)] public string sourceAvatarPath { get; set; } = "";
+            [VRCForgeInput("Name for the generated clone.", IsRequired = true)] public string outputCloneName { get; set; } = "";
+            [VRCForgeInput("Return the verified plan without mutation.", IsRequired = false, DefaultLiteral = "false")] public bool? preview { get; set; } = false;
+            [VRCForgeInput("Run public build callbacks. Must be false for preview and true for apply.", IsRequired = false, DefaultLiteral = "false")] public bool? runBuildCallbacks { get; set; } = false;
+            [VRCForgeInput("Must remain false; this tool never saves a scene.", IsRequired = false, DefaultLiteral = "false")] public bool? saveScene { get; set; } = false;
+            [VRCForgeInput("Verified project path from preview; optional target check for apply.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
+            [VRCForgeInput("Verified source scene GUID from preview; optional target check for apply.", IsRequired = false)] public string expectedSourceSceneGuid { get; set; } = "";
+            [VRCForgeInput("Verified source avatar global object ID from preview; optional target check for apply.", IsRequired = false)] public string expectedSourceGlobalObjectId { get; set; } = "";
+            [VRCForgeInput("Verified source asset count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedSourceAssetCount { get; set; }
+            [VRCForgeInput("Verified NDMF merged synchronized cost bits from preview; optional target check for apply.", IsRequired = false)] public int? expectedSourceCostBits { get; set; }
+            [VRCForgeInput("Verified parameter count from preview; optional target check for apply.", IsRequired = false)] public int? expectedParameterCount { get; set; }
+            [VRCForgeInput("Verified safe candidate count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedSafeCandidateCount { get; set; }
+            [VRCForgeInput("Verified excluded parameter count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedExcludedCount { get; set; }
+            [VRCForgeInput("Verified project root identity count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedRootIdentityCount { get; set; }
+            [VRCForgeInput("Verified generated-root existence from preview; optional metadata for apply.", IsRequired = false)] public bool? expectedGeneratedRootExistsBefore { get; set; }
+            [VRCForgeInput("Verified generated tree entry count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedGeneratedEntryCountBefore { get; set; }
+            [VRCForgeInput("Verified generated tree byte count from preview; optional metadata for apply.", IsRequired = false)] public long? expectedGeneratedByteCountBefore { get; set; }
+            [VRCForgeInput("Verified auxiliary generated-root existence from preview; optional metadata for apply.", IsRequired = false)] public bool? expectedAuxiliaryRootExistsBefore { get; set; }
+            [VRCForgeInput("Verified auxiliary tree entry count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedAuxiliaryEntryCountBefore { get; set; }
+            [VRCForgeInput("Verified auxiliary tree byte count from preview; optional metadata for apply.", IsRequired = false)] public long? expectedAuxiliaryByteCountBefore { get; set; }
+            [VRCForgeInput("Verified protected tree entry count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedProtectedEntryCountBefore { get; set; }
+            [VRCForgeInput("Verified output scene name from preview; optional target check for apply.", IsRequired = false)] public string expectedOutputSceneName { get; set; } = "";
+            [VRCForgeInput("Verified output prefab path from preview; optional target check for apply.", IsRequired = false)] public string expectedOutputPrefabPath { get; set; } = "";
+            [VRCForgeInput("Verified output tree entry count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedOutputEntryCountBefore { get; set; }
+            [VRCForgeInput("Verified output-root existence from preview; optional metadata for apply.", IsRequired = false)] public bool? expectedOutputRootExistsBefore { get; set; }
+        }
+
+        private const string ResultSchema = "vrcforge.parameter_bit_packing.v2";
+        private const string GeneratedTreeSchema = "vrcforge.generated_tree.v1";
+        private const string AuxiliaryGeneratedTreeSchema = "vrcforge.parameter_auxiliary_tree.v1";
+        private const string AuxiliarySnapshotSchema = "vrcforge.parameter_auxiliary_snapshot.v1";
+        private const string OutputTreeSchema = "vrcforge.parameter_output_tree.v1";
+        private const string ProtectedTreeSchema = "vrcforge.protected_project_tree.v1";
+        private const string RootIdentitySchema = "vrcforge.parameter_project_roots.v1";
+        private const string ApplyReceiptSchema = "vrcforge.parameter_bit_packing_apply_receipt.v2";
+        private const string CacheJournalSchema = "vrcforge.parameter_cache_journal.v1";
+        private const string AuxiliaryJournalSchema = "vrcforge.parameter_auxiliary_journal.v1";
+        private const string CacheContentSchema = "vrcforge.parameter_cache_content.v1";
+        private const string OutputManifestSchema = "vrcforge.parameter_output_manifest.v1";
+        private const string PreferenceSchema = "vrcforge.parameter_preferences.v1";
+        private const string PackageId = "com.vrcfury.vrcfury";
+        private const string CallbackAssemblyName = "VRCFury-Editor-Avatars";
+        private const string CallbackTypeName = "VRC.SDKBase.Editor.BuildPipeline.VRCBuildPipelineCallbacks";
+        private const string CallbackSignature = "public static System.Boolean OnPreprocessAvatar(UnityEngine.GameObject)";
+        private const string RegisteredHookType = "VF.Hooks.ParameterCompressorHook";
+        private const string PackageRuntimeAssemblyName = "VRCFury";
+        private const string PackageComponentTypeName = "VF.Model.VRCFury";
+        private const string NonInteractiveFeatureTypeName = "VF.Model.Feature.FixWriteDefaults";
+        private const string NonInteractiveFeatureModeName = "Disabled";
+        private const string GeneratedRoot = "Packages/com.vrcfury.temp/Builds";
+        private const string StagingFolderName = "VRCForge Input";
+        private const string StagingRoot = GeneratedRoot + "/" + StagingFolderName;
+        private const string AuxiliaryPackageRoot = "Packages/nadena.dev.ndmf";
+        private const string AuxiliaryPackageManifest = AuxiliaryPackageRoot + "/package.json";
+        private const string AuxiliaryGeneratedRoot = AuxiliaryPackageRoot + "/__Generated";
+        private const string OutputRoot = "Assets/VRCForgeGenerated";
+        private const string OutputKindRoot = OutputRoot + "/ParameterBitPacking";
+        private const string TempPackageManifest = "Packages/com.vrcfury.temp/package.json";
+        private const string PackageAssetManifest = "Packages/com.vrcfury.vrcfury/package.json";
+        private const string CompressorPreferenceKey = "com.vrcfury.parameterCompressor";
+        private const string AlignMobilePreferenceKey = "com.vrcfury.alignMobile";
+        private const int CacheBackupMaxEntries = 100000;
+        private const long CacheBackupMaxBytes = 536870912;
+        private const int TransactionIoRetryAttempts = 8;
+        private const int TransactionIoRetryBaseDelayMilliseconds = 25;
+        private const uint NativeOpenExisting = 3;
+        private const uint NativeFileShareRead = 0x00000001;
+        private const uint NativeFileShareWrite = 0x00000002;
+        private const uint NativeFileAttributeNormal = 0x00000080;
+        private const uint NativeFileFlagBackupSemantics = 0x02000000;
+        private const uint NativeFileFlagOpenReparsePoint = 0x00200000;
+
+        private static readonly string[] ProtectedProjectRoots =
+        {
+            "Assets",
+            "Packages",
+            "ProjectSettings"
+        };
+
+        private static readonly HashSet<string> WindowsReservedFileStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
+
+        private static readonly HashSet<string> PreviewKeys = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "sourceScenePath",
+            "sourceAvatarPath",
+            "outputCloneName",
+            "preview",
+            "runBuildCallbacks",
+            "saveScene"
+        };
+
+        private static readonly HashSet<string> ApplyKeys = new HashSet<string>(PreviewKeys, StringComparer.Ordinal)
+        {
+            "expectedProjectPath",
+            "expectedSourceSceneGuid",
+            "expectedSourceGlobalObjectId",
+            "expectedSourceAssetCount",
+            "expectedSourceCostBits",
+            "expectedParameterCount",
+            "expectedSafeCandidateCount",
+            "expectedExcludedCount",
+            "expectedRootIdentityCount",
+            "expectedGeneratedRootExistsBefore",
+            "expectedGeneratedEntryCountBefore",
+            "expectedGeneratedByteCountBefore",
+            "expectedAuxiliaryRootExistsBefore",
+            "expectedAuxiliaryEntryCountBefore",
+            "expectedAuxiliaryByteCountBefore",
+            "expectedProtectedEntryCountBefore",
+            "expectedOutputSceneName",
+            "expectedOutputPrefabPath",
+            "expectedOutputEntryCountBefore",
+            "expectedOutputRootExistsBefore"
+        };
+
+        public static object HandleCommand(JObject @params)
+        {
+            var mutationStarted = false;
+            var operationStage = "request_validation";
+            Scene outputScene = default;
+            SourceSnapshot beforeSource = null;
+            TreeSnapshot beforeGenerated = null;
+            AuxiliaryGeneratedSnapshot beforeAuxiliary = null;
+            TreeSnapshot beforeOutput = null;
+            TreeSnapshot beforeProtected = null;
+            RootIdentitySnapshot beforeRoots = null;
+            StableInputLeases stableInputLeases = null;
+            StableInputLeases stableOutputLeases = null;
+            CacheTransaction cacheTransaction = null;
+            AuxiliaryGeneratedTransaction auxiliaryTransaction = null;
+            AssetTreeManifest stagedOutputManifest = null;
+            AssetTreeManifest outputManifest = null;
+            var createdOutputFolders = new List<CreatedAssetFolder>();
+            string outputCloneName = null;
+            IDisposable outputSaves = null;
+            string[] scopedRoots = null;
+            bool IsOutput(string path)
+            {
+                if (path.StartsWith(AuxiliaryGeneratedRoot + "/", StringComparison.Ordinal))
+                    return path.StartsWith(AuxiliaryGeneratedRoot + "/" + outputCloneName + "/", StringComparison.Ordinal)
+                        && !beforeAuxiliary.Tree.Entries.ContainsKey(path.Substring(AuxiliaryGeneratedRoot.Length + 1));
+                return scopedRoots.Any(root => path.StartsWith(root + "/", StringComparison.Ordinal));
+            }
+
+            string[] ReadSurvivingOutputAssets()
+            {
+                return scopedRoots.Concat(new[] { AuxiliaryGeneratedRoot + "/" + outputCloneName }).Where(Directory.Exists)
+                    .SelectMany(root => Directory.EnumerateFiles(root, "*", new EnumerationOptions {
+                        RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false }))
+                    .Select(path => path.Replace('\\', '/'))
+                    .Where(path => IsOutput(path) && !path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path)))
+                    .OrderBy(path => path, StringComparer.Ordinal).ToArray();
+            }
+
+            try
+            {
+                Require(Application.platform == RuntimePlatform.WindowsEditor, "Parameter bit-packing requires the Windows editor.");
+                Require(EditorUserBuildSettings.activeBuildTarget == BuildTarget.StandaloneWindows64, "Parameter bit-packing is limited to the current desktop target until paired platform proof exists.");
+                Require(@params != null, "Parameter bit-packing arguments are required.");
+                var preview = ReadOptionalBool(@params, "preview", false);
+                var runBuildCallbacks = ReadOptionalBool(@params, "runBuildCallbacks", false);
+                var saveScene = ReadOptionalBool(@params, "saveScene", false);
+                ValidateRequestKeys(@params, preview ? PreviewKeys : ApplyKeys);
+                Require(saveScene == false, "Parameter bit-packing never saves a scene.");
+                Require(preview ? !runBuildCallbacks : runBuildCallbacks, "Parameter bit-packing callback policy is invalid.");
+
+                var sourceScenePath = NormalizeSceneAssetPath(ReadRequiredString(@params, "sourceScenePath"));
+                var sourceAvatarPath = NormalizeObjectPath(ReadRequiredString(@params, "sourceAvatarPath"));
+                outputCloneName = NormalizeObjectName(ReadRequiredString(@params, "outputCloneName"));
+                var outputSceneName = "VRCForge Parameter Build - " + outputCloneName;
+                Require(outputSceneName.Length <= 128, "Parameter bit-packing output scene name is too long.");
+                Require(!IsSceneNameLoaded(outputSceneName), "The parameter bit-packing output scene already exists.");
+                var preferences = CapturePreferences();
+                Require(!preferences.CompressorPresent || preferences.CompressorValue == 0, "The package compressor preference must be absent or explicitly automatic for a non-interactive build.");
+
+                operationStage = "source_capture";
+                beforeSource = CaptureSource(sourceScenePath, sourceAvatarPath);
+                var budgetVerification = BuildBudgetVerification(beforeSource.CostBits, beforeSource.MergedUsage.unavailableReason);
+                operationStage = "capability_capture";
+                var capability = CaptureCapability();
+                var outputPreview = new OutputPreview(outputCloneName, outputSceneName);
+                Require(!AssetDatabase.IsValidFolder(GeneratedRoot + "/" + outputCloneName), "The temporary build target already exists.");
+                Require(!AssetDatabase.IsValidFolder(OutputKindRoot + "/" + outputCloneName), "The durable output target already exists.");
+
+                if (preview)
+                {
+                    return VRCForgeToolResult.Completed(
+                        "Parameter bit-packing preview completed.",
+                        BuildPreviewPayload(beforeSource, capability, outputPreview, preferences, budgetVerification)
+                    );
+                }
+
+                operationStage = "generated_tree_capture";
+                beforeGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: false);
+                operationStage = "auxiliary_generated_capture";
+                beforeAuxiliary = CaptureAuxiliaryGenerated();
+                operationStage = "output_tree_capture";
+                beforeOutput = CaptureManagedTree(OutputRoot, OutputTreeSchema);
+                operationStage = "root_identity_capture";
+                beforeRoots = CaptureRootIdentities(beforeGenerated);
+                operationStage = "protected_tree_capture";
+                beforeProtected = CaptureProtectedTree();
+                ValidateApplyPreconditions(@params, beforeSource, outputPreview);
+
+                scopedRoots = new[] { StagingRoot, GeneratedRoot + "/" + outputCloneName, OutputKindRoot + "/" + outputCloneName };
+                foreach (var root in scopedRoots.Concat(new[] { GeneratedRoot, AuxiliaryGeneratedRoot, OutputRoot, OutputKindRoot }))
+                {
+                    RequireProjectWriteTarget(root);
+                    RequireProjectWriteTarget(root + ".meta");
+                }
+                outputSaves = NewSceneSaveAssets.RestrictSaves(IsOutput);
+                stableInputLeases = HoldStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
+                {
+                    operationStage = "stable_input_verification";
+                    VerifyStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
+                    operationStage = "cache_transaction_prepare";
+                    cacheTransaction = CacheTransaction.Plan(beforeGenerated);
+                    auxiliaryTransaction = AuxiliaryGeneratedTransaction.Plan(beforeAuxiliary);
+                    mutationStarted = true;
+                    cacheTransaction.Prepare();
+                    auxiliaryTransaction.Prepare();
+                    operationStage = "temporary_scene_creation";
+                    outputScene = UnityEditor.SceneManagement.EditorSceneManager.NewScene(
+                        UnityEditor.SceneManagement.NewSceneSetup.EmptyScene,
+                        UnityEditor.SceneManagement.NewSceneMode.Additive
+                    );
+                    outputScene.name = outputSceneName;
+                    var clone = Object.Instantiate(beforeSource.Avatar);
+                    clone.name = outputCloneName;
+                    SceneManager.MoveGameObjectToScene(clone, outputScene);
+                    clone.SetActive(true);
+                    operationStage = "clone_asset_staging";
+                    try
+                    {
+                        PrepareCloneAssets(clone, outputScene);
+                    }
+                    finally
+                    {
+                        cacheTransaction.ObserveMutation(outputCloneName);
+                    }
+                    EnsureNonInteractiveBuildPolicy(clone);
+                    VerifyStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
+
+                    operationStage = "public_preprocess";
+                    var callbacksOk = false;
+                    try
+                    {
+                        callbacksOk = VRCBuildPipelineCallbacks.OnPreprocessAvatar(clone);
+                    }
+                    finally
+                    {
+                        auxiliaryTransaction.ObserveMutation();
+                        if (!callbacksOk) cacheTransaction.ObserveMutation(outputCloneName);
+                    }
+                    Require(callbacksOk, "The public avatar preprocess pipeline rejected the clone.");
+                    AssetDatabase.SaveAssets();
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                    auxiliaryTransaction.ObserveMutation();
+
+                    operationStage = "source_verification";
+                    var afterSource = CaptureSource(sourceScenePath, sourceAvatarPath, beforeSource);
+                    Require(afterSource.SourceStateDigest == beforeSource.SourceStateDigest, "The source avatar changed during clone preprocessing.");
+                    Require(afterSource.SourceAssetSetDigest == beforeSource.SourceAssetSetDigest, "The source asset set changed during clone preprocessing.");
+                    Require(afterSource.SourceDirty == beforeSource.SourceDirty && afterSource.ReferencedAssetsDirty == beforeSource.ReferencedAssetsDirty, "The source avatar became dirty during clone preprocessing.");
+
+                    operationStage = "protected_tree_verification";
+                    var callbackProtected = CaptureProtectedTree();
+                    Require(callbackProtected.Digest == beforeProtected.Digest && callbackProtected.EntryCount == beforeProtected.EntryCount, "The public preprocess pipeline wrote outside the generated build root.");
+                    var callbackRoots = CaptureRootIdentities(beforeGenerated);
+                    Require(callbackRoots.Digest == beforeRoots.Digest && callbackRoots.EntryCount == beforeRoots.EntryCount, "A project root identity changed during clone preprocessing.");
+                    operationStage = "generated_scope_verification";
+                    var callbackGenerated = cacheTransaction.ObserveMutation(outputCloneName);
+                    var callbackDelta = CompareGeneratedTrees(beforeGenerated, callbackGenerated);
+                    Require(callbackDelta.Added.Count > 0, "The public preprocess pipeline produced no generated assets.");
+                    RequireGeneratedSubtree(callbackDelta.Added, outputCloneName);
+
+                    operationStage = "output_descriptor_verification";
+                    var cloneDescriptor = clone.GetComponent<VRCAvatarDescriptor>();
+                    Require(cloneDescriptor != null, "The output clone has no avatar descriptor.");
+                    operationStage = "output_null_layer_mask_restore";
+                    var restoredNullLayerMasks = RestoreSourceNullLayerMasks(
+                        cloneDescriptor,
+                        beforeSource.BehaviorEvidence,
+                        stage => operationStage = "output_null_layer_mask_restore_" + stage);
+                    if (restoredNullLayerMasks > 0)
+                    {
+                        operationStage = "output_null_layer_mask_restore_dirty_scope";
+                        AssetDatabase.SaveAssets();
+                        AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                        auxiliaryTransaction.ObserveMutation();
+                        operationStage = "output_null_layer_mask_restore_source_readback";
+                        var normalizedSource = CaptureSource(sourceScenePath, sourceAvatarPath, beforeSource);
+                        Require(
+                            normalizedSource.SourceStateDigest == beforeSource.SourceStateDigest
+                                && normalizedSource.SourceAssetSetDigest == beforeSource.SourceAssetSetDigest
+                                && normalizedSource.SourceDirty == beforeSource.SourceDirty
+                                && normalizedSource.ReferencedAssetsDirty == beforeSource.ReferencedAssetsDirty,
+                            "The source avatar changed during output layer-mask restoration.");
+                        operationStage = "output_null_layer_mask_restore_stable_input";
+                        VerifyStableInputs(
+                            beforeSource,
+                            beforeGenerated,
+                            beforeAuxiliary,
+                            beforeOutput,
+                            beforeProtected,
+                            beforeRoots,
+                            verifyAuxiliaryTree: false);
+                    }
+                    operationStage = "output_parameter_capture";
+                    var outputParameters = RequireOutputParameters(cloneDescriptor);
+                    var outputState = CaptureParameterState(outputParameters, beforeSource.MenuUsage);
+                    operationStage = "output_parameter_verification";
+                    var compressedNames = VerifyOutputParameters(beforeSource, outputState);
+                    operationStage = "output_budget_verification";
+                    VerifyOutputBudget(beforeSource.CostBits, outputState.CostBits);
+                    Require(compressedNames.Count > 0, "The output clone did not compress an approved parameter.");
+                    operationStage = "output_behavior_capture";
+                    var cloneEvidence = ParameterBitPackingEvidence.Capture(
+                        clone,
+                        stage => operationStage = "output_behavior_capture_" + stage);
+                    operationStage = "output_behavior_verification";
+                    var behaviorProof = ParameterBitPackingEvidence.VerifyBehavior(
+                        beforeSource.BehaviorEvidence,
+                        cloneEvidence,
+                        compressedNames,
+                        beforeSource.ParameterState.Excluded.Select(item => item.Name).ToArray(),
+                        stage => operationStage = "output_behavior_verification_" + stage);
+                    Require(behaviorProof.PlatformScope == "current-target-only", "The behavior proof claimed unsupported cross-platform equivalence.");
+                    var cloneParameterStateDigest = outputState.StateDigest;
+                    var temporaryOutputRoot = GeneratedRoot + "/" + outputCloneName;
+                    var durableOutputRoot = OutputKindRoot + "/" + outputCloneName;
+                    var temporaryPrefabPath = temporaryOutputRoot + "/" + outputCloneName + ".prefab";
+                    Require(AssetDatabase.IsValidFolder(temporaryOutputRoot), "The processed temporary output subtree is missing.");
+                    operationStage = "temporary_output_prefab_save_call";
+                    Require(AssetDatabase.LoadAssetAtPath<GameObject>(temporaryPrefabPath) == null, "The temporary output prefab already exists.");
+                    var immediatePrefab = PrefabUtility.SaveAsPrefabAsset(clone, temporaryPrefabPath, out var stagedPrefabSaved);
+                    operationStage = "temporary_output_prefab_save_flag";
+                    Require(stagedPrefabSaved, "The processed clone prefab save did not report success.");
+                    auxiliaryTransaction.ObserveMutation();
+                    AssetDatabase.SaveAssets();
+                    AssetDatabase.ImportAsset(
+                        temporaryPrefabPath,
+                        ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                    auxiliaryTransaction.ObserveMutation();
+                    operationStage = "temporary_output_prefab_import_readback";
+                    var importedMainType = AssetDatabase.GetMainAssetTypeAtPath(temporaryPrefabPath);
+                    operationStage = importedMainType == null
+                        ? "temporary_output_prefab_import_main_type_null"
+                        : importedMainType == typeof(GameObject)
+                            ? "temporary_output_prefab_import_main_type_game_object"
+                            : "temporary_output_prefab_import_main_type_unexpected";
+                    var importedMainAsset = AssetDatabase.LoadMainAssetAtPath(temporaryPrefabPath);
+                    operationStage = importedMainAsset == null
+                        ? "temporary_output_prefab_import_main_asset_null"
+                        : importedMainAsset is GameObject
+                            ? "temporary_output_prefab_import_main_asset_game_object"
+                            : "temporary_output_prefab_import_main_asset_unexpected";
+                    var importedPrefab = importedMainAsset as GameObject;
+                    Require(importedPrefab != null, "The successfully saved clone prefab was unavailable after synchronous import.");
+                    operationStage = "temporary_output_prefab_identity_reconciliation";
+                    Require(immediatePrefab == null
+                            || AssetDatabase.GetAssetPath(immediatePrefab) == temporaryPrefabPath,
+                        "The immediate clone prefab resolved to another asset path after import.");
+                    operationStage = "temporary_output_prefab_receipt_capture";
+                    var stagedReceipt = CaptureOutputPrefab(
+                        temporaryPrefabPath,
+                        outputCloneName,
+                        beforeSource.MenuUsage,
+                        cloneEvidence,
+                        behaviorProof,
+                        beforeSource.BehaviorEvidence,
+                        compressedNames,
+                        beforeSource.ParameterState.Excluded.Select(item => item.Name).ToArray(),
+                        stage => operationStage = "temporary_output_prefab_receipt_" + stage);
+                    stagedOutputManifest = CaptureAssetTreeManifest(temporaryOutputRoot, temporaryPrefabPath, requireNoTemporaryReferences: false);
+
+                    operationStage = "persistent_output_move";
+                    EnsureAssetFolder(OutputKindRoot, createdOutputFolders);
+                    Require(!AssetDatabase.IsValidFolder(durableOutputRoot), "The approved durable output subtree already exists.");
+                    var moveError = AssetDatabase.MoveAsset(temporaryOutputRoot, durableOutputRoot);
+                    Require(string.IsNullOrWhiteSpace(moveError), "The processed output subtree could not be moved into managed project assets.");
+                    auxiliaryTransaction.ObserveMutation();
+                    AssetDatabase.SaveAssets();
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                    auxiliaryTransaction.ObserveMutation();
+                    Require(!AssetDatabase.IsValidFolder(temporaryOutputRoot), "The temporary processed output subtree remained after migration.");
+                    Require(AssetDatabase.IsValidFolder(durableOutputRoot), "The durable processed output subtree is missing after migration.");
+                    var movedManifest = CaptureAssetTreeManifest(durableOutputRoot, outputPreview.PrefabPath, requireNoTemporaryReferences: true);
+                    VerifyGuidPreservingMove(stagedOutputManifest, movedManifest);
+                    outputManifest = movedManifest;
+                    operationStage = "persistent_output_scope_verification";
+                    cacheTransaction.ObserveMutation(outputCloneName);
+                    var afterOutput = CaptureManagedTree(OutputRoot, OutputTreeSchema);
+                    var outputDelta = CompareGeneratedTrees(beforeOutput, afterOutput);
+                    Require(outputDelta.Added.Count > 0, "The parameter build produced no durable output assets.");
+                    Require(outputDelta.Modified.Count == 0 && outputDelta.Removed.Count == 0, "The parameter build changed a pre-existing managed output asset.");
+                    RequireManagedOutputSubtree(outputDelta.Added, outputCloneName);
+                    var targetTree = CaptureTree(durableOutputRoot, OutputManifestSchema + ".tree", requireExists: true);
+                    stableOutputLeases = HoldStableTree(durableOutputRoot, targetTree);
+                    operationStage = "temporary_output_cleanup";
+                    var cloneInstanceId = clone.GetInstanceID();
+                    Object.DestroyImmediate(clone);
+                    Require(EditorUtility.InstanceIDToObject(cloneInstanceId) == null, "The temporary output clone could not be destroyed.");
+                    foreach (var remainingRoot in outputScene.GetRootGameObjects()) Object.DestroyImmediate(remainingRoot);
+                    Require(outputScene.GetRootGameObjects().Length == 0, "The temporary output scene still contains objects.");
+                    Require(EditorSceneManagerClose(outputScene), "Failed to close the temporary output scene.");
+                    outputScene = default;
+                    var sceneLoadedAfter = IsSceneNameLoaded(outputSceneName);
+                    var temporaryObjectResidue = EditorUtility.InstanceIDToObject(cloneInstanceId) != null;
+                    Require(!sceneLoadedAfter && !temporaryObjectResidue, "The temporary output scene or clone remained loaded.");
+
+                    operationStage = "persistent_output_readback";
+                    var outputReadback = CaptureOutputPrefab(
+                        outputPreview.PrefabPath,
+                        outputCloneName,
+                        beforeSource.MenuUsage,
+                        cloneEvidence,
+                        behaviorProof,
+                        beforeSource.BehaviorEvidence,
+                        compressedNames,
+                        beforeSource.ParameterState.Excluded.Select(item => item.Name).ToArray()
+                    );
+                    Require(outputReadback.Guid == stagedReceipt.Guid, "The persisted prefab GUID changed during migration.");
+                    var finalManifest = movedManifest;
+
+                    operationStage = "auxiliary_generated_restore";
+                    Require(auxiliaryTransaction.Restore(), "The auxiliary generated root could not be restored exactly.");
+                    var afterAuxiliary = CaptureAuxiliaryGenerated();
+                    Require(AuxiliaryContentEquals(beforeAuxiliary, afterAuxiliary),
+                        "The auxiliary generated root differs from its approved baseline.");
+
+                    operationStage = "cache_restore";
+                    Require(cacheTransaction.Restore(), "The dependency cache could not be restored exactly.");
+                    var afterGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: beforeGenerated.Exists);
+                    Require(afterGenerated.Exists == beforeGenerated.Exists
+                        && afterGenerated.ContentDigest == beforeGenerated.ContentDigest
+                        && afterGenerated.EntryCount == beforeGenerated.EntryCount
+                        && afterGenerated.TotalBytes == beforeGenerated.TotalBytes,
+                        "The dependency cache differs from its approved baseline.");
+                    var generatedDelta = CompareGeneratedTrees(beforeGenerated, afterGenerated);
+
+                    operationStage = "final_input_verification";
+                    var (afterProtected, afterRoots) = VerifyStableInputs(
+                        beforeSource,
+                        beforeGenerated,
+                        beforeAuxiliary,
+                        beforeOutput,
+                        beforeProtected,
+                        beforeRoots,
+                        verifyOutputTree: false,
+                        verifyAuxiliaryIdentity: false);
+                    afterSource = CaptureSource(sourceScenePath, sourceAvatarPath, beforeSource);
+                    Require(afterSource.SourceStateDigest == beforeSource.SourceStateDigest, "The source avatar changed before final readback.");
+                    var afterPreferences = CapturePreferences();
+
+                    auxiliaryTransaction.Complete();
+                    cacheTransaction.Complete();
+                    Require(auxiliaryTransaction.VerifyClosedTerminal()
+                            && cacheTransaction.VerifyClosedTerminal(),
+                        "A parameter transaction did not reach its verified closed state.");
+                    return VRCForgeToolResult.Completed(
+                        "Parameter bit-packing clone verified.",
+                        new
+                        {
+                            schema = ResultSchema,
+                            ok = true,
+                            preview = false,
+                            verified = true,
+                            changed = true,
+                            saved = true,
+                            callbacksInvoked = true,
+                            mutationStarted = true,
+                            restored = false,
+                            cleanupRequired = false,
+                            checkpointRestoreRequired = false,
+                            operationState = "verified",
+                            cleanupVerified = true,
+                            sceneLoadedAfter,
+                            temporaryObjectResidue,
+                            projectPath = CurrentProjectPath(),
+                            capability = capability.ToPayload(),
+                            preferences = afterPreferences.ToPayload(),
+                            platformProof = new
+                            {
+                                buildTarget = EditorUserBuildSettings.activeBuildTarget.ToString(),
+                                scope = "current-target-only",
+                                crossPlatformEquivalent = false,
+                                localAppDataAccessed = false
+                            },
+                            behaviorProof = behaviorProof.ToPayload(),
+                            budgetVerification,
+                            costBeforeBits = beforeSource.CostBits,
+                            costAfterBits = outputState.CostBits,
+                            compressedParameterNames = compressedNames,
+                            approvedSafeCandidateNames = beforeSource.ParameterState.SafeCandidateNames,
+                            excludedParameters = beforeSource.ParameterState.Excluded.Select(item => item.ToPayload()).ToArray(),
+                            sourceUnchanged = true,
+                            sourceSceneDirtyAfter = SceneManager.GetSceneByPath(sourceScenePath).isDirty,
+                            savedAssets = outputDelta.Added.Where(entry => entry.Kind == "F"
+                                && !entry.RelativePath.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
+                                .Select(entry => OutputRoot + "/" + entry.RelativePath).ToArray(),
+                            sourceStateDigestAfter = afterSource.SourceStateDigest,
+                            sourceAssetSetDigestAfter = afterSource.SourceAssetSetDigest,
+                            source = new
+                            {
+                                scenePath = beforeSource.ScenePath,
+                                sceneGuid = beforeSource.SceneGuid,
+                                objectPath = beforeSource.ObjectPath,
+                                globalObjectId = beforeSource.GlobalObjectId,
+                                sourceStateDigestBefore = beforeSource.SourceStateDigest,
+                                sourceStateDigestAfter = afterSource.SourceStateDigest,
+                                sourceAssetSetDigestBefore = beforeSource.SourceAssetSetDigest,
+                                sourceAssetSetDigestAfter = afterSource.SourceAssetSetDigest,
+                                sourceAssetCount = beforeSource.SourceAssetCount,
+                                parameterStateDigest = beforeSource.ParameterState.StateDigest,
+                                parameterCount = beforeSource.ParameterState.Parameters.Count,
+                                behaviorEvidence = beforeSource.BehaviorEvidence.ToPayload(),
+                                sourceUnchanged = true,
+                                sceneDirtyAfter = SceneManager.GetSceneByPath(sourceScenePath).isDirty
+                            },
+                            output = new
+                            {
+                                cloneName = outputCloneName,
+                                sceneName = outputSceneName,
+                                scenePath = string.Empty,
+                                scenePersistent = false,
+                                clonePortableAvatarDigest = cloneEvidence.PortableAvatarDigest,
+                                cloneEvidenceDigest = cloneEvidence.ReceiptDigest,
+                                cloneParameterStateDigest,
+                                prefabPath = outputReadback.PrefabPath,
+                                prefabGuid = outputReadback.Guid,
+                                prefabRootGlobalObjectId = outputReadback.RootGlobalObjectId,
+                                prefabPortableAvatarDigest = outputReadback.PortableAvatarDigest,
+                                prefabOrderedParameterDigest = outputReadback.OrderedParameterDigest,
+                                prefabMenuGraphDigest = outputReadback.MenuGraphDigest,
+                                prefabAnimatorBehaviorDigest = outputReadback.AnimatorBehaviorDigest,
+                                prefabEvidenceDigest = outputReadback.EvidenceReceiptDigest,
+                                prefabBehaviorProofDigest = outputReadback.BehaviorProofDigest,
+                                prefabParameterStateDigest = outputReadback.ParameterStateDigest,
+                                prefabPersistent = true,
+                                prefabExistsAfter = true,
+                                sceneLoadedAfter,
+                                temporaryObjectResidue
+                            },
+                            generated = new
+                            {
+                                root = GeneratedRoot,
+                                stagingRoot = StagingRoot,
+                                stagingRemoved = true,
+                                rootExistsBefore = beforeGenerated.Exists,
+                                rootExistsAfter = afterGenerated.Exists,
+                                treeDigestBefore = beforeGenerated.Digest,
+                                contentDigestBefore = beforeGenerated.ContentDigest,
+                                entryCountBefore = beforeGenerated.EntryCount,
+                                byteCountBefore = beforeGenerated.TotalBytes,
+                                treeDigestAfter = afterGenerated.Digest,
+                                contentDigestAfter = afterGenerated.ContentDigest,
+                                entryCountAfter = afterGenerated.EntryCount,
+                                byteCountAfter = afterGenerated.TotalBytes,
+                                addedEntryCount = generatedDelta.Added.Count,
+                                modifiedEntryCount = generatedDelta.Modified.Count,
+                                removedEntryCount = generatedDelta.Removed.Count,
+                                targetResidue = false,
+                                cacheRestored = true,
+                                backupBounded = true,
+                                backupMaxEntries = CacheBackupMaxEntries,
+                                backupMaxBytes = CacheBackupMaxBytes,
+                                journalSchema = CacheJournalSchema,
+                                journalId = cacheTransaction.JournalId,
+                                journalClosed = cacheTransaction.Completed
+                            },
+                            auxiliaryGenerated = BuildAuxiliaryApplyPayload(
+                                beforeAuxiliary,
+                                afterAuxiliary,
+                                auxiliaryTransaction
+                            ),
+                            managedOutput = new
+                            {
+                                root = OutputRoot,
+                                kindRoot = OutputKindRoot,
+                                targetRoot = OutputKindRoot + "/" + outputCloneName,
+                                rootExistsBefore = beforeOutput.Exists,
+                                rootExistsAfter = afterOutput.Exists,
+                                treeDigestBefore = beforeOutput.Digest,
+                                entryCountBefore = beforeOutput.EntryCount,
+                                treeDigestAfter = afterOutput.Digest,
+                                entryCountAfter = afterOutput.EntryCount,
+                                addedEntryCount = outputDelta.Added.Count,
+                                targetSubtreeCount = 1,
+                                modifiedEntryCount = outputDelta.Modified.Count,
+                                removedEntryCount = outputDelta.Removed.Count,
+                                leaseBound = true,
+                                stageSavedBeforeMove = true,
+                                guidPreservingWholeTreeMove = true,
+                                temporaryTreeRemoved = true,
+                                prefabGuidPreserved = true,
+                                stagedManifest = stagedOutputManifest.ToPayload(),
+                                finalManifest = finalManifest.ToPayload(),
+                            },
+                            protectedProjectTree = new
+                            {
+                                rootIdentityDigestBefore = beforeRoots.Digest,
+                                rootIdentityDigestAfter = afterRoots.Digest,
+                                rootIdentityCountBefore = beforeRoots.EntryCount,
+                                rootIdentityCountAfter = afterRoots.EntryCount,
+                                treeDigestBefore = beforeProtected.Digest,
+                                treeDigestAfter = afterProtected.Digest,
+                                entryCountBefore = beforeProtected.EntryCount,
+                                entryCountAfter = afterProtected.EntryCount
+                            },
+                        }
+                    );
+                }
+            }
+            catch (Exception exception) when (mutationStarted)
+            {
+                stableOutputLeases?.Dispose();
+                stableOutputLeases = null;
+                var restored = TryCleanupFailure(
+                    outputScene,
+                    beforeGenerated,
+                    beforeAuxiliary,
+                    beforeOutput,
+                    beforeProtected,
+                    beforeRoots,
+                    beforeSource,
+                    outputCloneName,
+                    cacheTransaction,
+                    auxiliaryTransaction,
+                    stagedOutputManifest,
+                    outputManifest,
+                    createdOutputFolders);
+                string savedAssetsReadbackError = null;
+                var savedAssets = Array.Empty<string>();
+                if (!restored)
+                {
+                    try { savedAssets = ReadSurvivingOutputAssets(); }
+                    catch (Exception ex) { savedAssetsReadbackError = ex.Message; }
+                }
+                var remainingStagingPaths = new SortedSet<string>(StringComparer.Ordinal);
+                var stagingReadErrors = new List<string>();
+                CollectRemainingPaths(GeneratedRoot, beforeGenerated, remainingStagingPaths, stagingReadErrors);
+                CollectRemainingPaths(AuxiliaryGeneratedRoot, beforeAuxiliary?.Tree, remainingStagingPaths, stagingReadErrors);
+                restored = restored && remainingStagingPaths.Count == 0 && stagingReadErrors.Count == 0;
+                var reason = " " + exception.GetBaseException().Message;
+                return VRCForgeToolResult.FailedWithException(
+                    "parameter_bit_packing_failed_after_mutation",
+                    restored
+                        ? "Parameter bit-packing failed after restoring the verified pre-state." + reason
+                        : "Parameter bit-packing failed; checkpoint restore is required." + reason,
+                    exception,
+                    new
+                    {
+                        schema = ResultSchema,
+                        mutationStarted = true,
+                        savedAssets,
+                        savedAssetsReadbackError,
+                        remainingStagingPaths,
+                        stagingReadErrors,
+                        restored,
+                        cleanupVerified = restored,
+                        cleanupRequired = !restored,
+                        checkpointRestoreRequired = !restored,
+                        operationState = restored ? "restored" : "checkpoint_restore_required",
+                        failureStage = operationStage
+                    }
+                );
+            }
+            catch (VRCForgeTargetChangedException exception)
+            {
+                return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
+            }
+            catch (ParameterBitPackingException exception)
+            {
+                return VRCForgeToolResult.Failed(exception.Message);
+            }
+            catch (Exception exception)
+            {
+                return VRCForgeToolResult.FailedWithException(
+                    "parameter_bit_packing_failed",
+                    "Parameter bit-packing operation failed during " + operationStage + ": " + exception.Message,
+                    exception, new { failureStage = operationStage });
+            }
+            finally
+            {
+                try { stableOutputLeases?.Dispose(); }
+                finally
+                {
+                    try { stableInputLeases?.Dispose(); }
+                    finally { outputSaves?.Dispose(); }
+                }
+            }
+        }
+
+        private static object BuildPreviewPayload(
+            SourceSnapshot source,
+            CapabilitySnapshot capability,
+            OutputPreview output,
+            PreferenceSnapshot preferences,
+            object budgetVerification)
+        {
+            return new
+            {
+                schema = ResultSchema,
+                ok = true,
+                preview = true,
+                verified = true,
+                changed = false,
+                saved = false,
+                callbacksInvoked = false,
+                mutationStarted = false,
+                mutationCount = 0,
+                projectPath = CurrentProjectPath(),
+                source = source.ToPayload(),
+                budgetVerification,
+                capability = capability.ToPayload(),
+                preferences = preferences.ToPayload(),
+                platformProof = new
+                {
+                    buildTarget = EditorUserBuildSettings.activeBuildTarget.ToString(),
+                    scope = "current-target-only",
+                    crossPlatformEquivalent = false,
+                    localAppDataAccessed = false
+                },
+                output = output.ToPayload(),
+            };
+        }
+
+        private static object BuildAuxiliaryApplyPayload(
+            AuxiliaryGeneratedSnapshot before,
+            AuxiliaryGeneratedSnapshot after,
+            AuxiliaryGeneratedTransaction transaction)
+        {
+            Require(before != null && after != null && transaction != null && transaction.Observed != null,
+                "The auxiliary generated receipt is incomplete.");
+            return new
+            {
+                root = AuxiliaryGeneratedRoot,
+                packageRoot = AuxiliaryPackageRoot,
+                packageRootIdentityDigestBefore = before.PackageRootIdentityDigest,
+                packageRootIdentityDigestAfter = after.PackageRootIdentityDigest,
+                packageManifestDigestBefore = before.PackageManifestDigest,
+                packageManifestDigestAfter = after.PackageManifestDigest,
+                packageManifestIdentityDigestBefore = before.PackageManifestIdentityDigest,
+                packageManifestIdentityDigestAfter = after.PackageManifestIdentityDigest,
+                rootExistsBefore = before.Tree.Exists,
+                rootExistsAfter = after.Tree.Exists,
+                treeDigestBefore = before.Tree.Digest,
+                treeDigestAfter = after.Tree.Digest,
+                contentDigestBefore = before.Tree.ContentDigest,
+                contentDigestAfter = after.Tree.ContentDigest,
+                entryCountBefore = before.Tree.EntryCount,
+                entryCountAfter = after.Tree.EntryCount,
+                byteCountBefore = before.Tree.TotalBytes,
+                byteCountAfter = after.Tree.TotalBytes,
+                observedRootExists = transaction.Observed.Tree.Exists,
+                observedTreeDigest = transaction.Observed.Tree.Digest,
+                observedContentDigest = transaction.Observed.Tree.ContentDigest,
+                observedEntryCount = transaction.Observed.Tree.EntryCount,
+                observedByteCount = transaction.Observed.Tree.TotalBytes,
+                ownedRootIdentityDigest = transaction.OwnedRootIdentityDigest,
+                createdByOperation = transaction.CreatedByOperation,
+                restorationMode = transaction.RestorationMode,
+                restoreVerified = true,
+                backupBounded = true,
+                backupMaxEntries = CacheBackupMaxEntries,
+                backupMaxBytes = CacheBackupMaxBytes,
+                journalSchema = AuxiliaryJournalSchema,
+                journalId = transaction.JournalId,
+                journalClosed = transaction.Completed
+            };
+        }
+
+        private static void ValidateApplyPreconditions(JObject request, SourceSnapshot source, OutputPreview output)
+        {
+            var expectedProjectPath = (request["expectedProjectPath"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedProjectPath) && !ProjectPathsEqual(expectedProjectPath, CurrentProjectPath()))
+                throw new VRCForgeTargetChangedException("The selected Unity project changed before execution.");
+            var expectedSceneGuid = (request["expectedSourceSceneGuid"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedSceneGuid) && !string.Equals(expectedSceneGuid, source.SceneGuid, StringComparison.OrdinalIgnoreCase))
+                throw new VRCForgeTargetChangedException("The source scene GUID changed before execution.");
+            var expectedGlobalId = (request["expectedSourceGlobalObjectId"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedGlobalId) && expectedGlobalId != source.GlobalObjectId)
+                throw new VRCForgeTargetChangedException("The source avatar identity changed before execution.");
+            var expectedOutputSceneName = (request["expectedOutputSceneName"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedOutputSceneName) && expectedOutputSceneName != output.SceneName)
+                throw new VRCForgeTargetChangedException("The output scene name changed before execution.");
+            var expectedOutputPrefabPath = (request["expectedOutputPrefabPath"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedOutputPrefabPath) && expectedOutputPrefabPath != output.PrefabPath)
+                throw new VRCForgeTargetChangedException("The output prefab path changed before execution.");
+            if (source.CostBits.HasValue && request["expectedSourceCostBits"] != null && request["expectedSourceCostBits"].Type != JTokenType.Null
+                && ReadExpectedInt(request, "expectedSourceCostBits") != source.CostBits)
+                throw new VRCForgeTargetChangedException("The source parameter cost changed before execution.");
+            if (request["expectedParameterCount"] != null && request["expectedParameterCount"].Type != JTokenType.Null
+                && ReadExpectedInt(request, "expectedParameterCount") != source.ParameterState.Parameters.Count)
+                throw new VRCForgeTargetChangedException("The source parameter count changed before execution.");
+        }
+
+        private static object BuildBudgetVerification(int? sourceCostBits, string unavailableReason)
+        {
+            if (sourceCostBits.HasValue)
+                Require(sourceCostBits.Value > VRCExpressionParameters.MAX_PARAMETER_COST,
+                    "The source avatar is already within the synchronized parameter budget.");
+            return new
+            {
+                verified = sourceCostBits.HasValue,
+                maximumBits = VRCExpressionParameters.MAX_PARAMETER_COST,
+                warning = sourceCostBits.HasValue ? null : new
+                {
+                    code = "ndmf_merged_parameter_usage_unavailable",
+                    message = "NDMF merged source cost could not be verified.",
+                    reason = unavailableReason
+                }
+            };
+        }
+
+        private static void VerifyOutputBudget(int? sourceBits, int outputBits)
+        {
+            Require(outputBits <= VRCExpressionParameters.MAX_PARAMETER_COST,
+                "The output clone remains above the synchronized parameter budget.");
+            if (sourceBits.HasValue)
+                Require(outputBits < sourceBits.Value, "The output clone did not reduce synchronized parameter cost.");
+        }
+
+        private static SourceSnapshot CaptureSource(string scenePath, string objectPath, SourceSnapshot baseline = null)
+        {
+            var scene = SceneManager.GetSceneByPath(scenePath);
+            Require(scene.IsValid() && scene.isLoaded, "The source scene is not loaded.");
+            var sceneGuid = AssetDatabase.AssetPathToGUID(scenePath).ToLowerInvariant();
+            Require(IsGuid(sceneGuid), "The source scene GUID is invalid.");
+            var sceneFilePath = AbsoluteProjectPath(scenePath);
+            var sceneMetaPath = sceneFilePath + ".meta";
+            RequireStableRegularFile(sceneFilePath);
+            RequireStableRegularFile(sceneMetaPath);
+            var avatar = FindUniqueGameObject(scene, objectPath);
+            var descriptor = avatar.GetComponent<VRCAvatarDescriptor>();
+            Require(descriptor != null, "The source object has no avatar descriptor.");
+            Require(avatar.GetComponentsInChildren<Component>(true).Any(component => component != null && component.GetType().FullName == "VF.Model.VRCFury"), "The source avatar has no package component for the public build pipeline.");
+            var globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(avatar).ToString();
+            Require(!string.IsNullOrWhiteSpace(globalObjectId), "The source avatar identity is unavailable.");
+            var parameters = RequireParameters(descriptor);
+            var menuUsage = CaptureMenuUsage(descriptor.expressionsMenu);
+            var parameterState = CaptureParameterState(parameters, menuUsage);
+            var mergedUsage = NdmfParameterUsageBridge.Inspect(avatar);
+            int? measuredCost = mergedUsage.available ? mergedUsage.totalBitUsage : (int?)null;
+            if (baseline != null && baseline.CostBits.HasValue && measuredCost.HasValue)
+                Require(baseline.CostBits.Value == measuredCost.Value, "The source merged parameter cost changed during the build.");
+            // Keep the same budget input across readbacks so a temporarily unavailable
+            // introspection cannot look like a change to the source assets.
+            var digestCost = baseline != null ? baseline.CostBits : measuredCost;
+            Require(parameterState.SafeCandidateNames.Count > 0, "The source avatar has no safe boolean toggle candidates.");
+            Require(!parameterState.HasUnsafeCompressibleCandidate, "A dangerous parameter is exposed to the package compressor.");
+
+            var primaryAssets = CollectPrimaryAssets(descriptor);
+            var assetReceipts = CaptureAssetReceipts(primaryAssets);
+            var referencedDirty = primaryAssets.Any(IsAssetDirty);
+            var behaviorEvidence = ParameterBitPackingEvidence.Capture(avatar);
+            var assetSetDigest = ComputeAssetSetDigest(assetReceipts);
+            var sourceStateDigest = Sha256Framed(
+                "vrcforge.parameter_source_state.v1",
+                scenePath,
+                sceneGuid,
+                objectPath,
+                globalObjectId,
+                assetSetDigest,
+                parameterState.StateDigest,
+                Frame(digestCost),
+                behaviorEvidence.ReceiptDigest
+            );
+            return new SourceSnapshot
+            {
+                Avatar = avatar,
+                ScenePath = scenePath,
+                SceneGuid = sceneGuid,
+                SceneFilePath = sceneFilePath,
+                SceneMetaPath = sceneMetaPath,
+                ObjectPath = objectPath,
+                GlobalObjectId = globalObjectId,
+                SourceAssetSetDigest = assetSetDigest,
+                SourceAssetCount = assetReceipts.Count,
+                SourceAssetFilePaths = assetReceipts.SelectMany(receipt => receipt.AbsoluteFilePaths).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                ParameterState = parameterState,
+                MergedUsage = mergedUsage,
+                BehaviorEvidence = behaviorEvidence,
+                SourceStateDigest = sourceStateDigest,
+                SourceDirty = scene.isDirty || EditorUtility.IsDirty(avatar) || EditorUtility.IsDirty(descriptor),
+                ReferencedAssetsDirty = referencedDirty,
+                MenuUsage = menuUsage
+            };
+        }
+
+        private static CapabilitySnapshot CaptureCapability()
+        {
+            var packageInfo = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(PackageAssetManifest);
+            Require(packageInfo != null, "The VRCFury package is not resolved.");
+            var callbackMethod = typeof(VRCBuildPipelineCallbacks).GetMethod("OnPreprocessAvatar",
+                BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(GameObject) }, null);
+            Require(callbackMethod != null && callbackMethod.ReturnType == typeof(bool),
+                "VRChat SDK method OnPreprocessAvatar(GameObject) returning bool is unavailable.");
+            var hooks = TypeCache.GetTypesDerivedFrom<IVRCSDKPreprocessAvatarCallback>()
+                .Where(type => !type.IsAbstract && type.FullName == RegisteredHookType
+                    && type.Assembly.GetName().Name == CallbackAssemblyName).ToArray();
+            if (hooks.Length != 1)
+            {
+                Debug.LogWarning(
+                    $"VRCFury {packageInfo.version}: found {hooks.Length} registered {RegisteredHookType} callbacks; the callback count is informational.");
+            }
+            return new CapabilitySnapshot { Version = packageInfo.version, HookCount = hooks.Length };
+        }
+
+        private static PreferenceSnapshot CapturePreferences()
+        {
+            var compressorPresent = EditorPrefs.HasKey(CompressorPreferenceKey);
+            var compressorValue = EditorPrefs.GetInt(CompressorPreferenceKey, 0);
+            var alignMobilePresent = EditorPrefs.HasKey(AlignMobilePreferenceKey);
+            var alignMobileValue = EditorPrefs.GetBool(AlignMobilePreferenceKey, true);
+            return new PreferenceSnapshot
+            {
+                CompressorPresent = compressorPresent,
+                CompressorValue = compressorValue,
+                AlignMobilePresent = alignMobilePresent,
+                AlignMobileValue = alignMobileValue,
+                BuildTarget = EditorUserBuildSettings.activeBuildTarget.ToString()
+            };
+        }
+
+        private static void PrepareCloneAssets(GameObject clone, Scene outputScene)
+        {
+            var descriptor = clone.GetComponent<VRCAvatarDescriptor>();
+            Require(descriptor != null, "The output clone has no avatar descriptor.");
+            Require(AssetDatabase.IsValidFolder(GeneratedRoot), "The generated build root is unavailable.");
+            Require(!AssetDatabase.IsValidFolder(StagingRoot), "The generated input staging root already exists.");
+            Require(!string.IsNullOrWhiteSpace(AssetDatabase.CreateFolder(GeneratedRoot, StagingFolderName)), "The generated input staging root could not be created.");
+
+            if (descriptor.expressionParameters != null)
+            {
+                var parameters = Object.Instantiate(descriptor.expressionParameters);
+                parameters.name = "Expression Parameters";
+                AssetDatabase.CreateAsset(parameters, StagingRoot + "/Expression Parameters.asset");
+                descriptor.expressionParameters = parameters;
+            }
+
+            if (descriptor.expressionsMenu != null)
+            {
+                var menuCopies = new Dictionary<VRCExpressionsMenu, VRCExpressionsMenu>();
+                var menuIndex = 0;
+                descriptor.expressionsMenu = CloneMenuGraph(descriptor.expressionsMenu, menuCopies, ref menuIndex);
+            }
+
+            var controllerCopies = new Dictionary<RuntimeAnimatorController, RuntimeAnimatorController>();
+            var controllerIndex = 0;
+            descriptor.baseAnimationLayers = CloneLayerControllers(descriptor.baseAnimationLayers, controllerCopies, ref controllerIndex);
+            descriptor.specialAnimationLayers = CloneLayerControllers(descriptor.specialAnimationLayers, controllerCopies, ref controllerIndex);
+            var animator = clone.GetComponent<Animator>();
+            if (animator != null && animator.runtimeAnimatorController != null)
+            {
+                animator.runtimeAnimatorController = CloneController(animator.runtimeAnimatorController, controllerCopies, ref controllerIndex);
+            }
+            EnsureStagingAnchor(descriptor);
+            EditorUtility.SetDirty(descriptor);
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            Require(IsStagedAsset(descriptor.expressionParameters), "The clone expression parameters escaped the generated input staging root.");
+            Require(IsStagedAsset(descriptor.expressionsMenu), "The clone expression menu escaped the generated input staging root.");
+        }
+
+        private static void EnsureNonInteractiveBuildPolicy(GameObject clone)
+        {
+            var runtimeAssembly = AppDomain.CurrentDomain.GetAssemblies()
+                .SingleOrDefault(assembly => assembly.GetName().Name == PackageRuntimeAssemblyName);
+            Require(runtimeAssembly != null, "The package runtime assembly is unavailable for non-interactive policy.");
+            var componentType = runtimeAssembly.GetType(PackageComponentTypeName, false);
+            var featureType = runtimeAssembly.GetType(NonInteractiveFeatureTypeName, false);
+            Require(
+                componentType != null
+                    && typeof(Component).IsAssignableFrom(componentType)
+                    && !componentType.IsAbstract
+                    && featureType != null
+                    && !featureType.IsAbstract,
+                "The package non-interactive policy types are unavailable."
+            );
+            var contentField = componentType.GetField("content", BindingFlags.Public | BindingFlags.Instance);
+            var modeField = featureType.GetField("mode", BindingFlags.Public | BindingFlags.Instance);
+            Require(
+                contentField != null
+                    && contentField.FieldType.IsAssignableFrom(featureType)
+                    && modeField != null
+                    && modeField.FieldType.IsEnum,
+                "The package non-interactive policy contract changed."
+            );
+            var modeNames = Enum.GetNames(modeField.FieldType).OrderBy(value => value, StringComparer.Ordinal).ToArray();
+            Require(
+                modeNames.SequenceEqual(
+                    new[] { "Auto", "Disabled", "ForceOff", "ForceOn" },
+                    StringComparer.Ordinal
+                ),
+                "The package non-interactive policy modes changed."
+            );
+
+            var existingPolicies = clone.GetComponentsInChildren<Component>(true)
+                .Where(component => component != null && componentType.IsInstanceOfType(component))
+                .Where(component =>
+                {
+                    var content = contentField.GetValue(component);
+                    return content != null && featureType.IsInstanceOfType(content);
+                })
+                .ToArray();
+            Require(existingPolicies.Length <= 1, "The clone has duplicate non-interactive policy features.");
+            if (existingPolicies.Length == 1) return;
+
+            var policyComponent = clone.AddComponent(componentType);
+            var policyFeature = Activator.CreateInstance(featureType);
+            Require(policyComponent != null && policyFeature != null, "The clone non-interactive policy could not be created.");
+            modeField.SetValue(policyFeature, Enum.Parse(modeField.FieldType, NonInteractiveFeatureModeName, false));
+            contentField.SetValue(policyComponent, policyFeature);
+            Require(
+                featureType.IsInstanceOfType(contentField.GetValue(policyComponent))
+                    && modeField.GetValue(policyFeature).ToString() == NonInteractiveFeatureModeName,
+                "The clone non-interactive policy readback failed."
+            );
+            EditorUtility.SetDirty(policyComponent);
+        }
+
+        private static void EnsureAssetFolder(
+            string assetPath,
+            ICollection<CreatedAssetFolder> createdFolders)
+        {
+            Require(createdFolders != null, "The managed output folder ownership ledger is unavailable.");
+            var normalized = assetPath.Replace('\\', '/').TrimEnd('/');
+            Require(normalized.StartsWith("Assets/", StringComparison.Ordinal), "The managed output folder is outside project assets.");
+            var parts = normalized.Split('/');
+            var current = parts[0];
+            for (var index = 1; index < parts.Length; index++)
+            {
+                var next = current + "/" + parts[index];
+                if (!AssetDatabase.IsValidFolder(next))
+                {
+                    Require(AssetDatabase.LoadMainAssetAtPath(next) == null, "A managed output folder path is occupied by an asset.");
+                    var createdGuid = AssetDatabase.CreateFolder(current, parts[index]);
+                    Require(IsGuid(createdGuid), "A managed output folder could not be created.");
+                    createdFolders.Add(CaptureCreatedAssetFolder(next, createdGuid.ToLowerInvariant()));
+                }
+                var identity = CaptureIdentity(AbsoluteProjectPath(next), true);
+                Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "A managed output folder is linked or reparsed.");
+                current = next;
+            }
+        }
+
+        private static CreatedAssetFolder CaptureCreatedAssetFolder(string assetPath, string expectedGuid)
+        {
+            Require(assetPath == OutputRoot || assetPath == OutputKindRoot,
+                "The managed output folder ownership path is invalid.");
+            var absolute = AbsoluteProjectPath(assetPath);
+            Require(Directory.Exists(absolute), "An operation-created managed output folder is missing.");
+            var directoryIdentity = CaptureIdentity(absolute, true);
+            Require(!directoryIdentity.IsReparsePoint && directoryIdentity.NumberOfLinks == 1,
+                "An operation-created managed output folder is linked or reparsed.");
+            var metaPath = absolute + ".meta";
+            RequireStableRegularFile(metaPath);
+            var metaIdentity = CaptureIdentity(metaPath, false);
+            var databaseGuid = AssetDatabase.AssetPathToGUID(assetPath).ToLowerInvariant();
+            var metaGuid = ParseMetaGuid(ReadStableFileBytes(metaPath));
+            Require(IsGuid(expectedGuid)
+                    && databaseGuid == expectedGuid
+                    && metaGuid == expectedGuid,
+                "An operation-created managed output folder GUID is inconsistent.");
+            return new CreatedAssetFolder
+            {
+                AssetPath = assetPath,
+                Guid = expectedGuid,
+                DirectoryIdentityDigest = directoryIdentity.Digest,
+                MetaIdentityDigest = metaIdentity.Digest,
+                MetaDigest = Sha256File(metaPath)
+            };
+        }
+
+        private static void VerifyCreatedAssetFolder(CreatedAssetFolder expected)
+        {
+            Require(expected != null
+                    && (expected.AssetPath == OutputRoot || expected.AssetPath == OutputKindRoot),
+                "The managed output folder ownership receipt is invalid.");
+            var actual = CaptureCreatedAssetFolder(expected.AssetPath, expected.Guid);
+            Require(actual.DirectoryIdentityDigest == expected.DirectoryIdentityDigest
+                    && actual.MetaIdentityDigest == expected.MetaIdentityDigest
+                    && actual.MetaDigest == expected.MetaDigest,
+                "An operation-created managed output folder changed before cleanup.");
+        }
+
+        private static VRCExpressionsMenu CloneMenuGraph(
+            VRCExpressionsMenu source,
+            Dictionary<VRCExpressionsMenu, VRCExpressionsMenu> copies,
+            ref int index)
+        {
+            if (copies.TryGetValue(source, out var existing)) return existing;
+            var clone = Object.Instantiate(source);
+            clone.name = "Expression Menu " + index.ToString("000", CultureInfo.InvariantCulture);
+            var path = StagingRoot + "/Menu " + index.ToString("000", CultureInfo.InvariantCulture) + ".asset";
+            index++;
+            AssetDatabase.CreateAsset(clone, path);
+            copies.Add(source, clone);
+            Require(clone.controls != null, "An expression menu has no control list.");
+            foreach (var control in clone.controls)
+            {
+                if (control != null && control.subMenu != null)
+                {
+                    control.subMenu = CloneMenuGraph(control.subMenu, copies, ref index);
+                }
+            }
+            EditorUtility.SetDirty(clone);
+            return clone;
+        }
+
+        private static VRCAvatarDescriptor.CustomAnimLayer[] CloneLayerControllers(
+            VRCAvatarDescriptor.CustomAnimLayer[] layers,
+            Dictionary<RuntimeAnimatorController, RuntimeAnimatorController> copies,
+            ref int index)
+        {
+            var result = (layers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>()).ToArray();
+            for (var layerIndex = 0; layerIndex < result.Length; layerIndex++)
+            {
+                var layer = result[layerIndex];
+                if (!layer.isDefault && layer.animatorController != null)
+                {
+                    layer.animatorController = CloneController(layer.animatorController, copies, ref index);
+                    result[layerIndex] = layer;
+                }
+            }
+            return result;
+        }
+
+        private static RuntimeAnimatorController CloneController(
+            RuntimeAnimatorController source,
+            Dictionary<RuntimeAnimatorController, RuntimeAnimatorController> copies,
+            ref int index)
+        {
+            if (copies.TryGetValue(source, out var existing)) return existing;
+            var sourcePath = AssetDatabase.GetAssetPath(source);
+            Require(!string.IsNullOrWhiteSpace(sourcePath), "A clone controller is not a persistent asset.");
+            var extension = Path.GetExtension(sourcePath);
+            Require(extension == ".controller" || extension == ".overrideController", "A clone controller type is not allowlisted.");
+            var destination = StagingRoot + "/Controller " + index.ToString("000", CultureInfo.InvariantCulture) + extension;
+            index++;
+            Require(AssetDatabase.CopyAsset(sourcePath, destination), "A clone controller could not be copied.");
+            var clone = AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>(destination);
+            Require(clone != null, "A copied clone controller is unavailable.");
+            copies.Add(source, clone);
+            return clone;
+        }
+
+        private static void EnsureStagingAnchor(VRCAvatarDescriptor descriptor)
+        {
+            var layers = (descriptor.baseAnimationLayers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>()).ToList();
+            if (layers.Any(layer => !layer.isDefault && IsStagedAsset(layer.animatorController))) return;
+            var anchorPath = StagingRoot + "/Anchor.controller";
+            var anchor = AnimatorController.CreateAnimatorControllerAtPath(anchorPath);
+            Require(anchor != null, "The generated input staging anchor could not be created.");
+            var index = layers.FindIndex(layer => layer.type == VRCAvatarDescriptor.AnimLayerType.FX);
+            if (index < 0)
+            {
+                layers.Add(
+                    new VRCAvatarDescriptor.CustomAnimLayer
+                    {
+                        type = VRCAvatarDescriptor.AnimLayerType.FX,
+                        isDefault = false,
+                        animatorController = anchor
+                    }
+                );
+            }
+            else
+            {
+                var layer = layers[index];
+                layer.isDefault = false;
+                layer.animatorController = anchor;
+                layers[index] = layer;
+            }
+            descriptor.baseAnimationLayers = layers.ToArray();
+        }
+
+        private static int RestoreSourceNullLayerMasks(
+            VRCAvatarDescriptor descriptor,
+            ParameterBehaviorEvidence sourceEvidence,
+            Action<string> setStage)
+        {
+            setStage?.Invoke("evidence");
+            Require(descriptor != null && sourceEvidence != null, "Layer-mask restoration evidence is unavailable.");
+            var expectedNullMasks = new HashSet<string>(
+                sourceEvidence.AnimatorRows
+                    .Where(row => row.Kind == "layer"
+                        && row.SemanticFields.Length > 2
+                        && row.SemanticFields[2] == "null")
+                    .Select(row => Frame(row.Scope) + Frame(row.SemanticName)),
+                StringComparer.Ordinal);
+            var observed = new HashSet<string>(StringComparer.Ordinal);
+            var restored = 0;
+            setStage?.Invoke("base");
+            restored += RestoreSourceNullLayerMasks(
+                descriptor.baseAnimationLayers,
+                "base",
+                expectedNullMasks,
+                observed,
+                setStage);
+            setStage?.Invoke("special");
+            restored += RestoreSourceNullLayerMasks(
+                descriptor.specialAnimationLayers,
+                "special",
+                expectedNullMasks,
+                observed,
+                setStage);
+            setStage?.Invoke("complete");
+            Require(observed.SetEquals(expectedNullMasks), "An existing null layer mask could not be matched after preprocessing.");
+            return restored;
+        }
+
+        private static int RestoreSourceNullLayerMasks(
+            VRCAvatarDescriptor.CustomAnimLayer[] descriptorLayers,
+            string group,
+            ISet<string> expectedNullMasks,
+            ISet<string> observed,
+            Action<string> setStage)
+        {
+            var restored = 0;
+            foreach (var descriptorLayer in descriptorLayers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>())
+            {
+                if (descriptorLayer.animatorController == null) continue;
+                setStage?.Invoke(group + "_controller_type");
+                AnimatorController controller;
+                if (descriptorLayer.animatorController is AnimatorController directController)
+                {
+                    controller = directController;
+                }
+                else if (descriptorLayer.animatorController is AnimatorOverrideController overrideController)
+                {
+                    controller = overrideController.runtimeAnimatorController as AnimatorController;
+                    Require(controller != null, "An output animator override controller has no direct base controller.");
+                }
+                else
+                {
+                    throw new InvalidOperationException("The output animator controller type is unsupported for layer-mask restoration.");
+                }
+
+                var role = group + ":" + descriptorLayer.type;
+                var layers = controller.layers ?? Array.Empty<AnimatorControllerLayer>();
+                var changed = false;
+                for (var index = 0; index < layers.Length; index++)
+                {
+                    var layer = layers[index];
+                    var identity = Frame(role) + Frame(layer.name ?? string.Empty);
+                    if (!expectedNullMasks.Contains(identity)) continue;
+                    setStage?.Invoke(group + "_layer_unique");
+                    Require(observed.Add(identity), "An existing null layer mask matched more than one output layer.");
+                    if (layer.avatarMask == null) continue;
+                    var controllerPath = AssetDatabase.GetAssetPath(controller);
+                    var ownershipCategory = !EditorUtility.IsPersistent(controller)
+                        ? "transient"
+                        : IsGeneratedMutationPath(controllerPath) ? "generated" : "persistent_other";
+                    setStage?.Invoke(group + "_ownership_" + ownershipCategory);
+                    Require(
+                        !EditorUtility.IsPersistent(controller)
+                            || IsGeneratedMutationPath(controllerPath),
+                        "A source animator controller cannot be mutated during layer-mask restoration.");
+                    setStage?.Invoke(group + "_write");
+                    layer.avatarMask = null;
+                    layers[index] = layer;
+                    changed = true;
+                    restored++;
+                }
+                if (!changed) continue;
+                controller.layers = layers;
+                EditorUtility.SetDirty(controller);
+            }
+            return restored;
+        }
+
+        private static bool IsGeneratedMutationPath(string assetPath)
+        {
+            return !string.IsNullOrWhiteSpace(assetPath)
+                && (assetPath.StartsWith(GeneratedRoot + "/", StringComparison.Ordinal)
+                    || assetPath.StartsWith(AuxiliaryGeneratedRoot + "/", StringComparison.Ordinal));
+        }
+
+        private static bool IsStagedAsset(Object asset)
+        {
+            if (asset == null) return false;
+            var path = AssetDatabase.GetAssetPath(asset);
+            return path == StagingRoot || path.StartsWith(StagingRoot + "/", StringComparison.Ordinal);
+        }
+
+        private static ParameterState CaptureParameterState(
+            VRCExpressionParameters parameters,
+            IReadOnlyDictionary<string, HashSet<string>> menuUsage)
+        {
+            Require(parameters != null && parameters.parameters != null, "Expression parameters are unavailable.");
+            var networkSyncedField = typeof(VRCExpressionParameters.Parameter).GetField("networkSynced", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            Require(networkSyncedField != null && networkSyncedField.FieldType == typeof(bool), "The expression parameter synchronization field is not allowlisted.");
+            var rows = new List<ParameterRow>();
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var parameter in parameters.parameters)
+            {
+                Require(parameter != null && !string.IsNullOrWhiteSpace(parameter.name), "Expression parameter name is invalid.");
+                Require(names.Add(parameter.name), "Expression parameter names must be unique.");
+                var typeName = parameter.valueType.ToString();
+                Require(typeName == "Bool" || typeName == "Int" || typeName == "Float", "Expression parameter type is not allowlisted.");
+                var networkSynced = (bool)networkSyncedField.GetValue(parameter);
+                rows.Add(
+                    new ParameterRow
+                    {
+                        Name = parameter.name,
+                        Type = typeName,
+                        DefaultValue = parameter.defaultValue,
+                        Saved = parameter.saved,
+                        NetworkSynced = networkSynced
+                    }
+                );
+            }
+            rows.Sort((left, right) => string.CompareOrdinal(left.Name, right.Name));
+
+            var safe = new List<string>();
+            var excluded = new List<ExcludedParameter>();
+            var unsafeCompressible = false;
+            foreach (var row in rows)
+            {
+                var reasons = new SortedSet<string>(StringComparer.Ordinal);
+                var usage = menuUsage.TryGetValue(row.Name, out var controls)
+                    ? controls
+                    : new HashSet<string>(StringComparer.Ordinal);
+                if (row.Type != "Bool") reasons.Add("float_or_int");
+                if (!row.NetworkSynced) reasons.Add("not_network_synced");
+                if (usage.Contains("RadialPuppet") || usage.Contains("TwoAxisPuppet") || usage.Contains("FourAxisPuppet")) reasons.Add("puppet");
+                if (usage.Count == 0) reasons.Add("osc_or_unmapped");
+                if (!(usage.Count == 1 && usage.Contains("Toggle"))) reasons.Add("not_toggle_only");
+                if (IsFaceTrackingName(row.Name)) reasons.Add("face_tracking");
+                var isSafe = row.Type == "Bool"
+                    && row.NetworkSynced
+                    && usage.Count == 1
+                    && usage.Contains("Toggle")
+                    && !IsFaceTrackingName(row.Name);
+                if (isSafe)
+                {
+                    safe.Add(row.Name);
+                }
+                else
+                {
+                    if (row.NetworkSynced && usage.Any(IsPackageCompressibleMenuType)) unsafeCompressible = true;
+                    excluded.Add(
+                        new ExcludedParameter
+                        {
+                            Name = row.Name,
+                            Type = row.Type,
+                            NetworkSynced = row.NetworkSynced,
+                            Reasons = reasons.ToList(),
+                            StateDigest = row.StateDigest
+                        }
+                    );
+                }
+            }
+            safe.Sort(StringComparer.Ordinal);
+            excluded.Sort((left, right) => string.CompareOrdinal(left.Name, right.Name));
+            var stateDigest = Sha256Utf8(
+                "vrcforge.parameter_state.v1\n"
+                + string.Concat(rows.Select(row => Frame(row.Name) + Frame(row.Type) + Frame(FloatText(row.DefaultValue)) + Frame(row.Saved) + Frame(row.NetworkSynced)))
+            );
+            return new ParameterState
+            {
+                Parameters = rows,
+                CostBits = parameters.CalcTotalCost(),
+                SafeCandidateNames = safe,
+                Excluded = excluded,
+                StateDigest = stateDigest,
+                HasUnsafeCompressibleCandidate = unsafeCompressible
+            };
+        }
+
+        private static List<string> VerifyOutputParameters(SourceSnapshot source, ParameterState after)
+        {
+            var before = source.ParameterState;
+            var afterByName = after.Parameters.ToDictionary(row => row.Name, StringComparer.Ordinal);
+            var safe = new HashSet<string>(before.SafeCandidateNames, StringComparer.Ordinal);
+            var compressed = new List<string>();
+            foreach (var row in before.Parameters)
+            {
+                Require(afterByName.TryGetValue(row.Name, out var output), "The output clone removed a source parameter.");
+                Require(output.Type == row.Type && output.DefaultValue.Equals(row.DefaultValue) && output.Saved == row.Saved, "The output clone changed source parameter semantics.");
+                if (safe.Contains(row.Name))
+                {
+                    Require(row.NetworkSynced, "An approved safe parameter was not synchronized before the build.");
+                    if (!output.NetworkSynced) compressed.Add(row.Name);
+                }
+                else
+                {
+                    Require(output.NetworkSynced == row.NetworkSynced && output.StateDigest == row.StateDigest, "A dangerous or excluded parameter drifted.");
+                }
+            }
+            var descriptorNames = new HashSet<string>(before.Parameters.Select(row => row.Name), StringComparer.Ordinal);
+            foreach (var parameter in source.MergedUsage.parameterNames.Where(row => source.MergedUsage.available
+                         && row.bitUsage > 0 && !descriptorNames.Contains(row.name)))
+            {
+                Require(afterByName.TryGetValue(parameter.name, out var output)
+                        && output.NetworkSynced && output.Type == parameter.parameterType,
+                    "The output changed a synchronized parameter contributed by NDMF: " + parameter.name);
+            }
+            compressed.Sort(StringComparer.Ordinal);
+            return compressed;
+        }
+
+        private static IReadOnlyDictionary<string, HashSet<string>> CaptureMenuUsage(VRCExpressionsMenu root)
+        {
+            var usage = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            var visited = new HashSet<VRCExpressionsMenu>();
+            void Add(string name, string controlType)
+            {
+                if (string.IsNullOrWhiteSpace(name)) return;
+                if (!usage.TryGetValue(name, out var types))
+                {
+                    types = new HashSet<string>(StringComparer.Ordinal);
+                    usage[name] = types;
+                }
+                types.Add(controlType);
+            }
+            void Walk(VRCExpressionsMenu menu)
+            {
+                if (menu == null || !visited.Add(menu)) return;
+                foreach (var control in menu.controls ?? new List<VRCExpressionsMenu.Control>())
+                {
+                    Require(control != null, "Expression menu contains an invalid control.");
+                    var type = control.type.ToString();
+                    Add(control.parameter?.name, type);
+                    foreach (var parameter in control.subParameters ?? Array.Empty<VRCExpressionsMenu.Control.Parameter>())
+                    {
+                        Add(parameter?.name, type);
+                    }
+                    Walk(control.subMenu);
+                }
+            }
+            Walk(root);
+            return usage;
+        }
+
+        private static List<Object> CollectPrimaryAssets(VRCAvatarDescriptor descriptor)
+        {
+            var assets = new List<Object>();
+            if (descriptor.expressionParameters != null) assets.Add(descriptor.expressionParameters);
+            var visitedMenus = new HashSet<VRCExpressionsMenu>();
+            void AddMenu(VRCExpressionsMenu menu)
+            {
+                if (menu == null || !visitedMenus.Add(menu)) return;
+                assets.Add(menu);
+                foreach (var control in menu.controls ?? new List<VRCExpressionsMenu.Control>()) AddMenu(control?.subMenu);
+            }
+            AddMenu(descriptor.expressionsMenu);
+            foreach (var layer in descriptor.baseAnimationLayers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>())
+            {
+                if (layer.animatorController != null) assets.Add(layer.animatorController);
+            }
+            foreach (var layer in descriptor.specialAnimationLayers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>())
+            {
+                if (layer.animatorController != null) assets.Add(layer.animatorController);
+            }
+            return assets.Distinct().ToList();
+        }
+
+        private static List<AssetReceipt> CaptureAssetReceipts(List<Object> primaryAssets)
+        {
+            var primaryPaths = primaryAssets.Select(AssetDatabase.GetAssetPath).Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.Ordinal).ToArray();
+            Require(primaryPaths.Length >= 1, "The source avatar has no persistent parameter assets.");
+            var dependencies = AssetDatabase.GetDependencies(primaryPaths, true)
+                .Where(path => path.StartsWith("Assets/", StringComparison.Ordinal) || path.StartsWith("Packages/", StringComparison.Ordinal))
+                .Concat(primaryPaths)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .ToArray();
+            var receipts = new List<AssetReceipt>();
+            foreach (var assetPath in dependencies)
+            {
+                var absolute = AbsoluteProjectPath(assetPath);
+                if (!File.Exists(absolute)) continue;
+                RequireStableRegularFile(absolute);
+                var files = new List<string> { absolute };
+                var meta = absolute + ".meta";
+                if (File.Exists(meta))
+                {
+                    RequireStableRegularFile(meta);
+                    files.Add(meta);
+                }
+                receipts.Add(
+                    new AssetReceipt
+                    {
+                        AssetPath = assetPath,
+                        Guid = AssetDatabase.AssetPathToGUID(assetPath).ToLowerInvariant(),
+                        AbsoluteFilePaths = files
+                    }
+                );
+            }
+            Require(receipts.Count > 0, "The source asset set is empty.");
+            return receipts;
+        }
+
+        private static string ComputeAssetSetDigest(List<AssetReceipt> receipts)
+        {
+            return Sha256Utf8(
+                "vrcforge.parameter_source_assets.v1\n"
+                + string.Concat(receipts.OrderBy(receipt => receipt.AssetPath, StringComparer.Ordinal).Select(receipt =>
+                    Frame(receipt.AssetPath) + Frame(receipt.Guid)))
+            );
+        }
+
+        private static string ComputeSourceObjectPath(GameObject obj)
+        {
+            var names = new List<string>();
+            var current = obj.transform;
+            while (current != null)
+            {
+                names.Add(current.name);
+                current = current.parent;
+            }
+            names.Reverse();
+            return string.Join("/", names);
+        }
+
+        private static GameObject FindUniqueGameObject(Scene scene, string objectPath)
+        {
+            var matches = scene.GetRootGameObjects()
+                .SelectMany(root => root.GetComponentsInChildren<Transform>(true))
+                .Select(transform => transform.gameObject)
+                .Where(obj => ComputeSourceObjectPath(obj) == objectPath)
+                .ToArray();
+            Require(matches.Length == 1, "The source avatar path is missing or ambiguous.");
+            return matches[0];
+        }
+
+        private static VRCExpressionParameters RequireParameters(VRCAvatarDescriptor descriptor)
+        {
+            Require(descriptor.expressionParameters != null, "The avatar has no expression parameter asset.");
+            var path = AssetDatabase.GetAssetPath(descriptor.expressionParameters);
+            Require(path.StartsWith("Assets/", StringComparison.Ordinal), "Expression parameters must be a persistent project asset.");
+            return descriptor.expressionParameters;
+        }
+
+        private static VRCExpressionParameters RequireOutputParameters(VRCAvatarDescriptor descriptor)
+        {
+            var parameters = descriptor.expressionParameters;
+            Require(parameters != null && parameters.parameters != null, "Output expression parameters are unavailable.");
+            var path = AssetDatabase.GetAssetPath(parameters);
+            Require(
+                string.IsNullOrWhiteSpace(path)
+                    || path.StartsWith(GeneratedRoot + "/", StringComparison.Ordinal)
+                    || path.StartsWith(OutputKindRoot + "/", StringComparison.Ordinal),
+                "Output expression parameters escaped the generated build scope."
+            );
+            return parameters;
+        }
+
+        private static TreeSnapshot CaptureProtectedTree()
+        {
+            var project = CurrentProjectPath();
+            var entries = new SortedDictionary<string, TreeEntry>(StringComparer.Ordinal);
+            foreach (var relativeRoot in ProtectedProjectRoots)
+            {
+                CaptureProtectedRoot(Path.Combine(project, relativeRoot), relativeRoot, entries);
+            }
+            return TreeSnapshot.FromEntries(ProtectedTreeSchema, entries);
+        }
+
+        private static AuxiliaryGeneratedSnapshot CaptureAuxiliaryGenerated()
+        {
+            var packageRoot = AbsoluteProjectPath(AuxiliaryPackageRoot);
+            Require(Directory.Exists(packageRoot), "The auxiliary package root is missing.");
+            var packageIdentity = CaptureIdentity(packageRoot, true);
+            Require(!packageIdentity.IsReparsePoint && packageIdentity.NumberOfLinks == 1,
+                "The auxiliary package root is linked or reparsed.");
+            var packageManifest = AbsoluteProjectPath(AuxiliaryPackageManifest);
+            RequireStableRegularFile(packageManifest);
+            var manifestIdentity = CaptureIdentity(packageManifest, false);
+            var tree = CaptureManagedTree(AuxiliaryGeneratedRoot, AuxiliaryGeneratedTreeSchema);
+            Require(tree.EntryCount <= CacheBackupMaxEntries,
+                "The auxiliary generated root exceeds the backup entry limit.");
+            Require(tree.TotalBytes <= CacheBackupMaxBytes,
+                "The auxiliary generated root exceeds the backup byte limit.");
+            var snapshot = new AuxiliaryGeneratedSnapshot
+            {
+                Tree = tree,
+                PackageRootIdentityDigest = packageIdentity.Digest,
+                PackageManifestDigest = Sha256File(packageManifest),
+                PackageManifestIdentityDigest = manifestIdentity.Digest
+            };
+            snapshot.ReceiptDigest = Sha256Framed(
+                AuxiliarySnapshotSchema,
+                AuxiliaryPackageRoot,
+                snapshot.PackageRootIdentityDigest,
+                AuxiliaryPackageManifest,
+                snapshot.PackageManifestDigest,
+                snapshot.PackageManifestIdentityDigest,
+                AuxiliaryGeneratedRoot,
+                tree.Exists,
+                tree.Digest,
+                tree.ContentDigest,
+                tree.EntryCount,
+                tree.TotalBytes
+            );
+            return snapshot;
+        }
+
+        private static bool AuxiliaryContentEquals(
+            AuxiliaryGeneratedSnapshot expected,
+            AuxiliaryGeneratedSnapshot actual)
+        {
+            if (expected == null || actual == null) return false;
+            return actual.PackageRootIdentityDigest == expected.PackageRootIdentityDigest
+                && actual.PackageManifestDigest == expected.PackageManifestDigest
+                && actual.PackageManifestIdentityDigest == expected.PackageManifestIdentityDigest
+                && actual.Tree.Exists == expected.Tree.Exists
+                && actual.Tree.ContentDigest == expected.Tree.ContentDigest
+                && actual.Tree.EntryCount == expected.Tree.EntryCount
+                && actual.Tree.TotalBytes == expected.Tree.TotalBytes
+                && (expected.Tree.Exists || actual.Tree.Digest == expected.Tree.Digest);
+        }
+
+        private static RootIdentitySnapshot CaptureRootIdentities(TreeSnapshot generatedBaseline)
+        {
+            Require(generatedBaseline != null, "The generated cache root baseline is unavailable.");
+            var entries = new SortedDictionary<string, FileIdentity>(StringComparer.Ordinal);
+            foreach (var root in RequiredRootPaths())
+            {
+                Require(Directory.Exists(root.Value), "A required project root is missing.");
+                var identity = CaptureIdentity(root.Value, true);
+                Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "A required project root is linked or reparsed.");
+                entries.Add(root.Key, identity);
+            }
+            if (generatedBaseline.Exists)
+            {
+                var generatedRoot = AbsoluteProjectPath(GeneratedRoot);
+                Require(Directory.Exists(generatedRoot), "The generated cache root is missing.");
+                var generatedIdentity = CaptureIdentity(generatedRoot, true);
+                Require(!generatedIdentity.IsReparsePoint && generatedIdentity.NumberOfLinks == 1,
+                    "The generated cache root is linked or reparsed.");
+                entries.Add(GeneratedRoot, generatedIdentity);
+            }
+            else
+            {
+                entries.Add(GeneratedRoot, new FileIdentity
+                {
+                    Digest = Sha256Utf8(RootIdentitySchema + ".absent\n" + Frame(GeneratedRoot))
+                });
+            }
+            return RootIdentitySnapshot.FromEntries(entries);
+        }
+
+        private static IReadOnlyList<KeyValuePair<string, string>> RequiredRootPaths()
+        {
+            var project = CurrentProjectPath();
+            return new[]
+            {
+                new KeyValuePair<string, string>("Project", project),
+                new KeyValuePair<string, string>("Assets", Path.Combine(project, "Assets")),
+                new KeyValuePair<string, string>("Packages", Path.Combine(project, "Packages")),
+                new KeyValuePair<string, string>("ProjectSettings", Path.Combine(project, "ProjectSettings")),
+                new KeyValuePair<string, string>("Packages/com.vrcfury.temp", Path.Combine(project, "Packages", "com.vrcfury.temp")),
+                new KeyValuePair<string, string>(AuxiliaryPackageRoot, AbsoluteProjectPath(AuxiliaryPackageRoot))
+            };
+        }
+
+        private static void CaptureProtectedRoot(string root, string relativeRoot, SortedDictionary<string, TreeEntry> entries)
+        {
+            Require(Directory.Exists(root), "A protected project root is missing.");
+            var rootIdentity = CaptureIdentity(root, true);
+            Require(!rootIdentity.IsReparsePoint && rootIdentity.NumberOfLinks == 1, "A protected project root is linked or reparsed.");
+            CaptureProtectedDirectory(root, root, relativeRoot, entries);
+        }
+
+        private static void CaptureProtectedDirectory(
+            string root,
+            string current,
+            string relativeRoot,
+            SortedDictionary<string, TreeEntry> entries)
+        {
+            foreach (var path in Directory.EnumerateFileSystemEntries(current, "*", SearchOption.TopDirectoryOnly).OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
+            {
+                var relative = relativeRoot + "/" + RelativePath(root, path);
+                if (relative.Equals(GeneratedRoot, StringComparison.OrdinalIgnoreCase) || relative.StartsWith(GeneratedRoot + "/", StringComparison.OrdinalIgnoreCase)) continue;
+                if (relative.Equals(AuxiliaryGeneratedRoot, StringComparison.OrdinalIgnoreCase)
+                    || relative.Equals(AuxiliaryGeneratedRoot + ".meta", StringComparison.OrdinalIgnoreCase)
+                    || relative.StartsWith(AuxiliaryGeneratedRoot + "/", StringComparison.OrdinalIgnoreCase)) continue;
+                if (relative.Equals(OutputRoot, StringComparison.OrdinalIgnoreCase)
+                    || relative.Equals(OutputRoot + ".meta", StringComparison.OrdinalIgnoreCase)
+                    || relative.StartsWith(OutputRoot + "/", StringComparison.OrdinalIgnoreCase)) continue;
+                var attributes = File.GetAttributes(path);
+                var isDirectory = (attributes & FileAttributes.Directory) != 0;
+                var identity = CaptureIdentity(path, isDirectory);
+                entries.Add(
+                    relative,
+                    new TreeEntry
+                    {
+                        RelativePath = relative,
+                        Kind = identity.IsReparsePoint ? "L" : isDirectory ? "D" : "F",
+                        Length = isDirectory || identity.IsReparsePoint ? 0 : new FileInfo(path).Length,
+                        Digest = isDirectory || identity.IsReparsePoint
+                            ? identity.Digest
+                            : File.GetLastWriteTimeUtc(path).Ticks.ToString(CultureInfo.InvariantCulture),
+                        IdentityDigest = identity.Digest
+                    }
+                );
+                if (isDirectory && !identity.IsReparsePoint) CaptureProtectedDirectory(root, path, relativeRoot, entries);
+            }
+        }
+
+        private static TreeSnapshot CaptureTree(string assetPath, string schema, bool requireExists)
+        {
+            var absolute = AbsoluteProjectPath(assetPath);
+            if (!Directory.Exists(absolute))
+            {
+                Require(!File.Exists(absolute), "The package generated build root collides with a file.");
+                Require(!File.Exists(absolute + ".meta"), "The package generated build root metadata exists without its directory.");
+                Require(!requireExists, "The package generated build root is missing.");
+                return new TreeSnapshot
+                {
+                    Digest = Sha256Utf8(schema + "\n" + Frame(false)),
+                    ContentDigest = Sha256Utf8(schema + ".content\n" + Frame(false)),
+                    EntryCount = 0,
+                    TotalBytes = 0,
+                    Entries = new SortedDictionary<string, TreeEntry>(StringComparer.Ordinal),
+                    Exists = false
+                };
+            }
+            return CaptureTreeAbsolute(absolute, schema);
+        }
+
+        private static void CollectRemainingPaths(string root, TreeSnapshot before, ISet<string> remaining, List<string> errors)
+        {
+            if (before == null) return;
+            var directories = new Stack<string>();
+            directories.Push(root);
+            while (directories.Count != 0)
+            {
+                var directory = directories.Pop();
+                try
+                {
+                    if (directory == root)
+                    {
+                        if (!before.Exists && File.Exists(root + ".meta")) remaining.Add(root + ".meta");
+                        if (!Directory.Exists(root))
+                        {
+                            if (!before.Exists && File.Exists(root)) remaining.Add(root);
+                            continue;
+                        }
+                        if (!before.Exists) remaining.Add(root);
+                    }
+                    if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) continue;
+                    foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+                    {
+                        var relative = RelativePath(root, path);
+                        if (!before.Entries.ContainsKey(relative)) remaining.Add(root + "/" + relative);
+                        if (Directory.Exists(path)) directories.Push(path);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    errors.Add(directory + ": " + ex.Message);
+                }
+            }
+        }
+
+        private static TreeSnapshot CaptureManagedTree(string assetPath, string schema)
+        {
+            var absolute = AbsoluteProjectPath(assetPath);
+            return CaptureManagedTreeAbsolute(absolute, absolute + ".meta", schema);
+        }
+
+        private static TreeSnapshot CaptureManagedTreeAbsolute(string absolute, string meta, string schema)
+        {
+            if (!Directory.Exists(absolute))
+            {
+                Require(!File.Exists(absolute), "A managed tree root collides with a file.");
+                Require(!File.Exists(meta), "A managed output root metadata file exists without its directory.");
+                return new TreeSnapshot
+                {
+                    Digest = Sha256Utf8(schema + "\n" + Frame(false)),
+                    ContentDigest = Sha256Utf8(schema + ".content\n" + Frame(false)),
+                    EntryCount = 0,
+                    TotalBytes = 0,
+                    Entries = new SortedDictionary<string, TreeEntry>(StringComparer.Ordinal),
+                    Exists = false
+                };
+            }
+            RequireStableRegularFile(meta);
+            var rootIdentity = CaptureIdentity(absolute, true);
+            Require(!rootIdentity.IsReparsePoint && rootIdentity.NumberOfLinks == 1, "The managed output root is linked or reparsed.");
+            var inner = CaptureTreeAbsolute(absolute, schema + ".inner");
+            var entries = new SortedDictionary<string, TreeEntry>(inner.Entries, StringComparer.Ordinal)
+            {
+                ["$root"] = new TreeEntry
+                {
+                    RelativePath = "$root",
+                    Kind = "D",
+                    Length = 0,
+                    Digest = rootIdentity.Digest,
+                    IdentityDigest = rootIdentity.Digest
+                },
+                ["$root.meta"] = new TreeEntry
+                {
+                    RelativePath = "$root.meta",
+                    Kind = "F",
+                    Length = new FileInfo(meta).Length,
+                    Digest = Sha256File(meta),
+                    IdentityDigest = CaptureIdentity(meta, false).Digest
+                }
+            };
+            return TreeSnapshot.FromEntries(schema, entries);
+        }
+
+        private static TreeSnapshot CaptureTreeAbsolute(string root, string schema)
+        {
+            var entries = new SortedDictionary<string, TreeEntry>(StringComparer.Ordinal);
+            Require(Directory.Exists(root), "A required tree root is missing.");
+            var rootIdentity = CaptureIdentity(root, true);
+            Require(!rootIdentity.IsReparsePoint && rootIdentity.NumberOfLinks == 1, "A required tree root is linked or reparsed.");
+            var pending = new Stack<string>();
+            pending.Push(root);
+            while (pending.Count > 0)
+            {
+                var current = pending.Pop();
+                foreach (var path in Directory.EnumerateFileSystemEntries(current, "*", SearchOption.TopDirectoryOnly).OrderByDescending(value => value, StringComparer.OrdinalIgnoreCase))
+                {
+                    var relative = RelativePath(root, path);
+                    var attributes = File.GetAttributes(path);
+                    var isDirectory = (attributes & FileAttributes.Directory) != 0;
+                    var identity = CaptureIdentity(path, isDirectory);
+                    Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "A required tree path is linked or reparsed.");
+                    entries.Add(
+                        relative,
+                        new TreeEntry
+                        {
+                            RelativePath = relative,
+                            Kind = isDirectory ? "D" : "F",
+                            Length = isDirectory ? 0 : new FileInfo(path).Length,
+                            Digest = isDirectory ? identity.Digest : Sha256File(path),
+                            IdentityDigest = identity.Digest
+                        }
+                    );
+                    if (isDirectory) pending.Push(path);
+                }
+            }
+            return TreeSnapshot.FromEntries(schema, entries);
+        }
+
+        private static GeneratedDelta CompareGeneratedTrees(TreeSnapshot before, TreeSnapshot after)
+        {
+            var added = after.Entries.Keys.Except(before.Entries.Keys, StringComparer.Ordinal).Select(key => after.Entries[key]).ToList();
+            var removed = before.Entries.Keys.Except(after.Entries.Keys, StringComparer.Ordinal).Select(key => before.Entries[key]).ToList();
+            var modified = before.Entries.Keys.Intersect(after.Entries.Keys, StringComparer.Ordinal).Where(key => before.Entries[key].Receipt != after.Entries[key].Receipt).Select(key => after.Entries[key]).ToList();
+            return new GeneratedDelta { Added = added, Removed = removed, Modified = modified };
+        }
+
+        private static void RequireGeneratedSubtree(List<TreeEntry> added, string expectedRoot, bool requireProducts = true)
+        {
+            var roots = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in added)
+            {
+                var first = entry.RelativePath.Split('/')[0];
+                if (first.EndsWith(".meta", StringComparison.Ordinal)) first = first.Substring(0, first.Length - 5);
+                Require(!string.IsNullOrWhiteSpace(first), "A generated output path is invalid.");
+                roots.Add(first);
+            }
+            Require(!requireProducts || roots.Contains(expectedRoot), "The generated output subtree does not match the approved clone.");
+            Require(roots.All(root => root == expectedRoot || root == StagingFolderName),
+                "The public preprocess pipeline wrote an unexpected generated scope.");
+        }
+
+        private static void RequireManagedOutputSubtree(List<TreeEntry> added, string cloneName)
+        {
+            var target = "ParameterBitPacking/" + cloneName;
+            var prefab = target + "/" + cloneName + ".prefab";
+            foreach (var entry in added)
+            {
+                var path = entry.RelativePath;
+                var allowed = path == "$root"
+                    || path == "$root.meta"
+                    || path == "ParameterBitPacking"
+                    || path == "ParameterBitPacking.meta"
+                    || path == target
+                    || path == target + ".meta"
+                    || path.StartsWith(target + "/", StringComparison.Ordinal);
+                Require(allowed, "The parameter build wrote outside its managed output subtree.");
+            }
+            Require(added.Any(entry => entry.RelativePath == target), "The managed output subtree is missing.");
+            Require(added.Any(entry => entry.RelativePath == prefab), "The managed output prefab is missing from the output tree.");
+        }
+
+        private static OutputArtifactReceipt CaptureOutputPrefab(
+            string prefabPath,
+            string expectedName,
+            IReadOnlyDictionary<string, HashSet<string>> menuUsage,
+            ParameterBehaviorEvidence expectedOutputEvidence,
+            ParameterBehaviorProof expectedBehaviorProof,
+            ParameterBehaviorEvidence sourceEvidence,
+            IReadOnlyCollection<string> compressedNames,
+            IReadOnlyCollection<string> excludedNames,
+            Action<string> setStage = null)
+        {
+            setStage?.Invoke("path");
+            var temporaryPath = GeneratedRoot + "/" + expectedName + "/" + expectedName + ".prefab";
+            var durablePath = OutputKindRoot + "/" + expectedName + "/" + expectedName + ".prefab";
+            Require(prefabPath == temporaryPath || prefabPath == durablePath, "The persisted output prefab path is invalid.");
+            var absolute = AbsoluteProjectPath(prefabPath);
+            var meta = absolute + ".meta";
+            setStage?.Invoke("files");
+            RequireStableRegularFile(absolute);
+            RequireStableRegularFile(meta);
+            setStage?.Invoke("main_asset");
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+            Require(prefab != null && EditorUtility.IsPersistent(prefab), "The persisted output prefab is unavailable.");
+            setStage?.Invoke("identity");
+            Require(AssetDatabase.GetAssetPath(prefab) == prefabPath, "The persisted output prefab resolved to another path.");
+            Require(prefab.name == expectedName, "The persisted output prefab root changed name.");
+            Require(PrefabUtility.GetPrefabAssetType(prefab) != PrefabAssetType.NotAPrefab, "The persisted output asset is not a prefab.");
+            setStage?.Invoke("descriptor");
+            var descriptor = prefab.GetComponent<VRCAvatarDescriptor>();
+            Require(descriptor != null, "The persisted output prefab has no avatar descriptor.");
+            setStage?.Invoke("parameter_state");
+            var parameterState = CaptureParameterState(RequireOutputParameters(descriptor), menuUsage);
+            setStage?.Invoke("behavior_evidence");
+            var evidence = ParameterBitPackingEvidence.Capture(prefab);
+            setStage?.Invoke("portable_avatar");
+            Require(evidence.PortableRows.SequenceEqual(expectedOutputEvidence.PortableRows, StringComparer.Ordinal),
+                "The persisted output portable avatar projection changed.");
+            setStage?.Invoke("ordered_parameters");
+            Require(evidence.OrderedParameterDigest == expectedOutputEvidence.OrderedParameterDigest, "The persisted output parameter order changed.");
+            setStage?.Invoke("menu_graph");
+            Require(evidence.MenuGraphDigest == expectedOutputEvidence.MenuGraphDigest, "The persisted output menu graph changed.");
+            setStage?.Invoke("animator_behavior");
+            Require(evidence.AnimatorBehaviorDigest == expectedOutputEvidence.AnimatorBehaviorDigest, "The persisted output animator behavior changed.");
+            setStage?.Invoke("behavior_proof");
+            var readbackProof = ParameterBitPackingEvidence.VerifyBehavior(
+                sourceEvidence,
+                evidence,
+                compressedNames,
+                excludedNames);
+            Require(readbackProof.ReceiptDigest == expectedBehaviorProof.ReceiptDigest, "The persisted output behavior proof changed.");
+            setStage?.Invoke("guid");
+            var guid = AssetDatabase.AssetPathToGUID(prefabPath).ToLowerInvariant();
+            Require(IsGuid(guid), "The persisted output prefab GUID is invalid.");
+            setStage?.Invoke("global_object_id");
+            var globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(prefab).ToString();
+            Require(!string.IsNullOrWhiteSpace(globalObjectId), "The persisted output prefab identity is unavailable.");
+            setStage?.Invoke("complete");
+            return new OutputArtifactReceipt
+            {
+                PrefabPath = prefabPath,
+                Guid = guid,
+                RootGlobalObjectId = globalObjectId,
+                PortableAvatarDigest = evidence.PortableAvatarDigest,
+                OrderedParameterDigest = evidence.OrderedParameterDigest,
+                MenuGraphDigest = evidence.MenuGraphDigest,
+                AnimatorBehaviorDigest = evidence.AnimatorBehaviorDigest,
+                EvidenceReceiptDigest = evidence.ReceiptDigest,
+                BehaviorProofDigest = readbackProof.ReceiptDigest,
+                ParameterStateDigest = parameterState.StateDigest
+            };
+        }
+
+        private static AssetTreeManifest CaptureAssetTreeManifest(
+            string assetRoot,
+            string prefabPath,
+            bool requireNoTemporaryReferences)
+        {
+            var absoluteRoot = AbsoluteProjectPath(assetRoot);
+            Require(Directory.Exists(absoluteRoot), "The output asset tree is missing.");
+            var firstEnumeration = EnumerateManifestPaths(absoluteRoot);
+            var contentRows = new List<string>();
+            var handleRows = new List<string>();
+            var guidRows = new List<string>();
+            var totalBytes = 0L;
+            var reparseFree = true;
+            var singleLink = true;
+            foreach (var item in firstEnumeration)
+            {
+                var relative = item.Key;
+                var path = item.Value;
+                var isDirectory = Directory.Exists(path);
+                var identity = CaptureIdentity(path, isDirectory);
+                reparseFree &= !identity.IsReparsePoint;
+                singleLink &= identity.NumberOfLinks == 1;
+                Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "An output asset tree path is linked or reparsed.");
+                if (isDirectory)
+                {
+                    contentRows.Add(Frame(relative) + Frame("D") + Frame(0) + Frame(string.Empty));
+                }
+                else
+                {
+                    var bytes = ReadStableFileBytes(path);
+                    var digest = Sha256Bytes(bytes);
+                    totalBytes += bytes.LongLength;
+                    contentRows.Add(Frame(relative) + Frame("F") + Frame(bytes.LongLength) + Frame(digest));
+                }
+                handleRows.Add(
+                    Frame(relative) + Frame(identity.Digest) + Frame(identity.NumberOfLinks)
+                    + Frame(identity.IsReparsePoint));
+            }
+
+            foreach (var assetPath in EnumerateManifestAssetPaths(assetRoot, absoluteRoot))
+            {
+                var metaPath = AbsoluteProjectPath(assetPath) + ".meta";
+                Require(File.Exists(metaPath), "An output asset metadata file is missing.");
+                var metaGuid = ParseMetaGuid(ReadStableFileBytes(metaPath));
+                var databaseGuid = AssetDatabase.AssetPathToGUID(assetPath).ToLowerInvariant();
+                Require(IsGuid(metaGuid) && metaGuid == databaseGuid, "An output asset GUID is inconsistent.");
+                var localIds = new List<long>();
+                foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(assetPath).Where(asset => asset != null))
+                {
+                    if (AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string guid, out long localId))
+                    {
+                        Require(guid.ToLowerInvariant() == databaseGuid, "An output subasset GUID is inconsistent.");
+                        localIds.Add(localId);
+                    }
+                }
+                localIds.Sort();
+                guidRows.Add(
+                    Frame(RelativeAssetPath(assetRoot, assetPath)) + Frame(databaseGuid)
+                    + Frame(string.Join(",", localIds.Select(value => value.ToString(CultureInfo.InvariantCulture)))));
+            }
+
+            var dependencies = AssetDatabase.GetDependencies(prefabPath, true)
+                .Select(path => path.Replace('\\', '/'))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .ToArray();
+            var dependencyGuidRows = new List<string>();
+            foreach (var dependency in dependencies)
+            {
+                if (dependency.StartsWith(GeneratedRoot + "/", StringComparison.Ordinal))
+                {
+                    Require(
+                        !requireNoTemporaryReferences
+                            && (dependency == assetRoot || dependency.StartsWith(assetRoot + "/", StringComparison.Ordinal)),
+                        "The persisted output retains an unowned temporary dependency.");
+                }
+                var guid = AssetDatabase.AssetPathToGUID(dependency).ToLowerInvariant();
+                Require(IsGuid(guid), "An output dependency GUID is invalid.");
+                var localIds = AssetDatabase.LoadAllAssetsAtPath(dependency)
+                    .Where(asset => asset != null)
+                    .Select(asset => AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string _, out long localId)
+                        ? localId
+                        : long.MinValue)
+                    .Where(localId => localId != long.MinValue)
+                    .OrderBy(localId => localId)
+                    .ToArray();
+                dependencyGuidRows.Add(
+                    Frame(guid) + Frame(string.Join(",", localIds.Select(value => value.ToString(CultureInfo.InvariantCulture)))));
+            }
+            var secondEnumeration = EnumerateManifestPaths(absoluteRoot);
+            Require(
+                firstEnumeration.Select(item => item.Key).SequenceEqual(secondEnumeration.Select(item => item.Key), StringComparer.Ordinal),
+                "The output asset tree changed during manifest capture.");
+
+            var contentDigest = Sha256Utf8(OutputManifestSchema + ".content\n" + string.Concat(contentRows));
+            var handleEvidenceDigest = Sha256Utf8(OutputManifestSchema + ".handles\n" + string.Concat(handleRows));
+            var guidMapDigest = Sha256Utf8(OutputManifestSchema + ".guids\n" + string.Concat(guidRows.OrderBy(row => row, StringComparer.Ordinal)));
+            var dependencyGuidDigest = Sha256Utf8(OutputManifestSchema + ".dependencies\n" + string.Concat(dependencyGuidRows));
+            var referenceClosureDigest = Sha256Utf8(
+                OutputManifestSchema + ".references\n"
+                + string.Concat(dependencies.Select(dependency => Frame(dependency) + Frame(AssetDatabase.AssetPathToGUID(dependency).ToLowerInvariant()))));
+            return new AssetTreeManifest
+            {
+                RootPath = assetRoot,
+                PrefabPath = prefabPath,
+                EntryCount = firstEnumeration.Count,
+                TotalBytes = totalBytes,
+                ContentDigest = contentDigest,
+                HandleEvidenceDigest = handleEvidenceDigest,
+                GuidMapDigest = guidMapDigest,
+                DependencyGuidDigest = dependencyGuidDigest,
+                ReferenceClosureDigest = referenceClosureDigest,
+                NoTemporaryReferences = requireNoTemporaryReferences,
+                ReparseFree = reparseFree,
+                SingleLink = singleLink,
+                HandleHashed = true,
+                FinalEnumerationVerified = true
+            };
+        }
+
+        private static void VerifyGuidPreservingMove(
+            AssetTreeManifest staged,
+            AssetTreeManifest final,
+            bool requireNoTemporaryReferences = true)
+        {
+            Require(staged != null && final != null, "The output migration manifest is incomplete.");
+            Require(staged.EntryCount == final.EntryCount, "The output migration changed the asset tree count.");
+            Require(staged.GuidMapDigest == final.GuidMapDigest, "The output migration changed asset GUIDs or local identifiers.");
+            Require(staged.DependencyGuidDigest == final.DependencyGuidDigest, "The output migration changed the dependency GUID closure.");
+            Require((!requireNoTemporaryReferences || final.NoTemporaryReferences)
+                    && final.ReparseFree && final.SingleLink
+                && final.HandleHashed && final.FinalEnumerationVerified,
+                "The durable output migration evidence is incomplete.");
+        }
+
+        private static List<KeyValuePair<string, string>> EnumerateManifestPaths(string absoluteRoot)
+        {
+            var result = new List<KeyValuePair<string, string>>
+            {
+                new KeyValuePair<string, string>("$root", absoluteRoot),
+                new KeyValuePair<string, string>("$root.meta", absoluteRoot + ".meta")
+            };
+            var rootIdentity = CaptureIdentity(absoluteRoot, true);
+            Require(
+                !rootIdentity.IsReparsePoint && rootIdentity.NumberOfLinks == 1,
+                "The output asset root is linked or reparsed."
+            );
+            RequireStableRegularFile(absoluteRoot + ".meta");
+
+            var pending = new Stack<string>();
+            pending.Push(absoluteRoot);
+            while (pending.Count > 0)
+            {
+                var directory = pending.Pop();
+                var children = Directory.EnumerateFileSystemEntries(
+                        directory,
+                        "*",
+                        SearchOption.TopDirectoryOnly
+                    )
+                    .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                foreach (var path in children)
+                {
+                    var isDirectory = Directory.Exists(path);
+                    Require(isDirectory || File.Exists(path), "An output asset tree path disappeared during enumeration.");
+                    var identity = CaptureIdentity(path, isDirectory);
+                    Require(
+                        !identity.IsReparsePoint && identity.NumberOfLinks == 1,
+                        "An output asset tree path is linked or reparsed."
+                    );
+                    result.Add(new KeyValuePair<string, string>(RelativePath(absoluteRoot, path), path));
+                    if (isDirectory) pending.Push(path);
+                }
+            }
+            return result.OrderBy(item => item.Key, StringComparer.Ordinal).ToList();
+        }
+
+        private static IEnumerable<string> EnumerateManifestAssetPaths(string assetRoot, string absoluteRoot)
+        {
+            yield return assetRoot;
+            foreach (var item in EnumerateManifestPaths(absoluteRoot))
+            {
+                if (item.Key == "$root" || item.Key == "$root.meta"
+                    || item.Key.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) continue;
+                yield return assetRoot + "/" + item.Key.Replace('\\', '/');
+            }
+        }
+
+        private static string RelativeAssetPath(string root, string assetPath)
+        {
+            if (assetPath == root) return "$root";
+            Require(assetPath.StartsWith(root + "/", StringComparison.Ordinal), "An output asset escaped its manifest root.");
+            return assetPath.Substring(root.Length + 1);
+        }
+
+        private static byte[] ReadStableFileBytes(string path)
+        {
+            RequireStableRegularFile(path);
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var memory = new MemoryStream())
+            {
+                stream.CopyTo(memory);
+                return memory.ToArray();
+            }
+        }
+
+        private static string ParseMetaGuid(byte[] bytes)
+        {
+            foreach (var line in Encoding.UTF8.GetString(bytes).Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
+            {
+                if (!line.StartsWith("guid: ", StringComparison.Ordinal)) continue;
+                return line.Substring(6).Trim().ToLowerInvariant();
+            }
+            throw new ParameterBitPackingException("An output asset metadata GUID is missing.");
+        }
+
+        private static string Sha256Bytes(byte[] bytes)
+        {
+            using (var sha = SHA256.Create())
+            {
+                return string.Concat(sha.ComputeHash(bytes).Select(value => value.ToString("x2")));
+            }
+        }
+
+        private static StableInputLeases HoldStableTree(string assetRoot, TreeSnapshot tree)
+        {
+            Require(tree != null && tree.Exists, "The stable output tree is unavailable.");
+            var paths = new List<KeyValuePair<string, bool>>
+            {
+                new KeyValuePair<string, bool>(AbsoluteProjectPath(assetRoot), true),
+                new KeyValuePair<string, bool>(AbsoluteProjectPath(assetRoot) + ".meta", false)
+            };
+            paths.AddRange(
+                tree.Entries.Values
+                    .Where(entry => entry.RelativePath != "$root" && entry.RelativePath != "$root.meta")
+                    .Select(entry => new KeyValuePair<string, bool>(
+                        AbsoluteProjectPath(assetRoot + "/" + entry.RelativePath),
+                        entry.Kind == "D"))
+            );
+            var leases = new List<IDisposable>();
+            try
+            {
+                foreach (var path in paths.OrderBy(item => item.Key, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (path.Value)
+                    {
+                        leases.Add(OpenStableDirectoryLease(path.Key));
+                    }
+                    else
+                    {
+                        RequireStableRegularFile(path.Key);
+                        leases.Add(new FileStream(path.Key, FileMode.Open, FileAccess.Read, FileShare.Read));
+                    }
+                }
+                return new StableInputLeases(leases);
+            }
+            catch
+            {
+                foreach (var lease in leases) lease.Dispose();
+                throw;
+            }
+        }
+
+        private static StableInputLeases HoldStableInputs(
+            SourceSnapshot source,
+            TreeSnapshot generatedTree,
+            AuxiliaryGeneratedSnapshot auxiliary,
+            TreeSnapshot outputTree,
+            TreeSnapshot protectedTree,
+            RootIdentitySnapshot roots)
+        {
+            Require(auxiliary != null && auxiliary.Tree != null,
+                "The auxiliary generated baseline is unavailable.");
+            var pathKinds = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            void Add(string path, bool isDirectory)
+            {
+                if (pathKinds.TryGetValue(path, out var existing))
+                {
+                    Require(existing == isDirectory, "A stable lease path changed kind.");
+                    return;
+                }
+                pathKinds.Add(path, isDirectory);
+            }
+            foreach (var path in RequiredRootPaths()) Add(path.Value, true);
+            if (generatedTree.Exists) Add(AbsoluteProjectPath(GeneratedRoot), true);
+            foreach (var entry in protectedTree.Entries.Values)
+            {
+                if (entry.Kind != "L") Add(AbsoluteProjectPath(entry.RelativePath), entry.Kind == "D");
+            }
+            if (outputTree.Exists)
+            {
+                Add(AbsoluteProjectPath(OutputRoot), true);
+                Add(AbsoluteProjectPath(OutputRoot) + ".meta", false);
+                foreach (var entry in outputTree.Entries.Values)
+                {
+                    if (entry.RelativePath == "$root" || entry.RelativePath == "$root.meta") continue;
+                    Add(AbsoluteProjectPath(OutputRoot + "/" + entry.RelativePath), entry.Kind == "D");
+                }
+            }
+            foreach (var path in source.SourceAssetFilePaths
+                .Concat(new[] { source.SceneFilePath, source.SceneMetaPath })) Add(path, false);
+            var paths = pathKinds.OrderBy(item => item.Key, StringComparer.OrdinalIgnoreCase).ToArray();
+            var leases = new List<IDisposable>();
+            try
+            {
+                foreach (var entry in protectedTree.Entries.Values.Where(entry => entry.Kind == "L"))
+                {
+                    leases.Add(OpenStableDirectoryHandle(AbsoluteProjectPath(entry.RelativePath)));
+                }
+                foreach (var path in paths)
+                {
+                    if (path.Value)
+                    {
+                        leases.Add(OpenStableDirectoryLease(path.Key));
+                    }
+                    else
+                    {
+                        leases.Add(new FileStream(path.Key, FileMode.Open, FileAccess.Read, FileShare.Read));
+                    }
+                }
+                Require(roots.EntryCount == RequiredRootPaths().Count + 1, "The stable root lease set is incomplete.");
+                return new StableInputLeases(leases);
+            }
+            catch
+            {
+                foreach (var lease in leases) lease.Dispose();
+                throw;
+            }
+        }
+
+        private static (TreeSnapshot ProtectedTree, RootIdentitySnapshot Roots) VerifyStableInputs(
+            SourceSnapshot source,
+            TreeSnapshot generatedTree,
+            AuxiliaryGeneratedSnapshot auxiliary,
+            TreeSnapshot outputTree,
+            TreeSnapshot protectedTree,
+            RootIdentitySnapshot roots,
+            bool verifyOutputTree = true,
+            bool verifyAuxiliaryIdentity = true,
+            bool verifyAuxiliaryTree = true)
+        {
+            var refreshedRoots = CaptureRootIdentities(generatedTree);
+            Require(refreshedRoots.Digest == roots.Digest && refreshedRoots.EntryCount == roots.EntryCount, "A project root identity changed while leases were acquired.");
+            if (verifyAuxiliaryTree)
+            {
+                var refreshedAuxiliary = CaptureAuxiliaryGenerated();
+                Require(
+                    verifyAuxiliaryIdentity
+                        ? refreshedAuxiliary.ReceiptDigest == auxiliary.ReceiptDigest
+                        : AuxiliaryContentEquals(auxiliary, refreshedAuxiliary),
+                    "The auxiliary generated baseline changed while leases were acquired.");
+            }
+            if (verifyOutputTree)
+            {
+                var refreshedOutput = CaptureManagedTree(OutputRoot, OutputTreeSchema);
+                Require(refreshedOutput.Exists == outputTree.Exists && refreshedOutput.Digest == outputTree.Digest && refreshedOutput.EntryCount == outputTree.EntryCount, "The managed output tree changed while leases were acquired.");
+            }
+            var refreshedProtected = CaptureProtectedTree();
+            Require(refreshedProtected.Digest == protectedTree.Digest && refreshedProtected.EntryCount == protectedTree.EntryCount, "The protected project tree changed while leases were acquired.");
+            return (refreshedProtected, refreshedRoots);
+        }
+
+        private static SafeFileHandle OpenStableDirectoryLease(string path)
+        {
+            Require(Directory.Exists(path), "A stable directory lease path is missing.");
+            var identity = CaptureIdentity(path, true);
+            Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "A stable directory lease path is linked or reparsed.");
+            return OpenStableDirectoryHandle(path);
+        }
+
+        private static SafeFileHandle OpenStableDirectoryHandle(string path)
+        {
+            var handle = CreateFile(
+                path,
+                0,
+                NativeFileShareRead | NativeFileShareWrite,
+                IntPtr.Zero,
+                NativeOpenExisting,
+                NativeFileFlagBackupSemantics | NativeFileFlagOpenReparsePoint,
+                IntPtr.Zero
+            );
+            Require(handle != null && !handle.IsInvalid, "A stable directory lease could not be acquired.");
+            return handle;
+        }
+
+        private static bool TryCleanupFailure(
+            Scene outputScene,
+            TreeSnapshot beforeGenerated,
+            AuxiliaryGeneratedSnapshot beforeAuxiliary,
+            TreeSnapshot beforeOutput,
+            TreeSnapshot beforeProtected,
+            RootIdentitySnapshot beforeRoots,
+            SourceSnapshot beforeSource,
+            string cloneName,
+            CacheTransaction cacheTransaction,
+            AuxiliaryGeneratedTransaction auxiliaryTransaction,
+            AssetTreeManifest stagedOutputManifest,
+            AssetTreeManifest outputManifest,
+            IReadOnlyCollection<CreatedAssetFolder> createdOutputFolders)
+        {
+            var restored = true;
+            void RunCleanupStep(Action action)
+            {
+                try { action(); }
+                catch { restored = false; }
+            }
+
+            RunCleanupStep(() =>
+            {
+                if (outputScene.IsValid() && outputScene.isLoaded)
+                {
+                    foreach (var root in outputScene.GetRootGameObjects()) Object.DestroyImmediate(root);
+                    Require(EditorSceneManagerClose(outputScene), "Failed to close the temporary output scene.");
+                }
+            });
+
+            RunCleanupStep(() =>
+            {
+                RestoreManagedOutputAfterFailure(
+                    beforeOutput,
+                    cloneName,
+                    stagedOutputManifest,
+                    outputManifest,
+                    createdOutputFolders);
+            });
+
+            RunCleanupStep(() =>
+            {
+                if (auxiliaryTransaction != null && auxiliaryTransaction.Completed)
+                {
+                    Require(auxiliaryTransaction.VerifyClosedTerminal(),
+                        "The completed auxiliary transaction has an invalid terminal state.");
+                }
+                else if (auxiliaryTransaction != null && !auxiliaryTransaction.Prepared)
+                {
+                    Require(auxiliaryTransaction.Completed || auxiliaryTransaction.AbortPreparation(),
+                        "The incomplete auxiliary transaction could not be removed.");
+                }
+                else if (beforeAuxiliary != null && auxiliaryTransaction != null
+                    && auxiliaryTransaction.Restored)
+                {
+                    Require(auxiliaryTransaction.VerifyRestoredBaseline(),
+                        "The restored auxiliary transaction differs from its baseline.");
+                }
+                else if (beforeAuxiliary != null && auxiliaryTransaction != null)
+                {
+                    Require(auxiliaryTransaction.Restore(),
+                        "The auxiliary generated root could not be restored.");
+                }
+                else if (beforeAuxiliary != null)
+                {
+                    Require(AuxiliaryContentEquals(beforeAuxiliary, CaptureAuxiliaryGenerated()),
+                        "The auxiliary generated root changed without an owning transaction.");
+                }
+            });
+
+            RunCleanupStep(() =>
+            {
+                if (cacheTransaction != null && cacheTransaction.Completed)
+                {
+                    Require(cacheTransaction.VerifyClosedTerminal(),
+                        "The completed cache transaction has an invalid terminal state.");
+                }
+                else if (cacheTransaction != null && !cacheTransaction.Prepared)
+                {
+                    Require(cacheTransaction.Completed || cacheTransaction.AbortPreparation(),
+                        "The incomplete cache transaction could not be removed.");
+                }
+                else if (beforeGenerated != null && cacheTransaction != null
+                    && cacheTransaction.Restored)
+                {
+                    Require(cacheTransaction.VerifyRestoredBaseline(),
+                        "The restored generated cache differs from its baseline.");
+                }
+                else if (beforeGenerated != null && cacheTransaction != null)
+                {
+                    Require(cacheTransaction.Restore(),
+                        "The generated cache could not be restored.");
+                }
+                else if (beforeGenerated != null)
+                {
+                    if (!beforeGenerated.Exists)
+                    {
+                        Require(!CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: false).Exists,
+                            "The absent generated cache changed without an owning transaction.");
+                    }
+                    else
+                    {
+                        var current = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
+                        var delta = CompareGeneratedTrees(beforeGenerated, current);
+                        Require(delta.Added.Count == 0 && delta.Modified.Count == 0 && delta.Removed.Count == 0,
+                            "The generated cache changed without an owning transaction.");
+                    }
+                }
+            });
+
+            RunCleanupStep(() =>
+            {
+                if (beforeAuxiliary != null)
+                {
+                    Require(AuxiliaryContentEquals(beforeAuxiliary, CaptureAuxiliaryGenerated()),
+                        "The auxiliary generated root differs after cleanup.");
+                }
+                if (beforeProtected != null)
+                {
+                    var protectedAfter = CaptureProtectedTree();
+                    Require(protectedAfter.Digest == beforeProtected.Digest
+                            && protectedAfter.EntryCount == beforeProtected.EntryCount,
+                        "The protected project tree differs after cleanup.");
+                }
+                if (beforeRoots != null)
+                {
+                    var rootsAfter = CaptureRootIdentities(beforeGenerated);
+                    Require(rootsAfter.Digest == beforeRoots.Digest
+                            && rootsAfter.EntryCount == beforeRoots.EntryCount,
+                        "A project root identity differs after cleanup.");
+                }
+                if (beforeSource != null)
+                {
+                    var sourceAfter = CaptureSource(beforeSource.ScenePath, beforeSource.ObjectPath, beforeSource);
+                    Require(sourceAfter.SourceStateDigest == beforeSource.SourceStateDigest
+                            && sourceAfter.SourceAssetSetDigest == beforeSource.SourceAssetSetDigest,
+                        "The source avatar differs after cleanup.");
+                }
+            });
+
+            if (restored)
+            {
+                RunCleanupStep(() =>
+                {
+                    if (auxiliaryTransaction != null && !auxiliaryTransaction.Completed)
+                    {
+                        auxiliaryTransaction.Complete();
+                    }
+                    if (auxiliaryTransaction != null)
+                    {
+                        Require(auxiliaryTransaction.VerifyClosedTerminal(),
+                            "The auxiliary transaction did not close cleanly.");
+                    }
+                });
+                RunCleanupStep(() =>
+                {
+                    if (cacheTransaction != null && !cacheTransaction.Completed)
+                    {
+                        cacheTransaction.Complete();
+                    }
+                    if (cacheTransaction != null)
+                    {
+                        Require(cacheTransaction.VerifyClosedTerminal(),
+                            "The cache transaction did not close cleanly.");
+                    }
+                });
+            }
+            return restored;
+        }
+
+        private static void RestoreManagedOutputAfterFailure(
+            TreeSnapshot beforeOutput,
+            string cloneName,
+            AssetTreeManifest stagedOutputManifest,
+            AssetTreeManifest outputManifest,
+            IReadOnlyCollection<CreatedAssetFolder> createdOutputFolders)
+        {
+            Require(beforeOutput != null && !string.IsNullOrWhiteSpace(cloneName),
+                "The managed output cleanup baseline is unavailable.");
+            Require(createdOutputFolders != null
+                    && createdOutputFolders.All(folder => folder != null)
+                    && createdOutputFolders.Select(folder => folder.AssetPath)
+                        .Distinct(StringComparer.Ordinal).Count() == createdOutputFolders.Count,
+                "The managed output folder ownership ledger is invalid.");
+            var durableTarget = OutputKindRoot + "/" + cloneName;
+            var outputMutated = false;
+            if (AssetDatabase.IsValidFolder(durableTarget))
+            {
+                if (outputManifest != null)
+                {
+                    var currentManifest = CaptureAssetTreeManifest(
+                        durableTarget,
+                        durableTarget + "/" + cloneName + ".prefab",
+                        requireNoTemporaryReferences: true);
+                    Require(currentManifest.ReceiptDigest == outputManifest.ReceiptDigest,
+                        "The owned durable output changed before failure cleanup.");
+                }
+                else
+                {
+                    Require(stagedOutputManifest != null,
+                        "An unverified durable output target requires checkpoint restore.");
+                    var movedFailureManifest = CaptureAssetTreeManifest(
+                        durableTarget,
+                        durableTarget + "/" + cloneName + ".prefab",
+                        requireNoTemporaryReferences: false);
+                    VerifyGuidPreservingMove(
+                        stagedOutputManifest,
+                        movedFailureManifest,
+                        requireNoTemporaryReferences: false);
+                    Require(movedFailureManifest.ContentDigest == stagedOutputManifest.ContentDigest,
+                        "The moved output bytes could not be verified before cleanup.");
+                }
+                Require(AssetDatabase.DeleteAsset(durableTarget),
+                    "The verified durable output target could not be removed.");
+                outputMutated = true;
+            }
+            else
+            {
+                Require(outputManifest == null,
+                    "The verified durable output target disappeared before failure cleanup.");
+            }
+
+            foreach (var folder in createdOutputFolders.Reverse())
+            {
+                Require(folder.AssetPath == OutputKindRoot || folder.AssetPath == OutputRoot,
+                    "The managed output folder ownership path is invalid.");
+                Require(AssetDatabase.IsValidFolder(folder.AssetPath),
+                    "An operation-created managed output folder disappeared before cleanup.");
+                VerifyCreatedAssetFolder(folder);
+                var absolute = AbsoluteProjectPath(folder.AssetPath);
+                Require(!Directory.EnumerateFileSystemEntries(
+                        absolute,
+                        "*",
+                        SearchOption.TopDirectoryOnly).Any(),
+                    "An operation-created managed output folder is not empty.");
+                Require(AssetDatabase.DeleteAsset(folder.AssetPath),
+                    "An operation-created managed output folder could not be removed.");
+                Require(!Directory.Exists(absolute)
+                        && !File.Exists(absolute)
+                        && !File.Exists(absolute + ".meta"),
+                    "An operation-created managed output folder remains after cleanup.");
+                outputMutated = true;
+            }
+
+            if (outputMutated)
+            {
+                AssetDatabase.SaveAssets();
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            }
+            var restoredOutput = CaptureManagedTree(OutputRoot, OutputTreeSchema);
+            Require(restoredOutput.Exists == beforeOutput.Exists
+                    && restoredOutput.Digest == beforeOutput.Digest
+                    && restoredOutput.ContentDigest == beforeOutput.ContentDigest
+                    && restoredOutput.EntryCount == beforeOutput.EntryCount
+                    && restoredOutput.TotalBytes == beforeOutput.TotalBytes,
+                "The managed output root did not return to its baseline.");
+        }
+
+        private static bool EditorSceneManagerClose(Scene scene)
+        {
+            return UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+        }
+
+        private static bool IsAssetDirty(Object asset)
+        {
+            if (asset == null) return false;
+            var path = AssetDatabase.GetAssetPath(asset);
+            if (string.IsNullOrWhiteSpace(path)) return true;
+            return AssetDatabase.LoadAllAssetsAtPath(path).Any(EditorUtility.IsDirty);
+        }
+
+        private static bool IsPackageCompressibleMenuType(string value)
+        {
+            return value == "Toggle" || value == "RadialPuppet" || value == "TwoAxisPuppet" || value == "FourAxisPuppet";
+        }
+
+        private static bool IsFaceTrackingName(string value)
+        {
+            return value.StartsWith("FT/", StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith("FT_", StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith("FaceTracking/", StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith("EyeTracking/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void ValidateRequestKeys(JObject request, HashSet<string> allowed)
+        {
+            foreach (var property in request.Properties())
+            {
+                Require(allowed.Contains(property.Name), "Parameter bit-packing received an unknown argument.");
+            }
+        }
+
+        private static string NormalizeSceneAssetPath(string value)
+        {
+            var path = value.Trim().Replace('\\', '/');
+            Require(path.StartsWith("Assets/", StringComparison.Ordinal) && path.EndsWith(".unity", StringComparison.Ordinal), "The source scene path is invalid.");
+            Require(!path.Split('/').Any(part => part.Length == 0 || part == "." || part == ".."), "The source scene path is invalid.");
+            return path;
+        }
+
+        private static string NormalizeObjectPath(string value)
+        {
+            var path = value.Trim().Replace('\\', '/');
+            Require(path.Length > 0 && path.Length <= 512, "The source avatar path is invalid.");
+            Require(!path.Split('/').Any(part => string.IsNullOrWhiteSpace(part) || part == "." || part == ".."), "The source avatar path is invalid.");
+            return path;
+        }
+
+        private static string NormalizeObjectName(string value)
+        {
+            var name = value.Trim();
+            Require(name.Length > 0 && name.Length <= 80 && name != "." && name != "..", "The output clone name is invalid.");
+            Require(name.IndexOfAny(Path.GetInvalidFileNameChars().Concat(new[] { '/', '\\' }).Distinct().ToArray()) < 0, "The output clone name is invalid.");
+            Require(!name.EndsWith(".", StringComparison.Ordinal) && !name.EndsWith(" ", StringComparison.Ordinal), "The output clone name is invalid.");
+            var stem = name.Split('.')[0];
+            Require(!WindowsReservedFileStems.Contains(stem), "The output clone name is invalid.");
+            return name;
+        }
+
+        private static bool IsSceneNameLoaded(string name)
+        {
+            for (var index = 0; index < SceneManager.sceneCount; index++)
+            {
+                if (SceneManager.GetSceneAt(index).name == name) return true;
+            }
+            return false;
+        }
+
+        private static string CurrentProjectPath()
+        {
+            return Path.GetFullPath(Path.Combine(Application.dataPath, "..")).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        private static string AbsoluteProjectPath(string assetPath)
+        {
+            var full = Path.GetFullPath(Path.Combine(CurrentProjectPath(), assetPath.Replace('/', Path.DirectorySeparatorChar)));
+            var project = CurrentProjectPath() + Path.DirectorySeparatorChar;
+            Require(full.StartsWith(project, StringComparison.OrdinalIgnoreCase), "A project asset path escaped the selected project.");
+            return full;
+        }
+
+        private static void RequireProjectWriteTarget(string assetPath)
+        {
+            var root = ResolveExistingPath(CurrentProjectPath());
+            var existing = AbsoluteProjectPath(assetPath);
+            string resolved;
+            while ((resolved = ResolveExistingPath(existing)) == null)
+            {
+                existing = Path.GetDirectoryName(existing);
+                Require(!string.IsNullOrEmpty(existing), "The write target cannot be resolved.");
+            }
+            Require(root != null && (string.Equals(root, resolved, StringComparison.OrdinalIgnoreCase)
+                    || resolved.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)),
+                "The write target resolves outside the selected project: " + assetPath);
+        }
+
+        private static string ResolveExistingPath(string path)
+        {
+            using (var handle = CreateFile(path, 0, NativeFileShareRead | NativeFileShareWrite, IntPtr.Zero,
+                NativeOpenExisting, NativeFileFlagBackupSemantics, IntPtr.Zero))
+            {
+                if (handle.IsInvalid)
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    if (error != 2 && error != 3)
+                        throw new IOException("The project path could not be resolved (Windows error " + error + ").");
+                    using (var link = CreateFile(path, 0, NativeFileShareRead | NativeFileShareWrite, IntPtr.Zero,
+                        NativeOpenExisting, NativeFileFlagBackupSemantics | NativeFileFlagOpenReparsePoint, IntPtr.Zero))
+                        Require(link.IsInvalid, "The project path contains an unresolved link.");
+                    return null;
+                }
+                var buffer = new StringBuilder(512);
+                var length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 0);
+                if (length >= buffer.Capacity)
+                {
+                    buffer.EnsureCapacity(checked((int)length + 1));
+                    length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 0);
+                }
+                Require(length != 0 && length < buffer.Capacity, "The project path cannot be resolved.");
+                return buffer.ToString().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+        }
+
+        private static bool ProjectPathsEqual(string left, string right)
+        {
+            return string.Equals(
+                Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase
+            );
+        }
+
+        private static string RelativePath(string root, string path)
+        {
+            var rootUri = new Uri(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
+            var pathUri = new Uri(Path.GetFullPath(path));
+            return Uri.UnescapeDataString(rootUri.MakeRelativeUri(pathUri).ToString()).Replace('\\', '/');
+        }
+
+        private static void RequireStableRegularFile(string path)
+        {
+            Require(File.Exists(path), "A required file is missing.");
+            var identity = CaptureIdentity(path, false);
+            Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "A required file is linked or reparsed.");
+        }
+
+        private static void PublishTransactionJournal(string journalPath, byte[] bytes)
+        {
+            Require(!string.IsNullOrWhiteSpace(journalPath)
+                    && bytes != null && bytes.Length > 0,
+                "The transaction journal publication is invalid.");
+            var nextPath = journalPath + ".next";
+            for (var attempt = 0; attempt < TransactionIoRetryAttempts; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(nextPath))
+                    {
+                        RequireStableRegularFile(nextPath);
+                        File.Delete(nextPath);
+                    }
+                    if (!File.Exists(nextPath)) break;
+                }
+                catch (Exception exception) when (
+                    (exception is IOException || exception is UnauthorizedAccessException)
+                    && attempt + 1 < TransactionIoRetryAttempts)
+                {
+                    System.Threading.Thread.Sleep(
+                        TransactionIoRetryBaseDelayMilliseconds * (attempt + 1));
+                    continue;
+                }
+                if (attempt + 1 < TransactionIoRetryAttempts)
+                {
+                    System.Threading.Thread.Sleep(
+                        TransactionIoRetryBaseDelayMilliseconds * (attempt + 1));
+                }
+            }
+            Require(!File.Exists(nextPath),
+                "The prior transaction journal staging file could not be removed.");
+            using (var stream = new FileStream(
+                nextPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.Read))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            }
+            RequireStableRegularFile(nextPath);
+
+            for (var attempt = 0; attempt < TransactionIoRetryAttempts; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(nextPath))
+                    {
+                        RequireStableRegularFile(nextPath);
+                        if (File.Exists(journalPath))
+                        {
+                            RequireStableRegularFile(journalPath);
+                            File.Replace(nextPath, journalPath, null, true);
+                        }
+                        else File.Move(nextPath, journalPath);
+                    }
+                    Require(!File.Exists(nextPath),
+                        "The transaction journal staging file remained after publication.");
+                    RequireStableRegularFile(journalPath);
+                    Require(File.ReadAllBytes(journalPath).SequenceEqual(bytes),
+                        "The published transaction journal differs from its durable payload.");
+                    return;
+                }
+                catch (Exception exception) when (
+                    (exception is IOException || exception is UnauthorizedAccessException)
+                    && attempt + 1 < TransactionIoRetryAttempts)
+                {
+                    System.Threading.Thread.Sleep(
+                        TransactionIoRetryBaseDelayMilliseconds * (attempt + 1));
+                }
+            }
+            throw new ParameterBitPackingException(
+                "The transaction journal could not be published.");
+        }
+
+        private static void DeleteOwnedTransactionTreeWithRetry(string transactionRoot)
+        {
+            Require(!string.IsNullOrWhiteSpace(transactionRoot),
+                "The transaction cleanup root is invalid.");
+            for (var attempt = 0; attempt < TransactionIoRetryAttempts; attempt++)
+            {
+                try
+                {
+                    if (!Directory.Exists(transactionRoot))
+                    {
+                        Require(!File.Exists(transactionRoot),
+                            "The transaction cleanup root changed type.");
+                        return;
+                    }
+                    CacheTransaction.RequireSafeOwnedTreeForDeletion(transactionRoot);
+                    Directory.Delete(transactionRoot, true);
+                    if (!Directory.Exists(transactionRoot)
+                        && !File.Exists(transactionRoot)) return;
+                }
+                catch (Exception exception) when (
+                    (exception is IOException || exception is UnauthorizedAccessException)
+                    && attempt + 1 < TransactionIoRetryAttempts)
+                {
+                    System.Threading.Thread.Sleep(
+                        TransactionIoRetryBaseDelayMilliseconds * (attempt + 1));
+                    continue;
+                }
+                if (attempt + 1 < TransactionIoRetryAttempts)
+                {
+                    System.Threading.Thread.Sleep(
+                        TransactionIoRetryBaseDelayMilliseconds * (attempt + 1));
+                }
+            }
+            Require(!Directory.Exists(transactionRoot) && !File.Exists(transactionRoot),
+                "The transaction journal tree could not be removed.");
+        }
+
+        private static FileIdentity CaptureIdentity(string path, bool isDirectory)
+        {
+            var flags = isDirectory
+                ? NativeFileFlagBackupSemantics | NativeFileFlagOpenReparsePoint
+                : NativeFileAttributeNormal | NativeFileFlagOpenReparsePoint;
+            using (
+                var handle = CreateFile(
+                    path,
+                    0,
+                    NativeFileShareRead,
+                    IntPtr.Zero,
+                    NativeOpenExisting,
+                    flags,
+                    IntPtr.Zero
+                )
+            )
+            {
+                Require(handle != null && !handle.IsInvalid, "A required filesystem identity is unavailable.");
+                Require(GetFileInformationByHandle(handle, out var info), "A required filesystem identity is unavailable.");
+                var attributes = (FileAttributes)info.fileAttributes;
+                var identity = new FileIdentity
+                {
+                    VolumeSerial = info.volumeSerialNumber,
+                    FileIndexHigh = info.fileIndexHigh,
+                    FileIndexLow = info.fileIndexLow,
+                    NumberOfLinks = info.numberOfLinks,
+                    IsReparsePoint = (attributes & FileAttributes.ReparsePoint) != 0
+                };
+                identity.Digest = Sha256Framed(
+                    "vrcforge.parameter_file_identity.v1",
+                    identity.VolumeSerial,
+                    identity.FileIndexHigh,
+                    identity.FileIndexLow,
+                    identity.NumberOfLinks,
+                    identity.IsReparsePoint,
+                    isDirectory
+                );
+                return identity;
+            }
+        }
+
+        private static string Sha256File(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var sha = SHA256.Create())
+            {
+                return Hex(sha.ComputeHash(stream));
+            }
+        }
+
+        private static string Sha256Utf8(string value)
+        {
+            using (var sha = SHA256.Create())
+            {
+                return Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(value)));
+            }
+        }
+
+        private static string Sha256Framed(string schema, params object[] values)
+        {
+            return Sha256Utf8(schema + "\n" + string.Concat(values.Select(Frame)));
+        }
+
+        private static string Frame(object value)
+        {
+            string text;
+            if (value == null) text = "null";
+            else if (value is bool boolean) text = boolean ? "true" : "false";
+            else if (value is IFormattable formattable) text = formattable.ToString(null, CultureInfo.InvariantCulture);
+            else text = value.ToString();
+            return Encoding.UTF8.GetByteCount(text).ToString(CultureInfo.InvariantCulture) + ":" + text;
+        }
+
+        private static string FloatText(float value)
+        {
+            return value.ToString("R", CultureInfo.InvariantCulture);
+        }
+
+        private static string Hex(byte[] bytes)
+        {
+            return BitConverter.ToString(bytes).Replace("-", string.Empty).ToLowerInvariant();
+        }
+
+        private static bool IsGuid(string value)
+        {
+            return value != null && value.Length == 32 && value.All(character => (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f'));
+        }
+
+        private static string ReadRequiredString(JObject request, string key)
+        {
+            var token = request[key];
+            Require(token != null && token.Type == JTokenType.String, "A required parameter bit-packing argument is missing.");
+            var value = token.Value<string>().Trim();
+            Require(value.Length > 0 && value.Length <= 1024, "A parameter bit-packing argument is invalid.");
+            return value;
+        }
+
+        private static string ReadExpectedString(JObject request, string key)
+        {
+            return ReadRequiredString(request, key);
+        }
+
+        private static int ReadExpectedInt(JObject request, string key)
+        {
+            var token = request[key];
+            Require(token != null && token.Type == JTokenType.Integer, "A required numeric precondition is missing.");
+            var value = token.Value<long>();
+            Require(value >= 0 && value <= 100000, "A numeric precondition is invalid.");
+            return checked((int)value);
+        }
+
+        private static long ReadExpectedLong(JObject request, string key)
+        {
+            var token = request[key];
+            Require(token != null && token.Type == JTokenType.Integer, "A required numeric precondition is missing.");
+            var value = token.Value<long>();
+            Require(value >= 0 && value <= CacheBackupMaxBytes, "A numeric precondition is invalid.");
+            return value;
+        }
+
+        private static bool ReadExpectedBool(JObject request, string key)
+        {
+            var token = request[key];
+            Require(token != null && token.Type == JTokenType.Boolean, "A required boolean precondition is missing.");
+            return token.Value<bool>();
+        }
+
+        private static bool ReadOptionalBool(JObject request, string key, bool fallback)
+        {
+            var token = request[key];
+            if (token == null) return fallback;
+            Require(token.Type == JTokenType.Boolean, "A parameter bit-packing boolean argument is invalid.");
+            return token.Value<bool>();
+        }
+
+        private static void Require(bool condition, string message)
+        {
+            if (!condition) throw new ParameterBitPackingException(message);
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(
+            string fileName,
+            uint desiredAccess,
+            uint shareMode,
+            IntPtr securityAttributes,
+            uint creationDisposition,
+            uint flagsAndAttributes,
+            IntPtr templateFile);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandle(
+            SafeFileHandle file,
+            out ByHandleFileInformation information);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ByHandleFileInformation
+        {
+            internal uint fileAttributes;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME creationTime;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME lastAccessTime;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME lastWriteTime;
+            internal uint volumeSerialNumber;
+            internal uint fileSizeHigh;
+            internal uint fileSizeLow;
+            internal uint numberOfLinks;
+            internal uint fileIndexHigh;
+            internal uint fileIndexLow;
+        }
+
+        private sealed class ParameterBitPackingException : Exception
+        {
+            internal ParameterBitPackingException(string message) : base(message) { }
+        }
+
+        private sealed class SourceSnapshot
+        {
+            internal GameObject Avatar;
+            internal string ScenePath;
+            internal string SceneGuid;
+            internal string SceneFilePath;
+            internal string SceneMetaPath;
+            internal string ObjectPath;
+            internal string GlobalObjectId;
+            internal string SourceStateDigest;
+            internal string SourceAssetSetDigest;
+            internal int SourceAssetCount;
+            internal List<string> SourceAssetFilePaths;
+            internal ParameterState ParameterState;
+            internal NdmfParameterUsageSnapshot MergedUsage;
+            internal int? CostBits => MergedUsage.available ? MergedUsage.totalBitUsage : (int?)null;
+            internal ParameterBehaviorEvidence BehaviorEvidence;
+            internal bool SourceDirty;
+            internal bool ReferencedAssetsDirty;
+            internal IReadOnlyDictionary<string, HashSet<string>> MenuUsage;
+
+            internal object ToPayload()
+            {
+                return new
+                {
+                    scenePath = ScenePath,
+                    sceneGuid = SceneGuid,
+                    objectPath = ObjectPath,
+                    globalObjectId = GlobalObjectId,
+                    sourceStateDigest = SourceStateDigest,
+                    sourceAssetSetDigest = SourceAssetSetDigest,
+                    sourceAssetCount = SourceAssetCount,
+                    parameterStateDigest = ParameterState.StateDigest,
+                    behaviorEvidence = BehaviorEvidence.ToPayload(),
+                    sourceCostBits = CostBits,
+                    parameterCount = ParameterState.Parameters.Count,
+                    safeCandidateNames = ParameterState.SafeCandidateNames,
+                    excludedParameters = ParameterState.Excluded.Select(item => item.ToPayload()).ToArray(),
+                    sourceDirty = SourceDirty,
+                    referencedAssetsDirty = ReferencedAssetsDirty
+                };
+            }
+        }
+
+        private sealed class ParameterState
+        {
+            internal List<ParameterRow> Parameters;
+            internal int CostBits;
+            internal List<string> SafeCandidateNames;
+            internal List<ExcludedParameter> Excluded;
+            internal string StateDigest;
+            internal bool HasUnsafeCompressibleCandidate;
+        }
+
+        private sealed class ParameterRow
+        {
+            internal string Name;
+            internal string Type;
+            internal float DefaultValue;
+            internal bool Saved;
+            internal bool NetworkSynced;
+            internal string StateDigest => Sha256Framed("vrcforge.parameter_row.v1", Name, Type, FloatText(DefaultValue), Saved, NetworkSynced);
+        }
+
+        private sealed class ExcludedParameter
+        {
+            internal string Name;
+            internal string Type;
+            internal bool NetworkSynced;
+            internal List<string> Reasons;
+            internal string StateDigest;
+            internal object ToPayload() => new { name = Name, type = Type, networkSynced = NetworkSynced, reasons = Reasons, stateDigest = StateDigest };
+        }
+
+        private sealed class AssetReceipt
+        {
+            internal string AssetPath;
+            internal string Guid;
+            internal List<string> AbsoluteFilePaths;
+        }
+
+        private sealed class CapabilitySnapshot
+        {
+            internal string Version;
+            internal int HookCount;
+
+            internal object ToPayload() => new
+            {
+                packageId = PackageId,
+                packageVersion = Version,
+                callbackType = CallbackTypeName,
+                callbackSignature = CallbackSignature,
+                registeredHookType = RegisteredHookType,
+                registeredHookCount = HookCount
+            };
+        }
+
+        private sealed class PreferenceSnapshot
+        {
+            internal bool CompressorPresent;
+            internal int CompressorValue;
+            internal bool AlignMobilePresent;
+            internal bool AlignMobileValue;
+            internal string BuildTarget;
+            internal object ToPayload() => new
+            {
+                schema = PreferenceSchema,
+                compressorPresent = CompressorPresent,
+                compressorValue = CompressorValue,
+                compressorMode = CompressorPresent ? "explicit-automatic" : "missing-default-automatic",
+                alignMobilePresent = AlignMobilePresent,
+                alignMobileValue = AlignMobileValue,
+                readOnly = true,
+                buildTarget = BuildTarget,
+                platformScope = "current-target-only",
+                crossPlatformEquivalent = false,
+                localAppDataAccessed = false
+            };
+        }
+
+        private sealed class OutputPreview
+        {
+            internal OutputPreview(string cloneName, string sceneName)
+            {
+                CloneName = cloneName;
+                SceneName = sceneName;
+                TemporaryPrefabPath = GeneratedRoot + "/" + cloneName + "/" + cloneName + ".prefab";
+                PrefabPath = OutputKindRoot + "/" + cloneName + "/" + cloneName + ".prefab";
+            }
+            internal string CloneName { get; }
+            internal string SceneName { get; }
+            internal string TemporaryPrefabPath { get; }
+            internal string PrefabPath { get; }
+            internal object ToPayload() => new
+            {
+                root = OutputRoot,
+                kindRoot = OutputKindRoot,
+                cloneName = CloneName,
+                sceneName = SceneName,
+                temporaryPrefabPath = TemporaryPrefabPath,
+                prefabPath = PrefabPath,
+                targetExistsBefore = false,
+                cloneExists = false,
+                sceneCreated = false,
+                prefabExists = false
+            };
+        }
+
+        private sealed class OutputArtifactReceipt
+        {
+            internal string PrefabPath;
+            internal string Guid;
+            internal string RootGlobalObjectId;
+            internal string PortableAvatarDigest;
+            internal string OrderedParameterDigest;
+            internal string MenuGraphDigest;
+            internal string AnimatorBehaviorDigest;
+            internal string EvidenceReceiptDigest;
+            internal string BehaviorProofDigest;
+            internal string ParameterStateDigest;
+        }
+
+        private sealed class AssetTreeManifest
+        {
+            internal string RootPath;
+            internal string PrefabPath;
+            internal int EntryCount;
+            internal long TotalBytes;
+            internal string ContentDigest;
+            internal string HandleEvidenceDigest;
+            internal string GuidMapDigest;
+            internal string DependencyGuidDigest;
+            internal string ReferenceClosureDigest;
+            internal bool NoTemporaryReferences;
+            internal bool ReparseFree;
+            internal bool SingleLink;
+            internal bool HandleHashed;
+            internal bool FinalEnumerationVerified;
+            internal string ReceiptDigest => Sha256Framed(
+                OutputManifestSchema,
+                RootPath,
+                PrefabPath,
+                EntryCount,
+                TotalBytes,
+                ContentDigest,
+                HandleEvidenceDigest,
+                GuidMapDigest,
+                DependencyGuidDigest,
+                ReferenceClosureDigest,
+                NoTemporaryReferences,
+                ReparseFree,
+                SingleLink,
+                HandleHashed,
+                FinalEnumerationVerified);
+
+            internal object ToPayload() => new
+            {
+                schema = OutputManifestSchema,
+                rootPath = RootPath,
+                prefabPath = PrefabPath,
+                entryCount = EntryCount,
+                byteCount = TotalBytes,
+                contentDigest = ContentDigest,
+                handleEvidenceDigest = HandleEvidenceDigest,
+                guidMapDigest = GuidMapDigest,
+                dependencyGuidDigest = DependencyGuidDigest,
+                referenceClosureDigest = ReferenceClosureDigest,
+                noTemporaryReferences = NoTemporaryReferences,
+                reparseFree = ReparseFree,
+                singleLink = SingleLink,
+                handleHashed = HandleHashed,
+                finalEnumerationVerified = FinalEnumerationVerified,
+            };
+        }
+
+        private sealed class CreatedAssetFolder
+        {
+            internal string AssetPath;
+            internal string Guid;
+            internal string DirectoryIdentityDigest;
+            internal string MetaIdentityDigest;
+            internal string MetaDigest;
+        }
+
+        private sealed class TreeSnapshot
+        {
+            internal string Digest;
+            internal string ContentDigest;
+            internal int EntryCount;
+            internal long TotalBytes;
+            internal SortedDictionary<string, TreeEntry> Entries;
+            internal bool Exists = true;
+
+            internal static TreeSnapshot FromEntries(string schema, SortedDictionary<string, TreeEntry> entries)
+            {
+                var digest = Sha256Utf8(schema + "\n" + string.Concat(entries.Values.Select(entry => entry.Receipt)));
+                var contentDigest = Sha256Utf8(
+                    schema + ".content\n"
+                    + string.Concat(entries.Values.Select(entry => entry.ContentReceipt)));
+                return new TreeSnapshot
+                {
+                    Digest = digest,
+                    ContentDigest = contentDigest,
+                    EntryCount = entries.Count,
+                    TotalBytes = entries.Values.Where(entry => entry.Kind == "F").Sum(entry => entry.Length),
+                    Entries = entries,
+                    Exists = true
+                };
+            }
+        }
+
+        private sealed class AuxiliaryGeneratedSnapshot
+        {
+            internal TreeSnapshot Tree;
+            internal string PackageRootIdentityDigest;
+            internal string PackageManifestDigest;
+            internal string PackageManifestIdentityDigest;
+            internal string ReceiptDigest;
+        }
+
+        private sealed class TreeEntry
+        {
+            internal string RelativePath;
+            internal string Kind;
+            internal long Length;
+            internal string Digest;
+            internal string IdentityDigest;
+            internal string Receipt => Frame(RelativePath) + Frame(Kind) + Frame(Length) + Frame(Digest) + Frame(IdentityDigest);
+            internal string ContentReceipt => Frame(RelativePath) + Frame(Kind) + Frame(Length) + Frame(Kind == "F" ? Digest : string.Empty);
+        }
+
+        private sealed class RootIdentitySnapshot
+        {
+            internal string Digest;
+            internal int EntryCount;
+            internal SortedDictionary<string, FileIdentity> Entries;
+
+            internal static RootIdentitySnapshot FromEntries(SortedDictionary<string, FileIdentity> entries)
+            {
+                var digest = Sha256Utf8(
+                    RootIdentitySchema + "\n"
+                    + string.Concat(entries.Select(entry => Frame(entry.Key) + Frame(entry.Value.Digest)))
+                );
+                return new RootIdentitySnapshot
+                {
+                    Digest = digest,
+                    EntryCount = entries.Count,
+                    Entries = entries
+                };
+            }
+        }
+
+        private sealed class GeneratedDelta
+        {
+            internal List<TreeEntry> Added;
+            internal List<TreeEntry> Modified;
+            internal List<TreeEntry> Removed;
+        }
+
+        private sealed class FileIdentity
+        {
+            internal uint VolumeSerial;
+            internal uint FileIndexHigh;
+            internal uint FileIndexLow;
+            internal uint NumberOfLinks;
+            internal bool IsReparsePoint;
+            internal string Digest;
+        }
+
+        private sealed class AuxiliaryGeneratedTransaction
+        {
+            private readonly string privateRoot;
+            private readonly string transactionsRoot;
+            private readonly string transactionRoot;
+            private readonly string backupRoot;
+            private readonly string backupMetaPath;
+            private readonly string journalPath;
+            private readonly string lockPath;
+            private readonly AuxiliaryGeneratedSnapshot baseline;
+            private FileStream transactionLock;
+            private bool prepared;
+            private bool restored;
+            private bool closingStarted;
+            private bool completed;
+            private AuxiliaryGeneratedSnapshot observed;
+            private string ownedRootIdentityDigest = string.Empty;
+            private bool createdByOperation;
+            private string restorationMode = string.Empty;
+
+            private AuxiliaryGeneratedTransaction(
+                string privateRoot,
+                string transactionsRoot,
+                string transactionRoot,
+                string backupRoot,
+                string backupMetaPath,
+                string journalPath,
+                AuxiliaryGeneratedSnapshot baseline)
+            {
+                this.privateRoot = privateRoot;
+                this.transactionsRoot = transactionsRoot;
+                this.transactionRoot = transactionRoot;
+                this.backupRoot = backupRoot;
+                this.backupMetaPath = backupMetaPath;
+                this.journalPath = journalPath;
+                lockPath = Path.Combine(transactionsRoot, "parameter-auxiliary-generated.lock");
+                this.baseline = baseline;
+            }
+
+            internal string JournalId => Path.GetFileName(transactionRoot);
+            internal bool Prepared => prepared;
+            internal bool Restored => restored;
+            internal bool Completed => completed;
+            internal AuxiliaryGeneratedSnapshot Observed => observed;
+            internal string OwnedRootIdentityDigest => ownedRootIdentityDigest;
+            internal bool CreatedByOperation => createdByOperation;
+            internal string RestorationMode => restorationMode;
+
+            internal static AuxiliaryGeneratedTransaction Plan(AuxiliaryGeneratedSnapshot baseline)
+            {
+                Require(baseline != null && baseline.Tree != null,
+                    "The auxiliary generated baseline is unavailable.");
+                Require(baseline.Tree.EntryCount <= CacheBackupMaxEntries,
+                    "The auxiliary generated baseline exceeds the backup entry limit.");
+                Require(baseline.Tree.TotalBytes <= CacheBackupMaxBytes,
+                    "The auxiliary generated baseline exceeds the backup byte limit.");
+                var project = CurrentProjectPath();
+                var library = Path.Combine(project, "Library");
+                Require(Directory.Exists(library), "The project Library root is unavailable.");
+                CacheTransaction.RequireSafeDirectory(library,
+                    "The project Library root is linked or reparsed.");
+                var privateRoot = Path.Combine(library, "VRCForge");
+                Require(!File.Exists(privateRoot), "The private transaction root collides with a file.");
+                if (Directory.Exists(privateRoot))
+                {
+                    CacheTransaction.RequireSafeDirectory(privateRoot,
+                        "The private transaction root is linked or reparsed.");
+                }
+                var transactions = Path.Combine(privateRoot, "transactions");
+                Require(!File.Exists(transactions), "The transaction journal root collides with a file.");
+                if (Directory.Exists(transactions))
+                {
+                    CacheTransaction.RequireSafeDirectory(transactions,
+                        "The transaction journal root is linked or reparsed.");
+                    Require(!File.Exists(Path.Combine(transactions, "parameter-auxiliary-generated.lock")),
+                        "Another auxiliary generated transaction is active.");
+                    var unfinished = Directory.EnumerateFileSystemEntries(
+                            transactions,
+                            "parameter-auxiliary-generated-*",
+                            SearchOption.TopDirectoryOnly)
+                        .Take(2)
+                        .ToArray();
+                    Require(unfinished.Length == 0,
+                        "An unfinished auxiliary generated transaction requires checkpoint restore.");
+                }
+                var transactionRoot = Path.Combine(
+                    transactions,
+                    "parameter-auxiliary-generated-" + Guid.NewGuid().ToString("N"));
+                Require(!Directory.Exists(transactionRoot) && !File.Exists(transactionRoot),
+                    "The planned auxiliary transaction path already exists.");
+                return new AuxiliaryGeneratedTransaction(
+                    privateRoot,
+                    transactions,
+                    transactionRoot,
+                    Path.Combine(transactionRoot, "tree"),
+                    Path.Combine(transactionRoot, "root.meta"),
+                    Path.Combine(transactionRoot, "journal.json"),
+                    baseline);
+            }
+
+            internal void Prepare()
+            {
+                Require(!prepared && !restored && !completed,
+                    "The auxiliary transaction cannot be prepared in its current state.");
+                Directory.CreateDirectory(privateRoot);
+                CacheTransaction.RequireSafeDirectory(privateRoot,
+                    "The private transaction root is linked or reparsed.");
+                Directory.CreateDirectory(transactionsRoot);
+                CacheTransaction.RequireSafeDirectory(transactionsRoot,
+                    "The transaction journal root is linked or reparsed.");
+                try
+                {
+                    transactionLock = new FileStream(
+                        lockPath,
+                        FileMode.CreateNew,
+                        FileAccess.ReadWrite,
+                        FileShare.Read,
+                        4096,
+                        FileOptions.DeleteOnClose | FileOptions.WriteThrough);
+                    var lockBytes = Encoding.UTF8.GetBytes(JournalId);
+                    transactionLock.Write(lockBytes, 0, lockBytes.Length);
+                    transactionLock.Flush(true);
+                }
+                catch (IOException)
+                {
+                    throw new ParameterBitPackingException(
+                        "Another auxiliary generated transaction is active.");
+                }
+                Require(
+                    !Directory.EnumerateFileSystemEntries(
+                        transactionsRoot,
+                        "parameter-auxiliary-generated-*",
+                        SearchOption.TopDirectoryOnly).Any(),
+                    "An unfinished auxiliary generated transaction requires checkpoint restore.");
+                Directory.CreateDirectory(transactionRoot);
+                CacheTransaction.RequireSafeDirectory(transactionRoot,
+                    "The auxiliary transaction root is linked or reparsed.");
+                WriteJournal("preparing", false);
+                if (baseline.Tree.Exists)
+                {
+                    Directory.CreateDirectory(backupRoot);
+                    CacheTransaction.RequireSafeDirectory(backupRoot,
+                        "The auxiliary backup root is linked or reparsed.");
+                    CacheTransaction.CopyTree(AbsoluteProjectPath(AuxiliaryGeneratedRoot), backupRoot);
+                    var auxiliaryMeta = AbsoluteProjectPath(AuxiliaryGeneratedRoot) + ".meta";
+                    RequireStableRegularFile(auxiliaryMeta);
+                    File.Copy(auxiliaryMeta, backupMetaPath, false);
+                    RequireStableRegularFile(backupMetaPath);
+                    var backup = CaptureManagedTreeAbsolute(
+                        backupRoot,
+                        backupMetaPath,
+                        AuxiliaryGeneratedTreeSchema + ".backup");
+                    Require(ContentEquivalent(baseline.Tree, backup)
+                            && backup.EntryCount == baseline.Tree.EntryCount
+                            && backup.TotalBytes == baseline.Tree.TotalBytes,
+                        "The auxiliary generated backup does not match its baseline.");
+                }
+                var stableBaseline = CaptureAuxiliaryGenerated();
+                Require(stableBaseline.ReceiptDigest == baseline.ReceiptDigest,
+                    "The auxiliary generated baseline changed during backup.");
+                WriteJournal("prepared", false);
+                prepared = true;
+            }
+
+            internal void ObserveMutation()
+            {
+                Require(prepared && !restored && !completed,
+                    "The auxiliary transaction cannot observe in its current state.");
+                var current = CaptureAuxiliaryGenerated();
+                RequirePackageIdentity(current);
+                if (baseline.Tree.Exists)
+                {
+                    Require(current.Tree.Exists,
+                        "The pre-existing auxiliary generated root disappeared during apply.");
+                    var baselineRootIdentity = RootIdentityDigest(baseline.Tree);
+                    Require(RootIdentityDigest(current.Tree) == baselineRootIdentity,
+                        "The pre-existing auxiliary generated root identity changed during apply.");
+                    ownedRootIdentityDigest = baselineRootIdentity;
+                }
+                else if (current.Tree.Exists)
+                {
+                    var currentRootIdentity = RootIdentityDigest(current.Tree);
+                    if (string.IsNullOrEmpty(ownedRootIdentityDigest))
+                    {
+                        ownedRootIdentityDigest = currentRootIdentity;
+                        createdByOperation = true;
+                    }
+                    else
+                    {
+                        Require(currentRootIdentity == ownedRootIdentityDigest,
+                            "The operation-created auxiliary generated root identity changed.");
+                    }
+                }
+                else
+                {
+                    Require(!createdByOperation,
+                        "The operation-created auxiliary generated root disappeared before restore.");
+                    ownedRootIdentityDigest = string.Empty;
+                }
+                observed = current;
+                WriteJournal("observed", false);
+            }
+
+            internal bool Restore()
+            {
+                if (!prepared || completed) return false;
+                if (restored)
+                {
+                    try
+                    {
+                        return AuxiliaryContentEquals(baseline, CaptureAuxiliaryGenerated());
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                }
+                try
+                {
+                    if (observed == null) ObserveMutation();
+                    WriteJournal("restoring", false);
+                    var current = CaptureAuxiliaryGenerated();
+                    RequirePackageIdentity(current);
+                    Require(current.Tree.Digest == observed.Tree.Digest
+                            && current.Tree.ContentDigest == observed.Tree.ContentDigest
+                            && current.Tree.EntryCount == observed.Tree.EntryCount
+                            && current.Tree.TotalBytes == observed.Tree.TotalBytes
+                            && current.Tree.Exists == observed.Tree.Exists,
+                        "The auxiliary generated root changed after its owned observation.");
+                    if (baseline.Tree.Exists)
+                    {
+                        RestorePresentBaseline(current.Tree);
+                        restorationMode = "restored_baseline";
+                    }
+                    else if (current.Tree.Exists)
+                    {
+                        DeleteCreatedRoot(current.Tree);
+                        restorationMode = "removed_created_root";
+                    }
+                    else
+                    {
+                        Require(!createdByOperation && string.IsNullOrEmpty(ownedRootIdentityDigest),
+                            "The absent auxiliary baseline has inconsistent ownership evidence.");
+                        restorationMode = "no_auxiliary_root";
+                    }
+                    AssetDatabase.SaveAssets();
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                    var final = CaptureAuxiliaryGenerated();
+                    Require(AuxiliaryContentEquals(baseline, final)
+                            && final.Tree.ContentDigest == baseline.Tree.ContentDigest
+                            && final.Tree.EntryCount == baseline.Tree.EntryCount
+                            && final.Tree.TotalBytes == baseline.Tree.TotalBytes,
+                        "The auxiliary generated root was not restored exactly.");
+                    WriteJournal("restored", true);
+                    restored = true;
+                    return true;
+                }
+                catch
+                {
+                    try { WriteJournal("restore_failed", false); } catch { }
+                    return false;
+                }
+            }
+
+            internal bool AbortPreparation()
+            {
+                if (prepared) return false;
+                if (completed) return true;
+                try
+                {
+                    if (Directory.Exists(transactionRoot))
+                    {
+                        CacheTransaction.RequireSafeOwnedTreeForDeletion(transactionRoot);
+                        DeleteOwnedTransactionTreeWithRetry(transactionRoot);
+                    }
+                    Require(!Directory.Exists(transactionRoot) && !File.Exists(transactionRoot),
+                        "The incomplete auxiliary transaction could not be removed.");
+                    if (transactionLock != null) ReleaseLock();
+                    completed = true;
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            internal void Complete()
+            {
+                if (completed)
+                {
+                    Require(VerifyClosedTerminal(),
+                        "The auxiliary transaction closed state is inconsistent.");
+                    return;
+                }
+                Require(prepared && restored,
+                    "The auxiliary transaction cannot be closed in its current state.");
+                if (!closingStarted)
+                {
+                    Require(Directory.Exists(transactionRoot)
+                            && transactionLock != null
+                            && File.Exists(lockPath),
+                        "The auxiliary transaction cannot begin closing from an incomplete state.");
+                    CacheTransaction.RequireSafeOwnedTreeForDeletion(transactionRoot);
+                    RequireStableRegularFile(journalPath);
+                    WriteJournal("closing", true);
+                    closingStarted = true;
+                }
+                else if (Directory.Exists(transactionRoot))
+                {
+                    CacheTransaction.RequireSafeOwnedTreeForDeletion(transactionRoot);
+                    RequireStableRegularFile(journalPath);
+                    WriteJournal("closing", true);
+                }
+                if (transactionLock != null) ReleaseLock();
+                else Require(!File.Exists(lockPath),
+                    "The auxiliary transaction lock state is inconsistent.");
+                if (Directory.Exists(transactionRoot))
+                {
+                    CacheTransaction.RequireSafeOwnedTreeForDeletion(transactionRoot);
+                    DeleteOwnedTransactionTreeWithRetry(transactionRoot);
+                }
+                Require(!Directory.Exists(transactionRoot)
+                        && !File.Exists(transactionRoot)
+                        && !File.Exists(lockPath),
+                    "The auxiliary transaction journal could not be closed.");
+                completed = true;
+            }
+
+            internal bool VerifyRestoredBaseline()
+            {
+                try
+                {
+                    return AuxiliaryContentEquals(baseline, CaptureAuxiliaryGenerated());
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            internal bool VerifyClosedTerminal()
+            {
+                return completed
+                    && (!prepared || closingStarted)
+                    && transactionLock == null
+                    && !Directory.Exists(transactionRoot)
+                    && !File.Exists(transactionRoot)
+                    && !File.Exists(lockPath)
+                    && VerifyRestoredBaseline();
+            }
+
+            private void DeleteCreatedRoot(TreeSnapshot current)
+            {
+                Require(createdByOperation && current.Exists && observed != null,
+                    "The auxiliary generated root is not owned by this operation.");
+                Require(current.Digest == observed.Tree.Digest
+                        && current.ContentDigest == observed.Tree.ContentDigest
+                        && current.EntryCount == observed.Tree.EntryCount
+                        && current.TotalBytes == observed.Tree.TotalBytes,
+                    "The operation-created auxiliary generated root changed before cleanup.");
+                Require(RootIdentityDigest(current) == ownedRootIdentityDigest,
+                    "The operation-created auxiliary generated root identity changed before cleanup.");
+                var auxiliaryRoot = AbsoluteProjectPath(AuxiliaryGeneratedRoot);
+                var auxiliaryMeta = auxiliaryRoot + ".meta";
+                var expectedMeta = current.Entries["$root.meta"];
+                AssetDatabase.DeleteAsset(AuxiliaryGeneratedRoot);
+                if (Directory.Exists(auxiliaryRoot))
+                {
+                    Require(RootIdentityDigest(CaptureManagedTree(
+                            AuxiliaryGeneratedRoot,
+                            AuxiliaryGeneratedTreeSchema + ".delete_check")) == ownedRootIdentityDigest,
+                        "The operation-created auxiliary root identity changed during cleanup.");
+                    CacheTransaction.RequireSafeOwnedTreeForDeletion(auxiliaryRoot);
+                    Directory.Delete(auxiliaryRoot, true);
+                }
+                if (File.Exists(auxiliaryMeta))
+                {
+                    RequireStableRegularFile(auxiliaryMeta);
+                    var metaIdentity = CaptureIdentity(auxiliaryMeta, false);
+                    Require(metaIdentity.Digest == expectedMeta.IdentityDigest
+                            && Sha256File(auxiliaryMeta) == expectedMeta.Digest,
+                        "The operation-created auxiliary metadata changed during cleanup.");
+                    File.Delete(auxiliaryMeta);
+                }
+                Require(!Directory.Exists(auxiliaryRoot)
+                        && !File.Exists(auxiliaryRoot)
+                        && !File.Exists(auxiliaryMeta),
+                    "The operation-created auxiliary generated root remains after cleanup.");
+            }
+
+            private void RestorePresentBaseline(TreeSnapshot current)
+            {
+                Require(current.Exists && observed != null,
+                    "The pre-existing auxiliary generated root is unavailable for restore.");
+                Require(current.Digest == observed.Tree.Digest
+                        && current.ContentDigest == observed.Tree.ContentDigest
+                        && current.EntryCount == observed.Tree.EntryCount
+                        && current.TotalBytes == observed.Tree.TotalBytes,
+                    "The pre-existing auxiliary generated root changed before restore.");
+                Require(RootIdentityDigest(current) == RootIdentityDigest(baseline.Tree),
+                    "The pre-existing auxiliary generated root identity changed before restore.");
+                var backup = CaptureManagedTreeAbsolute(
+                    backupRoot,
+                    backupMetaPath,
+                    AuxiliaryGeneratedTreeSchema + ".backup_readback");
+                Require(ContentEquivalent(baseline.Tree, backup)
+                        && backup.EntryCount == baseline.Tree.EntryCount
+                        && backup.TotalBytes == baseline.Tree.TotalBytes,
+                    "The auxiliary generated backup changed before restore.");
+                var auxiliaryRoot = AbsoluteProjectPath(AuxiliaryGeneratedRoot);
+                var auxiliaryMeta = auxiliaryRoot + ".meta";
+                var assetNames = Directory.EnumerateFileSystemEntries(
+                        auxiliaryRoot,
+                        "*",
+                        SearchOption.TopDirectoryOnly)
+                    .Select(Path.GetFileName)
+                    .Where(name => !string.IsNullOrWhiteSpace(name))
+                    .Select(name => name.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)
+                        ? name.Substring(0, name.Length - 5)
+                        : name)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                foreach (var name in assetNames)
+                {
+                    AssetDatabase.DeleteAsset(AuxiliaryGeneratedRoot + "/" + name);
+                }
+                foreach (var residue in Directory.EnumerateFileSystemEntries(
+                    auxiliaryRoot,
+                    "*",
+                    SearchOption.TopDirectoryOnly).ToArray())
+                {
+                    var attributes = File.GetAttributes(residue);
+                    var isDirectory = (attributes & FileAttributes.Directory) != 0;
+                    var identity = CaptureIdentity(residue, isDirectory);
+                    Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1,
+                        "The auxiliary restore target contains linked or reparsed residue.");
+                    if (isDirectory)
+                    {
+                        CacheTransaction.RequireSafeOwnedTreeForDeletion(residue);
+                        Directory.Delete(residue, true);
+                    }
+                    else File.Delete(residue);
+                }
+                Require(!Directory.EnumerateFileSystemEntries(
+                        auxiliaryRoot,
+                        "*",
+                        SearchOption.TopDirectoryOnly).Any(),
+                    "The auxiliary restore target could not be emptied.");
+                CacheTransaction.CopyTree(backupRoot, auxiliaryRoot);
+                RequireStableRegularFile(auxiliaryMeta);
+                File.Copy(backupMetaPath, auxiliaryMeta, true);
+                RequireStableRegularFile(auxiliaryMeta);
+            }
+
+            private void RequirePackageIdentity(AuxiliaryGeneratedSnapshot current)
+            {
+                Require(current.PackageRootIdentityDigest == baseline.PackageRootIdentityDigest,
+                    "The auxiliary package root identity changed during apply.");
+                Require(current.PackageManifestIdentityDigest == baseline.PackageManifestIdentityDigest,
+                    "The auxiliary package manifest identity changed during apply.");
+                Require(current.PackageManifestDigest == baseline.PackageManifestDigest,
+                    "The auxiliary package manifest changed during apply.");
+            }
+
+            private void ReleaseLock()
+            {
+                Require(transactionLock != null, "The auxiliary transaction lock is unavailable.");
+                transactionLock.Dispose();
+                transactionLock = null;
+                Require(!File.Exists(lockPath), "The auxiliary transaction lock was not released.");
+            }
+
+            private void WriteJournal(string state, bool restoreVerified)
+            {
+                var payload = new JObject
+                {
+                    ["schema"] = AuxiliaryJournalSchema,
+                    ["journalId"] = JournalId,
+                    ["state"] = state,
+                    ["packageRoot"] = AuxiliaryPackageRoot,
+                    ["packageRootIdentityDigest"] = baseline.PackageRootIdentityDigest,
+                    ["packageManifest"] = AuxiliaryPackageManifest,
+                    ["packageManifestDigest"] = baseline.PackageManifestDigest,
+                    ["packageManifestIdentityDigest"] = baseline.PackageManifestIdentityDigest,
+                    ["auxiliaryRoot"] = AuxiliaryGeneratedRoot,
+                    ["baselineExists"] = baseline.Tree.Exists,
+                    ["baselineTreeDigest"] = baseline.Tree.Digest,
+                    ["baselineContentDigest"] = baseline.Tree.ContentDigest,
+                    ["baselineEntryCount"] = baseline.Tree.EntryCount,
+                    ["baselineByteCount"] = baseline.Tree.TotalBytes,
+                    ["observedTreeDigest"] = observed == null ? string.Empty : observed.Tree.Digest,
+                    ["ownedRootIdentityDigest"] = ownedRootIdentityDigest,
+                    ["createdByOperation"] = createdByOperation,
+                    ["restorationMode"] = restorationMode,
+                    ["restoreVerified"] = restoreVerified
+                };
+                var bytes = Encoding.UTF8.GetBytes(payload.ToString(Newtonsoft.Json.Formatting.None));
+                PublishTransactionJournal(journalPath, bytes);
+            }
+
+            private static string RootIdentityDigest(TreeSnapshot tree)
+            {
+                Require(tree != null && tree.Exists && tree.Entries.ContainsKey("$root"),
+                    "The auxiliary generated root identity is unavailable.");
+                return tree.Entries["$root"].IdentityDigest;
+            }
+
+            private static bool ContentEquivalent(TreeSnapshot left, TreeSnapshot right)
+            {
+                if (left == null || right == null || left.Exists != right.Exists) return false;
+                const string schema = "vrcforge.parameter_auxiliary_backup_compare.v1";
+                return CacheTransaction.ReframeContentDigest(left, schema)
+                    == CacheTransaction.ReframeContentDigest(right, schema);
+            }
+        }
+
+        private sealed class CacheTransaction
+        {
+            private readonly string privateRoot;
+            private readonly string transactionsRoot;
+            private readonly string transactionRoot;
+            private readonly string backupRoot;
+            private readonly string journalPath;
+            private readonly string lockPath;
+            private readonly TreeSnapshot baseline;
+            private readonly string baselineContentDigest;
+            private readonly int baselineEntryCount;
+            private readonly long baselineByteCount;
+            private CreatedAssetFolder createdRoot;
+            private TreeSnapshot observed;
+            private bool prepared;
+            private bool restored;
+            private bool closingStarted;
+            private bool completed;
+            private FileStream transactionLock;
+
+            private CacheTransaction(
+                string privateRoot,
+                string transactionsRoot,
+                string transactionRoot,
+                string backupRoot,
+                string journalPath,
+                TreeSnapshot baseline)
+            {
+                this.privateRoot = privateRoot;
+                this.transactionsRoot = transactionsRoot;
+                this.transactionRoot = transactionRoot;
+                this.backupRoot = backupRoot;
+                this.journalPath = journalPath;
+                lockPath = Path.Combine(transactionsRoot, "parameter-bit-packing.lock");
+                this.baseline = baseline;
+                baselineContentDigest = baseline.ContentDigest;
+                baselineEntryCount = baseline.EntryCount;
+                baselineByteCount = baseline.TotalBytes;
+            }
+
+            internal string JournalId => Path.GetFileName(transactionRoot);
+            internal string BaselineContentDigest => baselineContentDigest;
+            internal int BaselineEntryCount => baselineEntryCount;
+            internal long BaselineByteCount => baselineByteCount;
+            internal bool Prepared => prepared;
+            internal bool Restored => restored;
+            internal bool Completed => completed;
+
+            internal TreeSnapshot ObserveMutation(string cloneName)
+            {
+                Require(prepared && !restored && !completed,
+                    "The generated cache transaction cannot observe in its current state.");
+                var current = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
+                var delta = CompareGeneratedTrees(baseline, current);
+                Require(delta.Modified.Count == 0 && delta.Removed.Count == 0,
+                    "The generated cache contains pre-existing entries changed during the build.");
+                RequireGeneratedSubtree(delta.Added, cloneName, requireProducts: false);
+                if (!baseline.Exists) RequireCreatedCacheRootIdentity(AbsoluteProjectPath(GeneratedRoot));
+                observed = current;
+                WriteJournal("observed", false);
+                return current;
+            }
+
+            internal static CacheTransaction Plan(TreeSnapshot baseline)
+            {
+                Require(baseline != null, "The generated cache baseline is unavailable.");
+                Require(baseline.EntryCount <= CacheBackupMaxEntries, "The generated cache exceeds the backup entry limit.");
+                Require(baseline.TotalBytes <= CacheBackupMaxBytes, "The generated cache exceeds the backup byte limit.");
+                var project = CurrentProjectPath();
+                var library = Path.Combine(project, "Library");
+                Require(Directory.Exists(library), "The project Library root is unavailable.");
+                RequireSafeDirectory(library, "The project Library root is linked or reparsed.");
+                var privateRoot = Path.Combine(library, "VRCForge");
+                Require(!File.Exists(privateRoot), "The private transaction root collides with a file.");
+                if (Directory.Exists(privateRoot))
+                {
+                    RequireSafeDirectory(privateRoot, "The private transaction root is linked or reparsed.");
+                }
+                var transactions = Path.Combine(privateRoot, "transactions");
+                Require(!File.Exists(transactions), "The transaction journal root collides with a file.");
+                if (Directory.Exists(transactions))
+                {
+                    RequireSafeDirectory(transactions, "The transaction journal root is linked or reparsed.");
+                    Require(!File.Exists(Path.Combine(transactions, "parameter-bit-packing.lock")),
+                        "Another parameter cache transaction is active.");
+                    Require(!File.Exists(Path.Combine(transactions, "parameter-auxiliary-generated.lock")),
+                        "Another auxiliary generated transaction is active.");
+                    var unfinished = Directory.EnumerateFileSystemEntries(
+                            transactions,
+                            "parameter-bit-packing-*",
+                            SearchOption.TopDirectoryOnly
+                        )
+                        .Take(2)
+                        .ToArray();
+                    Require(unfinished.Length == 0, "An unfinished parameter cache transaction requires checkpoint restore.");
+                    var unfinishedAuxiliary = Directory.EnumerateFileSystemEntries(
+                            transactions,
+                            "parameter-auxiliary-generated-*",
+                            SearchOption.TopDirectoryOnly)
+                        .Take(2)
+                        .ToArray();
+                    Require(unfinishedAuxiliary.Length == 0,
+                        "An unfinished auxiliary generated transaction requires checkpoint restore.");
+                }
+                var transactionRoot = Path.Combine(
+                    transactions,
+                    "parameter-bit-packing-" + Guid.NewGuid().ToString("N"));
+                var backupRoot = Path.Combine(transactionRoot, "cache");
+                var journalPath = Path.Combine(transactionRoot, "journal.json");
+                Require(!Directory.Exists(transactionRoot) && !File.Exists(transactionRoot),
+                    "The planned cache transaction path already exists.");
+                return new CacheTransaction(
+                    privateRoot,
+                    transactions,
+                    transactionRoot,
+                    backupRoot,
+                    journalPath,
+                    baseline
+                );
+            }
+
+            internal void Prepare()
+            {
+                Require(!prepared && !completed, "The cache transaction cannot be prepared in its current state.");
+                Directory.CreateDirectory(privateRoot);
+                RequireSafeDirectory(privateRoot, "The private transaction root is linked or reparsed.");
+                Directory.CreateDirectory(transactionsRoot);
+                RequireSafeDirectory(transactionsRoot, "The transaction journal root is linked or reparsed.");
+                try
+                {
+                    transactionLock = new FileStream(
+                        lockPath,
+                        FileMode.CreateNew,
+                        FileAccess.ReadWrite,
+                        FileShare.Read,
+                        4096,
+                        FileOptions.DeleteOnClose | FileOptions.WriteThrough
+                    );
+                    var lockBytes = Encoding.UTF8.GetBytes(JournalId);
+                    transactionLock.Write(lockBytes, 0, lockBytes.Length);
+                    transactionLock.Flush(true);
+                }
+                catch (IOException)
+                {
+                    throw new ParameterBitPackingException("Another parameter cache transaction is active.");
+                }
+                Require(
+                    !Directory.EnumerateFileSystemEntries(
+                        transactionsRoot,
+                        "parameter-bit-packing-*",
+                        SearchOption.TopDirectoryOnly
+                    ).Any(),
+                    "An unfinished parameter cache transaction requires checkpoint restore."
+                );
+                Require(!Directory.Exists(transactionRoot) && !File.Exists(transactionRoot),
+                    "The planned cache transaction path already exists.");
+                Directory.CreateDirectory(transactionRoot);
+                RequireSafeDirectory(transactionRoot, "The cache transaction root is linked or reparsed.");
+                Directory.CreateDirectory(backupRoot);
+                RequireSafeDirectory(backupRoot, "The cache backup root is linked or reparsed.");
+                WriteJournal("preparing", false);
+                if (!baseline.Exists)
+                {
+                    var cacheRoot = AbsoluteProjectPath(GeneratedRoot);
+                    Require(!Directory.Exists(cacheRoot) && !File.Exists(cacheRoot) && !File.Exists(cacheRoot + ".meta"),
+                        "The absent generated cache baseline changed before apply.");
+                    Require(AssetDatabase.IsValidFolder("Packages/com.vrcfury.temp"),
+                        "The generated cache parent package is unavailable.");
+                    var createdGuid = AssetDatabase.CreateFolder("Packages/com.vrcfury.temp", "Builds");
+                    Require(IsGuid(createdGuid), "The generated cache root could not be created.");
+                    createdRoot = CaptureCreatedCacheRoot(createdGuid.ToLowerInvariant());
+                }
+                CopyTree(AbsoluteProjectPath(GeneratedRoot), backupRoot);
+                var backup = CaptureTreeAbsolute(backupRoot, CacheContentSchema + ".backup");
+                Require(
+                    backup.ContentDigest == ReframeContentDigest(baseline, CacheContentSchema + ".backup")
+                        && backup.EntryCount == baseline.EntryCount
+                        && backup.TotalBytes == baseline.TotalBytes,
+                    "The generated cache backup does not match its baseline.");
+                WriteJournal("prepared", false);
+                prepared = true;
+            }
+
+            internal bool Restore()
+            {
+                if (!prepared || completed) return false;
+                if (restored) return VerifyRestoredBaseline();
+                try
+                {
+                    WriteJournal("restoring", false);
+                    var cacheRoot = AbsoluteProjectPath(GeneratedRoot);
+                    Require(Directory.Exists(cacheRoot), "The generated cache root is missing during restore.");
+                    var restoreTarget = CaptureTreeAbsolute(cacheRoot, CacheContentSchema + ".restore_target");
+                    var restoreSchema = CacheContentSchema + ".restore_target";
+                    // Without an ownership observation, leave an unchanged original cache in place.
+                    if (baseline.Exists && restoreTarget.ContentDigest == ReframeContentDigest(baseline, restoreSchema))
+                    {
+                        WriteJournal("restored", true);
+                        restored = true;
+                        return true;
+                    }
+                    Require(observed != null
+                            && restoreTarget.ContentDigest == ReframeContentDigest(observed, restoreSchema),
+                        "The generated cache changed after its owned observation.");
+                    if (!baseline.Exists) RequireCreatedCacheRootIdentity(cacheRoot);
+                    Require(restoreTarget.EntryCount <= CacheBackupMaxEntries,
+                        "The generated restore target exceeds the bounded entry limit.");
+                    Require(restoreTarget.TotalBytes <= CacheBackupMaxBytes,
+                        "The generated restore target exceeds the bounded byte limit.");
+                    foreach (var entry in Directory.EnumerateFileSystemEntries(cacheRoot, "*", SearchOption.TopDirectoryOnly).ToArray())
+                    {
+                        var attributes = File.GetAttributes(entry);
+                        var isDirectory = (attributes & FileAttributes.Directory) != 0;
+                        var identity = CaptureIdentity(entry, isDirectory);
+                        Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "The generated cache contains a linked or reparsed restore target.");
+                    }
+                    var assetNames = Directory.EnumerateFileSystemEntries(cacheRoot, "*", SearchOption.TopDirectoryOnly)
+                        .Select(Path.GetFileName)
+                        .Where(name => !string.IsNullOrWhiteSpace(name))
+                        .Select(name => name.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)
+                            ? name.Substring(0, name.Length - 5)
+                            : name)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    foreach (var name in assetNames)
+                    {
+                        AssetDatabase.DeleteAsset(GeneratedRoot + "/" + name);
+                    }
+                    foreach (var residue in Directory.EnumerateFileSystemEntries(cacheRoot, "*", SearchOption.TopDirectoryOnly).ToArray())
+                    {
+                        if (Directory.Exists(residue)) Directory.Delete(residue, true);
+                        else File.Delete(residue);
+                    }
+                    Require(!Directory.EnumerateFileSystemEntries(cacheRoot, "*", SearchOption.TopDirectoryOnly).Any(),
+                        "The generated cache could not be emptied for exact restore.");
+                    CopyTree(backupRoot, cacheRoot);
+                    if (!baseline.Exists) DeleteCreatedCacheRoot(cacheRoot);
+                    AssetDatabase.SaveAssets();
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                    var finalSnapshot = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: baseline.Exists);
+                    if (finalSnapshot.Exists != baseline.Exists
+                        || finalSnapshot.ContentDigest != baselineContentDigest
+                        || finalSnapshot.EntryCount != baselineEntryCount
+                        || finalSnapshot.TotalBytes != baselineByteCount)
+                    {
+                        WriteJournal("restore_mismatch", false);
+                        return false;
+                    }
+                    WriteJournal("restored", true);
+                    restored = true;
+                    return true;
+                }
+                catch
+                {
+                    try { WriteJournal("restore_failed", false); } catch { }
+                    return false;
+                }
+            }
+
+            internal bool AbortPreparation()
+            {
+                if (prepared) return false;
+                if (completed) return true;
+                try
+                {
+                    if (!baseline.Exists && (Directory.Exists(AbsoluteProjectPath(GeneratedRoot))
+                        || File.Exists(AbsoluteProjectPath(GeneratedRoot) + ".meta")))
+                    {
+                        var incompleteRoot = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
+                        Require(incompleteRoot.EntryCount == 0 && incompleteRoot.TotalBytes == 0,
+                            "The incomplete operation-created generated cache is not empty.");
+                        DeleteCreatedCacheRoot(AbsoluteProjectPath(GeneratedRoot));
+                    }
+                    if (Directory.Exists(transactionRoot))
+                    {
+                        RequireSafeDirectory(transactionRoot, "The incomplete cache transaction root is linked or reparsed.");
+                        RequireSafeOwnedTreeForDeletion(transactionRoot);
+                        DeleteOwnedTransactionTreeWithRetry(transactionRoot);
+                    }
+                    Require(!Directory.Exists(transactionRoot) && !File.Exists(transactionRoot),
+                        "The incomplete cache transaction could not be removed.");
+                    if (transactionLock != null) ReleaseLock();
+                    completed = true;
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            internal void Complete()
+            {
+                if (completed)
+                {
+                    Require(VerifyClosedTerminal(),
+                        "The cache transaction closed state is inconsistent.");
+                    return;
+                }
+                Require(prepared && restored, "The cache transaction cannot be closed in its current state.");
+                if (!closingStarted)
+                {
+                    Require(Directory.Exists(transactionRoot)
+                            && transactionLock != null
+                            && File.Exists(lockPath),
+                        "The cache transaction cannot begin closing from an incomplete state.");
+                    RequireSafeOwnedTreeForDeletion(transactionRoot);
+                    RequireStableRegularFile(journalPath);
+                    WriteJournal("closing", true);
+                    closingStarted = true;
+                }
+                else if (Directory.Exists(transactionRoot))
+                {
+                    RequireSafeOwnedTreeForDeletion(transactionRoot);
+                    RequireStableRegularFile(journalPath);
+                    WriteJournal("closing", true);
+                }
+                if (transactionLock != null) ReleaseLock();
+                else Require(!File.Exists(lockPath),
+                    "The cache transaction lock state is inconsistent.");
+                if (Directory.Exists(transactionRoot))
+                {
+                    RequireSafeOwnedTreeForDeletion(transactionRoot);
+                    DeleteOwnedTransactionTreeWithRetry(transactionRoot);
+                }
+                Require(!Directory.Exists(transactionRoot)
+                        && !File.Exists(transactionRoot)
+                        && !File.Exists(lockPath),
+                    "The cache transaction journal could not be closed.");
+                completed = true;
+            }
+
+            internal bool VerifyRestoredBaseline()
+            {
+                try
+                {
+                    var current = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: baseline.Exists);
+                    return current.Exists == baseline.Exists
+                        && current.ContentDigest == baselineContentDigest
+                        && current.EntryCount == baselineEntryCount
+                        && current.TotalBytes == baselineByteCount;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            internal bool VerifyClosedTerminal()
+            {
+                return completed
+                    && (!prepared || closingStarted)
+                    && transactionLock == null
+                    && !Directory.Exists(transactionRoot)
+                    && !File.Exists(transactionRoot)
+                    && !File.Exists(lockPath)
+                    && VerifyRestoredBaseline();
+            }
+
+            private void ReleaseLock()
+            {
+                Require(transactionLock != null, "The cache transaction lock is unavailable.");
+                transactionLock.Dispose();
+                transactionLock = null;
+                Require(!File.Exists(lockPath), "The cache transaction lock was not released.");
+            }
+
+            internal static void RequireSafeOwnedTreeForDeletion(string root)
+            {
+                var rootIdentity = CaptureIdentity(root, true);
+                Require(!rootIdentity.IsReparsePoint && rootIdentity.NumberOfLinks == 1,
+                    "The incomplete cache transaction root is linked or reparsed.");
+                var entryCount = 0;
+                var pending = new Stack<string>();
+                pending.Push(root);
+                while (pending.Count > 0)
+                {
+                    var current = pending.Pop();
+                    foreach (var entry in Directory.EnumerateFileSystemEntries(current, "*", SearchOption.TopDirectoryOnly))
+                    {
+                        entryCount++;
+                        Require(entryCount <= CacheBackupMaxEntries + 16,
+                            "The incomplete cache transaction exceeds the bounded cleanup limit.");
+                        var attributes = File.GetAttributes(entry);
+                        var isDirectory = (attributes & FileAttributes.Directory) != 0;
+                        var identity = CaptureIdentity(entry, isDirectory);
+                        Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1,
+                            "The incomplete cache transaction contains a linked or reparsed path.");
+                        if (isDirectory) pending.Push(entry);
+                    }
+                }
+                var finalRootIdentity = CaptureIdentity(root, true);
+                Require(
+                    finalRootIdentity.VolumeSerial == rootIdentity.VolumeSerial
+                        && finalRootIdentity.FileIndexHigh == rootIdentity.FileIndexHigh
+                        && finalRootIdentity.FileIndexLow == rootIdentity.FileIndexLow,
+                    "The incomplete cache transaction root identity changed before cleanup."
+                );
+            }
+
+            private void WriteJournal(string state, bool cacheRestored)
+            {
+                var payload = new JObject
+                {
+                    ["schema"] = CacheJournalSchema,
+                    ["journalId"] = JournalId,
+                    ["state"] = state,
+                    ["cacheRoot"] = GeneratedRoot,
+                    ["baselineRootExists"] = baseline.Exists,
+                    ["createdRootGuid"] = createdRoot == null ? "" : createdRoot.Guid,
+                    ["createdRootIdentityDigest"] = createdRoot == null ? "" : createdRoot.DirectoryIdentityDigest,
+                    ["createdRootMetaIdentityDigest"] = createdRoot == null ? "" : createdRoot.MetaIdentityDigest,
+                    ["createdRootMetaDigest"] = createdRoot == null ? "" : createdRoot.MetaDigest,
+                    ["observedTreeDigest"] = observed == null ? "" : observed.Digest,
+                    ["observedContentDigest"] = observed == null ? "" : observed.ContentDigest,
+                    ["observedEntryCount"] = observed == null ? 0 : observed.EntryCount,
+                    ["observedByteCount"] = observed == null ? 0 : observed.TotalBytes,
+                    ["baselineContentDigest"] = baselineContentDigest,
+                    ["baselineEntryCount"] = baselineEntryCount,
+                    ["baselineByteCount"] = baselineByteCount,
+                    ["cacheRestored"] = cacheRestored
+                };
+                var bytes = Encoding.UTF8.GetBytes(payload.ToString(Newtonsoft.Json.Formatting.None));
+                PublishTransactionJournal(journalPath, bytes);
+            }
+
+            private static CreatedAssetFolder CaptureCreatedCacheRoot(string expectedGuid)
+            {
+                var absolute = AbsoluteProjectPath(GeneratedRoot);
+                Require(Directory.Exists(absolute), "The operation-created generated cache root is missing.");
+                var rootIdentity = CaptureIdentity(absolute, true);
+                Require(!rootIdentity.IsReparsePoint && rootIdentity.NumberOfLinks == 1,
+                    "The operation-created generated cache root is linked or reparsed.");
+                var metaPath = absolute + ".meta";
+                RequireStableRegularFile(metaPath);
+                var metaIdentity = CaptureIdentity(metaPath, false);
+                Require(AssetDatabase.AssetPathToGUID(GeneratedRoot).ToLowerInvariant() == expectedGuid
+                        && ParseMetaGuid(ReadStableFileBytes(metaPath)) == expectedGuid,
+                    "The operation-created generated cache root GUID is inconsistent.");
+                return new CreatedAssetFolder
+                {
+                    AssetPath = GeneratedRoot,
+                    Guid = expectedGuid,
+                    DirectoryIdentityDigest = rootIdentity.Digest,
+                    MetaIdentityDigest = metaIdentity.Digest,
+                    MetaDigest = Sha256File(metaPath)
+                };
+            }
+
+            private void DeleteCreatedCacheRoot(string cacheRoot)
+            {
+                RequireCreatedCacheRootIdentity(cacheRoot);
+                var metaPath = cacheRoot + ".meta";
+                Require(AssetDatabase.DeleteAsset(GeneratedRoot),
+                    "The operation-created generated cache root could not be removed.");
+                Require(!Directory.Exists(cacheRoot) && !File.Exists(cacheRoot) && !File.Exists(metaPath),
+                    "The operation-created generated cache root remains after cleanup.");
+            }
+
+            private void RequireCreatedCacheRootIdentity(string cacheRoot)
+            {
+                Require(createdRoot != null && createdRoot.AssetPath == GeneratedRoot,
+                    "The generated cache root ownership evidence is unavailable.");
+                Require(CaptureIdentity(cacheRoot, true).Digest == createdRoot.DirectoryIdentityDigest,
+                    "The operation-created generated cache root identity changed before cleanup.");
+                var metaPath = cacheRoot + ".meta";
+                RequireStableRegularFile(metaPath);
+                Require(CaptureIdentity(metaPath, false).Digest == createdRoot.MetaIdentityDigest
+                        && Sha256File(metaPath) == createdRoot.MetaDigest
+                        && AssetDatabase.AssetPathToGUID(GeneratedRoot).ToLowerInvariant() == createdRoot.Guid,
+                    "The operation-created generated cache metadata changed before cleanup.");
+            }
+
+            internal static void CopyTree(string sourceRoot, string destinationRoot)
+            {
+                Require(Directory.Exists(sourceRoot), "A cache copy source is missing.");
+                Directory.CreateDirectory(destinationRoot);
+                RequireSafeDirectory(sourceRoot, "A cache copy source root is linked or reparsed.");
+                RequireSafeDirectory(destinationRoot, "A cache copy destination root is linked or reparsed.");
+                Require(!Directory.EnumerateFileSystemEntries(destinationRoot, "*", SearchOption.TopDirectoryOnly).Any(),
+                    "A cache copy destination is not empty.");
+                var entryCount = 0;
+                var byteCount = 0L;
+                var pending = new Stack<string>();
+                pending.Push(sourceRoot);
+                while (pending.Count > 0)
+                {
+                    var current = pending.Pop();
+                    foreach (var source in Directory.EnumerateFileSystemEntries(current, "*", SearchOption.TopDirectoryOnly)
+                        .OrderByDescending(path => path, StringComparer.OrdinalIgnoreCase))
+                    {
+                        var attributes = File.GetAttributes(source);
+                        var isDirectory = (attributes & FileAttributes.Directory) != 0;
+                        var identity = CaptureIdentity(source, isDirectory);
+                        Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1,
+                            "A cache copy source path is linked or reparsed.");
+                        entryCount++;
+                        Require(entryCount <= CacheBackupMaxEntries, "A cache copy exceeds the bounded entry limit.");
+                        var destination = Path.Combine(destinationRoot, RelativePath(sourceRoot, source));
+                        if (isDirectory)
+                        {
+                            Directory.CreateDirectory(destination);
+                            RequireSafeDirectory(destination, "A cache copy destination directory is linked or reparsed.");
+                            pending.Push(source);
+                            continue;
+                        }
+                        var length = new FileInfo(source).Length;
+                        Require(length >= 0 && byteCount <= CacheBackupMaxBytes - length,
+                            "A cache copy exceeds the bounded byte limit.");
+                        byteCount += length;
+                        Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                        using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            Require(input.Length == length, "A cache copy source changed before it was read.");
+                            input.CopyTo(output);
+                            Require(output.Position == length, "A cache copy was truncated.");
+                            output.Flush(true);
+                        }
+                        RequireStableRegularFile(destination);
+                    }
+                }
+            }
+
+            internal static void RequireSafeDirectory(string path, string message)
+            {
+                Require(Directory.Exists(path), message);
+                var identity = CaptureIdentity(path, true);
+                Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, message);
+            }
+
+            internal static string ReframeContentDigest(TreeSnapshot snapshot, string schema)
+            {
+                return Sha256Utf8(
+                    schema + ".content\n"
+                    + string.Concat(snapshot.Entries.Values.Select(entry => entry.ContentReceipt)));
+            }
+        }
+
+        private sealed class StableInputLeases : IDisposable
+        {
+            internal StableInputLeases(IReadOnlyList<IDisposable> leases)
+            {
+                Leases = leases;
+            }
+            private IReadOnlyList<IDisposable> Leases { get; }
+            public void Dispose()
+            {
+                foreach (var lease in Leases.Reverse()) lease.Dispose();
+            }
+        }
+    }
+}

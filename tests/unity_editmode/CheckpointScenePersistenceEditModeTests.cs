@@ -43,6 +43,44 @@ namespace VRCForge.Tests.EditMode
                 new JArray("Packages/../Library/secret")));
         }
 
+        [Test]
+        public void EmptyObjectAndPrimitiveKeepBindableIdentityAcrossSingleSceneReload()
+        {
+            var path = $"Assets/{stem}.unity";
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(SceneManager.GetActiveScene(), path));
+                var empty = (VRCForgeToolResult)CreateGameObjectTool.HandleCommand(new JObject { ["name"] = "Lamp" });
+                Assert.IsTrue(empty.IsSuccessful, empty.Message);
+                Assert.IsNull(GameObject.Find("Lamp").GetComponent<MeshFilter>());
+                var floor = (VRCForgeToolResult)CreateGameObjectTool.HandleCommand(new JObject {
+                    ["name"] = "Floor", ["primitiveType"] = "Cube" });
+                Assert.IsTrue(floor.IsSuccessful, floor.Message);
+                Assert.AreEqual(1, GameObject.Find("Floor").GetComponents<Collider>().Length);
+                Assert.IsTrue(EditorSceneManager.SaveScene(SceneManager.GetActiveScene()));
+                var reload = (VRCForgeToolResult)SceneTransitionTool.HandleCommand(new JObject {
+                    ["action"] = "reload_saved", ["scenePath"] = path, ["expectedProjectPath"] = projectRoot,
+                    ["expectedSceneGuid"] = AssetDatabase.AssetPathToGUID(path) });
+                Assert.IsTrue(reload.IsSuccessful, reload.Message);
+                Assert.AreEqual(path, SceneManager.GetActiveScene().path);
+                var found = (VRCForgeToolResult)ExecutionTargetInspector.HandleCommand(new JObject {
+                    ["scope"] = "object", ["sceneSearch"] = true, ["name"] = "Floor" });
+                Assert.IsTrue(found.IsSuccessful, found.Message);
+                var page = (JObject)found.Payload;
+                var identity = page["targets"].Single();
+                var exact = (VRCForgeToolResult)ExecutionTargetInspector.HandleCommand(new JObject {
+                    ["scope"] = "object", ["objectGlobalObjectId"] = identity["object"]["globalObjectId"] });
+                Assert.IsTrue(exact.IsSuccessful, exact.Message);
+                Assert.IsTrue(JToken.DeepEquals(identity, (JObject)exact.Payload));
+                Assert.IsNotNull(page["observations"][0]["bounds"]);
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         [SetUp]
         public void SetUp()
         {

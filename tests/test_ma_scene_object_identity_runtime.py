@@ -7,7 +7,7 @@ from test_constraint_conversion_scope_runtime import run
 ROOT = Path(__file__).resolve().parents[1]
 
 def test_ma_scene_object_requires_unique_exact_qualified_path(tmp_path):
-    path = 'Assets/VRCForge/Editor/MAComponentWriter.cs'
+    path = 'Assets/VRCForge/Editor/Avatar/MAComponentWriter.cs'
     ref = os.environ.get('VRCFORGE_MA_IDENTITY_GIT_REF')
     source = subprocess.check_output(['git','show',f'{ref}:{path}'],cwd=ROOT,text=True,encoding='utf-8') if ref else (ROOT/path).read_text(encoding='utf-8-sig')
     bodies = '\n'.join(method(source,s) for s in ['private static GameObject ResolveSceneObject','private static string GetTransformPath','private static string NormalizePath'])

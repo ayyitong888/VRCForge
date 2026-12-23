@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_ma_field_discovery_describes_nested_writable_input(tmp_path):
-    source = (ROOT / "Assets/VRCForge/Editor/MAComponentWriter.cs").read_text(encoding="utf-8-sig")
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/MAComponentWriter.cs").read_text(encoding="utf-8-sig")
     methods = "\n".join(_csharp_block(source, signature) for signature in (
         "private static JObject DescribeWritableFields(",
         "private static JObject DescribeFieldInput(",

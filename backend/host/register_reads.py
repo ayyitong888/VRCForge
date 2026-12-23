@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.register_world import register_world_reads
 from backend.sessions import attachments
 from backend.unity import editor as unity_editor, observation as unity_observation
 from backend.workspace import (
@@ -53,6 +54,7 @@ def register_workspace_reads(
     unity_status,
     wardrobe_outfit_workflows,
 ) -> None:
+    register_world_reads(registry)
     registry.register_tool("vrcforge_external_agent_connectors", "Generate loopback MCP connector templates for external coding agents without exposing plaintext tokens.", "read/debug", external_connectors.connector_bundle_sync, write=False)
     registry.register_tool("vrcforge_list_skill_packages", "Inspect .vsk packages installed in VRCForge and their App-level enabled state, independently of Unity Core's compiled catalog.", "read/debug", skill_packages.list_skill_packages_sync, write=False)
     registry.register_tool("vrcforge_preflight_skill_package", "When to use: inspect and verify one existing local .vsk Skill package before import. When NOT to use: do not treat preflight as proof that the package was installed. Negative example: use import, not preflight, when the requested outcome is an installed Skill.", "plan/preview", skill_packages.preflight_skill_package_sync, write=False)
@@ -110,8 +112,15 @@ def register_workspace_reads(
         write=False,
     )
     registry.register_tool(
+        "vrcforge_physics_query",
+        "when-to-use: Query colliders in one loaded scene with raycast or overlapBox, signed layerMask and trigger policy. when-NOT-to-use: Do not infer player movement. Negative example: certify a doorway from one ray.",
+        "read/debug",
+        unity_editor.physics_query_sync,
+        write=False,
+    )
+    registry.register_tool(
         "vrcforge_list_execution_targets",
-        "When to use: List current Unity execution targets to inspect the exact identity of the running project, Scene, Avatar, object or component before binding. When NOT to use: Do not use hierarchy names as identity or treat candidates as write approval. Negative example: Choose one of two same-named Avatars without an exact GlobalObjectId.",
+        "When to use: List current Unity execution targets to inspect the exact identity of the running project, Scene, Avatar, object or component before binding. Use sceneSearch=true with scope=object or component for paged scene discovery by scenePath, parentGlobalObjectId, name or componentType. When NOT to use: Do not use hierarchy names as identity or treat candidates as write approval. Negative example: Choose one of two same-named Avatars without an exact GlobalObjectId.",
         "read/debug",
         unity_editor.list_execution_targets_sync,
         write=False,

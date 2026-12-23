@@ -1,46 +1,24 @@
-"""The fixed public VRCForge Unity MCP tool-name contract."""
+"""The module-scoped public VRCForge Unity MCP tool-name contract."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from backend.unity.core_inventory import (
+    AVATAR_TOOL_NAMES, BLENDSHAPE_FACT_TOOL_NAMES, CORE_TOOL_NAMES, EXPECTED_TOOL_NAMES,
+    SCAN_SCOPE_TOOL_NAMES, WORLD_TOOL_NAMES, required_tool_names,
+)
+
 CORE_IDENTITY = "vrcforge.unity-core"
 HANDSHAKE_PROTOCOL = "vrcforge.core-handshake.v1"
-PRODUCT_VERSION = "1.12.0-next.8"
-TOOL_CONTRACT_VERSION = "206"
+PRODUCT_VERSION = "2.0.0"
+TOOL_CONTRACT_VERSION = "207"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
 CORE_UPDATE_REQUIRED_MESSAGE = "这是破坏性升级。请同步更新 Unity 插件，导入与当前 App 配套的 VRCForge.unitypackage。"
 CORE_UPDATE_REQUIRED_CAUSE = "unity_core_upgrade_required"
 CORE_CONTRACT_UNKNOWN_CAUSE = "unity_core_contract_unknown"
 CORE_CONTRACT_UNKNOWN_MESSAGE = "无法确认 Unity Core 的工具合同版本，请检查或升级 Core。"
 
-BLENDSHAPE_FACT_TOOL_NAMES = frozenset({"vrc_inspect_blendshape_impact", "vrc_scan_blendshape_drivers"})
-
-EXPECTED_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
-    {
-        "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties", "vrc_execute_unity_editor_menu", "vrc_apply_diagnostic_fix",
-        "vrc_start_runtime_observation", "vrc_get_runtime_observation",
-        "vrc_add_component", "vrc_add_modular_avatar_component", "vrc_add_outfit_part", "vrc_add_wardrobe_outfit",
-        "vrc_apply_blendshapes", "vrc_apply_clothing_fx", "vrc_apply_material_tuning", "vrc_apply_parameter_optimization",
-        "vrc_atomic_reference_rename", "vrc_avatar_upload_readiness", "vrc_build_and_upload_avatar", "vrc_build_parameter_bit_packed_clone", "vrc_build_test_avatar", "vrc_capture_scene_view",
-        "vrc_configure_aao_merge_physbone", "vrc_convert_unity_constraint", "vrc_create_component_feature", "vrc_create_gameobject", "vrc_create_safe_backup", "vrc_delete_gameobject",
-        "vrc_duplicate_scene_object", "vrc_duplicate_project_asset", "vrc_relocate_generated_assets", "vrc_move_asset", "vrc_duplicate_scene_asset", "vrc_ensure_animator_state", "vrc_ensure_expression_menu_control",
-        "vrc_ensure_expression_parameter", "vrc_export_blendshapes", "vrc_export_vrm", "vrc_find_assets",
-        "vrc_get_asset_info", "vrc_get_compile_errors", "vrc_get_ndmf_errors", "vrc_get_execution_targets", "vrc_get_gameobject", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_get_property", "vrc_gesture_manager_enter_play_mode", "vrc_gesture_manager_set_parameter", "vrc_import_unitypackage",
-        "vrc_inspect_modular_avatar_component", "vrc_inspect_skinned_mesh_bone_usage", "vrc_inspect_skinned_mesh_deformation", "vrc_remap_skinned_mesh_bone", "vrc_instantiate_prefab",
-        "vrc_manage_expression_menu", "vrc_manage_expression_parameters", "vrc_manage_fx_animator", "vrc_manage_wardrobe",
-        "vrc_poll_job", "vrc_prepare_checkpoint", "vrc_read_avatar_descriptor", "vrc_read_vrchat_sdk_builder_alerts", "vrc_refresh_asset_database",
-        "vrc_reload_after_checkpoint_restore", "vrc_remove_component",
-        "vrc_rename_gameobject", "vrc_reparent_gameobject", "vrc_restore_safe_backup", "vrc_revert_removed_component", "vrc_rollback_avatar_parameters",
-        "vrc_save_asset", "vrc_save_scene_object_as_prefab", "vrc_save_current_scene", "vrc_save_new_scene", "vrc_scene_save", "vrc_scene_transition", "vrc_select_scene_object", "vrc_scan_animation_bindings", "vrc_scan_avatar_controls", "vrc_scan_avatar_reference_diagnostics", "vrc_scan_avatar_items",
-        "vrc_scan_avatar_materials", "vrc_scan_avatar_parameters", "vrc_scan_avatar_performance", "vrc_scan_fx_animator",
-        "vrc_scan_inbound_reference_closure", "vrc_scan_thry_avatar_performance", "vrc_scan_wardrobe", "vrc_set_constraint_sources", "vrc_set_gameobject_active",
-        "vrc_set_material_shader", "vrc_set_material_texture", "vrc_set_renderer_material_slot", "vrc_flatten_material_variant", "vrc_set_play_mode", "vrc_set_property", "vrc_set_texture_import_settings", "vrc_set_model_import_settings", "vrc_setup_outfit", "vrc_texture_patch",
-        "vrc_toggle_scene_object", "vrc_unpack_prefab", "vrc_user_adjustment_handoff", "vrc_write_animation_curve", "vrc_write_avatar_descriptor",
-        "vrc_list_user_tools", "vrc_invoke_user_tool",
-    }
-)
-SCAN_SCOPE_TOOL_NAMES = frozenset({"vrc_capture_scan_scope", "vrc_validate_scan_scope"})
 EXPECTED_TOOL_COUNT = len(EXPECTED_TOOL_NAMES)
 
 # Contract revisions describe the required tool surface; protocol-range
@@ -55,9 +33,11 @@ EXPECTED_TOOL_COUNT = len(EXPECTED_TOOL_NAMES)
 # Revision 206 adds atomic weighted bone chains to the existing remap tool.
 # Revision 205 adds batch visibility toggles, temporary capture hideRendererPaths,
 # and Spine + auxiliary child bone coverage in skinned mesh region inspection.
+# Revision 207 scopes the registered commands to Core, Avatar and World modules.
 # Older revisions remain identifiable for upgrades.
-PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
-    {"vrc_scan_avatar_reference_diagnostics", "vrc_move_asset", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_inspect_editor_ui"}
+PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = WORLD_TOOL_NAMES | BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
+    {"vrc_physics_query", "vrc_set_gameobject_layer", "vrc_scan_avatar_reference_diagnostics", "vrc_move_asset",
+     "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_inspect_editor_ui"}
 )
 PREVIOUS_CORE_TOOL_NAMES = EXPECTED_TOOL_NAMES - PREVIOUS_CORE_UPGRADE_MISSING_TOOLS
 PREVIOUS_CORE_TOOL_COUNT = len(PREVIOUS_CORE_TOOL_NAMES)
@@ -85,8 +65,10 @@ def core_tool_contract_blocker(value: Any) -> tuple[str, str] | None:
     return None
 
 # These tools are direct reads with no effect controls to inspect.
-READ_ONLY_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
+UDON_READ_NAMES = frozenset({"vrc_inspect_udonsharp", "vrc_get_udonsharp_diagnostics"})
+READ_ONLY_TOOL_NAMES = UDON_READ_NAMES | BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {
+        "vrc_get_clientsim_state", "vrc_get_world_runtime_state", "vrc_world_build_readiness",
         "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties",
         "vrc_get_runtime_observation",
         "vrc_find_assets",
@@ -95,6 +77,7 @@ READ_ONLY_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
         "vrc_get_execution_targets",
         "vrc_get_ndmf_errors",
         "vrc_get_gameobject",
+        "vrc_physics_query",
         "vrc_get_scene_view_display",
         "vrc_get_property",
         "vrc_inspect_skinned_mesh_bone_usage",

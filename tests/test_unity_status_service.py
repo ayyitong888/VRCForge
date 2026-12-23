@@ -113,8 +113,8 @@ def test_dashboard_unity_status_reports_missing_dependencies_for_offline_project
         SimpleNamespace(unity_mcp_timeout_seconds=5), tmp_path
     )
 
-    assert status["blockerCode"] == "unity_vrchat_sdk_missing"
-    assert status["dependencyPreflight"]["missing"] == ["vrchat_sdk", "newtonsoft"]
+    assert status["blockerCode"] == "unity_core_package_incomplete"
+    assert status["dependencyPreflight"]["missing"] == []
 
 
 def test_scoped_readiness_uses_connected_core_without_source_or_dependency_probes(monkeypatch, tmp_path):
@@ -213,7 +213,7 @@ def test_dependency_preflight_does_not_call_missing_package_metadata_missing(tmp
     assert result["ready"] is None
     assert result["blockerCode"] == ""
     assert result["missing"] == []
-    assert result["unknown"] == ["vrchat_sdk", "newtonsoft"]
+    assert result["unknown"] == ["base", "vrchat_sdk", "worlds", "newtonsoft", "udonSharp", "clientSim"]
 
 
 def test_dependency_preflight_does_not_call_unreadable_manifest_missing(tmp_path):
@@ -226,7 +226,7 @@ def test_dependency_preflight_does_not_call_unreadable_manifest_missing(tmp_path
 
     assert result["status"] == "unknown"
     assert result["missing"] == []
-    assert result["unknown"] == ["vrchat_sdk", "newtonsoft"]
+    assert result["unknown"] == ["base", "vrchat_sdk", "worlds", "newtonsoft", "udonSharp", "clientSim"]
 
 
 def test_dependency_preflight_reports_known_missing_packages_and_dashboard_message(tmp_path):
@@ -237,15 +237,15 @@ def test_dependency_preflight_reports_known_missing_packages_and_dashboard_messa
 
     result = composition.build_unity_dependency_preflight(project)
 
-    assert result["status"] == "error"
-    assert result["ready"] is False
-    assert result["blockerCode"] == "unity_vrchat_sdk_missing"
-    assert result["missing"] == ["vrchat_sdk", "newtonsoft"]
+    assert result["status"] == "ok"
+    assert result["ready"] is True
+    assert result["blockerCode"] == ""
+    assert result["missing"] == []
     assert result["checks"]["vrchatSdk"]["status"] == "missing"
     assert result["checks"]["newtonsoft"]["status"] == "missing"
 
 
-def test_dependency_preflight_uses_newtonsoft_blocker_when_sdk_is_present(tmp_path):
+def test_dependency_preflight_allows_private_json_when_sdk_is_present(tmp_path):
     project = tmp_path / "Project"
     packages = project / "Packages"
     packages.mkdir(parents=True)
@@ -256,8 +256,8 @@ def test_dependency_preflight_uses_newtonsoft_blocker_when_sdk_is_present(tmp_pa
 
     result = composition.build_unity_dependency_preflight(project)
 
-    assert result["blockerCode"] == "unity_newtonsoft_missing"
-    assert result["missing"] == ["newtonsoft"]
+    assert result["blockerCode"] == ""
+    assert result["missing"] == []
     assert result["checks"]["vrchatSdk"]["status"] == "installed"
 
 
@@ -275,10 +275,10 @@ def test_dependency_preflight_requires_base_with_avatar_sdk_before_ready(tmp_pat
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     before = composition.build_unity_dependency_preflight(project)
-    assert before["status"] == "error"
-    assert before["ready"] is False
-    assert before["blockerCode"] == "unity_vrchat_sdk_missing"
-    assert before["missing"] == ["vrchat_sdk"]
+    assert before["status"] == "ok"
+    assert before["ready"] is True
+    assert before["blockerCode"] == ""
+    assert before["missing"] == []
     assert before["checks"]["vrchatSdk"]["installed"] is False
 
     manifest["dependencies"]["com.vrchat.base"] = {"version": "3.7.0"}
@@ -291,7 +291,7 @@ def test_dependency_preflight_requires_base_with_avatar_sdk_before_ready(tmp_pat
     assert after["checks"]["vrchatSdk"]["installed"] is True
 
 
-def test_dependency_preflight_requires_avatar_sdk_when_only_base_sdk_is_present(tmp_path):
+def test_dependency_preflight_reports_optional_avatar_when_only_base_sdk_is_present(tmp_path):
     project = tmp_path / "Project"
     packages = project / "Packages"
     packages.mkdir(parents=True)
@@ -305,9 +305,9 @@ def test_dependency_preflight_requires_avatar_sdk_when_only_base_sdk_is_present(
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     result = composition.build_unity_dependency_preflight(project)
-    assert result["status"] == "error"
-    assert result["ready"] is False
-    assert result["blockerCode"] == "unity_vrchat_sdk_missing"
+    assert result["status"] == "ok"
+    assert result["ready"] is True
+    assert result["blockerCode"] == ""
     assert result["checks"]["vrchatSdk"]["status"] == "missing"
 
     manifest["dependencies"]["com.vrchat.avatars"] = {"version": "3.7.0"}
@@ -854,3 +854,35 @@ def test_http_error_mapping_uses_stable_retryability_instead_of_core_error_text(
 def test_dashboard_unity_status_service_is_constructed_with_frozen_ports() -> None:
     assert isinstance(composition.UNITY_STATUS, UnityStatusService)
     assert composition.UNITY_STATUS._ports.required_tools == tuple(write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS)
+
+
+def test_module_inventory_tracks_reload_and_detects_missing_avatar_command(monkeypatch, tmp_path):
+    from unity_mcp_tool_contract import AVATAR_TOOL_NAMES, WORLD_TOOL_NAMES
+
+    info = {"coreVersion": unity_status_service.PRODUCT_VERSION, "toolContractVersion": TOOL_CONTRACT_VERSION,
+            "unityVersion": "2022.3.22f1", "enabledModules": ["core", "avatar"],
+            "toolNames": ["vrc_alpha", "vrc_beta", *sorted(AVATAR_TOOL_NAMES - {"vrc_read_avatar_descriptor"})]}
+
+    class Client:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def core_info(self):
+            return dict(info)
+
+    monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", Client)
+    monkeypatch.setattr(unity_status_service, "probe_unity_reload_dialog", lambda _: {})
+    service = make_service(selected_project=str(tmp_path))
+    avatar = service.build_unity_status_snapshot()
+    assert avatar["missingRequiredVrcForgeTools"] == ["vrc_read_avatar_descriptor"]
+    assert not avatar["readiness"]["ready"]
+    world_commands = sorted({"vrc_alpha", "vrc_beta"} | WORLD_TOOL_NAMES)
+    info.update(enabledModules=["core", "world"], toolNames=world_commands)
+    world = service.build_unity_status_snapshot(project_root=tmp_path / "World")
+    assert world["readiness"]["ready"] and world["unityVersion"] == "2022.3.22f1"
+    assert world["enabledModules"] == ["core", "world"]
+    assert world["tools"]["vrcForgeToolNames"] == world_commands
+    info["toolNames"] = [name for name in world_commands if name != "vrc_inspect_udonsharp"]
+    incomplete = service.build_unity_status_snapshot(project_root=tmp_path / "World")
+    assert incomplete["missingRequiredVrcForgeTools"] == ["vrc_inspect_udonsharp"]
+    assert not incomplete["readiness"]["ready"]

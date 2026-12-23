@@ -13,12 +13,13 @@
 
 </div>
 
-# 用 AI 辅助 VRChat Avatar 改模
+# 用 AI 编辑 Unity 场景、VRChat Avatar 和 World
 
-VRCForge 是给 VRChat Avatar 创作者使用的开源改模工具。你可以用自然语言说出想改的
-脸型、衣服、材质或动画，让助手查看工程、提出修改并实际应用。
+VRCForge 让你用自然语言检查并修改 Unity 工程。你可以搭建场景、编写 World 交互，也可以调整 Avatar 的脸型、衣服、材质和动画。
 
-> 使用任何会写入 Unity 资产的功能前，请先备份 Unity / VRChat Avatar 工程。
+**[v2.0.0 开发版](docs/RELEASE_NOTES_2.0.0.md)尚未正式发布。** 普通 Unity、Avatar 和 World 工程共用一个插件。普通 Unity 工程不要求 VRChat SDK，插件会根据已安装的 SDK 启用对应工具。请配对使用同一构建中的 App 和插件。下方正式版下载仍对应 1.12.2。
+
+> 使用任何会写入 Unity 资产的功能前，请先备份工程。
 
 [下载正式版 v1.12.2](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [正式版说明](docs/RELEASE_NOTES_1.12.2.md)
 
@@ -38,11 +39,11 @@ VRCForge 是给 VRChat Avatar 创作者使用的开源改模工具。你可以�
 ## 第一次使用
 
 1. **备份工程，运行 App 安装包。** 按安装窗口提示完成安装。
-2. **打开 Unity 工程，导入插件。** 在 Unity 中选择 `Assets > Import Package > Custom Package…`，打开下载的 `VRCForge.unitypackage`，点击 **Import All**。如提示缺少 VRChat Avatar SDK，按提示补齐，等 Unity 编译完成。
-3. **打开 VRCForge，选择这个工程和 Avatar。** 保持 Unity 开着，确认 App 显示已连接。列表里没有工程时，用「新项目」添加工程文件夹（包含 `Assets` 和 `ProjectSettings` 的那层）。
-4. **选下面一种 AI 方式。** 连好后先试一句：“检查这个模型，先不要修改。”
+2. **打开 Unity 工程，导入插件。** 在 Unity 中选择 `Assets > Import Package > Custom Package…`，打开下载的 `VRCForge.unitypackage`，点击 **Import All**。等待 Unity 编译完成。
+3. **打开 VRCForge，选择这个工程。** 改模时再选择目标 Avatar。保持 Unity 开着，确认 App 显示已连接。列表里没有工程时，用「新项目」添加工程文件夹（包含 `Assets` 和 `ProjectSettings` 的那层）。
+4. **选下面一种 AI 方式。** 连好后先试一句：“列出当前场景的物体和可用工具，先不要修改。”
 
-还没有 Avatar 工程？可先用 [Creator Companion（VCC）](https://vcc.docs.vrchat.com/guides/getting-started/) 或 ALCOM 创建。连接不上时，先确认 Unity 已打开、插件已导入、Console 没有红色编译错误。
+还没有 VRChat 工程？可先用 [Creator Companion（VCC）](https://vcc.docs.vrchat.com/guides/getting-started/) 或 ALCOM 创建。连接不上时，先确认 Unity 已打开、插件已导入、Console 没有红色编译错误。
 
 ## 选择 AI 入口
 
@@ -58,7 +59,7 @@ VRCForge 是给 VRChat Avatar 创作者使用的开源改模工具。你可以�
 
 常用操作可保存为 **Skills**，也可导入、导出 **.vsk 技能包**。[技能使用说明](USER_MANUAL.md#skill-packages-and-path-to-skill)
 
-支持 Windows x64、Unity 2022.3 LTS 和 VRChat SDK3 Avatar 工程。可编辑范围取决于模型自带的调节项和已安装插件；换头、部件移植可能仍需手工处理网格、权重和 UV。更多支持范围与限制见 [用户手册](USER_MANUAL.md) 和 [兼容性矩阵](docs/COMPATIBILITY_MATRIX.md)。
+2.0.0 的目标平台是 Windows x64。普通工程支持 Unity 2022.3 和 6.0，VRChat 工程使用[官方指定的 Unity 版本](https://creators.vrchat.com/sdk/upgrade/current-unity-version/)。可编辑范围取决于模型自带的调节项和已安装插件；换头、部件移植可能仍需手工处理网格、权重和 UV。更多支持范围与限制见 [用户手册](USER_MANUAL.md) 和 [兼容性矩阵](docs/COMPATIBILITY_MATRIX.md)。
 
 ## 文档入口
 

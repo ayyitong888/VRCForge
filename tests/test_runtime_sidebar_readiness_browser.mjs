@@ -38,7 +38,7 @@ const bundle = await build({
         workspaceProjectType={projectType} projectWorkspace
         selectedProjectComponent={{status:"ok"}} backendComponent={{status:"ok"}} mcpPackageComponent={{status:"ok"}}
         unityBridgeComponent={projectPath ? scoped.components.unityMcpBridgeReachable : {status:bridge}} unityInstanceComponent={projectPath ? scoped.components.unityMcpInstance : {status:bridge}}
-        unityToolsComponent={projectPath ? scoped.components.vrcForgeUnityTools : {status:tools, message:state === "ready" ? "Avatar tools are ready" : undefined, detail:state === "checking" ? undefined : {readiness:{
+        unityToolsComponent={projectPath ? scoped.components.vrcForgeUnityTools : {status:tools, message:state === "ready" ? "VRCForge Unity tools are ready." : undefined, detail:state === "checking" ? undefined : {readiness:{
           ready:state === "ready", blockerCode:state === "offline" ? "unity_core_connection_failed" : "unknown",
         }}}}
         authorizationStatus={{source:"none",status:"unknown"}} agentProgress={[]}
@@ -88,7 +88,7 @@ try {
   await show("blocked", 1);
   const blocked = page.locator('[data-unity-readiness="blocked"]');
   await blocked.waitFor({ timeout: 4000 });
-  assert.match(await blocked.innerText(), /Unity is connected.*Avatar tools are unavailable/);
+  assert.match(await blocked.innerText(), /Unity is connected.*Project tools are unavailable/);
   assert.match(await blocked.innerText(), /Switch to Unity and check whether the project is still loading or waiting for you to respond/);
   const blockedGeometry = await page.evaluate(() => {
     const notice = document.querySelector('[data-unity-readiness="blocked"]');
@@ -126,7 +126,7 @@ try {
   await toolsStatus.waitFor({ state: "visible", timeout: 4000 });
   assert.equal(await toolsStatus.locator(".bg-success").count(), 1);
   assert.equal(await page.locator("[data-unity-readiness]").count(), 0);
-  assert.match(await toolsStatus.innerText(), /Avatar tools are ready/);
+  assert.match(await toolsStatus.innerText(), /Unity tools are ready/);
   assert.equal(await approval.count(), 0);
   await show("offline", 0);
   const unavailable = page.locator('[data-unity-readiness="unavailable"]');

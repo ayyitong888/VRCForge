@@ -11,6 +11,10 @@ This manual explains the public workflow and feature status without project-spec
 
 Download the matching files from [GitHub Releases](https://github.com/ayyitong888/VRCForge/releases/latest). This manual covers individual features in more detail.
 
+Current source / target release: `2.0.0`. Use the desktop app and Unity plugin from the same local build. The development plugin uses tool contract 207.
+
+当前源码的目标版本为 `2.0.0`。本地试用时，请配对使用同一构建的桌面应用和 Unity 插件。开发版插件使用工具契约 207。
+
 Latest published stable release: `1.12.2`. The matching Unity plugin uses tool contract 206. When upgrading from 1.12.1 or earlier, update the desktop app and import this release’s `VRCForge.unitypackage` into each Unity project you want to connect.
 
 从 1.12.1 或更早版本升级时，请同时更新桌面应用和 Unity 插件。在每个要连接的工程中重新导入本版的 `VRCForge.unitypackage`，选择 **Import All**，等待编译完成。
@@ -317,20 +321,18 @@ alias key and identity map stay local and are never bundled.
 ## Requirements / 运行环境
 
 - Windows
-- Unity 2022.3 LTS
-- VRChat SDK3 Avatar project
+- Plain Unity projects on Unity 2022.3 or 6.0
+- For VRChat, use the [officially supported Unity version](https://creators.vrchat.com/sdk/upgrade/current-unity-version/) and the SDK for your project
 - Windows x64 installer users do not need Python, Git, uv, or manual `pip install`
 - Source/debug users need Python, Node.js, Rust/Tauri tooling, and the package dependencies
 - The matching `VRCForge.unitypackage` from the same release as the App
 - An LLM provider account for AI-assisted features
 - Full dependency list: [DEPENDENCIES.md](DEPENDENCIES.md)
 
-You can import VRCForge into an empty Unity project. If the Avatar SDK is
-missing, VRCForge shows its setup window while keeping the project compilable.
-Install the official VRChat Avatar SDK through VCC or ALCOM, including its
-dependencies, and wait for Unity to finish compiling. Reopen the check from
-`VRCForge > Setup > Check Dependencies` if needed. Avatar tools become available
-after the dependencies are installed.
+In 2.0.0, the Unity Core works in plain projects without a VRChat SDK or a
+separate JSON package. Avatar and World tools depend on their respective SDKs.
+Use VCC or ALCOM to manage VRChat packages. After Unity finishes compiling,
+check `VRCForge > Setup > Check Dependencies` for the active project.
 
 To uninstall the Unity integration, choose `VRCForge > Uninstall VRCForge...`
 inside the project and confirm. This stops the project-owned MCP Core, clears
@@ -345,18 +347,17 @@ Preserve `%LOCALAPPDATA%\VRCForge\agentic-app`, configured API keys, user-owned
 `AGENTS.md`, chats, memories, checkpoints, and unrelated Unity project assets.
 
 - Windows
-- Unity 2022.3 LTS
-- VRChat SDK3 Avatar 工程
+- 普通 Unity 工程使用 Unity 2022.3 或 6.0
+- VRChat 工程使用[官方支持的 Unity 版本](https://creators.vrchat.com/sdk/upgrade/current-unity-version/)和对应 SDK
 - Windows x64 安装器用户不需要 Python、Git、uv 或手动 `pip install`
 - 源码/调试用户需要 Python、Node.js、Rust/Tauri 工具链和项目依赖
 - 与 App 来自同一 Release 的 `VRCForge.unitypackage`
 - 用于 AI 辅助功能的模型服务账号
 - 完整依赖清单：[DEPENDENCIES.md](DEPENDENCIES.md)
 
-空 Unity 工程可以先导入 VRCForge。缺少 Avatar SDK 时，工程仍可正常编译，
-VRCForge 设置窗口会显示安装提示。通过 VCC 或 ALCOM 安装官方 VRChat Avatar SDK
-及其依赖，等待 Unity 编译完成后即可启用 Avatar 工具。可通过
-`VRCForge > Setup > Check Dependencies` 重新检查。
+2.0.0 的通用 Unity 工具可在空工程中使用，无需安装 VRChat SDK 或额外 JSON 包。
+Avatar 和 World 工具各自依赖对应 SDK。可通过 VCC 或 ALCOM 管理 VRChat 依赖，
+等 Unity 编译完成后，在 `VRCForge > Setup > Check Dependencies` 查看当前工程的依赖状态。
 
 ## Start / 启动
 

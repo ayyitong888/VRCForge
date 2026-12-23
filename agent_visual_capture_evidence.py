@@ -119,7 +119,7 @@ class _ManagedImage:
         camera = capture.get("cameraEvidence")
         return replace(
             self,
-            capture_scope=scope if scope in ("avatar", "face") else "",
+            capture_scope=scope if scope in ("avatar", "face", "scene") else "",
             camera_evidence=deepcopy(dict(camera)) if isinstance(camera, Mapping) else None,
         )
 

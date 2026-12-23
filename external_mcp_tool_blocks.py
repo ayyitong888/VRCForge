@@ -61,6 +61,7 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_get_scene_view_display",
             "vrcforge_list_avatars",
             "vrcforge_get_gameobject",
+            "vrcforge_physics_query",
             "vrcforge_get_property",
             "vrcforge_inspect_skinned_mesh_deformation",
             "vrcforge_call_user",
@@ -176,7 +177,11 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_gesture_manager_status",
         }
     ),
-    "behavior/interaction_generated_systems": frozenset({"vrcforge_get_runtime_observation"}),
+    "behavior/interaction_generated_systems": frozenset({
+        "vrcforge_get_runtime_observation",
+        "vrcforge_inspect_udonsharp",
+        "vrcforge_get_udonsharp_diagnostics",
+    }),
     "skills/installed": frozenset(
         {"vrcforge_list_installed_skills", "vrcforge_read_installed_skill", "vrcforge_get_knowledge_context"}
     ),
@@ -240,6 +245,8 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
         {
             "vrcforge_get_ndmf_errors",
             "vrcforge_doctor_report",
+            "vrcforge_get_clientsim_state",
+            "vrcforge_get_world_runtime_state",
             "vrcforge_build_test_readiness",
             "vrcforge_capture_status",
             "vrcforge_get_build_test_status",
@@ -319,6 +326,7 @@ EXTERNAL_MCP_WRITE_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_select_scene_object",
             "vrcforge_restore_scene_view_shaded",
             "vrcforge_set_gameobject_active",
+            "vrcforge_set_gameobject_layer",
             "vrcforge_set_constraint_sources",
             "vrcforge_convert_unity_constraint",
             "vrcforge_set_property",
@@ -373,7 +381,14 @@ EXTERNAL_MCP_WRITE_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_gesture_manager_set_parameter",
         }
     ),
-    "behavior/interaction_generated_systems": frozenset({"vrcforge_start_runtime_observation"}),
+    "behavior/interaction_generated_systems": frozenset({
+        "vrcforge_start_runtime_observation",
+        "vrcforge_write_udonsharp_source",
+        "vrcforge_compile_udonsharp",
+        "vrcforge_ensure_udonsharp_program",
+        "vrcforge_bind_udonsharp",
+        "vrcforge_set_udonsharp_variable",
+    }),
     "skills/installed": frozenset({"vrcforge_create_installed_skill"}),
     "skills/vsk": frozenset(
         {
@@ -401,5 +416,5 @@ EXTERNAL_MCP_WRITE_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_repair_project_chat_store",
         }
     ),
-    "diagnostics": frozenset({"vrcforge_build_test_avatar", "vrcforge_capture_screenshot"}),
+    "diagnostics": frozenset({"vrcforge_build_test_world", "vrcforge_build_test_avatar", "vrcforge_capture_screenshot"}),
 }

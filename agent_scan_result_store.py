@@ -45,7 +45,7 @@ KNOWN_SCOPED_WRITE_REASONS = frozenset({
     "vrcforge_manage_wardrobe", "vrcforge_remap_skinned_mesh_bone", "vrcforge_remove_component",
     "vrcforge_rename_gameobject", "vrcforge_reparent_gameobject", "vrcforge_refresh_asset_database",
     "vrcforge_save_new_scene", "vrcforge_save_scene_object_as_prefab", "vrcforge_scene_save",
-    "vrcforge_scene_transition", "vrcforge_set_constraint_sources", "vrcforge_set_gameobject_active",
+    "vrcforge_scene_transition", "vrcforge_set_constraint_sources", "vrcforge_set_gameobject_active", "vrcforge_set_gameobject_layer",
     "vrcforge_set_material_shader", "vrcforge_set_material_texture", "vrcforge_set_play_mode",
     "vrcforge_set_property", "vrcforge_set_renderer_material_slot", "vrcforge_set_texture_import_settings",
     "vrcforge_setup_outfit", "vrcforge_texture_patch", "vrcforge_toggle_scene_object", "vrcforge_unpack_prefab",

@@ -6,11 +6,11 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SHARED = ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
+SHARED = ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
 WRITERS = {
-    "part": "Assets/VRCForge/Editor/WardrobeOutfitPartWriter.cs",
-    "outfit": "Assets/VRCForge/Editor/WardrobeOutfitWriter.cs",
-    "manager": "Assets/VRCForge/Editor/WardrobeManagerWriter.cs",
+    "part": "Assets/VRCForge/Editor/Avatar/WardrobeOutfitPartWriter.cs",
+    "outfit": "Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs",
+    "manager": "Assets/VRCForge/Editor/Avatar/WardrobeManagerWriter.cs",
 }
 
 
@@ -131,7 +131,7 @@ def _run(tmp_path: Path) -> subprocess.CompletedProcess[str]:
         encoding="utf-8",
     )
     (tmp_path / "Program.cs").write_text(_program(product, _git_or_worktree(
-        "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
+        "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
     )), encoding="utf-8")
     return subprocess.run(
         ["dotnet", "run", "--project", str(project), "--nologo"],

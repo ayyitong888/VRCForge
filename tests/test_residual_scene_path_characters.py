@@ -21,7 +21,7 @@ def _public(source, marker):
 
 def test_scene_selectors_and_animation_bindings_keep_path_characters(tmp_path):
     primitive = (ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8-sig")
-    thry = (ROOT / "Assets/VRCForge/Editor/AvatarPerformanceTool.cs").read_text(encoding="utf-8-sig").split("public static class ThryAvatarPerformanceTool", 1)[1]
+    thry = (ROOT / "Assets/VRCForge/Editor/Avatar/AvatarPerformanceTool.cs").read_text(encoding="utf-8-sig").split("public static class ThryAvatarPerformanceTool", 1)[1]
     inbound = (ROOT / "Assets/VRCForge/Editor/Generic/InboundReferenceClosureTool.cs").read_text(encoding="utf-8-sig")
     component = (ROOT / "Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs").read_text(encoding="utf-8-sig")
     binding_line = next(line for line in primitive.splitlines() if "var bindingPath =" in line)
@@ -42,7 +42,7 @@ class ComponentCrudCore {public class GameObjectNotFoundException:InvalidOperati
 ''' + _extract(component, "internal static string NormalizePath") + r'''}
 namespace VRC.SDK3.Avatars.Components {class VRCAvatarDescriptor:Component{}}
 static class AvatarPrimitiveCrudCore {
-''' + _extract(primitive, "internal static string NormalizePath") + _extract(primitive, "internal static string GetTransformPath") + "}\nstatic class Primitive {\n" + _public(primitive, "private static T ResolveSceneComponent<T>") + "}\nstatic class Thry {\n" + _public(thry, "private static GameObject ResolveAvatarObject") + _extract(thry, "private static string NormalizePath") + _extract(thry, "private static string GetTransformPath") + _extract(thry, "private static Type FindType") + "}\nstatic class Inbound {\n" + _public(inbound, "private static Transform ResolveBindingTransform") + _extract(inbound, "private static string NormalizePath") + r'''}
+''' + _extract(primitive, "internal static string NormalizePath") + _extract(primitive, "internal static string GetTransformPath") + "}\nstatic class Primitive {\n" + _public((ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf8"), "private static T ResolveSceneComponent<T>") + "}\nstatic class Thry {\n" + _public(thry, "private static GameObject ResolveAvatarObject") + _extract(thry, "private static string NormalizePath") + _extract(thry, "private static string GetTransformPath") + _extract(thry, "private static Type FindType") + "}\nstatic class Inbound {\n" + _public(inbound, "private static Transform ResolveBindingTransform") + _extract(inbound, "private static string NormalizePath") + r'''}
 class Params {public string binding,source;public string this[string key]=>key=="bindingPath"?binding:key=="sourceBindingPath"?source:null;}
 class Probe {
 static int failures;

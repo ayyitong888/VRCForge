@@ -73,7 +73,7 @@ def test_production_wardrobe_collectors_runtime(tmp_path: Path) -> None:
     refs = sorted((base / "packs/Microsoft.NETCore.App.Ref").glob("8.*/ref/net8.0"))
     if not dotnet.exists() or not compilers or not refs:
         pytest.skip(".NET 8 SDK/reference pack required")
-    source = (ROOT / "Assets/VRCForge/Editor/WardrobeScanner.cs").read_text(encoding="utf-8-sig")
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/WardrobeScanner.cs").read_text(encoding="utf-8-sig")
     selected = "\n".join(_method(source, signature) for signature in (
         "private static string BuildStatePath", "private static string BuildMachinePath",
         "private static string FindStatePath", "private static void CollectStates",

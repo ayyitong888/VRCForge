@@ -16,10 +16,12 @@ def _dependency_check(
     detail = detail if isinstance(detail, dict) else {}
     preflight = detail.get("dependencyPreflight") or {}
     check = (preflight.get("checks") or {}).get(key) or {}
-    if key == "newtonsoft" and (detail.get("readiness") or {}).get("ready") is True:
+    if check.get("status") == "missing":
+        status, message = "ok", f"{title} is optional and is not installed."
+    elif (detail.get("readiness") or {}).get("ready") is True:
         status, message = "ok", "The connected Core is ready."
     else:
-        status = {"installed": "ok", "missing": "error"}.get(check.get("status"), "unknown")
+        status = {"installed": "ok"}.get(check.get("status"), "unknown")
         message = check.get("message") or "Package resolution has not been observed."
     return make_check(check_id, title, status, message, why, check.get("guidance") or "", check)
 
@@ -134,7 +136,7 @@ class DoctorReadinessReportService:
             ),
             _dependency_check(
                 self._ports.doctor_check, components, "newtonsoft", "package.newtonsoft", "Unity Newtonsoft JSON",
-                "The Avatar SDK uses this Unity package.",
+                "Core ships its own editor-only JSON assembly.",
             ),
             self._ports.package_doctor_check(
                 "package.modular_avatar", "Modular Avatar", selected_project,

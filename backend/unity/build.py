@@ -19,6 +19,34 @@ AVATAR_UPLOAD_STATUS_TOOL = "vrcforge_get_avatar_upload_status"
 _AVATAR_UPLOAD_ACTIVE_PHASES = ("pending", "initializing_sdk", "building", "uploading")
 
 
+WORLD_BUILD = "vrc_build_test_world"
+AVATAR_BUILD = "vrc_build_test_avatar"
+
+
+def build_test_world_execution_plan(params):
+    count = params.get("clientCount")
+    if type(count) is not int or not 1 <= count <= 8:
+        raise ValueError("clientCount must be an integer from 1 through 8.")
+    request = {key: str(params.get(key) or "").strip() for key in ("projectPath", "scenePath")}
+    if not all(request.values()):
+        raise ValueError("projectPath and scenePath are required.")
+    return [(WORLD_BUILD, {**request, "clientCount": count})]
+
+
+def build_test_world_sync(params):
+    tool, request = build_test_world_execution_plan(params)[0]
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(
+        invoke_unity_mcp(settings, tool, request)), "World Build & Test")
+
+
+def world_readiness_sync(params):
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    request = {"scenePath": params["scenePath"], "maxErrors": params.get("maxErrors", 50)}
+    return ensure_dict_payload(backend_values.extract_tool_result_payload(
+        invoke_unity_mcp(settings, "vrc_world_build_readiness", request)), "World Builder diagnostics")
+
+
 def build_test_avatar_execution_plan(
     params: dict[str, Any],
 ) -> list[tuple[str, dict[str, Any]]]:
@@ -68,27 +96,44 @@ def _build_test_status_context(params: dict[str, Any]) -> tuple[Settings, str]:
 
 
 def get_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
-    return _read_build_test_status(*_build_test_status_context(params))
+    return _read_build_test_status(*_build_test_status_context(params), _build_tool(params))
 
 
-def _read_build_test_status(settings: Settings, job_id: str) -> dict[str, Any]:
+def _build_tool(params):
+    tool = params.get("buildTool", AVATAR_BUILD)
+    if tool not in (WORLD_BUILD, AVATAR_BUILD):
+        raise ValueError("Unknown local build tool.")
+    return tool
+
+
+def _check_build_result(payload, settings, job_id, tool):
+    unity_job_status._require_unity_job_identity(payload, job_id, tool)
+    if payload.get("buildTool", AVATAR_BUILD) != tool or (
+        tool == WORLD_BUILD and unity_job_status.job_project(payload) != unity_job_status.job_project(
+            {"projectPath": str(settings.unity_project_path)})
+    ):
+        raise RuntimeError("Local build result belongs to another tool or project.")
+
+
+def _read_build_test_status(settings: Settings, job_id: str, tool=AVATAR_BUILD) -> dict[str, Any]:
     payload = ensure_dict_payload(
         backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
-                "vrc_build_test_avatar",
+                tool,
                 {"jobId": job_id},
                 execution_context={"lane": "app_build_test_poll"},
             )
         ),
         "local Build & Test status",
     )
-    unity_job_status._require_unity_job_identity(payload, job_id, "vrc_build_test_avatar")
+    _check_build_result(payload, settings, job_id, tool)
     return payload
 
 
 def wait_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     """Use the terminal event and read the retained job once after a disconnect or deadline."""
+    tool = _build_tool(params)
     settings, job_id = _build_test_status_context(params)
     try:
         signal = UnityMcpCoreClient(settings.unity_project_path, timeout_seconds=182)._request(
@@ -99,9 +144,9 @@ def wait_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     signal = ensure_dict_payload(signal, "local Build & Test completion event")
     if signal.get("status") == "completed":
         payload = ensure_dict_payload(signal.get("result"), "local Build & Test result")
-        unity_job_status._require_unity_job_identity(payload, job_id, "vrc_build_test_avatar")
+        _check_build_result(payload, settings, job_id, tool)
         return payload
-    retained = _read_build_test_status(settings, job_id)
+    retained = _read_build_test_status(settings, job_id, tool)
     if observation := signal.get("newUnityWindows"):
         if later := retained.get("newUnityWindows"):
             observation = {**observation, **later, "windows": [*observation.get("windows", ()), *later.get("windows", ())]}
@@ -253,6 +298,8 @@ def _with_avatar_upload_readiness_cause(
 
 def read_vrchat_sdk_builder_alerts_sync(params: dict[str, Any]) -> dict[str, Any]:
     source = dict(params or {})
+    if source.get("scenePath"):
+        return world_readiness_sync(source)
     avatar_path = str(source.get("avatarPath") or source.get("avatar_path") or "").strip()
     if not avatar_path:
         raise RuntimeError("avatarPath is required.")

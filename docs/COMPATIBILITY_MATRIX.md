@@ -1,5 +1,16 @@
 # VRCForge Compatibility Matrix
 
+## 2.0.0 development targets
+
+Plain Unity projects target 2022.3 and 6.0. Avatar and World projects use the
+[VRChat-supported Editor](https://creators.vrchat.com/sdk/upgrade/current-unity-version/)
+and their respective SDKs. Validate the same Unity package in each project,
+including a plain project without a JSON package. Compare the running Core
+with the commands required by the enabled modules. Record local simulation,
+single-client tests and multiplayer observations separately.
+
+## Earlier stable releases
+
 This matrix is the public compatibility checklist for the corrective 1.6.2
 stable release and future stable refreshes. Version 1.6.2 replaces 1.6.0 and
 supersedes the unpublished v1.6.1 tag. It

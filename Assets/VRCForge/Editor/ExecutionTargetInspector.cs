@@ -23,6 +23,10 @@ namespace VRCForge.Editor
         public sealed class Parameters
         {
             [VRCForgeInput("Identity scope: project, scene, avatar, object, or component.", IsRequired = false, DefaultLiteral = "project")] public string scope { get; set; } = "project";
+            [VRCForgeInput("Search loaded scene objects or components without an Avatar.", IsRequired = false)] public bool sceneSearch { get; set; }
+            [VRCForgeInput("Exact loaded scene asset path.", IsRequired = false)] public string scenePath { get; set; }
+            [VRCForgeInput("Exact direct parent ID.", IsRequired = false)] public string parentGlobalObjectId { get; set; }
+            [VRCForgeInput("Exact GameObject name.", IsRequired = false)] public string name { get; set; }
             [VRCForgeInput("Exact Avatar GlobalObjectId, when already known.", IsRequired = false)] public string avatarGlobalObjectId { get; set; }
             [VRCForgeInput("Exact object GlobalObjectId, when already known.", IsRequired = false)] public string objectGlobalObjectId { get; set; }
             [VRCForgeInput("Exact component GlobalObjectId, when already known.", IsRequired = false)] public string componentGlobalObjectId { get; set; }
@@ -41,9 +45,16 @@ namespace VRCForge.Editor
                 var project = new JObject { ["root"] = root, ["projectId"] = VRCForgeMcpCoreServer.CurrentProjectId };
                 var editor = new JObject { ["unityPid"] = System.Diagnostics.Process.GetCurrentProcess().Id, ["processStartTime"] = CurrentProcessStartTime(), ["coreInstanceId"] = GetCoreInstanceId() };
                 if (scope == "project") return VRCForgeToolResult.Completed("Execution target discovered.", BuildTarget(scope, project, editor, null, null, null, null));
-                var activeScene = SceneManager.GetActiveScene();
+                var search = parameters.sceneSearch || !string.IsNullOrEmpty(parameters.name)
+                    || !string.IsNullOrEmpty(parameters.parentGlobalObjectId)
+                    || (!string.IsNullOrEmpty(parameters.scenePath) && scope != "scene" && string.IsNullOrEmpty(parameters.objectGlobalObjectId));
+                var activeScene = string.IsNullOrEmpty(parameters.scenePath)
+                    ? SceneManager.GetActiveScene() : SceneManager.GetSceneByPath(parameters.scenePath);
+                if (!search && scope != "scene" && activeScene != SceneManager.GetActiveScene())
+                    return VRCForgeToolResult.Failed("Exact identity binding requires the active scene.");
                 var scene = BuildScene(activeScene);
                 if (scene == null) return VRCForgeToolResult.FailedWithCode("execution_target_scene_unavailable", "The current Unity scene is not loaded.", BuildDiscovery(project, editor, scope, null));
+                if (search) return SearchScene(parameters, scope, activeScene, project, editor, scene);
                 if (scope == "scene") return VRCForgeToolResult.Completed("Execution target discovered.", BuildTarget(scope, project, editor, scene, null, null, null));
                 if (scope == "component"
                     && string.IsNullOrWhiteSpace(parameters.objectGlobalObjectId)
@@ -116,6 +127,77 @@ namespace VRCForge.Editor
                 return VRCForgeToolResult.Completed("Execution target discovered.", BuildTarget(scope, project, editor, scene, avatar, DescribeGameObject(targetObject), DescribeComponent(component)));
             }
             catch (Exception exception) { return VRCForgeToolResult.FailedWithException("execution_target_discovery_failed", "Execution target discovery failed: " + exception.Message, exception); }
+        }
+
+        private static object SearchScene(Parameters p, string scope, Scene selected, JObject project, JObject editor, JObject scene)
+        {
+            if ((scope != "object" && scope != "component") || !string.IsNullOrEmpty(p.avatarGlobalObjectId)
+                || !string.IsNullOrEmpty(p.objectGlobalObjectId) || !string.IsNullOrEmpty(p.componentGlobalObjectId))
+                return VRCForgeToolResult.Failed("Scene search requires object or component scope without exact target IDs.");
+            var offset = p.offset ?? 0;
+            var limit = p.maxItems ?? 50;
+            if (offset < 0 || limit < 1 || limit > 128) return VRCForgeToolResult.Failed("Invalid scene search page.");
+            var parent = string.IsNullOrEmpty(p.parentGlobalObjectId) ? null : ResolveGameObject(p.parentGlobalObjectId);
+            if (!string.IsNullOrEmpty(p.parentGlobalObjectId) && (parent == null || parent.scene != selected))
+                return VRCForgeToolResult.Failed("Parent is unavailable in the selected scene.");
+            var targets = new List<JObject>();
+            var observations = new JArray();
+            int total = 0, missingScripts = 0;
+            foreach (var root in selected.GetRootGameObjects())
+            foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+            {
+                var go = transform.gameObject;
+                if (parent != null && transform.parent != parent.transform) continue;
+                if (!string.IsNullOrEmpty(p.name) && go.name != p.name) continue;
+                var components = go.GetComponents<Component>();
+                missingScripts += components.Count(c => c == null);
+                foreach (var c in components)
+                {
+                    if (c == null || (!string.IsNullOrEmpty(p.componentType) && c.GetType().FullName != p.componentType)) continue;
+                    if (total++ >= offset && targets.Count < limit)
+                    {
+                        var obj = DescribeGameObject(go);
+                        // Checkpoints compare identity groups exactly. Keep changing scene facts outside the binding.
+                        var facts = new JObject { ["globalObjectId"] = obj.Value<string>("globalObjectId") };
+                        observations.Add(facts);
+                        facts["layer"] = go.layer;
+                        facts["layerName"] = LayerMask.LayerToName(go.layer);
+                        facts["components"] = new JArray(components.Where(item => item != null).Select(DescribeComponent));
+                        var renderer = go.GetComponent<Renderer>();
+                        var collider = go.GetComponent<Collider>();
+                        Bounds? bounds = renderer != null ? renderer.bounds :
+                            collider != null && collider.enabled && go.activeInHierarchy ? collider.bounds : (Bounds?)null;
+                        if (bounds.HasValue)
+                        {
+                            var b = bounds.Value;
+                            facts["bounds"] = new JObject {
+                                ["center"] = new JArray(b.center.x, b.center.y, b.center.z),
+                                ["size"] = new JArray(b.size.x, b.size.y, b.size.z) };
+                        }
+                        var avatarRoot = FindAvatarRoot(transform);
+                        targets.Add(BuildTarget(scope, project, editor, scene,
+                            avatarRoot == null ? null : DescribeGameObject(avatarRoot), obj,
+                            scope == "component" ? DescribeComponent(c) : null));
+                    }
+                    if (scope == "object") break;
+                }
+            }
+            var result = BuildDiscovery(project, editor, scope, targets);
+            result["scene"] = scene;
+            result["offset"] = offset;
+            result["limit"] = limit;
+            result["totalCandidateCount"] = result["resolutionCandidateCount"] = total;
+            result["ambiguous"] = total != 1;
+            result["returnedCount"] = targets.Count;
+            result["observations"] = observations;
+            result["missingScriptCount"] = missingScripts;
+            var more = offset < total - targets.Count;
+            result["hasMore"] = result["truncated"] = more;
+            result["complete"] = !more && missingScripts == 0;
+            result["nextOffset"] = more ? new JValue(offset + targets.Count) : JValue.CreateNull();
+            result["layers"] = new JArray(Enumerable.Range(0, 32).Select(i =>
+                new JObject { ["index"] = i, ["name"] = LayerMask.LayerToName(i) }));
+            return VRCForgeToolResult.Completed("Scene targets discovered.", result);
         }
 
         private static JObject BuildDiscovery(JObject project, JObject editor, string scope, IList<JObject> candidates)

@@ -103,7 +103,7 @@ def test_csharp_editor_invariants_for_in_memory_writes_and_live_reads() -> None:
     copy_core = (EDITOR_DIR / "SceneObjectCopyCore.cs").read_text(encoding="utf-8-sig")
     assert f'SceneNotSavedNotice = "{NOTICE}"' in copy_core
 
-    setup_outfit = (EDITOR_DIR / "SetupOutfitTool.cs").read_text(encoding="utf-8-sig")
+    setup_outfit = (EDITOR_DIR / "Avatar/SetupOutfitTool.cs").read_text(encoding="utf-8-sig")
     assert 'Undo.SetCurrentGroupName("VRCForge: Setup Outfit");' in setup_outfit
     assert "EditorSceneManager.MarkSceneDirty" in setup_outfit
     assert "Undo.RevertAllDownToGroup" not in setup_outfit

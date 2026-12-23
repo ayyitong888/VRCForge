@@ -9,7 +9,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "Assets/VRCForge/Editor/WardrobeOutfitWriter.cs"
+SOURCE = ROOT / "Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs"
 
 
 def _source_text() -> str:

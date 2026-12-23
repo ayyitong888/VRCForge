@@ -7,7 +7,7 @@ from test_parameter_writer_runtime import _extract_method
 
 def test_ensure_transition_requires_the_complete_condition_set(tmp_path: Path):
     root = Path(__file__).resolve().parents[1]
-    source = (root / "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8-sig")
+    source = (root / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8-sig")
     helper = _extract_method(source, "private static bool EnsureAnyStateTransition")
     program = r'''
 using System; using System.Linq;

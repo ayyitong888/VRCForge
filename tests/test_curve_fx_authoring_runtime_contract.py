@@ -13,7 +13,7 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATH = ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs"
+SOURCE_PATH = ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs"
 
 
 def method(source: str, signature: str) -> str:
@@ -70,7 +70,7 @@ def compile_and_run(source: str, output: Path) -> subprocess.CompletedProcess:
     if not newtonsoft.is_file():
         pytest.skip("SDK Newtonsoft.Json assembly unavailable")
     output.mkdir(parents=True, exist_ok=True)
-    curve = source[source.index("public static class WriteAnimationCurveTool"):source.index("public static class ManageExpressionParametersTool")]
+    curve = (ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf8")
     fx = source[source.index("public static class ManageFxAnimatorTool"):]
     selected = [method(curve,"private static AnimationCurve BuildCurve"),method(fx,"private static AnimatorControllerLayer EnsureLayer")]
     for signature in ("internal static void RequireFinite","private static float ReadWeight"):

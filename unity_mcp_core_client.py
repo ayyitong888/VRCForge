@@ -25,10 +25,10 @@ from unity_mcp_core_auth import (
 )
 from operation_context import current_operation_context
 
+from backend.unity import core_inventory
 from unity_mcp_tool_contract import (
     CORE_IDENTITY,
     CORE_UPDATE_REQUIRED_CAUSE,
-    EXPECTED_TOOL_NAMES,
     HANDSHAKE_PROTOCOL,
     PLANNING_TOOL_NAMES,
     PRODUCT_VERSION,
@@ -668,6 +668,8 @@ class UnityMcpCoreClient:
                 or result.get("projectId") != self._connection.project_id \
                 or not _project_path_matches(result.get("projectPath"), self._connection.project_root):
             raise UnityMcpCoreError("Unity MCP Core identity or project binding is invalid.")
+        if str(result.get("toolContractVersion")) == TOOL_CONTRACT_VERSION and not core_inventory.valid_inventory(result):
+            raise UnityMcpCoreError("Unity MCP Core returned an invalid module inventory.")
         return result
 
     def list_tools(self, *, exposure_layer: str = "planning") -> list[dict[str, Any]]:
@@ -683,20 +685,10 @@ class UnityMcpCoreClient:
         returned_names = set(names)
         if len(returned_names) != len(names):
             raise UnityMcpCoreError("Unity MCP Core returned duplicate names in its tools list.")
-        internal = returned_names & SCAN_SCOPE_TOOL_NAMES
-        public = returned_names - internal
-
-        expected_scope = EXPECTED_TOOL_NAMES & PLANNING_TOOL_NAMES if exposure_layer == "planning" else EXPECTED_TOOL_NAMES
-        missing = sorted(expected_scope - public)
-        extra = sorted(public - EXPECTED_TOOL_NAMES)
-        if missing or extra:
-            logger.warning(
-                "Unity MCP Core %s tool catalogue differs from packaged contract "
-                "(missing=%s, extra=%s); keeping Core connection active.",
-                exposure_layer,
-                missing,
-                extra,
-            )
+        public = returned_names - SCAN_SCOPE_TOOL_NAMES
+        core_inventory.report_catalogue_differences(
+            public, result.get("enabledModules") or (), exposure_layer, PLANNING_TOOL_NAMES, logger,
+        )
 
         input_schemas = {}
         normalized_tools: list[dict[str, Any]] = []
@@ -708,20 +700,8 @@ class UnityMcpCoreClient:
             if name in SCAN_SCOPE_TOOL_NAMES:
                 continue
             input_schemas[name] = input_schema
-            item = dict(tool)
-            annotations = dict(tool["annotations"]) if isinstance(tool.get("annotations"), dict) else {}
-            metadata = dict(tool["_meta"]) if isinstance(tool.get("_meta"), dict) else {}
-            is_read_only = name in READ_ONLY_TOOL_NAMES
-            if not is_read_only:
-                # Undeclared/extra Core tools stay write-classified and go through approval.
-                annotations["readOnlyHint"] = None
-                annotations["destructiveHint"] = True
-                metadata["permission"] = "RequiresApproval"
-            elif "permission" not in metadata:
-                metadata["permission"] = "ReadOnly"
-            item["annotations"] = annotations
-            item["_meta"] = metadata
-            if exposure_layer == "execution" or name in PLANNING_TOOL_NAMES or metadata.get("exposureLayer") == "planning":
+            item = core_inventory.classify_tool(tool, READ_ONLY_TOOL_NAMES)
+            if exposure_layer == "execution" or name in PLANNING_TOOL_NAMES or item["_meta"].get("exposureLayer") == "planning":
                 normalized_tools.append(item)
         binding = self._binding_key()
         with _PROJECT_TOOL_CATALOG_LOCK:
@@ -775,7 +755,7 @@ class UnityMcpCoreClient:
             if name != "vrc_import_unitypackage" or not _is_strict_job_id_poll(arguments):
                 raise ValueError("UnityPackage import job polling requires exact jobId arguments.")
         if isinstance(execution_context, dict) and execution_context.get("lane") == APP_BUILD_TEST_POLL_LANE:
-            if name != "vrc_build_test_avatar" or not _is_strict_job_id_poll(arguments):
+            if not is_readonly_job_poll(name, arguments, execution_context):
                 raise ValueError("Build & Test job polling requires exact jobId arguments.")
         if isinstance(execution_context, dict) and execution_context.get("lane") == APP_AVATAR_UPLOAD_POLL_LANE:
             if not is_readonly_job_poll(name, arguments, execution_context):
@@ -1491,13 +1471,13 @@ def is_readonly_job_poll(name: str, arguments: Any, execution_context: Any) -> b
         return _is_strict_job_poll(arguments, "job_id")
     if not isinstance(execution_context, dict):
         return False
-    tool = {
-        APP_SETUP_OUTFIT_POLL_LANE: "vrc_setup_outfit",
-        APP_UNITYPACKAGE_IMPORT_POLL_LANE: "vrc_import_unitypackage",
-        APP_BUILD_TEST_POLL_LANE: "vrc_build_test_avatar",
-        APP_AVATAR_UPLOAD_POLL_LANE: "vrc_build_and_upload_avatar",
-    }.get(execution_context.get("lane"))
-    return tool is not None and name == tool and _is_strict_job_id_poll(arguments)
+    tools = {
+        APP_SETUP_OUTFIT_POLL_LANE: ("vrc_setup_outfit",),
+        APP_UNITYPACKAGE_IMPORT_POLL_LANE: ("vrc_import_unitypackage",),
+        APP_BUILD_TEST_POLL_LANE: ("vrc_build_test_avatar", "vrc_build_test_world"),
+        APP_AVATAR_UPLOAD_POLL_LANE: ("vrc_build_and_upload_avatar",),
+    }.get(execution_context.get("lane"), ())
+    return name in tools and _is_strict_job_id_poll(arguments)
 
 
 def _is_strict_job_id_poll(arguments: Any) -> bool:

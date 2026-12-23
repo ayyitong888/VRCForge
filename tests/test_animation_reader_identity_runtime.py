@@ -10,11 +10,16 @@ def test_animation_reader_selectors_reject_ambiguous_avatar_and_fx(tmp_path):
     folder=tmp_path
     component = read_source("Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs")
     classes = ["static class ComponentCrudCore {" + _extract(component, "internal static string NormalizePath") + "}"]
-    for name,file in [('Fx','ComponentTools.cs'),('Bindings','AssetTools.cs')]:
+    for name,file in [('Fx','Avatar/ComponentTools.cs')]:
      source=read_source('Assets/VRCForge/Editor/'+file)
      methods=[_public(source,'private static '+sig) for sig in ['Component ResolveAvatarDescriptor','AnimatorController ResolveFxController','Type FindType','bool IsSceneObject','string GetTransformPath','string NormalizePath','object GetMemberValue']]
      classes.append('static class '+name+' {'+'\n'.join(methods)+'}')
-    shared=read_source('Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs')
+    module=read_source("Assets/VRCForge/Editor/Avatar/AvatarModule.cs")
+    bindings=read_source("Assets/VRCForge/Editor/AssetTools.cs")
+    assert "AvatarServices.ResolveDescriptor = AvatarAuthoringCrudCore.ResolveAvatarDescriptor" in module
+    assert "AvatarServices.FxController = component => AvatarAuthoringCrudCore.GetFxController" in module
+    assert "AvatarServices.ResolveDescriptor(avatarPath)" in bindings and "AvatarServices.FxController(descriptor)" in bindings
+    shared=read_source('Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs')
     classes.append('static class AvatarAuthoringCrudCore {'+'\n'.join(_public(shared,'internal static '+sig) for sig in ['VRC.SDK3.Avatars.Components.VRCAvatarDescriptor ResolveAvatarDescriptor'.replace('VRC.SDK3.Avatars.Components.',''),'string GetTransformPath','string NormalizePath','AnimatorController GetFxController'])+'}')
     program=r'''using VRC.SDK3.Avatars.Components;
     using System;using System.Collections;using System.Collections.Generic;using System.Linq;using System.Globalization;
@@ -45,7 +50,7 @@ def test_animation_reader_selectors_reject_ambiguous_avatar_and_fx(tmp_path):
      else if(fx(d)!=null)throw new Exception("Optional scan invented an FX controller");
      Console.WriteLine("NO_FX_PRESERVED "+name);
      }
-     static int Main(){Run("scan_fx_animator",Fx.ResolveAvatarDescriptor,d=>Fx.ResolveFxController(d,true),true);Run("scan_fx_optional",Fx.ResolveAvatarDescriptor,d=>Fx.ResolveFxController(d,false),false);Run("scan_animation_bindings",Bindings.ResolveAvatarDescriptor,Bindings.ResolveFxController,true);return 0;}
+     static int Main(){Run("scan_fx_animator",Fx.ResolveAvatarDescriptor,d=>Fx.ResolveFxController(d,true),true);Run("scan_fx_optional",Fx.ResolveAvatarDescriptor,d=>Fx.ResolveFxController(d,false),false);Run("scan_animation_bindings",AvatarAuthoringCrudCore.ResolveAvatarDescriptor,d=>AvatarAuthoringCrudCore.GetFxController((VRCAvatarDescriptor)d)??throw new InvalidOperationException("No FX AnimatorController found on the avatar."),true);return 0;}
     }
     '''
     (folder/'Program.cs').write_text(program,encoding='utf8');(folder/'probe.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>netcoreapp3.1</TargetFramework></PropertyGroup></Project>',encoding='utf8')

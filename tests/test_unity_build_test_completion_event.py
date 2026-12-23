@@ -23,7 +23,8 @@ def test_build_test_waits_for_the_original_completion_signal(monkeypatch, signal
             requests.append(("wait", params["jobId"]))
             return {"status": signal_status, "result": terminal}
 
-    def read(settings, job_id):
+    def read(settings, job_id, tool):
+        assert tool == "vrc_build_test_avatar"
         requests.append(("read", job_id))
         return {"jobId": job_id, "status": "running"}
 

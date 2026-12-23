@@ -505,6 +505,8 @@ def test_bound_inventory_filters_internal_and_external_tools(monkeypatch, module
     commands = ["vrc_create_gameobject", "vrc_add_component", "vrc_scene_save", "vrc_get_gameobject"]
     if "avatar" in modules:
         commands.append("vrc_read_avatar_descriptor")
+    if "world" in modules:
+        commands.append("vrc_world_build_readiness")
     monkeypatch.setattr(gateway, "unity_status", lambda: {
         "connected": True, "enabledModules": modules, "tools": {"vrcForgeToolNames": commands}})
     internal = composition.RUNTIME_CATALOG.read_tools("execution", project_context_active=True)
@@ -512,6 +514,7 @@ def test_bound_inventory_filters_internal_and_external_tools(monkeypatch, module
     for names in ({t.runtime_name for t in internal.visible_tools}, {t["name"] for t in external}):
         assert {"vrcforge_create_gameobject", "vrcforge_add_component", "vrcforge_scene_save"} <= names
         assert ("vrcforge_read_avatar_descriptor" in names) == ("avatar" in modules)
+        assert ("vrcforge_read_vrchat_sdk_builder_alerts" in names) == ("world" in modules)
         assert "vrcforge_remove_component" not in names
     planning = composition.RUNTIME_CATALOG.read_tools("planning", project_context_active=True)
     assert "vrcforge_create_gameobject" not in {t.runtime_name for t in planning.visible_tools}
@@ -533,7 +536,8 @@ def test_external_search_continuation_uses_external_arguments_only():
 
 
 @pytest.mark.parametrize("modules", [["core"], ["core", "world"], ["core", "avatar"]])
-def test_compiled_commands_do_not_grant_avatar_workflows(monkeypatch, modules):
+def test_compiled_commands_do_not_grant_disabled_sdk_workflows(monkeypatch, modules):
+    from backend.unity.udon_contract import CORE as UDON_COMMANDS
     from optimization_service import STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES
     from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES
 
@@ -543,15 +547,20 @@ def test_compiled_commands_do_not_grant_avatar_workflows(monkeypatch, modules):
     avatar = {"vrcforge_scan_avatar_items", "vrcforge_gesture_manager_enter_play_mode",
               "vrcforge_gesture_manager_set_parameter", "vrcforge_create_component_feature",
               "vrcforge_get_runtime_observation", "vrcforge_start_runtime_observation", "vrcforge_build_test_avatar"}
-    sdk = {"vrcforge_build_test_readiness", "vrcforge_get_build_test_status"}
+    world = set(UDON_COMMANDS) | {
+        "vrcforge_get_clientsim_state", "vrcforge_get_world_runtime_state", "vrcforge_build_test_world",
+    }
+    sdk = {"vrcforge_build_test_readiness", "vrcforge_get_build_test_status", "vrcforge_read_vrchat_sdk_builder_alerts"}
     common = {"vrcforge_get_gameobject", "vrcforge_add_component", "vrcforge_create_gameobject",
               "vrcforge_scene_save", "vrcforge_save_new_scene", "vrcforge_scan_materials",
+              "vrcforge_list_execution_targets", "vrcforge_physics_query", "vrcforge_set_gameobject_layer",
               "vrcforge_set_material_shader", "vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"}
     internal = {t.runtime_name for t in composition.RUNTIME_CATALOG.read_tools("execution").visible_tools}
     external = {t["name"] for t in gateway.build_external_mcp_tools("execution", ["*"])}
     for names in (internal, external):
         assert common <= names
         assert names & avatar == (avatar if "avatar" in modules else set())
+        assert names & world == (world if "world" in modules else set())
         assert names & sdk == (sdk if set(modules) & {"avatar", "world"} else set())
     requests = set(STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES)
     assert internal & requests == (requests if "avatar" in modules else set())

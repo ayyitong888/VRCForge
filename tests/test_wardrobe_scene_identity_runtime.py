@@ -10,7 +10,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATH = "Assets/VRCForge/Editor/WardrobeOutfitWriter.cs"
+SOURCE_PATH = "Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs"
 
 
 def _production_source():

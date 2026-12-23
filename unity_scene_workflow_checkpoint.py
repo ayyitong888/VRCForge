@@ -24,6 +24,7 @@ _CORE_TOOLS = {
     "vrcforge_unpack_prefab": "vrc_unpack_prefab",
     "vrcforge_create_gameobject": "vrc_create_gameobject",
     "vrcforge_set_gameobject_active": "vrc_set_gameobject_active",
+    "vrcforge_set_gameobject_layer": "vrc_set_gameobject_layer",
     "vrcforge_add_modular_avatar_component": "vrc_add_modular_avatar_component",
     "vrcforge_create_component_feature": "vrc_create_component_feature",
     "vrcforge_rename_gameobject": "vrc_rename_gameobject",
@@ -427,6 +428,11 @@ def _selector_error(
                 or request.get("preview") is not False):
             return "Component feature creation must select the exact bound host in one loaded scene."
         return ""
+    if checkpoint_target == "vrcforge_set_gameobject_layer":
+        layer = request.get("layer")
+        if scope in {"object", "component"} and exact_object and type(layer) is int and 0 <= layer <= 31 and request.get("preview") is False:
+            return ""
+        return "Layer requires the exact bound scene object and a layer index from 0 to 31."
     if checkpoint_target == "vrcforge_set_gameobject_active":
         if "items" in request:
             items = request.get("items")

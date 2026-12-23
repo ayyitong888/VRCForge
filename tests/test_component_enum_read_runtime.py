@@ -37,6 +37,7 @@ namespace UnityEngine {
  public struct Vector3 { public float x,y,z; }
  public struct Vector4 { public float x,y,z,w; }
  public struct Quaternion { public float x,y,z,w; }
+ public struct LayerMask { public int value; }
  public struct Color { public float r,g,b,a; }
  public enum WrapMode { Default, Loop }
  public enum WeightedMode { None, Both }

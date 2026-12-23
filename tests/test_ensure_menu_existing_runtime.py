@@ -16,7 +16,7 @@ def test_ensure_existing_name_never_plans_overflow(tmp_path):
     dotnet=shutil.which("dotnet")
     if not dotnet or not compilers or not refs: pytest.skip("Local .NET SDK/reference pack required")
     compiler=compilers[-1]; newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
-    source=(ROOT/"Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8").split("public static class EnsureExpressionMenuControlTool",1)[1].split("public static class ",1)[0]
+    source=(ROOT/"Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8").split("public static class EnsureExpressionMenuControlTool",1)[1].split("public static class ",1)[0]
     signatures=["private static bool MenuContainsControl","private static VRCExpressionsMenu FindMenuByPath(","private static VRCExpressionsMenu FindMenuByPathParts","private static List<string> PlanMenuAssetPaths","private static void PlanMenuRoom"]
     if "private static VRCExpressionsMenu.Control FindControlByName" in source:signatures.append("private static VRCExpressionsMenu.Control FindControlByName")
     signatures.append("private static void UpdateControl")

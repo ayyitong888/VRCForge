@@ -251,7 +251,7 @@ def test_csharp_core_removed_hardlink_and_reparse_blocks_while_preserving_migrat
     cleaned_files = [
         "SceneObjectCopyCore.cs",
         "ComponentFeatureWriteCore.cs",
-        "VrchatConstraintConversionTool.cs",
+        "Avatar/VrchatConstraintConversionTool.cs",
         "SceneAssetDuplicateTool.cs",
         "MaterialShaderTool.cs",
         "TextureImportSettingsTool.cs",

@@ -449,7 +449,7 @@ class VisionCaptureRequest(ConnectionRequest):
     avatar_path: str | None = Field(default=None, alias="avatarPath")
     angle: str | None = None
     framing: Literal["face", "avatar"] | None = None
-    capture_scope: Literal["face", "avatar"] | None = Field(default=None, alias="captureScope")
+    capture_scope: Literal["face", "avatar", "scene"] | None = Field(default=None, alias="captureScope")
     pitch: float | None = Field(default=None, ge=-180.0, le=180.0)
     yaw: float | None = Field(default=None, ge=-180.0, le=180.0)
     roll: float | None = Field(default=None, ge=-180.0, le=180.0)
@@ -469,11 +469,13 @@ class VisionCaptureRequest(ConnectionRequest):
     @model_validator(mode="after")
     def validate_camera_contract(self) -> "VisionCaptureRequest":
         camera_fields = (self.camera_position, self.target_position, self.up_vector)
+        if self.capture_scope == "scene" and self.camera_mode != "free":
+            raise ValueError("scene captureScope requires cameraMode=free")
         if self.camera_mode == "free":
             if self.angle or any(value is not None for value in (self.pitch, self.yaw, self.roll)):
                 raise ValueError("free cameraMode excludes named angles and framed pitch/yaw/roll")
-            if self.framing not in (None, "avatar") or self.capture_scope not in (None, "avatar"):
-                raise ValueError("free cameraMode requires avatar framing/captureScope")
+            if self.framing not in (None, "avatar") or self.capture_scope not in (None, "avatar", "scene"):
+                raise ValueError("free cameraMode excludes face framing/captureScope")
             if any(value is None for value in camera_fields):
                 raise ValueError("free cameraMode requires cameraPosition, targetPosition, and upVector")
             if self.projection is None:

@@ -120,7 +120,7 @@ def _tool_scope(tool, args):
     scope = {key: value for key, value in args.items() if key not in ignored}
     selectors = {key: value for key, value in scope.items() if key in {
         "packagePath", "package_path", "selectedUnityPackage", "selectedPrefab", "projectPath",
-        "avatarPath", "assetPath", "path", "objectPath", "resultRef", "jsonPointer", "jobId",
+        "avatarPath", "assetPath", "path", "objectPath", "resultRef", "jsonPointer", "jobId", "buildTool",
         "executionId", "previewId", "checkpointId", "project_path", "job_id",
     } and isinstance(value, str) and redact_credential_text(value) == value}
     if not selectors:

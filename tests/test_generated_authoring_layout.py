@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "Assets/VRCForge/Editor/GeneratedAssetPaths.cs"
-AUTHORING = ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
+AUTHORING = ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
 
 
 def _production_method(source: str, signature: str) -> str:

@@ -125,7 +125,7 @@ def _method_body(source: str, class_name: str, signature: str) -> str:
 
 
 def test_descriptor_persistence_saves_only_the_owning_scene():
-    source_path = Path("Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs")
+    source_path = Path("Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs")
     source = source_path.read_text(encoding="utf-8")
     writer = _method_body(source, "WriteAvatarDescriptorTool", "public static object HandleCommand(JObject @params)")
     component_source = Path("Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs").read_text(encoding="utf-8")

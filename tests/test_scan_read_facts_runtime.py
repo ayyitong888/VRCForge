@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture(scope="module")
 def scanner_probe(tmp_path_factory):
     folder = tmp_path_factory.mktemp("scan-read-facts")
-    controls = (ROOT / "Assets/VRCForge/Editor/AvatarControlScanner.cs").read_text(encoding="utf-8")
+    controls = (ROOT / "Assets/VRCForge/Editor/Avatar/AvatarControlScanner.cs").read_text(encoding="utf-8")
     assets = (ROOT / "Assets/VRCForge/Editor/AssetTools.cs").read_text(encoding="utf-8")
     source = r'''
 using System; using System.IO; using System.Linq; using System.Collections;

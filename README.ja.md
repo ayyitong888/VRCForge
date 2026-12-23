@@ -13,13 +13,13 @@
 
 </div>
 
-# VRCForge：VRChat アバター改変を支援する AI 工房
+# AI で Unity のシーンや VRChat のアバターとワールドを編集
 
-VRCForge は、Booth などでアバターや衣装を選ぶクリエイター向けの、Windows 用
-オープンソースのアバター編集ツール です。変更したい顔立ち、衣装、マテリアル、
-アニメーションを自然な言葉で伝えると、アバターを確認し、変更を提案して適用できます。
+VRCForge は、自然な言葉で Unity プロジェクトを確認、編集できるツールです。シーンの配置、ワールドの仕掛け作り、アバターの表情や衣装、マテリアル、アニメーションの調整に使えます。
 
-> Unity / VRChat Avatar プロジェクトを書き換える機能を使う前に、必ずバックアップしてください。
+**開発版 2.0.0** では、共通のプラグインを使います。通常の Unity プロジェクトでは VRChat SDK は不要です。導入済みの SDK に応じてアバター用、ワールド用の機能が使えます。App とプラグインは同じビルドのものを使ってください。以下の安定版は 1.12.2 です。
+
+> Unity プロジェクトを書き換える機能を使う前に、必ずバックアップしてください。
 
 [最新の安定版をダウンロード](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [更新内容（v1.12.2）](docs/RELEASE_NOTES_1.12.2.md)
 
@@ -39,11 +39,11 @@ VRCForge は、Booth などでアバターや衣装を選ぶクリエイター�
 ## はじめて使う
 
 1. **プロジェクトをバックアップし、App のインストーラーを実行します。** 画面の案内に従ってインストールしてください。
-2. **Unity プロジェクトを開き、プラグインを導入します。** Unity の `Assets > Import Package > Custom Package…` からダウンロードした `VRCForge.unitypackage` を開き、**Import All** をクリックします。VRChat Avatar SDK が不足している場合は案内に従って追加し、コンパイルが終わるまで待ちます。
-3. **VRCForge を開き、そのプロジェクトと Avatar を選びます。** Unity は開いたままにし、App で接続済みになっていることを確認します。一覧にない場合は「新規プロジェクト」から、`Assets` と `ProjectSettings` が入っているフォルダーを追加してください。
-4. **以下から AI の使い方を選びます。** 接続できたら、まず「このアバターを確認して。まだ変更しないで」と頼んでみてください。
+2. **Unity プロジェクトを開き、プラグインを導入します。** Unity の `Assets > Import Package > Custom Package…` からダウンロードした `VRCForge.unitypackage` を開き、**Import All** をクリックします。コンパイルが終わるまで待ちます。
+3. **VRCForge を開き、対象のプロジェクトを選びます。** アバターを編集する場合は対象のアバターも選択します。 Unity は開いたままにし、App で接続済みになっていることを確認します。一覧にない場合は「新規プロジェクト」から、`Assets` と `ProjectSettings` が入っているフォルダーを追加してください。
+4. **以下から AI の使い方を選びます。** 接続できたら、まず「現在のシーンのオブジェクトと利用できるツールを一覧にして。まだ変更しないで」と頼んでみてください。
 
-Avatar プロジェクトがまだない場合は、[Creator Companion（VCC）](https://vcc.docs.vrchat.com/guides/getting-started/) や ALCOM で作成できます。接続できないときは、Unity が開いているか、プラグインを導入したか、Console に赤いコンパイルエラーがないかを確認してください。
+VRChat プロジェクトがまだない場合は、[Creator Companion（VCC）](https://vcc.docs.vrchat.com/guides/getting-started/) や ALCOM で作成できます。接続できないときは、Unity が開いているか、プラグインを導入したか、Console に赤いコンパイルエラーがないかを確認してください。
 
 ## AI を選ぶ
 
@@ -59,7 +59,7 @@ Avatar プロジェクトがまだない場合は、[Creator Companion（VCC）]
 
 よく使う手順は **Skills** として保存でき、**.vsk スキルパッケージ** の読み込み・書き出しもできます。[スキルの使い方](USER_MANUAL.md#skill-packages-and-path-to-skill)
 
-動作環境は Windows x64、Unity 2022.3 LTS、VRChat SDK3 Avatar プロジェクトです。編集できる範囲はアバターの調整項目と導入済みプラグインによって異なります。頭部交換やパーツ移植には、メッシュ・ウェイト・UV の手作業が必要な場合があります。対応範囲と制限は [ユーザーマニュアル](USER_MANUAL.md) と [互換性一覧](docs/COMPATIBILITY_MATRIX.md) を参照してください。
+2.0.0 は Windows x64 を対象とし、通常の Unity プロジェクトでは 2022.3 と 6.0 に対応します。VRChat プロジェクトでは[公式指定の Unity バージョン](https://creators.vrchat.com/sdk/upgrade/current-unity-version/)を使用してください。編集できる範囲はアバターの調整項目と導入済みプラグインによって異なります。頭部交換やパーツ移植には、メッシュ・ウェイト・UV の手作業が必要な場合があります。対応範囲と制限は [ユーザーマニュアル](USER_MANUAL.md) と [互換性一覧](docs/COMPATIBILITY_MATRIX.md) を参照してください。
 
 ## ドキュメントと開発
 

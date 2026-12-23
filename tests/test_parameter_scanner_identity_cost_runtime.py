@@ -7,7 +7,7 @@ from test_constraint_conversion_scope_runtime import run
 ROOT=Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize('scenario',['identity','cost'])
 def test_parameter_scanner_identity_and_synced_cost(tmp_path,scenario):
-    path='Assets/VRCForge/Editor/AvatarParameterScanner.cs';ref=os.environ.get('VRCFORGE_PARAMETER_SCANNER_GIT_REF')
+    path='Assets/VRCForge/Editor/Avatar/AvatarParameterScanner.cs';ref=os.environ.get('VRCFORGE_PARAMETER_SCANNER_GIT_REF')
     s=subprocess.check_output(['git','show',f'{ref}:{path}'],cwd=ROOT,text=True,encoding='utf-8') if ref else (ROOT/path).read_text(encoding='utf-8-sig')
     markers=['private static Component ResolveAvatarDescriptor','private static List<ParameterItem> ReadParameters','private static object GetMemberValue','private static Type FindType','private static string GetTransformPath','private static string NormalizePath','private static bool IsSceneComponent','private static float ToFloat','private static bool ToBool']
     bodies='\n'.join(method(s,m) for m in markers)

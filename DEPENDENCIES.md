@@ -43,26 +43,24 @@ Git is optional at runtime. Git worktrees use git-backed checkpoints; non-git pr
 
 ## Unity / Unity 侧
 
-Import the `v1.4.0` release artifact `VRCForge.unitypackage` into a supported
-VRChat Avatar project. It installs the VRCForge-owned project-scoped MCP 2.0
-Core, lifecycle bootstrap, and the release's 64 Unity tools under
-`Assets/VRCForge`. This release does not require a separate MCP server/package,
-Unity manifest edit, Python/`uvx` command, MCP token copy, or manual Core
-configuration. The App and package use protocol revision `2026-07-28`.
+Import the `VRCForge.unitypackage` that matches your App build. Version 2.0.0
+includes a project-scoped MCP Core, Editor bootstrap, and an isolated JSON
+library under `Assets/VRCForge`. The Core needs no other MCP package, manual
+token setup, or project manifest edit. The protocol revision is `2026-07-28`.
 
 Remove the Unity integration from `VRCForge > Uninstall VRCForge...`. That
 explicit command stops the bundled Core, deletes only its versioned
 auto-connect preference, and removes the product-owned `Assets/VRCForge` root.
 
-将 `v1.4.0` 的 `VRCForge.unitypackage` 导入受支持的 VRChat Avatar 工程后，
-它会把 VRCForge 自有的项目级 MCP 2.0 Core、生命周期引导程序和该版本的 64 个 Unity
-工具安装到 `Assets/VRCForge`。此版本不需要额外 MCP 服务或包、Unity manifest 修改、
-Python/`uvx` 命令、MCP token 复制或手工配置 Core，并使用协议版本 `2026-07-28`。
+导入与 App 同一构建的 `VRCForge.unitypackage`。2.0.0 在 `Assets/VRCForge`
+内自带项目级 MCP Core、编辑器启动组件和独立的 JSON 库。通用功能无需安装 VRChat SDK，
+也无需另装 MCP 服务、手动复制令牌或修改工程依赖清单。
 
-| Package | How to install | Required | 用途 |
+| Package | How to install | Required for | 用途 |
 | --- | --- | --- | --- |
-| VRChat SDK - Avatars | Install through VRChat Creator Companion | Yes | Provides Avatar Descriptor, Expression Parameters, Expression Menu, VRChat avatar APIs, and the supported project baseline |
-| Unity Newtonsoft Json (`com.unity.nuget.newtonsoft-json`) | Installed as a dependency of the official VRChat SDK Base package | Baseline | JSON parsing inside Unity editor tools |
+| VRChat SDK - Avatars | VRChat Creator Companion | Avatar tools | Avatar Descriptor、表情、菜单和 Avatar 本地测试 |
+| VRChat SDK - Worlds | VRChat Creator Companion | World tools | Scene Descriptor、UdonSharp、ClientSim 和 World 本地测试 |
+| JSON for the VRCForge Editor | Bundled in the Unity package | Core | 编辑器内部 JSON 读写，与工程内的 Newtonsoft.Json 分离 |
 
 The `v1.4.0` release acceptance import was performed with network package
 resolution disabled and verified that `Packages/manifest.json` plus

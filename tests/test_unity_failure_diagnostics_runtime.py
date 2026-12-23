@@ -69,7 +69,7 @@ def test_post_mutation_and_scene_save_factories_keep_cause_and_recovery(tmp_path
     save = read("SaveNewSceneTool.cs")
     first_save = method(save, "private static object MutationFailure(")
     current_save = method(save[save.index("public static class SaveCurrentSceneTool"):], "private static object MutationFailure(")
-    bitpack = read("ParameterBitPackingTool.cs")
+    bitpack = read("Avatar/ParameterBitPackingTool.cs")
     before_preview = bitpack[:bitpack.index("private static object BuildPreviewPayload(")]
     bitpack_catch = method(before_preview[before_preview.rindex("catch (Exception exception)"):], "catch (Exception exception)")
     program = r'''

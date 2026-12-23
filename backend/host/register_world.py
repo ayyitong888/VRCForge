@@ -1,0 +1,41 @@
+"""World editing and local test registrations for the shared Agent and MCP catalogs."""
+from __future__ import annotations
+
+from functools import partial
+
+from backend.unity import build as unity_build, job_status as unity_job_status, observation as unity_observation, udon
+
+
+def register_world_reads(registry) -> None:
+    for name in udon.READS:
+        registry.register_tool(name, udon.description(name), "read/debug", partial(udon.read, name), write=False)
+    registry.register_tool(
+        "vrcforge_get_clientsim_state",
+        "When to use: inspect World ClientSim configuration, scene and local player readiness. When NOT to use: do not infer remote synchronization. Negative example: Play alone proves no player joined.",
+        "read/debug", lambda params: unity_observation.world_observation_sync(params, "vrc_get_clientsim_state"),
+        write=False,
+    )
+    registry.register_tool(
+        "vrcforge_get_world_runtime_state",
+        "When to use: inspect lights and named Udon fields on one exact object in a playing World scene. When NOT to use: do not edit or infer remote state. Negative example: local intensity cannot confirm another client's view.",
+        "read/debug", lambda params: unity_observation.world_observation_sync(params, "vrc_get_world_runtime_state"),
+        write=False,
+    )
+
+
+def register_world_writes(registry, register_write_handler) -> None:
+    for name in udon.WRITES:
+        register_write_handler(
+            name, udon.description(name), "high", partial(udon.execute, name),
+            request_preparer=partial(udon.prepare, name),
+            approved_execution_plan_builder=partial(udon.plan, name),
+        )
+    register_write_handler(
+        "vrcforge_build_test_world",
+        "When to use: with explicit user instruction and its quote, run local World Build & Test on a saved scene for 1–8 clients. Poll vrcforge_get_build_test_status with buildTool=vrc_build_test_world and the returned jobId. For desktop checks use vrcforge_agent_desktop_action only with separate VRChat authorization and verify new process candidates against the test windows. When NOT to use: never upload or publish. Negative example: do not treat a bundle as proof of successful joins.",
+        "medium",
+        unity_job_status.AsyncJobWriter(unity_build.build_test_world_sync,
+            registry.external_catalog.tool_by_name(unity_build.BUILD_TEST_STATUS_TOOL), unity_build.WORLD_BUILD),
+        requires_approved_execution_context=True,
+        approved_execution_plan_builder=unity_build.build_test_world_execution_plan,
+    )

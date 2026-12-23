@@ -39,7 +39,9 @@ namespace VRCForge.Editor
 
         public class GetGameObjectParameters
         {
-            [VRCForgeInput("Full hierarchy path (e.g. 'Avatar/Body') or unique name of the GameObject.", IsRequired = true)]
+            [VRCForgeInput("Exact scene path.", IsRequired = false)] public string scenePath { get; set; }
+            [VRCForgeInput("Exact GameObject ID.", IsRequired = false)] public string globalObjectId { get; set; }
+            [VRCForgeInput("Full hierarchy path or unique name of the GameObject.", IsRequired = false)]
             public string gameObjectPath { get; set; } = "";
         }
 
@@ -48,7 +50,7 @@ namespace VRCForge.Editor
             var p = (@params ?? new JObject()).ToObject<GetGameObjectParameters>() ?? new GetGameObjectParameters();
             try
             {
-                var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
+                var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId, allowComponentId: false);
                 var t = go.transform;
 
                 var children = new List<object>();
@@ -58,6 +60,7 @@ namespace VRCForge.Editor
                     children.Add(new
                     {
                         name = child.name,
+                        globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(child.gameObject).ToString(),
                         gameObjectPath = ComponentCrudCore.GetHierarchyPath(child),
                         activeSelf = child.gameObject.activeSelf
                     });
@@ -125,7 +128,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_create_gameobject",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "Create and save a new empty GameObject, optionally parented under another scene object (Undo-registered). Supports preview mode."
+        Summary = "when-to-use: create an empty GameObject or primitive in memory with explicit approval. when-NOT-to-use: do not instantiate assets. Negative example: copy a prefab."
     )]
     public static class CreateGameObjectTool
     {
@@ -133,6 +136,9 @@ namespace VRCForge.Editor
 
         public class CreateGameObjectParameters
         {
+            [VRCForgeInput("Cube, Sphere, Capsule, Cylinder, Plane or Quad. Omit for empty.", IsRequired = false)]
+            public string primitiveType { get; set; }
+
             [VRCForgeInput("Name for the new GameObject (default 'GameObject').", IsRequired = false)]
             public string name { get; set; } = "";
 
@@ -153,6 +159,10 @@ namespace VRCForge.Editor
             var createdPath = string.Empty;
             try
             {
+                var primitive = default(PrimitiveType);
+                if (p.primitiveType != null && (!Enum.TryParse(p.primitiveType, out primitive)
+                    || !Enum.IsDefined(typeof(PrimitiveType), primitive) || primitive.ToString() != p.primitiveType))
+                    return VRCForgeToolResult.Failed("Unknown primitiveType.");
                 var name = SceneObjectCopyCore.NormalizeObjectName(
                     string.IsNullOrWhiteSpace(p.name) ? "GameObject" : p.name.Trim(),
                     "name");
@@ -172,6 +182,7 @@ namespace VRCForge.Editor
                         action = "create_gameobject",
                         preview = true,
                         name,
+                        p.primitiveType,
                         parentPath = resolvedParentPath
                     };
                     return VRCForgeToolResult.Completed(
@@ -195,13 +206,14 @@ namespace VRCForge.Editor
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
                 Undo.SetCurrentGroupName("VRCForge: Create GameObject");
-                created = new GameObject(name);
+                created = p.primitiveType == null ? new GameObject(name) : GameObject.CreatePrimitive(primitive);
+                mutationStarted = true;
+                Undo.RegisterCreatedObjectUndo(created, $"Create {name}");
+                created.name = name;
                 if (created.scene != targetScene)
                 {
                     SceneManager.MoveGameObjectToScene(created, targetScene);
                 }
-                mutationStarted = true;
-                Undo.RegisterCreatedObjectUndo(created, $"Create {name}");
                 if (parent != null)
                 {
                     Undo.SetTransformParent(created.transform, parent.transform, $"Create {name} under parent");
@@ -224,6 +236,9 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("The created GameObject in-memory readback was not exact.");
                 }
                 var globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(readback);
+                var filter = readback.GetComponent<MeshFilter>();
+                var mesh = filter != null && filter.sharedMesh != null ? filter.sharedMesh.name : null;
+                var renderer = readback.GetComponent<Renderer>();
                 var journalEntryId = SceneMutationJournal.RecordCreatedGameObject(
                     ToolName,
                     "Create GameObject",
@@ -234,6 +249,12 @@ namespace VRCForge.Editor
                     action = "create_gameobject",
                     preview = false,
                     name = readback.name,
+                    p.primitiveType,
+                    mesh,
+                    renderer = renderer != null ? renderer.GetType().FullName : null,
+                    colliders = readback.GetComponents<Collider>().Select(c => new {
+                        type = c.GetType().FullName, globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(c).ToString()
+                    }).ToArray(),
                     gameObjectPath = createdPath,
                     parentPath = resolvedParentPath,
                     instanceId = readback.GetInstanceID(),
@@ -974,6 +995,84 @@ namespace VRCForge.Editor
                     cleanupRequired = !restored,
                     checkpointRecoveryRequired = !restored,
                     operationState = restored ? "restored" : "checkpoint_restore_required"
+                });
+            }
+        }
+    }
+
+    [VRCForgeCommand(toolId: "vrc_set_gameobject_layer", Access = VRCForgeCommandAccess.RequiresApproval,
+        Summary = "when-to-use: change one scene object layer with explicit user instruction and quote, retaining its checkpoint unless waived. when-NOT-to-use: do not edit global layers. Negative example: define a project layer.")]
+    public static class SetGameObjectLayerTool
+    {
+        public const string ToolName = "vrc_set_gameobject_layer";
+        public class Parameters
+        {
+            [VRCForgeInput("Exact object path.", IsRequired = false)] public string gameObjectPath { get; set; }
+            [VRCForgeInput("Exact scene asset path.", IsRequired = false)] public string scenePath { get; set; }
+            [VRCForgeInput("Exact GameObject ID.", IsRequired = false)] public string globalObjectId { get; set; }
+            [VRCForgeInput("Layer index from 0 to 31.", IsRequired = true)] public int layer { get; set; }
+            [VRCForgeInput("Describe only.", IsRequired = false)] public bool preview { get; set; }
+        }
+
+        public static object HandleCommand(JObject @params)
+        {
+            GameObject target = null;
+            int group = -1, before = -1;
+            const string label = "VRCForge: Set GameObject Layer";
+            try
+            {
+                if (@params?["layer"]?.Type != JTokenType.Integer) return VRCForgeToolResult.Failed("An integer layer is required.");
+                var p = @params.ToObject<Parameters>();
+                if (p.layer < 0 || p.layer > 31) return VRCForgeToolResult.Failed("Layer must be 0 to 31.");
+                target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
+                var path = ComponentCrudCore.GetHierarchyPath(target.transform);
+                var id = GlobalObjectId.GetGlobalObjectIdSlow(target).ToString();
+                before = target.layer;
+                if (p.preview) return VRCForgeToolResult.Completed("Layer preview.", new {
+                    preview = true, gameObjectPath = path, globalObjectId = id, oldLayer = before, newLayer = p.layer });
+                var blocked = SceneWritePreflight.CheckEditMode();
+                if (blocked != null) return blocked;
+                var scene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(target.scene, "target scene");
+                Undo.IncrementCurrentGroup();
+                group = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName(label);
+                Undo.RecordObject(target, label);
+                target.layer = p.layer;
+                if (PrefabUtility.IsPartOfPrefabInstance(target)) PrefabUtility.RecordPrefabInstancePropertyModifications(target);
+                EditorUtility.SetDirty(target);
+                Undo.FlushUndoRecordObjects();
+                EditorSceneManager.MarkSceneDirty(target.scene);
+                Undo.CollapseUndoOperations(group);
+                var live = ComponentCrudCore.ResolveLiveGameObject(target.GetInstanceID(), scene);
+                if (live != target || live.layer != p.layer) throw new InvalidOperationException("Layer readback failed.");
+                var journal = SceneMutationJournal.RecordGameObjectLayer(ToolName, label, target.scene, target, before, live.layer);
+                return VRCForgeToolResult.Completed("Layer read back in memory.", new {
+                    action = "set_gameobject_layer", preview = false, gameObjectPath = path, globalObjectId = id,
+                    oldLayer = before, newLayer = live.layer, layerName = LayerMask.LayerToName(live.layer),
+                    scenePath = scene.Path, sceneGuid = scene.Guid, sceneHandle = scene.Handle,
+                    sceneMutationJournalId = journal, coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
+                    sceneSaved = false, saved = false, sceneDirty = target.scene.isDirty, inMemoryReadback = true,
+                    readbackVerified = true, persistedReadback = false, verified = true, committed = true,
+                    commitState = "committed", persistenceState = "in_memory", readbackState = "verified",
+                    readback = new { persisted = false, inMemory = true, gameObjectPath = path, globalObjectId = id, layer = live.layer }
+                });
+            }
+            catch (Exception ex)
+            {
+                var restored = group < 0;
+                if (group >= 0)
+                {
+                    try
+                    {
+                        Undo.FlushUndoRecordObjects();
+                        Undo.RevertAllDownToGroup(group);
+                        restored = target != null && target.layer == before;
+                    }
+                    catch { restored = false; }
+                }
+                return VRCForgeToolResult.FailedWithException("Set layer failed: " + ex.Message, ex, new {
+                    mutationStarted = group >= 0, restored, cleanupVerified = restored, cleanupRequired = !restored,
+                    checkpointRecoveryRequired = !restored, operationState = restored ? "restored" : "checkpoint_restore_required"
                 });
             }
         }

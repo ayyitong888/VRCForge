@@ -1,0 +1,51 @@
+{
+  "name": "VRCForge.World.Editor",
+  "rootNamespace": "VRCForge",
+  "references": [
+    "VRCForge.Editor",
+    "VRC.SDKBase",
+    "VRC.SDK3",
+    "VRC.SDK3.Editor",
+    "VRC.Udon",
+    "VRC.Udon.Editor",
+    "UdonSharp.Editor",
+    "UdonSharp.Runtime",
+    "VRC.ClientSim",
+    "VRC.ClientSim.Editor",
+    "VRC.SDKBase.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "VRCForge.Editor.Json.dll",
+    "Microsoft.CodeAnalysis.dll",
+    "Microsoft.CodeAnalysis.CSharp.dll",
+    "VRCSDK3.dll",
+    "VRCSDKBase.dll",
+    "VRCSDKBase-Editor.dll",
+    "VRCCore-Editor.dll"
+  ],
+  "defineConstraints": [
+    "VRCFORGE_SDK_BASE",
+    "VRCFORGE_SDK_WORLDS"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.vrchat.base",
+      "expression": "0.0.0",
+      "define": "VRCFORGE_SDK_BASE"
+    },
+    {
+      "name": "com.vrchat.avatars",
+      "expression": "0.0.0",
+      "define": "VRCFORGE_SDK_AVATARS"
+    },
+    {
+      "name": "com.vrchat.worlds",
+      "expression": "0.0.0",
+      "define": "VRCFORGE_SDK_WORLDS"
+    }
+  ]
+}

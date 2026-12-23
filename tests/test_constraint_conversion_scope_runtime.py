@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PATH = "Assets/VRCForge/Editor/VrchatConstraintConversionTool.cs"
+PATH = "Assets/VRCForge/Editor/Avatar/VrchatConstraintConversionTool.cs"
 
 
 def source():

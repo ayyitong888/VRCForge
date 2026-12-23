@@ -14,13 +14,13 @@
 
 </div>
 
-# VRCForge: AI-assisted VRChat avatar editor and Unity MCP tools
+# AI-assisted editing for Unity scenes, VRChat avatars and worlds
 
-VRCForge is an open-source tool for VRChat avatar creators. Describe the face,
-clothing, material, or animation change you want in natural language, and the
-assistant can inspect your project, suggest a change, and apply it.
+VRCForge lets you inspect and edit Unity projects in natural language. Build scenes, script world interactions, or adjust an avatar’s face, clothing, materials and animations.
 
-> Back up your Unity / VRChat Avatar project before using any asset-writing feature.
+**[v2.0.0](docs/RELEASE_NOTES_2.0.0.md) has not been formally released.** One plugin provides general Unity tools without a VRChat SDK. Install the relevant SDK to enable avatar or world tools. Use the App and plugin from the same build. The stable downloads below are for 1.12.2.
+
+> Back up your Unity project before using any asset-writing feature.
 
 [Download stable v1.12.2](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [Stable release notes](docs/RELEASE_NOTES_1.12.2.md)
 
@@ -40,11 +40,11 @@ Update both the App and the Unity plugin when upgrading.
 ## First run
 
 1. **Back up your project and run the App installer.** Follow the installation prompts.
-2. **Open your Unity project and import the plugin.** In Unity, choose `Assets > Import Package > Custom Package…`, open the downloaded `VRCForge.unitypackage`, and click **Import All**. If prompted to install the VRChat Avatar SDK, follow the instructions. Wait for Unity to finish compiling.
-3. **Open VRCForge and select that project and Avatar.** Keep Unity open and check that the App shows it as connected. If the project is missing, use **New Project** to add its folder—the one containing `Assets` and `ProjectSettings`.
-4. **Set up one AI option below.** Start with: “Inspect this avatar without changing anything.”
+2. **Open your Unity project and import the plugin.** In Unity, choose `Assets > Import Package > Custom Package…`, open the downloaded `VRCForge.unitypackage`, and click **Import All**. Wait for Unity to finish compiling.
+3. **Open VRCForge and select the project.** Select an avatar for avatar editing. Keep Unity open and check that the App shows it as connected. If the project is missing, use **New Project** to add its folder—the one containing `Assets` and `ProjectSettings`.
+4. **Set up one AI option below.** Try “List the objects in this scene and the available tools without changing anything.”
 
-Need an Avatar project? Create one with [Creator Companion (VCC)](https://vcc.docs.vrchat.com/guides/getting-started/) or ALCOM. If the connection fails, check that Unity is open, the plugin is imported, and the Console has no red compilation errors.
+Need a VRChat project? Create one with [Creator Companion (VCC)](https://vcc.docs.vrchat.com/guides/getting-started/) or ALCOM. If the connection fails, check that Unity is open, the plugin is imported, and the Console has no red compilation errors.
 
 ## Choose your AI
 
@@ -60,7 +60,7 @@ Review the target and plan before editing, then inspect the appearance and resul
 
 Save common workflows as **Skills**, or import and export **.vsk Skill packs**. [Skill guide](USER_MANUAL.md#skill-packages-and-path-to-skill)
 
-The supported environment is Windows x64, Unity 2022.3 LTS and a VRChat SDK3 Avatar project. Available edits depend on your avatar's controls and installed plugins. Head swaps and part transplants may still need manual mesh, weight or UV work. See the [User Manual](USER_MANUAL.md) and [compatibility matrix](docs/COMPATIBILITY_MATRIX.md) for support and limitations.
+Version 2.0.0 targets Windows x64 with Unity 2022.3 and 6.0 for general projects. For VRChat projects, use the [officially supported editor](https://creators.vrchat.com/sdk/upgrade/current-unity-version/). Available edits depend on your avatar's controls and installed plugins. Head swaps and part transplants may still need manual mesh, weight or UV work. See the [User Manual](USER_MANUAL.md) and [compatibility matrix](docs/COMPATIBILITY_MATRIX.md) for support and limitations.
 
 ## Documentation
 

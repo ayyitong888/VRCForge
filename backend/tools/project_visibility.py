@@ -1,5 +1,5 @@
 """Project the registered operations against one bound Core inventory."""
-from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES
+from unity_mcp_tool_contract import AVATAR_TOOL_NAMES, EXPECTED_TOOL_NAMES, WORLD_TOOL_NAMES
 from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 from optimization_service import STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES
 
@@ -37,12 +37,18 @@ def project_visibility(status):
         # Project-level readiness and job status are shared by both SDKs.
         if action in {"build_test_readiness", "get_build_test_status"}:
             return avatar or world
-        if not world and action.startswith(("world_", "udon_")):
-            return False
+        if action == "read_vrchat_sdk_builder_alerts":
+            return ((world and "vrc_world_build_readiness" in commands)
+                    or (avatar and "vrc_read_vrchat_sdk_builder_alerts" in commands))
+        command = "vrc_" + _COMMANDS.get(action, action)
+        # A single interaction block contains both UdonSharp and Avatar integrations.
+        if command in WORLD_TOOL_NAMES:
+            return world and command in commands
+        if command in AVATAR_TOOL_NAMES:
+            return avatar and command in commands
         if not avatar and (name in _AVATAR_WORKFLOWS or
                            {"avatar", "avatars", "outfit", "wardrobe"}.intersection(action.split("_"))):
             return False
-        command = "vrc_" + _COMMANDS.get(action, action)
         if command in EXPECTED_TOOL_NAMES or command in commands:
             return command in commands
         return avatar or name not in _MIXED_HIERARCHY

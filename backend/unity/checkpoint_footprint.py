@@ -16,7 +16,7 @@ from backend.unity import (
     import_jobs as unity_import_jobs,
     scene as unity_scene,
 )
-from backend.unity.write_contract import REQUIRED_VRCFORGE_UNITY_TOOLS
+from backend.unity.write_contract import VRCFORGE_UNITY_TOOL_REGISTRY
 from backend.workspace.connection import build_agent_connection_request
 from constraint_source_write import TOOL_NAME as CONSTRAINT_SOURCE_TOOL
 from dashboard_api_models import ConnectionRequest
@@ -115,6 +115,10 @@ def prepare_authoritative_unity_checkpoint_sync(
     arguments = dict(arguments)
     checkpoint_target = arguments.pop("_checkpointTargetTool", "")
     approval_preview = arguments.pop("_checkpointApprovalPreview", None)
+    from backend.unity import udon
+
+    if checkpoint_target in udon.WRITES:
+        return udon.checkpoint(project_root, arguments)
     if checkpoint_target == "vrcforge_save_asset":
         nested = arguments.get("arguments")
         if not isinstance(nested, dict):
@@ -241,7 +245,7 @@ def prepare_authoritative_unity_checkpoint_sync(
         )
     if checkpoint_target in {"vrcforge_setup_outfit", "vrcforge_instantiate_prefab",
                              "vrcforge_unpack_prefab", "vrcforge_create_gameobject",
-                             "vrcforge_set_gameobject_active", "vrcforge_add_modular_avatar_component",
+                             "vrcforge_set_gameobject_active", "vrcforge_set_gameobject_layer", "vrcforge_add_modular_avatar_component",
                              "vrcforge_create_component_feature", "vrcforge_rename_gameobject",
                              "vrcforge_reparent_gameobject", "vrcforge_delete_gameobject",
                              "vrcforge_duplicate_scene_object"}:
@@ -763,7 +767,7 @@ def prepare_authoritative_unity_checkpoint_sync(
             calls = builder(arguments) if builder is not None else []
             if (not calls or not isinstance(calls, (list, tuple))
                     or any(not isinstance(call, (list, tuple)) or len(call) != 2
-                           or call[0] not in REQUIRED_VRCFORGE_UNITY_TOOLS or not isinstance(call[1], dict)
+                           or call[0] not in VRCFORGE_UNITY_TOOL_REGISTRY or not isinstance(call[1], dict)
                            for call in calls)):
                 raise ValueError("The registered write has no valid approved Core execution plan for checkpoint preparation.")
         except (AgentGatewayError, RuntimeError, TypeError, ValueError) as exc:

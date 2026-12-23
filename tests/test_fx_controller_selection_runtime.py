@@ -11,11 +11,11 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-AUTHORING = "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
-PRIMITIVE = "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs"
-WARDROBE_MANAGER = "Assets/VRCForge/Editor/WardrobeManagerWriter.cs"
-WARDROBE_PART = "Assets/VRCForge/Editor/WardrobeOutfitPartWriter.cs"
-WARDROBE_OUTFIT = "Assets/VRCForge/Editor/WardrobeOutfitWriter.cs"
+AUTHORING = "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
+PRIMITIVE = "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs"
+WARDROBE_MANAGER = "Assets/VRCForge/Editor/Avatar/WardrobeManagerWriter.cs"
+WARDROBE_PART = "Assets/VRCForge/Editor/Avatar/WardrobeOutfitPartWriter.cs"
+WARDROBE_OUTFIT = "Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs"
 
 
 def _source(relative: str) -> str:

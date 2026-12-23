@@ -1,6 +1,18 @@
 {
   "components": [
     {
+      "name": "Json.NET (Unity Newtonsoft JSON 3.2.1, editor-only private assembly)",
+      "path": "Assets/VRCForge/Editor",
+      "requiredDistributionNotes": "VRCForge.Editor.Json.dll.LICENSE.txt",
+      "license": "MIT",
+      "requiredLicenseFiles": [
+        {
+          "file": "VRCForge.Editor.Json.dll.LICENSE.txt",
+          "requiredText": ["Copyright (c) 2007 James Newton-King", "Permission is hereby granted"]
+        }
+      ]
+    },
+    {
       "name": "uv Windows runtime",
       "path": "third_party/uv-runtime",
       "license": "MIT OR Apache-2.0",

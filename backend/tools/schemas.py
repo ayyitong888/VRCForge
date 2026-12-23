@@ -60,6 +60,8 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
         "userRequestedIrreversible?:boolean",
         "userRequestBasis?:string",
     ),
+    "vrcforge_inspect_udonsharp": ("projectPath?:string", "scriptPath?:string", "behaviourId?:string"),
+    "vrcforge_get_udonsharp_diagnostics": ("projectPath?:string", "scriptPath:string", "operationId?:string"),
     "vrcforge_get_compile_errors": ("projectPath?:string", "maxErrors?:integer"),
     "vrcforge_list_avatars": ("projectPath?:string",),
     "vrcforge_scan_materials": ("projectPath?:string", "avatarPath?:string"),
@@ -78,6 +80,7 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
         "projectPath?:string",
         "name:string",
         "parentPath?:string",
+        "primitiveType?:string",
         "targetAvatar?:string",
         "preview?:boolean",
     ),
@@ -240,6 +243,8 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
     schema = _contract_shallow_schema(planner_tool_input_contract(name))
     if schema and (write_properties := GENERAL_AGENT_WRITE_INPUT_PROPERTIES.get(name.removeprefix("vrcforge_"))):
         schema["properties"].update(write_properties)
+    if name == "vrcforge_create_gameobject":
+        schema["properties"]["primitiveType"]["enum"] = ["Cube", "Sphere", "Capsule", "Cylinder", "Plane", "Quad"]
     if name == "vrcforge_read_conversation":
         schema["properties"]["mode"].update(
             enum=["messages", "overview"],

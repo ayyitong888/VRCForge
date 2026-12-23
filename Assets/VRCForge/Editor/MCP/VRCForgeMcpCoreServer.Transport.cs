@@ -294,6 +294,7 @@ namespace VRCForge.Editor
                         mainThreadId = Thread.CurrentThread.ManagedThreadId;
                     }
                     UnityAsyncJobRegistry.RestoreMcpWriteReceipts(GetProjectRoot());
+                    editorVersion = Application.unityVersion;
                     tools = SnapshotTools();
                     token = CreateToken();
                     descriptorPath = GetDescriptorPath();
@@ -1026,11 +1027,17 @@ namespace VRCForge.Editor
             };
         }
 
+        private static string editorVersion;
+
         private static JObject CoreInfoResult()
         {
             return new JObject
             {
                 ["schema"] = "vrcforge.core_info.v1",
+                ["unityVersion"] = editorVersion,
+                ["registrationIssues"] = new JArray(VRCForgeMcpToolContract.Issues),
+                ["enabledModules"] = new JArray(VRCForgeMcpToolContract.EnabledModules),
+                ["toolNames"] = new JArray(tools.Select(tool => tool.Name)),
                 ["coreIdentity"] = VRCForgeMcpToolContract.CoreIdentity,
                 ["coreVersion"] = VRCForgeMcpToolContract.ProductVersion,
                 ["versionSource"] = "compiled_constant",

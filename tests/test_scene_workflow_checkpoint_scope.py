@@ -82,6 +82,19 @@ def _run(root, tool, arguments, *, fresh=None, plan=_plan, prepared=None):
     return result, observed
 
 
+def test_layer_checkpoint_requires_the_exact_non_avatar_object(scene_case):
+    target = _target(scene_case, "object")
+    target.pop("avatar")
+    target["namespace"] = target["namespace"].replace("/avatars/avatar-id", "") + "/objects/object-id"
+    target["object"]["exactHierarchyPath"] = "Room/Floor"
+    args = {"executionTarget": target, "globalObjectId": "object-id", "scenePath": "Assets/Main.unity", "layer": 0}
+    result, _ = _run(scene_case, "vrcforge_set_gameobject_layer", args)
+    assert result["ok"] and result["archiveAssetPaths"] == ["Assets/Main.unity"]
+    for bad in ({"layer": 32}, {"layer": True}, {"globalObjectId": "other"}, {"scenePath": "Assets/Other.unity"}):
+        result, calls = _run(scene_case, "vrcforge_set_gameobject_layer", {**args, **bad})
+        assert not result["ok"] and not calls
+
+
 def test_reparent_checkpoint_accepts_bound_source_and_parent_ids_only_in_same_scene(scene_case):
     arguments = {"executionTarget": _target(scene_case, "object"), "globalObjectId": "object-id",
                  "scenePath": "Assets/Main.unity", "newParentGlobalObjectId": "exact-parent",

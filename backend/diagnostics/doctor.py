@@ -68,7 +68,7 @@ def _doctor_fix_command_for_id(check_id: str) -> str:
         "unity.mcp.bridge": "Use Repair bridge to start the local MCP server and reconnect Unity, then Retry.",
         "unity.mcp.instance": "Use Repair bridge to wait for or relaunch the selected Unity project, then Retry.",
         "unity.tools": "Wait for Unity compile, then repair/reinstall the VRCForge plugin if tools remain missing.",
-        "package.vrchat_sdk": "Install the VRChat Avatar SDK through VCC, ALCOM, or vrc-get.",
+        "package.vrchat_sdk": "Only Avatar workflows need the VRChat Avatar SDK.",
         "package.modular_avatar": "Install Modular Avatar if this avatar or outfit workflow requires it.",
         "package.vrcfury": "Install VRCFury only if this avatar uses VRCFury components.",
         "package.manager": "Install vrc-get or use VCC/ALCOM UI for package changes.",

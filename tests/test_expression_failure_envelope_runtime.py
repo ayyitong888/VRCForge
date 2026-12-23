@@ -16,7 +16,7 @@ def test_ensure_parameter_actual_failure_envelope(tmp_path):
     dotnet=shutil.which("dotnet")
     if not dotnet or not compilers or not refs: pytest.skip("Local .NET SDK/reference pack required")
     compiler=compilers[-1]; newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
-    source=(ROOT/"Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8").split("public static class EnsureExpressionParameterTool",1)[1].split("public static class ",1)[0]
+    source=(ROOT/"Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8").split("public static class EnsureExpressionParameterTool",1)[1].split("public static class ",1)[0]
     actual_catch=method(source,"catch (Exception ex)")
     stubs=r'''
 class Receipt {public string Status="not_attempted";public string Error="";public bool RolledBack;}

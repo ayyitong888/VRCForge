@@ -1,11 +1,11 @@
 from pathlib import Path
 
 
-SOURCE_PATH = Path("Assets/VRCForge/Editor/AaoMergePhysBoneTool.cs")
+SOURCE_PATH = Path("Assets/VRCForge/Editor/Avatar/AaoMergePhysBoneTool.cs")
 
 
 def source() -> str:
-    return SOURCE_PATH.read_text(encoding="utf-8")
+    return SOURCE_PATH.read_text(encoding="utf-8") + (SOURCE_PATH.parent.parent / SOURCE_PATH.name).read_text(encoding="utf-8")
 
 
 def test_aao_merge_physbone_is_a_fixed_public_api_primitive() -> None:

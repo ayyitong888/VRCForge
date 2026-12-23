@@ -1,6 +1,8 @@
 """Canonical read and preview schemas used by every Agent tool projection."""
 from __future__ import annotations
 
+from backend.unity.world_runtime_schemas import WORLD_RUNTIME_READ_SCHEMAS
+
 from typing import Any
 
 from agent_investigation_context import ATTEMPT_FIELDS, CANDIDATE_FIELDS, INVESTIGATION_LIST_FIELDS, INVESTIGATION_TEXT_FIELDS, USE_OUTCOME_FIELDS
@@ -8,6 +10,7 @@ from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONEN
 
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
 from backend.external.catalog import CONTEXT_PROPERTY
+from backend.unity.scene_schemas import SCENE_READ_SCHEMAS
 from backend.tasks.todo_progress_schema import COMPLETION_CHECKS, SCOPE_CHANGES
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA
 from pdf_document_reader import PDF_READ_PROPERTIES
@@ -94,6 +97,15 @@ _BLENDSHAPE_DRIVER_INPUT_SCHEMA = {
 }
 
 UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "vrcforge_inspect_udonsharp": {
+        "type": "object", "additionalProperties": False,
+        "properties": {key: {"type": "string"} for key in ("projectPath", "scriptPath", "behaviourId")},
+        "oneOf": [{"required": ["scriptPath"]}, {"required": ["behaviourId"]}],
+    },
+    "vrcforge_get_udonsharp_diagnostics": {
+        "type": "object", "additionalProperties": False, "required": ["scriptPath"],
+        "properties": {key: {"type": "string"} for key in ("projectPath", "scriptPath", "operationId")},
+    },
     "vrcforge_scan_blendshape_drivers": {**_BLENDSHAPE_DRIVER_INPUT_SCHEMA, "properties": {
         **_BLENDSHAPE_DRIVER_INPUT_SCHEMA["properties"],
         "clipPaths": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Exact AnimationClip asset paths for FX curves only."},
@@ -428,11 +440,14 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+", "description": "Exact create-new asset path. Missing classified parent folders are listed in preview and created within the approved copy."}, "preview": {"type": "boolean", "const": True}, "overwrite": {"type": "boolean", "const": False},
         },
     },
+    **WORLD_RUNTIME_READ_SCHEMAS,
     "vrcforge_build_test_readiness": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "avatarPath"],
+        "required": ["projectPath"],
+        "oneOf": [{"required": ["avatarPath"]}, {"required": ["scenePath"]}],
         "properties": {
+            "scenePath": {"type": "string", "minLength": 1, "description": "Exact saved active World scene asset path."},
             "projectPath": _PROJECT_PATH_PROPERTY,
             "avatarPath": _AVATAR_PATH_PROPERTY,
             "includeQuest": {"type": "boolean", "default": True},
@@ -450,36 +465,12 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                             "description": "Choose the Unity view whose capture readiness should be checked. auto allows view selection."},
         },
     },
-    "vrcforge_get_gameobject": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["projectPath", "gameObjectPath"],
-        "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": {"type": "string", "pattern": r"[^/\\\s]", "description": "Exact hierarchy path or unique scene GameObject name."},
-        },
-    },
+    **SCENE_READ_SCHEMAS,
     "vrcforge_get_scene_view_display": {
         "type": "object",
         "additionalProperties": False,
         "required": ["projectPath"],
         "properties": {"projectPath": {"type": "string"}},
-    },
-    "vrcforge_list_execution_targets": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["projectPath"],
-        "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY,
-            "scope": {"type": "string", "enum": ["project", "scene", "avatar", "object", "component"], "default": "avatar",
-                      "description": "Exact kind of execution target to list."},
-            "avatarGlobalObjectId": {"type": "string"},
-            "objectGlobalObjectId": {"type": "string"},
-            "componentGlobalObjectId": {"type": "string"},
-            "componentType": {"type": "string"},
-            "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Zero-based page offset for Avatar-scoped component discovery."},
-            "maxItems": {"type": "integer", "minimum": 1, "maximum": 128, "default": 50, "description": "Maximum exact component targets returned in one page."},
-        },
     },
     "vrcforge_get_property": {
         "type": "object",
@@ -694,7 +685,9 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "jobId"],
         "properties": {
             "projectPath": {"type": "string", "description": "Exact Unity project root that owns the existing Build & Test job."},
-            "jobId": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$", "description": "Exact jobId returned by vrcforge_build_test_avatar."},
+            "jobId": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$", "description": "Exact jobId returned by the local build."},
+            "buildTool": {"type": "string", "enum": ["vrc_build_test_avatar", "vrc_build_test_world"],
+                          "description": "Original Core build tool. Required for World jobs. Defaults to Avatar."},
         },
     },
     "vrcforge_gesture_manager_status": {
@@ -711,8 +704,10 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_read_vrchat_sdk_builder_alerts": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "avatarPath"],
+        "required": ["projectPath"],
+        "oneOf": [{"required": ["avatarPath"]}, {"required": ["scenePath"]}],
         "properties": {
+            "scenePath": {"type": "string", "minLength": 1, "description": "Exact saved active World scene asset path."},
             "projectPath": {
                 "type": "string",
                 "description": "Exact Unity project root whose already-open SDK Builder cache will be inspected.",

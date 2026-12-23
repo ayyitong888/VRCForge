@@ -1,0 +1,34 @@
+using UdonSharp;
+using UnityEngine;
+using VRC.SDKBase;
+using VRC.Udon.Common.Interfaces;
+
+[UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
+public class RoomLight : UdonSharpBehaviour
+{
+    public Light lamp;
+    public AudioSource click;
+    public float[] levels;
+    [UdonSynced] private int level;
+
+    private void Start() { ApplyLevel(); }
+
+    public override void Interact()
+    {
+        if (!Networking.IsOwner(gameObject)) Networking.SetOwner(Networking.LocalPlayer, gameObject);
+        if (!Networking.IsOwner(gameObject)) return;
+        level = (level + 1) % 3;
+        ApplyLevel();
+        RequestSerialization();
+        SendCustomNetworkEvent(NetworkEventTarget.All, nameof(PlayClick));
+    }
+
+    public void PlayClick() { if (click != null) click.Play(); }
+    public override void OnDeserialization() { ApplyLevel(); }
+    public override void OnOwnershipTransferred(VRCPlayerApi player) { ApplyLevel(); }
+
+    private void ApplyLevel()
+    {
+        if (lamp != null && levels != null && levels.Length == 3) lamp.intensity = levels[level];
+    }
+}

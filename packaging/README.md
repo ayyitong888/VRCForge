@@ -35,13 +35,11 @@ even if the same commit is pushed later. Rebuild strictly after pushing.
 
 The release builds `VRCForge.unitypackage` directly from the staged
 `Assets/VRCForge` tree. The package contains the VRCForge-owned project-scoped
-MCP Core, the fixed 97-tool public registry, Editor lifecycle bootstrap, and the
-generated desktop/backend trust binding. Users import this one package; no
-separate MCP server, Unity package dependency, manifest edit, Python command,
-or token copy is required. In a project without the VRChat Avatar SDK, an
-independent setup assembly remains compilable and displays the missing
-dependencies. Installing the Avatar SDK and its dependencies enables the Core
-assembly automatically; VRCForge does not install the SDK itself.
+MCP Core, Editor bootstrap, an isolated JSON library, optional Avatar and
+World assemblies, and the generated desktop/backend trust binding. Plain Unity
+projects require no VRChat SDK or separate JSON install. SDK packages belong
+to the project and enable the corresponding tool sets. VRCForge does not
+install them or modify the project manifest.
 
 The App and Unity package use only protocol `2026-07-28` with newline JSON-RPC
 transport. Release acceptance must reject old protocol strings, legacy
@@ -69,7 +67,9 @@ installation. uv is licensed `MIT OR Apache-2.0`; preserve:
 
 ## Commands
 
-The current source and package version is [`1.12.2`](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2). This release includes an updated Unity Core with tool contract 206. The release manifest binds the desktop, backend and paired Core package to the release source commit. The Avatar
+The current source / target package is `2.0.0` with Unity Core tool contract 207.
+`1.12.2` remains the latest published stable package with tool contract 206.
+The release manifest binds the desktop, backend and paired Core package to the release source commit. The Avatar
 Encryption / Anti-Rip addon remains a connector preview and is not bundled with
 the `v1.9.1` package. The public repo must not contain encryption
 implementation files; it may only expose connector/request interfaces for a
@@ -82,7 +82,7 @@ Do not describe implementation details in release notes; say only that the
 release includes Avatar Encryption / Anti-Rip connector request interfaces
 with approval, checkpoint, rollback, and proof gates.
 
-Build the local package with `-Version 1.12.2`. Use the offline installer for local testing. The release includes the [portable ZIP](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Windows_x64_1.12.2.zip) and a matching `.tar.zst` payload for the web installer.
+Build the local package with `-Version 2.0.0`. Use the offline installer and the Unity package from that build for local testing. The planned ZIP path is `releases/download/v2.0.0/VRCForge_Windows_x64_2.0.0.zip`. The web installer needs a matching published `.tar.zst` payload.
 
 Historical formal release command example:
 
@@ -173,9 +173,10 @@ successful production-identity 1.6.0-to-1.6.2 upgrade, health check, uninstall, 
 user-data preservation, and its current-installer SHA-256 must exactly match the
 strict release manifest.
 
-Manual Unity package fallback smoke should import `VRCForge.unitypackage` into a
-fresh supported VCC VRChat Avatar project on Unity 2022.3 and verify zero compiler errors, protocol
-`2026-07-28`, all 82 VRCForge tools, automatic App connection to that exact
+Import the same `VRCForge.unitypackage` into fresh plain Unity 2022.3 and 6.0
+projects, plus separate Avatar and World projects on the VRChat-supported
+Editor. Verify compilation, protocol `2026-07-28`, the required commands for
+each enabled module, automatic App connection to that exact
 project, a UTF-8 read, an approved checkpointed write/readback/restore, and
 automatic reconnect after Unity domain reload and App restart. Folder entries
 in the `.unitypackage` must contain only folder metadata and no empty `asset`

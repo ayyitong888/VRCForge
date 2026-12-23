@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 @pytest.mark.parametrize('scenario',['exact_ambiguous','empty_ambiguous','name_ambiguous','unique_name','unique_empty','unique_path'])
 def test_thry_requires_unique_avatar_identity(tmp_path,scenario):
-    src=(ROOT/'Assets/VRCForge/Editor/AvatarPerformanceTool.cs').read_text(encoding='utf-8').split('public static class ThryAvatarPerformanceTool',1)[1]
+    src=(ROOT/'Assets/VRCForge/Editor/Avatar/AvatarPerformanceTool.cs').read_text(encoding='utf-8').split('public static class ThryAvatarPerformanceTool',1)[1]
     body=method(src,'private static GameObject ResolveAvatarObject')
     code='''using System;using System.Linq;using System.Collections.Generic;
 class Scene{public bool IsValid()=>true;public bool isLoaded=true;}class Transform{public string path="Root/Avatar";}

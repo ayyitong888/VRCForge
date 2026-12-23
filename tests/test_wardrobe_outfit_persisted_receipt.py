@@ -2,7 +2,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-WRITER_PATH = ROOT / "Assets/VRCForge/Editor/WardrobeOutfitWriter.cs"
+WRITER_PATH = ROOT / "Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs"
 
 
 def test_add_outfit_only_returns_verified_persisted_receipt_after_full_readback():

@@ -12,14 +12,14 @@ from stage1_atomic_writes import SCENE_SAVE_TOOL, SCENE_TRANSITION_TOOL, TEXTURE
 from model_import_settings import TOOL_NAME as MODEL_IMPORT_SETTINGS_TOOL
 from project_asset_copy import TOOL_NAME as PROJECT_ASSET_COPY_TOOL
 from scene_asset_duplicate import TOOL_NAME as SCENE_ASSET_DUPLICATE_TOOL
-from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES
+from unity_mcp_tool_contract import CORE_TOOL_NAMES, EXPECTED_TOOL_NAMES
+from backend.unity.udon_contract import WRITES as UDON_WRITES
 
 
 VRCFORGE_UNITY_TOOL_REGISTRY = tuple(sorted(EXPECTED_TOOL_NAMES))
-# The Core registry is the installation acceptance fact: all registered
-# VRCForge tools must be discoverable from the project-scoped descriptor.
-REQUIRED_VRCFORGE_UNITY_TOOLS = VRCFORGE_UNITY_TOOL_REGISTRY
-VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS = frozenset(
+# The status service adds the required commands for each enabled SDK module.
+REQUIRED_VRCFORGE_UNITY_TOOLS = tuple(sorted(CORE_TOOL_NAMES))
+VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS = frozenset(UDON_WRITES) | frozenset(
     {
         "vrcforge_apply_blendshapes",
         "vrcforge_run_face_tuning",
@@ -29,6 +29,7 @@ VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS = frozenset(
         "vrcforge_apply_clothing_fx",
         "vrcforge_apply_parameter_optimization",
         "vrcforge_build_and_upload_avatar",
+        "vrcforge_build_test_world",
         "vrcforge_build_test_avatar",
         "vrcforge_rollback_parameters",
         "vrcforge_setup_outfit",
@@ -64,6 +65,7 @@ VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS = frozenset(
         "vrcforge_reparent_gameobject",
         "vrcforge_delete_gameobject",
         "vrcforge_set_gameobject_active",
+        "vrcforge_set_gameobject_layer",
         "vrcforge_instantiate_prefab",
         "vrcforge_duplicate_scene_object",
         "vrcforge_duplicate_project_asset",
@@ -106,6 +108,7 @@ VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST = frozenset(
         "vrc_apply_clothing_fx",
         "vrc_apply_parameter_optimization",
         "vrc_build_and_upload_avatar",
+        "vrc_build_test_world",
         "vrc_build_test_avatar",
         "vrc_rollback_avatar_parameters",
         "vrc_set_material_shader",
@@ -152,6 +155,7 @@ VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST = frozenset(
         "vrc_reparent_gameobject",
         "vrc_delete_gameobject",
         "vrc_set_gameobject_active",
+        "vrc_set_gameobject_layer",
         "vrc_instantiate_prefab",
         "vrc_save_current_scene",
         "vrc_save_new_scene",

@@ -130,7 +130,7 @@ def _scene_view_capture_call(
         "height": request.height,
         "restoreView": True,
         "avatarPath": request.avatar_path or "",
-        "captureScope": "avatar" if getattr(request, "camera_mode", "framed") == "free" else capture_scope,
+        "captureScope": capture_scope,
         "requirePlayMode": request.require_play_mode,
         "captureMode": request.capture_mode,
         "cameraMode": getattr(request, "camera_mode", "framed"),

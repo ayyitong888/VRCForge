@@ -7,6 +7,7 @@ from backend.application import approvals as approvals_application
 from backend.application import supervised_writes
 from backend.common import values as backend_values
 from backend.common.values import normalize_bool
+from backend.host.register_world import register_world_writes
 from backend.sessions import repair as session_repair
 from backend.unity import (
     animation as unity_animation,
@@ -481,6 +482,7 @@ def register_writes(
         request_preparer=lambda params, preview: prepare_unity_editor_dialog_action(params, preview, source_approval_lookup=approvals.get_native_dialog_source_approval),
         pre_write_checkpoint_required=False,
     )
+    register_world_writes(registry, register_write_handler)
     register_write_handler(
         "vrcforge_build_test_avatar",
         "When to use: start one local-only VRChat SDK Build & Test for an exact loaded avatar after readiness passes, including rechecking a repair within the authorized task. Poll vrcforge_get_build_test_status with the returned jobId. The SDK may assign a local blueprint ID and dirty the scene. Review observed writes and any recovery receipt before continuing. When NOT to use: do not upload, publish, start a second concurrent build, use an ambiguous avatar, or infer success from readiness alone. Negative example: do not call it to publish an avatar to VRChat.",
@@ -915,7 +917,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_create_gameobject",
-        "Create a new empty GameObject in the scene through VRCForge.",
+        "when-to-use: Create an empty GameObject or Unity primitive with explicit approval. when-NOT-to-use: Do not instantiate assets. Negative example: clone a prefab.",
         "medium",
         unity_scene.create_gameobject_sync,
         unity_undo_tool="vrc_create_gameobject",
@@ -948,6 +950,15 @@ def register_writes(
         "high",
         unity_scene.delete_gameobject_sync,
         unity_undo_tool="vrc_delete_gameobject",
+        verification_profile="persisted_scene_write_console",
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
+    )
+    register_write_handler(
+        "vrcforge_set_gameobject_layer",
+        "when-to-use: Set one scene object's layer with explicit user instruction and quote. Keep the checkpoint unless explicitly waived. when-NOT-to-use: Do not edit project settings. Negative example: change the collision matrix.",
+        "low",
+        unity_scene.set_gameobject_layer_sync,
+        unity_undo_tool="vrc_set_gameobject_layer",
         verification_profile="persisted_scene_write_console",
         verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
