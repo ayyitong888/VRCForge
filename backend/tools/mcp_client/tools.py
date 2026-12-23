@@ -60,7 +60,7 @@ def project_tools(server: str, connection: str, tools: list[dict[str, Any]], *,
         result[name] = RemoteTool(server, original, connection, PlannerTool(
             name=name, description=description, category="mcp" if content_read else "supervised-write",
             effect=ToolEffect.READ if content_read else ToolEffect.WRITE,
-            block="mcp/servers", input_schema=tool["inputSchema"],
+            block="mcp/servers", server_id=server, original_name=original, input_schema=tool["inputSchema"],
         ), content_read=content_read)
     if len(result) != len(tools):
         raise ValueError("Duplicate tool name.")

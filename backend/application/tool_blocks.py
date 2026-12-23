@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping
 
 from backend.common.values import ensure_dict
@@ -31,6 +31,18 @@ class InternalToolBlocks:
     build_registry: Callable
     skill_scope: ContextVar
 
+    def _catalog(self, params):
+        catalog = self.scope.view(self.catalog).read(
+            normalize_exposure_layer(params.get("exposureLayer")),
+            project_context_active=params.get("projectContextActive") is True,
+        )
+        loop = self.skill_scope.get()
+        if loop is None:
+            return catalog
+        return replace(catalog, visible_tools=tuple(
+            tool for tool in catalog.visible_tools if not loop.skill_policy_block_reason(tool.runtime_name)
+        ))
+
     def _available_names(self, catalog):
         loop = self.skill_scope.get()
         if loop is None:
@@ -38,19 +50,14 @@ class InternalToolBlocks:
         names = self.sessions.native_available_tool_names(loop.session_id, loop.turn_id)
         if names is None:
             return None
-        return {tool.name for tool in catalog.visible_tools
-                if tool.name in names and not loop.skill_policy_block_reason(tool.runtime_name)}
+        return {tool.name for tool in catalog.visible_tools if tool.name in names}
 
     def inventory(self, params: dict[str, Any]) -> dict[str, Any]:
         session_id = str(params.get("sessionId") or params.get("session_id") or "").strip()
-        exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
-        project_context_active = params.get("projectContextActive") is True
         result = build_internal_tool_block_tree(
             selector=params.get("block") or params.get("index"),
             loaded_blocks=self.sessions.internal_tool_blocks(session_id),
-            leaves=scoped_catalog.internal_tool_block_leaves(self.scope.view(self.catalog).read(
-                exposure_layer, project_context_active=project_context_active,
-            )),
+            leaves=scoped_catalog.internal_tool_block_leaves(self._catalog(params)),
         )
         result["internalToolSelections"] = self.sessions.internal_tool_selections(session_id)
         return result
@@ -63,20 +70,18 @@ class InternalToolBlocks:
         all_tools = params.get("allTools", False)
         if not isinstance(requested_tools, list) or not isinstance(all_tools, bool) or (all_tools and requested_tools):
             return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools is required: use [] to browse, or exact names to load. To explicitly request ALL tools in one leaf, use tools:[] and allTools:true. allTools must be boolean and cannot be combined with non-empty tools.", "mutationStarted": False}
-        if "query" in params:
-            query = params["query"]
+        if any(key in params for key in ("query", "source", "cursor")):
+            query = params.get("query")
             if not isinstance(query, str) or not query.strip() or branch or requested_tools or all_tools:
                 return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Use a non-empty query with tools:[] and omit block/allTools. Search uses the first whole keywords within 160 characters and reports truncation.", "mutationStarted": False}
             from tool_discovery_search import search_tool_leaves
-            catalog = self.scope.view(self.catalog).read(normalize_exposure_layer(params.get("exposureLayer")), project_context_active=params.get("projectContextActive") is True)
+            catalog = self._catalog(params)
             visible = [t for t in catalog.visible_tools if not t.requires_user_activation or catalog.computer_use_model_invocable]
-            loop = self.skill_scope.get()
-            if loop is not None:
-                visible = [tool for tool in visible if not loop.skill_policy_block_reason(tool.runtime_name)]
             return search_tool_leaves(
                 query.strip(),
                 visible,
                 {},
+                source=params.get("source", ""), cursor=params.get("cursor", 0),
                 available_tool_names=self._available_names(catalog) or set(),
             )
         infer_leaf = bool(requested_tools) and "block" not in params and "index" not in params
@@ -105,13 +110,11 @@ class InternalToolBlocks:
                 "Call load_internal_tool_block with no block to browse root categories, then copy a returned selector."
             ]
             return response
-        if all_tools:
-            requested_tools = [
-                str(item["name"]) for item in scoped_catalog.internal_tool_block_leaves(self.scope.view(self.catalog).read(
-                    normalize_exposure_layer(params.get("exposureLayer")),
-                    project_context_active=params.get("projectContextActive") is True,
-                )) if item.get("block") == block
-            ]
+        if all_tools or requested_tools:
+            routable_catalog = self._catalog(params)
+            leaves = scoped_catalog.internal_tool_block_leaves(routable_catalog)
+            if all_tools:
+                requested_tools = [item["name"] for item in leaves if item.get("block") == block]
         if not requested_tools:
             # Directory navigation must not silently enlarge the next model request.
             return project_internal_tool_block_level(self.inventory({**params, "block": block}))
@@ -121,17 +124,8 @@ class InternalToolBlocks:
             if any(not isinstance(name, str) or not name.strip() for name in requested_tools) or len(set(requested_tools)) != len(requested_tools):
                 return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must contain unique non-empty exact names", "mutationStarted": False}
             exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
-            routable_catalog = self.scope.view(self.catalog).read(
-                exposure_layer, project_context_active=params.get("projectContextActive") is True,
-            )
-            leaves = scoped_catalog.internal_tool_block_leaves(routable_catalog)
             by_name = {str(item["name"]): str(item.get("block") or "") for item in leaves}
             if infer_leaf:
-                loop = self.skill_scope.get()
-                if loop is not None:
-                    for tool in routable_catalog.visible_tools:
-                        if tool.name in requested_tools and loop.skill_policy_block_reason(tool.runtime_name):
-                            by_name.pop(tool.name, None)
                 # The same validation below rejects unknown or mixed owners before any selection is saved.
                 block = by_name.get(requested_tools[0], "")
             invalid = [name for name in requested_tools if by_name.get(name) != block]

@@ -90,6 +90,7 @@ class ExternalMcpGatewayCatalog(ToolCatalog):
         self._config = config
         self.roles = None
         self.profile_scope = None
+        self.unity_status = dict
 
     def registered_definitions(self) -> tuple[tuple[AgentTool, ...], tuple[AgentWriteHandler, ...]]:
         with self._registration_lock:
@@ -102,15 +103,25 @@ class ExternalMcpGatewayCatalog(ToolCatalog):
         return self._write_handlers.get(name)
 
 
+    def project_visibility(self):
+        from backend.tools.project_visibility import project_visibility
+
+        return project_visibility(self.unity_status())
+
     def selected_entries(
         self, layer: str, blocks: frozenset[str], config: AgentGatewayConfig,
     ) -> Iterator[tuple[str, bool, str]]:
+        visible = self.project_visibility()
         for tool in self._tools.values():
+            if not visible(tool.name):
+                continue
             block = self.read_tool_block(tool, config)
             if block and block in blocks and (layer != EXPOSURE_LAYER_PLANNING or tool.effective_effect is not ToolEffect.WRITE):
                 yield tool.name, False, block
         if layer == EXPOSURE_LAYER_EXECUTION:
             for handler in self._write_handlers.values():
+                if not visible(handler.name):
+                    continue
                 block = self.write_handler_block(handler, config)
                 if block and block in blocks:
                     yield handler.name, True, block
@@ -176,16 +187,18 @@ class ExternalMcpGatewayCatalog(ToolCatalog):
                 status_code=400,
             )
 
+        visible = self.project_visibility()
+
         def compact_tools(block: str) -> list[dict[str, str]]:
             items = [
                 {"name": tool.name, "shortName": tool.name.removeprefix("vrcforge_"), "mode": tool.effective_effect.value}
                 for tool in self._tools.values()
-                if self.read_tool_block(tool, config) == block
+                if visible(tool.name) and self.read_tool_block(tool, config) == block
             ]
             items.extend(
                 {"name": handler.name, "shortName": handler.name.removeprefix("vrcforge_"), "mode": "write"}
                 for handler in self._write_handlers.values()
-                if self.write_handler_block(handler, config) == block
+                if visible(handler.name) and self.write_handler_block(handler, config) == block
             )
             return sorted(items, key=lambda item: item["name"])
 

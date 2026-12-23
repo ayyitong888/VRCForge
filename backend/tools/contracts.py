@@ -240,6 +240,8 @@ class PlannerTool:
     input_contract: tuple[str, ...] = ()
     input_schema: Mapping[str, object] = field(default_factory=dict)
     effect: ToolEffect | str | None = None
+    server_id: str = ""
+    original_name: str = ""
 
     def __post_init__(self) -> None:
         effect = declared_tool_effect(self.effect, self.write)

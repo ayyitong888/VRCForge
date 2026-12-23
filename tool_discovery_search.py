@@ -112,7 +112,7 @@ def _search_relevance(records, tokens, query):
     documents = {}
     frequencies = defaultdict(int)
     for tool in records:
-        name = _terms(tool.name + " " + tool.runtime_name)
+        name = _terms(tool.name + " " + tool.runtime_name + " " + getattr(tool, "original_name", ""))
         # Exclusions explain limits to the caller; they are not capabilities.
         positive_description = re.split(r"when not to use:|negative example:", tool.description, maxsplit=1, flags=re.I)[0]
         description = _terms(positive_description)
@@ -255,7 +255,13 @@ def _same_action_input_schema(preview, write):
     }}
 
 
-def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
+def _source(tool):
+    return "mcp:" + tool.server_id if getattr(tool, "server_id", "") else "native"
+
+
+def search_tool_leaves(query, tools, selections, *, available_tool_names=None, source="", cursor=0):
+    if type(cursor) is not int or cursor < 0 or not isinstance(source, str):
+        return {"ok": False, "status": "failed", "error": "Use a nonnegative integer cursor and string source.", "matches": []}
     query, truncation = _bounded_query(query)
     searchable_query = _QUERY_ALIAS_PATTERN.sub(lambda match: f" {_QUERY_ALIASES[match[0]]} ", query).strip()
     # An explicit preview command asks for a read-only preview, even when the
@@ -263,7 +269,7 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
     preview_command = re.match(r"preview(?:\s+|$)", searchable_query, re.IGNORECASE)
     topic_query = searchable_query[preview_command.end():] if preview_command else searchable_query
     tokens = _terms(topic_query)
-    records = [t for t in tools if t.block != "core" and "/" in t.block]
+    records = [t for t in tools if t.block != "core" and "/" in t.block and (not source or _source(t) == source)]
     if preview_command:
         search_records = [tool for tool in records
                           if not tool.write and tool.runtime_name.startswith("vrcforge_preview_")]
@@ -277,6 +283,7 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
     exact_tool_matches = [
         t for t in records
         if t.name.casefold() == exact_leaf or t.runtime_name.casefold() == exact_leaf
+        or getattr(t, "original_name", "") == query
     ]
     direct_matches = leaf_matches or exact_tool_matches
     best_topic_score = max((score[0] for score in relevance.values()), default=0.0)
@@ -294,7 +301,9 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
         write_capability = any(schema_hits >= 2 for _, schema_hits in writer_matches.values())
         write_intent = write_capability and ("preview" in tokens or numeric_change)
     if write_intent and not direct_matches:
-        candidates = [tool for tool in records if tool.write and tool.name in writer_matches]
+        remote_matches = [t for t in matched if t.block == "mcp/servers" and t.write]
+        candidates = [tool for tool in records if tool.write and tool.name in writer_matches
+                      and tool.block != "mcp/servers"]
         if candidates:
             selected = max(
                 candidates,
@@ -324,7 +333,8 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
             ]
         elif any(tool.write for tool in records):
             matched = []
-    elif tokens & _READ_INTENT:
+        matched.extend(remote_matches)
+    elif not direct_matches and tokens & _READ_INTENT:
         matched = [tool for tool in matched if not tool.write]
     if not direct_matches and not preview_command:
         additions = _composed_action_matches(search_records, tokens, relevance)
@@ -350,12 +360,18 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
         tuple(-part for part in max(rank(t) for t in grouped[block])),
         block,
     ))
+    ranked = [tool for block in ordered for tool in sorted(
+        grouped[block], key=lambda t: (tuple(-part for part in rank(t)), t.name))]
+    page = ranked[cursor:cursor + 8]
+    groups = defaultdict(list)
+    for tool in page:
+        # Remote calls are independent even when several servers expose the same operation.
+        groups[(tool.block, tool.name if tool.block == "mcp/servers" else "")].append(tool)
     results = []
-    for block in ordered[:5]:
-        matches = grouped[block]
+    for (block, _), matches in groups.items():
         # Only the exact preview/write pair is a contract dependency. Other
         # same-leaf operations remain matches, never inferred prerequisites.
-        local = {t.runtime_name: t for t in records if t.block == block}
+        local = {} if block == "mcp/servers" else {t.runtime_name: t for t in records if t.block == block}
         required_names = set()
         matched_names = {t.name for t in matches}
         for preview in local.values():
@@ -385,19 +401,22 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
             ))],
             "requiredTools": required,
             "companionScope": "same-leaf exact preview/write pair with identical action arguments",
-            "sameLeafToolNames": sorted(t.name for t in records if t.block == block),
+            "source": _source(matches[0]),
+            **({"originalName": matches[0].original_name} if getattr(matches[0], "original_name", "") else {}),
             "alreadyLoadedTools": [n for n in bundle if n not in missing],
             "reuse": not missing,
             "loadCall": {"block": block, "tools": missing} if missing else None,
         })
-    more_matches = len(ordered) > len(results)
+    offset = cursor + len(page)
+    more_matches = offset < len(ranked)
     return {
         "ok": True, "schema": "vrcforge.internal_tool_search.v1", "query": query,
         **truncation,
         "status": "truncated" if more_matches else "ok" if results else "empty", "matches": results,
-        # This ranked shortlist has no continuation. Browsing starts a new search.
-        "truncated": more_matches, "hasMore": False,
+        "truncated": more_matches, "hasMore": more_matches,
+        **({"nextCursor": offset, "nextCall": {"query": query, "tools": [], "cursor": offset,
+            **({"source": source} if source else {})}} if more_matches else {}),
         "fallbackCall": {"tools": []},
-        **({"nextAction": "Search again with one operation and one target (for example, inspect material), or use fallbackCall to browse."} if more_matches or not results else {}),
+        **({"nextAction": "Search again with one operation and one target (for example, inspect material), or use fallbackCall to browse."} if not results else {}),
         "policy": "Copy a loadCall once for the needed leaf bundle; reuse loaded definitions. Loading never authorizes execution or writes.",
     }

@@ -283,7 +283,7 @@ def build_native_plan_request(
     navigation = [tool_contracts.PlannerTool(name, description, "runtime/navigation", runtime_name="vrcforge_" + name,
                               effect=ToolEffect.SESSION,
                               input_schema=planner_schemas.planner_tool_input_schema("vrcforge_" + name, tool_block_ids=tool_block_ids)) for name, description in (
-        ("load_internal_tool_block", 'When to use: for known exact names from one leaf, omit block and pass them together in tools without searching. For unknown names search with short task keywords, e.g. {"query":"change Animator state speed","tools":[]}. Effective query limit is 160 characters; longer input uses the first whole keywords within that limit and reports queryTruncated=true. Search by operation and target. If a combined search misses a step, search it separately. Check candidate inputs and exclusions before deciding a capability is unavailable. Inspection and explicit preview queries remain read-only. Results include full leaf paths and exact tool names. Use currently available tools from alreadyLoadedTools; copy loadCall.tools exactly to load missing definitions. If no match, omit block to browse roots, e.g. {"tools":[]}; copy an exact root or leaf ID from the tree or enum. Load exact tools from one leaf; allTools:true explicitly loads that leaf. Definitions are returned for call_tool. When NOT to use: guess a block, repeat loaded definitions, execute a tool or grant approval. Negative example: mentioning a tool is not an instruction to load it.'),
+        ("load_internal_tool_block", 'When to use: for known exact names from one leaf, omit block and pass them together in tools without searching. Follow nextCall for more candidates. Search across sources with short task keywords, e.g. {"query":"change Animator state speed","tools":[]}. Effective query limit is 160 characters; longer input uses the first whole keywords within that limit and reports queryTruncated=true. Search by operation and target. If a combined search misses a step, search it separately. Check candidate inputs and exclusions before deciding a capability is unavailable. Inspection and explicit preview queries remain read-only. Results include full leaf paths and exact tool names. Use currently available tools from alreadyLoadedTools; copy loadCall.tools exactly to load missing definitions. If no match, omit block to browse roots, e.g. {"tools":[]}; copy an exact root or leaf ID from the tree or enum. Load exact tools from one leaf; allTools:true explicitly loads that leaf. Definitions are returned for call_tool. When NOT to use: guess a block, repeat loaded definitions, execute a tool or grant approval. Negative example: mentioning a tool is not an instruction to load it.'),
         ("unload_internal_tool_block", "When to use: unload one selected tool leaf. When NOT to use: execute tools or erase conversation evidence. Negative example: unloading does not undo an asset edit."),
     ) if inputs.catalog.allows("vrcforge_" + name)]
     if dispatch_only:
@@ -423,6 +423,10 @@ def build_native_plan_request(
         turn_context["activatedToolDefinitions"] = activated
     marker = NATIVE_RUNTIME_CONTEXT_PREFIX
 
+    loaded_definitions = [] if child_read_only or inputs.catalog.allowed is not None else loaded_native_tool_definitions(selected)
+    if blocks is not None or inputs.catalog.allowed is not None:
+        tool_selection.project_definition_history(projected_messages, marker, loaded_definitions, activated, state["availableToolNames"])
+
     def last_slot_context(has_key: str) -> str | None:
         for item in reversed(projected_messages):
             if has_key in context_instructions._owned_runtime_context(item):
@@ -479,25 +483,15 @@ def build_native_plan_request(
     if view := persistent_knowledge_view(observe.get("relatedContext"), projected_messages):
         knowledge_message = marker + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))
         projected_messages.append(native_runtime_observation(knowledge_message))
-    if not child_read_only and blocks is not None and (
-        any(tool.block == MCP_SERVER_BLOCK for tool in selected)
-        or any(model_handoff_payload(row) is not None for row in messages)
-    ):
-        retained_definitions = retained_tool_definitions(projected_messages)
-        loaded_definitions = loaded_native_tool_definitions(selected)
-        desired_by_name = {item["name"]: item for item in loaded_definitions}
-        if set(retained_definitions) - set(desired_by_name):
-            loaded_context = marker + json.dumps(
-                {"loadedToolDefinitions": loaded_definitions}, ensure_ascii=False, separators=(",", ":"))
-            projected_messages.append(native_runtime_observation(loaded_context))
-        else:
-            missing_or_changed = [item for item in loaded_definitions if retained_definitions.get(item["name"]) != item]
-            if missing_or_changed:
-                loaded_payload: dict[str, Any] = {"loadedToolDefinitions": missing_or_changed}
-                if retained_definitions:
-                    loaded_payload["loadedToolDefinitionsMode"] = "delta"
-                loaded_context = marker + json.dumps(loaded_payload, ensure_ascii=False, separators=(",", ":"))
-                projected_messages.append(native_runtime_observation(loaded_context))
+    if blocks is not None or inputs.catalog.allowed is not None:
+        retained = retained_tool_definitions(projected_messages)
+        missing = [item for item in loaded_definitions if retained.get(item["name"]) != item]
+        if missing:
+            payload = {"loadedToolDefinitions": missing}
+            if retained:
+                payload["loadedToolDefinitionsMode"] = "delta"
+            projected_messages.append(native_runtime_observation(
+                marker + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))))
     state_message = {
         "role": "system",
         "content": NATIVE_RUNTIME_STATE_PREFIX + json.dumps(state, ensure_ascii=False, separators=(",", ":")),

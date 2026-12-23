@@ -20,7 +20,7 @@ def child_read_tool(observe, tool):
 
 def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context_active=False, preloaded=False):
     selected_blocks = None
-    if internal_tool_blocks is not None and not preloaded:
+    if (internal_tool_blocks is not None or observe.get("childReadOnly")) and not preloaded:
         raw_blocks = (
             [internal_tool_blocks] if isinstance(internal_tool_blocks, str)
             else list(internal_tool_blocks)
@@ -40,16 +40,15 @@ def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context
             continue
         if observe.get("childReadOnly") is True and tool.runtime_name in SUB_AGENT_TASK_TOOLS:
             continue
-        if not child_read_tool(observe, tool) or tool.block == MCP_SERVER_BLOCK:
-            if selected_blocks is not None and tool.block not in selected_blocks:
-                continue
-            selection = selections.get(tool.block)
-            # Even allTools records an exact list. Never include newly connected
-            # servers implicitly, including in unrestricted child reads.
-            if tool.block == MCP_SERVER_BLOCK and not preloaded and not isinstance(selection, list):
-                continue
-            if tool.block != "core" and isinstance(selection, list) and tool.name not in selection:
-                continue
+        if selected_blocks is not None and tool.block not in selected_blocks:
+            continue
+        selection = selections.get(tool.block)
+        # Even allTools records an exact list. Never include newly connected
+        # servers implicitly, including in unrestricted child reads.
+        if tool.block == MCP_SERVER_BLOCK and not preloaded and not isinstance(selection, list):
+            continue
+        if tool.block != "core" and isinstance(selection, list) and tool.name not in selection:
+            continue
         if tool.requires_user_activation and not catalog.computer_use_model_invocable:
             continue
         selected.append(tool)
@@ -206,3 +205,64 @@ def shell_poll_correction(arguments, visible_tools, catalog_tools, *, native):
     return {"summary": summary, "issues": [{
         "path": "shell_params", "code": "shell_poll_requires_process_tool",
     }]}
+
+
+def project_definition_history(messages, marker, loaded, activated, available):
+    """Trim host-owned fields on the request copy only. Keep tool calls and evidence paired."""
+    from agent_runtime_session_state import NATIVE_RUNTIME_STATE_PREFIX, native_runtime_state_content
+
+    available = set(available)
+    current = {
+        "loadedToolDefinitions": {item["name"]: item for item in loaded},
+        "activatedToolDefinitions": {item["name"]: item for item in activated},
+    }
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, str):
+            continue
+        if native_runtime_state_content(message):
+            try:
+                state = json.loads(content[len(NATIVE_RUNTIME_STATE_PREFIX):])
+            except ValueError:
+                continue
+            names = ensure_dict(state).get("availableToolNames")
+            if isinstance(names, list):
+                keep = [name for name in names if isinstance(name, str) and name in available]
+                if keep != names:
+                    state["availableToolNames"] = keep
+                    message["content"] = NATIVE_RUNTIME_STATE_PREFIX + json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+            continue
+        host = message.get("runtimeObservation") is True and content.startswith(marker)
+        if not host and message.get("role") != "tool":
+            continue
+        if not any(key in content for key in (*current, "sameLeafToolNames")):
+            continue
+        prefix = marker if host else ""
+        try:
+            payload = json.loads(content[len(prefix):])
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        rows = [payload] if host else payload.get("observations")
+        if not isinstance(rows, list):
+            continue
+        changed = False
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            for key, desired in current.items():
+                definitions = row.get(key)
+                if isinstance(definitions, list):
+                    keep = [d for d in definitions if isinstance(d, dict) and isinstance(d.get("name"), str)
+                            and desired.get(d["name"]) == d]
+                    if keep != definitions:
+                        row[key] = keep
+                        changed = True
+            matches = ensure_dict(row.get("toolSearch")).get("matches")
+            for match in matches if isinstance(matches, list) else ():
+                if isinstance(match, dict) and "sameLeafToolNames" in match:
+                    del match["sameLeafToolNames"]
+                    changed = True
+        if changed:
+            message["content"] = prefix + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))

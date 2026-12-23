@@ -60,7 +60,7 @@ def test_discovery_is_scoped_lazy_and_internal_only(blocks):
     assert blocks.load({**params, "block": BLOCK})["tree"]["tools"][0]["name"] == READ.name
     assert not blocks.load({**params, "block": BLOCK, "tools": [WRITE.name]})["ok"]
     matches = blocks.load({**params, "query": WRITE.name})["matches"]
-    assert all(WRITE.name not in row["sameLeafToolNames"] for row in matches)
+    assert all(WRITE.name not in row["toolNames"] for row in matches)
     assert blocks.sessions.internal_tool_selections("session") == {}
     assert all(row["id"] not in {"mcp", BLOCK} for row in canonical_tool_tree()["roots"])
     assert blocks.catalog.definitions.tool_by_name(READ.name) is None
@@ -138,3 +138,71 @@ def test_no_argument_client_schema_keeps_its_constraints():
     tool = replace(READ, input_schema={"type": "object", "additionalProperties": False})
     payload, error = selection.model_tool_payload(tool.name, {"extra": 1}, [tool])
     assert not payload and error["issues"]
+
+
+def remote_inventory(server, count):
+    from backend.tools.mcp_client.tools import project_tools
+
+    items = [{"name": f"mix.track.{n}", "description": "Inspect mixer channel.", "inputSchema": SCHEMA}
+             for n in range(count)]
+    return tuple(tool.planner for tool in project_tools(server, "connected", items, content_read=True).values())
+
+
+def test_search_pages_tools_across_servers_and_loads_only_one_exact_alias(blocks):
+    first, other = remote_inventory("studio.one", 75), remote_inventory("studio_two", 1)
+    blocks = replace(blocks, catalog=replace(blocks.catalog, mcp_tools=lambda: first + other))
+    params = {"sessionId": "session", "tools": []}
+    page = blocks.load({**params, "query": "mixer channel", "source": "mcp:studio.one"})
+    seen = []
+    while True:
+        assert page["hasMore"] == page["truncated"]
+        assert 0 < len(page["matches"]) <= 8
+        for row in page["matches"]:
+            assert row["source"] == "mcp:studio.one" and "sameLeafToolNames" not in row
+            assert row["loadCall"]["tools"] == row["toolNames"]
+            seen.extend(row["toolNames"])
+        if not page["hasMore"]:
+            break
+        page = blocks.load({**params, **page["nextCall"]})
+    assert sorted(seen) == sorted(tool.name for tool in first)
+    assert not blocks.sessions.internal_tool_selections("session")
+    rows = blocks.load({**params, "query": "mix.track.0"})["matches"]
+    assert {row["source"] for row in rows} == {"mcp:studio.one", "mcp:studio_two"}
+    load = next(row["loadCall"] for row in rows if row["source"] == "mcp:studio_two")
+    assert blocks.load({**params, **load})["selectedTools"] == [other[0].name]
+    assert not blocks.load({**params, "query": "mix.track.0", "source": "native"})["matches"]
+    assert not blocks.load({**params, "cursor": 1})["ok"]
+    assert not blocks.load({**params, "query": "mix", "cursor": -1})["ok"]
+
+
+def test_full_load_unload_prunes_provider_history_without_erasing_result(blocks):
+    tools = remote_inventory("studio.one", 50)
+    blocks = replace(blocks, catalog=replace(blocks.catalog, mcp_tools=lambda: tools))
+    params = {"sessionId": "session", "block": BLOCK, "tools": []}
+    planner = service(catalog=blocks.catalog, model=NativeModel({}))
+
+    def request(history, **observe):
+        state = parameters(blocks, True)
+        return native.build_native_plan_request(
+            planner.projection, history, observe={**observe, "internalToolSelections": state["_internalToolSelections"]},
+            internal_tool_blocks=state["_internalToolBlocks"], exposure_layer="planning",
+            project_context_active=True, project_path="room", global_instructions="", project_instructions="")[0]
+
+    initial = [{"role": "user", "content": "给房间加一盏灯"}]
+    clean = request(initial)
+    assert tools[0].name not in json.dumps(clean)
+    assert blocks.load({**params, "allTools": True})["status"] == "loaded"
+    loaded = request(initial)
+    assert len(native.retained_tool_definitions(loaded["messages"])) == len(tools)
+    history = loaded["messages"] + [native_tool_call(tools[0].name, {"text": "sample"}),
+        {"role": "tool", "tool_call_id": "call-read", "content": "resultRef:recording-7"}]
+    assert blocks.unload(params)["status"] == "unloaded"
+    for child in (False, True):
+        result = request(history, childReadOnly=child)
+        assert "Inspect mixer channel." not in json.dumps(result)
+        assert "resultRef:recording-7" in json.dumps(result)
+        assert tools[0].name in json.dumps(result)  # prior call remains paired
+        assert tools[1].name not in json.dumps(result)
+    assert len(native.retained_tool_definitions(history)) == len(tools)
+    blocks.load({**params, "tools": [tools[1].name]})
+    assert list(native.retained_tool_definitions(request(history)["messages"])) == [tools[1].name]

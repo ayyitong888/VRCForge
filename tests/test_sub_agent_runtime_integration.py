@@ -83,14 +83,19 @@ def test_child_uses_real_runtime_loop_for_two_readonly_tools_then_final(tmp_path
     ("vrcforge_get_gameobject", "unity_get_gameobject", {"gameObjectPath": "Donor/Tail"}),
     ("vrcforge_scan_wardrobe", "unity_scan_wardrobe", {"avatarPath": "Donor"}),
 ])
-def test_unity_child_can_inspect_a_renderer_on_its_first_model_turn(tmp_path, monkeypatch, name, public_name, args):
+@pytest.mark.parametrize("explicit_role", [True, False])
+def test_unity_child_uses_only_requested_read_tools(tmp_path, monkeypatch, name, public_name, args, explicit_role):
     project = tmp_path / "project"
     for folder in ("Assets", "ProjectSettings", "Packages"):
         (project / folder).mkdir(parents=True)
+    loads = [] if explicit_role else [call("load", "load_internal_tool_block", {"tools": [public_name]})]
     gateway, model, reads = _child_gateway(tmp_path, [
+        *loads,
         call("inspect-renderer", public_name, {"projectPath": str(project), **args}),
         _finish,
     ])
+    gateway.register_tool("vrcforge_load_internal_tool_block", "Load selected reads.", "plan/preview",
+                          server.INTERNAL_TOOL_BLOCKS.load, effect="session")
     original = server.AGENT_GATEWAY._tools[name]
     gateway.register_tool(name, original.description, original.category,
                           lambda args: reads.append(args) or {"ok": True}, write=False)
@@ -98,11 +103,12 @@ def test_unity_child_can_inspect_a_renderer_on_its_first_model_turn(tmp_path, mo
     bind_app_turns(monkeypatch, server, gateway)
     gateway.turns.runtime_planner._catalog = server.create_runtime_planner_catalog()
     bind_tool_blocks(monkeypatch, server, gateway)
-    result = _run(gateway, tmp_path, project_path=str(project), max_steps=5)
-    assert len(reads) == 1 and args.items() <= reads[0].items()
-    assert result["ok"] and len(model.requests) == 2
-    first = model.requests[0]
-    assert any(f'"name":"{public_name}"' in str(msg.get("content")) for msg in first["messages"])
+    result = _run(gateway, tmp_path, project_path=str(project), max_steps=5,
+                  allowed_tools=(name,) if explicit_role else None)
+    assert len(reads) == 1 and args.items() <= reads[0].items(), result.get("rawResult", {}).get("plan")
+    assert result["ok"] and len(model.requests) == 2 + len(loads)
+    assert (public_name in _native_available_tool_names(model.requests[0])) is explicit_role
+    assert public_name in _native_available_tool_names(model.requests[len(loads)])
 
 
 @pytest.mark.parametrize("source", ["parent_agent", "user", "retry"])
@@ -634,7 +640,7 @@ def _native_function_names(request):
 
 
 def _native_available_tool_names(request):
-    for message in request.get("messages", []):
+    for message in reversed(request.get("messages", [])):
         content = message.get("content") if isinstance(message, dict) else None
         if isinstance(content, str) and content.startswith("Current runtime state (data): "):
             return json.loads(content.partition(": ")[2]).get("availableToolNames", [])

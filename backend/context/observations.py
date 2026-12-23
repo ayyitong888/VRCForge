@@ -837,6 +837,24 @@ def tool_diagnostic_receipt(result: object) -> dict:
     return {}
 
 
+def search_receipt(result):
+    search = deepcopy(result)
+    if search.get("ok") is True and isinstance(search.get("matches"), list):
+        rows = [m for m in search["matches"] if isinstance(m, dict) and isinstance(m.get("requiredTools"), list)]
+        for row in rows:
+            row.pop("sameLeafToolNames", None)
+            if not row["requiredTools"]:
+                row.pop("companionScope", None)
+        pairs = [row for row in rows if row["requiredTools"]]
+        if len(pairs) > 1 and "companionScope" not in search:
+            scope = pairs[0].get("companionScope")
+            if isinstance(scope, str) and scope and all(row.get("companionScope") == scope for row in pairs):
+                search["companionScope"] = scope
+                for row in pairs:
+                    del row["companionScope"]
+    return search
+
+
 def native_result_observation(render_information, inputs, step: Mapping[str, object], *, project_context_active: bool = False, retained_tool_definitions: Mapping[str, Mapping[str, object]] | None = None) -> dict[str, object]:
     """Use the established bounded, trust-labelled observation/readback projection."""
     from agent_handoff_operations import native_handoff_receipt_fields
@@ -915,22 +933,9 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             if isinstance(result.get(key), list):
                 observation[key] = deepcopy(result[key])
     if step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("schema") == "vrcforge.internal_tool_search.v1":
-        search = deepcopy(result)
-        observation["toolSearch"] = search
-        if search.get("ok") is True and isinstance(search.get("matches"), list):
-            rows = [m for m in search["matches"] if isinstance(m, dict) and isinstance(m.get("requiredTools"), list)]
-            for row in rows:
-                if not row["requiredTools"]:
-                    row.pop("companionScope", None)
-            pairs = [row for row in rows if row["requiredTools"]]
-            if len(pairs) > 1 and "companionScope" not in search:
-                scope = pairs[0].get("companionScope")
-                if isinstance(scope, str) and scope and all(row.get("companionScope") == scope for row in pairs):
-                    search["companionScope"] = scope
-                    for row in pairs:
-                        del row["companionScope"]
+        observation["toolSearch"] = search_receipt(result)
     if step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("status") == "reused":
-        observation["reuseLoadedTools"] = {"block": result.get("block"), "selectedTools": result.get("selectedTools"), "definitionSource": "existing_session_history"}
+        observation["reuseLoadedTools"] = {"block": result.get("block"), "definitionSource": "existing_session_history"}
     if (step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("ok") is True
             and result.get("status") in {"loaded", "reused"}
             and step.get("status") not in {"failed", "error", "rejected"}
@@ -954,12 +959,10 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             }
             # Only an exact retained definition is omitted;
             # a same-name schema/description change is re-projected.
-            if retained_definitions.get(tool.name) == definition:
-                continue
-            loaded_definitions.append(definition)
-        observation["loadedToolDefinitions"] = loaded_definitions
-        if not observation["loadedToolDefinitions"]:
-            observation.pop("loadedToolDefinitions")
+            if retained_definitions.get(tool.name) != definition:
+                loaded_definitions.append(definition)
+        if loaded_definitions:
+            observation["loadedToolDefinitions"] = loaded_definitions
         observation["dispatchPolicy"] = (
             "Use call_tool for ordinary tools. Put the loaded definition's exact name in call_tool.tool "
             "and its parameters in call_tool.arguments. Availability is set by the current runtime scope.")

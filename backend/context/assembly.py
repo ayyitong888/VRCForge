@@ -203,7 +203,10 @@ def complete_model_information(
         and step.get("status") not in {"failed", "error", "rejected"}
         and ensure_dict(step.get("outcome")).get("status") not in {"failed", "needs_user_action"}
     ):
-        if native_contract and result.get("schema") == "vrcforge.internal_tool_search.v1":
+        if result.get("schema") == "vrcforge.internal_tool_search.v1":
+            if not native_contract:
+                search = observations.search_receipt(result)
+                fields.append("toolSearch=" + json.dumps(search, ensure_ascii=False, separators=(",", ":")))
             return "; ".join([*fields, *causal_fields])
         receipt: dict[str, object] = {"ok": True, "snapshotScope": "after_this_action"}
         for key in ("status", "block", "selectionMode"):
@@ -223,6 +226,8 @@ def complete_model_information(
             selected = result["selectedTools"]
             if selected is None:
                 receipt["selectedTools"] = None
+            elif isinstance(selected, list) and native_contract:
+                receipt["toolCount"] = len(selected)
             elif isinstance(selected, list):
                 names = [name for name in selected if isinstance(name, str)
                          and observations.sanitize_planner_observation_text(name, None) == name]

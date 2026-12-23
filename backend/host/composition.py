@@ -2450,6 +2450,18 @@ AGENT_GATEWAY.approval_transactions.on_recovery_changed = partial(
 _RUNTIME_PROFILED_TOOL_REGISTRY = ProfiledToolRegistry()
 
 
+def _catalog_unity_status():
+    loop = AGENT_GATEWAY.turns.scope._runtime_skill_scope.get()
+    root = loop.project_root if loop else getattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", "")
+    status = workspace_readiness.CURRENT_UNITY_STATUS or {}
+    if root and status.get("projectPath") and os.path.normcase(os.path.normpath(root)) == os.path.normcase(os.path.normpath(status["projectPath"])):
+        return status
+    return {}
+
+
+AGENT_GATEWAY.external_catalog.unity_status = _catalog_unity_status
+
+
 def create_runtime_planner_catalog() -> scoped_catalog.RuntimePlannerCatalog:
     return scoped_catalog.RuntimePlannerCatalog(
         definitions=AGENT_GATEWAY.external_catalog,

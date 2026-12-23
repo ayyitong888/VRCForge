@@ -60,12 +60,14 @@ def test_native_search_keeps_candidates_without_claiming_a_loaded_snapshot():
         context_assembly.complete_model_information, None, dict(step), native_contract=False,
     )
 
-    assert native["toolSearch"] == result
+    assert "sameLeafToolNames" not in native["toolSearch"]["matches"][0]
+    assert native["toolSearch"]["matches"][0]["loadCall"] == result["matches"][0]["loadCall"]
+    assert "sameLeafToolNames" in result["matches"][0]
     assert "toolBlockReceipt=" not in native["observation"]
     assert "sourceCompleteness=" in native["observation"]
     assert "actionId=action_search_fixture" in native["observation"]
     assert "canonicalOutcome=" in native["observation"]
-    assert "toolBlockReceipt=" in legacy
+    assert "toolSearch=" in legacy and "inspect_rate" in legacy and "set_rate" not in legacy
     assert result["matches"][0]["loadCall"] == {
         "block": "behavior/animator_parameters", "tools": ["inspect_rate"]
     }
@@ -156,7 +158,7 @@ def test_native_search_companion_scope_projection_preserves_candidates_and_sourc
     assert search.get("companionScope") == expected_result_scope
     assert [row.get("companionScope") for row in search["matches"]] == expected_match_scopes
     for before, after in zip(original["matches"], search["matches"]):
-        for key in ("leafPath", "requiredTools", "toolNames", "sameLeafToolNames", "alreadyLoadedTools", "reuse", "loadCall"):
+        for key in ("leafPath", "requiredTools", "toolNames", "alreadyLoadedTools", "reuse", "loadCall"):
             assert after.get(key) == before.get(key)
 
 

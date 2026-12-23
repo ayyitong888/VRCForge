@@ -441,7 +441,7 @@ def test_post_compaction_loaded_tool_definitions_dedups_and_uses_delta() -> None
         "tool_b", "Read B updated.", write=False,
     )
 
-    # Case 3: unloading tool_a emits full replacement [tool_b] without delta mode.
+    # Case 3: unloading tool_a prunes the old schema without resending tool_b.
     req3, _ = native_context.build_native_plan_request(planner_changed.projection,
         req2["messages"],
         observe={"internalToolSelections": {"avatar/b": ["tool_b"]}},
@@ -453,9 +453,10 @@ def test_post_compaction_loaded_tool_definitions_dedups_and_uses_delta() -> None
         project_instructions="",
     )
     host_defs_3 = _context_payloads(req3["messages"], "loadedToolDefinitions")
-    assert len(host_defs_3) == 3
-    assert "loadedToolDefinitionsMode" not in host_defs_3[2]
-    assert [d["name"] for d in host_defs_3[2]["loadedToolDefinitions"]] == ["tool_b"]
+    assert [d["name"] for row in host_defs_3 for d in row["loadedToolDefinitions"]] == ["tool_b"]
+    assert "Read A." not in json.dumps(req3["messages"])
+    assert "Read A." in json.dumps(req2["messages"])
+    assert any(row.get("tool_call_id") == "load-b" for row in req3["messages"])
     retained_after_unload = retained_tool_definitions(req3["messages"])
     assert set(retained_after_unload) == {"tool_b"}
 

@@ -326,7 +326,10 @@ class RuntimePlannerCatalog:
         )
         visible_direct_tools, visible_write_tools = [], []
         routable_direct_tools, routable_write_tools = [], []
+        visible = self.definitions.project_visibility()
         for projection in projections:
+            if not visible(projection.internal_name):
+                continue
             tool = self.definitions.tool_by_name(projection.internal_name)
             if tool is not None:
                 available = self.definitions.tool_available(tool, gateway_config, layer, external=False)
@@ -428,6 +431,7 @@ def internal_tool_block_leaves(catalog: PlannerCatalogSnapshot) -> list[dict[str
                     else str(tool.block)
                 ),
                 "mode": tool.effective_effect.value,
+                **({"source": "mcp:" + tool.server_id, "originalName": tool.original_name} if tool.server_id else {}),
             }
         )
     return leaves

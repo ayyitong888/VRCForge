@@ -76,7 +76,7 @@ class _Activation:
     catalog_generation: int
 
 
-def search_external_tools(query, items, displayed_tools, selected_block=""):
+def search_external_tools(query, items, displayed_tools, selected_block="", cursor=0):
     tools = []
     for item in items:
         owner = StdioToolCatalogue.item_owner(item)
@@ -87,17 +87,17 @@ def search_external_tools(query, items, displayed_tools, selected_block=""):
             description=str(item.get("description") or ""),
             input_schema=item.get("inputSchema") or {}, write=is_write_tool(item),
         ))
-    result = search_tool_leaves(query, tools, displayed_tools)
+    result = search_tool_leaves(query, tools, displayed_tools, cursor=cursor)
+    if result.get("hasMore"):
+        result["nextCall"] = {"name": "vrcforge_list_tool_blocks", "arguments": {
+            "query": query, "cursor": result["nextCursor"], **({"block": selected_block} if selected_block else {})}}
     for match in result["matches"]:
-        match.pop("sameLeafToolNames", None)
         load = match["loadCall"]
         if load:
             match["loadCall"] = {
                 "name": "vrcforge_load_tool_block",
-                "arguments": {"block": load["block"], "toolNames": load["tools"][:32]},
+                "arguments": {"block": load["block"], "toolNames": load["tools"]},
             }
-            if len(load["tools"]) > 32:
-                result["hasMore"] = True
     return result
 
 
@@ -172,6 +172,7 @@ class StdioToolCatalogue:
                             "type": "string", "enum": block_enum,
                             "description": "Browse or search within this exact category or leaf.",
                         },
+                        "cursor": {"type": "integer", "minimum": 0, "description": "Continue the same query using nextCursor."},
                         "query": {
                             "type": "string", "pattern": "\\S",
                             "description": f"Search by target and operation, a schema field, or an exact tool name. "
@@ -349,7 +350,7 @@ class StdioToolCatalogue:
             and (layer == "execution" or not is_write_tool(item))
         ]
 
-    def block_inventory(self, selector: Any = "", query: str | None = None) -> dict[str, Any]:
+    def block_inventory(self, selector: Any = "", query: str | None = None, cursor=0) -> dict[str, Any]:
         selected_block = self.resolve_block_selector(selector)
         if str(selector or "").strip() and not selected_block:
             return self.reject(
@@ -363,7 +364,7 @@ class StdioToolCatalogue:
                 loadedBlocks=sorted(self.loaded_blocks),
             )
         if query is not None:
-            return self.search_blocks(query, selected_block)
+            return self.search_blocks(query, selected_block, cursor)
         manifests: dict[str, list[Mapping[str, Any]]] = {"planning": [], "execution": []}
         catalogue_errors: dict[str, Any] = {}
         for layer in manifests:
@@ -477,13 +478,13 @@ class StdioToolCatalogue:
             **({"nextCall": tree["nextCall"]} if "nextCall" in tree else {}),
         }
 
-    def search_blocks(self, query: str, selected_block: str) -> dict[str, Any]:
+    def search_blocks(self, query: str, selected_block: str, cursor=0) -> dict[str, Any]:
         layer = self.requested_layer
         try:
             items = self.manifest_items(layer)
         except Exception as exc:
             return self.gateway_rejection(exc, tool="vrcforge_list_tool_blocks", operation_kind="discovery")
-        result = search_external_tools(query, items, self.displayed_tools, selected_block)
+        result = search_external_tools(query, items, self.displayed_tools, selected_block, cursor)
         return {
             **result,
             "schema": "vrcforge.external_tool_search.v1",
@@ -671,7 +672,7 @@ class StdioToolCatalogue:
     def call_control(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if tool_name == "vrcforge_list_tool_blocks":
             query = arguments.get("query")
-            return self.block_inventory(arguments.get("block"), query)
+            return self.block_inventory(arguments.get("block"), query, arguments.get("cursor", 0))
         if tool_name == "vrcforge_invoke_loaded_read_tool":
             return self.invoke_activated_tool(arguments, write=False)
         if tool_name == "vrcforge_invoke_loaded_write_tool":

@@ -72,9 +72,7 @@ def test_search_returns_full_leaf_and_target_family_without_unrelated_matches():
         "manage_fx_animator", "preview_fx_animator", "scan_fx_animator"
     ]}
     assert "scan_curves" not in match["toolNames"]
-    assert match["sameLeafToolNames"] == [
-        "manage_fx_animator", "preview_fx_animator", "scan_curves", "scan_fx_animator"
-    ]
+    assert "sameLeafToolNames" not in match
 
 
 def test_search_required_bundle_uses_same_leaf_scope_family():
@@ -93,9 +91,7 @@ def test_search_required_bundle_uses_same_leaf_scope_family():
     assert match["loadCall"] == {"block": BLOCK, "tools": [
         "apply_target", "preview_target", "scan_target"
     ]}
-    assert match["sameLeafToolNames"] == [
-        "apply_target", "preview_target", "scan_other", "scan_target"
-    ]
+    assert "sameLeafToolNames" not in match
 
 
 def test_search_no_match_returns_root_browse_fallback():
@@ -367,7 +363,7 @@ def test_planning_query_filters_write_tools_before_search(monkeypatch):
     match = result["matches"][0]
     assert "manage_fx_animator" not in match["toolNames"]
     assert "manage_fx_animator" not in match["requiredTools"]
-    assert all(name != "manage_fx_animator" for name in match["sameLeafToolNames"])
+    assert "manage_fx_animator" not in match["loadCall"]["tools"]
 
 
 def test_native_reused_projection_only_defines_missing_tools():
@@ -501,3 +497,36 @@ def test_read_keyword_does_not_match_readiness_name_as_a_substring():
     result = search_tool_leaves("read", tools, {})
 
     assert result["matches"][0]["toolNames"] == ["read_identity"]
+
+
+@pytest.mark.parametrize("modules", [["core"], ["core", "world"], ["core", "avatar"]])
+def test_bound_inventory_filters_internal_and_external_tools(monkeypatch, modules):
+    gateway = composition.AGENT_GATEWAY.external_catalog
+    commands = ["vrc_create_gameobject", "vrc_add_component", "vrc_scene_save", "vrc_get_gameobject"]
+    if "avatar" in modules:
+        commands.append("vrc_read_avatar_descriptor")
+    monkeypatch.setattr(gateway, "unity_status", lambda: {
+        "connected": True, "enabledModules": modules, "tools": {"vrcForgeToolNames": commands}})
+    internal = composition.RUNTIME_CATALOG.read_tools("execution", project_context_active=True)
+    external = composition.AGENT_GATEWAY.build_external_mcp_tools("execution", ["*"])
+    for names in ({t.runtime_name for t in internal.visible_tools}, {t["name"] for t in external}):
+        assert {"vrcforge_create_gameobject", "vrcforge_add_component", "vrcforge_scene_save"} <= names
+        assert ("vrcforge_read_avatar_descriptor" in names) == ("avatar" in modules)
+        assert "vrcforge_remove_component" not in names
+    planning = composition.RUNTIME_CATALOG.read_tools("planning", project_context_active=True)
+    assert "vrcforge_create_gameobject" not in {t.runtime_name for t in planning.visible_tools}
+
+
+def test_external_search_continuation_uses_external_arguments_only():
+    items = [{"name": f"vrcforge_scan_track_{i}", "description": "Inspect mixer channel.",
+              "_meta": {"toolBlock": "avatar"}, "inputSchema": {"type": "object"}} for i in range(19)]
+    page = search_external_tools("mixer channel", items, {})
+    seen = []
+    while True:
+        for row in page["matches"]:
+            seen.extend(row["loadCall"]["arguments"]["toolNames"])
+        if not page["hasMore"]:
+            break
+        assert page["nextCall"]["name"] == "vrcforge_list_tool_blocks"
+        page = search_external_tools(items=items, displayed_tools={}, **page["nextCall"]["arguments"])
+    assert sorted(seen) == sorted(item["name"] for item in items)

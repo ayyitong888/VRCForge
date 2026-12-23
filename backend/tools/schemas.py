@@ -220,6 +220,9 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
                 "block": {"type": "string", "minLength": 1,
                           **({"enum": list(tool_block_ids)} if tool_block_ids is not None else {}),
                           "description": 'Omit block to browse root categories: {"tools":[]}. Copy a returned exact root or leaf ID.'},
+                "source": {"type": "string", "minLength": 1,
+                           "description": "Optional search scope: native or mcp:<exact server id>. Omit to search all sources."},
+                "cursor": {"type": "integer", "minimum": 0, "description": "Continue the same search using nextCursor."},
                 "query": {"type": "string", "minLength": 1,
                           "description": 'Search with short task keywords, e.g. {"query":"change Animator state speed","tools":[]}; omit block. Effective search limit: 160 characters. Longer queries use the leading whole keywords within that limit and return queryTruncated=true. Returns full leaf paths, exact names and same-leaf preview/write bundles for edits, or read tools for inspection.'},
                 "tools": {

@@ -34,7 +34,13 @@ def test_standard_stdio_preflight_catalogue_and_approval_use_stateless_http(tmp_
     )
     gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     read_name = "vrcforge_test_roundtrip_read"
-    gateway.register_tool(read_name, "Read the roundtrip fixture.", "fixture", lambda _: {"ok": True}, write=False)
+    reads = []
+
+    def read_fixture(arguments):
+        reads.append(arguments)
+        return {"ok": True}
+
+    gateway.register_tool(read_name, "Read the roundtrip fixture.", "fixture", read_fixture, write=False)
     gateway.external_catalog.register_external_mcp_unity_tool(read_name, "avatar")
     bridge = stdio.VRCForgeBridge(
         base_url="http://127.0.0.1:8757", config_path=config_path, timeout_seconds=1, start_runtime=False,
@@ -78,6 +84,10 @@ def test_standard_stdio_preflight_catalogue_and_approval_use_stateless_http(tmp_
         assert preflight["readReady"] is True and preflight["writeReady"] is True
         tools = request("tools/list")["tools"]
         assert "vrcforge_load_tool_block" in {tool["name"] for tool in tools}
+        read = call("vrcforge_load_tool_block", block=leaf, toolNames=[read_name])
+        result = call("vrcforge_invoke_loaded_read_tool", activationHandle=read["activationHandle"],
+                      toolName=read_name, arguments={})
+        assert len(reads) == 1 and result["canonicalToolName"] == "vrcforge.test.roundtrip.read"
         activation = call("vrcforge_load_tool_block", block=leaf, toolNames=[name])
 
         def write(**arguments):
