@@ -34,7 +34,11 @@ def invoke(name, params, args):
 
 
 def read(name, params):
-    return invoke(name, params, {k: params[k] for k in ("scriptPath", "behaviourId", "operationId") if k in params})
+    result = invoke(name, params, {k: params[k] for k in ("scriptPath", "behaviourId", "operationId") if k in params})
+    if result.get("state") == "error":
+        # The Agent envelope projects diagnostics, not arbitrary top-level arrays.
+        result["diagnostics"] = {key: result[key] for key in ("csharp", "lastSdkDiagnostics") if result.get(key)}
+    return result
 
 
 def prepare(name, params, _preview):
@@ -62,12 +66,14 @@ def runtime_core_stop_requested() -> bool:
 
 def _pending(args, result, reason):
     # SDK work belongs to Unity once dispatched. Stop ends only our observation.
+    if "compilation" in result:
+        result["compilation"] = "pending"
     return {**result, "schema": "vrcforge.udonsharp.v1", "status": "pending",
             "operationId": args["operationId"], "jobId": args["operationId"],
-            "verified": False, "readbackVerified": False, "waitEnded": reason,
+            "verified": False, "waitEnded": reason,
             "mutationApplied": True if result.get("changed") else None,
             "writeOccurred": True if result.get("changed") else None,
-            "commitState": "unknown", "retryable": False,
+            "retryable": False,
             "nextAction": {"tool": "vrcforge_get_udonsharp_diagnostics",
                            "arguments": {"scriptPath": args["scriptPath"], "operationId": args["operationId"]}}}
 
@@ -77,6 +83,12 @@ def execute(name, params):
     result = invoke(name, params, args)
     if result.get("ok") is not True:
         return result
+    if name == "vrcforge_write_udonsharp_source" and result.get("changed") is True:
+        # Core has already read back the published file. Compilation is independent.
+        result.update(committed=True, writeOccurred=True, mutationApplied=True)
+        # The Core receipt describes the state at dispatch, before the observation below.
+        for key in ("status", "jobId", "nextAction"):
+            result.pop(key, None)
     if result.pop("settling", False):
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
@@ -86,16 +98,24 @@ def execute(name, params):
                 diagnostic = read("vrcforge_get_udonsharp_diagnostics",
                                   {**params, "operationId": args["operationId"], "scriptPath": args["scriptPath"]})
             except (UnityMcpError, UnityMcpCoreError) as exc:
-                return _pending(args, result, "stopped" if runtime_core_stop_requested() else str(exc))
+                if runtime_core_stop_requested():
+                    return _pending(args, result, "stopped")
+                if name != "vrcforge_write_udonsharp_source":
+                    return _pending(args, result, str(exc))
+                # A C# domain reload briefly removes the Core descriptor. Only retry the read.
+                time.sleep(0.25)
+                continue
             if diagnostic.get("ok") is not True:
                 return _pending(args, result, diagnostic.get("error") or "disconnected")
-            result["diagnostics"] = diagnostic
+            result["diagnostics"] = diagnostic.get("diagnostics") or diagnostic
             if diagnostic.get("settlement"):
                 break
             time.sleep(0.25)
         else:
             return _pending(args, result, "timeout")
         if diagnostic.get("settlement") != "done":
+            if name == "vrcforge_write_udonsharp_source" and diagnostic.get("state") not in {"completed", "error"}:
+                return _pending(args, result, diagnostic.get("settlement") or "timeout")
             return {**result, "ok": False, "error": diagnostic.get("settlement") or "SDK import not confirmed."}
         if name in {"vrcforge_bind_udonsharp", "vrcforge_ensure_udonsharp_program"}:
             inspected = read("vrcforge_inspect_udonsharp", {**params, "scriptPath": args["scriptPath"]})
@@ -111,8 +131,20 @@ def execute(name, params):
             result[key] = matches[0]
         if name == "vrcforge_compile_udonsharp":
             result.update(compilation=diagnostic["state"], changed=diagnostic["state"] == "completed")
-    if result.get("compilation") in {"error", "unknown"}:
-        return {**result, "ok": False, "verified": False, "error": "UdonSharp compilation did not complete successfully."}
+        elif name == "vrcforge_write_udonsharp_source":
+            result["compilation"] = diagnostic["state"]
+            result["compiler"] = diagnostic.get("compiler")
+    if name in {"vrcforge_write_udonsharp_source", "vrcforge_compile_udonsharp"}:
+        if result.get("compilation") == "error":
+            diagnostics = result.get("diagnostics") or result
+            errors = [f"{entry.get('file')}:{entry.get('line')}: {entry.get('message')}"
+                      for key in ("csharp", "lastSdkDiagnostics") for entry in diagnostics.get(key) or []
+                      if str(entry.get("severity", "error")).lower() == "error"]
+            return {**result, "ok": False, "verified": False, "writeOccurred": result.get("changed"),
+                    "mutationApplied": result.get("changed"),
+                    "error": "\n".join(errors) or "UdonSharp compilation failed."}
+        if result.get("compilation") != "completed":
+            return _pending(args, result, "compilation")
     changed = result.get("changed")
     verified = result.get("executed") is True and isinstance(changed, bool)
     return {**result, "schema": "vrcforge.udonsharp.v1", "verified": verified, "readbackVerified": verified,

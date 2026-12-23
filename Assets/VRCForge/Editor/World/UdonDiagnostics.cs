@@ -77,6 +77,17 @@ namespace VRCForge.Editor
                 && !(bool)CacheType.GetMethod("IsSourceFileDirty").Invoke(Cache, new object[] { program.sourceCsScript });
         }
 
+        internal static void Pending(JObject result, string path, string id)
+        {
+            result["status"] = result["compilation"] = "pending";
+            result["verified"] = false;
+            result["jobId"] = id;
+            result["nextAction"] = new JObject {
+                ["tool"] = "vrcforge_get_udonsharp_diagnostics",
+                ["arguments"] = new JObject { ["scriptPath"] = path, ["operationId"] = id }
+            };
+        }
+
         internal static JObject Read(string path, string requested)
         {
             var id = SessionState.GetString(Prefix + path, "");
@@ -103,15 +114,25 @@ namespace VRCForge.Editor
                 : fresh && EditorUtility.scriptCompilationFailed ? "error"
                 : source && !fresh ? "queued"
                 : Busy ? "compiling"
+                : fresh && programs.Length == 0 ? "completed"
                 : programs.Length == 1 && Current(programs[0]) ? "completed"
-                : errors.Any(e => (string)e["severity"] == "Error" && ((string)e["file"]).Replace('\\','/').EndsWith(path, StringComparison.Ordinal))
+                : errors.Any(e => (string)e["severity"] == "Error" && ((string)e["file"] ?? string.Empty).Replace('\\','/').EndsWith(path, StringComparison.Ordinal))
                     ? "error" : "unknown";
-            return new JObject { ["ok"] = true, ["scriptPath"] = path, ["operationId"] = id,
+            var result = new JObject { ["ok"] = true, ["scriptPath"] = path, ["operationId"] = id,
                 ["settlement"] = matched ? SessionState.GetString(Prefix + id + ".settled", "") : null,
                 ["state"] = state, ["programCount"] = programs.Length, ["sourceWriteConfirmed"] = source,
                 ["csharpCapturedAt"] = CompileErrorMonitor.CapturedAt, ["csharpCaptureChanged"] = fresh,
                 ["csharp"] = fresh ? JArray.FromObject(CompileErrorMonitor.LoadEntries()) : null,
                 ["lastSdkDiagnostics"] = errors, ["truncated"] = false };
+            if (source)
+            {
+                result["writeOccurred"] = true;
+                result["compiler"] = programs.Length == 0 || EditorUtility.scriptCompilationFailed ? "csharp" : "udonsharp";
+                result["compilation"] = state;
+                result["verified"] = state == "completed";
+                if (state != "completed" && state != "error") Pending(result, path, id);
+            }
+            return result;
         }
     }
 }

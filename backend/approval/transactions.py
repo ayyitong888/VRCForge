@@ -3160,6 +3160,8 @@ class AgentApprovalTransactionService:
                     and result.get("status") == "conflict"
                     and result.get("changed") is False
                 )
+                if target_tool == "vrcforge_write_udonsharp_source" and result.get("sourceWriteConfirmed"):
+                    checkpoint = self._finish_created_asset_checkpoint(checkpoint, result)
                 raise _write_result_error(result, f"{target_tool} returned failure.", failure_layer)
             observation_pending = (
                 target_tool == "vrcforge_start_runtime_observation"
@@ -4090,7 +4092,11 @@ class AgentApprovalTransactionService:
         console = result.get("consoleVerification") if isinstance(result, Mapping) else None
         verified = isinstance(receipt, Mapping) and receipt.get("verified") is True
         verified = verified or (isinstance(console, Mapping) and console.get("status") in {"passed", "verified"})
-        if (isinstance(receipt, Mapping) and receipt.get("schema") == "vrcforge.udonsharp.v1"
+        # Script publication is complete even when compilation fails or is still pending.
+        if (checkpoint.get("targetTool") == "vrcforge_write_udonsharp_source"
+                and isinstance(receipt, Mapping) and receipt.get("sourceWriteConfirmed") is True):
+            verified, pending = True, False
+        elif (isinstance(receipt, Mapping) and receipt.get("schema") == "vrcforge.udonsharp.v1"
                 and receipt.get("status") == "pending" and receipt.get("waitEnded")):
             # A stopped observer must not claim ownership of unfinished SDK output.
             return {**checkpoint, "postStatePending": True, "sdkOperationId": receipt["operationId"]}
@@ -6720,6 +6726,8 @@ class AgentApprovalTransactionService:
                 or (result.get("ok") is not True and result_status in {"denied", "rolled_back", "rollback_failed"})
             ):
                 failure_layer = str(result.get("failureLayer") or "write_handler")[:80]
+                if target_tool == "vrcforge_write_udonsharp_source" and result.get("sourceWriteConfirmed"):
+                    checkpoint = self._finish_created_asset_checkpoint(checkpoint, result)
                 raise _write_result_error(result, f"{target_tool} returned failure.", failure_layer)
 
             domain_receipt = _domain_write_receipt(result)
