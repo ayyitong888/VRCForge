@@ -556,6 +556,7 @@ class PreparedOutfitImportPreparer:
             try:
                 loose_plan = self._ports.prepare_loose_import(
                     source_root=Path(str(source.get("path") or "")),
+                    single_file=source.get("type") == "file",
                     project_root=project_root,
                     target_folder=str(
                         plan_payload.get("targetFolder")

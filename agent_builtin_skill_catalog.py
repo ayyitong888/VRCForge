@@ -119,7 +119,7 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
     },
     "vrcforge_plan_outfit_import": {
         "title": "Outfit Import Plan",
-        "inputs": ["Local .unitypackage, Booth folder, or loose prefab/texture folder path plus optional Unity project path. For loose folders, avatarTexturePaths selects exact PNG/JPG/JPEG source paths with no .meta that will be used on avatar materials."],
+        "inputs": ["Local .unitypackage, Booth folder, or loose prefab/texture folder or single authorized PNG/JPG/JPEG path plus optional Unity project path. For loose folders, avatarTexturePaths selects exact PNG/JPG/JPEG source paths with no .meta that will be used on avatar materials."],
         "outputs": ["Supervised import plan, expected assets, selected avatar texture destinations, write target, and rollback requirements."],
         "sideEffects": "none",
         "tags": ["outfit", "booth", "unitypackage", "preview"],
@@ -652,7 +652,7 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
     },
     "vrcforge_import_outfit_package": {
         "title": "Import Unity Assets",
-        "inputs": ["External .unitypackage or loose asset folder, Unity project path, target Assets folder, and optional exact avatarTexturePaths selected in the preview."],
+        "inputs": ["External .unitypackage, loose asset folder or single authorized PNG/JPG/JPEG, Unity project path, target Assets folder, and optional exact avatarTexturePaths selected in the preview."],
         "outputs": ["Imported asset paths and avatarTextureReadback for selected new textures. Wait for that readback before the separate material assignment."],
         "sideEffects": "imports assets after approval and checkpoint, and enables mip streaming for selected new avatar textures that generate mipmaps",
         "tags": ["asset", "import", "copy", "external", "folder", "texture", "image", "png", "unitypackage", "write"],

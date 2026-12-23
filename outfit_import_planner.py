@@ -15,6 +15,7 @@ from backend.unity.package_inventory import (
     import_target_facts, is_import_destination,
 )
 from outfit_package_inspector import ArchiveInspectionIndex, inspect_outfit_package, is_single_fbx_folder
+from backend.common.paths import authorized_path
 from prepared_loose_outfit_import import loose_outfit_files, loose_outfit_target_folder
 
 
@@ -185,6 +186,9 @@ DEPENDENCY_RULES: list[dict[str, Any]] = [
 ]
 
 
+AVATAR_TEXTURE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
+
+
 def select_loose_avatar_texture_assets(
     requested_paths: Any,
     source_entries: Mapping[str, str],
@@ -204,7 +208,7 @@ def select_loose_avatar_texture_assets(
             or path != path.strip()
             or any(c in path for c in ("\\", ":", "\x00"))
             or any(part in {"", ".", ".."} for part in path.split("/"))
-            or PurePosixPath(path).suffix.casefold() not in {".png", ".jpg", ".jpeg"}
+            or PurePosixPath(path).suffix.casefold() not in AVATAR_TEXTURE_EXTENSIONS
             or path not in source_entries
         ):
             raise ValueError("avatarTexturePaths must use exact source-relative PNG/JPG/JPEG paths listed in the loose import.")
@@ -229,7 +233,15 @@ def build_outfit_import_plan(
     max_entries: int = 5000,
     avatar_texture_paths: list[str] | None = None,
     *, archive_index: ArchiveInspectionIndex | None = None,
+    read_roots: tuple[str, ...] = (), bound_project: str = "",
 ) -> dict[str, Any]:
+    candidate = Path(package_path).expanduser()
+    single_texture = candidate.suffix.casefold() in AVATAR_TEXTURE_EXTENSIONS and not candidate.is_dir()
+    if single_texture:
+        package_path = authorized_path(candidate, read_roots)
+        if not bound_project or (project_path and Path(project_path).resolve() != Path(bound_project).resolve()):
+            raise PermissionError("A standalone texture can only be imported into the current Unity project.")
+        project_path = bound_project
     dependency_mode = str(dependency_mode or "auto").strip().casefold()
     if dependency_mode not in {"auto", "selected_only"}:
         raise ValueError("dependency_mode must be 'auto' or 'selected_only'.")
@@ -367,7 +379,7 @@ def build_outfit_import_plan(
             package_cache=package_cache,
         )
     elif selected_loose_entry or (
-        source_type == "folder" and not explicit_selected_package and not explicit_selected_prefab
+        (source_type == "folder" or single_texture) and not explicit_selected_package and not explicit_selected_prefab
     ):
         try:
             target_root = loose_outfit_target_folder(requested_target).as_posix()
@@ -382,6 +394,7 @@ def build_outfit_import_plan(
         plan = build_loose_prefab_plan(
             source_path=source_path,
             selected_prefab=selected_loose_entry or {},
+            single_texture=single_texture,
             selected_model=str(models[0]["path"]) if single_fbx_folder and not selected_loose_entry else "",
             project_root=project_root,
             target_root=target_root,
@@ -402,12 +415,12 @@ def build_outfit_import_plan(
 
     if avatar_texture_paths is not None:
         if plan["kind"] != "loose_prefab_copy":
-            raise ValueError("avatarTexturePaths is only supported for loose folder imports.")
+            raise ValueError("avatarTexturePaths is only supported for loose imports.")
         source_entries = {
             path[len(target_root) + 1:]: path for path in plan["expectedAssetPaths"]
         }
         metadata_paths = set()
-        for path in source_entries:
+        for path in (() if single_texture else source_entries):
             sidecar = source_path / f"{path}.meta"
             if sidecar.exists() or sidecar.is_symlink():
                 metadata_paths.add(f"{path}.meta")
@@ -770,11 +783,15 @@ def build_loose_prefab_plan(
     inspection: dict[str, Any],
     warnings: list[str],
     dependency_preflight: dict[str, Any],
+    single_texture: bool = False,
 ) -> dict[str, Any]:
     expected_assets_complete = not bool(inspection.get("summary", {}).get("truncated"))
-    source_paths = (
-        [relative for _path, relative in loose_outfit_files(source_path)] if source_path.is_dir() else []
-    )
+    if single_texture:
+        source_paths = [source_path.name]
+    elif source_path.is_dir():
+        source_paths = [relative for _path, relative in loose_outfit_files(source_path)]
+    else:
+        source_paths = []
     ready = (
         bool(source_paths)
         and expected_assets_complete
@@ -785,7 +802,7 @@ def build_loose_prefab_plan(
         plan_warnings.append(
             "Package inspection evidence was truncated; increase max_entries and inspect the complete package before apply."
         )
-    if not source_path.is_dir():
+    if not source_paths and not source_path.is_dir():
         plan_warnings.append("Single loose asset inputs need a folder context before VRCForge can safely copy related textures/materials.")
     elif not source_paths:
         plan_warnings.append("The loose outfit folder has no files to import.")
@@ -802,7 +819,7 @@ def build_loose_prefab_plan(
         "targetFolder": target_root,
         "baseAvatarName": (base_avatar_name or "").strip(),
         "source": {
-            "type": "folder" if source_path.is_dir() else "file",
+            "type": "file" if single_texture or not source_path.is_dir() else "folder",
             "path": str(source_path),
             "selectedPrefab": str(selected_prefab.get("path") or ""),
         },

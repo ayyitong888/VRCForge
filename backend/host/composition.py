@@ -2042,6 +2042,8 @@ WARDROBE_OUTFIT_WORKFLOWS = WardrobeOutfitWorkflowService(
             **kwargs,
         ),
         build_import_plan=lambda **kwargs: outfit_import_planner_domain.build_outfit_import_plan(
+            read_roots=AGENT_GATEWAY.turns.scope.runtime_subagent_read_roots(),
+            bound_project=getattr(AGENT_GATEWAY.turns.scope._runtime_skill_scope.get(), "project_root", ""),
             archive_index=unity_outfits._outfit_archive_index(AGENT_GATEWAY.workspace_guard.execution_target_session_context),
             **kwargs,
         ),

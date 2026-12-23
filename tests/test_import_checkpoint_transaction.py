@@ -125,8 +125,22 @@ def test_embedded_package_rollback_only_removes_this_imports_verified_additions(
     assert sibling.read_bytes() == b"updated dependencies"
 
 
-def test_approved_import_persists_created_file_witness_and_restores_exact_scope(tmp_path):
-    project, _, sealed = _loose_fixture(tmp_path)
+@pytest.mark.parametrize("single", [False, True])
+def test_approved_import_persists_created_file_witness_and_restores_exact_scope(tmp_path, single):
+    project, source, sealed = _loose_fixture(tmp_path)
+    if single:
+        from prepared_loose_outfit_import import prepare_loose_outfit_import
+        from prepared_unity_execution import install_prepared_calls
+        from test_import_asset_checkpoint_scope import _refresh
+
+        image = source / "Textures/body.png"
+        meta = image.with_suffix(".png.meta")
+        meta.write_bytes(b"guid: original")
+        evidence = prepared_evidence(sealed)
+        evidence["loosePlan"] = prepare_loose_outfit_import(
+            source_root=image, single_file=True, project_root=project, target_folder="Assets/Imports/New",
+        )
+        sealed = install_prepared_calls({}, [_refresh(project)], evidence)
     unrelated = project / 'Assets/User.txt'
     unrelated.write_bytes(b'preserve user file')
     (project / 'Assets/Main.unity').write_bytes(b'saved scene')
@@ -156,7 +170,8 @@ def test_approved_import_persists_created_file_witness_and_restores_exact_scope(
         for file in result['copiedFiles']:
             (project/(file+'.meta')).write_text('generated meta')
         for folder in ('Assets/Imports', 'Assets/Imports/New', 'Assets/Imports/New/Textures'):
-            (project/(folder+'.meta')).write_text('folder meta')
+            if (project / folder).is_dir():
+                (project/(folder+'.meta')).write_text('folder meta')
         return {'schema': 'vrcforge.test_import_receipt.v1', **result,
                 'verified': True, 'readback': {'files': result['copiedFiles']}}
 
@@ -171,6 +186,7 @@ def test_approved_import_persists_created_file_witness_and_restores_exact_scope(
                       'archiveFiles': ['Assets/User.txt']},
     })
     approval = created['approval']['id']
+    assert not (project / "Assets/Imports").exists()
     service.approve(approval)
     result = service.apply_approved({'approval_id': approval})
     assert result["status"] == "done", result
@@ -188,3 +204,6 @@ def test_approved_import_persists_created_file_witness_and_restores_exact_scope(
     assert restored['ok'] is True, restored
     assert not (project/'Assets/Imports').exists()
     assert unrelated.read_bytes() == b'preserve user file'
+    if single:
+        assert image.read_bytes() == b'png'
+        assert meta.read_bytes() == b'guid: original'
