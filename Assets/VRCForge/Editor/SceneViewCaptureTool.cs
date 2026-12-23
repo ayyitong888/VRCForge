@@ -313,6 +313,7 @@ namespace VRCForge.Editor
                         new
                         {
                             isPlayMode,
+                            sceneDirty = UnityEngine.SceneManagement.SceneManager.GetActiveScene().isDirty,
                             requestedCaptureMode,
                             cameraMode,
                             angle = requestedAngle,

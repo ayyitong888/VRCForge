@@ -99,7 +99,7 @@ def verified_editor_receipt(facts, initial, identity_verification=None):
     return {
         **facts, "schema": "vrcforge.editor_state_completion.v1", "ok": True,
         "verified": True, "readbackVerified": True, "readback": dict(facts), "persistent": False,
-        "sceneDirty": False, "mutationStarted": changed, "committed": True,
+        "mutationStarted": changed, "committed": True,
         "operationStatus": "no_change" if changed is False else "success",
         "commitState": "no_change" if changed is False else "complete",
         "transitionScheduled": False, "verificationRequired": False,

@@ -44,8 +44,10 @@ namespace VRCForge.Editor
         {
             var scene = SceneManager.GetActiveScene();
             var reasons = new JArray();
-            if (string.IsNullOrEmpty(path) || scene.path != path || scene.isDirty || SceneManager.sceneCount != 1)
-                reasons.Add("Open only the requested saved World scene and save pending changes.");
+            if (string.IsNullOrEmpty(path) || scene.path != path)
+                reasons.Add("The requested saved World scene is not active.");
+            if (SceneManager.sceneCount != 1) reasons.Add("More than one scene is open.");
+            if (scene.isDirty) reasons.Add("The active scene has unsaved changes.");
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isUpdating ||
                 EditorApplication.isCompiling || BuildPipeline.isBuildingPlayer)
                 reasons.Add("Editor busy or in Play.");
@@ -61,6 +63,7 @@ namespace VRCForge.Editor
             var client = SDKClientUtilities.GetSavedVRCInstallPath();
             if (!File.Exists(client)) reasons.Add("SDK client executable missing. Check Installed Client Path.");
             var panel = VRCSdkControlPanel.window;
+            var loggedIn = APIUser.IsLoggedIn;
             builder = null;
             var alerts = new JArray();
             var checkedScene = false;
@@ -88,8 +91,11 @@ namespace VRCForge.Editor
                     }
                 }
             }
+            if (!loggedIn && !checkedScene)
+                reasons.Add("The SDK Builder tab is disabled while signed out.");
             return new JObject
             {
+                ["sdkLoggedIn"] = loggedIn, ["panelOpen"] = panel != null, ["sceneCount"] = SceneManager.sceneCount,
                 ["projectPath"] = CheckpointPrepareTool.ProjectRoot(), ["scenePath"] = scene.path,
                 ["requestedScenePath"] = path, ["sceneDirty"] = scene.isDirty, ["descriptorCount"] = descriptors.Length,
                 ["clientPath"] = client, ["clientExists"] = File.Exists(client), ["compile"] = compile,

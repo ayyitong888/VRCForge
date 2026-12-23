@@ -256,7 +256,10 @@ def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any],
         except UnityMcpError:
             last_status = {}
         if last_status.get("ok") is not False and last_status.get("isPlayMode") is requested:
-            return verified_editor_receipt({"isPlayMode": last_status["isPlayMode"], "requested": requested}, initial, identity_verification)
+            facts = {"isPlayMode": last_status["isPlayMode"], "requested": requested}
+            if isinstance(last_status.get("sceneDirty"), bool):
+                facts["sceneDirty"] = last_status["sceneDirty"]
+            return verified_editor_receipt(facts, initial, identity_verification)
         time.sleep(GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS)
     return dict(ok=False, **build_external_tool_error(
         error="The requested Editor state was not independently observed before the bounded wait expired.",

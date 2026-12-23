@@ -346,6 +346,7 @@ namespace VRCForge.Editor
                     });
             }
 
+            var sceneDirtyBefore = UnityEngine.SceneManagement.SceneManager.GetActiveScene().isDirty;
             if (before == requested)
             {
                 return VRCForgeToolResult.Completed(
@@ -357,7 +358,7 @@ namespace VRCForge.Editor
                         transitionScheduled = false,
                         verificationRequired = false,
                         persistent = false,
-                        sceneDirty = false,
+                        sceneDirty = sceneDirtyBefore,
                         mutationStarted = false,
                         committed = true,
                         commitState = "no_change"
@@ -382,7 +383,7 @@ namespace VRCForge.Editor
                     transitionScheduled = true,
                     verificationRequired = true,
                     persistent = false,
-                    sceneDirty = false,
+                    sceneDirtyBefore,
                     mutationStarted = true,
                     committed = false,
                     commitState = "transition_scheduled"
