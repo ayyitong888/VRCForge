@@ -1,6 +1,6 @@
 """Read-only measurement of the current ZIP checkpoint store.
 
-The baseline deliberately inspects ZIP central-directory metadata only.  It
+The baseline deliberately inspects snapshot trees and ZIP central directories.  It
 does not read member payloads, calculate new digests, rewrite the ledger, or
 change checkpoint retention and restore behavior.  CRC32 plus member size is
 reported as a *candidate* duplicate key; it is not proof of byte identity.
@@ -17,6 +17,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 from collections.abc import Callable
+
+from backend.approval.snapshot_store import SnapshotArchive, object_path
 
 
 def _regular_zip_files(store_dir: Path) -> list[Path]:
@@ -82,6 +84,7 @@ def measure_checkpoint_storage(store_dir: Path, ledger_path: Path) -> dict[str, 
 
     started = time.perf_counter()
     archives = _regular_zip_files(store_dir)
+    seen = set()
     archive_bytes = 0
     member_count = 0
     uncompressed_bytes = 0
@@ -93,10 +96,17 @@ def measure_checkpoint_storage(store_dir: Path, ledger_path: Path) -> dict[str, 
     for path in archives:
         try:
             archive_bytes += path.stat().st_size
-            with zipfile.ZipFile(path, "r") as archive:
+            with SnapshotArchive(path, "r") as archive:
                 for info in archive.infolist():
                     if info.is_dir():
                         continue
+                    digest = archive.digest(info.filename)
+                    if digest:
+                        blob = object_path(path.parent, digest)
+                        if blob in seen:
+                            continue
+                        seen.add(blob)
+                        archive_bytes += blob.stat().st_size
                     member_count += 1
                     uncompressed_bytes += int(info.file_size)
                     compressed_member_bytes += int(info.compress_size)
@@ -157,10 +167,17 @@ def verify_duplicate_candidates(
     budget = max(0, int(max_read_bytes))
     candidates: dict[tuple[int, int], list[tuple[Path, zipfile.ZipInfo]]] = defaultdict(list)
     invalid_archives = 0
+    seen = set()
     for path in _regular_zip_files(store_dir):
         try:
-            with zipfile.ZipFile(path, "r") as archive:
+            with SnapshotArchive(path, "r") as archive:
                 for info in archive.infolist():
+                    digest = archive.digest(info.filename)
+                    if digest:
+                        blob = object_path(path.parent, digest)
+                        if blob in seen:
+                            continue
+                        seen.add(blob)
                     if not info.is_dir():
                         candidates[(int(info.CRC), int(info.file_size))].append((path, info))
         except (OSError, zipfile.BadZipFile, RuntimeError, ValueError):
@@ -183,7 +200,7 @@ def verify_duplicate_candidates(
             cancelled = True
             break
         try:
-            with zipfile.ZipFile(path, "r") as archive:
+            with SnapshotArchive(path, "r") as archive:
                 for key, info in members:
                     if cancel_check is not None and cancel_check():
                         cancelled = True

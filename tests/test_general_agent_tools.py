@@ -223,3 +223,27 @@ def test_search_text_supports_regex_queries_and_context_lines(tmp_path: Path) ->
         search_text(target, "[unclosed", allowed_roots=[tmp_path], regex=True)
     with pytest.raises(ValueError, match="context_lines"):
         search_text(target, "alpha", allowed_roots=[tmp_path], context_lines=99)
+
+
+def test_find_files_batches_patterns_and_retains_time_filter_across_pages(tmp_path: Path) -> None:
+    import os
+    from backend.tools.general import general_find_files_tool
+    from backend.tools.argument_validation import tool_argument_validator
+    from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
+
+    for name in ("Face.png.meta", "Hair.png.meta", "Old.png.meta", "unrelated.asset"):
+        path = tmp_path / name
+        path.write_text("guid: abc", encoding="utf-8")
+        stamp = 200 if name.startswith("Old") else 400
+        os.utime(path, (stamp, stamp))
+    arguments = {"path": str(tmp_path), "patterns": ["*.png.meta", "Hair.*"], "modifiedSince": 300, "maxCount": 1}
+    validator = tool_argument_validator(canonical_unity_read_tool_input_schema("vrcforge_find_files"))
+    validator.validate(arguments)
+    first = general_find_files_tool({**arguments, "_generalAllowedRoots": [str(tmp_path)]})
+    assert first["files"][0]["name"] == "Face.png.meta" and first["truncated"]
+    resume = first["nextRequest"]["arguments"]
+    assert resume == {**arguments, "offset": 1}
+    validator.validate(resume)
+    last = general_find_files_tool({**resume, "_generalAllowedRoots": [str(tmp_path)]})
+    assert [item["name"] for item in last["files"]] == ["Hair.png.meta"]
+    assert not last["truncated"] and last["files"][0]["modifiedAt"] == 400

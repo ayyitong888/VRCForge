@@ -81,7 +81,7 @@ from backend.approval.checkpoints import (
     checkpoint_file_path, checkpoint_file_members,
     CHECKPOINT_RECORD_SCHEMA, LOCAL_STATE_CHECKPOINT_SCOPE, LOCAL_STATE_CHECKPOINT_TARGETS,
     PROJECT_CHAT_CHECKPOINT_MEMBER, PROJECT_CHAT_CHECKPOINT_TARGET, ROLLBACK_COVERAGE_AUDIT_SCHEMA,
-    UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_failure_result, checkpoint_pathspecs, import_progress_writer, is_unity_project_root, run_git,
+    UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_failure_result, import_progress_writer, is_unity_project_root,
 )
 from backend.approval.policy import (
     AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, _requires_pre_write_checkpoint,
@@ -1032,6 +1032,7 @@ class ApprovalCheckpointRecoveryPorts:
     append_checkpoint: Callable[[dict[str, Any]], None]
     build_checkpoint_rollback_coverage_audit: Callable[..., dict[str, Any]]
     classify_apply_recovery_incident: Callable[[str, str], str]
+    settle_archive_checkpoint: Callable[[dict[str, Any]], dict[str, Any]]
     create_archive_checkpoint: Callable[[Path, dict[str, Any]], dict[str, Any]]
     create_local_state_checkpoint: Callable[[dict[str, Any]], dict[str, Any]]
     create_project_chat_checkpoint: Callable[[Path, dict[str, Any]], dict[str, Any]]
@@ -2033,6 +2034,8 @@ class AgentApprovalTransactionService:
         ):
             return None, None
         if tool == "vrcforge_restore_checkpoint":
+            if arguments.get("restoreMode") == "history":
+                return None, None
             recovery = self._matching_restore_recovery(arguments)
             if (not recovery or recovery.get("status") in {"applying", "pending"}
                     or self._project_lock_key(recovery.get("projectRoot")) != self._project_lock_key(project)):
@@ -3226,7 +3229,7 @@ class AgentApprovalTransactionService:
             job_pending = pending_execution is not None and not dispatch_invoked
             failure_layer = "checkpoint_finalize"
             checkpoint = self._finish_created_asset_checkpoint(checkpoint, result, pending=observation_pending or job_pending)
-            checkpoint = self._finish_scene_precision_checkpoint(checkpoint, result, pending=observation_pending or job_pending)
+            checkpoint = self._finish_operation_checkpoint(checkpoint, result, pending=observation_pending or pending_execution is not None)
             if checkpoint:
                 approval["checkpoint"] = checkpoint
             if recovery is not None:
@@ -4108,7 +4111,11 @@ class AgentApprovalTransactionService:
         self._ports.checkpoint.append_checkpoint(updated)
         return updated
 
-    def _finish_scene_precision_checkpoint(self, checkpoint: Any, result: Any, *, pending: bool = False) -> Any:
+    def _finish_operation_checkpoint(self, checkpoint: Any, result: Any, *, pending: bool = False) -> Any:
+        if isinstance(checkpoint, dict) and checkpoint.get("restoreMode") == "operation":
+            if pending or checkpoint.get("postStatePending"):
+                return checkpoint
+            return self._ports.checkpoint.settle_archive_checkpoint(checkpoint)
         if not isinstance(checkpoint, dict) or checkpoint.get("strategy") != "scene_precision":
             return checkpoint
         from unity_mcp_core_client import get_cached_session_token
@@ -4206,7 +4213,18 @@ class AgentApprovalTransactionService:
 
     def _create_pre_write_checkpoint(self, approval: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any] | None:
         root = None if approval.get("targetTool") in LOCAL_STATE_CHECKPOINT_TARGETS else self._ports.checkpoint.resolve_checkpoint_project_root(arguments)
-        with self._ports.checkpoint.project_storage_scope(root):
+        from backend.approval.snapshot_store import snapshot_cancellation
+
+        context = approval.get("taskContext") or self._ports.runtime_turn_context() or {}
+        cancelled = self._ports.runtime_cancel_requested
+
+        def stopped():
+            return cancelled and context.get("sessionId") and cancelled(
+                session_id=context["sessionId"], turn_id=context.get("turnId") or "",
+                client_turn_id=context.get("clientTurnId") or "",
+            )
+
+        with self._ports.checkpoint.project_storage_scope(root), snapshot_cancellation(stopped):
             return self._create_pre_write_checkpoint_locked(approval, arguments)
 
     def create_manual_project_checkpoint(self, arguments: dict[str, Any], *, desktop_action_id: str = "") -> dict[str, Any]:
@@ -4324,6 +4342,7 @@ class AgentApprovalTransactionService:
         if closed_project_check and closed_project_check(project_root):
             # Package resolution can replace ignored or untracked embedded packages and legacy Assets.
             # Capture the whole disk scope even when the enclosing Git worktree appears clean.
+            record["restoreMode"] = "operation"
             record["archiveScopeReason"] = "host_write_to_closed_project"
             return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
         persist_scenes = self.checkpoint_scene_persist_handler
@@ -4528,67 +4547,8 @@ class AgentApprovalTransactionService:
             ))
             self._ports.checkpoint.append_checkpoint(record)
             return record
-        if record.get("archiveFiles"):
-            return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
-        git_root_result = run_git(project_root, ["rev-parse", "--show-toplevel"])
-        if not git_root_result["ok"]:
-            return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
-        git_root = Path(git_root_result["stdout"].strip()).resolve()
-        pathspecs = checkpoint_pathspecs(git_root, project_root)
-        ignored_pathspecs = [
-            pathspec
-            for pathspec in pathspecs
-            if run_git(
-                git_root,
-                ["check-ignore", "--quiet", "--no-index", "--", pathspec],
-            ).get("returncode") == 0
-        ]
-        if ignored_pathspecs:
-            record["warnings"] = [
-                *ensure_string_list(record.get("warnings")),
-                "The enclosing Git repository ignores the Unity project; using file-level checkpoint fallback.",
-            ]
-            record["gitFallbackReason"] = "project_path_ignored_by_enclosing_repository"
-            return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
-        base_commit_result = run_git(git_root, ["rev-parse", "HEAD"])
-        base_commit = base_commit_result["stdout"].strip() if base_commit_result["ok"] else ""
-        # A checkpoint must never stage files or advance the user's branch.
-        # Only reuse HEAD when the scope has no ignored or untracked files
-        # either. Ordinary porcelain alone does not identify those inputs.
-        status_before = run_git(
-            git_root, ["--no-optional-locks", "status", "--porcelain", "--ignored=matching", "--", *pathspecs]
-        )
-        if not status_before["ok"]:
-            record.update({
-                "ok": False, "blocking": True, "status": "failed",
-                "gitRoot": str(git_root), "pathspecs": pathspecs,
-                "error": status_before["error"] or "git status failed while creating checkpoint.",
-            })
-            self._ports.checkpoint.append_checkpoint(record)
-            return record
-        if not base_commit or status_before["stdout"].strip():
-            record["gitFallbackReason"] = (
-                "project_has_uncommitted_changes" if base_commit else "repository_has_no_head"
-            )
-            return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
-
-        record.update(
-            {
-                "ok": True,
-                "status": "ready",
-                "strategy": "git",
-                "gitRoot": str(git_root),
-                "pathspecs": pathspecs,
-                "baseCommit": base_commit,
-                "checkpointRef": base_commit,
-                "createdCommit": False,
-                "statusBefore": [line for line in status_before["stdout"].splitlines() if line.strip()] if status_before["ok"] else [],
-            }
-        )
-        record["rollbackCoverageAudit"] = self._ports.checkpoint.build_checkpoint_rollback_coverage_audit(record, phase="checkpoint")
-        self._ports.checkpoint.append_checkpoint(record)
-        self._ports.append_audit({"event": "checkpoint_created", "checkpoint": record})
-        return record
+        record["restoreMode"] = "operation"
+        return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
 
     def has_in_flight_project_write(self) -> bool:
         """Return whether an approved project write is currently applying."""
@@ -6523,6 +6483,7 @@ class AgentApprovalTransactionService:
             f"mcpwrite_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_"
             f"{secrets.token_hex(4)}"
         )
+        execution_id = f"exec_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
         checkpoint_policy = prepared.get("checkpointUserPolicy")
         if checkpoint_policy is not None:
             try:
@@ -6583,6 +6544,7 @@ class AgentApprovalTransactionService:
             project_lock_key, project_lock_acquired = reservation.key, reservation.acquired
             self._ports.state.in_flight_apply_writes[operation_id] = {
                 "operationId": operation_id,
+                "executionId": execution_id,
                 "targetTool": target_tool,
                 "projectRoot": str(project_root or ""),
                 "projectLockKey": project_lock_key,
@@ -6626,7 +6588,7 @@ class AgentApprovalTransactionService:
                         {
                             "id": operation_id,
                             "targetTool": target_tool,
-                            "executionId": operation_id,
+                            "executionId": execution_id,
                             "agentName": str(agent_name or "mcp-agent")[:120],
                             "arguments": arguments,
                             "operationId": operation_id,
@@ -6648,6 +6610,7 @@ class AgentApprovalTransactionService:
                         recovery = self._start_apply_recovery(
                             {
                                 "id": operation_id,
+                                "executionId": execution_id,
                                 "operationId": operation_id,
                                 "targetTool": target_tool,
                                 "riskLevel": str(write_handler.risk_level or ""),
@@ -6823,7 +6786,7 @@ class AgentApprovalTransactionService:
             )
             strip_deleted_status_fields(completion_outcome)
             checkpoint = self._finish_created_asset_checkpoint(checkpoint, result, pending=operation_pending)
-            checkpoint = self._finish_scene_precision_checkpoint(checkpoint, result, pending=operation_pending)
+            checkpoint = self._finish_operation_checkpoint(checkpoint, result, pending=operation_pending)
             if recovery is not None:
                 recovery["checkpoint"] = checkpoint
                 if not gm_entry_pending:
@@ -6837,6 +6800,7 @@ class AgentApprovalTransactionService:
                     )
             payload: dict[str, Any] = {
                 "operationId": operation_id,
+                "executionId": execution_id,
                 "tool": target_tool,
                 **checkpoint_skip_receipt,
                 "status": str(completion_outcome.get("status") or "unknown"),

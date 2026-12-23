@@ -1,0 +1,101 @@
+"""File ownership of a single completed execution, independent of blob reuse."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from backend.approval.checkpoints import checkpoint_file_path
+from backend.approval.snapshot_store import SnapshotArchive, stable_key
+from backend.unity.footprint import checkpoint_restore_file_scope
+from shell_operation_checkpoint import _asset_group, plan_shell_restore, shell_current_file
+
+
+def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> dict:
+    project = Path(checkpoint["projectRoot"])
+    scope = checkpoint_restore_file_scope(checkpoint)
+    with SnapshotArchive(archive_path) as archive:
+        before = {name: archive.digest(name) for name in archive.namelist()}
+        if not all(before.values()):
+            raise ValueError("Missing operation baseline.")
+        files = scope if scope is not None else (
+            name for _, name in project_files(project, checkpoint["pathspecs"])
+        )
+        after = {}
+        for name in files:
+            if not checkpoint_file_path(name):
+                raise ValueError("Invalid operation path.")
+            key = archive.key(name)
+            if key and (project / name).is_file() and stable_key(project / name) == key:
+                after[name] = before[name]
+            else:
+                after[name] = shell_current_file(project, name)[1]
+    names = before.keys() | after.keys()
+    groups = {_asset_group(n) for n in names if before.get(n) != after.get(n)}
+    changes = {n: {"before": before.get(n), "after": after.get(n)}
+               for n in sorted(names) if _asset_group(n) in groups}
+    result = {**checkpoint, "status": "ready", "fileChanges": changes}
+    directories = set(result.pop("directoryBaseline", []))
+    if scope is None:
+        result["createdDirectories"] = sorted({
+            parent.as_posix() for name, row in changes.items() if row["before"] is None
+            for parent in Path(name).parents if len(parent.parts) > 1 and parent.as_posix() not in directories
+        })
+    return result
+
+
+def operation_plan(checkpoint: dict[str, Any], archive: SnapshotArchive):
+    changes = checkpoint["fileChanges"]
+    scope = checkpoint_restore_file_scope(checkpoint)
+    allowed = set(scope) if scope is not None else None
+    for name, row in changes.items():
+        if (not checkpoint_file_path(name) or name.split("/", 1)[0] not in checkpoint["pathspecs"]
+                or (allowed is not None and name not in allowed) or row["before"] != archive.digest(name)):
+            raise ValueError("Operation path or before-state differs from its checkpoint.")
+    return plan_shell_restore(Path(checkpoint["projectRoot"]), changes, "")
+
+
+def select_restore_mode(checkpoint, params):
+    """History replacement requires an explicit choice for automatic disk checkpoints."""
+    if checkpoint.get("strategy") not in {"archive", "git"} or checkpoint.get("shellOperation"):
+        return checkpoint
+    if params.get("restoreMode") == "history" and not checkpoint.get("assetFootprint"):
+        if params.get("_vrcforge_incident_restore_auto"):
+            return {"ok": False, "error": "History replacement requires explicit approval."}
+        return {**checkpoint, "restoreMode": "history"}
+    if checkpoint.get("restoreMode") == "operation":
+        if checkpoint.get("status") != "ready" or not isinstance(checkpoint.get("fileChanges"), dict):
+            return unowned(checkpoint)
+    elif checkpoint.get("strategy") == "git" or (
+        checkpoint.get("approvalId") and not checkpoint.get("assetFootprint")
+        and not checkpoint.get("manual") and not checkpoint.get("restoreMode")
+    ):
+        return unowned(checkpoint)
+    return checkpoint
+
+
+def unowned(checkpoint):
+    return {"ok": False, "checkpoint": checkpoint, "status": "not_executed", "mutationStarted": False,
+            "errorCode": "checkpoint_ownership_unknown",
+            "error": "No verified file after-state. Review the snapshot and explicitly select history to replace its scope."}
+
+def remove_created_directories(checkpoint, deleted):
+    from shell_operation_checkpoint import shell_directory_path
+
+    for name in reversed(checkpoint.get("createdDirectories", [])):
+        if any(path.startswith(name + "/") for path in deleted):
+            try:
+                folder, exists = shell_directory_path(Path(checkpoint["projectRoot"]), name, "")
+                if exists:
+                    folder.rmdir()
+            except (ValueError, OSError):
+                pass  # Later user files keep their directory.
+
+
+def publish_new(source: Path, target: Path):
+    """Fail if a concurrent writer filled the destination after staging."""
+    if os.name == "nt":
+        source.rename(target)
+    else:
+        os.link(source, target)
+        source.unlink()

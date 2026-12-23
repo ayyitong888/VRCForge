@@ -54,7 +54,7 @@ def general_read_continuation(result: dict[str, Any], tool: str, raw: dict[str, 
         return
     # Replay only public read parameters. Authorization roots are injected
     # afresh by the caller boundary, never included in a model cursor.
-    names = {"path", "projectPath", "pattern", "query", "queries", "regex", "contextLines", "context_lines",
+    names = {"path", "projectPath", "pattern", "patterns", "modifiedSince", "query", "queries", "regex", "contextLines", "context_lines",
              "maxDepth", "max_depth", "maxCount", "max_count", "maxFileBytes", "max_file_bytes",
              "caseSensitive", "case_sensitive"}
     arguments = {key: value for key, value in raw.items() if key in names}
@@ -197,7 +197,9 @@ def general_find_files_tool(params: object) -> dict[str, Any]:
     result = general_find_files(
         raw.get("path", ""),
         allowed_roots=allowed_roots if isinstance(allowed_roots, list) else [],
-        pattern=str(raw.get("pattern", "*")),
+        pattern=raw.get("pattern"),
+        patterns=raw.get("patterns"),
+        modified_since=raw.get("modifiedSince"),
         max_depth=bounded_int(raw.get("maxDepth", raw.get("max_depth", 8)), 8, 8),
         max_count=bounded_int(raw.get("maxCount", raw.get("max_count", 200)), 200, 200),
         offset=raw.get("offset", 0),
@@ -342,7 +344,7 @@ def register_general_tools(register_tool, register_write_handler, *, publish_loc
     )
     register_tool(
         "vrcforge_find_files",
-        "when-to-use: find bounded regular files by pattern in a local directory during read-only planning. when-NOT-to-use: do not use for writes, deletion, process control, or Unity project changes. Negative example: do not call it for a hypothetical path that was not requested.",
+        "when-to-use: find bounded regular files by one pattern or multiple patterns (OR), optionally filtered by modifiedSince in Unix seconds, in a local directory during read-only planning. when-NOT-to-use: do not use for writes, deletion, process control, or Unity project changes. Negative example: do not call it for a hypothetical path that was not requested.",
         "read/debug",
         general_find_files_tool,
         write=False,

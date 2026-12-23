@@ -1,7 +1,7 @@
 """Exercise registry checkpoint creation, owned copy, witness and exact restore."""
+from backend.approval.snapshot_store import SnapshotArchive
 from copy import deepcopy
 from pathlib import Path
-import zipfile
 import tarfile
 
 from backend.host.gateway import AgentGateway
@@ -196,7 +196,7 @@ def test_approved_import_persists_created_file_witness_and_restores_exact_scope(
     assert inspected and 'Assets/User.txt' not in inspected[0]
     assert checkpoint['createdAssetPostState']
     assert all(checkpoint['createdAssetPostState'].values())
-    with zipfile.ZipFile(checkpoint['archivePath']) as archive:
+    with SnapshotArchive(checkpoint['archivePath']) as archive:
         assert archive.namelist() == []
     persisted = gateway.checkpoint_recovery._load_checkpoint(checkpoint['id'])
     assert persisted['createdAssetPostState'] == checkpoint['createdAssetPostState']

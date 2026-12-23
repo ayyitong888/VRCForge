@@ -9,16 +9,22 @@ from typing import Any, Callable
 
 import yaml
 
+from backend.unity.asset_inventory import UNITY_HEADER as _HEADER, inspect_saved_assets
 from unity_shared_input_schemas import _PROJECT_PATH_PROPERTY
 
 TOOL_NAME = "vrcforge_inspect_unity_yaml"
 INPUT_SCHEMA = {"type": "object", "additionalProperties": False,
-    "required": ["projectPath", "assetPath"], "properties": {
+    "required": ["projectPath"],
+    "oneOf": [{"required": ["assetPath"]}, {"required": ["assetPaths"]}],
+    "not": {"required": ["assetPaths", "checkExternalReferences"], "properties": {"checkExternalReferences": {"const": True}}},
+    "properties": {
+        "assetPaths": {"type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": True,
+                       "items": {"type": "string", "minLength": 1},
+                       "description": "Inspect saved files only under Assets/ or Packages/. Batch texture dimensions, importer settings and GUIDs, prefab hierarchy, PhysBone and collider candidates, menu controls, FX states and clip bindings. Resolve references within the request using pathsByGuid. Excludes unsaved changes."},
         "projectPath": _PROJECT_PATH_PROPERTY,
         "assetPath": {"type": "string", "description": "Project-relative scene, prefab or text asset path with forward slashes to inspect without loading Unity."},
         "checkExternalReferences": {"type": "boolean", "default": False, "description": "Also look for referenced GUIDs in existing Assets, Packages and Library/PackageCache metadata. Missing GUIDs are unresolved, not proof of corruption."},
     }}
-_HEADER = re.compile(r"^--- !u!([0-9]+) &(-?[0-9]+)(?: stripped)?[ \t]*\r?$", re.MULTILINE)
 
 
 def inspect_unity_yaml(
@@ -28,6 +34,10 @@ def inspect_unity_yaml(
     live_inspector: Callable[[str, str], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     root = Path(os.path.abspath(resolve_project(str(params["projectPath"]))))
+    if "assetPaths" in params:
+        if "assetPath" in params or params.get("checkExternalReferences"):
+            raise ValueError("Use assetPaths alone for a saved-file inventory.")
+        return inspect_saved_assets(root, params["assetPaths"])
     raw_asset_path = str(params["assetPath"] or "")
     rel_parts = [part for part in raw_asset_path.replace("\\", "/").split("/") if part]
     has_parent_escape = ".." in rel_parts
@@ -138,5 +148,5 @@ def register_yaml_inspection(
     live_inspector: Callable[[str, str], dict[str, Any] | None] | None = None,
 ) -> None:
     gateway.register_tool(TOOL_NAME,
-        "When to use: inspect a selected project's existing Unity YAML scene/prefab after suspected file damage, even when Unity is down. Reports syntax, duplicate object IDs, missing local references and zero script references; optional metadata lookup reports unresolved external GUIDs. When NOT to use: do not run before normal writes, repair files, or treat no findings as proof of Unity type/managed-reference validity. Negative example: offline text inspection cannot certify that a scene will load or play.",
+        "When to use: pass assetPaths to inspect saved texture dimensions, importer settings, GUIDs, prefab hierarchy, PhysBone and collider candidates, menu references, controllers and clip bindings in one read. Pass assetPath to inspect a selected project's existing Unity YAML scene/prefab after suspected file damage, even when Unity is down. Reports syntax, duplicate object IDs, missing local references and zero script references; optional metadata lookup reports unresolved external GUIDs. When NOT to use: do not use saved-file batches for unsaved Editor changes, run before normal writes, repair files, or treat no findings as proof of Unity type/managed-reference validity. Negative example: offline text inspection cannot certify that a scene will load or play.",
         "read/debug", lambda params: inspect_unity_yaml(params, resolve_project, live_inspector=live_inspector), write=False)

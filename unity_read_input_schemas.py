@@ -1075,6 +1075,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_preview_restore_checkpoint"] = {
     "type": "object",
     "additionalProperties": True,
     "properties": {
+        "restoreMode": {"type": "string", "enum": ["operation", "history"], "description": "Default automatic undo preserves later edits. Use history only for an explicitly requested replacement of the selected project archive scope, including later changes."},
         "checkpointId": {"type": "string", "description": "Retained checkpoint id returned by list_checkpoints. The checkpoint determines the project and restore scope."},
         "checkpoint_id": {"type": "string", "description": "Existing alias of checkpointId."},
         "projectPath": {"type": "string", "description": "Optional expected project root. If supplied, it must match the selected checkpoint; it never redirects a restore."},
@@ -1232,6 +1233,9 @@ for _general_read_tool, _general_read_properties in {
         'path': {'type': 'string', 'description': 'Directory to search for matching filenames. ' + _GENERAL_READ_PATH_FORMAT},
         'projectPath': {'type': 'string', 'description': 'Absolute existing source workspace root; required for external MCP calls.'},
         'pattern': {'type': 'string'}, 'maxDepth': {'type': 'integer'}, 'maxCount': {'type': 'integer'},
+        'patterns': {'type': 'array', 'minItems': 1, 'maxItems': 16, 'items': {'type': 'string', 'minLength': 1},
+                     'description': 'Glob patterns combined with pattern using OR. Each file appears once.'},
+        'modifiedSince': {'type': 'number', 'description': 'Include files modified at or after this Unix timestamp in seconds. Each match includes modifiedAt in Unix seconds.'},
     },
     'vrcforge_search_text': {
         'path': {'type': 'string', 'description': 'Text file or directory to search. ' + _GENERAL_READ_PATH_FORMAT},

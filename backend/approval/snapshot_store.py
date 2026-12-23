@@ -1,0 +1,266 @@
+"""Per-project immutable blobs and independently readable checkpoint trees.
+
+Project storage scopes serialize publication with maintenance. The last tree is
+also a disposable read cache: a cache miss always streams the current source.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+import time
+import zipfile
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+
+from backend.approval.checkpoint_timing import ms, read_and_hash_file_timed
+from backend.common.atomic_io import fsync_directory_best_effort, fsync_file_path
+from backend.skills.catalog import _path_is_link_like
+
+_MARKER = b"vrcforge.snapshot.v1"
+_TREE = "snapshot.json"
+BLOB_MARKER = b"vrcforge.blob.v1"
+_STORED = {".gz", ".jpeg", ".jpg", ".mp3", ".mp4", ".ogg", ".png", ".unitypackage", ".webm", ".zip"}
+_cancel = ContextVar("snapshot_cancel", default=None)
+
+
+@contextmanager
+def snapshot_cancellation(cancel_check):
+    token = _cancel.set(cancel_check)
+    try:
+        yield
+    finally:
+        _cancel.reset(token)
+
+
+def check_cancelled():
+    check = _cancel.get()
+    if check and check():
+        raise InterruptedError("Checkpoint capture cancelled.")
+
+
+if os.name == "nt":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    _basic = _kernel.GetFileInformationByHandleEx
+    _basic.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    _volume = _kernel.GetVolumeInformationByHandleW
+    _volume.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.LPDWORD,
+                        wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPWSTR, wintypes.DWORD)
+
+
+def stable_key(path: Path) -> tuple[int, ...] | None:
+    """Never treat a DOS modification time or Windows creation time as change time."""
+    if os.name == "nt":
+        with open(path, "rb", buffering=0) as source:
+            handle = msvcrt.get_osfhandle(source.fileno())
+            info = os.fstat(source.fileno())
+            fs = ctypes.create_unicode_buffer(32)
+            basic = (ctypes.c_longlong * 5)()  # FILE_BASIC_INFO, ChangeTime is the fourth LARGE_INTEGER
+            if not _volume(handle, None, 0, None, None, None, fs, len(fs)) or fs.value != "NTFS":
+                return None
+            if not _basic(handle, 0, basic, ctypes.sizeof(basic)):
+                return None
+            change = basic[3]
+    else:
+        info = path.stat()
+        change = info.st_ctime_ns
+    if info.st_ino and change:
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, change
+    return None
+
+
+def _capture_key(path):
+    key = stable_key(path)
+    if key is not None:
+        return key
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def object_path(directory: Path, digest: str) -> Path:
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("Invalid checkpoint content address.")
+    return directory / "objects" / digest[:2] / (digest[2:] + ".blob")
+
+
+def read_tree(archive):
+    if archive.comment != _MARKER:
+        return None
+    try:
+        tree = json.loads(archive.read(_TREE))
+        if not isinstance(tree["files"], dict):
+            raise ValueError("Invalid checkpoint tree.")
+        return tree
+    except (TypeError, KeyError) as exc:
+        raise ValueError("Malformed snapshot manifest.") from exc
+
+
+class _VerifiedSource:
+    """Verify the expected immutable object as the restore stage consumes it."""
+    def __init__(self, source, expected):
+        self.source, self.expected = source, expected
+        self.hash = hashlib.sha256()
+
+    def read(self, size=-1):
+        data = self.source.read(size)
+        self.hash.update(data)
+        if size < 0 or (not data and size != 0):
+            if self.hash.hexdigest() != self.expected:
+                raise zipfile.BadZipFile("Checkpoint content address mismatch.")
+        return data
+
+    def close(self):
+        self.source.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+class SnapshotArchive(zipfile.ZipFile):
+    """ZIP metadata and tree, with virtual members backed by shared blobs."""
+
+    def __init__(self, path, mode="r", *, full=True, **kwargs):
+        self.full = full
+        self._created = []
+        self.directory = Path(path).parent
+        self._files = {}
+        self._index = {}
+        self.parent_id = None
+        self.metrics = dict(storedBytes=0, readBytes=0, reusedFiles=0, hashMs=0., readMs=0., compressMs=0.)
+        super().__init__(path, mode, **kwargs)
+        try:
+            if mode == "r":
+                tree = read_tree(self)
+                if tree is not None:
+                    self._load(tree)
+            elif mode == "w":
+                self.comment = _MARKER
+                self._previous()
+            else:
+                raise ValueError("Snapshot archives support read or create only.")
+        except Exception:
+            self.close()
+            raise
+
+    def _previous(self):
+        candidates = sorted(self.directory.glob("*.zip"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        for path in candidates:
+            check_cancelled()
+            if path == Path(self.filename):
+                continue
+            try:
+                with zipfile.ZipFile(path) as previous:
+                    tree = read_tree(previous)
+                if tree is None:
+                    continue
+                self.parent_id = self.parent_id or path.stem
+                for row in tree["files"].values():
+                    if row[1]:
+                        self._index.setdefault(tuple(row[1]), row)
+                if tree.get("full", True):
+                    break
+            except (OSError, ValueError, zipfile.BadZipFile, TypeError, IndexError, KeyError):
+                continue
+
+    def _load(self, tree):
+        self.filelist.remove(self.NameToInfo.pop(_TREE))
+        self.parent_id = tree.get("parent")
+        self._files = tree["files"]
+        for name, row in self._files.items():
+            digest, key, size, packed, crc, method, date = row
+            if name in self.NameToInfo or not name or not isinstance(name, str) or "\0" in name:
+                raise ValueError("Invalid or duplicate checkpoint tree member.")
+            object_path(self.directory, digest)
+            info = zipfile.ZipInfo(name, tuple(date))
+            info.file_size, info.compress_size, info.CRC, info.compress_type = size, packed, crc, method
+            self.filelist.append(info)
+            self.NameToInfo[name] = info
+
+    def digest(self, name):
+        return self._files[name][0] if name in self._files else None
+
+    def key(self, name):
+        key = self._files[name][1] if name in self._files else None
+        return tuple(key) if key else None
+
+    def open(self, name, mode="r", pwd=None, *, force_zip64=False):
+        member = name.filename if isinstance(name, zipfile.ZipInfo) else name
+        digest = self.digest(member)
+        if digest is None:
+            return super().open(name, mode, pwd, force_zip64=force_zip64)
+        with zipfile.ZipFile(object_path(self.directory, digest)) as blob:
+            return _VerifiedSource(blob.open("data"), digest)
+
+    def add_file(self, path, name):
+        check_cancelled()
+        key = stable_key(path)
+        row = self._index.get(key)
+        if row and object_path(self.directory, row[0]).is_file():
+            self.metrics["reusedFiles"] += 1
+        else:
+            row = self._store(path)
+        self._files[name] = row
+        return row[0], row[2]
+
+    def _store(self, path):
+        info = zipfile.ZipInfo.from_file(path, "data", strict_timestamps=False)
+        info.compress_type = zipfile.ZIP_STORED if path.suffix.lower() in _STORED else zipfile.ZIP_DEFLATED
+        info._compresslevel = 1
+        with tempfile.NamedTemporaryFile(delete=False, dir=self.directory, suffix=".part") as handle:
+            temp = Path(handle.name)
+        try:
+            started = time.perf_counter()
+            with zipfile.ZipFile(temp, "w") as blob, blob.open(info, "w", force_zip64=True) as out:
+                blob.comment = BLOB_MARKER
+                digest, size, key, walk, read, hashed, _ = read_and_hash_file_timed(
+                    path, _capture_key, out, cancel_check=check_cancelled,
+                )
+            self.metrics["readBytes"] += size
+            self.metrics["readMs"] += ms(read)
+            self.metrics["hashMs"] += ms(hashed)
+            self.metrics["compressMs"] += ms(time.perf_counter() - started - walk - read - hashed)
+            dest = object_path(self.directory, digest)
+            if not dest.exists():
+                dest.parent.parent.mkdir(exist_ok=True)
+                if _path_is_link_like(dest.parent.parent):
+                    raise ValueError("Invalid checkpoint object root.")
+                dest.parent.mkdir(exist_ok=True)
+                if _path_is_link_like(dest.parent):
+                    raise ValueError("Invalid checkpoint object directory.")
+                fsync_file_path(temp)
+                temp.replace(dest)
+                self._created.append(dest)
+                fsync_directory_best_effort(dest.parent)
+                self.metrics["storedBytes"] += dest.stat().st_size
+            else:
+                with zipfile.ZipFile(dest) as previous:
+                    stored = previous.getinfo("data")
+                    info.compress_size, info.compress_type = stored.compress_size, stored.compress_type
+            return [digest, key if len(key) == 5 else None, size, info.compress_size,
+                    info.CRC, info.compress_type, info.date_time]
+        finally:
+            temp.unlink(missing_ok=True)
+
+    def __exit__(self, exc_type, exc, tb):
+        complete = False
+        try:
+            if self.mode == "w" and exc_type is None:
+                check_cancelled()
+                manifest = json.dumps({"parent": self.parent_id, "full": self.full, "files": self._files},
+                                      ensure_ascii=False, separators=(",", ":"))
+                self.writestr(_TREE, manifest, compress_type=zipfile.ZIP_DEFLATED, compresslevel=1)
+                complete = True
+        finally:
+            super().__exit__(exc_type, exc, tb)
+            if not complete:
+                for obj in self._created:
+                    obj.unlink(missing_ok=True)

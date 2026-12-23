@@ -18,13 +18,13 @@ export async function fetchCheckpoints(
   return requestJson(`${endpoint}/api/app/checkpoints${suffix}`, { preferTauriIpc: true });
 }
 
-export async function previewRestoreCheckpoint(endpoint: string, checkpointId: string): Promise<AgentCheckpointPreview> {
+export async function previewRestoreCheckpoint(endpoint: string, checkpointId: string, history = false): Promise<AgentCheckpointPreview> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("preview_restore_checkpoint", {
-      request: { checkpointId, timeoutMs: 30000 },
+      request: { checkpointId, history, timeoutMs: 30000 },
     });
   }
-  return requestJson(`${endpoint}/api/app/checkpoints/${encodeURIComponent(checkpointId)}/preview`, {
+  return requestJson(`${endpoint}/api/app/checkpoints/${encodeURIComponent(checkpointId)}/preview${history ? "?history=true" : ""}`, {
     method: "POST",
   });
 }
@@ -32,14 +32,15 @@ export async function previewRestoreCheckpoint(endpoint: string, checkpointId: s
 export async function requestRestoreCheckpoint(
   endpoint: string,
   checkpointId: string,
+  history = false,
 ): Promise<{ ok: boolean; status?: string; partialRestore?: boolean; what?: string; why?: string;
   next?: string | { instruction?: string }; approval?: AgentApproval; result?: unknown; error?: string }> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("request_restore_checkpoint", {
-      request: { checkpointId, timeoutMs: 180000 },
+      request: { checkpointId, history, timeoutMs: 180000 },
     });
   }
-  return requestJson(`${endpoint}/api/app/checkpoints/${encodeURIComponent(checkpointId)}/restore`, {
+  return requestJson(`${endpoint}/api/app/checkpoints/${encodeURIComponent(checkpointId)}/restore${history ? "?history=true" : ""}`, {
     method: "POST",
   });
 }
@@ -284,7 +285,7 @@ export async function previewAdjustmentCheckpoint(
       request: { checkpointId, timeoutMs: 60000 },
     });
   }
-  return requestJson(`${endpoint}/api/app/adjustment-checkpoints/${encodeURIComponent(checkpointId)}/preview`, {
+  return requestJson(`${endpoint}/api/app/adjustment-checkpoints/${encodeURIComponent(checkpointId)}/preview${history ? "?history=true" : ""}`, {
     method: "POST",
   });
 }

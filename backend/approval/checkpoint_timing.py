@@ -5,13 +5,9 @@ import hashlib
 import json
 import threading
 import time
-import zipfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, BinaryIO
-
-
-_DEFAULT_ZIPFILE_WRITE = zipfile.ZipFile.write
 
 
 def ms(seconds: float) -> float:
@@ -19,111 +15,14 @@ def ms(seconds: float) -> float:
     return round(max(0.0, seconds) * 1000.0, 3)
 
 
-def stream_file_to_zip(
-    archive: zipfile.ZipFile,
-    source: Path,
-    relative: str,
-    *,
-    compress_type: int,
-    compresslevel: int = 1,
-    chunk_size: int = 1024 * 1024,
-) -> tuple[int, float, float]:
-    """Stream one regular file into an open ZipFile and return (bytes, read_s, compress_s)."""
-    t0 = time.perf_counter()
-    zinfo = zipfile.ZipInfo.from_file(source, relative, strict_timestamps=False)
-    zinfo.compress_type = compress_type
-    if hasattr(zinfo, "compress_level"):
-        zinfo.compress_level = compresslevel
-    else:
-        zinfo._compresslevel = compresslevel  # type: ignore[attr-defined]
-    force_zip64 = zinfo.file_size > zipfile.ZIP64_LIMIT
-    read_s = time.perf_counter() - t0
-    compress_s = 0.0
-    total_bytes = 0
-
-    t_open_src = time.perf_counter()
-    with source.open("rb") as src:
-        read_s += time.perf_counter() - t_open_src
-        t_open_dst = time.perf_counter()
-        dest = archive.open(zinfo, "w", force_zip64=force_zip64)
-        compress_s += time.perf_counter() - t_open_dst
-        try:
-            while True:
-                t_read = time.perf_counter()
-                chunk = src.read(chunk_size)
-                read_s += time.perf_counter() - t_read
-                if not chunk:
-                    break
-                total_bytes += len(chunk)
-                t_write = time.perf_counter()
-                dest.write(chunk)
-                compress_s += time.perf_counter() - t_write
-        finally:
-            t_close = time.perf_counter()
-            dest.close()
-            compress_s += time.perf_counter() - t_close
-
-    return total_bytes, read_s, compress_s
-
-
-def archive_sources_to_zip(
-    archive: zipfile.ZipFile,
-    sources: Iterable[tuple[Path, str]],
-    *,
-    originals: Mapping[str, tuple[Any, ...]],
-    stored_suffixes: frozenset[str] | set[str],
-    compresslevel: int = 1,
-) -> tuple[int, int, dict[str, Any], float, float, float]:
-    """Iterate and stream archive sources while timing generator walk, read, and compress phases."""
-    file_count = total_bytes = 0
-    walk_s = read_s = compress_s = 0.0
-    references: dict[str, Any] = {}
-    iterator = iter(sources)
-    while True:
-        t_walk = time.perf_counter()
-        try:
-            source, relative = next(iterator)
-        except StopIteration:
-            walk_s += time.perf_counter() - t_walk
-            break
-        walk_s += time.perf_counter() - t_walk
-        if relative in originals:
-            references[relative] = originals[relative][0]
-            file_count += 1
-            continue
-        compress_type = (
-            zipfile.ZIP_STORED
-            if source.suffix.casefold() in stored_suffixes
-            else zipfile.ZIP_DEFLATED
-        )
-        if type(archive).write is not _DEFAULT_ZIPFILE_WRITE:
-            t_write = time.perf_counter()
-            archive.write(source, relative, compress_type=compress_type, compresslevel=compresslevel)
-            compress_s += time.perf_counter() - t_write
-            file_count += 1
-            total_bytes += source.stat().st_size
-            continue
-        written, r_s, c_s = stream_file_to_zip(
-            archive,
-            source,
-            relative,
-            compress_type=compress_type,
-            compresslevel=compresslevel,
-        )
-        read_s += r_s
-        compress_s += c_s
-        file_count += 1
-        total_bytes += written
-    return file_count, total_bytes, references, walk_s, read_s, compress_s
-
-
 def read_and_hash_file_timed(
     path: Path,
-    stat_key_fn: Callable[[Path], tuple[int, int, int, int]],
+    stat_key_fn: Callable[[Path], tuple[int, ...]],
     out: BinaryIO | None = None,
     *,
     chunk_size: int = 1024 * 1024,
-) -> tuple[str, int, tuple[int, int, int, int], float, float, float, float]:
+    cancel_check: Callable[[], None] | None = None,
+) -> tuple[str, int, tuple[int, ...], float, float, float, float]:
     """Read, SHA-256 hash, and optionally stream a file with per-phase timings."""
     t0 = time.perf_counter()
     before_key = stat_key_fn(path)
@@ -138,6 +37,8 @@ def read_and_hash_file_timed(
     with path.open("rb") as source:
         read_s += time.perf_counter() - t_open
         while True:
+            if cancel_check:
+                cancel_check()
             t_read = time.perf_counter()
             chunk = source.read(chunk_size)
             read_s += time.perf_counter() - t_read
@@ -166,26 +67,14 @@ def read_and_hash_file_timed(
 SHELL_STAT_BEFORE = "stat-before.json"
 
 
-def read_shell_stat_before(archive: zipfile.ZipFile, before: Mapping[str, str]) -> dict[str, tuple[int, int, int, int]]:
-    if SHELL_STAT_BEFORE not in archive.NameToInfo:
-        return {}
-    raw = json.loads(archive.read(SHELL_STAT_BEFORE))
-    if not isinstance(raw, dict) or any(
-        name not in before or not isinstance(row, list) or len(row) != 4
-        or any(type(value) is not int for value in row)
-        for name, row in raw.items()
-    ):
-        raise ValueError("Shell checkpoint contains an invalid file stat manifest.")
-    return {name: (row[0], row[1], row[2], row[3]) for name, row in raw.items()}
-
-
 def collect_shell_after_state(
     entries: Iterable[tuple[str, Path, bool]],
     before: Mapping[str, str],
     step_before: Mapping[str, str | None],
-    stat_before: Mapping[str, tuple[int, int, int, int]],
+    stat_before: Mapping[str, tuple[int, ...] | None],
     *,
     stat_key_fn: Callable[[Path], tuple[int, int, int, int]],
+    stable_key: Callable[[Path], tuple[int, ...] | None],
     read_content_fn: Callable[[Path], tuple[str, int]],
     is_default_reader: bool,
     timings: dict[str, Any] | None = None,
@@ -203,7 +92,7 @@ def collect_shell_after_state(
         expected_digest = step_before.get(name, before.get(name))
         expected_stat = stat_before.get(name)
         t_stat = time.perf_counter()
-        unchanged = expected_digest is not None and expected_stat is not None and stat_key_fn(path) == expected_stat
+        unchanged = expected_digest is not None and expected_stat is not None and stable_key(path) == expected_stat
         walk_s += time.perf_counter() - t_stat
         if unchanged:
             after[name] = expected_digest

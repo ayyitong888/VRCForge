@@ -456,12 +456,15 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_set_property": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["componentType", "value"],
+        "required": ["componentType"],
         "allOf": [
             {"anyOf": [{"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]}]},
             {"oneOf": [
-                {"required": ["propertyPath"], "not": {"required": ["serializedPropertyPath"]}},
-                {"required": ["serializedPropertyPath"], "not": {"required": ["propertyPath"]}},
+                {"required": ["propertyPath", "value"], "not": {"required": ["changes"]}},
+                {"required": ["serializedPropertyPath", "value"], "not": {"required": ["changes"]}},
+                {"required": ["changes"], "not": {"anyOf": [
+                    {"required": ["propertyPath"]}, {"required": ["serializedPropertyPath"]}, {"required": ["value"]},
+                ]}},
             ]},
         ],
         "properties": {
@@ -473,6 +476,12 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "propertyPath": {"type": "string", "description": "Direct public field/property name. Provide exactly one of this and serializedPropertyPath."},
             "serializedPropertyPath": {"type": "string", "minLength": 1, "description": "Serialized leaf path, including nested fields and Array.data[index] elements; mutually exclusive with propertyPath."},
             "value": {"description": "Exact JSON value to assign to the field or property."},
+            "changes": {
+                "type": "array", "minItems": 1,
+                "description": "One atomic edit of distinct direct serialized fields on the same MonoBehaviour. Omit scalar paths and value.",
+                "items": {"type": "object", "additionalProperties": False, "required": ["propertyPath", "value"],
+                          "properties": {"propertyPath": {"type": "string", "pattern": r"^[^.\s]+$"}, "value": {}}},
+            },
             "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
         },
     },

@@ -1,3 +1,4 @@
+from backend.approval.snapshot_store import SnapshotArchive
 from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_menu_control_request, build_ensure_expression_parameter_request
 from backend.unity import checkpoint_footprint, checkpoint_io
 from backend.unity import editor as unity_editor
@@ -132,7 +133,6 @@ def test_sealed_expected_paths_reach_exact_primitive_requests(wardrobe_case):
 
 
 def test_checkpoint_archive_covers_existing_graph_and_records_new_outputs(wardrobe_case, tmp_path):
-    import zipfile
     from backend.host.gateway import AgentGateway
     server, root, arguments, target, paths, inspected = wardrobe_case
     (root / "Assets/Unrelated.asset").write_text("unrelated")
@@ -143,7 +143,7 @@ def test_checkpoint_archive_covers_existing_graph_and_records_new_outputs(wardro
               **{key: value for key, value in footprint.items() if key != "schema"}}
     checkpoint = gateway.checkpoint_recovery._create_archive_checkpoint(root, record)
     assert checkpoint["ok"] is True, checkpoint
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         assert set(archive.namelist()) == set(footprint["archiveFiles"])
         assert "Assets/Nested.asset" in archive.namelist()
         assert "Assets/Unrelated.asset" not in archive.namelist()

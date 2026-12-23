@@ -179,13 +179,16 @@ def _prepare_scope(project_root: Path, arguments: Mapping[str, Any], preview: An
         expected_scene_guid = str(nested.get("expectedSceneGuid") or "").strip()
         if scene_path is None or not _regular_existing_asset(project_root, scene_path, expected_scene_guid):
             return _fallback(project_root, "scene_or_meta_unverified")
-        scoped_paths = list(dict.fromkeys([scene_path, *verified_assets]))
+        # Core revalidates this preview binding before dispatch. A clean scene
+        # takes the SaveAssetIfDirty path and never runs scene save callbacks.
+        assets_only = tool == "vrc_scene_save" and nested.get("expectedSceneClean") is True and bool(verified_assets)
+        scoped_paths = list(dict.fromkeys(verified_assets if assets_only else [scene_path, *verified_assets]))
         return {
             "ok": True,
             "projectPath": str(project_root),
             "mode": "approved_checkpoint_scope",
             "archiveAssetPaths": scoped_paths,
-            "archiveScopeReason": "approved_scene_save_exact_files",
+            "archiveScopeReason": "approved_clean_scene_assets_only" if assets_only else "approved_scene_save_exact_files",
         }
 
     dest_path = _canonical_assets_path(destination, require_unity_scene=True)

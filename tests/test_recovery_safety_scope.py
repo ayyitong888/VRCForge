@@ -1,5 +1,5 @@
+from backend.approval.snapshot_store import SnapshotArchive
 from pathlib import Path
-import zipfile
 
 from backend.host.gateway import AgentGateway
 
@@ -34,7 +34,7 @@ def test_safety_backup_retains_exact_scope_and_current_file_bytes(tmp_path):
     assert result["ok"]
     backup = result["safetyBackup"]
     assert backup.get("archiveFiles") == checkpoint["archiveFiles"]
-    with zipfile.ZipFile(backup["archivePath"]) as archive:
+    with SnapshotArchive(backup["archivePath"]) as archive:
         assert set(archive.namelist()) == set(checkpoint["archiveFiles"])
         assert archive.read("Assets/Recovery.controller") == b"partially changed controller"
         assert archive.read("Assets/Recovery.controller.meta") == b"guid: stable"

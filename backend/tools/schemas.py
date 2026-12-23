@@ -40,7 +40,7 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
     "vrcforge_list_directory": ("path:string", "projectPath?:string", "maxDepth?:integer", "maxCount?:integer"),
     "vrcforge_read_text_file": ("path:string", "projectPath?:string", "maxBytes?:integer", "maxOutputChars?:integer", "startLine?:integer", "endLine?:integer", "textOffset?:integer", "pageChars?:integer"),
     "vrcforge_read_tool_result": ("resultRef?:string", "messageId?:string", "executionId?:string", "receiptId?:string", "historyQuery?:string", "archiveId?:string", "jsonPointer?:string", "matchNameOrPath?:string", "offset?:integer", "limit?:integer", "textOffset?:integer"),
-    "vrcforge_find_files": ("path:string", "projectPath?:string", "pattern?:string", "maxDepth?:integer", "maxCount?:integer"),
+    "vrcforge_find_files": ("path:string", "projectPath?:string", "pattern?:string", "patterns?:array", "modifiedSince?:number", "maxDepth?:integer", "maxCount?:integer"),
     "vrcforge_search_text": ("path:string", "projectPath?:string", "query:string", "queries?:array", "regex?:boolean", "contextLines?:integer", "pattern?:string", "maxDepth?:integer", "maxCount?:integer", "maxFileBytes?:integer", "caseSensitive?:boolean"),
     "vrcforge_edit_file": ("path:string", "content:string"),
     "vrcforge_write_file": ("path:string", "content:string", "overwrite?:boolean"),

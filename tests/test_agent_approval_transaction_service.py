@@ -834,7 +834,7 @@ def test_ignored_nested_unity_project_uses_archive_checkpoint_without_parent_sta
         assert checkpoint is not None
         assert checkpoint["ok"] is True
         assert checkpoint["strategy"] == "archive"
-        assert checkpoint["gitFallbackReason"] == "project_path_ignored_by_enclosing_repository"
+        assert checkpoint["restoreMode"] == "operation" and "gitRoot" not in checkpoint
         assert Path(checkpoint["archivePath"]).is_file()
         after = subprocess.run(
             ["git", "-C", str(root), "diff", "--cached", "--name-only"],

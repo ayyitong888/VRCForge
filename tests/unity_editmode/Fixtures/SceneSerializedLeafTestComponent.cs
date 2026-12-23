@@ -13,5 +13,8 @@ namespace VRCForge.Tests.EditMode
 
         [SerializeReference]
         public Settings settings = new Settings();
+
+        public int count;
+        public Settings[] entries = Array.Empty<Settings>();
     }
 }

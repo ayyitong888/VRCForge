@@ -17,13 +17,13 @@ def build_router(*, list_checkpoints, preview_restore_checkpoint, request_restor
         return list_checkpoints({"projectRoot": projectRoot, "limit": limit})
 
     @router.post("/api/app/checkpoints/{checkpoint_id}/preview")
-    def app_preview_restore_checkpoint(checkpoint_id: str) -> dict[str, Any]:
-        return preview_restore_checkpoint({"checkpointId": checkpoint_id})
+    def app_preview_restore_checkpoint(checkpoint_id: str, history: bool = False) -> dict[str, Any]:
+        return preview_restore_checkpoint({"checkpointId": checkpoint_id, **({"restoreMode": "history"} if history else {})})
 
     @router.post("/api/app/checkpoints/{checkpoint_id}/restore")
-    async def app_request_restore_checkpoint(checkpoint_id: str) -> dict[str, Any]:
+    async def app_request_restore_checkpoint(checkpoint_id: str, history: bool = False) -> dict[str, Any]:
         try:
-            return await request_restore_checkpoint(checkpoint_id)
+            return await request_restore_checkpoint(checkpoint_id, history=True) if history else await request_restore_checkpoint(checkpoint_id)
         except AgentGatewayError as exc:
             raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
         except ValueError as exc:

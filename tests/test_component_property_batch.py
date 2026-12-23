@@ -61,6 +61,35 @@ def test_scalar_serialized_path_schema_is_mutually_exclusive_with_direct_and_bat
         jsonschema.validate({**write, "propertyPath": "weight"}, write_schema)
 
 
+def test_atomic_field_changes_use_one_approved_plan_and_one_core_call(monkeypatch):
+    from backend.unity import scene
+    from unity_execution_plans_scene import build_scene_execution_plan
+
+    args = {"gameObjectPath": "Avatar/Settings", "componentType": "Example",
+            "changes": [{"propertyPath": "weight", "value": 0.25}, {"propertyPath": "entries", "value": []}]}
+    schema = EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_set_property"]
+    jsonschema.validate(args, schema)
+    for extra in ({"value": 2}, {"propertyPath": "weight"}, {"changes": []}, {"changes": [{"propertyPath": "weight"}]}):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate({**args, **extra}, schema)
+    with pytest.raises(ValueError, match="distinct"):
+        build_scene_execution_plan("vrcforge_set_property", {**args, "changes": args["changes"] * 2})
+    calls = []
+    monkeypatch.setattr(scene, "load_dashboard_settings", lambda _: object())
+    monkeypatch.setattr(scene, "emit_log", lambda *_: None)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
+
+    def invoke(settings, name, params, **kwargs):
+        calls.append((name, params))
+        return {"inMemoryReadback": True, "readbackVerified": True, "changes": [{"propertyPath": "weight", "after": 0.25}]}
+
+    monkeypatch.setattr(scene, "invoke_unity_mcp", invoke)
+    result = scene.set_component_property_sync(args)
+    assert calls == build_scene_execution_plan("vrcforge_set_property", args)
+    assert len(calls) == 1 and calls[0][1]["changes"] == args["changes"]
+    assert result["readback"]["changes"] == result["changes"]
+
+
 @pytest.mark.parametrize("field,value", [("propertyPath", "position"), ("gameObjectPath", "Avatar"), ("componentIndex", 0), ("maxItems", 10)])
 def test_schema_rejects_mixed_scalar_and_batch(field, value):
     with pytest.raises(jsonschema.ValidationError):

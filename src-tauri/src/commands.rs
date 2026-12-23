@@ -359,6 +359,8 @@ pub(crate) struct DesktopCheckpointsRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopCheckpointIdRequest {
     checkpoint_id: String,
+    #[serde(default)]
+    history: bool,
     timeout_ms: Option<u64>,
 }
 
@@ -1503,8 +1505,9 @@ pub async fn preview_restore_checkpoint(
         backend_json_request(
             "POST",
             format!(
-                "/api/app/checkpoints/{}/preview",
-                percent_encode_query_component(&request.checkpoint_id)
+                "/api/app/checkpoints/{}/preview{}",
+                percent_encode_query_component(&request.checkpoint_id),
+                if request.history { "?history=true" } else { "" }
             ),
             None,
             request.timeout_ms,
@@ -1521,8 +1524,9 @@ pub async fn request_restore_checkpoint(
         backend_json_request(
             "POST",
             format!(
-                "/api/app/checkpoints/{}/restore",
-                percent_encode_query_component(&request.checkpoint_id)
+                "/api/app/checkpoints/{}/restore{}",
+                percent_encode_query_component(&request.checkpoint_id),
+                if request.history { "?history=true" } else { "" }
             ),
             None,
             request.timeout_ms.or(Some(180_000)),

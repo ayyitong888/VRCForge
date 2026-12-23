@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from backend.approval.snapshot_store import SnapshotArchive
 import hashlib
 import json
 import os
 import subprocess
 import sys
-import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -202,7 +202,7 @@ def test_hardlinked_assets_and_meta_work_across_reads_and_checkpoints(tmp_path: 
             "Assets/LinkedShaders/SharedShader.hlsl.meta",
         ],
     )
-    with zipfile.ZipFile(record["archivePath"], "r") as archive:
+    with SnapshotArchive(record["archivePath"], "r") as archive:
         names = set(archive.namelist())
     assert "Assets/LinkedShaders/SharedShader.hlsl" in names
     assert "Assets/LinkedShaders/SharedShader.hlsl.meta" in names
@@ -239,7 +239,7 @@ def test_cyclic_junction_and_junctioned_assets_snapshot_and_archive_cleanly(tmp_
                     "projectRoot": str(project_root),
                 },
             )
-            with zipfile.ZipFile(record["archivePath"], "r") as archive:
+            with SnapshotArchive(record["archivePath"], "r") as archive:
                 names = set(archive.namelist())
             assert "Assets/LinkedFolder/Nested/Dress.mat" in names
 

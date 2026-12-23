@@ -85,7 +85,7 @@ def test_remap_uses_native_bones_property_owner_without_whole_project(property_c
                             {'boneIndex':2,'expectedCurrentBonePath':'Avatar/A/Tip','targetBonePath':'Avatar/B/Tip'}]
     result=checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root,{**request,'_checkpointTargetTool':'vrcforge_remap_skinned_mesh_bone'})
     assert result['ok'] is True,result
-    assert result['checkpointStrategy']=='unity_undo'
+    assert result['checkpointStrategy']=='scene_precision'
     assert result['componentGlobalObjectId']=='component'
     assert calls==[]
 

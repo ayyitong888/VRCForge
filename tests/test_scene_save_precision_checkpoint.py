@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import zipfile
+from backend.approval.snapshot_store import SnapshotArchive
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,11 +27,6 @@ PKG_GUID = "4" * 32
 @pytest.fixture(autouse=True)
 def _isolate_user_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(tmp_path / "user-data"))
-    monkeypatch.setattr(
-        approval_transactions,
-        "run_git",
-        lambda *_a, **_k: {"ok": False, "returncode": 1, "stdout": "", "error": "no git"},
-    )
 
 
 def _make_unity_project(tmp_path: Path) -> Path:
@@ -159,11 +155,11 @@ def test_archive_checkpoint_records_segmented_timings_and_stored_suffixes(tmp_pa
     )
     assert ckpt["ok"] is True
     timing = ckpt["archiveTiming"]
-    assert set(timing) == {"walkMs", "readMs", "compressMs", "flushMs", "totalMs"}
-    assert all(isinstance(timing[k], float) and timing[k] >= 0.0 for k in timing)
+    assert set(timing) == {"walkMs", "readMs", "compressMs", "flushMs", "totalMs", "hashMs", "readBytes", "storedBytes", "reusedFiles"}
+    assert all(isinstance(timing[k], float if k.endswith("Ms") else int) and timing[k] >= 0.0 for k in timing)
     assert timing["totalMs"] == ckpt["archiveElapsedMs"]
 
-    with zipfile.ZipFile(ckpt["archivePath"]) as zf:
+    with SnapshotArchive(ckpt["archivePath"]) as zf:
         assert zf.getinfo("Assets/Texture.png").compress_type == zipfile.ZIP_STORED
         assert zf.getinfo("Assets/Main.unity").compress_type == zipfile.ZIP_DEFLATED
 
@@ -255,7 +251,7 @@ def test_scene_save_action_save_archives_only_exact_files_and_restores(
     expected_members = {"Assets/Main.unity", "Assets/Main.unity.meta"}
     if with_dirty_asset:
         expected_members |= {"Assets/Materials/Shirt.mat", "Assets/Materials/Shirt.mat.meta"}
-    with zipfile.ZipFile(ckpt["archivePath"]) as zf:
+    with SnapshotArchive(ckpt["archivePath"]) as zf:
         assert set(zf.namelist()) == expected_members
     assert "Assets/BigModel.fbx" not in expected_members
 
@@ -350,7 +346,7 @@ def test_scene_save_action_save_as_uses_footprint_captures_post_state_and_rolls_
         {"Assets/Materials/Shirt.mat", "Assets/Materials/Shirt.mat.meta"}
         if with_dirty_asset else set()
     )
-    with zipfile.ZipFile(ckpt["archivePath"]) as zf:
+    with SnapshotArchive(ckpt["archivePath"]) as zf:
         assert set(zf.namelist()) == expected_members
 
     gw.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda *_a, **_k: {"ok": True}
@@ -361,6 +357,14 @@ def test_scene_save_action_save_as_uses_footprint_captures_post_state_and_rolls_
     assert not (project / "Assets" / "MainCopy.unity.meta").exists()
     if with_dirty_asset:
         assert (project / "Assets" / "Materials" / "Shirt.mat").read_text(encoding="utf-8").startswith("original-mat-yaml")
+
+
+def test_clean_scene_with_approved_asset_only_snapshots_that_asset(tmp_path):
+    project = _make_unity_project(tmp_path)
+    args = {"toolName": "vrc_scene_save", "arguments": {"action": "save", "scenePath": "Assets/Main.unity",
+            "expectedSceneGuid": SCENE_GUID, "expectedSceneClean": True, "targetAssetGuids": [MAT_GUID]}}
+    preview = _approval_preview_payload(project, assets_to_save=[{"path": "Assets/Materials/Shirt.mat", "guid": MAT_GUID}])
+    assert prepare_scene_save_checkpoint(project, args, preview)["archiveAssetPaths"] == ["Assets/Materials/Shirt.mat"]
 
 
 def test_scene_save_precision_checkpoint_fail_closed_fallbacks(tmp_path: Path) -> None:
@@ -457,7 +461,7 @@ def test_exact_archive_restores_package_and_settings_without_metadata(tmp_path):
               "archiveFiles": paths}
     ckpt = svc._create_archive_checkpoint(project, record)
     assert ckpt["ok"], ckpt
-    with zipfile.ZipFile(ckpt["archivePath"]) as archive:
+    with SnapshotArchive(ckpt["archivePath"]) as archive:
         assert set(archive.namelist()) == set(original)
     for name in original:
         (project / name).write_bytes(b"changed")

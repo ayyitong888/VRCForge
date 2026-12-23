@@ -62,7 +62,7 @@ class Serialization:MonoBehaviour,ISerializationCallbackReceiver {public int num
 [ExecuteAlways]class Executing:MonoBehaviour{public int number;}
 class ExecutingChild:Executing{}
 [ExecuteInEditMode]class Editing:MonoBehaviour{public int number;}
-class HelperBehavior:MonoBehaviour{public int number;public void Helper(){}}
+class HelperBehavior:MonoBehaviour{public int number;public void Helper(){}private void Reset(){}}
 class StaticBehavior:MonoBehaviour{static StaticBehavior(){}public int number;}
 class Probe {
  HELPERS
@@ -78,8 +78,8 @@ class Probe {
   foreach(var n in new[]{"transient","readOnly","shared"})Reject(plain,n);
   foreach(var c in new Component[]{new Managed(),new Nested(),new Matrix(),new CustomData(),new CustomCollection()})Accept(c,"number","project");
   Accept(new DecimalData(),"number");Reject(new Managed(),"managed");Reject(new Nested(),"value");Reject(new Matrix(),"value");Reject(new CustomData(),"value");Reject(new CustomCollection(),"value");
-  Reject(new PropertyBehavior(),"value");Accept(new PropertyBehavior(),"field","project");Check(PropertyBehavior.calls==0,"getter/setter ran during scope");
-  Accept(new CallbackChild(),"number","project");Accept(new Serialization(),"number","project");Accept(new ExecutingChild(),"number","project");Accept(new Editing(),"number","project");Accept(new HelperBehavior(),"number","project");Accept(new StaticBehavior(),"number","project");
+  Reject(new PropertyBehavior(),"value");Accept(new PropertyBehavior(),"field");Check(PropertyBehavior.calls==0,"getter/setter ran during scope");
+  Accept(new CallbackChild(),"number","project");Accept(new Serialization(),"number","project");Accept(new ExecutingChild(),"number","project");Accept(new Editing(),"number","project");Accept(new HelperBehavior(),"number");Accept(new StaticBehavior(),"number","project");
   var ma=new MaterialSetter{gameObject=go};
   var arraySize=new SerializedProperty{editable=true};
   var maScope=JObject.FromObject(BuildPropertyCheckpointScope(ma,Member(typeof(MaterialSetter),"m_objects"),0,"m_objects.Array.size",scene,arraySize));
@@ -104,7 +104,7 @@ def test_real_python_checkpoint_accepts_exact_component_scope_and_blocks_forgery
         return prepare_component_property_checkpoint(tmp_path,{"executionTarget":target},build_plan=lambda *a:[("vrc_set_property",request)],inspect_owner=lambda a:{"ok":True,"checkpointScope":scope},prepare=lambda root,checkpoint_files: archived.append(checkpoint_files) or {"ok":True})
     result = call()
     assert result["ok"] is True
-    assert result["checkpointStrategy"] == "unity_undo"
+    assert result["checkpointStrategy"] == "scene_precision"
     assert archived == []
     scope["componentGlobalObjectId"]="forged"
     assert call()["ok"] is False

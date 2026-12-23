@@ -747,6 +747,13 @@ namespace VRCForge.Editor
                 new ComponentPropertyRecord(target, isSerializedPath, propertyPath, beforeValue, agentWrittenValue));
         }
 
+        internal static string RecordComponentFields(string toolId, string operationName, Component target,
+            IEnumerable<(System.Reflection.FieldInfo field, object before, object after)> changes)
+        {
+            return CommitRecords(toolId, operationName, target.gameObject.scene, changes.Select(change =>
+                new ComponentPropertyRecord(target, false, change.field.Name, change.before, change.after)));
+        }
+
         public static string RecordBlendshapeWeights(
             string toolId,
             string operationName,
@@ -3265,8 +3272,25 @@ namespace VRCForge.Editor
                 _isSerializedPath = isSerializedPath;
                 _propertyPath = propertyPath ?? string.Empty;
                 _beforeValue = beforeValue;
-                _agentWrittenValue = agentWrittenValue;
+                // The Inspector may edit the same object or list in place.
+                _agentWrittenValue = SnapshotWrittenValue(agentWrittenValue);
                 _targetPath = targetPath ?? string.Empty;
+            }
+
+            private static object SnapshotWrittenValue(object value)
+            {
+                if (value == null || value is UnityEngine.Object || value is string || value.GetType().IsPrimitive)
+                    return value;
+                if (!(value is IList list))
+                    return DecodeTypedValue(EncodeTypedValue(value));
+                var copy = list is Array array ? (IList)array.Clone() : (IList)Activator.CreateInstance(list.GetType());
+                for (var i = 0; i < list.Count; ++i)
+                {
+                    var snapshot = SnapshotWrittenValue(list[i]);
+                    if (list is Array) copy[i] = snapshot;
+                    else copy.Add(snapshot);
+                }
+                return copy;
             }
 
             public override JObject ToJson() => new JObject
@@ -3303,7 +3327,7 @@ namespace VRCForge.Editor
                     {
                         var prop = ComponentCrudCore.ResolveSerializedProperty(serialized, _propertyPath);
                         currentValue = ComponentCrudCore.ReadSerializedPropertyValue(prop);
-                        if (!ComponentCrudCore.ValuesEqual(currentValue, _agentWrittenValue))
+                        if (!ComponentCrudCore.ValuesExactlyEqual(currentValue, _agentWrittenValue))
                         {
                             context.AddSkipped("component_property", _targetPath, "field_modified_by_user", new JObject
                             {
@@ -3322,7 +3346,7 @@ namespace VRCForge.Editor
                 {
                     var member = ComponentCrudCore.ResolveMember(target.GetType(), _propertyPath);
                     currentValue = ComponentCrudCore.GetMemberValue(target, member);
-                    if (!ComponentCrudCore.ValuesEqual(currentValue, _agentWrittenValue))
+                    if (!ComponentCrudCore.ValuesExactlyEqual(currentValue, _agentWrittenValue))
                     {
                         context.AddSkipped("component_property", _targetPath, "field_modified_by_user", new JObject
                         {
@@ -3345,7 +3369,7 @@ namespace VRCForge.Editor
 
             private static JToken SafeJsonDescribe(object value)
             {
-                var desc = ComponentCrudCore.DescribeValue(value);
+                var desc = ComponentCrudCore.DescribePropertyValue(value);
                 return desc == null ? JValue.CreateNull() : JToken.FromObject(desc);
             }
         }

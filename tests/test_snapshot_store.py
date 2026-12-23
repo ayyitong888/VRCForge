@@ -1,0 +1,156 @@
+import os
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from backend.approval.snapshot_store import SnapshotArchive, object_path, snapshot_cancellation
+from backend.host.gateway import AgentGateway
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    root = tmp_path / "Project"
+    (root / "Assets").mkdir(parents=True)
+    service = AgentGateway(tmp_path / "config.json", tmp_path / "audit").checkpoint_recovery
+    monkeypatch.setattr(type(service), "schedule_archive_prune", lambda self: None)
+    return root, service
+
+
+def capture(root, service, index, **kwargs):
+    return service._create_archive_checkpoint(root, {
+        "id": f"ckpt_{index}", "projectRoot": str(root), "createdAt": "2026-12-23T12:00:00Z",
+        "targetTool": "fixture", "operationId": f"op_{index}", **kwargs,
+    })
+
+
+def test_incremental_keys_survive_restart_and_interleaved_exact_capture(project, tmp_path):
+    root, service = project
+    large = root / "Assets" / "texture.png"
+    scene = root / "Assets" / "Main.unity"
+    scene.write_bytes(b"scene")
+    scene.with_suffix(".unity.meta").write_bytes(b"meta")
+    large.write_bytes(os.urandom(1024 * 1024))
+    before = large.stat()
+    first = capture(root, service, 0)
+    exact = capture(root, service, 1, archiveFiles=["Assets/Main.unity"])
+    assert exact["archiveTiming"]["readBytes"] == 0
+    restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit").checkpoint_recovery
+    second = capture(root, restarted, 2)
+    assert second["parentCheckpointId"] == exact["id"]
+    assert second["archiveTiming"]["readBytes"] == second["storedBytes"] == 0
+    large.write_bytes(os.urandom(before.st_size))
+    os.utime(large, ns=(before.st_atime_ns, before.st_mtime_ns))
+    third = capture(root, restarted, 3)
+    assert third["archiveTiming"]["readBytes"] == before.st_size
+    with SnapshotArchive(first["archivePath"]) as a, SnapshotArchive(third["archivePath"]) as b:
+        assert a.read("Assets/texture.png") != b.read("Assets/texture.png") == large.read_bytes()
+
+
+def test_middle_snapshot_release_preserves_both_neighbors_and_relocation(project, tmp_path):
+    root, service = project
+    (root / "Assets" / "texture.png").write_bytes(os.urandom(1024))
+    scene = root / "Assets" / "Main.unity"
+    versions = []
+    for i in range(3):
+        scene.write_text(f"version-{i}")
+        versions.append(capture(root, service, i))
+    with SnapshotArchive(versions[1]["archivePath"]) as middle:
+        dropped = object_path(middle.directory, middle.digest("Assets/Main.unity"))
+    result = service.delete_checkpoint_archives([versions[1]["id"]])
+    assert result["deletedCount"] == 1 and not dropped.exists()
+    assert service.relocate_checkpoint_archives(str(tmp_path / "relocated"))["ok"]
+    for index in (0, 2):
+        checkpoint = service._load_checkpoint(versions[index]["id"])
+        scene.write_text("change")
+        assert service._restore_archive_checkpoint(checkpoint)["ok"]
+        assert scene.read_text() == f"version-{index}"
+
+
+def test_over_quota_retains_shared_baseline_and_pending_but_collects_old_content(project):
+    root, service = project
+    large = root / "Assets" / "texture.png"
+    large.write_bytes(os.urandom(2 * 1024 * 1024))
+    old = capture(root, service, 0)
+    large.write_bytes(os.urandom(2 * 1024 * 1024))
+    active = capture(root, service, 1, restoreMode="operation")
+    assert active["status"] == "pending_operation"
+    current = capture(root, service, 2)
+    result = service.prune_checkpoint_archives(max_size_mb=1)
+    assert result["overLimit"] and result["deletedCount"] == 1
+    assert result["deleted"][0]["checkpointId"] == old["id"]
+    assert service.delete_checkpoint_archives([active["id"]])["deletedCount"] == 0
+    assert service.prune_checkpoint_archives(max_size_mb=1)["deletedCount"] == 0
+    actual = sum(f.stat().st_size for f in service.checkpoint_store_dir.rglob("*") if f.is_file())
+    assert actual == result["remainingBytes"] == service.checkpoint_archive_usage_summary()["sizeBytes"]
+    with SnapshotArchive(current["archivePath"]) as archive:
+        assert archive.read("Assets/texture.png") == large.read_bytes()
+
+
+def test_cancel_mid_stream_has_no_published_tree(project):
+    root, service = project
+    (root / "Assets" / "a.png").write_bytes(b"first")
+    (root / "Assets" / "b.png").write_bytes(os.urandom(2 * 1024 * 1024))
+    def stopped():
+        return any(service.checkpoint_store_dir.rglob("*.blob"))
+    with snapshot_cancellation(stopped):
+        record = capture(root, service, 0)
+    assert record["status"] == "failed" and "cancelled" in record["error"]
+    assert not any(path.is_file() for path in service.checkpoint_store_dir.rglob("*"))
+
+
+def test_real_legacy_project_zip_remains_readable_and_exempt_from_automatic_pruning(project):
+    root, service = project
+    path = service.checkpoint_store_dir / service._checkpoint_project_key(root) / "ckpt_legacy.zip"
+    path.parent.mkdir(parents=True)
+    content = os.urandom(1024 * 1024 + 128)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("Assets/legacy.png", content)
+    service._append_checkpoint(dict(id=path.stem, archivePath=str(path), strategy="archive",
+                                    status="ready", targetTool="fixture", createdAt="2026-12-23T12:00:00Z"))
+    assert service.prune_checkpoint_archives(max_size_mb=1)["deletedCount"] == 0
+    with SnapshotArchive(path) as archive:
+        assert archive.read("Assets/legacy.png") == content
+
+
+def test_identical_trees_outlive_overage_and_interrupted_collection(project, monkeypatch):
+    root, service = project
+    texture = root / "Assets" / "texture.png"
+    texture.write_bytes(os.urandom(1024 * 1024 + 1))
+    original = capture(root, service, 0)
+    with SnapshotArchive(original["archivePath"]) as archive:
+        old = object_path(archive.directory, archive.digest("Assets/texture.png"))
+    texture.write_bytes(os.urandom(1024 * 1024 + 1))
+    retained = [capture(root, service, i) for i in (1, 2)]
+    unlink = Path.unlink
+
+    def fail_deleted_blob(path, *args, **kwargs):
+        if path == old:
+            raise OSError("interrupted collection")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_deleted_blob)
+        assert service.delete_checkpoint_archives([original["id"]])["deletedCount"] == 1
+    assert old.exists()
+    result = service.prune_checkpoint_archives(max_size_mb=1)
+    assert result["overLimit"] and result["deletedCount"] == 0
+    assert not old.exists()
+    for checkpoint in retained:
+        with SnapshotArchive(checkpoint["archivePath"]) as archive:
+            assert archive.read("Assets/texture.png") == texture.read_bytes()
+
+
+def test_corrupt_blob_cannot_replace_live_project_file(project):
+    root, service = project
+    scene = root / "Assets" / "Main.unity"
+    scene.write_text("original")
+    version = capture(root, service, 0)
+    with SnapshotArchive(version["archivePath"]) as archive:
+        obj = object_path(archive.directory, archive.digest("Assets/Main.unity"))
+    with zipfile.ZipFile(obj, "w") as replacement:
+        replacement.writestr("data", "poisoned")
+    scene.write_text("live data")
+    assert not service._restore_archive_checkpoint(version)["ok"]
+    assert scene.read_text() == "live data"
+    assert Path(version["archivePath"]).exists()

@@ -124,6 +124,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Absent destination scene path for save_as.", IsRequired = false)] public string destinationScenePath { get; set; } = "";
             [VRCForgeInput("Both values use the assets listed in the approved preview.", IsRequired = false)] public bool? saveProjectAssets { get; set; } = false;
             [VRCForgeInput("Asset GUIDs bound to the approved preview.", IsRequired = false)] public string[] targetAssetGuids { get; set; }
+            [VRCForgeInput("Set by a clean-scene preview when only approved assets may be saved.", IsRequired = false)] public bool? expectedSceneClean { get; set; }
             [VRCForgeInput("Return a non-mutating preview.", IsRequired = false)] public bool? preview { get; set; } = false;
             [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Expected scene GUID.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
@@ -156,11 +157,14 @@ namespace VRCForge.Editor
                     ["expectedProjectPath"] = project,
                     ["expectedSceneGuid"] = evidence.Guid,
                 };
+                if (action == "save" && !scene.isDirty && preview)
+                    binding["expectedSceneClean"] = true;
                 if (preview)
                     return VRCForgeToolResult.Completed("Scene save preview completed.", SavePayload(action, project, scenePath, destination, binding, scene, evidence, saveProjectAssets));
 
                 Stage1SceneToolCore.RequireProject(parameters);
                 Stage1SceneToolCore.RequireOptionalGuid(parameters, "expectedSceneGuid", evidence.Guid);
+                Stage1SceneToolCore.RequireExpectedBool(parameters, "SceneClean", !scene.isDirty);
                 if (action == "save" && !scene.isDirty)
                     return NewSceneSaveAssets.Finish(parameters, "Read back the clean scene and processed approved assets.", SavePayload(action, project, scenePath, destination, binding, scene, evidence, saveProjectAssets, false, true));
                 if (action == "save_as" && SceneObjectCopyCore.AssetOrMetaExists(destination)) throw new SceneObjectCopyException("The save_as destination appeared after preview; overwrite is unsupported.");
@@ -192,7 +196,8 @@ namespace VRCForge.Editor
             return new { schema = Stage1SceneToolCore.SaveSchema, operation = "scene_save_" + action, ok = true, preview = !changed && !noChange, verified = true, changed, mutationStarted = changed, commitState = changed ? "committed" : noChange ? "no_change" : "not_started", projectPath = project, applyBinding = Stage1SceneToolCore.Binding(binding), readback = new { path = actual, guid = evidence.Guid, scene = Stage1SceneToolCore.Readback(scene) }, scenePath, destinationScenePath = destination, cleanNoChange = noChange,
                 dirtyAssets = !changed && !noChange ? NewSceneSaveAssets.RemainingDirtyAssets() : null,
                 effect = new { savesActiveScene = true, saveScope = "scene_and_approved_assets",
-                    saveCallbacksMayAffectOtherAssets = NewSceneSaveAssets.SaveCallbacksMayAffectOtherAssets(), snapshotIncludesUnsavedState = false },
+                    saveCallbacksMayAffectOtherAssets = (action == "save_as" || changed || scene.isDirty)
+                        && NewSceneSaveAssets.SaveCallbacksMayAffectOtherAssets(), snapshotIncludesUnsavedState = false },
                 message = noChange ? "no change" : "verified" };
         }
     }

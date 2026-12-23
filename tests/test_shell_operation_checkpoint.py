@@ -6,6 +6,7 @@ import textwrap
 from pathlib import Path
 
 from backend.host.gateway import AgentGateway
+from backend.approval.snapshot_store import SnapshotArchive
 
 
 def _project(tmp_path: Path) -> tuple[Path, AgentGateway]:
@@ -572,7 +573,7 @@ def test_shell_diff_skips_unchanged_files_and_reads_size_or_mtime_changes(tmp_pa
     os.utime(mtime_changed, ns=(orig_mtime_stat.st_atime_ns, orig_mtime_stat.st_mtime_ns + 2_000_000_000))
 
     read_paths.clear()
-    with zipfile.ZipFile(ckpt["archivePath"]) as archive:
+    with SnapshotArchive(ckpt["archivePath"]) as archive:
         changes, _, _ = soc.shell_file_changes(project, archive, ckpt.get("shellStoragePath", ""), {})
     assert unchanged.resolve() not in read_paths
     assert size_changed.resolve() in read_paths
@@ -581,7 +582,7 @@ def test_shell_diff_skips_unchanged_files_and_reads_size_or_mtime_changes(tmp_pa
 
     # 4. Legacy archive without stat-before.json falls back to full content read.
     legacy_zip = tmp_path / "legacy-shell.zip"
-    with zipfile.ZipFile(ckpt["archivePath"]) as src, zipfile.ZipFile(legacy_zip, "w") as dst:
+    with SnapshotArchive(ckpt["archivePath"]) as src, zipfile.ZipFile(legacy_zip, "w") as dst:
         for info in src.infolist():
             if info.filename != soc.SHELL_STAT_BEFORE:
                 dst.writestr(info, src.read(info.filename))
@@ -636,7 +637,7 @@ def test_shell_checkpoint_records_segmented_baseline_and_settle_timings(tmp_path
     assert t_changed["postCheckSkippedUnchangedCount"] >= 1
     assert t_changed["unityRefreshMs"] >= 0.0
 
-def test_shell_restore_compares_archived_content_even_when_settle_skipped_it(tmp_path):
+def test_shell_settle_captures_same_stat_edits_before_restore(tmp_path):
     import os
 
     project, gateway = _project(tmp_path)
@@ -648,7 +649,7 @@ def test_shell_restore_compares_archived_content_even_when_settle_skipped_it(tmp
     os.utime(asset, ns=(before.st_atime_ns, before.st_mtime_ns))
     service = gateway.checkpoint_recovery
     settled = service.settle_shell_operation_checkpoint(checkpoint)
-    assert settled["shellChanges"] == {}
+    assert list(settled["shellChanges"]) == ["Assets/hidden.txt"]
     target = {"checkpointId": checkpoint["id"]}
     assert service.preview_restore_checkpoint(target)["changedFiles"] == ["Assets/hidden.txt"]
     assert service.restore_checkpoint(target)["restoredFiles"] == ["Assets/hidden.txt"]
@@ -669,7 +670,7 @@ def test_shell_restore_recovers_same_stat_edits_to_guarded_meta(tmp_path):
     os.utime(meta, ns=(before.st_atime_ns, before.st_mtime_ns))
     service = gateway.checkpoint_recovery
     settled = service.settle_shell_operation_checkpoint(checkpoint)
-    assert "Assets/pair.asset.meta" in settled["shellGuards"]
+    assert "Assets/pair.asset.meta" in settled["shellChanges"]
     result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
     assert result["status"] == "restored", result
     assert (asset.read_bytes(), meta.read_bytes()) == (b"first", b"guid: abc")

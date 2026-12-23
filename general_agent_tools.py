@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 from backend.common.media import PDF_MAGIC
 from backend.common.paths import authorized_path, is_link_or_junction, is_sensitive_file
+from backend.tools.file_search import iter_files, matching_files
 
 
 MAX_DEPTH = 32
@@ -400,37 +401,27 @@ def read_text_file(
     return {"path": str(file_path), "text": text, "truncated": False, "bytes": len(data), "redacted": False, **line_range}
 
 
-def _iter_files(root: Path, max_depth: int) -> Iterator[Path]:
-    def walk(directory: Path, depth: int) -> Iterator[Path]:
-        children = sorted(directory.iterdir(), key=lambda item: (item.name.casefold(), item.name))
-        for child in children:
-            if is_link_or_junction(child):
-                continue
-            if child.name.casefold() == ".vrcforge":
-                continue
-            if child.is_file():
-                yield child
-            elif child.is_dir() and depth + 1 < max_depth:
-                yield from walk(child, depth + 1)
-
-    yield from walk(root, 0)
-
-
 def find_files(
     path: str | Path,
     *,
     allowed_roots: Iterable[str | Path],
-    pattern: str = "*",
+    pattern: str | None = None,
+    patterns: list[str] | None = None,
+    modified_since: float | None = None,
     max_depth: int = 8,
     max_count: int = 200,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """Find regular files matching a pathlib glob pattern."""
+    """Match any requested glob in a single directory walk, without duplicate rows."""
     max_depth = _limit(max_depth, "max_depth", MAX_DEPTH)
     max_count = _limit(max_count, "max_count", MAX_COUNT)
     root = _directory(path, allowed_roots)
-    rows = ({"path": str(candidate), "name": candidate.name} for candidate in _iter_files(root, max_depth)
-            if candidate.match(pattern))
+    rows = matching_files(
+        iter_files(root, max_depth),
+        pattern=pattern,
+        patterns=patterns,
+        modified_since=modified_since,
+    )
     files, page = _result_page(rows, offset=offset, max_count=max_count)
     return {"path": str(root), "files": files, "truncated": page["hasMore"], **page}
 
@@ -476,7 +467,7 @@ def search_text(
         # parent directory merely to continue a truncated read.
         files = iter([target] if target.match(pattern) else [])
     else:
-        files = (candidate for candidate in _iter_files(target, max_depth) if candidate.match(pattern))
+        files = (candidate for candidate in iter_files(target, max_depth) if candidate.match(pattern))
     compiled: list[re.Pattern[str]] = []
     needles: list[str] = []
     if regex:

@@ -78,7 +78,8 @@ def capture_created_asset_post_state(project_root: Path, record: dict[str, Any])
     scope = validate_asset_footprint(project_root, record)
     if (record.get("assetFootprint") or {}).get("assetMove"):
         verify_move_checkpoint_after_state(project_root, record)
-    return {**record, "createdAssetPostState": created_asset_hashes(project_root, scope["archiveAbsentFiles"])}
+    return {**record, "createdAssetPostState": created_asset_hashes(project_root, scope["archiveAbsentFiles"]),
+            "existingAssetPostState": created_asset_hashes(project_root, scope["archiveFiles"])}
 
 
 def partial_import_ownership(checkpoint, journal):

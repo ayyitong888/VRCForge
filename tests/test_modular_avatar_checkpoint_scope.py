@@ -9,7 +9,6 @@ import pytest
 
 from test_agent_checkpoint_recovery_service import _gateway
 from test_scene_workflow_checkpoint_scope import _target
-import backend.approval.transactions as approval_transactions
 from unity_execution_plans_workflows import build_workflow_execution_plan
 
 
@@ -74,8 +73,6 @@ def test_sync_checkpoint_archive_and_restore_exclude_unrelated_assets(case, tmp_
     service = gateway.approval_transactions
     service.register_write_handler(TOOL, "component", "medium", lambda _: None,
                                    checkpoint_prepare_handler=handler.checkpoint_prepare_handler)
-    monkeypatch.setattr(approval_transactions, "run_git", lambda *a, **k:
-                        {"ok": False, "returncode": 1, "stdout": "", "error": "not git"})
     checkpoint = service._create_pre_write_checkpoint(
         {"id": "approval", "targetTool": TOOL},
         {**request, "archiveFiles": ["Assets/Unrelated.mat"]})

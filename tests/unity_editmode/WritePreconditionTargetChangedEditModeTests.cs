@@ -62,6 +62,50 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void ComponentFieldBatchValidatesBeforeWritingAndPreservesAnEditedListElement()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var owner = new GameObject("Owner").AddComponent<SceneSerializedLeafTestComponent>();
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, _tempAssetDir + "/Batch.unity"));
+            var args = new JObject { ["gameObjectPath"] = "Owner", ["componentType"] = owner.GetType().FullName,
+                ["changes"] = new JArray(
+                    new JObject { ["propertyPath"] = "count", ["value"] = 3 },
+                    new JObject { ["propertyPath"] = "missing", ["value"] = new JArray(new JObject { ["weight"] = 0.5f }) }) };
+            Assert.IsFalse(((VRCForgeToolResult)SetPropertyTool.HandleCommand(args)).IsSuccessful);
+            Assert.AreEqual(0, owner.count);
+            args["changes"][1]["propertyPath"] = "entries";
+            var receipt = RequireSuccess(SetPropertyTool.HandleCommand(args));
+            Assert.AreEqual(0.5f, (float)receipt["changes"][1]["after"][0]["weight"]);
+            Assert.AreEqual(3, owner.count);
+            owner.entries[0].weight = 0.5000001f;
+            var rollback = RequireSuccess(SceneMutationJournal.Rollback(new[] { (string)receipt["sceneMutationJournalId"] }));
+            Assert.AreEqual(1, (int)rollback["revertedCount"]);
+            Assert.AreEqual(1, (int)rollback["skippedCount"]);
+            Assert.AreEqual(0, owner.count);
+            Assert.AreEqual(0.5000001f, owner.entries[0].weight);
+        }
+
+        [Test]
+        public void CleanSceneSavePreviewCannotWriteLaterSceneEdits()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var path = _tempAssetDir + "/Clean.unity";
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+            var request = new JObject { ["action"] = "save", ["scenePath"] = path, ["preview"] = true };
+            var preview = RequireSuccess(SceneSaveTool.HandleCommand(request));
+            Assert.IsFalse((bool)preview["effect"]["saveCallbacksMayAffectOtherAssets"]);
+            request.Merge(preview["applyBinding"]);
+            request["preview"] = false;
+            var original = File.ReadAllBytes(path);
+            new GameObject("New user edit");
+            EditorSceneManager.MarkSceneDirty(scene);
+            var save = (VRCForgeToolResult)SceneSaveTool.HandleCommand(request);
+            Assert.AreEqual("target_changed", save.ErrorCode);
+            Assert.IsTrue(scene.isDirty);
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+        }
+
+        [Test]
         public void GenericSceneTools_WriteOnlyExistingManagedReferenceLeafWithUndo()
         {
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);

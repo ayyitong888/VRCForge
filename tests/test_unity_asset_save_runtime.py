@@ -24,6 +24,8 @@ using System.Collections.Generic;
 using Newtonsoft.Json.Linq;
 namespace UnityEngine {
  public class Object { public string path; public bool dirty, foreign; public int saves; }
+ public class GameObject : Object { public bool immutable; }
+ public class Component : Object {}
  public static class Resources {
   public static T[] FindObjectsOfTypeAll<T>() where T:Object=>UnityEditor.AssetDatabase.Assets.Values.Concat(UnityEditor.AssetDatabase.Children).OfType<T>().ToArray();
  }
@@ -38,6 +40,11 @@ namespace UnityEngine {
 namespace UnityEditor {
  public class SceneAsset : UnityEngine.Object {}
  public class AssetImporter : UnityEngine.Object {}
+ public static class PrefabUtility {
+  public static bool IsPartOfPrefabAsset(UnityEngine.Object o)=>o is UnityEngine.GameObject;
+  public static bool IsPartOfImmutablePrefab(UnityEngine.Object o)=>((UnityEngine.GameObject)o).immutable;
+  public static UnityEngine.GameObject SavePrefabAsset(UnityEngine.GameObject o,out bool success){o.dirty=false;o.saves++;success=true;return o;}
+ }
  public static class EditorUtility { public static bool IsDirty(UnityEngine.Object o)=>o.dirty; public static bool IsPersistent(UnityEngine.Object o)=>o.path!=null; }
  public static class AssetDatabase {
   public static readonly Dictionary<string,UnityEngine.Object> Assets=new Dictionary<string,UnityEngine.Object>();
@@ -94,6 +101,10 @@ class Probe {
   child.dirty=true;AssetDatabase.LeaveDirty=true;var remains=Call(target.path);Check((string)Field(remains,"Code")=="asset_save_unconfirmed"&&child.dirty,"remaining dirty subasset is reported");
   child.foreign=true;importer.dirty=true;var foreign=Call(target.path,true);Check(!(bool)Field(Field(foreign,"Payload"),"canSave"),"imported generated object is explicitly unsavable");
   var blocked=Call(target.path);Check((string)Field(blocked,"Code")=="imported_asset_objects_cannot_be_saved"&&child.dirty&&importer.dirty,"mixed unsupported foreign save refuses before changing importer settings");
+  var prefab=new GameObject{path="Assets/Editable.prefab",dirty=true,foreign=true};AssetDatabase.Assets[prefab.path]=prefab;
+  Check(Call(prefab.path).Kind=="completed"&&prefab.saves==1&&!prefab.dirty,"editable foreign prefab uses native save");
+  prefab.dirty=true;prefab.immutable=true;
+  Check(Call(prefab.path).Code=="imported_asset_objects_cannot_be_saved"&&prefab.dirty&&prefab.saves==1,"immutable prefab stays protected");
   return failures==0?0:1;
  }
 }
@@ -116,4 +127,4 @@ class Probe {
     (tmp_path / "Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {"tfm": "netcoreapp3.1", "framework": {"name": "Microsoft.NETCore.App", "version": "3.1.0"}}}), encoding="utf-8")
     result = subprocess.run([dotnet, str(output)], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS ") == 23
+    assert result.stdout.count("PASS ") == 25

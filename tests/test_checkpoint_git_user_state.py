@@ -65,15 +65,16 @@ def test_checkpoint_preserves_git_user_state_and_captures_worktree(tmp_path, sta
     )
     assert checkpoint["ok"], checkpoint
     assert user_state() == before
-    assert checkpoint["strategy"] == ("git" if state == "clean" else "archive")
-    if state != "clean":
-        asset.write_bytes(b"after approved write\n")
-        restored = gateway.checkpoint_recovery._restore_archive_checkpoint(checkpoint)
-        assert restored["ok"], restored
-        assert asset.read_bytes() == before["asset"]
-        assert (project / "Assets" / "new.txt").read_bytes() == b"untracked\n"
-        assert deleted_asset.exists() is (state != "deleted")
-        assert user_state() == before
+    assert checkpoint["strategy"] == "archive"
+    asset.write_bytes(b"after approved write\n")
+    checkpoint = gateway.checkpoint_recovery.settle_archive_checkpoint(checkpoint)
+    assert checkpoint["status"] == "ready"
+    restored = gateway.checkpoint_recovery._restore_archive_checkpoint(checkpoint)
+    assert restored["ok"], restored
+    assert asset.read_bytes() == before["asset"]
+    assert (project / "Assets" / "new.txt").exists() == (state != "clean")
+    assert deleted_asset.exists() is (state != "deleted")
+    assert user_state() == before
 
 
 def test_scoped_texture_import_restore_preserves_unrelated_git_state(tmp_path):

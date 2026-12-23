@@ -895,7 +895,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_set_property",
-        f"When to use: {COMPONENT_CONFIGURATION_GUIDANCE} assign one component value through approval, using propertyPath for a direct field/property or serializedPropertyPath for a serialized nested scalar, Array.data[n] element or object-reference leaf. Read the exact component first. When NOT to use: do not mix both paths, invoke methods or edit unknown fields. Negative example: use the discovered menu execution tool for a plugin setup callback.",
+        f"When to use: {COMPONENT_CONFIGURATION_GUIDANCE} use changes for one atomic batch of distinct direct serialized fields on a single MonoBehaviour, or assign one component value through approval, using propertyPath for a direct field/property or serializedPropertyPath for a serialized nested scalar, Array.data[n] element or object-reference leaf. Read the exact component first. When NOT to use: do not mix both paths, invoke methods or edit unknown fields. Negative example: use the discovered menu execution tool for a plugin setup callback.",
         "medium",
         unity_scene.set_component_property_sync,
         verification_profile="persisted_scene_write_console",

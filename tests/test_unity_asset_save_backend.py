@@ -1,15 +1,14 @@
 from __future__ import annotations
+from backend.approval.snapshot_store import SnapshotArchive
 from backend.unity import write_contract
 from backend.unity import approved_writes, checkpoint_footprint, checkpoint_io
 
-import zipfile
 from dataclasses import replace
 from pathlib import Path
 
 from backend.host import composition
 from backend.host.gateway import AgentGateway
 from backend.approval.transactions import _domain_write_receipt
-import backend.approval.transactions as approval_transactions
 from agent_tool_result_contract import normalize_agent_tool_result
 from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 from unity_execution_plans_scene import build_save_asset_wrapper_arguments
@@ -113,7 +112,7 @@ def test_asset_save_checkpoint_snapshots_only_the_approved_asset_without_core_pr
         "status": "ready", "archiveFiles": prepared["archiveAssetPaths"],
     })
     assert checkpoint["ok"] is True
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         assert set(archive.namelist()) == {"Assets/Menu.asset", "Assets/Menu.asset.meta"}
 
 
@@ -192,12 +191,6 @@ def test_prewrite_checkpoint_archives_only_asset_and_rejects_missing_asset_befor
         approved_execution_plan_builder=registered.approved_execution_plan_builder,
         requires_approved_execution_context=registered.requires_approved_execution_context,
     )
-    monkeypatch.setattr(
-        approval_transactions,
-        "run_git",
-        lambda *_args, **_kwargs: {"ok": False, "returncode": 1, "stdout": "", "error": "no repository"},
-    )
-
     calls = []
     def invoke(_settings, tool_name, arguments, **_kwargs):
         calls.append((tool_name, dict(arguments)))
@@ -219,7 +212,7 @@ def test_prewrite_checkpoint_archives_only_asset_and_rejects_missing_asset_befor
     )
     assert checkpoint["ok"] is True, checkpoint
     assert checkpoint["archiveFiles"] == ["Assets/Menu.asset", "Assets/Menu.asset.meta"]
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         assert set(archive.namelist()) == {"Assets/Menu.asset", "Assets/Menu.asset.meta"}
     assert calls == []
 

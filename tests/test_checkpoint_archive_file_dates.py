@@ -1,6 +1,6 @@
 """Imported files may carry timestamps outside the DOS ZIP date range."""
+from backend.approval.snapshot_store import SnapshotArchive
 import os
-import zipfile
 from pathlib import Path
 
 import pytest
@@ -33,7 +33,7 @@ def test_checkpoint_keeps_file_bytes_with_out_of_range_dates(tmp_path, scope, ti
     )
     assert checkpoint["ok"] is True, checkpoint.get("error")
     assert checkpoint["status"] == "ready"
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         assert archive.testzip() is None
         assert archive.read(member) == content
         assert archive.getinfo(member).date_time[0] == zip_year
@@ -85,7 +85,7 @@ def test_batch_checkpoint_can_archive_exact_assets_without_project_snapshot(tmp_
     assert checkpoint["ok"] is True
     assert checkpoint["checkpointScope"]["kind"] == "unity_project_files"
     assert checkpoint["fileCount"] == 2
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         assert sorted(archive.namelist()) == ["Assets/Generated/clip.anim", "Assets/Generated/clip.anim.meta"]
     target.write_bytes(b"clip-after")
     unrelated.write_bytes(b"unrelated-after")

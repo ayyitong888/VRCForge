@@ -4960,6 +4960,12 @@
               "in": "path",
               "required": true,
               "schema": {"type": "string", "title": "Checkpoint Id"}
+            },
+            {
+              "name": "history",
+              "in": "query",
+              "required": false,
+              "schema": {"type": "boolean", "default": false, "title": "History"}
             }
           ],
           "responses": {
@@ -4992,6 +4998,12 @@
               "in": "path",
               "required": true,
               "schema": {"type": "string", "title": "Checkpoint Id"}
+            },
+            {
+              "name": "history",
+              "in": "query",
+              "required": false,
+              "schema": {"type": "boolean", "default": false, "title": "History"}
             }
           ],
           "responses": {

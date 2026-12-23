@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.approval.snapshot_store import SnapshotArchive
 import ast
 import json
 import os
@@ -926,7 +927,7 @@ def test_checkpoint_archive_for_another_project_and_list_run_during_capture(tmp_
     sync_started = threading.Event()
     sync_release = threading.Event()
     first_thread = None
-    archive_write = zipfile.ZipFile.write
+    archive_write = SnapshotArchive.add_file
     fsync = backend.approval.recovery.flush_and_fsync
 
     def pause_first_archive(archive, filename, *args, **kwargs):
@@ -943,7 +944,7 @@ def test_checkpoint_archive_for_another_project_and_list_run_during_capture(tmp_
             assert sync_release.wait(timeout=15)
         return fsync(handle)
 
-    monkeypatch.setattr(zipfile.ZipFile, "write", pause_first_archive)
+    monkeypatch.setattr(SnapshotArchive, "add_file", pause_first_archive)
     monkeypatch.setattr(backend.approval.recovery, "flush_and_fsync", pause_first_checkpoint_commit)
     create = gateway.approval_transactions.create_manual_project_checkpoint
     with ThreadPoolExecutor(max_workers=3) as workers:

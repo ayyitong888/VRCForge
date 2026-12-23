@@ -12,7 +12,7 @@ from backend.common.values import ensure_dict, ensure_dict_payload
 from backend.unity.editor import build_component_target
 from backend.workspace.connection import build_agent_connection_request
 from external_tool_result_contract import build_external_tool_error
-from unity_execution_plans_scene import build_reparent_arguments, build_scene_object_selector
+from unity_execution_plans_scene import build_reparent_arguments, build_scene_execution_plan, build_scene_object_selector
 from vrchat_blendshape_agent import Settings, invoke_unity_mcp
 
 
@@ -149,32 +149,20 @@ def remove_component_sync(params: dict[str, Any]) -> dict[str, Any]:
 def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     go_path, comp_type = build_component_target(params)
-    scene_path = str(params.get("scene_path") or params.get("scenePath") or "").strip()
     global_id = str(params.get("global_object_id") or params.get("globalObjectId") or "").strip()
     if not go_path and not global_id:
         return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     if not comp_type:
         return {"ok": False, "error": "componentType is required."}
-    direct = str(params.get("property_path") or params.get("propertyPath") or "").strip()
-    serialized = str(params.get("serialized_property_path") or params.get("serializedPropertyPath") or "").strip()
-    if bool(direct) == bool(serialized):
-        return {"ok": False, "error": "Provide exactly one of propertyPath and serializedPropertyPath."}
-    prop_key, prop = ("propertyPath", direct) if direct else ("serializedPropertyPath", serialized)
-    if "value" not in params:
+    if "changes" not in params and "value" not in params:
         return {"ok": False, "error": "value is required."}
-    preview = bool(params.get("preview", False))
-    request = {
-        "gameObjectPath": go_path,
-        "componentType": comp_type,
-        "componentIndex": int(params.get("component_index", params.get("componentIndex", 0)) or 0),
-        "preview": preview,
-        "value": params.get("value"),
-    }
-    if scene_path:
-        request["scenePath"] = scene_path
-    if global_id:
-        request["globalObjectId"] = global_id
-    request[prop_key] = prop
+    try:
+        _, request = build_scene_execution_plan("vrcforge_set_property", params)[0]
+    except (TypeError, ValueError) as exc:
+        return {"ok": False, "error": str(exc)}
+    preview = request["preview"] = bool(params.get("preview", False))
+    serialized = request.get("serializedPropertyPath")
+    prop = request.get("propertyPath") or serialized
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_set_property", request, preserve_tool_error=True)),
@@ -194,11 +182,14 @@ def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
             "gameObjectPath": payload.get("gameObjectPath") or go_path,
             "componentType": payload.get("componentType") or comp_type,
             "componentIndex": payload.get("componentIndex", request["componentIndex"]),
-            "propertyPath": payload.get("propertyPath") or prop,
-            "value": payload.get("after", payload.get("newValue")),
             "scenePath": payload.get("scenePath"),
             "affected": payload.get("affected"),
         }
+        if "changes" in request:
+            payload["readback"]["changes"] = payload.get("changes")
+        else:
+            payload["readback"]["propertyPath"] = payload.get("propertyPath") or prop
+            payload["readback"]["value"] = payload.get("after", payload.get("newValue"))
         if serialized:
             payload["readback"]["serializedPropertyPath"] = payload.get("serializedPropertyPath") or serialized
     if not preview and payload.get("ok") is not False:

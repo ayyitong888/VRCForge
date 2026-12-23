@@ -1240,14 +1240,14 @@ namespace VRCForge.Editor
             {
                 return false;
             }
-            // A data-only type has no declared behavior. This deliberately also
-            // rejects ordinary helper/accessor methods rather than guessing which
-            // Unity/editor callbacks could execute during serialization or Undo.
+            // Assigning an existing field never invokes Reset (add/reset only),
+            // helper methods or property setters. Validation and edit-mode
+            // callbacks can run independently of the direct assignment.
             for (var type = component.GetType(); type != typeof(MonoBehaviour); type = type.BaseType)
             {
                 if (type == null || type.TypeInitializer != null
                     || type.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public
-                        | BindingFlags.NonPublic | BindingFlags.DeclaredOnly).Length != 0
+                        | BindingFlags.NonPublic | BindingFlags.DeclaredOnly).Any(method => method.Name == "OnValidate")
                     || type.GetCustomAttributesData().Any(attribute =>
                         attribute.AttributeType == typeof(ExecuteAlways)
                         || attribute.AttributeType == typeof(ExecuteInEditMode)))
@@ -1367,6 +1367,22 @@ namespace VRCForge.Editor
             return afterScene;
         }
 
+        // Compare and report serialized data, never an object's display string
+        // or a shortened list. Plain fields have no serialization callbacks.
+        internal static object DescribePropertyValue(object value)
+        {
+            if (value is IList list)
+                return list.Cast<object>().Select(DescribePropertyValue).ToArray();
+            if (value != null && !(value is string) && !(value is UnityEngine.Object))
+            {
+                var type = value.GetType();
+                if (!type.IsPrimitive && !type.IsEnum && type.Assembly != typeof(Vector3).Assembly
+                    && IsPlainSerializedFieldType(type))
+                    return JObject.Parse(JsonUtility.ToJson(value));
+            }
+            return DescribeValue(value);
+        }
+
         internal static bool ValuesEqual(object left, object right)
         {
             if (ReferenceEquals(left, right))
@@ -1441,8 +1457,8 @@ namespace VRCForge.Editor
                 }
                 return true;
             }
-            var describedLeft = DescribeValue(left);
-            var describedRight = DescribeValue(right);
+            var describedLeft = DescribePropertyValue(left);
+            var describedRight = DescribePropertyValue(right);
             return JToken.DeepEquals(
                 describedLeft == null ? JValue.CreateNull() : JToken.FromObject(describedLeft),
                 describedRight == null ? JValue.CreateNull() : JToken.FromObject(describedRight));
@@ -1477,8 +1493,8 @@ namespace VRCForge.Editor
                 }
                 return true;
             }
-            var describedLeft = DescribeValue(left);
-            var describedRight = DescribeValue(right);
+            var describedLeft = DescribePropertyValue(left);
+            var describedRight = DescribePropertyValue(right);
             return JToken.DeepEquals(
                 describedLeft == null ? JValue.CreateNull() : JToken.FromObject(describedLeft),
                 describedRight == null ? JValue.CreateNull() : JToken.FromObject(describedRight));
@@ -2885,7 +2901,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_set_property",
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "when-to-use: for MA configuration prefer vrc_inspect_modular_avatar_component and vrc_add_modular_avatar_component (action=update for existing); for VRCFury prefer the scan/preview entry and vrc_create_component_feature (new Toggle/Armature Link only; existing-feature edits are unsupported). For ordinary Unity components, preview or assign one direct property or serialized leaf on a saved scene component through approval and checkpoint. when-NOT-to-use: do not invoke methods or mix direct and serialized paths. Negative example: trigger plugin setup through its discovered menu instead of guessing a field."
+        Summary = "when-to-use: for MA configuration prefer vrc_inspect_modular_avatar_component and vrc_add_modular_avatar_component (action=update for existing); for VRCFury prefer the scan/preview entry and vrc_create_component_feature (new Toggle/Armature Link only; existing-feature edits are unsupported). For ordinary Unity components, preview or assign one direct property, a serialized leaf, or atomic changes to direct fields on one MonoBehaviour through approval and checkpoint. when-NOT-to-use: do not invoke methods or mix direct and serialized paths. Negative example: trigger plugin setup through its discovered menu instead of guessing a field."
     )]
     public static class SetPropertyTool
     {
@@ -2911,14 +2927,108 @@ namespace VRCForge.Editor
             [VRCForgeInput("Serialized leaf path alternative for private/public serialized fields, nested values, and array elements. Mutually exclusive with propertyPath.", IsRequired = false)]
             public string serializedPropertyPath { get; set; }
 
-            [VRCForgeInput("JSON value to assign to the field or property.", IsRequired = true)]
+            [VRCForgeInput("JSON value to assign for a scalar edit. Omit for changes.", IsRequired = false)]
             public object value { get; set; }
+
+            [VRCForgeInput("Atomic edits to distinct direct serialized fields of this MonoBehaviour. Each item has propertyPath and value. Do not mix with a scalar edit.", IsRequired = false)]
+            public JArray changes { get; set; }
 
             [VRCForgeInput("Which component instance to target when several of the same type exist (default 0).", IsRequired = false)]
             public int? componentIndex { get; set; } = 0;
 
             [VRCForgeInput("If true, only report what would happen without mutating the scene (default false).", IsRequired = false)]
             public bool? preview { get; set; } = false;
+        }
+
+        private static VRCForgeToolResult ApplyChanges(SetPropertyParameters p, JObject request)
+        {
+            if (p.changes == null || p.changes.Count == 0 || request.ContainsKey("value")
+                || request.ContainsKey("propertyPath") || request.ContainsKey("serializedPropertyPath"))
+                throw new InvalidOperationException("Use a non-empty changes array without scalar arguments.");
+            var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
+            var type = ComponentCrudCore.ResolveComponentType(p.componentType);
+            var index = p.componentIndex ?? 0;
+            var component = ComponentCrudCore.ResolveComponent(go, type, index);
+            if (!(component is MonoBehaviour))
+                throw new InvalidOperationException("Batch edits require direct serialized MonoBehaviour fields.");
+            var scene = ComponentCrudCore.ResolveSavedSceneFor(go);
+            var path = ComponentCrudCore.GetHierarchyPath(go.transform);
+            var instance = go.GetInstanceID();
+            var edits = new List<(FieldInfo field, object before, object after)>();
+            var unchanged = new List<(FieldInfo field, object value)>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var rows = new JArray();
+            object scope = null;
+            foreach (var token in p.changes)
+            {
+                if (!(token is JObject row) || row.Count != 2 || row["value"] == null
+                    || row["propertyPath"]?.Type != JTokenType.String)
+                    throw new InvalidOperationException("Each change requires propertyPath and value.");
+                var name = row.Value<string>("propertyPath");
+                if (!(ComponentCrudCore.ResolveMember(component.GetType(), name) is FieldInfo field)
+                    || field.Name != name || !seen.Add(name))
+                    throw new InvalidOperationException($"Expected a distinct direct field: {name}.");
+                scope = ComponentCrudCore.BuildPropertyCheckpointScope(component, field, index, name, scene);
+                var before = field.GetValue(component);
+                var after = ComponentCrudCore.ConvertValue(row["value"], field.FieldType);
+                var changed = !ComponentCrudCore.ValuesExactlyEqual(before, after);
+                if (changed) edits.Add((field, before, after));
+                else unchanged.Add((field, before));
+                rows.Add(JObject.FromObject(new { propertyPath = name, changed,
+                    before = ComponentCrudCore.DescribePropertyValue(before), after = ComponentCrudCore.DescribePropertyValue(after) }));
+            }
+            var preview = p.preview == true;
+            var group = -1;
+            var journalId = string.Empty;
+            var stage = "unity_mutation";
+            try
+            {
+                if (!preview && edits.Count > 0)
+                {
+                    const string label = "VRCForge: Set Component Fields";
+                    Undo.IncrementCurrentGroup();
+                    group = Undo.GetCurrentGroup();
+                    Undo.SetCurrentGroupName(label);
+                    Undo.RecordObject(component, label);
+                    foreach (var edit in edits) edit.field.SetValue(component, edit.after);
+                    ComponentCrudCore.RecordPropertyPrefabOverride(component);
+                    EditorUtility.SetDirty(component);
+                    stage = "in_memory_readback";
+                    var liveScene = ComponentCrudCore.MarkSceneDirtyAndResolve(scene);
+                    var live = ComponentCrudCore.ResolveLiveGameObject(instance, liveScene);
+                    if (ComponentCrudCore.ResolveComponent(live, type, index) != component)
+                        throw new InvalidOperationException("The batch component identity changed.");
+                    foreach (var edit in edits)
+                        if (!ComponentCrudCore.ValuesExactlyEqual(edit.field.GetValue(component), edit.after))
+                            throw new InvalidOperationException($"Readback failed for {edit.field.Name}.");
+                    foreach (var item in unchanged)
+                        if (!ComponentCrudCore.ValuesExactlyEqual(item.field.GetValue(component), item.value))
+                            throw new InvalidOperationException($"Readback failed for {item.field.Name}.");
+                    Undo.CollapseUndoOperations(group);
+                    journalId = SceneMutationJournal.RecordComponentFields(ToolName, label, component, edits);
+                }
+                return VRCForgeToolResult.Completed(preview ? "Previewed component fields." : "Verified component fields in memory.", new
+                {
+                    action = "set_property", preview, gameObjectPath = path, componentType = component.GetType().FullName,
+                    componentIndex = index, changes = rows, changed = group >= 0, changedCount = edits.Count,
+                    checkpointScope = preview ? scope : null, scenePath = scene.Path, sceneMutationJournalId = journalId,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId, sceneSaved = false, saved = false,
+                    sceneDirty = scene.Scene.isDirty, inMemoryReadback = !preview, readbackVerified = !preview,
+                    persistedReadback = false, verified = !preview, mutationStarted = group >= 0, committed = !preview,
+                    commitState = preview ? "not_started" : "committed", persistenceState = "in_memory",
+                    readbackState = preview ? "not_started" : "verified", checkpointRecoveryRequired = false,
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice
+                });
+            }
+            catch (Exception ex) when (group >= 0)
+            {
+                var cleanup = ComponentCrudCore.RestoreFailedMutation(group, scene, path, restored =>
+                    ComponentCrudCore.ResolveComponent(restored, type, index) == component
+                    && edits.All(edit => ComponentCrudCore.ValuesExactlyEqual(edit.field.GetValue(component), edit.before))
+                    && unchanged.All(item => ComponentCrudCore.ValuesExactlyEqual(item.field.GetValue(component), item.value)), instance);
+                return ComponentCrudCore.FailedMutationResult("component_property_failed_after_mutation",
+                    "set_property", stage, ex, scene, cleanup, null);
+            }
         }
 
         public static object HandleCommand(JObject @params)
@@ -2940,6 +3050,8 @@ namespace VRCForge.Editor
             try
             {
                 var rawParams = @params ?? new JObject();
+                if (rawParams.ContainsKey("changes"))
+                    return ApplyChanges(p, rawParams);
                 if (rawParams["value"] == null)
                 {
                     return VRCForgeToolResult.RejectedBeforeMutation(
@@ -3004,8 +3116,8 @@ namespace VRCForge.Editor
                         serializedPropertyPath = serializedPath ? propertyPath : null,
                         checkpointScope,
                         valueType,
-                        oldValue = ComponentCrudCore.DescribeValue(oldValue),
-                        newValue = ComponentCrudCore.DescribeValue(newValue)
+                        oldValue = ComponentCrudCore.DescribePropertyValue(oldValue),
+                        newValue = ComponentCrudCore.DescribePropertyValue(newValue)
                     };
                     return VRCForgeToolResult.Completed(
                         $"Preview: would set {component.GetType().Name}.{propertyPath} to {previewPayload.newValue ?? "null"}.",
@@ -3049,10 +3161,10 @@ namespace VRCForge.Editor
                             propertyPath,
                             serializedPropertyPath = serializedPath ? propertyPath : null,
                             valueType,
-                            oldValue = ComponentCrudCore.DescribeValue(oldValue),
-                            newValue = ComponentCrudCore.DescribeValue(unchangedReadbackValue),
-                            before = ComponentCrudCore.DescribeValue(oldValue),
-                            after = ComponentCrudCore.DescribeValue(unchangedReadbackValue),
+                            oldValue = ComponentCrudCore.DescribePropertyValue(oldValue),
+                            newValue = ComponentCrudCore.DescribePropertyValue(unchangedReadbackValue),
+                            before = ComponentCrudCore.DescribePropertyValue(oldValue),
+                            after = ComponentCrudCore.DescribePropertyValue(unchangedReadbackValue),
                             affected = new
                             {
                                 count = 1,
@@ -3154,10 +3266,10 @@ namespace VRCForge.Editor
                     propertyPath,
                     serializedPropertyPath = serializedPath ? propertyPath : null,
                     valueType,
-                    oldValue = ComponentCrudCore.DescribeValue(oldValue),
-                    newValue = ComponentCrudCore.DescribeValue(readbackValue),
-                    before = ComponentCrudCore.DescribeValue(oldValue),
-                    after = ComponentCrudCore.DescribeValue(readbackValue),
+                    oldValue = ComponentCrudCore.DescribePropertyValue(oldValue),
+                    newValue = ComponentCrudCore.DescribePropertyValue(readbackValue),
+                    before = ComponentCrudCore.DescribePropertyValue(oldValue),
+                    after = ComponentCrudCore.DescribePropertyValue(readbackValue),
                     affected = new
                     {
                         count = 1,

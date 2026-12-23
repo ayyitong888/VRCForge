@@ -70,8 +70,8 @@ export function CheckpointWorkspace({
   developerOptionsEnabled?: boolean;
   onRefresh: () => void;
   onManageStorage?: () => void;
-  onPreview: (checkpointId: string) => void;
-  onRestore: (checkpointId: string) => void;
+  onPreview: (checkpointId: string, history?: boolean) => void;
+  onRestore: (checkpointId: string, history?: boolean) => void;
   onPreviewRecovery: (recoveryId: string) => void;
   onCloseRecoveryPreview?: () => void;
   onRestoreRecovery: (recoveryId: string) => void;
@@ -531,6 +531,12 @@ export function CheckpointWorkspace({
                 ) : null}
                 {preview.error ? <InlineAlert tone="error">{preview.error}</InlineAlert> : null}
                 <CheckpointScope preview={preview} />
+                {preview.conflicts?.length ? (
+                  <InlineAlert tone="warning">{i18n.t("checkpoint.keptEdits")} {preview.conflicts.map(item => item.path).join(", ")}</InlineAlert>
+                ) : null}
+                {preview.checkpoint?.restoreMode === "history" ? (
+                  <InlineAlert tone="warning">{i18n.t("checkpoint.historyWarning")}</InlineAlert>
+                ) : null}
                 {developerOptionsEnabled && preview.checkpoint ? (
                   <details className="min-w-0 border-t border-border pt-2">
                     <summary className="cursor-pointer rounded-sm text-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -545,15 +551,21 @@ export function CheckpointWorkspace({
                   </details>
                 ) : null}
                 {message ? <div className="text-sm text-muted-foreground">{message}</div> : null}
-                <div className="flex justify-end">
+                <div className="flex flex-wrap justify-end gap-2">
+                  {preview.checkpoint && (preview.checkpoint.restoreMode === "operation" || preview.errorCode === "checkpoint_ownership_unknown") ? (
+                    <Button type="button" disabled={loading || Boolean(restoringId)}
+                      onClick={() => preview.checkpoint && onPreview(preview.checkpoint.id, true)}>
+                      {i18n.t("checkpoint.previewHistory")}
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     variant="danger"
-                    disabled={!preview.ok || !preview.checkpoint?.id || Boolean(restoringId)}
-                    onClick={() => preview.checkpoint?.id && onRestore(preview.checkpoint.id)}
+                    disabled={loading || !preview.ok || !preview.checkpoint?.id || Boolean(restoringId)}
+                    onClick={() => preview.checkpoint?.id && onRestore(preview.checkpoint.id, preview.checkpoint.restoreMode === "history")}
                   >
                     {restoringId ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
-                    {i18n.t("checkpoint.restore")}
+                    {i18n.t(preview.checkpoint?.restoreMode === "operation" ? "checkpoint.undoOperation" : "checkpoint.restore")}
                   </Button>
                 </div>
               </div>

@@ -1,13 +1,12 @@
 """Production checkpoint preparation/archiver seams; no Unity Editor or project opened."""
+from backend.approval.snapshot_store import SnapshotArchive
 from backend.unity import checkpoint_io
 
 from backend.unity import animation
-import zipfile
 from dataclasses import replace
 from pathlib import Path
 import pytest
 from test_agent_checkpoint_recovery_service import _gateway
-import backend.approval.transactions as approval_transactions
 
 MENU='vrcforge_manage_expression_menu'
 ASSET='Assets/Menu.asset'
@@ -52,14 +51,14 @@ def test_actual_checkpoint_archiver_consumes_only_valid_dedicated_scope(tmp_path
     for path in (ASSET,ASSET+'.meta','Assets/Unrelated.asset','Assets/Unrelated.asset.meta'):(root/path).write_text(path,encoding='utf-8')
     gateway=_gateway(tmp_path/'app');service=gateway.approval_transactions
     service.register_write_handler(MENU,'menu','low',lambda _:None,checkpoint_prepare_handler=lambda *a:{'ok':True,'archiveAssetPaths':offer,'archiveScopeReason':'existing_menu_asset_only'})
-    monkeypatch.setattr(approval_transactions, "run_git", lambda *a,**kw:{'ok':False,'returncode':1,'stdout':'','error':'no repository'})
     checkpoint=service._create_pre_write_checkpoint({'id':'approval','targetTool':MENU},{'projectPath':str(root),'archiveFiles':[ASSET]})
     assert checkpoint['ok'] is True
-    with zipfile.ZipFile(checkpoint['archivePath']) as archive: names=set(archive.namelist())
+    with SnapshotArchive(checkpoint['archivePath']) as archive: names=set(archive.namelist())
     if expected:
         assert names=={ASSET,ASSET+'.meta'}
         assert checkpoint['archiveFiles']==[ASSET,ASSET+'.meta']
         (root/ASSET).write_text('changed menu',encoding='utf-8')
+        checkpoint=gateway.checkpoint_recovery.settle_archive_checkpoint(checkpoint)
         (root/'Assets/Unrelated.asset').write_text('keep later unrelated change',encoding='utf-8')
         restored=gateway.checkpoint_recovery._restore_archive_checkpoint(checkpoint)
         assert restored['ok'] is True

@@ -11,7 +11,6 @@ from test_agent_checkpoint_recovery_service import _gateway
 from test_component_feature_write import toggle_request, preview_payload, wrapper
 from test_scene_workflow_checkpoint_scope import _target
 from component_feature_write import bind_authoritative_preview
-import backend.approval.transactions as approval_transactions
 
 
 TOOL = "vrcforge_create_component_feature"
@@ -65,8 +64,6 @@ def test_registered_component_feature_checkpoint_archives_and_restores_only_scen
     service = gateway.approval_transactions
     service.register_write_handler(TOOL, "component feature", "medium", lambda _: None,
                                    checkpoint_prepare_handler=handler.checkpoint_prepare_handler)
-    monkeypatch.setattr(approval_transactions, "run_git", lambda *a, **k:
-                        {"ok": False, "returncode": 1, "stdout": "", "error": "not git"})
     checkpoint = service._create_pre_write_checkpoint(
         {"id": "approval", "targetTool": TOOL},
         {**request, "archiveFiles": ["Assets/Unrelated.mat"]})

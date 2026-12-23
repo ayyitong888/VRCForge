@@ -46,6 +46,7 @@ def test_cold_vpm_install_archives_ignored_packages_and_restores_new_files(tmp_p
     (added / "package.json").write_bytes(b"new")
     (root / "Packages/packages-lock.json").write_bytes(b"{}")
 
+    before = gateway.checkpoint_recovery.settle_archive_checkpoint(before)
     restored = gateway.checkpoint_recovery._restore_archive_checkpoint(before)
     assert restored["ok"], restored
     assert lock.read_bytes() == b'{"locked":{}}'

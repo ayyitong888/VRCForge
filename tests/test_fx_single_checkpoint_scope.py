@@ -1,13 +1,12 @@
 """Single FX writes retain their execution shape while checkpointing exact files."""
+from backend.approval.snapshot_store import SnapshotArchive
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-import zipfile
 
 import pytest
 
 from backend.approval.transactions import _checkpoint_archive_files_for_write
-import backend.approval.transactions as approval_transactions
 from backend.host.gateway import AgentGateway
 
 
@@ -40,7 +39,6 @@ def test_fx_prepare_and_archive_use_proven_scope(tmp_path, mode, monkeypatch):
     (project / "ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 2022.3\n")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     owner = gateway.approval_transactions
-    monkeypatch.setattr(approval_transactions, "run_git", lambda *_args: {"ok": False})
     calls = []
 
     def prepare(root, *, checkpoint_files=None):
@@ -74,7 +72,7 @@ def test_fx_prepare_and_archive_use_proven_scope(tmp_path, mode, monkeypatch):
     assert calls == [(project.resolve(), expected_scope)]
     assert arguments == original
     assert ("edits" in arguments) is (mode in {"batch", "null_edits", "empty_edits"})
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         names = set(archive.namelist())
         assert archive.read(CONTROLLER) == b"controller-before"
     if exact:

@@ -299,6 +299,18 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
         if target_name == "vrcforge_set_property":
             direct = _text(params.get("property_path") or params.get("propertyPath"))
             serialized = _text(params.get("serialized_property_path") or params.get("serializedPropertyPath"))
+            if "changes" in params:
+                changes = params["changes"]
+                if direct or serialized or "value" in params or not isinstance(changes, list) or not changes:
+                    raise ValueError("Provide changes alone as a non-empty list of direct field edits.")
+                seen = set()
+                for edit in changes:
+                    name = edit.get("propertyPath") if isinstance(edit, dict) else None
+                    if (not isinstance(name, str) or not name.strip() or name != name.strip() or "." in name
+                            or name in seen or set(edit) != {"propertyPath", "value"}):
+                        raise ValueError("Each change requires a distinct direct propertyPath and a value.")
+                    seen.add(name)
+                return [("vrc_set_property", {**request, "changes": changes})]
             if bool(direct) == bool(serialized):
                 raise ValueError("Provide exactly one of propertyPath and serializedPropertyPath.")
             request["propertyPath" if direct else "serializedPropertyPath"] = direct or serialized

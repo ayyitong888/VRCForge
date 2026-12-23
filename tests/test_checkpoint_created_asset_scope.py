@@ -1,4 +1,5 @@
 """Real exact-footprint ZIP rollback, including create-only and Windows locks."""
+from backend.approval.snapshot_store import SnapshotArchive
 from pathlib import Path
 import os
 import zipfile
@@ -46,7 +47,7 @@ def test_create_only_empty_zip_and_exact_restore_preserve_unrelated(tmp_path):
     checkpoint = create(service, project, record)
     assert checkpoint["checkpointScope"]["kind"] == "unity_project_asset_footprint"
     assert checkpoint["archiveFiles"] == []
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         assert archive.namelist() == []
     write_new(project)
     checkpoint = capture(project, checkpoint)
@@ -100,7 +101,7 @@ def test_restore_before_and_after_file_existence_matrix(tmp_path, before_exists,
 def test_mixed_exact_files_no_automatic_meta_and_unknown_directory_content_kept(tmp_path):
     service, project, record = case(tmp_path, ["Assets/Existing.mat", "Assets/Existing.mat.meta"])
     checkpoint = create(service, project, record)
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         assert set(archive.namelist()) == set(record["archiveFiles"])
     (project / "Assets/Existing.mat").write_bytes(b"changed")
     write_new(project)

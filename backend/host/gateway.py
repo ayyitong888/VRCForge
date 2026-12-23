@@ -450,6 +450,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                     append_checkpoint=self.checkpoint_recovery._append_checkpoint,
                     build_checkpoint_rollback_coverage_audit=self.checkpoint_recovery._build_checkpoint_rollback_coverage_audit,
                     classify_apply_recovery_incident=self.checkpoint_recovery._classify_apply_recovery_incident,
+                    settle_archive_checkpoint=self.checkpoint_recovery.settle_archive_checkpoint,
                     create_archive_checkpoint=self.checkpoint_recovery._create_archive_checkpoint,
                     create_local_state_checkpoint=self.checkpoint_recovery._create_local_state_checkpoint,
                     create_project_chat_checkpoint=self.checkpoint_recovery._create_project_chat_checkpoint,

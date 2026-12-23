@@ -1,14 +1,13 @@
 """Property checkpoint owner binding and real archive boundary regression."""
+from backend.approval.snapshot_store import SnapshotArchive
 from backend.unity import checkpoint_footprint, checkpoint_io
 from copy import deepcopy
 from dataclasses import replace
-import zipfile
 
 import pytest
 from backend.unity import editor as unity_editor
 from backend.unity import scene as unity_scene
 from backend.host import composition as server
-import backend.approval.transactions as approval_transactions
 from test_agent_checkpoint_recovery_service import _gateway
 
 
@@ -43,13 +42,13 @@ def case(tmp_path, monkeypatch):
     return root, target, args, scope, calls
 
 
-def test_property_scene_owner_proof_uses_unity_undo_without_checkpoint(case):
+def test_property_scene_owner_proof_uses_scene_precision_without_archive(case):
     root, target, args, scope, calls = case
     before = deepcopy(args)
     result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})
     assert result['ok'] is True, result
-    assert result['checkpointStrategy'] == 'unity_undo'
-    assert result['archiveScopeReason'] == 'revalidated_component_property_scene_undo'
+    assert result['checkpointStrategy'] == 'scene_precision'
+    assert result['archiveScopeReason'] == 'revalidated_component_property_scene_precision'
     assert result['objectGlobalObjectId'] == 'object'
     assert result['componentGlobalObjectId'] == 'component'
     assert result['componentType'] == 'UnityEngine.Transform'
@@ -68,7 +67,7 @@ def test_serialized_leaf_checkpoint_matches_root_owner_and_exact_leaf(case):
     result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})
     assert result['ok'] is True, result
-    assert result['checkpointStrategy'] == 'unity_undo'
+    assert result['checkpointStrategy'] == 'scene_precision'
     assert result['propertyPath'] == 'settings'
     assert result['serializedPropertyPath'] == serialized
     assert calls == []
@@ -109,7 +108,7 @@ def test_explicit_scene_archive_scope_keeps_exact_scene_checkpoint(case):
     result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})
     assert result['ok'] is True, result
-    assert result['checkpointStrategy'] == 'unity_undo'
+    assert result['checkpointStrategy'] == 'scene_precision'
     assert calls == []
 
 
@@ -158,7 +157,7 @@ def test_internal_property_direct_target_runs_without_mutating_approved_argument
     before = deepcopy(args)
     result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})
     assert result['ok'] is True, result
-    assert result['checkpointStrategy'] == 'unity_undo'
+    assert result['checkpointStrategy'] == 'scene_precision'
     assert calls == []
     assert args == before
 
@@ -208,7 +207,7 @@ def test_property_checkpoint_does_not_require_unused_scene_digests(case, monkeyp
     result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})
     assert result['ok'] is True, result
-    assert result['checkpointStrategy'] == 'unity_undo'
+    assert result['checkpointStrategy'] == 'scene_precision'
     assert calls == []
 
 
@@ -255,8 +254,26 @@ def test_scene_owner_strategy_never_builds_a_project_archive(case, monkeypatch):
     result = handler.checkpoint_prepare_handler(
         root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})
     assert result['ok'] is True, result
-    assert result['checkpointStrategy'] == 'unity_undo'
+    assert result['checkpointStrategy'] == 'scene_precision'
     assert result['scenePath'] == 'Assets/Main.unity'
+    assert calls == []
+
+
+def test_atomic_field_changes_share_one_authoritative_component_scope(case, monkeypatch):
+    root, target, args, scope, calls = case
+    scope['componentType'] = target['component']['type'] = args['componentType'] = 'Example'
+    scope['propertyPath'] = 'weight'
+    args.pop('value')
+    args.pop('propertyPath')
+    args['changes'] = [{'propertyPath': 'weight', 'value': 0.2}, {'propertyPath': 'entries', 'value': []}]
+    reads = []
+    monkeypatch.setattr(unity_editor, 'read_component_property_sync',
+                        lambda req: reads.append(req) or {'ok': True, 'checkpointScope': scope})
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
+        root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})
+    assert result['checkpointStrategy'] == 'scene_precision'
+    assert result['propertyPaths'] == ['weight', 'entries']
+    assert len(reads) == 1 and reads[0]['propertyPath'] == 'weight' and 'changes' not in reads[0]
     assert calls == []
 
 
@@ -270,14 +287,12 @@ def test_behavior_component_checkpoint_zip_covers_project_assets(case, tmp_path,
     handler = server.AGENT_GATEWAY._write_handlers['vrcforge_set_property']
     service.register_write_handler('vrcforge_set_property', 'component', 'medium', lambda _: None,
                                    checkpoint_prepare_handler=handler.checkpoint_prepare_handler)
-    monkeypatch.setattr(approval_transactions, "run_git", lambda *a, **kw: {
-        'ok': False, 'returncode': 1, 'stdout': '', 'error': 'not git'})
     result = service._create_pre_write_checkpoint(
         {'id': 'approval', 'targetTool': 'vrcforge_set_property'},
         {**args, 'archiveFiles': ['Assets/Main.unity']})
     assert result['ok'] is True, result
     assert calls == [(root, None)]
-    with zipfile.ZipFile(result['archivePath']) as archive:
+    with SnapshotArchive(result['archivePath']) as archive:
         assert set(archive.namelist()) == {
             'Assets/Main.unity', 'Assets/Main.unity.meta',
             'Assets/Other.mat', 'Assets/Other.mat.meta',

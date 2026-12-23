@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import zipfile
+from backend.approval.snapshot_store import SnapshotArchive
 from pathlib import Path
 
 import backend.approval.recovery
@@ -80,7 +80,7 @@ def test_manual_checkpoint_archives_and_restores_project_files_including_package
     }
     assert receipt["outcome"]["persistenceState"] == "persisted"
     assert set(result["pathspecs"]) == {"Assets", "Packages", "ProjectSettings"}
-    with zipfile.ZipFile(result["archivePath"]) as archive:
+    with SnapshotArchive(result["archivePath"]) as archive:
         assert set(archive.namelist()) >= set(original)
         assert {name: archive.read(name) for name in original} == original
 
@@ -127,7 +127,7 @@ def test_disabled_automatic_backup_skips_desktop_input_but_keeps_manual_archive(
     assert gateway._desktop.checkpoint_input(action) == ""
     result = gateway.approval_transactions.create_manual_project_checkpoint({"projectPath": str(project)})
     assert result["ok"] and result["manual"]
-    with zipfile.ZipFile(result["archivePath"]) as archive:
+    with SnapshotArchive(result["archivePath"]) as archive:
         assert archive.read("Assets/probe.txt") == b"before"
     config.auto_checkpoints_enabled = True
     gateway.external_config.save_config(config)
@@ -144,7 +144,7 @@ def test_manual_checkpoint_archive_failure_removes_partial_archive(tmp_path: Pat
     def fail_archive_write(*_args, **_kwargs):
         raise OSError("fixture archive write failure")
 
-    monkeypatch.setattr(backend.approval.recovery.zipfile.ZipFile, "write", fail_archive_write)
+    monkeypatch.setattr(SnapshotArchive, "add_file", fail_archive_write)
     result = gateway.approval_transactions.create_manual_project_checkpoint({"projectPath": str(project)})
     assert result["ok"] is False and result["status"] == "failed"
     archive_path = Path(result["archivePath"])

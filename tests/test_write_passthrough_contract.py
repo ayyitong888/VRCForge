@@ -45,9 +45,9 @@ def test_set_property_returns_live_before_after_and_bounded_affected() -> None:
     assert helper_start < mark < scene_readback
     assert "afterScene.Handle != beforeScene.Handle" in source[scene_readback:]
     assert "afterScene.Guid != beforeScene.Guid" in source[scene_readback:]
-    assert "before = ComponentCrudCore.DescribeValue(oldValue)" in block
-    assert "after = ComponentCrudCore.DescribeValue(readbackValue)" in block
-    assert "after = ComponentCrudCore.DescribeValue(unchangedReadbackValue)" in block
+    assert "before = ComponentCrudCore.DescribePropertyValue(oldValue)" in block
+    assert "after = ComponentCrudCore.DescribePropertyValue(readbackValue)" in block
+    assert "after = ComponentCrudCore.DescribePropertyValue(unchangedReadbackValue)" in block
     assert "items = new[] { goPath }" in block
     assert "handle = objectId" in block
 

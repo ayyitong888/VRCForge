@@ -24,7 +24,10 @@ def prepare_component_property_checkpoint(
     except (TypeError, ValueError) as exc:
         return rejected(str(exc))
     request = calls[0][1] if len(calls) == 1 and calls[0][0] == 'vrc_set_property' else {}
-    direct_path = request.get('propertyPath')
+    changes = request.get('changes')
+    # Core inspects every serialized field and the whole component type for callbacks.
+    # The batch writer accepts direct fields only and validates all before assigning.
+    direct_path = changes[0]['propertyPath'] if changes else request.get('propertyPath')
     serialized_path = request.get('serializedPropertyPath')
     if bool(direct_path) == bool(serialized_path):
         return rejected('The approved property write must identify one direct property or serialized property path.')
@@ -55,7 +58,11 @@ def prepare_component_property_checkpoint(
 
     # Only actual read-only Core owner discovery is authoritative. Caller-supplied footprint
     # fields are deliberately ignored, including when the Core is older.
-    result = inspect_owner({**arguments, 'includeCheckpointScope': True, 'includeSceneDigest': False})
+    owner = {**arguments, 'includeCheckpointScope': True, 'includeSceneDigest': False}
+    if changes:
+        owner.pop('changes')
+        owner['propertyPath'] = direct_path
+    result = inspect_owner(owner)
     if result.get('ok') is False or result.get('success') is False:
         return {**result, 'ok': False, 'blocking': True, 'mutationStarted': False, 'saved': False}
     scope = result.get('checkpointScope')
@@ -107,7 +114,7 @@ def prepare_component_property_checkpoint(
         'projectPath': str(project_root),
         'mode': 'read_only_authoritative_revalidation',
         'canonicalRevalidated': True,
-        'checkpointStrategy': 'unity_undo',
+        'checkpointStrategy': 'scene_precision',
         'scenePath': str(scope.get('scenePath') or ''),
         'sceneGuid': str(scope.get('sceneGuid') or ''),
         'objectGlobalObjectId': str(scope.get('objectGlobalObjectId') or ''),
@@ -116,8 +123,10 @@ def prepare_component_property_checkpoint(
         'componentIndex': scope.get('componentIndex'),
         'propertyPath': str(scope.get('propertyPath') or ''),
         'archiveScope': 'scene',
-        'archiveScopeReason': 'revalidated_component_property_scene_undo',
+        'archiveScopeReason': 'revalidated_component_property_scene_precision',
     }
+    if changes:
+        result['propertyPaths'] = [edit['propertyPath'] for edit in changes]
     if serialized_path:
         result['serializedPropertyPath'] = scope.get('serializedPropertyPath')
     return result

@@ -1,6 +1,6 @@
+from backend.approval.snapshot_store import SnapshotArchive
 from backend.unity import checkpoint_io
 from types import SimpleNamespace
-from zipfile import ZipFile
 
 import pytest
 
@@ -53,7 +53,7 @@ def test_scene_baseline_precedes_checkpoint_and_write(tmp_path, monkeypatch, cha
         # This is the actual archive made before the requested tool was dispatched.
         checkpoint = next(row for row in gateway.checkpoint_recovery.list_checkpoints({"projectRoot": str(project)})["checkpoints"]
                           if row["targetTool"] == tool)
-        with ZipFile(checkpoint["archivePath"]) as archive:
+        with SnapshotArchive(checkpoint["archivePath"]) as archive:
             assert archive.read(scene_path) == b"pre-write scene state"
             assert archive.read(scene_path + ".meta") == b"guid: tested"
     else:

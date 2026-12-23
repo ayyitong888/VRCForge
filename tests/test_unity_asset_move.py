@@ -1,7 +1,7 @@
 """Exercise the approved move scope and its exact disk rollback."""
 
-import zipfile
 
+from backend.approval.snapshot_store import SnapshotArchive
 import pytest
 
 from backend.host.gateway import AgentGateway
@@ -81,7 +81,7 @@ def test_move_checkpoint_has_only_both_asset_endpoints_and_recovers_empty_direct
         **footprint, "id": "ckpt_asset_move_fixture", "assetFootprint": footprint, "projectRoot": str(project),
     })
     assert checkpoint["ok"], checkpoint
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         assert set(archive.namelist()) == set(footprint["archiveFiles"])
 
     (project / source).rename(project / destination)

@@ -82,7 +82,15 @@ namespace VRCForge.Editor.Generic
                 if (dirtyObjects.Any(dirty => dirty is AssetImporter))
                     AssetDatabase.WriteImportSettingsIfDirty(path);
                 if (dirtyObjects.Any(dirty => !(dirty is AssetImporter)))
-                    SaveAssetIfDirtyOrThrow(asset, path);
+                {
+                    if (asset is GameObject prefab && IsEditablePrefab(prefab))
+                    {
+                        var saved = PrefabUtility.SavePrefabAsset(prefab, out var success);
+                        if (!success || saved == null || AssetDatabase.GetAssetPath(saved) != path)
+                            return SaveStateUnknown(path, "Unity did not confirm the target Prefab save.");
+                    }
+                    else SaveAssetIfDirtyOrThrow(asset, path);
+                }
             }
             catch (Exception exception)
             {
@@ -119,7 +127,15 @@ namespace VRCForge.Editor.Generic
 
         internal static bool IsUnsavableImportedObject(UnityEngine.Object asset)
         {
-            return !(asset is AssetImporter) && AssetDatabase.IsForeignAsset(asset);
+            return !(asset is AssetImporter) && AssetDatabase.IsForeignAsset(asset) && !IsEditablePrefab(asset);
+        }
+
+        private static bool IsEditablePrefab(UnityEngine.Object asset)
+        {
+            // Unity also reports imported .prefab objects as foreign assets.
+            // Model prefabs and read-only prefab assets remain protected.
+            return (asset is GameObject || asset is Component)
+                && PrefabUtility.IsPartOfPrefabAsset(asset) && !PrefabUtility.IsPartOfImmutablePrefab(asset);
         }
 
         internal static void SaveAssetIfDirtyOrThrow(UnityEngine.Object asset, string assetPath)

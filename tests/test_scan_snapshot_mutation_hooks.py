@@ -247,7 +247,6 @@ def test_scene_save_no_change_preserves_scan_through_checkpoint_prepare(fixture,
     gateway, store, project, events = fixture
     owner = gateway.approval_transactions
     monkeypatch.setattr(approval_transactions, "is_unity_project_root", lambda _root: True)
-    monkeypatch.setattr(approval_transactions, "run_git", lambda *_args: {"ok": False})
     before = capture(store, project, "before-checkpoint")
     owner.register_write_handler(
         "vrcforge_scene_save",
@@ -308,7 +307,6 @@ def test_scene_save_read_only_checkpoint_prepare_preserves_scan_without_mutation
     gateway, store, project, events = fixture
     owner = gateway.approval_transactions
     monkeypatch.setattr(approval_transactions, "is_unity_project_root", lambda _root: True)
-    monkeypatch.setattr(approval_transactions, "run_git", lambda *_args: {"ok": False})
     before = capture(store, project, "before-generic-prepare")
     expected = store.lookup("session", "before-generic-prepare", project, before["resultRef"])
     observed = []
@@ -394,7 +392,6 @@ def test_read_only_checkpoint_prepare_failure_blocks_archive_and_write(fixture, 
         return {"ok": False, "blocking": True, "error": "dirty_editor_state"}
 
     monkeypatch.setattr(approval_transactions, "is_unity_project_root", lambda _root: True)
-    monkeypatch.setattr(approval_transactions, "run_git", lambda *_args: {"ok": False})
     owner._ports = replace(owner._ports, invalidate_scan_results=invalidate,
         checkpoint=replace(owner._ports.checkpoint,
             create_archive_checkpoint=lambda *_args: pytest.fail("checkpoint fallback executed")))
@@ -479,7 +476,7 @@ def test_restore_guard_covers_prepare_restore_cleanup_and_reload(fixture, monkey
     if strategy in {"git", "archive"}:
         owner.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files=None: mutation()
         owner.checkpoint_restore_handler = lambda _root, _ctx: mutation()
-    assert owner.restore_checkpoint({"checkpointId": "checkpoint", "preview": False})["ok"] is True
+    assert owner.restore_checkpoint({"checkpointId": "checkpoint", "preview": False, "restoreMode": "history"})["ok"] is True
     assert events[-1] == (str(project), "vrcforge_restore_checkpoint:finished")
     assert len([event for _root, event in events if event.endswith(":starting")]) == 1
 
@@ -505,7 +502,7 @@ def test_unknown_git_restore_scope_invalidates_all_projects(fixture, monkeypatch
         return {"ok": False, "stdout": "", "stderr": "", "error": "restore failed"}
 
     monkeypatch.setattr("backend.approval.recovery.run_git", run_git)
-    assert owner.restore_checkpoint({"checkpointId": "checkpoint", "preview": False})["ok"] is False
+    assert owner.restore_checkpoint({"checkpointId": "checkpoint", "preview": False, "restoreMode": "history"})["ok"] is False
     assert events[-1] == ("", "vrcforge_restore_checkpoint:finished")
 
 
@@ -521,5 +518,5 @@ def test_restore_invalidation_failure_is_not_swallowed_by_prepare(fixture, monke
     owner.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files=None: pytest.fail("prepare executed")
     owner.checkpoint_restore_handler = lambda _root, _ctx: pytest.fail("reload executed")
     with pytest.raises(RuntimeError, match="restore invalidation unavailable"):
-        owner.restore_checkpoint({"checkpointId": "checkpoint", "preview": False})
+        owner.restore_checkpoint({"checkpointId": "checkpoint", "preview": False, "restoreMode": "history"})
     assert events == [(str(fixture[2]), "vrcforge_restore_checkpoint:starting")]

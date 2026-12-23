@@ -17,8 +17,9 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PureWindowsPath
 from typing import Any, BinaryIO
 
+from backend.approval.checkpoints import PROJECT_CHAT_CHECKPOINT_MEMBER
 from backend.approval.checkpoint_timing import (
-    SHELL_STAT_BEFORE, collect_shell_after_state, ms, read_and_hash_file_timed, read_shell_stat_before,
+    SHELL_STAT_BEFORE, collect_shell_after_state, ms, read_and_hash_file_timed,
 )
 from backend.skills.catalog import _path_is_link_like
 from atomic_file_replace import replace_with_retry
@@ -87,62 +88,29 @@ _DEFAULT_READ_CONTENT = _read_content
 
 def write_shell_baseline(
     project: Path, archive_path: Path, extra_excluded: str,
-    originals: Mapping[str, tuple[str, zipfile.ZipFile, zipfile.ZipInfo, str | None]] | None = None,
     *, git_index: bytes | None = None, timings: dict[str, Any] | None = None,
-) -> tuple[int, int, dict[str, str]]:
-    files, directories, step_before, stat_before, references = {}, [], {}, {}, {}
-    uncompressed = 0
-    walk_s = read_s = hash_s = compress_s = 0.0
-    t_zip = time.perf_counter()
-    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
-        t_loop = time.perf_counter()
+) -> tuple[int, int]:
+    from backend.approval.snapshot_store import SnapshotArchive
+
+    files, directories = {}, []
+    total = 0
+    started = time.perf_counter()
+    with SnapshotArchive(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
         for name, path, is_directory in _entries(project, extra_excluded):
             if is_directory:
                 directories.append(name)
                 continue
-            if originals is not None and name in originals:
-                digest, _, stat_key, w_s, r_s, h_s, _ = read_and_hash_file_timed(path, _file_stat_key)
-                walk_s, read_s, hash_s = walk_s + w_s, read_s + r_s, hash_s + h_s
-                step_before[name] = digest
-                stat_before[name] = list(stat_key)
-                continue
-            t_open = time.perf_counter()
-            with archive.open("before/" + name, "w", force_zip64=True) as destination:
-                compress_s += time.perf_counter() - t_open
-                digest, size, stat_key, w_s, r_s, h_s, c_s = read_and_hash_file_timed(path, _file_stat_key, destination)
-                t_close = time.perf_counter()
-            compress_s += (time.perf_counter() - t_close) + c_s
-            walk_s, read_s, hash_s = walk_s + w_s, read_s + r_s, hash_s + h_s
-            files[name] = digest
-            stat_before[name] = list(stat_key)
-            uncompressed += size
-        walk_s += max(0.0, (time.perf_counter() - t_loop) - (walk_s + read_s + hash_s + compress_s))
-        for name, (checkpoint_id, source_archive, member, original) in (originals or {}).items():
-            if not shell_checkpoint_path(name, extra_excluded):
-                continue
-            if original is None:
-                digest = hashlib.sha256()
-                with source_archive.open(member) as source:
-                    while chunk := source.read(1024 * 1024):
-                        digest.update(chunk)
-                original = digest.hexdigest()
-            if step_before.get(name) != original:
-                step_before.setdefault(name, None)
-            else:
-                step_before.pop(name)
-            files[name] = original
-            references[name] = checkpoint_id
+            files[name], size = archive.add_file(path, "before/" + name)
+            total += size
         archive.writestr(_MANIFEST, json.dumps(files, ensure_ascii=False, separators=(",", ":")))
         archive.writestr(_DIRECTORIES, json.dumps(directories, ensure_ascii=False, separators=(",", ":")))
-        archive.writestr(SHELL_STAT_BEFORE, json.dumps(stat_before, ensure_ascii=False, separators=(",", ":")))
-        if step_before:
-            archive.writestr(_STEP_BEFORE, json.dumps(step_before, ensure_ascii=False, separators=(",", ":")))
         if git_index is not None:
             archive.writestr(GIT_INDEX_MEMBER, git_index)
-    compress_s += max(0.0, (time.perf_counter() - t_zip) - (walk_s + read_s + hash_s + compress_s))
     if timings is not None:
-        timings.update({"walkMs": ms(walk_s), "readMs": ms(read_s), "hashMs": ms(hash_s), "compressMs": ms(compress_s)})
-    return len(files), uncompressed, references
+        timings.update(archive.metrics, parentCheckpointId=archive.parent_id)
+        timings["walkMs"] = max(0, ms(time.perf_counter() - started) - sum(
+            timings.get(k, 0) for k in ("readMs", "hashMs", "compressMs")))
+    return len(files), total
 
 
 def read_shell_baseline(
@@ -199,13 +167,17 @@ def shell_file_changes(
         baseline_state if baseline_state is not None
         else load_shell_baseline_state(archive, extra_excluded, references)
     )
-    stat_before = read_shell_stat_before(archive, before)
+    from backend.approval.snapshot_store import SnapshotArchive, stable_key
+
+    # Legacy stat manifests have no change counter. They cannot prove equality.
+    stat_before = ({name: archive.key("before/" + name) for name in before}
+                   if isinstance(archive, SnapshotArchive) else {})
     after_directories, after = collect_shell_after_state(
         _entries(project, extra_excluded),
         before,
         step_before,
         stat_before,
-        stat_key_fn=_file_stat_key,
+        stable_key=stable_key, stat_key_fn=_file_stat_key,
         read_content_fn=_read_content,
         is_default_reader=_read_content is _DEFAULT_READ_CONTENT,
         timings=timings,
@@ -268,8 +240,7 @@ def shell_directory_path(project: Path, name: str, extra_excluded: str) -> tuple
 
 
 def plan_shell_restore(
-    project: Path, changes: dict, extra_excluded: str, baseline: dict[str, str], step: dict[str, str | None],
-    stats: dict[str, tuple[int, int, int, int]],
+    project: Path, changes: dict, extra_excluded: str,
 ) -> tuple[dict, dict, list[str], list[dict[str, str]]]:
     by_asset: dict[str, list[tuple[str, dict]]] = {}
     for name, row in changes.items():
@@ -278,13 +249,6 @@ def plan_shell_restore(
                 or not _HASH_RE.fullmatch(value)) for value in row.values())):
             raise ValueError("Shell checkpoint contains an invalid changed-file record.")
         by_asset.setdefault(os.path.normcase(_asset_group(name)), []).append((name, row))
-    # Stat equality at settle is a performance hint. Compare every archived
-    # file by content at restore, without claiming files created afterwards.
-    for name, digest in baseline.items():
-        if name not in changes:
-            by_asset.setdefault(os.path.normcase(_asset_group(name)), []).append(
-                (name, {"before": digest, "after": step.get(name, digest)})
-            )
     # An exact, uniquely moved .meta identifies both ends of the same asset.
     # Undoing only one end could duplicate the GUID if the other end drifted.
     removed_meta: dict[str, list[str]] = {}
@@ -309,21 +273,15 @@ def plan_shell_restore(
             continue
         for name, row in rows:
             try:
+                if name.casefold() == PROJECT_CHAT_CHECKPOINT_MEMBER:
+                    failed[name] = "concurrent_chat_writer"
+                    continue
                 target, current = shell_current_file(project, name)
                 observed[name] = current
-                if name not in changes:
-                    # In a shared transaction the step can start later than the
-                    # original archive. Do not undo an untouched earlier step.
-                    if current not in (row["before"], row["after"]):
-                        chosen[name] = (target, row["before"], current)
-                elif current == row["before"]:
+                if current == row["before"]:
                     if row["before"] != row["after"]:
                         already.append(name)
-                elif current == row["after"] or (
-                    # An unchanged companion can also hide a same-stat edit.
-                    # A changed stat on that guard is a later edit: preserve it.
-                    row["before"] == row["after"] and current is not None and stats.get(name) == _file_stat_key(target)
-                ):
+                elif current == row["after"]:
                     chosen[name] = (target, row["before"], current)
                 else:
                     failed[name] = "current_content_changed"

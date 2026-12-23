@@ -26,7 +26,7 @@ def case(tmp_path,monkeypatch):
 
 
 @pytest.mark.parametrize('remove',[False,True])
-def test_native_component_scene_owner_uses_unity_undo_without_archive(case,remove,monkeypatch):
+def test_native_component_scene_owner_uses_scene_precision_without_archive(case,remove,monkeypatch):
     server,root,target,request=case
     tool='vrcforge_remove_component' if remove else 'vrcforge_add_component'
     if remove:
@@ -36,7 +36,7 @@ def test_native_component_scene_owner_uses_unity_undo_without_archive(case,remov
                         lambda *_args,**_kwargs: pytest.fail('native scene-only component must not prepare a checkpoint'))
     prepared=handler.checkpoint_prepare_handler(root,{**request,'_checkpointTargetTool':tool})
     assert prepared['ok'] is True
-    assert prepared['checkpointStrategy']=='unity_undo'
+    assert prepared['checkpointStrategy']=='scene_precision'
     assert prepared['scenePath']=='Assets/Main.unity'
     assert prepared['objectGlobalObjectId']=='object'
     assert prepared['componentType']=='UnityEngine.CanvasGroup'
@@ -113,7 +113,7 @@ def test_saved_scene_content_changes_do_not_replace_bound_checkpoint_owner(case,
     if tool == 'vrcforge_toggle_scene_object':
         assert result['archiveAssetPaths'] == ['Assets/Main.unity']
     else:
-        assert result['checkpointStrategy'] == 'unity_undo'
+        assert result['checkpointStrategy'] == 'scene_precision'
 
 
 def test_remove_discovery_uses_complete_component_query_once(case,monkeypatch):
@@ -127,7 +127,7 @@ def test_remove_discovery_uses_complete_component_query_once(case,monkeypatch):
     monkeypatch.setattr(unity_editor,'list_execution_targets_sync',exact_discover)
     result=checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root,{**request,'_checkpointTargetTool':'vrcforge_remove_component'})
     assert result['ok'] is True,result
-    assert result['checkpointStrategy']=='unity_undo'
+    assert result['checkpointStrategy']=='scene_precision'
     assert len(observed)==1
 
 
@@ -144,4 +144,4 @@ def test_exact_direct_scene_selector_uses_same_in_memory_checkpoint(case, monkey
     direct_checkpoint = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, direct)
     full_checkpoint = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, request)
     assert direct_checkpoint == full_checkpoint
-    assert direct_checkpoint['checkpointStrategy'] == ('unity_undo' if tool == 'vrcforge_add_component' else 'scene_precision')
+    assert direct_checkpoint['checkpointStrategy'] == 'scene_precision'

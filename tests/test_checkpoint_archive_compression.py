@@ -1,3 +1,4 @@
+from backend.approval.snapshot_store import SnapshotArchive
 import hashlib
 import zipfile
 
@@ -19,7 +20,7 @@ def test_archive_checkpoint_stores_compressed_asset_and_restores_bytes(tmp_path)
         project, {"id": "ckpt_compression", "projectRoot": str(project), "status": "unavailable"}
     )
     assert checkpoint["ok"] is True
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         assert archive.testzip() is None
         png_info = archive.getinfo("Assets/Matcap.PNG")
         plain_info = archive.getinfo("Assets/settings.asset")
@@ -40,5 +41,5 @@ def test_archive_checkpoint_keeps_level1_deflate_for_uncompressed_extensions(tmp
     checkpoint = gateway.checkpoint_recovery._create_archive_checkpoint(
         project, {"id": "ckpt_plain_compression", "projectRoot": str(project), "status": "unavailable"}
     )
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
         assert archive.getinfo("Assets/scene.asset").compress_type == zipfile.ZIP_DEFLATED

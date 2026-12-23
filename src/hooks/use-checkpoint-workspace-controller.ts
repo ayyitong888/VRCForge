@@ -178,14 +178,14 @@ export function useCheckpointWorkspaceController({
     }
   }
 
-  async function previewCheckpoint(checkpointId: string) {
+  async function previewCheckpoint(checkpointId: string, history = false) {
     setLoadingCheckpoints(true);
     setCheckpointMessage("");
     try {
-      let pending = requestScope.previews.get(checkpointId);
+      let pending = history ? undefined : requestScope.previews.get(checkpointId);
       if (!pending) {
-        pending = previewRestoreCheckpoint(endpoint, checkpointId);
-        requestScope.previews.set(checkpointId, pending);
+        pending = previewRestoreCheckpoint(endpoint, checkpointId, history);
+        if (!history) requestScope.previews.set(checkpointId, pending);
       }
       const resolvedPayload = await pending;
       if (!inScope()) return;
@@ -204,12 +204,13 @@ export function useCheckpointWorkspaceController({
     }
   }
 
-  async function restoreCheckpoint(checkpointId: string) {
+  async function restoreCheckpoint(checkpointId: string, history = false) {
     setRestoringCheckpointId(checkpointId);
     setCheckpointMessage("");
     setError("");
     try {
-      const payload = await requestRestoreCheckpoint(endpoint, checkpointId);
+      const payload = await requestRestoreCheckpoint(endpoint, checkpointId, history);
+      requestScope.previews.delete(checkpointId);
       if (payload.status === "pending" || payload.status === "pending_approval") {
         setCheckpointMessage("Restore approval is pending.");
       } else if (payload.partialRestore || payload.status === "partial") {

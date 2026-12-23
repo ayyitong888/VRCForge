@@ -1,0 +1,272 @@
+"""Checkpoint retention. Mutations run under the service's exclusive maintenance scope."""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import zipfile
+from collections import Counter
+from pathlib import Path
+from threading import current_thread
+
+from agent_command_safety import normalize_filesystem_path
+from backend.approval.checkpoints import CHECKPOINT_ARCHIVE_BYTES_PER_MB as MB
+from backend.approval.snapshot_store import BLOB_MARKER, object_path, read_tree
+from backend.external.config import normalize_checkpoint_archive_max_size_mb
+from backend.skills.catalog import _path_is_link_like
+
+
+def _objects(root):
+    for directory in root.glob("*/objects"):
+        if _path_is_link_like(directory) or _path_is_link_like(directory.parent):
+            continue
+        for bucket in directory.iterdir():
+            if (not re.fullmatch("[0-9a-f]{2}", bucket.name) or not bucket.is_dir()
+                    or _path_is_link_like(bucket)):
+                continue
+            with os.scandir(bucket) as blobs:
+                for entry in blobs:
+                    if re.fullmatch(r"[0-9a-f]{62}\.blob", entry.name) and entry.is_file(follow_symlinks=False):
+                        yield Path(entry.path)
+
+
+def unreachable(root, rows):
+    live = {obj for row in rows for obj in row["objects"]}
+    for obj in _objects(root):
+        if obj not in live:
+            yield obj
+
+
+def sweep(root, rows, stop):
+    """Recover from a crash between tree deletion and object collection."""
+    blocked = {row["path"].parent for row in rows if row.get("unreadable")}
+    recovered = 0
+    for obj in unreachable(root, rows):
+        if stop():
+            break
+        if obj.parents[2] in blocked or _path_is_link_like(obj) or any(obj.parents[2].glob("*.zip.tmp")):
+            continue
+        try:
+            with zipfile.ZipFile(obj) as blob:
+                if blob.comment != BLOB_MARKER:
+                    continue
+                digest = hashlib.sha256()
+                with blob.open("data") as source:
+                    while chunk := source.read(1024 * 1024):
+                        if stop():
+                            return recovered
+                        digest.update(chunk)
+            if object_path(obj.parents[2], digest.hexdigest()) == obj:
+                size = obj.stat().st_size
+                obj.unlink()
+                recovered += size
+        except (OSError, zipfile.BadZipFile, KeyError, ValueError):
+            continue
+    return recovered
+
+
+def copy_objects(root, target):
+    for obj in _objects(root):
+        dest = target / obj.relative_to(root)
+        if not dest.resolve().is_relative_to(target):
+            raise ValueError("Invalid checkpoint object destination.")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            raise FileExistsError(dest)
+        shutil.copy2(obj, dest)
+
+
+def archive_files(root):
+    """Charge each blob once, to its newest referencing tree (oldest-first rotation)."""
+    rows = []
+    if not root.is_dir():
+        return rows
+    for path in root.rglob("*.zip"):
+        if not path.is_file():
+            continue
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        rows.append(dict(path=path, checkpointId=path.stem, sizeBytes=info.st_size,
+                         modifiedAt=info.st_mtime, objects=(), snapshot=False))
+    if not any(root.glob("*/objects")):
+        return rows
+    attributed = set()
+    cache = {}
+    for row in sorted(rows, key=lambda x: x["modifiedAt"], reverse=True):
+        path = row["path"]
+        try:
+            with zipfile.ZipFile(path) as archive:
+                tree = read_tree(archive)
+            if tree is None:
+                continue
+            paths = cache.setdefault(path.parent, {})
+            refs = set()
+            for entry in tree["files"].values():
+                digest = entry[0]
+                if digest not in paths:
+                    paths[digest] = object_path(path.parent, digest)
+                refs.add(paths[digest])
+            row.update(snapshot=True, objects=refs, full=tree.get("full", True))
+            for obj in refs - attributed:
+                row["sizeBytes"] += obj.stat().st_size
+                attributed.add(obj)
+        except (OSError, ValueError, zipfile.BadZipFile, KeyError, TypeError, IndexError):
+            # Never collect from a project whose retained references cannot be enumerated.
+            row["unreadable"] = True
+    return rows
+
+
+def _release(item, counts, blocked, audit):
+    path = item["path"]
+    size = path.stat().st_size
+    path.unlink()
+    for obj in item["objects"]:
+        counts[obj] -= 1
+        if counts[obj] or path.parent in blocked:
+            continue
+        try:
+            if _path_is_link_like(obj) or obj.resolve().parent.parent != path.parent.resolve() / "objects":
+                continue
+            amount = obj.stat().st_size
+            obj.unlink()
+            size += amount
+        except OSError as exc:
+            audit({"event": "checkpoint_object_cleanup_failed", "path": str(obj), "error": str(exc)})
+    return {"path": str(path), "checkpointId": item["checkpointId"], "sizeBytes": size}
+
+
+def retained_ids(rows):
+    newest = {}
+    for row in sorted(rows, key=lambda r: r["modifiedAt"]):
+        if row.get("full"):
+            newest[row["path"].parent] = row["checkpointId"]
+    return set(newest.values())
+
+
+def latest_records(service):
+    latest = {}
+    for record in service._read_checkpoint_entries(limit=None):
+        latest.setdefault(record["id"], record)
+    return latest
+
+
+def pending_ids(records):
+    return {cid for cid, record in records.items()
+            if record.get("status") in {"pending_operation", "pending_shell"}}
+
+
+def _inventory(rows):
+    return (Counter(obj for row in rows for obj in row["objects"]),
+            {row["path"].parent for row in rows if row.get("unreadable")})
+
+
+def delete_archives(service, checkpoint_ids):
+    from checkpoint_unity_evidence import cleanup_checkpoint_evidence
+    requested = {str(cid).strip() for cid in checkpoint_ids or () if str(cid).strip()}
+    rows = service._checkpoint_archive_files()
+    counts, blocked = _inventory(rows)
+    records = latest_records(service)
+    pending = pending_ids(records)
+    referenced = service._recovery_checkpoint_archive_ids()
+    dependents = service._original_archive_dependents(rows, records)
+    remaining = {row["checkpointId"] for row in rows}
+    deleted = []
+    audit = service._ports.append_audit
+    for row in sorted(rows, key=lambda item: item["checkpointId"] in dependents):
+        cid = row["checkpointId"]
+        if cid not in requested or remaining.intersection(dependents.get(cid, ())):
+            continue
+        if cid in pending or (row["snapshot"] and cid in referenced):
+            continue
+        try:
+            deleted.append(_release(row, counts, blocked, audit))
+        except OSError as exc:
+            audit({"event": "checkpoint_archive_delete_failed", "path": str(row["path"]), "error": str(exc)})
+            continue
+        remaining.remove(cid)
+        cleanup_checkpoint_evidence(service, cid)
+        service._remove_empty_checkpoint_archive_parents(row["path"].parent)
+    result = dict(deletedCount=len(deleted), deletedBytes=sum(item["sizeBytes"] for item in deleted),
+                  deletedReferencedCheckpointIds=[r["checkpointId"] for r in deleted if r["checkpointId"] in referenced])
+    if deleted:
+        audit({"event": "checkpoint_archive_deleted", **result})
+    usage = service.checkpoint_archive_usage_summary()
+    return {"ok": True, "schema": "vrcforge.checkpoint_archive_delete.v1", **result,
+            "directory": str(service.checkpoint_store_dir), "requestedCount": len(requested),
+            "deleted": deleted[:50], **{k: usage[k] for k in ("sizeBytes", "sizeMb", "archiveCount")}}
+
+
+def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None):
+    from checkpoint_unity_evidence import cleanup_checkpoint_evidence
+    config = service._ports.ensure_config()
+    limit = normalize_checkpoint_archive_max_size_mb(
+        config.checkpoint_archive_max_size_mb if max_size_mb is None else max_size_mb)
+    rows = service._checkpoint_archive_files()
+    root = service.checkpoint_store_dir.resolve()
+
+    def stopped():
+        return service._archive_prune_closed and current_thread() is service._archive_prune_timer
+
+    remaining = sum(row["sizeBytes"] for row in rows)
+    reclaimed = sweep(root, rows, stopped) if limit > 0 else 0
+    initial = remaining + reclaimed
+    records = latest_records(service)
+    protected = (set(protected_checkpoint_ids or ()) | service._recovery_checkpoint_archive_ids() | pending_ids(records)
+                 | service._original_archive_dependents(rows, records).keys())
+    if limit <= 0:
+        return {**service.checkpoint_archive_usage(config), "maxSizeMb": limit, "limitEnabled": False,
+                "deletedCount": 0, "deletedBytes": 0, "protectedCount": len(protected)}
+    target = limit * MB
+    deleted = []
+    audit = service._ports.append_audit
+    if remaining > target:
+        counts, blocked = _inventory(rows)
+        rows.sort(key=lambda x: x["modifiedAt"])
+        # An over-budget baseline remains usable. Extra trees referencing
+        # only that same content cannot reclaim a single blob by deletion.
+        baselines = retained_ids(rows)
+        protected.update(baselines)
+        mandatory = {obj for row in rows if row["checkpointId"] in baselines for obj in row["objects"]}
+        baseline_bytes = sum(obj.stat().st_size for obj in mandatory if obj.is_file())
+        effective = max(target, baseline_bytes)
+        for row in rows:
+            cid = row["checkpointId"]
+            if not row["snapshot"] and records.get(cid, {}).get("strategy") == "archive":
+                protected.add(cid)
+            if baseline_bytes >= target and row["snapshot"] and row["objects"] <= mandatory:
+                protected.add(cid)
+        try:
+            for row in rows:
+                if remaining <= effective or stopped():
+                    break
+                cid, path = row["checkpointId"], row["path"]
+                record = records.get(cid, {})
+                raw = record.get("archivePath")
+                if (cid in protected or not isinstance(raw, str) or not Path(raw).is_absolute()
+                        or normalize_filesystem_path(raw) != normalize_filesystem_path(str(path))
+                        or _path_is_link_like(path) or not path.resolve().is_relative_to(root)):
+                    continue
+                try:
+                    entry = _release(row, counts, blocked, audit)
+                except OSError as exc:
+                    audit({"event": "checkpoint_archive_prune_failed", "path": str(path), "error": str(exc)})
+                    continue
+                deleted.append(entry)
+                remaining -= entry["sizeBytes"]
+                cleanup_checkpoint_evidence(service, cid)
+                service._remove_empty_checkpoint_archive_parents(path.parent)
+        finally:
+            if deleted:
+                service._record_checkpoint_archive_cleanup(max_size_mb=limit, deleted=deleted)
+    result = {"ok": True, "schema": "vrcforge.checkpoint_archive_prune.v1", "directory": str(root),
+              "maxSizeMb": limit, "limitEnabled": True, "initialBytes": initial,
+              "remainingBytes": remaining, "remainingMb": round(remaining / MB, 2),
+              "overLimit": remaining > target, "overLimitBytes": max(0, remaining - target),
+              "archiveCount": len(rows) - len(deleted), "deletedCount": len(deleted),
+              "deletedBytes": initial - remaining, "protectedCount": len(protected), "deleted": deleted[:20]}
+    if deleted or reclaimed:
+        audit({"event": "checkpoint_archives_pruned", **result})
+    return result
