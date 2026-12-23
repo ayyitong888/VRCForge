@@ -276,6 +276,41 @@ def test_compiler_error_then_corrected_source_can_finish_task(monkeypatch, route
     assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "done"
 
 
+def test_rejected_prefab_binding_then_successful_binding_can_finish_task(tmp_path, monkeypatch):
+    from approved_unity_execution import current_approved_unity_execution
+    from test_runtime_checkpoint_policy import _project, _service
+
+    tool = "vrcforge_bind_udonsharp"
+    project = _project(tmp_path)
+    service = _service(tmp_path)
+    service._ports.state.write_handlers[tool] = composition.AGENT_GATEWAY._write_handlers[tool]
+    monkeypatch.setattr(udon.asset_previews, "_invoke_authoritative_unity_preview",
+                        lambda *_: {"ok": True, "scope": {"scenePath": "Assets/Room.unity"}})
+
+    def invoke(name, params, payload):
+        current_approved_unity_execution().claim(contract.CORE[name], payload, project).complete()
+        if payload["objectId"] == "prefab":
+            return {"ok": False, "executed": True, "changed": False, "sceneSaved": False,
+                    "mutationStarted": False, "rolledBack": True,
+                    "error": "Cannot setup behaviour on prefab instance, original prefab asset needs setup"}
+        return {"ok": True, "executed": True, "changed": True, "sceneSaved": False,
+                "mutationStarted": True, "binding": {"backingId": "lamp"}}
+
+    monkeypatch.setattr(udon, "invoke", invoke)
+    loop = AgentTaskLoop("Bind the lamp script to an available scene object")
+    for target in ("prefab", "plain"):
+        args = dict(projectPath=str(project), scriptPath="Assets/Lamp.cs", scriptGuid="s",
+                    programGuid="p", operation="create", objectId=target)
+        request = service.create_apply_request({"target_tool": tool, "arguments": args})
+        approval_id = request["approval"]["id"]
+        service.approve(approval_id)
+        result = service.apply_approved({"approval_id": approval_id})
+        assert result["status"] == ("not_executed" if target == "prefab" else "done")
+        outcome = result.get("outcome") or normalize_agent_tool_result(result, tool_name=tool, write=True)
+        loop.record_action(kind="write", tool=tool, arguments=args, raw_result=result, outcome=outcome)
+    assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "done"
+
+
 @pytest.mark.parametrize("name, arguments", [
     ("vrcforge_bind_udonsharp", dict(scriptPath="Assets/Lamp.cs", scriptGuid="s", programGuid="p",
                                      objectId="o", operation="create")),

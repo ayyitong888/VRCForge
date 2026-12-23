@@ -102,6 +102,8 @@ def execute(name, params):
     args = plan(name, params)[0][1]
     result = invoke(name, params, args)
     if result.get("ok") is not True:
+        if result.get("mutationStarted") is False:
+            result["checkpointRecoveryRequired"] = False
         return result
     if name == "vrcforge_write_udonsharp_source" and result.get("changed") is True:
         # Core has already read back the published file. Compilation is independent.
