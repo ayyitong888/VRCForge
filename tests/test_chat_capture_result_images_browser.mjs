@@ -20,7 +20,8 @@ const unique=new Set(captures.map(c=>c.preview.resourceUri));
 assert.ok(unique.size);
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React from 'react';import {createRoot} from 'react-dom/client';
-import {ConversationCard} from './src/components/chat/conversation-card';import {initializeI18n} from './src/i18n';
+import {ConversationCard} from './src/components/chat/conversation-card';import {initializeI18n,setLocale} from './src/i18n';
+window.setLocale=setLocale;
 const root=createRoot(document.getElementById('root'));
 window.mount=async(item,context)=>{await initializeI18n();root.render(<ConversationCard key={item.id} item={item} chatResourceImageContext={context}/>);};
 `},bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic'});
@@ -128,7 +129,8 @@ try{
  assert.equal(await page.locator('[data-agent-capture-image]').count(),unique.size,'live result has a correctly bound image context');
  // Reproduce durable commentary arriving before the live buffer clears.
  const commentary='Checking the current outfit.';
- const event=(id,kind,sequence,payload)=>({id,kind,sequence,timestamp:`2026-10-25T00:00:0${sequence}Z`,payload});
+ const start=Date.now()-150_000;
+ const event=(id,kind,sequence,payload)=>({id,kind,sequence,timestamp:new Date(start+sequence*1000).toISOString(),payload});
  const duplicate={id:'duplicate',type:'streaming',clientTurnId:response.clientTurnId,text:commentary,timeline:[event('commentary','assistant',0,{phase:'commentary',summary:commentary})]};
  await page.evaluate(({item,context})=>window.mount(item,context),{item:duplicate,context});
  await page.waitForFunction(text=>document.querySelector('[data-conversation-streaming-turn]')?.textContent.includes(text),commentary);
@@ -163,12 +165,12 @@ try{
  });
  const replay=async(id,segments)=>{
    const timeline=[];
-   const add=(kind,payload)=>{const sequence=timeline.length;timeline.push({id:id+sequence,sequence,kind,payload,timestamp:new Date(Date.UTC(2026,9,25,0,0,sequence)).toISOString()});};
+   const add=(kind,payload)=>timeline.push(event(id+timeline.length,kind,timeline.length,payload));
    for(let i=0;i<62;i++){
      const tool={tool:'unity_capture_screenshot',actionId:'shot-'+i};
      add('tool_call',{...tool,status:'started'});
      add('tool_result',{...tool,status:i===45?'failed':'ok',captures:shots.slice(Math.floor(i*86/62),Math.floor((i+1)*86/62))});
-     if(segments && i%3===2)add('assistant',{phase:'commentary',summary:'Checking outfit '+i});
+     if(segments && i%3===2)add('assistant',{phase:'commentary',summary:'正在检查第 '+Math.floor((i+1)/3)+' 组服装。'});
    }
    await page.evaluate(({item,context})=>window.mount(item,context),{item:{...ordered,id,timeline},context});
    await page.locator('[data-agent-tool-call-group]').first().waitFor();
@@ -180,15 +182,17 @@ try{
    return size;
  };
  await page.setViewportSize({width:820,height:650});
+ await page.evaluate(()=>window.setLocale('zh-CN'));
  await replay('many',false);
  const group=page.locator('[data-agent-tool-call-group]');
+ await record('default');
  await group.locator('button').first().click();
  const many=await record('expanded');
  const list=group.locator('[data-agent-process-content]').first();
  assert.equal(await list.locator('[data-activity-toggle]').count(),62);
  assert.ok(await list.evaluate(el=>el.scrollHeight>el.clientHeight && getComputedStyle(el).overflowY==='auto'));
- assert.match(await group.innerText(),/1 failure/);
- assert.match(await groups.innerText(),/86 images/);
+ assert.match(await group.innerText(),/1 次失败/);
+ assert.match(await groups.innerText(),/86 张图像/);
  await headerToggle.click();
  const thumbnails=groups.locator('[data-agent-capture-image]');
  assert.equal(await thumbnails.count(),86);
@@ -202,6 +206,7 @@ try{
  assert.equal(split.images,0);
  assert.equal(split.groups,21);
  assert.equal(await page.locator('[data-chat-quote-content]').count(),20);
+ await page.evaluate(()=>window.setLocale('en-US'));
  const retired={id:'retired-preview',type:'agent',response:{...response,timeline:[],steps:[
    {kind:'tool',actionId:'retired-shot',result:{captures:[{angle:'front',preview:{...preview,resourceUri:uri.replace(/\?.*$/, '?legacy=1')}}]}},
  ]}};
