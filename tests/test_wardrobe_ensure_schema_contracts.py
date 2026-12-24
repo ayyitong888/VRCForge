@@ -3,6 +3,7 @@ from unity_execution_plans_scene import build_ensure_animator_state_request
 import pytest
 from jsonschema import Draft202012Validator
 
+from backend.external.catalog import CONTEXT_PROPERTY
 from backend.external.gateway_catalog import _external_project_input_schema
 from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
 
@@ -30,7 +31,8 @@ def test_registered_fields_and_preview_write_parity(descriptors, suffix, preview
     schema = catalog[name]["inputSchema"]
     assert set(FIELDS[suffix].split()) <= schema["properties"].keys()
     internal = gateway.external_catalog.shared_agent_tool_descriptor(name, write=not preview)["inputSchema"]
-    assert schema == _external_project_input_schema(name, internal)
+    projected = _external_project_input_schema(name, internal)
+    assert schema == {**projected, "properties": {**projected.get("properties", {}), "contextId": CONTEXT_PROPERTY}}
     if preview:
         assert_preview_matches_write_inputs(schema, catalog["vrcforge_" + suffix]["inputSchema"])
     assert not {"settings_path", "unity_host", "unity_port", "api_key"} & schema["properties"].keys()
