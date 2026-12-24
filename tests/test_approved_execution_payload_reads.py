@@ -62,8 +62,13 @@ def test_output_or_unknown_fields_still_require_exact_write_claim(tmp_path, monk
     monkeypatch.setattr(agent, "UnityMcpCoreClient", lambda *_a, **_k: pytest.fail("unexpected Core transport"))
     plan = create_approved_unity_execution_plan(
         _context(tmp_path), [("vrc_apply_blendshapes", {})])
+    disallowed = (
+        ({**arguments, "statusOnly": False}, {**arguments, "STATUSONLY": True})
+        if name == "vrc_capture_scene_view"
+        else ({**arguments, "outputPath": "Assets/output.json"}, {**arguments, "OUTPUTPATH": ""})
+    )
     with bind_approved_unity_execution(plan):
-        for changed in ({**arguments, "outputPath": "Assets/output.json"}, {**arguments, "extra": False}):
+        for changed in disallowed:
             with pytest.raises(agent.UnityMcpError, match="does not match the approved plan"):
                 agent.invoke_unity_mcp(_settings(tmp_path), name, changed)
     assert not plan.consumed
