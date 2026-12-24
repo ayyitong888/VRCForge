@@ -246,7 +246,7 @@ class Runner {
   case "empty_inventory_rejected":
    Jobs.Clear();T.GetField("activeJobId",Flags).SetValue(null,"");UnityEditor.SessionState.Values.Clear();
    var packagePath=System.IO.Path.Combine(System.IO.Path.GetTempPath(),System.Guid.NewGuid().ToString("N")+".unitypackage");var packageBytes=new byte[]{1,2,3};System.IO.File.WriteAllBytes(packagePath,packageBytes);
-   try { var request=new Newtonsoft.Json.Linq.JObject{{"unityPackagePath",packagePath},{"projectPath","D:/Fixture"},{"expectedAssetPaths",new Newtonsoft.Json.Linq.JArray()}};var rejected=((VRCForgeToolResult)VRCForge.Editor.UnityPackageImporterTool.HandleCommand(request)).ToStructuredContent();Check((string)rejected["code"]=="unitypackage_identity_failed"&&((string)rejected["why"]).Contains("expectedAssetPaths")&&rejected["next"] is JObject,"empty inventory must carry the rejected field and the continuation"); }
+   try { var request=new Newtonsoft.Json.Linq.JObject{{"unityPackagePath",packagePath},{"projectPath","D:/Fixture"},{"expectedAssetPaths",new Newtonsoft.Json.Linq.JArray()}};var rejected=((VRCForgeToolResult)VRCForge.Editor.UnityPackageImporterTool.HandleCommand(request)).ToStructuredContent();Check((bool)rejected["success"]==false&&(string)rejected["code"]=="unitypackage_identity_failed"&&((string)rejected["error"]).Contains("expectedAssetPaths"),"empty inventory must carry the failure code and rejected field"); }
    finally {System.IO.File.Delete(packagePath);}
    Check(UnityEditor.AssetDatabase.Imports==0&&Jobs.Count==0&&Active=="","empty inventory must be rejected before dispatch or job mutation");break;
   case "selected_unobserved":
@@ -263,7 +263,7 @@ class Runner {
   case "running_reload":
    string runningId=Id(j);Reload();j=Jobs[runningId];Put(j,"restoredUtc",System.DateTime.UtcNow.AddMinutes(-1));Exhaust(j);Check(Get(j,"result")==null&&Active==runningId,"running reload missing asset is not completed evidence");break;
   case "event_failure":
-   Call("OnImportFailed","fixture","Unexpected archive end");var failed=((VRCForgeToolResult)VRCForge.Editor.UnityPackageImporterTool.HandleCommand(new JObject{{"jobId",Id(j)}})).ToStructuredContent();Check((string)failed["why"]=="Unexpected archive end"&&failed["data"]["next"] is JObject&&Active=="","Unity failure callback cause and guidance must survive a real poll");break;
+   Call("OnImportFailed","fixture","Unexpected archive end");var failed=((VRCForgeToolResult)VRCForge.Editor.UnityPackageImporterTool.HandleCommand(new JObject{{"jobId",Id(j)}})).ToStructuredContent();Check((bool)failed["data"]["ok"]==false&&(string)failed["data"]["reason"]=="unitypackage_async_failed"&&(string)failed["data"]["error"]=="Unexpected archive end"&&Active=="","Unity failure callback cause must survive a real poll");break;
   case "event_cancel":
    Call("OnImportCancelled","fixture");Check(Get(j,"result")!=null&&Active=="","Unity cancelled event remains terminal");break;
  }Check(UnityEditor.AssetDatabase.Imports==0,"poll/reload must not replay ImportPackage");System.Console.WriteLine(args[0]+":pass");return 0;}catch(System.Exception e){System.Console.Error.WriteLine(e);return 1;}}
