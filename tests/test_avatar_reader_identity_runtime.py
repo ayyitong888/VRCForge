@@ -41,23 +41,25 @@ def test_avatar_readers_reject_ambiguous_identity_and_list_shapeless_avatars(tmp
     for signature in ["private static ExportPayload BuildPayload", "private static bool IsAuthoredSceneObject", "private static bool HasDontSaveInEditor", "private static bool IsSceneObject", "private static Transform FindAvatarRoot", "private static bool HasVrChatAvatarDescriptor", "private static Type FindType", "private static string GetTransformPath", "private static string GetRelativePath", "private static AvatarExport AddAvatarRoot"]:
         if signature in exporter:
             exporter_methods.append(_extract(exporter, signature).replace("private static ExportPayload", "public static ExportPayload", 1))
-    for signature in ["private class ExportPayload", "private class ExportSummary", "private class AvatarExport", "private class RendererExport", "private class BlendshapeExport"]:
+    for signature in ["private class ExportPayload", "private class ExportSummary", "private class AvatarExport", "private class RendererExport", "private class ExcludedRenderer", "private class BlendshapeExport"]:
         exporter_methods.append(_extract(exporter, signature).replace("private class", "public class", 1))
     program = r'''
 using System; using System.IO; using System.Linq; using System.Collections.Generic;
 using UnityEngine; using UnityEditor; using VRC.SDK3.Avatars.Components;
 namespace UnityEngine {
  public enum HideFlags { None=0, DontSaveInEditor=4 }
- public class Object { public HideFlags hideFlags; }
+ public class Object { public HideFlags hideFlags; public static implicit operator bool(Object o)=>o!=null; }
  public class Scene { public bool isLoaded=true; public string name="Scene",path="Assets/Scene.unity"; public bool IsValid()=>true; }
  public class GameObject : Object { public Scene scene=new Scene(); public string name; public Transform transform; }
  public class Component : Object { public GameObject gameObject; public Transform transform; public string name=>gameObject.name; }
  public class Transform : Component { public Transform parent; public new string name; public Transform root=>parent==null?this:parent.root;
    public object GetComponent(Type t)=>Resources.Items.OfType<Component>().FirstOrDefault(x=>x.transform==this&&t.IsInstanceOfType(x));
-   public T GetComponent<T>() where T:class=>GetComponent(typeof(T)) as T; }
+   public T GetComponent<T>() where T:class=>GetComponent(typeof(T)) as T;
+   public T[] GetComponentsInChildren<T>(bool includeInactive=false) where T:Component=>Resources.Items.OfType<T>().Where(x=>x.transform!=null&&x.transform.root==this.root).ToArray(); }
  public class Animator : Component {}
- public class Mesh { public int blendShapeCount=1; public string name="Mesh"; public string GetBlendShapeName(int i)=>"Shape"; }
- public class SkinnedMeshRenderer : Component { public Mesh sharedMesh=new Mesh(); public float GetBlendShapeWeight(int i)=>0; }
+ public class Mesh : Object { public int blendShapeCount=1; public string name="Mesh"; public string GetBlendShapeName(int i)=>"Shape"; }
+ public class Renderer : Component {}
+ public class SkinnedMeshRenderer : Renderer { public Mesh sharedMesh=new Mesh(); public float GetBlendShapeWeight(int i)=>0; }
  public static class Resources { public static List<Object> Items=new List<Object>(); public static T[] FindObjectsOfTypeAll<T>()=>Items.OfType<T>().ToArray(); public static Object[] FindObjectsOfTypeAll(Type t)=>Items.Where(t.IsInstanceOfType).ToArray(); }
  public static class Application { public static string dataPath="C:/Project/Assets"; }
  public static class Mathf { public static float Clamp01(float v)=>Math.Max(0,Math.Min(1,v)); }
