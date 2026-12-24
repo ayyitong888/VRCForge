@@ -139,8 +139,11 @@ def test_app_completion_broadcast_uses_same_time_as_http_and_frozen_response(tmp
 
 
 def test_gateway_exception_broadcast_and_replay_share_terminal_time(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
     published = []
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", runtime_turn_completed=published.append)
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
 
     def fail(_engine, params, **_kwargs):
         params.update(_runtimeTurnStarted=True, _resolvedRuntimeSessionId="session",
@@ -182,8 +185,11 @@ def test_completion_model_uses_provider_receipt_not_configured_model(tmp_path, m
 
 @pytest.mark.parametrize("reported_model", ["provider-actual-model", ""])
 def test_exception_model_uses_last_actual_response_without_config_fallback(tmp_path, monkeypatch, reported_model):
+    from contextlib import nullcontext
+
     published = []
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", runtime_turn_completed=published.append)
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
 
     def fail(_engine, params, **_kwargs):
         params.update(_runtimeTurnStarted=True, _resolvedRuntimeSessionId="session",
