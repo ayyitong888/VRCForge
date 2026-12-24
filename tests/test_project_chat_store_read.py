@@ -67,7 +67,8 @@ def test_inspection_rejects_unknown_project_and_is_planning_discoverable() -> No
     assert rejected == {"ok": False, "status": "invalid_project_root", "changed": False}
     descriptor = next(item for item in composition.AGENT_GATEWAY.build_external_mcp_tools("planning", ["assets"]) if item["name"] == "vrcforge_inspect_project_chat_store")
     assert descriptor["write"] is False
-    assert descriptor["inputSchema"]["required"] == ["projectPath"]
+    assert descriptor["inputSchema"]["required"] == []
+    assert "projectPath" in descriptor["inputSchema"]["properties"]
     assert "chat" not in str(descriptor.get("outputSchema") or {}).lower()
 
 
