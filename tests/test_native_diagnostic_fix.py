@@ -44,6 +44,7 @@ namespace VRCForge.Editor {
  public static class NativeNdmfFixActions {public static int Calls;public static Action Resolve(JObject p){if((int)p["index"]!=0)throw new Exception("row changed");return ()=>{Calls++;if((string)p["message"]=="fail")throw new Exception("native partial failure");};}}
  public static class NativeSdkFixActions {public static Action Resolve(JObject p)=>()=>NativeNdmfFixActions.Calls++;}
  public static class VrchatSdkBuilderAlertsTool {public static int Reads;public static object HandleCommand(JObject p){Reads++;return VRCForgeToolResult.Completed("read",new JObject{{"available",true},{"alerts",new JArray()}});}}
+ public static class AvatarServices {public static Func<JObject, Action> ResolveFix = NativeSdkFixActions.Resolve; public static Func<JObject, object> ReadAlerts = VrchatSdkBuilderAlertsTool.HandleCommand;}
 }
 class Probe {
  static void Check(bool value,string text){if(!value)throw new Exception(text);}
