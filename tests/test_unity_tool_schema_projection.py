@@ -46,6 +46,13 @@ def test_projection_never_mutates_shared_nested_schemas() -> None:
     assert preview == projection.canonical_unity_read_tool_input_schema("vrcforge_preview_manage_fx_animator")
 
 
+def test_manage_fx_animator_schema_uses_explicit_controller_without_avatar_lookup() -> None:
+    schema = projection.canonical_unity_write_tool_input_schema("vrcforge_manage_fx_animator")
+    controller = schema["properties"]["controllerPath"]
+    assert controller["pattern"] == r"^Assets/.+\.controller$"
+    assert "do not resolve an Avatar" in controller["description"]
+
+
 def test_planner_schema_fallback_remains_late_bound(monkeypatch) -> None:
     hint = {"type": "object", "properties": {"projectPath": {"type": "string"}}, "required": ["projectPath"]}
     monkeypatch.setattr(projection.planner_schemas, "planner_tool_input_schema", lambda _name: hint)

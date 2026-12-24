@@ -6,6 +6,10 @@
       "guid": "53c691dcaabc428795ff7b1f8719b460"
     },
     {
+      "path": "Assets/VRCForge/Editor/AnimatorControllerScanTool.cs",
+      "guid": "edc1cfb733104657999939ec49dd7b0c"
+    },
+    {
       "path": "Assets/VRCForge/Editor/CheckpointScenePersistence.cs",
       "guid": "e27bf88e097bcd98a06c67eb60af9a77"
     },
@@ -720,6 +724,34 @@
     {
       "path": "Assets/VRCForge/Editor/World/UdonSource.cs",
       "guid": "bdbe6b5dd71b41ac924aec9630f2c44f"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Generic/AnimatorControllerTools.cs",
+      "guid": "5d4a94c1630c4be7ab0d945d56178490"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Generic/CreateMaterialTool.cs",
+      "guid": "4aac8931911148c2a9cbbf240a6978ce"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Generic/SetStaticEditorFlagsTool.cs",
+      "guid": "2997adf7b35e4ef69d04334c1dafb235"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/LightmapBakeTool.cs",
+      "guid": "ed730bc3c2814bed94bfc2e46e8b0539"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/MeshTriangleScanner.cs",
+      "guid": "647b5369f9694f1e9c091cbf4dfc14ca"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/SceneReferenceDiagnostics.cs",
+      "guid": "1568fa07b82940a7a5f4dd4c2135273d"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/SceneRenderSettingsTool.cs",
+      "guid": "e57a35d99e884bf79498b58404684660"
     }
   ]
 }

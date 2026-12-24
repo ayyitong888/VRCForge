@@ -16,7 +16,7 @@ SOURCE = ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
 def _method(source: str) -> str:
     marker = "internal static JObject ReadFxSceneReference"
     start = source.index(marker)
-    end = source.index("\n        private static object DescribeAnimatorState", start)
+    end = source.index("\n    }", start)
     return source[start:end].replace("internal static", "public static", 1)
 
 

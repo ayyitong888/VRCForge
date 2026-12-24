@@ -1468,13 +1468,13 @@
       "tool": "vrc_scan_avatar_reference_diagnostics",
       "mode": "read",
       "arguments": {
-        "avatarPath": "${HUMANOID_AVATAR}"
+        "gameObjectPath": "${SCENE_ROOT}"
       },
       "requiredFixtures": [
-        "loaded avatar descriptor at this exact scene hierarchy path"
+        "Unique hierarchy root in a loaded scene"
       ],
       "successFields": [
-        "avatarPath",
+        "gameObjectPath",
         "readOnly",
         "proofStatus",
         "missingScriptCount",
@@ -1488,7 +1488,8 @@
       "arguments": {
         "modelAssetPath": "${MODEL_ASSET_PATH}",
         "isReadable": true,
-        "preview": true
+        "preview": true,
+        "generateSecondaryUV": true
       },
       "requiredFixtures": [
         "persistent model with a ModelImporter in the isolated project"
@@ -1501,6 +1502,191 @@
         "reimported"
       ],
       "cleanup": "No cleanup; confirm the fixture was not modified."
+    },
+    {
+      "tool": "vrc_scan_mesh_triangles",
+      "mode": "read",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "limit": 1
+      },
+      "requiredFixtures": [
+        "Saved scene with a MeshRenderer and a MeshFilter or a SkinnedMeshRenderer"
+      ],
+      "successFields": [
+        "summary.rendererCount",
+        "summary.triangleCount",
+        "rows",
+        "paging.remaining"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_create_animator_controller",
+      "mode": "preview",
+      "arguments": {
+        "controllerPath": "Assets/MatrixEmpty.controller",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Unused path for a new controller in the disposable project"
+      ],
+      "successFields": [
+        "ok",
+        "preview",
+        "controllerPath",
+        "checkpointAssetPaths"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_create_material",
+      "mode": "preview",
+      "arguments": {
+        "materialPath": "Assets/MatrixColor.mat",
+        "shaderName": "Standard",
+        "colors": {
+          "_Color": [
+            0.2,
+            0.3,
+            0.6,
+            1.0
+          ]
+        },
+        "floats": {
+          "_Glossiness": 0.5
+        },
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Standard shader available and no asset at the planned path"
+      ],
+      "successFields": [
+        "ok",
+        "preview",
+        "materialPath",
+        "shaderName",
+        "wouldCreate"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_get_render_settings",
+      "mode": "read",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}"
+      },
+      "requiredFixtures": [
+        "Saved active scene"
+      ],
+      "successFields": [
+        "ok",
+        "scenePath",
+        "ambientMode",
+        "fog",
+        "lightmapCount"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_set_render_settings",
+      "mode": "preview",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "fog": true,
+        "ambientMode": "Flat",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Saved active scene"
+      ],
+      "successFields": [
+        "ok",
+        "scenePath",
+        "before.ambientMode",
+        "requested.fog"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_set_static_editor_flags",
+      "mode": "preview",
+      "arguments": {
+        "gameObjectPath": "${SCENE_ROOT}",
+        "includeChildren": true,
+        "flags": [
+          "ContributeGI"
+        ],
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Unique root with children in a loaded scene"
+      ],
+      "successFields": [
+        "ok",
+        "preview",
+        "gameObjectPath",
+        "includeChildren",
+        "targetFlags",
+        "wouldChange"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_start_lightmap_bake",
+      "mode": "preview",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "jobId": "${NEW_BAKE_JOB_ID}",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Saved active scene with no bake running and a fresh job id"
+      ],
+      "successFields": [
+        "ok",
+        "jobId",
+        "scenePath",
+        "saveSceneLighting",
+        "loadedScenes"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_get_lightmap_bake_status",
+      "mode": "read",
+      "arguments": {
+        "jobId": "${ACTIVE_BAKE_JOB_ID}"
+      },
+      "requiredFixtures": [
+        "Started lightmap bake in this disposable editor session"
+      ],
+      "successFields": [
+        "ok",
+        "jobId",
+        "status",
+        "pending",
+        "progress"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_cancel_lightmap_bake",
+      "mode": "preview",
+      "arguments": {
+        "jobId": "${ACTIVE_BAKE_JOB_ID}",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "A running lightmap bake started by VRCForge"
+      ],
+      "successFields": [
+        "ok",
+        "jobId",
+        "status",
+        "pending"
+      ],
+      "cleanup": "Finish or cancel the original job and restore its checkpoint."
     }
   ]
 }

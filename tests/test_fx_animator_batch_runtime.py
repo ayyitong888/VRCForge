@@ -17,11 +17,10 @@ def test_actual_ordered_fx_planner(tmp_path):
     dotnet=shutil.which("dotnet")
     if not dotnet or not compilers or not refs: pytest.skip("Local .NET SDK/reference pack required")
     compiler=compilers[-1]; newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
-    source=(ROOT/"Assets/VRCForge/Editor/Avatar/UnityFxAnimatorBatch.cs").read_text(encoding="utf-8")
-    source += (ROOT/"Assets/VRCForge/Editor/Generic/UnityFxAnimatorBatch.cs").read_text(encoding="utf8")
+    source = (ROOT/"Assets/VRCForge/Editor/Generic/UnityFxAnimatorBatch.cs").read_text(encoding="utf8")
     selected=[method(source,sig) for sig in ("internal static JArray ValidateEnvelope","internal static JObject BuildPlan","private static IEnumerable<JObject> States","private static string Required","private static float Number","private static bool Boolean","private static string InterruptionSource","internal static JToken Projection","internal static void Verify")]
     selected.append(source[source.index("private static bool IsAdditive"):source.index("private static string Required")])
-    resolver=(ROOT/"Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8")
+    resolver=(ROOT/"Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8")
     selected.append("static class AnimatorWriteDefaults {"+method(resolver,"internal static bool ResolveNew")
                     +method(resolver,"internal static void RequireUsableMotion")+"}")
     runner=r'''

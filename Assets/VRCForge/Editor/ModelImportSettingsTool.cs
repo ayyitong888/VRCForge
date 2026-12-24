@@ -11,7 +11,7 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_set_model_import_settings",
         PreviewMode = VRCForgePreviewMode.Explicit,
-        Summary = "When to use: preview or apply the isReadable setting on one exact model asset imported by Unity ModelImporter; apply requires the approved preview and reimports that asset. When NOT to use: do not pass a mesh subasset, TextureImporter asset, folder, scene object, or multiple models; do not use it for Streaming Mip Maps. Negative example: do not change every model importer to the same value without reviewing each asset.",
+        Summary = "When to use: preview or apply isReadable and optional secondary lightmap UV generation on one exact Unity ModelImporter asset; apply requires the approved preview and reimports that asset. When NOT to use: do not pass a mesh subasset, TextureImporter asset, folder, scene object, or multiple models; do not use it for Streaming Mip Maps. Negative example: do not change every model importer to the same values without reviewing each asset.",
         Access = VRCForgeCommandAccess.RequiresApproval
     )]
     public static class ModelImportSettingsTool
@@ -23,8 +23,11 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact persistent Unity model asset path under Assets/.", IsRequired = true)]
             public string modelAssetPath { get; set; } = string.Empty;
 
-            [VRCForgeInput("Whether imported model meshes should be readable by scripts.", IsRequired = true)]
+            [VRCForgeInput("Optional readability setting; omit to keep the current value.", IsRequired = false)]
             public bool? isReadable { get; set; }
+
+            [VRCForgeInput("Optional setting to generate secondary UVs for lightmapping. Omit to keep the current value.", IsRequired = false)]
+            public bool? generateSecondaryUV { get; set; }
 
             [VRCForgeInput("Return a read-only preview without changing importer settings.", IsRequired = false)]
             public bool? preview { get; set; } = false;
@@ -45,10 +48,6 @@ namespace VRCForge.Editor
             {
                 var parameters = (@params ?? new JObject()).ToObject<Parameters>() ?? new Parameters();
                 assetPath = NormalizeAssetPath(parameters.modelAssetPath);
-                if (!parameters.isReadable.HasValue)
-                {
-                    throw new InvalidOperationException("isReadable must be provided as a boolean.");
-                }
                 var preview = parameters.preview ?? false;
                 var expectedProjectPath = NormalizeProjectPath(parameters.expectedProjectPath);
                 var currentProjectPath = CurrentProjectPath();
@@ -64,8 +63,10 @@ namespace VRCForge.Editor
                 }
                 var importerType = importer.GetType().FullName ?? importer.GetType().Name;
                 var beforeReadable = importer.isReadable;
-                var targetReadable = parameters.isReadable.Value;
-                var wouldChange = beforeReadable != targetReadable;
+                var beforeSecondaryUv = importer.generateSecondaryUV;
+                var targetReadable = parameters.isReadable ?? beforeReadable;
+                var targetSecondaryUv = parameters.generateSecondaryUV ?? beforeSecondaryUv;
+                var wouldChange = beforeReadable != targetReadable || beforeSecondaryUv != targetSecondaryUv;
 
                 if (!preview)
                 {
@@ -77,6 +78,7 @@ namespace VRCForge.Editor
                     {
                         mutationStarted = true;
                         importer.isReadable = targetReadable;
+                        importer.generateSecondaryUV = targetSecondaryUv;
                         importer.SaveAndReimport();
                     }
 
@@ -84,13 +86,14 @@ namespace VRCForge.Editor
                         ? AssetImporter.GetAtPath(assetPath) as ModelImporter
                         : importer;
                     var verified = readbackImporter != null && readbackImporter.isReadable == targetReadable;
+                    verified = verified && readbackImporter.generateSecondaryUV == targetSecondaryUv;
                     if (!verified)
                     {
-                        throw new InvalidOperationException("Unity did not read back the requested isReadable value.");
+                        throw new InvalidOperationException("Unity did not read back the requested model importer settings.");
                     }
 
                     return VRCForgeToolResult.Completed(
-                        "Model asset '" + assetPath + "' isReadable setting was read back successfully.",
+                        "Model asset '" + assetPath + "' importer settings were read back successfully.",
                         new
                         {
                             schema = ResultSchema,
@@ -109,15 +112,15 @@ namespace VRCForge.Editor
                             projectPath = currentProjectPath,
                             modelAssetPath = assetPath,
                             importerType,
-                            beforeSettings = new { isReadable = beforeReadable },
-                            targetSettings = new { isReadable = targetReadable },
-                            readbackSettings = new { isReadable = readbackImporter.isReadable },
+                            beforeSettings = new { isReadable = beforeReadable, generateSecondaryUV = beforeSecondaryUv },
+                            targetSettings = new { isReadable = targetReadable, generateSecondaryUV = targetSecondaryUv },
+                            readbackSettings = new { isReadable = readbackImporter.isReadable, generateSecondaryUV = readbackImporter.generateSecondaryUV },
                             wouldChange
                         });
                 }
 
                 return VRCForgeToolResult.Completed(
-                    "Model importer isReadable preview completed without mutation.",
+                    "Model importer settings preview completed without mutation.",
                     new
                     {
                         schema = ResultSchema,
@@ -130,16 +133,16 @@ namespace VRCForge.Editor
                         projectPath = currentProjectPath,
                         modelAssetPath = assetPath,
                         importerType,
-                        beforeSettings = new { isReadable = beforeReadable },
-                        targetSettings = new { isReadable = targetReadable },
-                        readbackSettings = new { isReadable = beforeReadable },
+                        beforeSettings = new { isReadable = beforeReadable, generateSecondaryUV = beforeSecondaryUv },
+                        targetSettings = new { isReadable = targetReadable, generateSecondaryUV = targetSecondaryUv },
+                        readbackSettings = new { isReadable = beforeReadable, generateSecondaryUV = beforeSecondaryUv },
                         wouldChange
                     });
             }
             catch (Exception exception) when (mutationStarted)
             {
                 return VRCForgeToolResult.Failed(
-                    "Model asset '" + assetPath + "' isReadable apply failed after mutation started: "
+                    "Model asset '" + assetPath + "' importer settings apply failed after mutation started: "
                     + (exception.Message ?? exception.GetType().Name)
                     + " Inspect the model importer and restore the approved checkpoint if project files need recovery.",
                     new

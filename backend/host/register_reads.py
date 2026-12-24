@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.register_scene_authoring import register_authoring_reads
 from backend.host.register_world import register_world_reads
 from backend.sessions import attachments
 from backend.unity import editor as unity_editor, observation as unity_observation
@@ -54,6 +55,7 @@ def register_workspace_reads(
     unity_status,
     wardrobe_outfit_workflows,
 ) -> None:
+    register_authoring_reads(registry)
     register_world_reads(registry)
     registry.register_tool("vrcforge_external_agent_connectors", "Generate loopback MCP connector templates for external coding agents without exposing plaintext tokens.", "read/debug", external_connectors.connector_bundle_sync, write=False)
     registry.register_tool("vrcforge_list_skill_packages", "Inspect .vsk packages installed in VRCForge and their App-level enabled state, independently of Unity Core's compiled catalog.", "read/debug", skill_packages.list_skill_packages_sync, write=False)

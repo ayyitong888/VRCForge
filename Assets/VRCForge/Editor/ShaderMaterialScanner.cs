@@ -226,6 +226,7 @@ namespace VRCForge.Editor
                 requested_avatar_path = normalizedAvatarPath,
                 scenes = sceneNames.OrderBy(name => name).ToList(),
                 materials = materials,
+                sceneTextures = includeTextures ? ReadSceneTextures() : new List<MaterialTextureDependency>(),
                 summary = new MaterialInventorySummary
                 {
                     avatarCount = avatars.Count,
@@ -250,28 +251,51 @@ namespace VRCForge.Editor
                 .OrderBy(propertyName => propertyName, StringComparer.Ordinal)
                 .Select(propertyName => new { propertyName, texture = material.GetTexture(propertyName) })
                 .Where(item => item.texture != null)
-                .Select(item =>
-                {
-                    var assetPath = AssetDatabase.GetAssetPath(item.texture) ?? "";
-                    var importer = string.IsNullOrWhiteSpace(assetPath)
-                        ? null
-                        : AssetImporter.GetAtPath(assetPath) as TextureImporter;
-                    return new MaterialTextureDependency
-                    {
-                        propertyName = item.propertyName,
-                        textureName = item.texture.name ?? "",
-                        assetPath = assetPath,
-                        assetGuid = string.IsNullOrWhiteSpace(assetPath)
-                            ? ""
-                            : AssetDatabase.AssetPathToGUID(assetPath),
-                        width = item.texture.width,
-                        height = item.texture.height,
-                        bytes = Profiler.GetRuntimeMemorySizeLong(item.texture),
-                        importerType = importer != null ? importer.textureType.ToString() : "",
-                        importerMaxTextureSize = importer != null ? importer.maxTextureSize : 0
-                    };
-                })
+                .Select(item => CreateTextureDependency(item.texture, item.propertyName, "material"))
                 .ToList();
+        }
+
+        private static List<MaterialTextureDependency> ReadSceneTextures()
+        {
+            var textures = new List<MaterialTextureDependency>();
+            foreach (var lightmap in LightmapSettings.lightmaps ?? Array.Empty<LightmapData>())
+            {
+                if (lightmap == null) continue;
+                textures.Add(CreateTextureDependency(lightmap.lightmapColor, "lightmapColor", "lightmap"));
+                textures.Add(CreateTextureDependency(lightmap.lightmapDir, "lightmapDir", "lightmap"));
+                textures.Add(CreateTextureDependency(lightmap.shadowMask, "shadowMask", "lightmap"));
+            }
+
+            var skybox = RenderSettings.skybox;
+            if (skybox != null)
+            {
+                foreach (var propertyName in skybox.GetTexturePropertyNames().OrderBy(value => value, StringComparer.Ordinal))
+                    textures.Add(CreateTextureDependency(skybox.GetTexture(propertyName), propertyName, "skybox"));
+            }
+
+            return textures.Where(item => item != null).ToList();
+        }
+
+        private static MaterialTextureDependency CreateTextureDependency(Texture texture, string propertyName, string sourceKind)
+        {
+            if (texture == null) return null;
+            var assetPath = AssetDatabase.GetAssetPath(texture) ?? "";
+            var importer = string.IsNullOrWhiteSpace(assetPath)
+                ? null
+                : AssetImporter.GetAtPath(assetPath) as TextureImporter;
+            return new MaterialTextureDependency
+            {
+                propertyName = propertyName ?? "",
+                sourceKind = sourceKind ?? "",
+                textureName = texture.name ?? "",
+                assetPath = assetPath,
+                assetGuid = string.IsNullOrWhiteSpace(assetPath) ? "" : AssetDatabase.AssetPathToGUID(assetPath),
+                width = texture.width,
+                height = texture.height,
+                bytes = Profiler.GetRuntimeMemorySizeLong(texture),
+                importerType = importer != null ? importer.textureType.ToString() : "",
+                importerMaxTextureSize = importer != null ? importer.maxTextureSize : 0
+            };
         }
 
         private static string WritePayload(
@@ -613,6 +637,7 @@ namespace VRCForge.Editor
         public string requested_avatar_path;
         public List<string> scenes;
         public List<MaterialInventoryItem> materials;
+        public List<MaterialTextureDependency> sceneTextures;
         public MaterialInventorySummary summary;
         public string outputPath;
         public string absoluteOutputPath;
@@ -691,6 +716,7 @@ namespace VRCForge.Editor
     [Serializable]
     public class MaterialTextureDependency
     {
+        public string sourceKind;
         public string propertyName;
         public string textureName;
         public string assetPath;

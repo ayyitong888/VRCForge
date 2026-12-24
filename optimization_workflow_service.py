@@ -37,6 +37,7 @@ class OptimizationWorkflowPorts:
     create_apply_request: CreateApplyRequestPort
     proofs: OptimizerProofPort
     parameter_bit_packing_tool: str
+    scan_mesh_triangles: Callable[[dict[str, Any]], dict[str, Any]]
 
 
 class OptimizationWorkflowService:
@@ -96,6 +97,16 @@ class OptimizationWorkflowService:
 
         normalized = params or {}
         external_name = self._ports.normalize_tool_name(tool_name)
+        if external_name == "optimization.mesh.triangle-audit":
+            scan_params = dict(normalized)
+            if not str(scan_params.get("projectPath") or scan_params.get("project_path") or "").strip():
+                scan_params["projectPath"] = self._ports.selected_project_path()
+            scan = self._ports.scan_mesh_triangles(scan_params)
+            return self._ports.build_tool_result(
+                external_name,
+                scan_params,
+                {"meshTriangleScan": scan},
+            )
         include_quest = bool(normalized.get("include_quest", normalized.get("includeQuest", True)))
         scoped_sources = required_validation_sources_for_tool(external_name, include_quest=include_quest)
         if scoped_sources == ():

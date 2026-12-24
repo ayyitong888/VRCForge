@@ -42,7 +42,9 @@ def test_remap_schema_is_shared_and_exposed_in_avatar_block() -> None:
         "vrc_inspect_editor_ui",
         "vrc_inspect_blendshape_impact",
         "vrc_scan_blendshape_drivers",
-    }
+        "vrc_physics_query",
+        "vrc_set_gameobject_layer",
+    } | unity_mcp_tool_contract.WORLD_TOOL_NAMES | unity_mcp_tool_contract.SCENE_AUTHORING_COMMANDS
     assert "vrc_inspect_skinned_mesh_deformation" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
     assert "vrc_set_material_texture" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
     assert "vrc_configure_aao_merge_physbone" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES

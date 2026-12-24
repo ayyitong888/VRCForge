@@ -81,3 +81,17 @@ def test_material_scan_and_apply_share_exact_subtree_scope_contract() -> None:
     assert "NormalizePath(GetTransformPath(transform))" in scanner
     assert "var exactScopes = ResolveExactScopes(normalizedAvatarPath);" in applier
     assert "renderer.transform.IsChildOf(scope)" in applier
+
+
+def test_material_inventory_includes_scene_lightmaps_and_skybox_textures() -> None:
+    scanner = (Path(__file__).resolve().parents[1] / "Assets/VRCForge/Editor/ShaderMaterialScanner.cs").read_text(
+        encoding="utf-8"
+    )
+
+    assert "sceneTextures = includeTextures ? ReadSceneTextures()" in scanner
+    assert "LightmapSettings.lightmaps" in scanner
+    assert "lightmap.lightmapColor" in scanner
+    assert "lightmap.lightmapDir" in scanner
+    assert "lightmap.shadowMask" in scanner
+    assert "RenderSettings.skybox" in scanner
+    assert "skybox.GetTexturePropertyNames()" in scanner

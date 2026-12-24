@@ -5,7 +5,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from test_curve_fx_authoring_runtime_contract import method
 
 def test_parallel_transition_identity(tmp_path):
-    root=Path(__file__).resolve().parents[1]; ref=os.environ.get('VRCFORGE_ANIMATION_EDGE_GIT_REF'); src=subprocess.check_output(['git','show',ref+':Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs'],cwd=root,text=True) if ref else (root/'Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs').read_text(encoding='utf-8-sig'); fx=src[src.index('public static class ManageFxAnimatorTool'):]
+    root=Path(__file__).resolve().parents[1]; ref=os.environ.get('VRCFORGE_ANIMATION_EDGE_GIT_REF'); src=subprocess.check_output(['git','show',ref+':Assets/VRCForge/Editor/Generic/AnimatorControllerTools.cs'],cwd=root,text=True) if ref else (root/'Assets/VRCForge/Editor/Generic/AnimatorControllerTools.cs').read_text(encoding='utf-8-sig'); fx=src[src.index('public static class ManageFxAnimatorTool'):]
     selected='\n'.join(method(fx,x) for x in ['private static void ValidateTransitionPreview','private static void DeleteTransition','private static string Required','private static AnimatorControllerLayer FindLayer'])
     program=r'''
     using System;using System.Linq;using System.Collections.Generic;using Newtonsoft.Json.Linq;

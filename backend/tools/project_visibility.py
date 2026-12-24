@@ -37,7 +37,6 @@ _AVATAR_ACTIONS = frozenset({
     "optimization_ma2bt_convertibility_plan",
     "optimization_ma2bt_skipped_reasons",
     "optimization_ma_responsive_layer_audit",
-    "optimization_mesh_triangle_audit",
     "optimization_meshia_simplify_plan",
     "optimization_parameter_animator_usage",
     "optimization_parameter_behavior_regression",
@@ -75,6 +74,7 @@ _AVATAR_ACTIONS = frozenset({
 _COMMANDS = {
     "capture_screenshot": "capture_scene_view", "capture_multi_screenshot": "capture_scene_view",
     "scan_parameters": "scan_avatar_parameters",
+    "optimization_mesh_triangle_audit": "scan_mesh_triangles",
     "scan_materials": "scan_avatar_materials", "scene_object_duplicate": "duplicate_scene_object",
     "scene_object_prefab": "save_scene_object_as_prefab", "constraint_sources": "set_constraint_sources",
     "unity_constraint_conversion": "convert_unity_constraint", "list_execution_targets": "get_execution_targets",

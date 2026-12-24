@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from backend.unity.world_runtime_schemas import WORLD_RUNTIME_READ_SCHEMAS
+from backend.unity.model_import_schemas import MODEL_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA
 
 from typing import Any
 
@@ -31,7 +32,6 @@ from unity_shared_input_schemas import (
     SHADER_CHANGE_INPUT_SCHEMA,
     SKINNED_DEFORMATION_INPUT_SCHEMA,
     TEXTURE_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA,
-    MODEL_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA,
     _AVATAR_PATH_PROPERTY,
     _GAME_OBJECT_PATH_PROPERTY,
     _PROJECT_PATH_PROPERTY,
@@ -795,8 +795,8 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "additionalProperties": False,
         "properties": {
             "projectPath": {"type": "string", "description": "Unity project root; omit for the active project."},
-            "avatarPath": {"type": "string", "description": "Scene hierarchy path of the avatar root."},
-            "controllerPath": {"type": "string", "description": "Project-relative AnimatorController asset path; overrides the avatar FX controller."},
+            "avatarPath": {"type": "string", "description": "Optional Avatar root path, used for Avatar FX selection or source prefab evidence."},
+            "controllerPath": {"type": "string", "pattern": "^Assets/.+\\.controller$", "description": "Project-relative path to any AnimatorController. When supplied, scan it directly without resolving an Avatar."},
             "authorDefaultsRendererPath": {
                 **_GAME_OBJECT_PATH_PROPERTY, "minLength": 1,
                 "description": "Exact scene renderer path under avatarPath. With named keys or source measurement, read the corresponding author prefab. Omit controllerPath to resolve the avatar descriptor. Missing or ambiguous source data yields null author_prefab_blendshape_defaults.",
@@ -978,7 +978,8 @@ for _diagnostic_tool_name in ('vrcforge_optimization_aao_hidden_body_cut_plan',
     }
 for _diagnostic_tool_name in ("vrcforge_optimization_plan", "vrcforge_optimization_lac_profile_plan"):
     UNITY_READ_TOOL_INPUT_SCHEMAS[_diagnostic_tool_name]["properties"].update(_OPTIMIZATION_PROFILE_PROPERTIES)
-for _diagnostic_tool_name in ("vrcforge_optimization_material_slot_audit", "vrcforge_optimization_texture_vram_audit"):
+for _diagnostic_tool_name in ("vrcforge_optimization_material_slot_audit", "vrcforge_optimization_texture_vram_audit",
+                              "vrcforge_optimization_mesh_triangle_audit"):
     UNITY_READ_TOOL_INPUT_SCHEMAS[_diagnostic_tool_name]["properties"].update({
         "avatarPath": {
             **_OPTIMIZATION_CONTEXT_PROPERTIES["avatarPath"],
@@ -987,6 +988,11 @@ for _diagnostic_tool_name in ("vrcforge_optimization_material_slot_audit", "vrcf
         "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Zero-based offset in the complete size-sorted audit. Continue with paging.nextRequest."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 200, "description": "Rows in this audit page, from 1 to 200."},
     })
+UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_optimization_mesh_triangle_audit"]["properties"].update({
+    "gameObjectPath": {"type": "string", "description": "Optional exact scene object path. Omit to scan all loaded scenes."},
+    "scenePath": {"type": "string", "description": "Optional loaded scene asset path for the mesh audit."},
+    "avatarPath": {**_SCENE_SCOPE_PATH_PROPERTY, "type": ["string", "null"], "description": "Alias for gameObjectPath."},
+})
 UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_optimization_profile_diff"]["properties"].update(_VALIDATION_SNAPSHOT_PROPERTIES)
 UNITY_READ_TOOL_INPUT_SCHEMAS.update({
     "vrcforge_optimization_target_profile": {
@@ -1013,12 +1019,6 @@ UNITY_READ_TOOL_INPUT_SCHEMAS.update({
             "includeSources": {"type": "boolean", "default": False, "description": "Include source payloads. Alias: include_sources."},
             "includeReadiness": {"type": "boolean", "default": True, "description": "Include dependency/environment readiness evidence. Alias: include_readiness."},
             "gateBuild": {"type": "boolean", "default": True, "description": "Evaluate build-gate findings; does not start a build. Alias: gate_build."},
-        },
-    },
-    "vrcforge_scan_avatar_reference_diagnostics": {
-        "type": "object", "additionalProperties": False, "required": ["avatarPath"],
-        "properties": {
-            "avatarPath": {"type": "string", "minLength": 1, "description": "Exact scene hierarchy path to the avatar root."},
         },
     },
 })

@@ -245,6 +245,9 @@ def build_ensure_animator_state_request(params: dict[str, Any], preview: bool) -
         "threshold": float(params.get("threshold", 0) or 0),
         "preview": preview,
     }
+    controller_path = str(params.get("controller_path") or params.get("controllerPath") or "").strip()
+    if controller_path:
+        request["controllerPath"] = controller_path
     write_defaults = params.get("write_defaults", params.get("writeDefaults"))
     if write_defaults is not None:
         request["writeDefaults"] = _bool(write_defaults, True)

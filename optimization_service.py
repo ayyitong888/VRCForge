@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.unity.audit_paging import audit_page, add_audit_continuation_context
+from backend.unity.mesh_triangle_audit import build_scene_mesh_audit, classify_mesh_risk
 from shader_adapter_registry import SHADER_ADAPTER_IDS, classify_shader_adapter, shader_adapter_definition
 
 
@@ -160,7 +161,7 @@ OPTIMIZATION_TOOL_DEFINITIONS: list[dict[str, str]] = [
         "externalName": "optimization.mesh.triangle-audit",
         "gatewayName": "vrcforge_optimization_mesh_triangle_audit",
         "category": "read/debug",
-        "description": "Audit renderer triangle counts and simplification risk classes without simplifying meshes.",
+        "description": "Count triangle indices on loaded scene MeshFilter and SkinnedMeshRenderer meshes. Scope to one object or a loaded scene, or omit the path to scan loaded scenes.",
     },
     {
         "externalName": "optimization.meshia.simplify-plan",
@@ -847,7 +848,7 @@ _TOOL_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
     "optimization.material-slot-audit": ("materials",),
     "optimization.ttt.atlas-plan": ("materials",),
     "optimization.shader.adapter-registry": ("materials",),
-    "optimization.mesh.triangle-audit": ("avatar_items", "performance_pc"),
+    "optimization.mesh.triangle-audit": (),
     "optimization.meshia.simplify-plan": ("avatar_items", "performance_pc"),
     "optimization.physbone.audit": ("avatar_items", "performance_pc", "performance_quest"),
     "optimization.physbone.reduce-plan": ("avatar_items", "performance_pc", "performance_quest"),
@@ -932,7 +933,7 @@ def build_optimization_tool_result(
     elif external_name == "optimization.shader.adapter-registry":
         result = build_shader_adapter_registry(dependency_doctor, validation)
     elif external_name == "optimization.mesh.triangle-audit":
-        result = build_mesh_triangle_audit(validation)
+        result = build_scene_mesh_audit(validation, params)
     elif external_name == "optimization.meshia.simplify-plan":
         result = build_meshia_simplify_plan(dependency_doctor, build_mesh_triangle_audit(validation))
     elif external_name == "optimization.parameter-budget-audit":
@@ -976,27 +977,13 @@ def build_optimization_tool_result(
     else:
         raise ValueError(f"Unknown optimization tool: {tool_name}")
     add_audit_continuation_context(result, params)
-    if external_name in {"optimization.material-slot-audit", "optimization.shader.adapter-registry"}:
+    source_failure = None
+    if external_name == "optimization.mesh.triangle-audit" and result.get("ok") is False:
+        source_failure = {"code": "mesh_triangle_scan_failed", "source": "mesh_scan", "message": result["error"]}
+    elif external_name in {"optimization.material-slot-audit", "optimization.shader.adapter-registry"}:
         source_failure = _required_material_source_failure(_validation_sources(validation))
-        if source_failure:
-            return {
-                "ok": False,
-                "status": "failed",
-                "schema": OPTIMIZATION_SCHEMA,
-                "versionStage": OPTIMIZATION_VERSION_STAGE,
-                "generatedAt": now_iso(),
-                "tool": external_name,
-                "gatewayTool": definition["gatewayName"],
-                "level": "read-only",
-                "readOnly": True,
-                "planOnly": False,
-                "noProjectWrites": True,
-                "directApplyExposed": False,
-                "result": result,
-                "error": source_failure,
-            }
     return {
-        "ok": True,
+        "ok": not source_failure,
         "schema": OPTIMIZATION_SCHEMA,
         "versionStage": OPTIMIZATION_VERSION_STAGE,
         "generatedAt": now_iso(),
@@ -1008,7 +995,7 @@ def build_optimization_tool_result(
         "noProjectWrites": True,
         "directApplyExposed": False,
         "result": result,
-        "rules": optimization_rules(),
+        **({"status": "failed", "error": source_failure} if source_failure else {"rules": optimization_rules()}),
     }
 
 
@@ -3995,23 +3982,6 @@ def material_flags(text: str) -> list[str]:
         if any(token in lower for token in tokens):
             flags.append(label)
     return flags
-
-
-def classify_mesh_risk(label: str, entry: dict[str, Any]) -> str:
-    text = f"{label} {' '.join(str(v) for v in entry.values() if isinstance(v, (str, int, float)))}".lower()
-    if any(token in text for token in ("face", "head", "eye", "mouth", "hand")):
-        return "face"
-    if any(token in text for token in ("body", "skin")):
-        return "body"
-    if any(token in text for token in ("blendshape", "blend shape", "expression")):
-        return "high-blendshape mesh"
-    if "hair" in text:
-        return "hair"
-    if any(token in text for token in ("cloth", "dress", "shirt", "pants", "skirt", "outfit")):
-        return "clothing"
-    if any(token in text for token in ("accessory", "hat", "ribbon", "glasses", "shoe", "acc")):
-        return "low-risk accessory"
-    return "unknown"
 
 
 def _unique_by(items: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:

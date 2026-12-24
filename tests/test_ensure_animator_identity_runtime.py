@@ -6,14 +6,14 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
+SOURCE = ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
 
 
 def _product_source() -> str:
     revision = os.environ.get("VRCFORGE_ENSURE_ANIMATOR_GIT_REF", "").strip()
     if revision:
         return subprocess.check_output(
-            ["git", "show", f"{revision}:Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"],
+            ["git", "show", f"{revision}:Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"],
             text=True,
         )
     return SOURCE.read_text(encoding="utf-8-sig")

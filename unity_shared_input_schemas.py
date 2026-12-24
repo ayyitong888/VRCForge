@@ -130,24 +130,6 @@ TEXTURE_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
     },
 }
 
-MODEL_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["projectPath", "modelAssetPath", "isReadable"],
-    "properties": {
-        "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this model importer operation."},
-        "modelAssetPath": {
-            "type": "string",
-            "pattern": "^Assets/[^/]+(?:/[^/]+)*$",
-            "description": "Exact model asset path under Assets/; Core accepts it only when Unity reports a ModelImporter.",
-        },
-        "isReadable": {
-            "type": "boolean",
-            "description": "Whether imported model mesh vertices and indices are accessible to scripts.",
-        },
-    },
-}
-
 _PROJECT_PATH_PROPERTY = {
     "type": "string",
     "description": "Exact absolute filesystem directory of the existing Unity project bound to this call. Preserve Windows path separators.",
@@ -531,8 +513,8 @@ MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
             "description": "For batch edits that attach motionClipPath only: true explicitly skips scene binding validation for reusable asset-only authoring. Does not verify a scene effect and cannot be combined with animatorRootPath.",
         },
         "projectPath": {"type": "string", "description": "Exact Unity project root."},
-        "avatarPath": {"type": "string", "description": "Single-edit mode: exact loaded Avatar hierarchy path used to resolve its FX controller; omit only when the current Avatar is unambiguous. Not accepted with edits batch mode."},
-        "controllerPath": {"type": "string", "pattern": "^Assets/", "description": "Single edit: exact existing AnimatorController to use instead of the Avatar's FX controller. Batch: required exact existing controller; batch mode never creates controllers or layers."},
+        "avatarPath": {"type": "string", "description": "Optional Avatar hierarchy path used only when controllerPath is empty. Not accepted with edits batch mode."},
+        "controllerPath": {"type": "string", "pattern": "^Assets/.+\\.controller$", "description": "Exact existing AnimatorController asset. When supplied, single edits use it directly and do not resolve an Avatar. Batch also requires this path and never creates controllers or layers."},
         "fxControllerPath": {"type": "string", "pattern": "^Assets/", "description": "Compatibility alias for the single-edit controllerPath; use controllerPath for new calls. Batch mode requires controllerPath."},
         "action": {
             "type": "string",

@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "Assets" / "VRCForge" / "Editor" / "Avatar/UnityFxAnimatorBatch.cs"
+SOURCE = ROOT / "Assets" / "VRCForge" / "Editor" / "Generic/UnityFxAnimatorBatch.cs"
 
 
 def extract_method(source: str, signature: str) -> str:
@@ -182,7 +182,7 @@ def compile_and_run(source: str, output: Path) -> subprocess.CompletedProcess:
 private static class FxBatchInput { public static JArray ValidateEnvelope(JObject arguments) => (JArray)arguments["edits"].DeepClone(); }
 private static string Required(JObject value, string name) => value[name]?.ToString() ?? throw new InvalidOperationException(name + " is required.");
 private static JObject Snapshot(AnimatorController controller) => new JObject();
-private static JObject BuildPlan(JObject before, JArray edits, ISet<string> existingMotions, ISet<string> emptyMotions, IEnumerable<bool> avatarValues) => new JObject();
+private static JObject BuildPlan(JObject before, JArray edits, ISet<string> existingMotions, ISet<string> emptyMotions, IEnumerable<bool> avatarValues = null) => new JObject();
 private static class AnimatorWriteDefaults {
     public static bool IsAvatarFxController(VRCAvatarDescriptor avatar, AnimatorController controller) => false;
     public static IEnumerable<bool> GetAvatarOrdinaryValues(VRCAvatarDescriptor avatar) => Enumerable.Empty<bool>();

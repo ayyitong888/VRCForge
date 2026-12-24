@@ -4,6 +4,7 @@ from __future__ import annotations
 from backend.host.app import create_app
 from backend.transport.middleware import install_request_middleware
 from backend.unity import write_previews
+from backend.unity.mesh_triangle_audit import scan_mesh_triangles_sync
 from backend.unity.write_contract import REQUIRED_VRCFORGE_UNITY_TOOLS, VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
 from backend.application.turns import AppTurns
 from backend.application.turn_completion import TurnCompletion
@@ -2394,6 +2395,7 @@ OPTIMIZATION = OptimizationWorkflowService(
         build_report=build_optimization_report,
         normalize_tool_name=normalize_tool_name,
         build_tool_result=build_optimization_tool_result,
+        scan_mesh_triangles=scan_mesh_triangles_sync,
         build_apply_preview=OptimizationApplyPreviewService(
             OptimizationApplyPreviewPorts(
                 resolve_project_path=lambda params: resolve_project_path(

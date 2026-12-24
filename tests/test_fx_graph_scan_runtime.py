@@ -83,7 +83,7 @@ def test_production_fx_graph_scan_runtime(tmp_path: Path) -> None:
     refs = sorted((dotnet_root / "packs/Microsoft.NETCore.App.Ref").glob("8.*/ref/net8.0"))
     if not dotnet.exists() or not compilers or not refs:
         pytest.skip(".NET 8 SDK/reference pack required")
-    source = (ROOT / "Assets/VRCForge/Editor/Avatar/ComponentTools.cs").read_text(encoding="utf-8-sig")
+    source = (ROOT / "Assets/VRCForge/Editor/AnimatorControllerScanTool.cs").read_text(encoding="utf-8-sig")
     selected = "\n".join(_method(source, signature) for signature in (
         "private static void ScanStateMachine", "private static void BuildStatePathIndex",
         "private static TransitionItem BuildTransitionItem", "private static string FormatInterruptionSource",
@@ -105,3 +105,12 @@ class ClipItem { public string name,asset_path; public float length,frame_rate; 
     result = subprocess.run([str(dotnet), str(dll)], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.count("PASS ") == 7, result.stdout
+
+
+def test_explicit_controller_scan_does_not_resolve_avatar() -> None:
+    source = (ROOT / "Assets/VRCForge/Editor/AnimatorControllerScanTool.cs").read_text(encoding="utf-8-sig")
+    build = _method(source, "private static FxAnimatorPayload BuildFxAnimatorPayload")
+    assert "string.IsNullOrWhiteSpace(controllerPath)" in build
+    assert "ResolveAvatarContext?.Invoke" in build
+    assert "LoadController(controllerPath)" in build
+    assert "avatarContext?.authorMenu" in build

@@ -227,11 +227,7 @@ def test_manage_expression_menu_returns_reimported_state() -> None:
     source = (
         ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs"
     ).read_text(encoding="utf-8")
-    block = _tool_block(
-        source,
-        "ManageExpressionMenuTool",
-        "public static class ManageFxAnimatorTool",
-    )
+    block = _tool_block(source, "ManageExpressionMenuTool")
 
     assert "AssetDatabase.SaveAssets();" not in block
     save_index = block.index("ExpressionWritePersistence.SaveAndVerify(persistenceBefore, root, descriptor, rootWasMissing, true, actualPlanAssetPaths, target)")
@@ -274,7 +270,7 @@ def test_scan_avatar_items_returns_fresh_file_readback() -> None:
 
 
 def test_scan_fx_animator_returns_fresh_file_readback() -> None:
-    source = (ROOT / "Assets/VRCForge/Editor/Avatar/ComponentTools.cs").read_text(encoding="utf-8")
+    source = (ROOT / "Assets/VRCForge/Editor/AnimatorControllerScanTool.cs").read_text(encoding="utf-8")
     block = _tool_block(source, "ComponentTools")
     write_index = block.index("File.WriteAllText")
     save_index = block.index("AssetDatabase.SaveAssets();", write_index)

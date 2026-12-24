@@ -8,6 +8,7 @@ from backend.application import supervised_writes
 from backend.common import values as backend_values
 from backend.common.values import normalize_bool
 from backend.host.register_controls import register_checkpoint_writes
+from backend.host.register_scene_authoring import register_authoring_writes
 from backend.host.register_world import register_world_writes
 from backend.sessions import repair as session_repair
 from backend.unity import (
@@ -483,6 +484,7 @@ def register_writes(
         request_preparer=lambda params, preview: prepare_unity_editor_dialog_action(params, preview, source_approval_lookup=approvals.get_native_dialog_source_approval),
         pre_write_checkpoint_required=False,
     )
+    register_authoring_writes(registry, register_write_handler)
     register_world_writes(registry, register_write_handler)
     register_write_handler(
         "vrcforge_build_test_avatar",
@@ -813,7 +815,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_ensure_animator_state",
-        "When to use: apply an approved preview for one FX layer, state and transition. Omit writeDefaults to preserve an existing state or resolve the convention for a new one. Supply an explicit boolean for a new state when the applicable convention is mixed. A generated Off-state motion includes a placeholder timing curve. When NOT to use: do not normalize multiple states. Negative example: adding a transition does not authorize flipping Write Defaults on its destination state.",
+        "When to use: apply an approved preview for one state and optional transition on an exact controllerPath, or omit controllerPath to use the Avatar FX controller when available. Omit writeDefaults to preserve an existing state or resolve the Avatar convention for a new one. A generated Off-state motion includes a placeholder timing curve. When NOT to use: do not normalize multiple states. Negative example: adding a transition does not authorize flipping Write Defaults on its destination state.",
         "high",
         lambda params: unity_animation.ensure_animator_state_sync(params, preview=False),
         request_preparer=lambda values, caller_preview: unity_animation.prepare_ensure_primitive_request(
@@ -853,7 +855,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_manage_fx_animator",
-        "When to use: create, update, or delete FX layers, states and transitions on one controller. Single mode resolves the Avatar FX controller unless an exact existing controllerPath is supplied; avatarPath identifies the Avatar when needed. Single ensure_layer creates only that layer; single ensure_state creates a missing layer and state. update_state requires an existing state in either mode. Omit writeDefaults to preserve existing states or resolve the convention for new ones. For a new state with mixed applicable convention, supply an explicit boolean. Creating a Write Defaults Off state, switching one to Off, or changing its motion requires a non-empty clip. Single mode can add a placeholder timing curve to a newly approved clip. Batch mode uses existing clips only. The first state added to an empty layer becomes its default; review batch preview plan.layers[].machine.defaultState. Batch mode requires controllerPath and existing unambiguous layers; it never creates controllers or layers. Batch ensure_state adds a missing state only within an existing layer and requires an existing motionClipPath; batch mode never creates clips. For batch motionClipPath, supply animatorRootPath for scene binding validation or assetOnly=true for reusable asset-only authoring. For multiple deletions on one controller, use one atomic edits batch of delete_layer entries with exact unique layerName; delete synced dependents before their target. Preserve clip and subasset references; preview and approve the complete batch. When NOT to use: do not assume a batch creates missing layers or controllers, delete referenced parameters, or use multiple controllers in one request. Negative example: a changed controller requires a new preview.",
+        "When to use: create, update, or delete layers, states, parameters and transitions on an exact controllerPath, or omit controllerPath to use the Avatar FX controller when available. avatarPath identifies the Avatar when needed. Single ensure_layer creates only that layer; single ensure_state creates a missing layer and state. update_state requires an existing state. Batch mode requires controllerPath and existing unambiguous layers; it never creates controllers or layers. For batch motionClipPath, supply animatorRootPath for scene binding validation or assetOnly=true for reusable asset-only authoring. Preview and approve the complete batch. When NOT to use: do not assume a batch creates missing layers or controllers, delete referenced parameters, or use multiple controllers in one request. Negative example: a changed controller requires a new preview.",
         "high",
         lambda params: unity_animation.manage_fx_animator_sync(params, preview=False),
     )

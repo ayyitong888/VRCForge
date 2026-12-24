@@ -13,7 +13,7 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATH = ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs"
+SOURCE_PATH = ROOT / "Assets/VRCForge/Editor/Generic/AnimatorControllerTools.cs"
 
 
 def method(source: str, signature: str) -> str:

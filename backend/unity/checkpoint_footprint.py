@@ -115,8 +115,13 @@ def prepare_authoritative_unity_checkpoint_sync(
     arguments = dict(arguments)
     checkpoint_target = arguments.pop("_checkpointTargetTool", "")
     approval_preview = arguments.pop("_checkpointApprovalPreview", None)
-    from backend.unity import udon
+    from backend.unity import scene_authoring, udon
 
+    if checkpoint_target in scene_authoring.NEW_ASSET_PATHS:
+        return scene_authoring.prepare_new_asset_checkpoint(project_root, checkpoint_target, arguments)
+    if checkpoint_target == scene_authoring.BAKE_START:
+        # Unity chooses per-scene lightmap names and can replace an existing LightingData asset.
+        return checkpoint_io.prepare_unity_checkpoint_sync(project_root)
     if checkpoint_target in udon.WRITES:
         return udon.checkpoint(project_root, arguments)
     if checkpoint_target == "vrcforge_save_asset":

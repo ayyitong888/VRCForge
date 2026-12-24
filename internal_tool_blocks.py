@@ -153,6 +153,14 @@ def canonical_tool_block_description(block_id: str) -> str:
 
 _EXACT_TOOL_OWNERS: dict[str, str] = {}
 for _runtime_name, _owner in {
+    "vrcforge_create_material": "appearance/materials_shaders",
+    "vrcforge_create_animator_controller": "behavior/animator_clips_bindings",
+    "vrcforge_set_static_editor_flags": "avatar_structure/hierarchy_components",
+    "vrcforge_get_render_settings": "appearance/materials_shaders",
+    "vrcforge_set_render_settings": "appearance/materials_shaders",
+    "vrcforge_start_lightmap_bake": "appearance/materials_shaders",
+    "vrcforge_get_lightmap_bake_status": "appearance/materials_shaders",
+    "vrcforge_cancel_lightmap_bake": "appearance/materials_shaders",
     "vrcforge_inspect_editor_capabilities": "project_environment/assets_packages",
     "vrcforge_inspect_editor_ui": "project_environment/assets_packages",
     "vrcforge_preview_move_asset": "project_environment/assets_packages",

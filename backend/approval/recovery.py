@@ -77,6 +77,7 @@ from backend.unity import (
     editor as unity_editor,
     job_status as unity_job_status,
     scene as unity_scene,
+    scene_authoring as unity_authoring,
     skinning as unity_skinning,
 )
 from backend.unity.footprint import checkpoint_restore_file_scope
@@ -224,11 +225,14 @@ class RecoveryReadback:
 
         if job_id and project_root:
             try:
-                settings = self.load_settings(build_agent_connection_request(base_params))
-                job_status = ensure_dict_payload(
-                    backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_poll_job", {"job_id": job_id}, preserve_tool_error=True)),
-                    "poll job",
-                )
+                if target_tool == unity_authoring.BAKE_START:
+                    job_status = unity_authoring.read(unity_authoring.BAKE_STATUS, {**base_params, "jobId": job_id})
+                else:
+                    settings = self.load_settings(build_agent_connection_request(base_params))
+                    job_status = ensure_dict_payload(
+                        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_poll_job", {"job_id": job_id}, preserve_tool_error=True)),
+                        "poll job",
+                    )
             except Exception:  # noqa: BLE001
                 return None
             raw_state = str(job_status.get("status") or "").strip().casefold()

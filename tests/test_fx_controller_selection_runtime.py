@@ -12,7 +12,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 AUTHORING = "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
-PRIMITIVE = "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs"
+PRIMITIVE = "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
 WARDROBE_MANAGER = "Assets/VRCForge/Editor/Avatar/WardrobeManagerWriter.cs"
 WARDROBE_PART = "Assets/VRCForge/Editor/Avatar/WardrobeOutfitPartWriter.cs"
 WARDROBE_OUTFIT = "Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs"
@@ -81,6 +81,7 @@ def _run_probe(tmp_path: Path, authoring: str, primitive: str, manager: str, par
 using System;
 using System.Linq;
 using System.Collections.Generic;
+using Component = VRCAvatarDescriptor;
 
 class RuntimeAnimatorController { }
 class AnimatorOverrideController : RuntimeAnimatorController { }
@@ -100,6 +101,8 @@ static class AvatarAuthoringCrudCore {
   }
 }
 static class Authoring { LOOKUP }
+static class AvatarServices { public static AnimatorController FxController(Component descriptor) => Authoring.GetFxController(descriptor); }
+static class AssetDatabase { public static T LoadAssetAtPath<T>(string path) where T:class => new AnimatorController(path) as T; }
 static class Primitive { LOOKUP }
 static class Manager { LOOKUP }
 static class Part { LOOKUP }
@@ -125,7 +128,8 @@ class Probe {
   }
   public static int Main() {
     CheckHelper("authoring", Authoring.GetFxController);
-    CheckHelper("primitive", Primitive.GetFxController);
+    CheckHelper("primitive", descriptor => Primitive.Resolve(descriptor, ""));
+    Check(Primitive.Resolve(null, "Assets/Room.controller").Id == "Assets/Room.controller", "explicit controller bypasses Avatar resolution");
     CheckHelper("manager", Manager.GetFxController);
     CheckHelper("part", Part.GetFxController);
     CheckHelper("outfit", Outfit.GetFxController);
@@ -134,7 +138,7 @@ class Probe {
 }
 '''
     program = program.replace("LOOKUP", _method(authoring, "internal static AnimatorController GetFxController("), 1)
-    program = program.replace("LOOKUP", _method(primitive, "internal static AnimatorController GetFxController("), 1)
+    program = program.replace("LOOKUP", _method(primitive, "internal static AnimatorController Resolve("), 1)
     program = program.replace("LOOKUP", _method(manager, "private static AnimatorController GetFxController(").replace("private static", "public static", 1), 1)
     program = program.replace("LOOKUP", _method(part, "private static AnimatorController GetFxController(").replace("private static", "public static", 1), 1)
     program = program.replace("LOOKUP", _method(outfit, "private static AnimatorController GetFxController(").replace("private static", "public static", 1), 1)
@@ -158,4 +162,4 @@ class Probe {
 def test_both_production_fx_controller_selectors(tmp_path: Path) -> None:
     result = _run_probe(tmp_path, _source(AUTHORING), _source(PRIMITIVE), _source(WARDROBE_MANAGER), _source(WARDROBE_PART), _source(WARDROBE_OUTFIT))
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS ") == 30
+    assert result.stdout.count("PASS ") == 31

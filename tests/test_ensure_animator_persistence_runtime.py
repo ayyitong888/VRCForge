@@ -10,7 +10,7 @@ import pytest
 from test_curve_fx_authoring_runtime_contract import method
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
+SOURCE = ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
 
 
 def _class_source(raw: str, marker: str) -> str:
@@ -50,12 +50,15 @@ def test_ensure_animator_persistence_runtime(tmp_path: Path) -> None:
     if not dotnet or not compilers or not refs: pytest.skip("Local .NET SDK/reference pack required")
     ref = os.environ.get("VRCFORGE_ANIMATOR_GIT_REF", "")
     if ref:
-        got = subprocess.run(["git", "show", f"{ref}:Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        got = subprocess.run(["git", "show", f"{ref}:Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"], cwd=ROOT, capture_output=True, text=True, timeout=30)
         assert got.returncode == 0, got.stderr
         raw = got.stdout
     else: raw = SOURCE.read_text(encoding="utf-8-sig")
-    resolver = SOURCE.with_name("UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8-sig")
-    product = "namespace VRCForge.Editor { using System;using System.IO;using System.Linq;using System.Collections.Generic;using Newtonsoft.Json.Linq;using UnityEngine;using UnityEditor;using UnityEditor.Animations;using VRC.SDK3.Avatars.Components;" + _class_source(raw, "public static class EnsureAnimatorStateTool") + _class_source(resolver, "internal static class AnimatorWriteDefaults") + "}"
+    resolver = raw
+    avatar_dir = SOURCE.parent.parent / "Avatar"
+    avatar = (avatar_dir / "UnityAvatarAuthoringCrud.cs").read_text(encoding="utf8")
+    layers = (avatar_dir / "UnityFxAnimatorBatch.cs").read_text(encoding="utf8")
+    product = "namespace VRCForge.Editor { using System;using System.IO;using System.Linq;using System.Collections.Generic;using Newtonsoft.Json.Linq;using UnityEngine;using UnityEditor;using UnityEditor.Animations;using VRC.SDK3.Avatars.Components;using Component=VRC.SDK3.Avatars.Components.VRCAvatarDescriptor;using AvatarPrimitiveCrudCore=VRCForge.Editor.AvatarAuthoringCrudCore;" + _class_source(raw, "internal static class AnimatorControllerAssets") + _class_source(layers, "internal static class AvatarPlayableControllers") + _class_source(raw, "public static class EnsureAnimatorStateTool") + _class_source(resolver, "internal static class AnimatorWriteDefaults") + "}"
     stubs = r'''
 
 namespace VRCForge.Core.MCP {  public sealed class VRCForgeInputAttribute:System.Attribute{public VRCForgeInputAttribute(string d){} public bool IsRequired{get;set;}} public static class VRCForgeToolResult{ public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message,payload); public static object Failed(string m,object p=null)=>new JObject{{"ok",false},{"status","failed"},{"message",m},{"payload",p==null?null:JObject.FromObject(p)}};public static object Completed(string m,object p)=>new JObject{{"ok",true},{"status","completed"},{"message",m},{"payload",JObject.FromObject(p)}};} }
@@ -96,12 +99,24 @@ namespace UnityEditor {
  public static class AnimationUtility { public static void SetEditorCurve(AnimationClip clip,EditorCurveBinding binding,AnimationCurve curve)=>clip.empty=false; }
 }
 '''
-    checkpoint = "".join(method(raw, signature) for signature in (
-        "internal static string[] CheckpointAssetPaths",
-        "internal static void RequireExpectedCheckpointAssetPaths",
-        "internal static void EnsureNoBrokenFxReference",
-    ) if signature in raw)
-    stubs = stubs.replace("public static class AvatarAuthoringCrudCore{", "public static class AvatarAuthoringCrudCore{public static bool LoseAssignment;" + checkpoint)
+    checkpoint = method(avatar, "internal static void EnsureNoBrokenFxReference")
+    stubs = stubs.replace("public static class AvatarAuthoringCrudCore{",
+                          "public static class AvatarAuthoringCrudCore{public static bool LoseAssignment;"
+                          "public static string NormalizeAssetPath(string p) => p ?? string.Empty;" + checkpoint)
+    stubs += r"""
+namespace VRCForge.Editor {
+    using Component = VRC.SDK3.Avatars.Components.VRCAvatarDescriptor;
+    using UnityEditor.Animations;
+    internal static class AvatarServices {
+        internal static Component ResolveDescriptor(string path) => AvatarAuthoringCrudCore.ResolveAvatarDescriptor(path);
+        internal static AnimatorController FxController(Component avatar) => AvatarAuthoringCrudCore.GetFxController(avatar);
+        internal static AnimatorController EnsureFxController(Component avatar, string dir, string path) =>
+            AvatarAuthoringCrudCore.EnsureFxController(avatar, dir, path);
+        internal static void EnsureValidFxReference(Component avatar) => AvatarAuthoringCrudCore.EnsureNoBrokenFxReference(avatar);
+        internal static IEnumerable<AnimatorController> OtherPlayableControllers(Component avatar) => AvatarPlayableControllers.OtherLayers(avatar);
+    }
+}
+"""
     stubs = stubs.replace("public class Scene{public bool", "public class Scene{public int handle=7;public bool")
     stubs = stubs.replace("public static class SceneObjectCopyCore{",
                           'public static class SceneObjectCopyCore{public const string SceneNotSavedNotice="fixture scene is unsaved";')

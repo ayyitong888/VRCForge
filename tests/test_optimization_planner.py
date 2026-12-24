@@ -83,6 +83,50 @@ def test_texture_vram_audit_reads_material_texture_dependency_metadata() -> None
     assert result["textures"][0]["name"] == "Assets/Avatar/Textures/Face_Main.png"
 
 
+def test_texture_vram_audit_includes_lightmaps_and_skybox_textures_without_duplicates() -> None:
+    validation = {"sources": {"materials": {"payload": {
+        "materials": [{"textures": [{"textureName": "RoomSky", "assetPath": "Assets/RoomSky.exr", "bytes": 50}]}],
+        "sceneTextures": [
+            {"sourceKind": "lightmap", "propertyName": "lightmapColor", "textureName": "RoomLightmap", "assetPath": "Assets/RoomLightmap.exr", "bytes": 200},
+            {"sourceKind": "skybox", "propertyName": "_Tex", "textureName": "RoomSky", "assetPath": "Assets/RoomSky.exr", "bytes": 50},
+            {"sourceKind": "lightmap", "propertyName": "shadowMask", "textureName": "RoomShadow", "assetPath": "Assets/RoomShadow.exr", "bytes": 100},
+        ],
+    }}}}
+
+    result = build_texture_vram_audit(validation)
+
+    assert result["summary"]["knownTextureCount"] == 3
+    assert [item["name"] for item in result["textures"]] == [
+        "Assets/RoomLightmap.exr", "Assets/RoomShadow.exr", "Assets/RoomSky.exr",
+    ]
+
+
+def test_mesh_triangle_audit_uses_core_scan_rows_and_continuation() -> None:
+    scan = {
+        "ok": True,
+        "summary": {"rendererCount": 3, "triangleCount": 94},
+        "rows": [
+            {"gameObjectPath": "World/SmallProp", "rendererComponentId": "small", "triangleCount": 7, "meshName": "Prop"},
+            {"gameObjectPath": "World/LargeWall", "rendererComponentId": "large", "triangleCount": 80, "meshName": "Wall"},
+        ],
+        "paging": {"total": 3, "offset": 0, "returned": 2, "remaining": 1, "nextOffset": 2, "hasMore": True},
+    }
+
+    result = build_optimization_tool_result(
+        "optimization.mesh.triangle-audit",
+        {"projectPath": "D:/World", "scenePath": "Assets/World.unity", "offset": 0, "limit": 2},
+        {"meshTriangleScan": scan},
+    )["result"]
+
+    assert result["summary"]["knownRendererCount"] == 3
+    assert result["summary"]["knownTriangleCount"] == 94
+    assert [item["rendererPath"] for item in result["renderers"]] == ["World/LargeWall", "World/SmallProp"]
+    assert result["paging"]["nextRequest"] == {
+        "tool": "vrcforge_optimization_mesh_triangle_audit",
+        "arguments": {"projectPath": "D:/World", "scenePath": "Assets/World.unity", "offset": 2, "limit": 2},
+    }
+
+
 def test_texture_vram_audit_sorts_all_textures_before_paging_and_preserves_continuation() -> None:
     textures = [
         {

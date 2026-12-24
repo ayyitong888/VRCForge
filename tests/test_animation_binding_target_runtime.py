@@ -59,7 +59,7 @@ class Probe {
 
 
 def test_fx_attachment_checks_existing_motion_before_asset_mutation():
-    source = (SOURCE.parent.parent / "Avatar" / SOURCE.name).read_text(encoding="utf-8-sig")
+    source = (SOURCE.parent / "AnimatorControllerTools.cs").read_text(encoding="utf-8-sig")
     handler = method(source[source.index("public static class ManageFxAnimatorTool"):], "public static object HandleCommand(")
     assert handler.index("WriteAnimationCurveTool.ValidateClipBindings(descriptor.gameObject") < handler.index("if (preview)")
     assert handler.index("WriteAnimationCurveTool.ValidateClipBindings(descriptor.gameObject") < handler.index("recovery.Capture(controllerPath)")

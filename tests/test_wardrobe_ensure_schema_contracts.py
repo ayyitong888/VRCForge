@@ -13,7 +13,7 @@ FIELDS = {
     "manage_wardrobe": "projectPath avatarPath action parameterName outfitName targetName stateName controlName newName newOutfitName assetDir clipOutputDir targetValue outfitValue value orderValues targetValues deleteObjects deactivateObjects deleteGeneratedAssets",
     "ensure_expression_parameter": "projectPath avatarPath parameterName valueType defaultValue saved networkSynced assetDir",
     "ensure_expression_menu_control": "projectPath avatarPath menuPath controlName controlType parameterName controlValue assetDir",
-    "ensure_animator_state": "projectPath avatarPath layerName stateName parameterName parameterType conditionMode threshold writeDefaults assetDir",
+    "ensure_animator_state": "projectPath avatarPath controllerPath layerName stateName parameterName parameterType conditionMode threshold writeDefaults assetDir",
 }
 
 @pytest.fixture(scope="module")
@@ -70,6 +70,21 @@ def test_ensure_aliases_keep_defaults_except_write_defaults(descriptors):
     assert "writeDefaults" not in request
     assert build_ensure_animator_state_request({**args, "write_defaults": "false"}, True)["writeDefaults"] is False
     assert list(Draft202012Validator(schema).iter_errors(identity))
+
+
+def test_explicit_controller_ensure_state_does_not_require_a_parameter(descriptors):
+    _, catalog = descriptors
+    schema = catalog["vrcforge_preview_ensure_animator_state"]["inputSchema"]
+    request = {
+        "projectPath": "X:/FixtureProject",
+        "controllerPath": "Assets/World/Room.controller",
+        "layerName": "Door",
+        "stateName": "Open",
+    }
+    Draft202012Validator(schema).validate(request)
+    built = build_ensure_animator_state_request(request, True)
+    assert built["controllerPath"] == request["controllerPath"]
+    assert built["parameterName"] == ""
 
 
 @pytest.mark.parametrize("preview", [False, True])

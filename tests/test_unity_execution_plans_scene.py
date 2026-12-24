@@ -131,6 +131,15 @@ def test_ensure_animator_state_freezes_time_parameter_fields() -> None:
     )
 
 
+def test_ensure_animator_state_preserves_explicit_controller_path():
+    request = build_ensure_animator_state_request(
+        {"controller_path": "Assets/World/Doors.controller", "layer_name": "Door", "state_name": "Open", "parameter_name": "Opened"},
+        True,
+    )
+    assert request["controllerPath"] == "Assets/World/Doors.controller"
+    assert "avatarPath" in request and request["avatarPath"] == ""
+
+
 def test_expression_builders_preserve_aliases_defaults_and_non_preview():
     tool, args = build_scene_execution_plan("vrcforge_ensure_expression_parameter", {"avatar_path": "A", "parameter_name": "P", "value_type": "", "default_value": "2.5", "saved": "off", "network_synced": "yes", "asset_dir": "Assets/G"})[0]
     assert (tool, args) == ("vrc_ensure_expression_parameter", {"avatarPath": "A", "parameterName": "P", "valueType": "Int", "defaultValue": 2.5, "saved": False, "networkSynced": True, "preview": False, "assetDir": "Assets/G"})

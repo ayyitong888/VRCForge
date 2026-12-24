@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_single_fx_edit_rejects_ambiguous_state_before_mutation(tmp_path):
-    source = (ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8-sig")
+    source = (ROOT / "Assets/VRCForge/Editor/Generic/AnimatorControllerTools.cs").read_text(encoding="utf-8-sig")
     fx = source[source.index("public static class ManageFxAnimatorTool"):]
     handler = method(fx, "public static object HandleCommand(")
     assert handler.index("ValidateEdit(controller, action, @params)") < handler.index("recovery.Begin()") < handler.index("Apply(action, controller")

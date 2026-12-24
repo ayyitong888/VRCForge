@@ -71,7 +71,7 @@ def ensure_animator_state_sync(params: dict[str, Any], preview: bool = False) ->
         return {"ok": False, "error": "layerName is required."}
     if not request["stateName"]:
         return {"ok": False, "error": "stateName is required."}
-    if not request["parameterName"]:
+    if not request["parameterName"] and not request.get("controllerPath"):
         return {"ok": False, "error": "parameterName is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
@@ -284,13 +284,20 @@ def _avatar_primitive_request(params: dict[str, Any], preview: bool | None = Non
 
 
 def scan_avatar_reference_diagnostics_sync(params: dict[str, Any]) -> dict[str, Any]:
+    params = params or {}
+    request = {
+        "gameObjectPath": params.get("gameObjectPath") or params.get("game_object_path") or "",
+        "avatarPath": params.get("avatarPath") or params.get("avatar_path") or "",
+        "scenePath": params.get("scenePath") or params.get("scene_path") or "",
+    }
+    request = {key: value for key, value in request.items() if value}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     return ensure_dict_payload(
         backend_values.extract_tool_result_payload(invoke_unity_mcp(
             settings, "vrc_scan_avatar_reference_diagnostics",
-            {"avatarPath": str(params.get("avatarPath") or "")},
+            request,
         )),
-        "scan avatar reference diagnostics",
+        "scan scene references",
     )
 
 

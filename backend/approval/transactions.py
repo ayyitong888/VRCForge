@@ -5747,6 +5747,13 @@ class AgentApprovalTransactionService:
                     "the parameter is never automatically restored and partial artifacts are retained as evidence."
                 ),
             }
+        if handler.name == "vrcforge_cancel_lightmap_bake":
+            return {
+                "schema": ROLLBACK_POLICY_SCHEMA, "kind": "cancel_running_job",
+                "required": False, "approvalRequired": True, "preWriteCheckpointRequired": False,
+                "checkpointScope": [], "restoreTool": "", "postRestoreValidationRequired": False,
+                "note": "Stops the named bake. Poll the original job until it stops. To undo baked files, restore the original bake checkpoint if available.",
+            }
         if handler.name == "vrcforge_restore_scene_view_shaded":
             return {
                 "schema": ROLLBACK_POLICY_SCHEMA, "kind": "editor_view_state",

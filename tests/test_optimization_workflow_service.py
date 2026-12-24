@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from backend.common import values as backend_values
+from backend.unity import editor as unity_editor, mesh_triangle_audit
 from optimization_workflow_service import (
     OptimizationWorkflowPorts,
     OptimizationWorkflowService,
@@ -46,6 +49,7 @@ def build_owner(
     return OptimizationWorkflowService(
         OptimizationWorkflowPorts(
             selected_project_path=lambda: "SelectedProject",
+            scan_mesh_triangles=lambda params: record("mesh", params) or {"ok": True, "rows": []},
             build_validation_report=lambda params: record("validation", params)
             or {"schema": "vrcforge.validation.v1"},
             build_report=lambda params, validation: record(
@@ -84,6 +88,50 @@ def test_plan_and_nontrivial_tool_share_one_validation_port() -> None:
     assert len(calls["validation"]) == 2
     assert calls["validation"][0]["projectPath"] == "SelectedProject"
     assert calls["report"][0][1] == {"schema": "vrcforge.validation.v1"}
+
+
+def test_mesh_triangle_audit_uses_core_scan_without_avatar_validation() -> None:
+    calls: dict[str, list[Any]] = {}
+    owner = build_owner(calls=calls)
+    core_scan = {"ok": True, "summary": {"rendererCount": 1, "triangleCount": 12}, "rows": []}
+    owner._ports = replace(
+        owner._ports,
+        scan_mesh_triangles=lambda params: calls.setdefault("mesh", []).append(params) or core_scan,
+    )
+
+    result = owner.build_tool("optimization.mesh.triangle-audit", {"scenePath": "Assets/Room.unity"})
+
+    assert result["validation"]["meshTriangleScan"] == core_scan
+    assert calls["mesh"] == [{"scenePath": "Assets/Room.unity", "projectPath": "SelectedProject"}]
+    assert calls.get("validation") is None
+
+
+def test_mesh_triangle_scan_adapter_calls_core_with_object_and_scene_scope(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(mesh_triangle_audit, "build_agent_connection_request", lambda params: params)
+    monkeypatch.setattr(unity_editor, "load_dashboard_settings", lambda request: ("settings", request))
+    monkeypatch.setattr(
+        mesh_triangle_audit,
+        "invoke_unity_mcp",
+        lambda settings, name, args: calls.append((settings, name, args)) or {"payload": {"ok": True, "rows": []}},
+    )
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result["payload"])
+
+    connection = {"projectPath": "D:/World"}
+    result = mesh_triangle_audit.scan_mesh_triangles_sync({
+        **connection,
+        "gameObjectPath": "Room/Lamp",
+        "scenePath": "Assets/Room.unity",
+        "offset": 20,
+        "limit": 50,
+    })
+
+    assert result == {"ok": True, "rows": []}
+    assert calls == [(
+        ("settings", {**connection, "gameObjectPath": "Room/Lamp", "scenePath": "Assets/Room.unity", "offset": 20, "limit": 50}),
+        "vrc_scan_mesh_triangles",
+        {"gameObjectPath": "Room/Lamp", "scenePath": "Assets/Room.unity", "offset": 20, "limit": 50},
+    )]
 
 
 @pytest.mark.parametrize(

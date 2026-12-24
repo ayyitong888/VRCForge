@@ -59,7 +59,7 @@ def test_ensure_expression_parameter_returns_transaction_from_persisted_readback
 
 def test_ensure_animator_state_returns_transaction_from_controller_readback() -> None:
     source = (
-        ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
+        ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs"
     ).read_text(encoding="utf-8")
     block = source[source.index("public static class EnsureAnimatorStateTool") :]
     assert "AssetDatabase.SaveAssets();" not in block
@@ -78,10 +78,7 @@ def test_ensure_expression_menu_control_returns_changed_asset_transaction() -> N
     source = (
         ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
     ).read_text(encoding="utf-8")
-    block = source[
-        source.index("public static class EnsureExpressionMenuControlTool") :
-        source.index("public static class EnsureAnimatorStateTool")
-    ]
+    block = source[source.index("public static class EnsureExpressionMenuControlTool") :]
     assert "AssetDatabase.SaveAssets();" not in block
     save_index = block.index("ExpressionWritePersistence.SaveAndVerify(persistenceBefore, root, descriptor, rootWasMissing, true, checkpointAssetPaths, target)")
     readback_index = block.index("LoadAssetAtPath<VRCExpressionsMenu>", save_index)

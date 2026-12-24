@@ -31,15 +31,21 @@ PROJECT_PATH = str(Path.cwd().resolve())
 ASSET_PATH = "Assets/Avatar/Models/Body.fbx"
 
 
-def request_wrapper() -> dict:
-    return build_wrapper_arguments({
+def request_wrapper(*, is_readable: bool | None = True,
+                    generate_secondary_uv: bool | None = None) -> dict:
+    args = {
         "projectPath": PROJECT_PATH,
         "modelAssetPath": ASSET_PATH,
-        "isReadable": True,
-    })
+    }
+    if is_readable is not None:
+        args["isReadable"] = is_readable
+    if generate_secondary_uv is not None:
+        args["generateSecondaryUV"] = generate_secondary_uv
+    return build_wrapper_arguments(args)
 
 
-def preview_payload(*, before: bool = False, target: bool = True) -> dict:
+def preview_payload(*, before: bool = False, target: bool = True,
+                    secondary_before: bool = False, secondary_target: bool = False) -> dict:
     return {
         "schema": RESULT_SCHEMA,
         "ok": True,
@@ -50,10 +56,10 @@ def preview_payload(*, before: bool = False, target: bool = True) -> dict:
         "projectPath": PROJECT_PATH,
         "modelAssetPath": ASSET_PATH,
         "importerType": "UnityEditor.ModelImporter",
-        "beforeSettings": {"isReadable": before},
-        "targetSettings": {"isReadable": target},
-        "readbackSettings": {"isReadable": before},
-        "wouldChange": before != target,
+        "beforeSettings": {"isReadable": before, "generateSecondaryUV": secondary_before},
+        "targetSettings": {"isReadable": target, "generateSecondaryUV": secondary_target},
+        "readbackSettings": {"isReadable": before, "generateSecondaryUV": secondary_before},
+        "wouldChange": before != target or secondary_before != secondary_target,
     }
 
 
@@ -74,14 +80,15 @@ def test_model_import_preview_binds_exact_target_and_approval_facts() -> None:
     assert canonical["arguments"] == {
         "modelAssetPath": ASSET_PATH,
         "isReadable": True,
+        "generateSecondaryUV": False,
         "preview": False,
         "saveAndReimport": True,
         "expectedProjectPath": PROJECT_PATH,
     }
     assert approval["schema"] == APPROVAL_PREVIEW_SCHEMA
     assert approval["change"] == {
-        "before": {"isReadable": False},
-        "after": {"isReadable": True},
+        "before": {"isReadable": False, "generateSecondaryUV": False},
+        "after": {"isReadable": True, "generateSecondaryUV": False},
         "wouldChange": True,
     }
 
@@ -115,6 +122,42 @@ def test_model_import_preview_projects_core_would_change_fact_without_recomputin
     assert approval["change"]["wouldChange"] is False
 
 
+def test_model_import_preview_binds_generate_secondary_uv_and_preserves_when_omitted() -> None:
+    wrapper = request_wrapper(generate_secondary_uv=True)
+    preview_args = build_preview_arguments(wrapper["arguments"])
+    assert preview_args["generateSecondaryUV"] is True
+    _canonical, approval = bind_authoritative_preview(
+        wrapper, preview_payload(secondary_before=False, secondary_target=True),
+    )
+    assert approval["change"] == {
+        "before": {"isReadable": False, "generateSecondaryUV": False},
+        "after": {"isReadable": True, "generateSecondaryUV": True},
+        "wouldChange": True,
+    }
+
+    omitted = request_wrapper()
+    assert "generateSecondaryUV" not in build_preview_arguments(omitted["arguments"])
+    canonical, _ = bind_authoritative_preview(
+        omitted, preview_payload(secondary_before=True, secondary_target=True),
+    )
+    assert canonical["arguments"]["generateSecondaryUV"] is True
+
+
+def test_model_import_preview_can_set_only_secondary_uv_and_preserve_readability() -> None:
+    wrapper = request_wrapper(is_readable=None, generate_secondary_uv=True)
+    preview_args = build_preview_arguments(wrapper["arguments"])
+    assert "isReadable" not in preview_args
+    assert preview_args["generateSecondaryUV"] is True
+    canonical, approval = bind_authoritative_preview(
+        wrapper,
+        preview_payload(before=True, target=True, secondary_before=False, secondary_target=True),
+    )
+    assert canonical["arguments"]["isReadable"] is True
+    assert approval["change"]["before"]["isReadable"] is True
+    assert approval["change"]["after"]["isReadable"] is True
+    assert approval["change"]["after"]["generateSecondaryUV"] is True
+
+
 def test_authoritative_workflow_invokes_preview_then_returns_approved_apply() -> None:
     wrapper = request_wrapper()
     calls = []
@@ -146,7 +189,8 @@ def test_model_import_settings_has_shared_preview_apply_schema_and_supervised_re
     preview_schema = UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_preview_model_import_settings"]
     apply_schema = EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_set_model_import_settings"]
     assert preview_schema is apply_schema
-    assert preview_schema["required"] == ["projectPath", "modelAssetPath", "isReadable"]
+    assert preview_schema["required"] == ["projectPath", "modelAssetPath"]
+    assert preview_schema["properties"]["generateSecondaryUV"]["type"] == "boolean"
     assert TOOL_NAME in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
     assert "vrcforge_set_model_import_settings" in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
     handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_set_model_import_settings"]
@@ -159,6 +203,9 @@ def test_core_uses_model_importer_save_reimport_and_fresh_readback_without_hash_
     assert 'toolId: "vrc_set_model_import_settings"' in source
     assert "as ModelImporter" in source
     assert "importer.SaveAndReimport();" in source
+    assert "importer.generateSecondaryUV = targetSecondaryUv;" in source
+    assert "parameters.isReadable ?? beforeReadable" in source
+    assert "readbackImporter.generateSecondaryUV == targetSecondaryUv" in source
     assert "AssetImporter.GetAtPath(assetPath) as ModelImporter" in source
     assert "readbackImporter != null && readbackImporter.isReadable == targetReadable" in source
     assert "? AssetImporter.GetAtPath(assetPath) as ModelImporter" in source

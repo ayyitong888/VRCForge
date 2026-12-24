@@ -94,6 +94,7 @@ EXCLUDED_PACKAGE_ROOTS = (
 )
 
 ADDED_SOURCE_GUIDS = {
+    "Assets/VRCForge/Editor/AnimatorControllerScanTool.cs": "edc1cfb733104657999939ec49dd7b0c",
     "Assets/VRCForge/Editor/AnimationBindingReadSelection.cs": "5c3dc2fe6efd4c999d79125d2970123c",
     "Assets/VRCForge/Editor/Generic/UnityAnimationCurveBatch.cs": "c650e8c90d2e47378857a3c4816d71d6",
     "Assets/VRCForge/Editor/Generic/UnityComponentPropertyBatch.cs": "ea10d3ae0b8e45d9bf4c84778a32c0eb",

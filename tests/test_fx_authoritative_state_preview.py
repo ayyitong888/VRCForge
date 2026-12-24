@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_state_preview_reads_actual_before_and_does_not_mutate(tmp_path):
-    source = (ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8-sig")
+    source = (ROOT / "Assets/VRCForge/Editor/Generic/AnimatorControllerTools.cs").read_text(encoding="utf-8-sig")
     fx = source[source.index("public static class ManageFxAnimatorTool"):]
     selected = method(fx, "internal static JObject BuildStateChange(")
     program = r'''

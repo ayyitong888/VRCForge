@@ -5,6 +5,7 @@ from typing import Any, get_args
 
 from backend.unity.udon_contract import SCHEMAS as UDON_SCHEMAS
 from backend.unity.world_runtime_schemas import WORLD_RUNTIME_WRITE_SCHEMAS
+from backend.unity.model_import_schemas import MODEL_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA
 
 from path_to_skill_controller import PATH_TO_SKILL_WRITE_INPUT_SCHEMA
 from checkpoint_recovery_input_schemas import (
@@ -29,7 +30,6 @@ from unity_shared_input_schemas import (
     SHADER_CATEGORY_OVERRIDES_SCHEMA,
     SHADER_CHANGE_INPUT_SCHEMA,
     TEXTURE_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA,
-    MODEL_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA,
     outfit_import_input_schema,
     _PROJECT_PATH_PROPERTY,
     _AVATAR_PATH_PROPERTY,
@@ -1040,8 +1040,9 @@ _WARDROBE_PUBLIC_PROPERTIES = {
     },
     "ensure_animator_state": {
         **_WARDROBE_TARGET_PROPERTIES,
+        "controllerPath": {"type": ["string", "null"], "pattern": "^Assets/.+\\.controller$", "description": "Optional exact existing AnimatorController. When supplied, ensure the state directly on that controller without resolving an Avatar."},
         **{name: {"type": ["string", "null"], "description": description} for name, description in {
-            "layerName": "Required FX layer name.", "stateName": "Required state name.", "parameterName": "Required Animator condition parameter name.",
+            "layerName": "Required Animator layer name.", "stateName": "Required state name.", "parameterName": "Required Animator condition parameter name.",
         }.items()},
         "parameterType": {"type": ["string", "null"], "default": "Int", "description": "Animator parameter type."},
         "conditionMode": {"type": ["string", "null"], "default": "Equals", "description": "Animator condition mode."},
@@ -1085,7 +1086,7 @@ _WARDROBE_PUBLIC_ALIASES = {
     },
     "ensure_expression_parameter": {"valueType": ("value_type",), "defaultValue": ("default_value",), "networkSynced": ("network_synced",), "assetDir": ("asset_dir",)},
     "ensure_expression_menu_control": {"menuPath": ("menu_path",), "controlName": ("control_name",), "controlType": ("control_type",), "controlValue": ("control_value",), "assetDir": ("asset_dir",)},
-    "ensure_animator_state": {"layerName": ("layer_name",), "stateName": ("state_name",), "parameterType": ("parameter_type",), "conditionMode": ("condition_mode",), "writeDefaults": ("write_defaults",), "assetDir": ("asset_dir",)},
+    "ensure_animator_state": {"controllerPath": ("controller_path",), "layerName": ("layer_name",), "stateName": ("state_name",), "parameterType": ("parameter_type",), "conditionMode": ("condition_mode",), "writeDefaults": ("write_defaults",), "assetDir": ("asset_dir",)},
 }
 _WARDROBE_REQUIRED_PUBLIC_FIELDS = {
     "create_wardrobe": (),
@@ -1094,7 +1095,7 @@ _WARDROBE_REQUIRED_PUBLIC_FIELDS = {
     "manage_wardrobe": ("action", "parameterName"),
     "ensure_expression_parameter": ("parameterName",),
     "ensure_expression_menu_control": ("controlName",),
-    "ensure_animator_state": ("layerName", "stateName", "parameterName"),
+    "ensure_animator_state": ("layerName", "stateName"),
 }
 for _wardrobe_tool, _wardrobe_properties in _WARDROBE_PUBLIC_PROPERTIES.items():
     _wardrobe_aliases = {**_WARDROBE_COMMON_ALIASES, **_WARDROBE_PUBLIC_ALIASES[_wardrobe_tool]}
@@ -1111,6 +1112,11 @@ for _wardrobe_tool, _wardrobe_properties in _WARDROBE_PUBLIC_PROPERTIES.items():
             {"anyOf": [{"required": [name]} for name in (canonical, *_wardrobe_aliases.get(canonical, ()))]}
             for canonical in _WARDROBE_REQUIRED_PUBLIC_FIELDS[_wardrobe_tool]
         ]
+    if _wardrobe_tool == "ensure_animator_state":
+        _wardrobe_schema["allOf"].append({
+            "if": {"not": {"anyOf": [{"required": ["controllerPath"]}, {"required": ["controller_path"]}]}},
+            "then": {"anyOf": [{"required": ["parameterName"]}, {"required": ["parameter_name"]}]},
+        })
     EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_" + _wardrobe_tool] = _wardrobe_schema
 
 

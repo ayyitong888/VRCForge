@@ -314,7 +314,7 @@ namespace VRCForge.Editor
                 {
                     checkpointPaths.Add(descriptor.gameObject.scene.path);
                 }
-                var checkpointAssetPaths = AvatarAuthoringCrudCore.CheckpointAssetPaths(checkpointPaths);
+                var checkpointAssetPaths = AnimatorControllerAssets.CheckpointAssetPaths(checkpointPaths);
 
                 var plan = new
                 {
@@ -360,7 +360,7 @@ namespace VRCForge.Editor
                         });
                 }
 
-                AvatarAuthoringCrudCore.RequireExpectedCheckpointAssetPaths(
+                AnimatorControllerAssets.RequireExpectedCheckpointAssetPaths(
                     checkpointAssetPaths, expectedCheckpointAssetPaths);
 
                 // ---- APPLY -------------------------------------------------------

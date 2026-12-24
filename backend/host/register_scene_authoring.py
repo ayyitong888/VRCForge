@@ -1,0 +1,57 @@
+"""Register shared scene authoring commands on the existing supervised gateway."""
+from functools import partial
+
+from backend.unity import scene_authoring as scene
+from backend.unity.job_status import AsyncJobWriter
+
+
+def register_authoring_reads(registry):
+    registry.register_tool(
+        "vrcforge_get_render_settings",
+        "When to use: read the active scene's skybox material, ambient lighting and fog, baked lightmaps and lighting data. "
+        "When NOT to use: do not edit settings or inspect per-object lights. Negative example: use a component read for one Point Light.",
+        "read/debug", partial(scene.read, "vrcforge_get_render_settings"), write=False,
+    )
+    registry.register_tool(
+        scene.BAKE_STATUS,
+        "When to use: poll a lightmap bake job by jobId for progress, completion and generated lighting assets. "
+        "When NOT to use: do not start or stop baking. Negative example: running or 100% progress alone does not prove completion.",
+        "read/debug", partial(scene.read, scene.BAKE_STATUS), write=False, polling=True,
+        progress_diagnostic_fields=("progress", "status"),
+    )
+
+
+def register_authoring_writes(registry, register_write_handler):
+    descriptions = {
+        "vrcforge_create_animator_controller": (
+            "create an empty Animator Controller at a new Assets/*.controller path",
+            "do not edit an existing controller", "use manage_fx_animator to edit a state"),
+        "vrcforge_create_material": (
+            "create a material asset with an installed shader and optional color, numeric and texture properties",
+            "do not overwrite an existing material", "use set_material_shader to switch an existing shader"),
+        "vrcforge_set_static_editor_flags": (
+            "set Unity static flags such as ContributeGI on one scene object, optionally including children, with Unity Undo",
+            "do not edit model import settings", "generate lightmap UVs through set_model_import_settings"),
+        "vrcforge_set_render_settings": (
+            "edit the active scene skybox, ambient lighting or fog with Unity Undo without saving the scene",
+            "do not change a light component or bake lightmaps", "use get_render_settings for inspection"),
+        scene.BAKE_START: (
+            "start asynchronous lightmap baking, then save lighting references in the loaded scenes. The checkpoint covers the scenes, lighting data and lightmaps. "
+            "Poll get_lightmap_bake_status using the returned jobId",
+            "do not start another job to check progress", "a started bake is still pending"),
+        scene.BAKE_CANCEL: (
+            "cancel an active VRCForge lightmap bake by jobId using the original bake checkpoint",
+            "do not undo completed bakes", "use a checkpoint restore to revert a completed bake"),
+    }
+    for name, (purpose, avoid, example) in descriptions.items():
+        handler = partial(scene.execute, name)
+        if name == scene.BAKE_START:
+            handler = AsyncJobWriter(handler, registry.external_catalog.tool_by_name(scene.BAKE_STATUS))
+        undo = name in {"vrcforge_set_static_editor_flags", "vrcforge_set_render_settings"}
+        register_write_handler(
+            name, f"When to use: through approval, {purpose}. When NOT to use: {avoid}. Negative example: {example}.",
+            "high" if name == scene.BAKE_START else "medium", handler,
+            request_preparer=partial(scene.prepare, name), approved_execution_plan_builder=partial(scene.plan, name),
+            unity_undo_tool=scene.core_name(name) if undo else "",
+            pre_write_checkpoint_required=name != scene.BAKE_CANCEL,
+        )

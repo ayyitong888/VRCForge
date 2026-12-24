@@ -11036,7 +11036,7 @@ class DashboardServerTests(unittest.TestCase):
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor"
         expected_tools = {
             "GameObjectTools.cs": "vrc_scan_avatar_items",
-            "Avatar/ComponentTools.cs": "vrc_scan_fx_animator",
+            "AnimatorControllerScanTool.cs": "vrc_scan_fx_animator",
             "AssetTools.cs": "vrc_scan_animation_bindings",
             "ConsoleTools.cs": "vrc_create_safe_backup",
             "PrefabTools.cs": "vrc_restore_safe_backup",
@@ -11077,7 +11077,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("Assets/VRCForge", guard_source)
         for filename in (
             "GameObjectTools.cs",
-            "Avatar/ComponentTools.cs",
+            "AnimatorControllerScanTool.cs",
             "AssetTools.cs",
             "ShaderMaterialScanner.cs",
             "BlendshapeExporter.cs",
@@ -11263,6 +11263,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_avatar_authoring_primitives_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor" / "Generic"
         source = (editor_dir.parent / "Avatar/UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8")
+        source += (editor_dir / "UnityAvatarAuthoringCrud.cs").read_text(encoding="utf-8")
         self.assertIn("[VRCForgeCommand(", source)
         self.assertIn('toolId: "vrc_ensure_expression_parameter"', source)
         self.assertIn('toolId: "vrc_ensure_expression_menu_control"', source)
@@ -11881,6 +11882,7 @@ class DashboardServerTests(unittest.TestCase):
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor" / "Generic"
         source = (editor_dir / "UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8")
         source += (editor_dir.parent / "Avatar/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8")
+        source += (editor_dir / "AnimatorControllerTools.cs").read_text(encoding="utf-8")
         for tool_name in (
             "vrc_read_avatar_descriptor",
             "vrc_write_avatar_descriptor",
@@ -12144,6 +12146,24 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(mock_invoke.call_args.args[1], tool_name)
                 self.assertTrue(mock_invoke.call_args.args[2]["preview"])
                 self.assertEqual(mock_invoke.call_args.kwargs.get("execution_context"), {"lane": "app_preview"})
+
+    @patch("backend.unity.animation.invoke_unity_mcp")
+    @patch("backend.unity.animation.load_dashboard_settings")
+    def test_ensure_animator_state_allows_parameterless_explicit_controller(self, mock_load_settings, mock_invoke) -> None:
+        mock_load_settings.return_value = SimpleNamespace()
+        mock_invoke.return_value = backend_values.McpResult(
+            exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "preview": True}},
+        )
+        result = animation.ensure_animator_state_sync(
+            {"controllerPath": "Assets/World/Room.controller", "layerName": "Room", "stateName": "Open"},
+            preview=True,
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(mock_invoke.call_args.args[1], "vrc_ensure_animator_state")
+        request = mock_invoke.call_args.args[2]
+        self.assertEqual(request["controllerPath"], "Assets/World/Room.controller")
+        self.assertEqual(request["parameterName"], "")
+        self.assertEqual(request["preview"], True)
 
     def test_manage_wardrobe_request_parses_actions_values_and_flags(self) -> None:
         request = build_manage_wardrobe_request(
