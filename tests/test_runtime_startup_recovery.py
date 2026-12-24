@@ -22,6 +22,9 @@ def test_only_backend_owner_recovers_before_shell_start(owned):
         pytest.fail("startup shell boundary not found")
     startup.decorator_list = []
     calls = []
+    async def start_mcp_clients():
+        calls.append("mcp_clients")
+
     namespace = {
         "asyncio": asyncio,
         "BACKEND_OWNER_LEASE": SimpleNamespace(owned=owned),
@@ -30,6 +33,7 @@ def test_only_backend_owner_recovers_before_shell_start(owned):
             start_planner=lambda: calls.append("planner"),
             start_continuations=lambda: calls.append("admission"),
             start_cross_session=lambda: calls.append("relay"),
+            mcp_clients=SimpleNamespace(start=start_mcp_clients),
             runtime_runs=SimpleNamespace(recover_interrupted_runs=lambda: calls.append("recover")),
             checkpoint_recovery=SimpleNamespace(start_archive_maintenance=lambda: calls.append("archive")),
             shell=SimpleNamespace(start=lambda: calls.append("shell")),
@@ -37,5 +41,5 @@ def test_only_backend_owner_recovers_before_shell_start(owned):
     }
     exec(compile(ast.Module(body=[startup], type_ignores=[]), str(source), "exec"), namespace)
     asyncio.run(namespace["on_startup"]())
-    assert calls == (["planner", "admission", "relay", "recover", "archive", "shell"]
-                     if owned else ["planner", "admission", "shell"])
+    assert calls == (["planner", "admission", "relay", "mcp_clients", "recover", "archive", "shell"]
+                     if owned else ["planner", "admission", "mcp_clients", "shell"])
