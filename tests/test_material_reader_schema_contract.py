@@ -5,6 +5,7 @@ from backend.unity import editor as unity_editor
 from jsonschema import Draft202012Validator
 
 from backend.common import values as backend_values
+from backend.external.catalog import CONTEXT_PROPERTY
 from backend.host import composition as server
 from dashboard_api_models import ShaderMaterialScanRequest
 
@@ -14,14 +15,15 @@ def _public_schema(name):
         "execution", tool_blocks=["*"])}
     schema = tools[name]["inputSchema"]
     internal = server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
-    assert set(schema["required"]) == {*internal.get("required", []), "projectPath"}
+    assert set(schema.get("required", [])) == {field for field in internal.get("required", []) if field != "projectPath"}
     for field, definition in internal["properties"].items():
         if field == "projectPath":
             assert schema["properties"][field]["type"] == "string"
             assert "absolute project root" in schema["properties"][field]["description"]
         else:
             assert schema["properties"][field] == definition
-    assert schema["properties"].keys() == internal["properties"].keys()
+    assert schema["properties"]["contextId"] == CONTEXT_PROPERTY
+    assert schema["properties"].keys() == internal["properties"].keys() | {"contextId"}
     assert {k: v for k, v in schema.items() if k not in {"required", "properties"}} == {
         k: v for k, v in internal.items() if k not in {"required", "properties"}
     }
