@@ -146,7 +146,11 @@ def test_presentation_callback_failure_does_not_retract_consumption(tmp_path):
 
 
 def test_original_unexpected_failure_preserves_exact_confirmed_ids_and_replay(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
     receipt_ids = ["original-steer-1", "original-steer-2"]
     error_message = "'ExecutionTargetBindingRegistry' object has no attribute 'bound_target_snapshot'"
     fixture_path = os.environ.get("VRCFORGE_STEER_FAILURE_REPLAY")
