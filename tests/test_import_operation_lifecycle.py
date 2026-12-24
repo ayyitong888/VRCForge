@@ -197,6 +197,7 @@ def test_attachment_recovery_survives_new_gateway_without_live_approval_memory(r
     from tests.test_unity_import_recovery import verify
     _install_journal(receipt, nested=True)
     verify(receipt)
+    receipt.recovery["resultSummary"] = {"jobId": receipt.status["jobId"]}
     first = AgentGateway(receipt.root / "config.json", receipt.root)
     first.checkpoint_recovery._append_apply_recovery_entry(receipt.recovery)
     del first
@@ -248,12 +249,14 @@ def test_host_journals_full_seal_before_dispatch_and_fails_closed_on_storage_err
     monkeypatch.setattr(transactions, "create_approved_unity_execution_plan", lambda *a, **kw:
         SimpleNamespace(consumed=False, next_index=0, call_count=1, calls=()))
     monkeypatch.setattr(type(service), "_scan_mutation", lambda *a: nullcontext({}))
+    import backend.approval.checkpoints as checkpoints
     actual_writer = transactions.atomic_write_json
     def fail(path, value):
         if disk_failure == "initial" or disk_failure == "owned_receipt" and value.get("materializations"):
             raise OSError("journal disk failed")
         return actual_writer(path, value)
     monkeypatch.setattr(transactions, "atomic_write_json", fail)
+    monkeypatch.setattr(checkpoints, "atomic_write_durable_json", fail)
     handler = SimpleNamespace(requires_approved_execution_context=True, pre_write_checkpoint_required=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
         verification_finalize_handler=None, handler=lambda args: _approved(timeout_seconds=0).execute(args))
