@@ -71,14 +71,14 @@ def test_generic_provider_failure_lands_failed_terminal_and_conversation_continu
     original_settle = NativeRuntimeTurn.settle
     provider_settlements = 0
 
-    def settle_provider_failure_twice(turn, terminal=None, *, flush_steers=True):
+    def settle_provider_failure_twice(turn, terminal=None, *, flush_steers=True, split=None):
         nonlocal provider_settlements
-        result = original_settle(turn, terminal, flush_steers=flush_steers)
+        result = original_settle(turn, terminal, flush_steers=flush_steers, split=split)
         failure = terminal.get("plannerFailure") if isinstance(terminal, dict) else None
         if isinstance(failure, dict) and failure.get("code") == "provider_request_failed":
             provider_settlements += 1
             if provider_settlements == 1:
-                original_settle(turn, terminal, flush_steers=flush_steers)
+                original_settle(turn, terminal, flush_steers=flush_steers, split=split)
         return result
 
     from unittest.mock import patch
