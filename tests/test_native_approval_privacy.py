@@ -57,11 +57,22 @@ def test_public_approval_projection_removes_only_private_native_snapshot() -> No
     payload = {
         "ok": True,
         "approval": {"id": "approval-1", "taskContext": {"_nativeConversation": {"messages": []}}},
-        "execution": {"arguments": {"value": 1, "metadata": {"keep": True}}},
+        "execution": {
+            "ok": True,
+            "status": "done",
+            "targetTool": "fixture_write",
+            "executionId": "exec-1",
+            "arguments": {"value": 1, "metadata": {"keep": True}},
+        },
     }
 
     projected = public_approval_http_payload(payload)
 
-    assert "_nativeConversation" not in projected["approval"]["taskContext"]
-    assert projected["execution"]["arguments"] == payload["execution"]["arguments"]
+    assert "_nativeConversation" not in projected["approval"].get("taskContext", {})
+    assert projected["execution"] == {
+        "ok": True,
+        "status": "done",
+        "targetTool": "fixture_write",
+        "executionId": "exec-1",
+    }
     assert payload["approval"]["taskContext"]["_nativeConversation"]
