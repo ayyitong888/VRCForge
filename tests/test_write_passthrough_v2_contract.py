@@ -10,17 +10,17 @@ def test_apply_blendshapes_reports_readback_and_marks_only_touched_scenes_dirty(
     )
 
     write_index = source.index("renderer.SetBlendShapeWeight")
-    readback_index = source.index("var currentWeight = renderer.GetBlendShapeWeight", write_index)
-    assert write_index < readback_index
+    dirty = source.index("EditorSceneManager.MarkSceneDirty(renderer.gameObject.scene);", write_index)
+    readback_call = source.index("row.ReadBack(key.Item1, key.Item2);", dirty)
+    journal = source.index("SceneMutationJournal.RecordBlendshapeWeights", readback_call)
+    readback_impl = source.index("actualWeight = currentWeight = renderer.GetBlendShapeWeight(index);", journal)
+    assert write_index < dirty < readback_call < journal < readback_impl
     assert "AssetDatabase.SaveAssets" not in source
     assert "EditorSceneManager.SaveOpenScenes" not in source
-    dirty = source.index("EditorSceneManager.MarkSceneDirty(renderer.gameObject.scene);", readback_index)
-    journal = source.index("SceneMutationJournal.RecordBlendshapeWeights", dirty)
-    assert readback_index < dirty < journal
     assert "EditorSceneManager.SaveScene(" not in source
     assert "sceneSaved = false" in source and "persistedReadback = false" in source
-    assert "before = applied.Select" in source
-    assert "after = applied.Select" in source
+    assert "before = rows.Select" in source
+    assert "after = rows.Select" in source
     assert "pending = false" in source
     assert 'note = SceneObjectCopyCore.SceneNotSavedNotice' in source
 
