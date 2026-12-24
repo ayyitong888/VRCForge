@@ -12,6 +12,9 @@ assert.equal(warning({ ...usage, maxSizeMb: NaN }), null, "the budget must be me
 
 const over = { ...usage, protectedSizeBytes: 1_048_577 };
 assert.deepEqual(warning(over), { sizeBytes: 1_048_577, excessBytes: 1 }, "calculate overage on actual bytes");
+assert.equal(warning({ ...over, baselineBytes: 1 }), null, "the project baseline is exempt");
+assert.deepEqual(warning({ ...over, baselineBytes: 500, protectedSizeBytes: 1_049_077 }),
+  { sizeBytes: 1_048_577, excessBytes: 1 }, "only protected bytes beyond the baseline count");
 assert.equal(warning({ ...over, ok: false }), null, "failed observations carry no quota evidence");
 assert.equal(warning({ ...over, sizeBytes: undefined }), null);
 assert.equal(warning({ ...over, sizeBytes: NaN }), null);

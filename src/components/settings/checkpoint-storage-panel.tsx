@@ -54,7 +54,7 @@ export function CheckpointStoragePanel({
   const maxSizeMb = status?.gateway?.checkpointArchiveMaxSizeMb ?? usage?.maxSizeMb;
   const maxBytes = maxSizeMb === undefined ? undefined : maxSizeMb * BYTES_PER_MB;
   const archiveCount = usage?.archiveCount;
-  const sizeBytes = usage?.sizeBytes;
+  const sizeBytes = usage?.budgetedBytes ?? usage?.sizeBytes;
   const sizeUnit = (sizeBytes ?? 0) >= BYTES_PER_GB ? BYTES_PER_GB : BYTES_PER_MB;
   const formatCount = new Intl.NumberFormat(i18n.language);
   const capacityState = archiveLimitState(sizeBytes, maxBytes);
@@ -224,7 +224,15 @@ export function CheckpointStoragePanel({
           {t("common.save")}
         </Button>
       </div>
-      <div className="mt-2 text-xs text-muted-foreground">{t("settings.checkpointArchiveLimitHint")}</div>
+      <div className="mt-2 text-xs text-muted-foreground">
+        {usage?.baselineBytes && usage.sizeBytes !== undefined ? (
+          <p>{t("settings.checkpointArchiveTotals", {
+            total: formatStorageSize(usage.sizeBytes, undefined, i18n.language),
+            baseline: formatStorageSize(usage.baselineBytes, undefined, i18n.language),
+          })}</p>
+        ) : null}
+        {t("settings.checkpointArchiveLimitHint")}
+      </div>
       {protectedOverage ? (
         <p role="status" className="mt-2 text-sm text-warning">
           {t("settings.checkpointQuotaProtectedOverage", {

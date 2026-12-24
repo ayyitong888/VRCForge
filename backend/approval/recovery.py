@@ -943,16 +943,21 @@ class AgentCheckpointRecoveryService:
 
     def _checkpoint_archive_quota(
         self, config: AgentGatewayConfig, archives: list[dict[str, Any]], protected_ids: set[str] | None = None,
+        retained: set[str] | None = None,
     ) -> dict[str, Any]:
         total_bytes = sum(item["sizeBytes"] for item in archives)
         total_bytes += sum(obj.stat().st_size for obj in snapshot_lifecycle.unreachable(self.checkpoint_store_dir, archives) if obj.is_file())
         max_size_mb = normalize_checkpoint_archive_max_size_mb(config.checkpoint_archive_max_size_mb)
-        excess_bytes = max(0, total_bytes - max_size_mb * CHECKPOINT_ARCHIVE_BYTES_PER_MB) if max_size_mb else 0
-        if excess_bytes and protected_ids is None:
+        limit = max_size_mb * CHECKPOINT_ARCHIVE_BYTES_PER_MB
+        # A lightweight summary below the physical limit needs no ledger lookup.
+        if limit and total_bytes > limit and protected_ids is None:
             records = snapshot_lifecycle.latest_records(self)
+            retained = snapshot_lifecycle.retained_ids(archives, records)
             protected_ids = (self._recovery_checkpoint_archive_ids() | snapshot_lifecycle.pending_ids(records)
                              | self._original_archive_dependents(archives, records).keys()
-                             | snapshot_lifecycle.retained_ids(archives))
+                             | retained)
+        baseline = snapshot_lifecycle.retained_bytes(archives, retained) if retained else 0
+        excess_bytes = max(0, total_bytes - baseline - limit) if limit else 0
         return {
             "ok": True,
             "directory": str(self._ports.checkpoint_store_dir()),
@@ -963,7 +968,8 @@ class AgentCheckpointRecoveryService:
             "limitEnabled": max_size_mb > 0,
             "overLimit": excess_bytes > 0,
             "overLimitBytes": excess_bytes,
-            **({"protectedSizeBytes": sum(item["sizeBytes"] for item in archives if item["checkpointId"] in protected_ids)}
+            **({"baselineBytes": baseline, "budgetedBytes": total_bytes - baseline,
+                "protectedSizeBytes": snapshot_lifecycle.retained_bytes(archives, protected_ids)}
                if protected_ids is not None else {}),
         }
 
@@ -973,7 +979,7 @@ class AgentCheckpointRecoveryService:
         records = snapshot_lifecycle.latest_records(self)
         recovery_ids = self._recovery_checkpoint_archive_ids() | snapshot_lifecycle.pending_ids(records)
         original_ids = self._original_archive_dependents(archives, records).keys()
-        retained = snapshot_lifecycle.retained_ids(archives)
+        retained = snapshot_lifecycle.retained_ids(archives, records)
         protected_ids = recovery_ids | original_ids | retained
         labels = self._checkpoint_archive_labels()
         items = [
@@ -993,7 +999,7 @@ class AgentCheckpointRecoveryService:
             for item in sorted(archives, key=lambda x: x["modifiedAt"], reverse=True)
         ]
         return {
-            **self._checkpoint_archive_quota(config, archives, protected_ids),
+            **self._checkpoint_archive_quota(config, archives, protected_ids, retained),
             "schema": "vrcforge.checkpoint_archive_storage.v2",
             "defaultDirectory": str(self._ports.default_checkpoint_store_dir()),
             "relocated": getattr(self, "_checkpoint_store_override", None) is not None,

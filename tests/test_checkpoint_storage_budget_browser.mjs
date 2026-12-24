@@ -21,8 +21,10 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:
  createRoot(document.getElementById('root')).render(<Fixture/>);
 `},bundle:true,write:false,format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'}});
 let budget=6000;const writes=[];
+const baselineBytes=2048 * 1024 ** 2, budgetedBytes=4096 * 1024 ** 2 + 1;
 const status=()=>({ok:true,clients:[],gateway:{checkpointArchiveMaxSizeMb:budget,
- checkpointArchiveUsage:{directory:'/fixture',archiveCount:7,ok:true,sizeBytes:4096 * 1024 ** 2 + 1,protectedSizeBytes:4096 * 1024 ** 2 + 1,maxSizeMb:budget,archives:[]}}});
+ checkpointArchiveUsage:{directory:'/fixture',archiveCount:7,ok:true,baselineBytes,budgetedBytes,
+ sizeBytes:baselineBytes+budgetedBytes,protectedSizeBytes:baselineBytes+budgetedBytes,maxSizeMb:budget,archives:[]}}});
 const server=createServer(async(req,res)=>{
  res.setHeader('Content-Type','application/json');
  if(req.url.startsWith('/api/app/external-agent/connectors'))return res.end(JSON.stringify(status()));
@@ -44,6 +46,7 @@ try{
  assert.equal(await input.inputValue(),'6000');
  const capacity = page.locator('[data-checkpoint-archive-quota=capacity]');
  assert.equal(await capacity.getAttribute('data-limit-state',{timeout:1500}),'within');
+ assert.match(await page.locator('body').innerText(),/including 2 GB for full backups/);
  assert.equal(await page.getByText('7',{exact:true}).isVisible(),true);
  await input.fill('4096');await page.getByRole('button',{name:'Save',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('input[type="number"]').disabled);

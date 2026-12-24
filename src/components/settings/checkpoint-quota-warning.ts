@@ -10,7 +10,8 @@ export function protectedCheckpointOverage(
     return null;
   }
   const budgetBytes = maxSizeMb * 1024 * 1024;
-  return protectedSizeBytes > budgetBytes && protectedSizeBytes <= sizeBytes
-    ? { sizeBytes: protectedSizeBytes, excessBytes: protectedSizeBytes - budgetBytes }
+  const protectedExtra = protectedSizeBytes - (usage.baselineBytes ?? 0);
+  return protectedExtra > budgetBytes && protectedSizeBytes <= sizeBytes
+    ? { sizeBytes: protectedExtra, excessBytes: protectedExtra - budgetBytes }
     : null;
 }

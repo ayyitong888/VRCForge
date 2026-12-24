@@ -77,7 +77,9 @@ def test_over_quota_retains_shared_baseline_and_pending_but_collects_old_content
     assert active["status"] == "pending_operation"
     current = capture(root, service, 2)
     result = service.prune_checkpoint_archives(max_size_mb=1)
-    assert result["overLimit"] and result["deletedCount"] == 1
+    assert not result["overLimit"] and result["deletedCount"] == 1
+    assert result["baselineBytes"] > 2 * 1024 * 1024
+    assert result["budgetedBytes"] == Path(active["archivePath"]).stat().st_size
     assert result["deleted"][0]["checkpointId"] == old["id"]
     assert service.delete_checkpoint_archives([active["id"]])["deletedCount"] == 0
     assert service.prune_checkpoint_archives(max_size_mb=1)["deletedCount"] == 0
@@ -99,18 +101,79 @@ def test_cancel_mid_stream_has_no_published_tree(project):
     assert not any(path.is_file() for path in service.checkpoint_store_dir.rglob("*"))
 
 
-def test_real_legacy_project_zip_remains_readable_and_exempt_from_automatic_pruning(project):
-    root, service = project
-    path = service.checkpoint_store_dir / service._checkpoint_project_key(root) / "ckpt_legacy.zip"
-    path.parent.mkdir(parents=True)
-    content = os.urandom(1024 * 1024 + 128)
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("Assets/legacy.png", content)
-    service._append_checkpoint(dict(id=path.stem, archivePath=str(path), strategy="archive",
-                                    status="ready", targetTool="fixture", createdAt="2026-12-23T12:00:00Z"))
-    assert service.prune_checkpoint_archives(max_size_mb=1)["deletedCount"] == 0
-    with SnapshotArchive(path) as archive:
-        assert archive.read("Assets/legacy.png") == content
+def test_real_legacy_project_zips_rotate_oldest_first_and_keep_one_full_baseline(tmp_path, monkeypatch):
+    from tests.test_external_checkpoint_choice import TOOL, arguments, fixture_gateway
+    gateway, root, target, _ = fixture_gateway(tmp_path)
+    service = gateway.checkpoint_recovery
+    monkeypatch.setattr(type(service), "schedule_archive_prune", lambda self: None)
+    paths = []
+    content = [os.urandom(size) for size in (700_000, 700_000, 1_048_704)]
+    for i, data in enumerate(content):
+        (root / "Assets/legacy.png").write_bytes(data)
+        result = gateway.approval_transactions._execute_write_request(TOOL, arguments(root, value=str(i)), "fixture")
+        assert result["status"] == "done"
+        checkpoint = service._load_checkpoint(result["approval"]["checkpoint"]["id"])
+        paths.append(Path(checkpoint["archivePath"]))
+    # Keep the real ledger entries. Only the on-disk container predates shared objects.
+    for i, path in enumerate(paths):
+        with SnapshotArchive(path) as snapshot:
+            members = {name: snapshot.read(name) for name in snapshot.namelist()}
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, value in members.items():
+                archive.writestr(name, value)
+        os.utime(path, (1000 + i, 1000 + i))
+    result = service.prune_checkpoint_archives(max_size_mb=1)
+    assert [item["checkpointId"] for item in result["deleted"]] == [paths[0].stem]
+    assert not paths[0].exists() and not result["overLimit"]
+    assert result["baselineBytes"] == paths[2].stat().st_size
+    assert result["budgetedBytes"] == paths[1].stat().st_size
+    for i in (1, 2):
+        with SnapshotArchive(paths[i]) as archive:
+            assert archive.read("Assets/legacy.png") == content[i]
+    assert service.restore_checkpoint({"checkpointId": paths[1].stem, "restoreMode": "history"})["ok"]
+    assert target.read_text() == "0" and (root / "Assets/legacy.png").read_bytes() == content[1]
+
+
+def test_budget_excludes_each_project_full_snapshot_but_counts_extra_versions(tmp_path, monkeypatch):
+    from tests.test_external_checkpoint_choice import fixture_gateway
+
+    gateway, first, _, _ = fixture_gateway(tmp_path)
+    second = tmp_path / "Second"
+    for name in ("Assets", "Packages", "ProjectSettings"):
+        (second / name).mkdir(parents=True)
+    service = gateway.checkpoint_recovery
+    monkeypatch.setattr(type(service), "schedule_archive_prune", lambda self: None)
+    config = gateway.external_config.ensure_config()
+    config.checkpoint_archive_max_size_mb = 1
+    gateway.external_config.save_config(config)
+
+    def write(args):
+        path = Path(args["projectPath"]) / "Assets" / "value.txt"
+        path.write_text(args["value"])
+        return {"ok": True, "mutationStarted": True, "mutationApplied": True, "committed": True,
+                "verified": True, "readback": {"value": path.read_text()}}
+
+    approvals = gateway.approval_transactions
+    tool = "vrcforge_snapshot_budget_fixture"
+    approvals.register_write_handler(tool, "Change a fixture.", "medium", write, pre_write_checkpoint_required=True)
+    checkpoints = []
+    for root in (first, second):
+        (root / "Assets" / "large.png").write_bytes(os.urandom(1_100_000))
+        (root / "Assets" / "value.txt").write_text("start")
+        for value in ("first", "second"):
+            result = approvals._execute_write_request(tool, {"projectPath": str(root), "value": value}, "fixture")
+            assert result["status"] == "done", result
+            checkpoints.append(result["approval"]["checkpoint"]["id"])
+    usage = service.checkpoint_archive_usage_summary()
+    assert usage["baselineBytes"] > 2_200_000
+    assert 0 < usage["budgetedBytes"] == usage["sizeBytes"] - usage["baselineBytes"] < 1_048_576
+    assert not usage["overLimit"] and usage["overLimitBytes"] == 0
+    result = service.prune_checkpoint_archives()
+    assert result["archiveCount"] == 4 and result["deletedCount"] == 0
+    assert result["budgetedBytes"] == usage["budgetedBytes"]
+    for root, cid in ((first, checkpoints[1]), (second, checkpoints[3])):
+        assert service.restore_checkpoint({"checkpointId": cid})["ok"]
+        assert (root / "Assets" / "value.txt").read_text() == "first"
 
 
 def test_identical_trees_outlive_overage_and_interrupted_collection(project, monkeypatch):
@@ -134,7 +197,8 @@ def test_identical_trees_outlive_overage_and_interrupted_collection(project, mon
         assert service.delete_checkpoint_archives([original["id"]])["deletedCount"] == 1
     assert old.exists()
     result = service.prune_checkpoint_archives(max_size_mb=1)
-    assert result["overLimit"] and result["deletedCount"] == 0
+    assert not result["overLimit"] and result["deletedCount"] == 0
+    assert result["budgetedBytes"] == Path(retained[0]["archivePath"]).stat().st_size
     assert not old.exists()
     for checkpoint in retained:
         with SnapshotArchive(checkpoint["archivePath"]) as archive:

@@ -89,11 +89,11 @@ def archive_files(root):
             info = path.stat()
         except OSError:
             continue
-        rows.append(dict(path=path, checkpointId=path.stem, sizeBytes=info.st_size,
+        rows.append(dict(path=path, checkpointId=path.stem, sizeBytes=info.st_size, archiveBytes=info.st_size,
                          modifiedAt=info.st_mtime, objects=(), snapshot=False))
     if not any(root.glob("*/objects")):
         return rows
-    attributed = set()
+    sizes = {}
     cache = {}
     for row in sorted(rows, key=lambda x: x["modifiedAt"], reverse=True):
         path = row["path"]
@@ -109,10 +109,11 @@ def archive_files(root):
                 if digest not in paths:
                     paths[digest] = object_path(path.parent, digest)
                 refs.add(paths[digest])
-            row.update(snapshot=True, objects=refs, full=tree.get("full", True))
-            for obj in refs - attributed:
-                row["sizeBytes"] += obj.stat().st_size
-                attributed.add(obj)
+            row.update(snapshot=True, objects=refs, full=tree.get("full", True), objectSizes=sizes)
+            for obj in refs:
+                if obj not in sizes:
+                    sizes[obj] = obj.stat().st_size
+                    row["sizeBytes"] += sizes[obj]
         except (OSError, ValueError, zipfile.BadZipFile, KeyError, TypeError, IndexError):
             # Never collect from a project whose retained references cannot be enumerated.
             row["unreadable"] = True
@@ -138,12 +139,39 @@ def _release(item, counts, blocked, audit):
     return {"path": str(path), "checkpointId": item["checkpointId"], "sizeBytes": size}
 
 
-def retained_ids(rows):
+def retained_ids(rows, records):
+    """Keep one complete baseline per project, including pre-snapshot project ZIPs."""
     newest = {}
-    for row in sorted(rows, key=lambda r: r["modifiedAt"]):
-        if row.get("full"):
-            newest[row["path"].parent] = row["checkpointId"]
+    for row in sorted(rows, key=lambda r: (r["modifiedAt"], r["checkpointId"]), reverse=True):
+        path, cid = row["path"], row["checkpointId"]
+        if path.parent in newest or row.get("unreadable"):
+            continue
+        record = records.get(cid, {})
+        if normalize_filesystem_path(record.get("archivePath") or "") != normalize_filesystem_path(str(path)):
+            continue
+        if not row["snapshot"]:
+            if (record.get("strategy") != "archive" or record.get("archiveFiles") is not None
+                    or record.get("assetFootprint") or record.get("originalArchiveRefs")
+                    or not zipfile.is_zipfile(path)):
+                continue
+        elif not row.get("full"):
+            continue
+        newest[path.parent] = cid
     return set(newest.values())
+
+
+def retained_bytes(rows, ids):
+    """A newer partial snapshot may have been charged for blobs shared by the baseline."""
+    counted = set()
+    total = 0
+    for row in rows:
+        if row["checkpointId"] in ids:
+            total += row["archiveBytes"]
+            for obj in row["objects"]:
+                if obj not in counted:
+                    counted.add(obj)
+                    total += row["objectSizes"].get(obj, 0)
+    return total
 
 
 def latest_records(service):
@@ -219,28 +247,18 @@ def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None):
     if limit <= 0:
         return {**service.checkpoint_archive_usage(config), "maxSizeMb": limit, "limitEnabled": False,
                 "deletedCount": 0, "deletedBytes": 0, "protectedCount": len(protected)}
-    target = limit * MB
+    baselines = retained_ids(rows, records)
+    protected.update(baselines)
+    baseline_bytes = retained_bytes(rows, baselines)
+    target = limit * MB + baseline_bytes
     deleted = []
     audit = service._ports.append_audit
     if remaining > target:
         counts, blocked = _inventory(rows)
-        rows.sort(key=lambda x: x["modifiedAt"])
-        # An over-budget baseline remains usable. Extra trees referencing
-        # only that same content cannot reclaim a single blob by deletion.
-        baselines = retained_ids(rows)
-        protected.update(baselines)
-        mandatory = {obj for row in rows if row["checkpointId"] in baselines for obj in row["objects"]}
-        baseline_bytes = sum(obj.stat().st_size for obj in mandatory if obj.is_file())
-        effective = max(target, baseline_bytes)
-        for row in rows:
-            cid = row["checkpointId"]
-            if not row["snapshot"] and records.get(cid, {}).get("strategy") == "archive":
-                protected.add(cid)
-            if baseline_bytes >= target and row["snapshot"] and row["objects"] <= mandatory:
-                protected.add(cid)
+        rows.sort(key=lambda x: (x["modifiedAt"], x["checkpointId"]))
         try:
             for row in rows:
-                if remaining <= effective or stopped():
+                if remaining <= target or stopped():
                     break
                 cid, path = row["checkpointId"], row["path"]
                 record = records.get(cid, {})
@@ -264,6 +282,7 @@ def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None):
     result = {"ok": True, "schema": "vrcforge.checkpoint_archive_prune.v1", "directory": str(root),
               "maxSizeMb": limit, "limitEnabled": True, "initialBytes": initial,
               "remainingBytes": remaining, "remainingMb": round(remaining / MB, 2),
+              "baselineBytes": baseline_bytes, "budgetedBytes": remaining - baseline_bytes,
               "overLimit": remaining > target, "overLimitBytes": max(0, remaining - target),
               "archiveCount": len(rows) - len(deleted), "deletedCount": len(deleted),
               "deletedBytes": initial - remaining, "protectedCount": len(protected), "deleted": deleted[:20]}

@@ -44,6 +44,8 @@ export type ExternalAgentConnectorStatus = {
       limitEnabled?: boolean;
       overLimit?: boolean;
       overLimitBytes?: number;
+      baselineBytes?: number;
+      budgetedBytes?: number;
       protectedSizeBytes?: number;
       cleanupLogPath?: string;
       cleanupLogError?: string;
