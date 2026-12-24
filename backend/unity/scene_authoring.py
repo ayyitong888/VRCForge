@@ -50,7 +50,9 @@ def prepare(name, params, _preview):
         args["jobId"] = uuid4().hex
     preview = asset_previews._invoke_authoritative_unity_preview(params, core_name(name), {**args, "preview": True})
     if not isinstance(preview, dict) or preview.get("ok") is not True:
-        raise AgentGatewayError(f"Unity preview failed: {preview}", status_code=409)
+        details = preview.get("structuredContent", preview) if isinstance(preview, dict) else preview
+        reason = details.get("error", details) if isinstance(details, dict) else preview
+        raise AgentGatewayError(f"Unity preview failed: {reason}", status_code=409)
     if preview.get("scenePath") and "scenePath" in SCENE_WRITE_SCHEMAS[name]["properties"]:
         args["scenePath"] = preview["scenePath"]
     if name in NEW_ASSET_PATHS:

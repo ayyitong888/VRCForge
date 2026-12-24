@@ -93,6 +93,7 @@ def test_csharp_editor_invariants_for_in_memory_writes_and_live_reads() -> None:
     )
     assert save_scene_files == [
         "AtomicReferenceRenameTool.cs",
+        "LightmapBakeTool.cs",
         "SaveNewSceneTool.cs",
         "Stage1SceneTools.cs",
     ]

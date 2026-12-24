@@ -738,6 +738,10 @@
       "guid": "2997adf7b35e4ef69d04334c1dafb235"
     },
     {
+      "path": "Assets/VRCForge/Editor/LightmapBakeSettingsTool.cs",
+      "guid": "1eadc4b7c01a4010b8328cc76c56695f"
+    },
+    {
       "path": "Assets/VRCForge/Editor/LightmapBakeTool.cs",
       "guid": "ed730bc3c2814bed94bfc2e46e8b0539"
     },

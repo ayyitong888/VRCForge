@@ -1633,6 +1633,48 @@
       "cleanup": "No changes to restore."
     },
     {
+      "tool": "vrc_get_lightmap_bake_settings",
+      "mode": "read",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}"
+      },
+      "requiredFixtures": [
+        "Saved active scene"
+      ],
+      "successFields": [
+        "ok",
+        "scenePath",
+        "lightmapResolution",
+        "directSampleCount",
+        "indirectSampleCount",
+        "environmentSampleCount",
+        "lightmapMaxSize",
+        "lightmapper",
+        "autoGenerate"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_set_lightmap_bake_settings",
+      "mode": "preview",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "lightmapResolution": 16,
+        "autoGenerate": false,
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Saved active scene"
+      ],
+      "successFields": [
+        "ok",
+        "before.lightmapResolution",
+        "requested.lightmapResolution",
+        "requested.autoGenerate"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
       "tool": "vrc_start_lightmap_bake",
       "mode": "preview",
       "arguments": {

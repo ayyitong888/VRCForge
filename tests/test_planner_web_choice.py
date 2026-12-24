@@ -142,7 +142,8 @@ def test_animator_schema_keeps_override_and_avatar_discovery_semantics():
     text = legacy_prompt.build_llm_plan_prompt(service.projection, "Inspect current Avatar FX", [],
         internal_tool_blocks=["core", "behavior/animator_clips_bindings"], project_context_active=True)
     line = next(line for line in text.splitlines() if line.startswith("- unity_scan_fx_animator "))
-    assert "overrides the avatar FX controller" in line
-    assert "Scene hierarchy path of the avatar root" in line
     schema = json.loads(line.split(" schema=", 1)[1].split(": When to use:", 1)[0])
+    assert "without resolving an Avatar" in schema["properties"]["controllerPath"]["description"]
+    assert "Avatar root path" in schema["properties"]["avatarPath"]["description"]
+    assert "omit it to inspect the Avatar FX controller" in line
     assert "controllerPath" not in schema.get("required", [])

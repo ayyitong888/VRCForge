@@ -103,21 +103,24 @@ def unitypackage_import_space_facts(
     extra_temporary_bytes: int = 0,
 ) -> dict[str, Any]:
     """Stage one expanded archive and its repacked copy while retaining all imported files."""
+    def available_bytes(root: Path) -> int | None:
+        try:
+            return shutil.disk_usage(root).free
+        except OSError:
+            return None
+
     temporary_root = Path(tempfile.gettempdir()).resolve()
     temporary_required = max(archive_tar_bytes, default=0) * 2 + extra_temporary_bytes
     target_required = sum(archive_tar_bytes)
     same_volume = project_root is not None and temporary_root.drive.casefold() == project_root.resolve().drive.casefold()
     shared_required = temporary_required + target_required if same_volume else None
-    temporary_free = target_free = None
-    try:
-        temporary_free = shutil.disk_usage(temporary_root).free
-        if project_root is not None:
-            target_free = temporary_free if same_volume else shutil.disk_usage(project_root).free
-    except OSError:
-        pass
-    ready = temporary_free is not None and temporary_free >= (shared_required or temporary_required)
-    if project_root is not None:
-        ready = ready and target_free is not None and target_free >= target_required
+    temporary_free = available_bytes(temporary_root)
+    target_free = temporary_free if same_volume else None
+    if project_root is not None and not same_volume:
+        target_free = available_bytes(project_root)
+    ready = (temporary_free is None or temporary_free >= (shared_required or temporary_required)) and (
+        target_free is None or target_free >= target_required
+    )
     return {
         "ready": ready, "temporaryRequiredBytes": temporary_required, "temporaryAvailableBytes": temporary_free,
         "targetRequiredBytes": target_required, "targetAvailableBytes": target_free,

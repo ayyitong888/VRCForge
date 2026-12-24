@@ -226,7 +226,9 @@ namespace VRCForge.Editor
                 requested_avatar_path = normalizedAvatarPath,
                 scenes = sceneNames.OrderBy(name => name).ToList(),
                 materials = materials,
-                sceneTextures = includeTextures ? ReadSceneTextures() : new List<MaterialTextureDependency>(),
+                sceneTextures = includeTextures && string.IsNullOrEmpty(normalizedAvatarPath) && selectedMaterialIds == null
+                    ? ReadSceneTextures()
+                    : new List<MaterialTextureDependency>(),
                 summary = new MaterialInventorySummary
                 {
                     avatarCount = avatars.Count,

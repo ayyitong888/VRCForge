@@ -15,7 +15,7 @@ namespace VRCForge.Editor
         internal const string CoreIdentity = "vrcforge.unity-core";
         internal const string HandshakeProtocol = "vrcforge.core-handshake.v1";
         internal const string ProductVersion = "2.0.0";
-        internal const string ToolContractVersion = "208";
+        internal const string ToolContractVersion = "209";
 
         private static readonly List<string> RegistrationIssues = new List<string>();
         private static readonly Lazy<VRCForgeToolDescriptor[]> RegisteredTools =

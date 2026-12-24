@@ -60,6 +60,12 @@ namespace VRCForge.Core.MCP {
 }
 namespace VRCForge.Editor {
  using UnityEngine;
+ public class DriveInfo {
+  public static Func<string,long> ReadFree = root => new System.IO.DriveInfo(root).AvailableFreeSpace;
+  public string Name { get; }
+  public DriveInfo(string root) { Name=root; }
+  public long AvailableFreeSpace => ReadFree(Name);
+ }
  public class SceneObjectCopyException : InvalidOperationException { public SceneObjectCopyException(string message):base(message){} }
  public static class SceneObjectCopyCore {
   // PRODUCTION_VALIDATE_DISK_PATH
@@ -113,15 +119,18 @@ class Runner {
  static object Call(string name,params object[] args)=>T.GetMethod(name,Flags).Invoke(null,args);
  static object Get(object job,string name)=>job.GetType().GetProperty(name).GetValue(job);
  static void ArchiveCloseFailure(string mode) {
+  if(mode=="archive_space_unknown")VRCForge.Editor.DriveInfo.ReadFree=_=>throw new UnauthorizedAccessException("cannot read volume statistics");
+  if(mode=="archive_space_short")VRCForge.Editor.DriveInfo.ReadFree=_=>0;
   var source=System.IO.Path.Combine(UnityEditorProjectRoot(), "fixture.unitypackage");
   using(var file=System.IO.File.Create(source))
   using(var encoded=new System.IO.Compression.GZipStream(file,System.IO.Compression.CompressionMode.Compress))
    encoded.WriteByte(mode=="archive_primary_error"?(byte)1:(byte)0);
   var receipt=((VRCForgeToolResult)VRCForge.Editor.UnityPackageImporterTool.HandleCommand(new JObject {
-   ["unityPackagePath"]=source,["expectedAssetPaths"]=new JArray("Assets/Fixture.asset")
+   ["unityPackagePath"]=source,["expectedAssetPaths"]=new JArray("Assets/Fixture.asset"),["estimatedTarBytes"]=1024
   })).ToStructuredContent();
   var reason=mode=="archive_primary_error"?"UnityPackage asset targets changed since approval: fixture/pathname => Assets/Other.asset.":"fixture failed while closing tar output";
-  Check((string)receipt["code"]=="unitypackage_archive_preparation_failed"&&(string)receipt["why"]==reason, "wrong archive failure: "+receipt);
+  if(mode=="archive_space_short")reason="UnityPackage import needs 2048 temporary bytes and 1024 target bytes; available are 0 and 0.";
+  Check((string)receipt["code"]=="unitypackage_archive_preparation_failed"&&(string)receipt["error"]==reason, "wrong archive failure: "+receipt);
   Check((string)receipt["data"]["rootCause"]["message"]==reason,"structured root cause must retain the primary failure");
   Check((string)receipt["data"]["commitState"]=="not_started"&&!(bool)receipt["data"]["mutationStarted"]&&Active=="","failed preparation must release the job without affecting Unity");
   var staging=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"VRCForge-import-"+(string)receipt["data"]["jobId"]);
@@ -336,7 +345,7 @@ def archive_close_fixture(importer_probe):
     return editor_contents
 
 
-@pytest.mark.parametrize("case", ["archive_primary_error", "archive_close_error"])
+@pytest.mark.parametrize("case", ["archive_primary_error", "archive_close_error", "archive_space_unknown", "archive_space_short"])
 def test_archive_close_failure_preserves_first_error(importer_probe, archive_close_fixture, tmp_path, case):
     dotnet, dll = importer_probe
     environment = {

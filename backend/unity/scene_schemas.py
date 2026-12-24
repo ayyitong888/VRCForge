@@ -28,6 +28,10 @@ SCENE_READ_SCHEMAS = {
         "type": "object", "additionalProperties": False, "required": ["projectPath"],
         "properties": {"projectPath": _PROJECT_PATH_PROPERTY, "scenePath": _ACTIVE_SCENE},
     },
+    "vrcforge_get_lightmap_bake_settings": {
+        "type": "object", "additionalProperties": False, "required": ["projectPath"],
+        "properties": {"projectPath": _PROJECT_PATH_PROPERTY, "scenePath": _ACTIVE_SCENE},
+    },
     "vrcforge_get_lightmap_bake_status": {
         "type": "object", "additionalProperties": False, "required": ["projectPath", "jobId"],
         "properties": {"projectPath": _PROJECT_PATH_PROPERTY, "jobId": _BAKE_JOB},
@@ -136,6 +140,19 @@ SCENE_WRITE_SCHEMAS = {
             "fogMode": {"type": "string", "description": "Linear, Exponential or ExponentialSquared."},
             "fogColor": _RGBA, "fogDensity": {"type": "number"},
             "fogStartDistance": {"type": "number"}, "fogEndDistance": {"type": "number"},
+        },
+    },
+    "vrcforge_set_lightmap_bake_settings": {
+        "type": "object", "additionalProperties": False, "required": ["projectPath"],
+        "properties": {
+            "projectPath": _PROJECT_PATH_PROPERTY, "scenePath": _ACTIVE_SCENE,
+            "lightmapResolution": {"type": "number", "description": "Lightmap texels per world unit."},
+            "directSampleCount": {"type": "integer", "minimum": 1, "description": "Direct lighting samples."},
+            "indirectSampleCount": {"type": "integer", "minimum": 1, "description": "Indirect lighting samples."},
+            "environmentSampleCount": {"type": "integer", "minimum": 1, "description": "Environment lighting samples."},
+            "lightmapMaxSize": {"type": "integer", "minimum": 1, "description": "Maximum lightmap dimension in pixels."},
+            "lightmapper": {"type": "string", "enum": ["CPU", "GPU"], "description": "Progressive lightmapper device."},
+            "autoGenerate": {"type": "boolean", "description": "False disables automatic baking. True bakes on changes in Unity 2022.3 or on scene load when data is missing in Unity 6."},
         },
     },
     "vrcforge_start_lightmap_bake": {

@@ -88,7 +88,8 @@ def test_material_inventory_includes_scene_lightmaps_and_skybox_textures() -> No
         encoding="utf-8"
     )
 
-    assert "sceneTextures = includeTextures ? ReadSceneTextures()" in scanner
+    assert "sceneTextures = includeTextures && string.IsNullOrEmpty(normalizedAvatarPath) && selectedMaterialIds == null" in scanner
+    assert "? ReadSceneTextures()" in scanner
     assert "LightmapSettings.lightmaps" in scanner
     assert "lightmap.lightmapColor" in scanner
     assert "lightmap.lightmapDir" in scanner

@@ -14,7 +14,9 @@ from backend.tools.contracts import AgentWriteHandler
 AUTO_APPROVAL_MANUAL_WRITE_TOKENS = ("delete", "remove", "restore", "reset", "clear", "prune", "uninstall")
 WRITE_PATH_KEY_MARKERS = ("path", "root", "file", "dir", "directory", "folder")
 SCOPED_ALLOW_RULE_FORBIDDEN_TOKENS = ("delete", "remove", "restore", "shell", "package", "uninstall")
-_SCENE_SAVE_TARGETS = frozenset({"vrcforge_scene_save", "vrcforge_save_new_scene", "vrcforge_save_current_scene"})
+_SCENE_SAVE_TARGETS = frozenset({
+    "vrcforge_scene_save", "vrcforge_save_new_scene", "vrcforge_save_current_scene", "vrcforge_start_lightmap_bake",
+})
 _CORE_SCENE_SAVE_TOOLS = frozenset({"vrc_scene_save", "vrc_save_new_scene", "vrc_save_current_scene"})
 
 

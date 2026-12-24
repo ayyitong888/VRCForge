@@ -154,12 +154,13 @@ def test_only_exact_scope_can_supersede_verified_plan_and_ok_alone_is_insufficie
     assert "selectedPrefab" not in claims["generic"]["packagePreflight"]
 
 
-def test_production_package_preview_emits_typed_native_preflight(tmp_path):
+@pytest.mark.parametrize("dependencies", [{}, {"com.vrchat.worlds": "3.10.7"}], ids=["unity", "world"])
+def test_production_package_preview_emits_typed_native_preflight(tmp_path, dependencies):
     from outfit_import_planner import build_outfit_import_plan
     from tests.test_outfit_import_planner import make_project, make_unitypackage
 
     project = tmp_path / "Project"
-    make_project(project)
+    make_project(project, dependencies)
     package = tmp_path / "package.unitypackage"
     make_unitypackage(package)
     prefab = "Assets/Outfits/Dress.prefab"

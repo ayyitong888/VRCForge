@@ -1,4 +1,6 @@
 """Exercise the shared Unity gateway, including the asynchronous lighting checkpoint."""
+import subprocess
+from pathlib import Path
 from threading import RLock
 from types import SimpleNamespace
 
@@ -7,6 +9,7 @@ import pytest
 from backend.approval.recovery import RecoveryReadback
 from backend.approval.write_jobs import WriteJobCheckpoints
 from backend.host import composition as host
+from backend.tools.contracts import AgentGatewayError
 from backend.tools.project_visibility import project_visibility
 from backend.unity import scene_authoring as scene
 from backend.unity.core_inventory import required_tool_names
@@ -18,10 +21,12 @@ def test_scene_tools_are_shared_and_writes_stay_in_execution(monkeypatch, module
               "tools": {"vrcForgeToolNames": sorted(required_tool_names(modules))}}
     catalog = host.AGENT_GATEWAY.external_catalog
     monkeypatch.setattr(catalog, "unity_status", lambda: status)
-    reads = {"vrcforge_get_render_settings", scene.BAKE_STATUS, "vrcforge_optimization_mesh_triangle_audit",
+    reads = {"vrcforge_get_render_settings", "vrcforge_get_lightmap_bake_settings", scene.BAKE_STATUS,
+             "vrcforge_optimization_mesh_triangle_audit",
              "vrcforge_scan_avatar_reference_diagnostics", "vrcforge_scan_fx_animator"}
     writes = {*scene.NEW_ASSET_PATHS, "vrcforge_set_static_editor_flags", "vrcforge_set_render_settings",
-              scene.BAKE_START, scene.BAKE_CANCEL, "vrcforge_ensure_animator_state", "vrcforge_manage_fx_animator"}
+              "vrcforge_set_lightmap_bake_settings", scene.BAKE_START, scene.BAKE_CANCEL,
+              "vrcforge_ensure_animator_state", "vrcforge_manage_fx_animator"}
     for phase in ("planning", "execution"):
         internal = host.create_runtime_planner_catalog().read(phase, project_context_active=True).visible_tools
         public = host.AGENT_GATEWAY.build_external_mcp_tools(phase, ["*"])
@@ -89,3 +94,41 @@ def test_cancel_uses_the_original_bake_without_taking_another_checkpoint():
     policy = gateway.approval_transactions._write_handler_rollback_policy(
         gateway._write_handlers[scene.BAKE_CANCEL])
     assert policy["approvalRequired"] and not policy["preWriteCheckpointRequired"]
+
+
+def test_bake_preview_surfaces_unsaved_scene_before_approval(monkeypatch):
+    message = "Save these scenes before baking lightmaps: Assets/Garden.unity"
+    monkeypatch.setattr(scene.asset_previews, "_invoke_authoritative_unity_preview", lambda *_: {
+        "isError": True, "structuredContent": {"success": False, "error": message},
+    })
+    with pytest.raises(AgentGatewayError) as error:
+        scene.prepare(scene.BAKE_START, {"scenePath": "Assets/Room.unity"}, None)
+    assert str(error.value) == f"Unity preview failed: {message}"
+
+
+def test_lightmap_settings_keep_partial_values_and_use_unity_undo(monkeypatch):
+    name = "vrcforge_set_lightmap_bake_settings"
+    settings = {"autoGenerate": False, "directSampleCount": 16, "lightmapper": "GPU"}
+    preview = {"ok": True, "scenePath": "Assets/Room.unity"}
+    monkeypatch.setattr(scene.asset_previews, "_invoke_authoritative_unity_preview", lambda *_: preview)
+    params, _ = scene.prepare(name, {"projectPath": "Project", **settings}, None)
+    assert scene.plan(name, params) == [("vrc_set_lightmap_bake_settings", {
+        **settings, "scenePath": preview["scenePath"], "preview": False,
+    })]
+    assert host.AGENT_GATEWAY._write_handlers[name].unity_undo_tool == "vrc_set_lightmap_bake_settings"
+
+
+@pytest.mark.parametrize("defines", ["", "UNITY_6000_0_OR_NEWER"], ids=["2022.3", "6000.0"])
+def test_lightmap_settings_and_job_save_only_after_completion(tmp_path, defines):
+    root = Path(__file__).resolve().parents[1]
+    core = root / "Assets/VRCForge/Core/MCP"
+    sources = [core / f"{name}.cs" for name in ("VRCForgeToolResult", "VRCForgeCommandAttribute", "VRCForgeInputAttribute")]
+    sources += [root / "Assets/VRCForge/Editor/LightmapBakeTool.cs", root / "Assets/VRCForge/Editor/LightmapBakeSettingsTool.cs",
+                root / "tests/fixtures/unity/LightmapBakeReplay.cs"]
+    includes = "".join(f'<Compile Include="{path}" />' for path in sources)
+    (tmp_path / "Bake.csproj").write_text(f"""<Project Sdk="Microsoft.NET.Sdk">
+        <PropertyGroup><TargetFramework>net8.0</TargetFramework><OutputType>Exe</OutputType>
+        <DefineConstants>{defines}</DefineConstants></PropertyGroup>
+        <ItemGroup>{includes}<Reference Include="Newtonsoft.Json">
+        <HintPath>$(MSBuildSDKsPath)/../Newtonsoft.Json.dll</HintPath></Reference></ItemGroup></Project>""", encoding="utf8")
+    subprocess.run(["dotnet", "run", "--project", "Bake.csproj"], cwd=tmp_path, check=True, timeout=90)

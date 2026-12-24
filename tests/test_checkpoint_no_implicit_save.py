@@ -258,13 +258,15 @@ def test_production_safe_backup_still_requires_authorization(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("defer_at_dispatch", [False, True])
-def test_full_permission_save_respects_current_task_deferral(tmp_path, defer_at_dispatch):
+@pytest.mark.parametrize("name", ["vrcforge_scene_save", "vrcforge_start_lightmap_bake"])
+def test_full_permission_save_respects_current_task_deferral(tmp_path, defer_at_dispatch, name):
     from tests.test_native_permission_modes import _set_mode
     from tests.test_native_runtime_gateway import call, run, setup_gateway
 
     project = _project(tmp_path)
-    name = "vrcforge_scene_save"
-    args = {"projectPath": str(project), "scenePath": "Assets/Preview.unity", "action": "save"}
+    args = {"projectPath": str(project), "scenePath": "Assets/Preview.unity"}
+    if name == "vrcforge_scene_save":
+        args["action"] = "save"
     gateway, _, _ = setup_gateway(tmp_path, [call("save", name, args)])
     _set_mode(gateway, "roslyn_full_auto")
     saved = []

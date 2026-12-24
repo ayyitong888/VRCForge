@@ -587,19 +587,19 @@ def build_unitypackage_plan(
             f"Import blocked: the expanded UnityPackage archive exceeds the {MAX_UNITYPACKAGE_SCAN_INPUT_BYTES}-byte import limit."
         )
     elif not temp_space_ready:
-        if disk_space["temporaryAvailableBytes"] is None or (project_root and disk_space["targetAvailableBytes"] is None):
-            plan_warnings.append("Import blocked: free disk space could not be read for the temporary or project volume.")
-        elif disk_space["sharedVolumeRequiredBytes"] is not None:
+        if disk_space["sharedVolumeRequiredBytes"] is not None:
             plan_warnings.append(
                 f"Import blocked: staging and importing on the same volume require {disk_space['sharedVolumeRequiredBytes']} "
                 f"bytes of disk space. Only {disk_space['temporaryAvailableBytes']} bytes are available."
             )
         else:
-            plan_warnings.append(
-                f"Import blocked: insufficient disk space. Temporary storage needs {disk_space['temporaryRequiredBytes']} "
-                f"bytes and has {disk_space['temporaryAvailableBytes']}. The project needs "
-                f"{disk_space['targetRequiredBytes']} bytes and has {disk_space['targetAvailableBytes']}."
-            )
+            for volume, label in (("temporary", "Temporary storage"), ("target", "The project")):
+                available = disk_space[f"{volume}AvailableBytes"]
+                required = disk_space[f"{volume}RequiredBytes"]
+                if available is not None and available < required:
+                    plan_warnings.append(
+                        f"Import blocked: insufficient disk space. {label} needs {required} bytes and has {available}."
+                    )
     if selected_prefab_path and selected_prefab_path not in expected_assets:
         plan_warnings.append("The container prefab is not a proven destination of the UnityPackage; find the imported prefab after refresh.")
         selected_prefab_path = ""

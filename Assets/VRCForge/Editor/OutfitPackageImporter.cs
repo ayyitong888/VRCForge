@@ -766,6 +766,16 @@ namespace VRCForge.Editor
                     @"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
         }
 
+        private static long? AvailableFreeSpace(string root)
+        {
+            try { return new DriveInfo(root).AvailableFreeSpace; }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException
+                || ex is ArgumentException || ex is NotSupportedException || ex is System.Security.SecurityException)
+            {
+                return null;
+            }
+        }
+
         private static void PrepareImportArchive(
             string source, string destination, IEnumerable<string> approvedPaths, ImportUnityPackageParameters parameters,
             string projectRoot)
@@ -804,15 +814,15 @@ namespace VRCForge.Editor
                 var temporarySpaceRequired = parameters.estimatedTarBytes > 0
                     ? checked(parameters.estimatedTarBytes * 2)
                     : 0;
-                var tempDrive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(destination)));
-                var targetDrive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(projectRoot)));
+                var tempDrive = Path.GetPathRoot(Path.GetFullPath(destination));
+                var targetDrive = Path.GetPathRoot(Path.GetFullPath(projectRoot));
                 var targetSpaceRequired = parameters.estimatedTarBytes;
-                var temporaryFree = tempDrive.AvailableFreeSpace;
-                var targetFree = targetDrive.AvailableFreeSpace;
-                var sharedVolume = string.Equals(tempDrive.Name, targetDrive.Name, StringComparison.OrdinalIgnoreCase);
+                var sharedVolume = string.Equals(tempDrive, targetDrive, StringComparison.OrdinalIgnoreCase);
+                var temporaryFree = AvailableFreeSpace(tempDrive);
+                var targetFree = sharedVolume ? temporaryFree : AvailableFreeSpace(targetDrive);
                 if ((sharedVolume && temporarySpaceRequired + targetSpaceRequired > temporaryFree)
                     || (!sharedVolume && (temporarySpaceRequired > temporaryFree || targetSpaceRequired > targetFree)))
-                    throw new IOException($"UnityPackage import needs {temporarySpaceRequired} temporary bytes and {targetSpaceRequired} target bytes; available are {temporaryFree} and {targetFree}.");
+                    throw new IOException($"UnityPackage import needs {temporarySpaceRequired} temporary bytes and {targetSpaceRequired} target bytes; available are {temporaryFree?.ToString() ?? "unknown"} and {targetFree?.ToString() ?? "unknown"}.");
                 using (var sourceFile = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var decoded = new FileStream(destination + ".tar", FileMode.CreateNew, FileAccess.ReadWrite,
                     FileShare.None, buffer.Length, FileOptions.DeleteOnClose))

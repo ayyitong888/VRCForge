@@ -158,6 +158,8 @@ for _runtime_name, _owner in {
     "vrcforge_set_static_editor_flags": "avatar_structure/hierarchy_components",
     "vrcforge_get_render_settings": "appearance/materials_shaders",
     "vrcforge_set_render_settings": "appearance/materials_shaders",
+    "vrcforge_get_lightmap_bake_settings": "appearance/materials_shaders",
+    "vrcforge_set_lightmap_bake_settings": "appearance/materials_shaders",
     "vrcforge_start_lightmap_bake": "appearance/materials_shaders",
     "vrcforge_get_lightmap_bake_status": "appearance/materials_shaders",
     "vrcforge_cancel_lightmap_bake": "appearance/materials_shaders",

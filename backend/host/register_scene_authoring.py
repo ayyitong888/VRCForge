@@ -13,6 +13,12 @@ def register_authoring_reads(registry):
         "read/debug", partial(scene.read, "vrcforge_get_render_settings"), write=False,
     )
     registry.register_tool(
+        "vrcforge_get_lightmap_bake_settings",
+        "When to use: read the active scene's lightmap resolution, samples, atlas size, CPU/GPU and automatic baking mode. "
+        "When NOT to use: do not edit settings or start baking. Negative example: use get_lightmap_bake_status to poll a job.",
+        "read/debug", partial(scene.read, "vrcforge_get_lightmap_bake_settings"), write=False,
+    )
+    registry.register_tool(
         scene.BAKE_STATUS,
         "When to use: poll a lightmap bake job by jobId for progress, completion and generated lighting assets. "
         "When NOT to use: do not start or stop baking. Negative example: running or 100% progress alone does not prove completion.",
@@ -35,8 +41,12 @@ def register_authoring_writes(registry, register_write_handler):
         "vrcforge_set_render_settings": (
             "edit the active scene skybox, ambient lighting or fog with Unity Undo without saving the scene",
             "do not change a light component or bake lightmaps", "use get_render_settings for inspection"),
+        "vrcforge_set_lightmap_bake_settings": (
+            "edit lightmap resolution, direct, indirect and environment samples, atlas size, CPU/GPU or automatic baking "
+            "with Unity Undo. An assigned Lighting Settings asset may be shared by multiple scenes",
+            "do not save or start a bake", "use get_lightmap_bake_settings to inspect the current values"),
         scene.BAKE_START: (
-            "start asynchronous lightmap baking, then save lighting references in the loaded scenes. The checkpoint covers the scenes, lighting data and lightmaps. "
+            "start asynchronous lightmap baking with all loaded scenes saved. Only a completed bake saves lighting references. The checkpoint covers the scenes, lighting data and lightmaps. "
             "Poll get_lightmap_bake_status using the returned jobId",
             "do not start another job to check progress", "a started bake is still pending"),
         scene.BAKE_CANCEL: (
@@ -47,7 +57,7 @@ def register_authoring_writes(registry, register_write_handler):
         handler = partial(scene.execute, name)
         if name == scene.BAKE_START:
             handler = AsyncJobWriter(handler, registry.external_catalog.tool_by_name(scene.BAKE_STATUS))
-        undo = name in {"vrcforge_set_static_editor_flags", "vrcforge_set_render_settings"}
+        undo = name in {"vrcforge_set_static_editor_flags", "vrcforge_set_render_settings", "vrcforge_set_lightmap_bake_settings"}
         register_write_handler(
             name, f"When to use: through approval, {purpose}. When NOT to use: {avoid}. Negative example: {example}.",
             "high" if name == scene.BAKE_START else "medium", handler,

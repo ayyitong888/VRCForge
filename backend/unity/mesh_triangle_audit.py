@@ -96,7 +96,8 @@ def _scan_failure(error: Any) -> dict[str, Any]:
 
 
 def classify_mesh_risk(label: str, entry: dict[str, Any]) -> str:
-    text = f"{label} {' '.join(str(v) for v in entry.values() if isinstance(v, (str, int, float)))}".lower()
+    object_name = label.replace("\\", "/").rsplit("/", 1)[-1]
+    text = f"{object_name} {entry.get('meshName') or ''} {entry.get('assetPath') or ''}".lower()
     if any(token in text for token in ("face", "head", "eye", "mouth", "hand")):
         return "face"
     if any(token in text for token in ("body", "skin")):

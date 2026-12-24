@@ -12,7 +12,7 @@ from backend.unity.core_inventory import (
 CORE_IDENTITY = "vrcforge.unity-core"
 HANDSHAKE_PROTOCOL = "vrcforge.core-handshake.v1"
 PRODUCT_VERSION = "2.0.0"
-TOOL_CONTRACT_VERSION = "208"
+TOOL_CONTRACT_VERSION = "209"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
 CORE_UPDATE_REQUIRED_MESSAGE = "这是破坏性升级。请同步更新 Unity 插件，导入与当前 App 配套的 VRCForge.unitypackage。"
 CORE_UPDATE_REQUIRED_CAUSE = "unity_core_upgrade_required"
@@ -35,6 +35,7 @@ EXPECTED_TOOL_COUNT = len(EXPECTED_TOOL_NAMES)
 # and Spine + auxiliary child bone coverage in skinned mesh region inspection.
 # Revision 207 scopes the registered commands to Core, Avatar and World modules.
 # Revision 208 adds shared scene authoring, lighting, mesh counts, and controller editing.
+# Revision 209 adds shared lightmap bake settings.
 # Older revisions remain identifiable for upgrades.
 PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = SCENE_AUTHORING_COMMANDS | WORLD_TOOL_NAMES | BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {"vrc_physics_query", "vrc_set_gameobject_layer", "vrc_scan_avatar_reference_diagnostics", "vrc_move_asset",
@@ -70,6 +71,7 @@ UDON_READ_NAMES = frozenset({"vrc_inspect_udonsharp", "vrc_get_udonsharp_diagnos
 READ_ONLY_TOOL_NAMES = UDON_READ_NAMES | BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {
         "vrc_get_render_settings",
+        "vrc_get_lightmap_bake_settings",
         "vrc_get_lightmap_bake_status",
         "vrc_scan_mesh_triangles",
         "vrc_get_clientsim_state", "vrc_get_world_runtime_state", "vrc_world_build_readiness",

@@ -167,8 +167,8 @@ def native_package_preflight_evidence(messages):
             avatar = compatibility.get("baseAvatarName")
             if (not isinstance(selected_package, str) or not selected_package or type(ready) is not bool
                     or type(count) is not int or count < 0
-                    or (ready and (count or order.get("blockingBeforeImport") is not False
-                                   or compatibility.get("blockingBeforeImport") is not False))
+                    or (ready and (count or order.get("blockingBeforeImport")
+                                   or compatibility.get("blockingBeforeImport")))
                     or (arguments.get("selectedUnityPackage") and arguments["selectedUnityPackage"] != selected_package)
                     or not isinstance(mode, str) or (arguments.get("dependencyMode") and arguments["dependencyMode"] != mode)
                     or (isinstance(avatar, str) and arguments.get("baseAvatarName")

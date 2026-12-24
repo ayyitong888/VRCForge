@@ -51,7 +51,7 @@ namespace VRCForge.Editor
             // A bake updates the scene's LightingData reference. Persist it before the
             // gateway captures the after-state, so the same checkpoint undoes both.
             var saved = new JArray();
-            if ((bool?)active["mutationStarted"] == true)
+            if (status == "completed")
             {
                 try
                 {
@@ -104,14 +104,18 @@ namespace VRCForge.Editor
             try
             {
                 var scene = GetRenderSettingsTool.ActiveScene(args);
-                if (string.IsNullOrEmpty(scene.path))
-                    throw new InvalidOperationException("Save the new scene to an asset path before baking lightmaps.");
                 if (active != null || Lightmapping.isRunning)
                     throw new InvalidOperationException("Unity already has a lightmap bake in progress.");
+                var loaded = Enumerable.Range(0, SceneManager.sceneCount).Select(SceneManager.GetSceneAt)
+                    .Where(s => s.isLoaded).ToArray();
+                var unsaved = loaded.Where(s => s.isDirty || string.IsNullOrEmpty(s.path))
+                    .Select(s => !string.IsNullOrEmpty(s.path) ? s.path : string.IsNullOrEmpty(s.name) ? "Untitled" : s.name)
+                    .ToArray();
+                if (unsaved.Length > 0)
+                    throw new InvalidOperationException("Save these scenes before baking lightmaps: " + string.Join(", ", unsaved));
                 job["scenePath"] = scene.path;
                 job["saveSceneLighting"] = true;
-                job["loadedScenes"] = new JArray(Enumerable.Range(0, SceneManager.sceneCount)
-                    .Select(SceneManager.GetSceneAt).Where(s => s.isLoaded).Select(s => s.path));
+                job["loadedScenes"] = new JArray(loaded.Select(s => s.path));
                 if ((bool?)args["preview"] != false)
                     return VRCForgeToolResult.Completed("Bake lightmaps and save the lighting references in the loaded scenes.", job);
 
@@ -168,7 +172,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(toolId: "vrc_start_lightmap_bake", Access = VRCForgeCommandAccess.RequiresApproval,
         PreviewMode = VRCForgePreviewMode.Explicit,
-        Summary = "When to use: through approval bake lightmaps and save lighting references in the loaded scenes. When NOT to use: do not check progress or start a second bake. Negative example: a successful start is not a completed bake.")]
+        Summary = "When to use: through approval bake lightmaps with all loaded scenes saved. Only a completed bake saves lighting references. When NOT to use: do not check progress or start a second bake. Negative example: a successful start is not a completed bake.")]
     public static class StartLightmapBakeTool
     {
         public const string ToolName = "vrc_start_lightmap_bake";

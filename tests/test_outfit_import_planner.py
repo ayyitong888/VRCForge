@@ -1044,3 +1044,36 @@ def test_unitypackage_import_space_sums_staging_and_target_on_shared_volume(monk
 
     assert result["ready"] is False
     assert result["sharedVolumeRequiredBytes"] == 3000
+
+
+def test_unitypackage_plan_continues_when_free_space_is_unavailable(tmp_path, monkeypatch):
+    project = tmp_path / "Project"
+    make_project(project)
+    package = tmp_path / "package.unitypackage"
+    make_unitypackage(package)
+
+    def unavailable(_path):
+        raise PermissionError("cannot read volume statistics")
+
+    monkeypatch.setattr(package_inventory.shutil, "disk_usage", unavailable)
+    plan = build_outfit_import_plan(package, project_path=project, dependency_mode="selected_only")["plan"]
+    assert plan["readyToApply"]
+    assert plan["source"]["diskSpace"]["temporaryAvailableBytes"] is None
+    assert plan["source"]["diskSpace"]["targetAvailableBytes"] is None
+
+
+@pytest.mark.parametrize("unreadable", ["D:", "C:"])
+def test_unitypackage_import_still_checks_the_other_volume(monkeypatch, unreadable):
+    from types import SimpleNamespace
+
+    def available(path):
+        if path.drive == unreadable:
+            raise OSError("cannot read volume statistics")
+        return SimpleNamespace(free=1)
+
+    monkeypatch.setattr(package_inventory.tempfile, "gettempdir", lambda: r"D:\Temp")
+    monkeypatch.setattr(package_inventory.shutil, "disk_usage", available)
+    result = package_inventory.unitypackage_import_space_facts(Path(r"C:\Project"), [1000])
+    assert result["ready"] is False
+    assert result["temporaryAvailableBytes"] == (None if unreadable == "D:" else 1)
+    assert result["targetAvailableBytes"] == (None if unreadable == "C:" else 1)

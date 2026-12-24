@@ -107,7 +107,7 @@ OPTIMIZATION_TOOL_DEFINITIONS: list[dict[str, str]] = [
         "externalName": "optimization.texture-vram-audit",
         "gatewayName": "vrcforge_optimization_texture_vram_audit",
         "category": "read/debug",
-        "description": "Audit texture and VRAM signals from scanner output without changing import settings.",
+        "description": "When to use: audit texture VRAM by source for a scene object or the whole scene. Only a whole-scene scan includes lightmaps and skybox textures. When NOT to use: do not change import settings. Negative example: resizing a texture.",
     },
     {
         "externalName": "optimization.lac.profile-plan",
@@ -915,7 +915,10 @@ def build_optimization_tool_result(
     elif external_name == "optimization.dependency.doctor":
         result = dependency_doctor
     elif external_name == "optimization.texture-vram-audit":
-        result = build_texture_vram_audit(validation, offset=params.get("offset", 0), limit=params.get("limit", 200))
+        result = build_texture_vram_audit(
+            validation, avatar_path=params.get("avatarPath") or params.get("avatar_path"),
+            offset=params.get("offset", 0), limit=params.get("limit", 200),
+        )
     elif external_name == "optimization.lac.profile-plan":
         result = build_lac_profile_plan(profile, dependency_doctor, build_texture_vram_audit(validation))
     elif external_name == "optimization.material-slot-audit":
@@ -1033,36 +1036,47 @@ def build_baseline_scan(params: dict[str, Any], validation: dict[str, Any]) -> d
     }
 
 
-def build_texture_vram_audit(validation: dict[str, Any], *, offset: int = 0, limit: int = 200) -> dict[str, Any]:
+def build_texture_vram_audit(
+    validation: dict[str, Any], *, avatar_path: str | None = None, offset: int = 0, limit: int = 200,
+) -> dict[str, Any]:
     materials = _source_payload(_validation_sources(validation), "materials")
-    textures = []
-    seen: set[str] = set()
+    scoped = str(avatar_path or validation.get("avatarPath") or materials.get("avatarPath") or "").strip()
+    by_name: dict[str, dict[str, Any]] = {}
     for entry in _walk_dicts(materials):
-        name = _first_text(entry, ("assetPath", "path")) or _first_text(
+        # Inventory and material names identify containers, not their texture dependencies.
+        if "sceneTextures" in entry or "textures" in entry:
+            continue
+        source = entry.get("sourceKind") or "material"
+        if scoped and source in ("lightmap", "skybox"):
+            continue
+        name = _direct_text(entry, ("assetPath", "path")) or _direct_text(
             entry,
             ("textureName", "texture", "name"),
         )
         if not name or "texture" not in " ".join(str(key).lower() for key in entry.keys()) and not _looks_like_texture_name(name):
             continue
         key = name.lower()
-        if key in seen:
+        if key in by_name:
+            row = by_name[key]
+            if source != row["sourceKind"]:
+                sources = row.setdefault("sourceKinds", [row["sourceKind"]])
+                if source not in sources:
+                    sources.append(source)
             continue
-        seen.add(key)
-        width = _first_numeric(entry, ("width", "textureWidth"))
-        height = _first_numeric(entry, ("height", "textureHeight"))
-        bytes_value = _first_numeric(entry, ("bytes", "sizeBytes", "vramBytes", "memoryBytes"))
-        textures.append(
-            {
-                "name": _safe_asset_label(name),
-                "role": classify_texture_role(name),
-                "width": width,
-                "height": height,
-                "bytes": bytes_value,
-                "large": _is_large_texture(width, height, bytes_value),
-                "duplicateKey": _texture_duplicate_key(name),
-            }
-        )
-    textures.sort(key=lambda item: (
+        width = _direct_numeric(entry, ("width", "textureWidth"))
+        height = _direct_numeric(entry, ("height", "textureHeight"))
+        bytes_value = _direct_numeric(entry, ("bytes", "sizeBytes", "vramBytes", "memoryBytes"))
+        by_name[key] = {
+            "name": _safe_asset_label(name),
+            "sourceKind": source,
+            "role": classify_texture_role(name),
+            "width": width,
+            "height": height,
+            "bytes": bytes_value,
+            "large": _is_large_texture(width, height, bytes_value),
+            "duplicateKey": _texture_duplicate_key(name),
+        }
+    textures = sorted(by_name.values(), key=lambda item: (
         item.get("bytes") is None,
         -int(item["bytes"]) if item.get("bytes") is not None else 0,
         item["name"].casefold(),
