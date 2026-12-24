@@ -177,6 +177,17 @@ def test_installed_skill_instructions_and_one_support_file_load_independently(
             },
         )
 
+        registry = composition.AGENT_GATEWAY.skills
+        original_loader = registry._load_runtime_skill_support_files
+        selected_files: list[list[str]] = []
+
+        def recording_loader(skill: dict[str, object]) -> list[dict[str, str]]:
+            if skill.get("name") == "avatar-head-transplant":
+                selected_files.append(list(skill["supportFiles"]))
+            return original_loader(skill)
+
+        monkeypatch.setattr(type(registry), "_load_runtime_skill_support_files", lambda self, skill: recording_loader(skill))
+
         instructions = external_result(
             "vrcforge_read_installed_skill", {"name": "avatar-head-transplant"}
         )
@@ -192,16 +203,6 @@ def test_installed_skill_instructions_and_one_support_file_load_independently(
         assert "storagePath" not in result
         assert str(tmp_path) not in str(result)
 
-        registry = composition.AGENT_GATEWAY.skills
-        original_loader = registry._load_runtime_skill_support_files
-        selected_files: list[list[str]] = []
-
-        def recording_loader(skill: dict[str, object]) -> list[dict[str, str]]:
-            if skill.get("name") == "avatar-head-transplant":
-                selected_files.append(list(skill["supportFiles"]))
-            return original_loader(skill)
-
-        monkeypatch.setattr(type(registry), "_load_runtime_skill_support_files", lambda self, skill: recording_loader(skill))
         document = external_result(
             "vrcforge_read_installed_skill",
             {"name": "avatar-head-transplant", "file": "workflows/head.json"},
