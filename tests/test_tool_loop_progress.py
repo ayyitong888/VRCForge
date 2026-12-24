@@ -298,7 +298,7 @@ def test_gateway_connectivity_compares_business_facts_without_discarding_elapsed
             sent_statuses.append(status)
             return httpx.Response(status)
 
-        monkeypatch.setattr(diagnostics.httpx, "Client", lambda **kwargs: client(
+        monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(
             transport=httpx.MockTransport(respond), **kwargs,
         ))
         project = tmp_path / root
