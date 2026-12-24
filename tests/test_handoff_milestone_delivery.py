@@ -21,11 +21,22 @@ def test_only_current_host_milestone_replaces_the_matching_handoff_row():
     original = deepcopy(history)
 
     sent = project_provider_history(metadata, history, todo_items=todos)
-    assert sent == [slot, {**handoff, "content": MODEL_HANDOFF_PREFIX + pinned_section([removed]) + note}, user]
+    projected_slot = native_runtime_observation(
+        NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"activeTodo": [{"confirmedReceiptRefs": ["read-manager"]}]}, separators=(",", ":"))
+    )
+    projected_handoff = {
+        "role": "system",
+        "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+            {"source": "runtime", "priorAssistantText": handoff["content"]},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+    }
+    assert sent == [projected_slot, projected_handoff, user]
     assert history == original
 
     cleared = native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"activeTodo": []}))
-    assert project_provider_history(metadata, [*history, cleared], todo_items=[]) == [*original, cleared]
-    assert project_provider_history(metadata, [handoff, user], todo_items=todos) == [handoff, user]
+    assert project_provider_history(metadata, [*history, cleared], todo_items=[]) == [projected_slot, projected_handoff, user, cleared]
+    assert project_provider_history(metadata, [handoff, user], todo_items=todos) == [projected_handoff, user]
     newer = [{"milestones": [{**current, "observedAt": "2026-12-11T12:00:00+00:00", "receiptId": "fresh-read"}]}]
-    assert project_provider_history(metadata, history, todo_items=newer) == original
+    assert project_provider_history(metadata, history, todo_items=newer) == [projected_slot, projected_handoff, user]
