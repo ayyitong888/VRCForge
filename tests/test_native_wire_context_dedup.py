@@ -218,11 +218,12 @@ def test_runtime_context_turn_emits_only_changed_fields_and_clears_once() -> Non
         global_instructions="",
         project_instructions="",
     )
+    from backend.tasks.todo_gates import project_lean_active_todo
     slots1 = _context_payloads(req1["messages"], "runtimeContextTurn")
     assert len(slots1) == 1
     assert "keep sleeve toggle" in slots1[0]["runtimeContextTurn"]
     assert "activatedToolDefinitions" in slots1[0]
-    assert slots1[0]["activeTodo"] == observe1["activeTodo"]
+    assert slots1[0]["activeTodo"] == project_lean_active_todo(observe1["activeTodo"])
     assert slots1[0]["projectRecoveries"] == observe1["projectRecoveries"]
     assert slots1[0]["investigationContext"] == observe1["investigationContext"]
 
@@ -298,7 +299,7 @@ def test_runtime_context_turn_emits_only_changed_fields_and_clears_once() -> Non
     merged = _merged_slot_context(req5["messages"], "runtimeContextTurn")
     assert merged["runtimeContextTurn"] == slots1[0]["runtimeContextTurn"]
     assert "projectRecoveries" not in merged
-    assert merged["activeTodo"] == observe1["activeTodo"]
+    assert merged["activeTodo"] == project_lean_active_todo(observe1["activeTodo"])
     assert merged["activatedToolDefinitions"] == slots1[0]["activatedToolDefinitions"]
     assert merged["investigationContext"] == observe2["investigationContext"]
 
@@ -347,15 +348,16 @@ def test_compaction_reconstructs_merged_turn_context_after_deltas() -> None:
     with planner.turn_scope.bind({}):
         compacted_req, _ = planner.native_compaction.compact(req2, turn, force=True)
     assert turn.compaction["applied"] is True
+    from backend.tasks.todo_gates import project_lean_active_todo
     compacted_slots = _context_payloads(compacted_req["messages"], "runtimeContextTurn")
     assert len(compacted_slots) >= 1
     assert [d["name"] for d in compacted_slots[0]["activatedToolDefinitions"]] == ["core_write"]
-    assert compacted_slots[0]["activeTodo"] == observe2["activeTodo"]
+    assert compacted_slots[0]["activeTodo"] == project_lean_active_todo(observe2["activeTodo"])
     assert compacted_slots[0]["investigationContext"] == observe2["investigationContext"]
     assert compacted_slots[0]["webResearch"] == slots2[0]["webResearch"]
     merged = _merged_slot_context(compacted_req["messages"], "runtimeContextTurn")
     assert [d["name"] for d in merged["activatedToolDefinitions"]] == ["core_write"]
-    assert merged["activeTodo"] == observe2["activeTodo"]
+    assert merged["activeTodo"] == project_lean_active_todo(observe2["activeTodo"])
     assert merged["investigationContext"] == observe2["investigationContext"]
 
 
