@@ -22,14 +22,16 @@ def test_native_dialog_tools_are_exposed_without_a_core_binding():
         assert tools[write_name].input_schema["properties"][name] == field
     external = {tool["name"]: tool for tool in gateway.build_external_mcp_tools("execution", tool_blocks=["project"])}
     assert read_name in external and write_name in external
-    assert external[write_name]["inputSchema"]["required"] == schema["required"]
+    assert external[write_name]["inputSchema"]["required"] == [
+        field for field in schema["required"] if field != "projectPath"
+    ]
     for name, field in schema["properties"].items():
         external_field = external[write_name]["inputSchema"]["properties"][name]
         if name == "projectPath":
             assert external_field["type"] == field["type"] == "string"
             assert external_field["minLength"] == 1
-            assert "absolute project root on each external call" in external_field["description"]
-            assert "App project selection is unnecessary" in external_field["description"]
+            assert "Supply the absolute project root when multiple Unity projects are connected." in external_field["description"]
+            assert "With one connected project, this field may be omitted." in external_field["description"]
         else:
             assert external_field == field
     assert external[write_name]["_meta"]["inputEnvelopeExtension"]["requiredAtRuntime"] is False
