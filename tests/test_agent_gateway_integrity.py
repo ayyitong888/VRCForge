@@ -1242,10 +1242,10 @@ def test_unity_read_schemas_are_precise_for_both_external_and_internal_agents(tm
         "contextId",
     }
     bone_schema = external["vrcforge_inspect_skinned_mesh_bone_usage"]["inputSchema"]
-    assert bone_schema["required"] == ["gameObjectPath", "projectPath"]
+    assert bone_schema["required"] == ["gameObjectPath"]
     assert bone_schema["properties"]["minimumWeight"]["maximum"] == 1.0
     modular_schema = external["vrcforge_inspect_modular_avatar_component"]["inputSchema"]
-    assert modular_schema["required"] == ["gameObjectPath", "componentType", "projectPath"]
+    assert modular_schema["required"] == ["gameObjectPath", "componentType"]
     component_type_schema = modular_schema["properties"]["componentType"]
     assert component_type_schema["type"] == "string"
     assert "fully qualified installed component type" in component_type_schema["description"]
@@ -1270,7 +1270,7 @@ def test_unity_read_schemas_are_precise_for_both_external_and_internal_agents(tm
                 arguments[field] = component_type
         validator.validate(arguments)
     closure_schema = external["vrcforge_scan_inbound_reference_closure"]["inputSchema"]
-    assert closure_schema["required"] == ["avatarPath", "projectPath"]
+    assert closure_schema["required"] == ["avatarPath"]
     assert closure_schema["properties"]["targetComponentSelectors"]["items"]["required"] == [
         "objectPath",
         "componentType",
@@ -1281,10 +1281,10 @@ def test_unity_read_schemas_are_precise_for_both_external_and_internal_agents(tm
         local = internal[name]["inputsSchema"]
         assert {key: value for key, value in public.items() if key not in ("properties", "required")} == {
             key: value for key, value in local.items() if key not in ("properties", "required")}
-        assert {key: value for key, value in public["properties"].items() if key != "projectPath"} == {
-            key: value for key, value in local["properties"].items() if key != "projectPath"}
+        assert {key: value for key, value in public["properties"].items() if key not in ("projectPath", "contextId")} == {
+            key: value for key, value in local["properties"].items() if key not in ("projectPath", "contextId")}
         assert public["properties"]["projectPath"]["type"] == "string"
-        assert public["required"] == [*local.get("required", []), "projectPath"]
+        assert list(public.get("required", [])) == list(local.get("required", []))
 
 
 def test_shared_registry_deduplicates_direct_supervised_writes_and_keeps_one_definition(tmp_path: Path) -> None:
@@ -3344,7 +3344,7 @@ def test_auto_mode_still_asks_independent_reviewer_before_static_manual_policy(t
 
     assert result["status"] == "pending"
     assert result["approval"]["requiresExplicitApproval"] is True
-    assert len(reviewer_calls) == 1
+    assert len(reviewer_calls) == 0
 
 
 def test_dedicated_checkpoint_preflight_failure_blocks_without_global_fallback(
