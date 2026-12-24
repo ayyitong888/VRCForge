@@ -27,13 +27,12 @@ from tests.test_unity_mcp_core_client import (
     _write_descriptor,
 )
 from unity_mcp_core_client import (
-    EXPECTED_TOOL_NAMES,
     PRODUCT_VERSION,
     TRANSPORT_SCHEMA,
     clear_cached_session_token,
     close_cached_core_connections,
 )
-from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT
+from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES
 
 
 def _rpc(method: str, params: dict[str, Any] | None = None, req_id: int = 1) -> dict[str, Any]:

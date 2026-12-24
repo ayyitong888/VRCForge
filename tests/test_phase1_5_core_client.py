@@ -23,8 +23,8 @@ from tests.test_unity_mcp_core_client import (
     core_files,  # noqa: F401
 )
 from tests.test_unity_status_service import make_service
+from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES
 from unity_mcp_core_client import (
-    EXPECTED_TOOL_NAMES,
     PRODUCT_VERSION,
     SCAN_SCOPE_TOOL_NAMES,
     TRANSPORT_SCHEMA,
@@ -157,6 +157,8 @@ def test_product_release_difference_keeps_core_tool_and_status_ready(core_files)
                 "toolContractVersion": descriptor["toolContractVersion"],
                 "coreIdentity": descriptor["coreIdentity"],
                 "instanceId": descriptor["instanceId"], "projectId": descriptor["projectId"],
+                "projectPath": descriptor["projectPath"],
+                "enabledModules": ["core"], "toolNames": sorted(EXPECTED_TOOL_NAMES | {"vrc_alpha", "vrc_beta"}),
             }
         assert method == "tools/call" and params["name"] == "vrc_get_property"
         return _successful_tool_result()

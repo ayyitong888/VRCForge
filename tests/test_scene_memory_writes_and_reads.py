@@ -192,7 +192,8 @@ def test_execution_target_and_checkpoints_support_dirty_and_untitled_scenes(
         },
     )
     assert canvas_cp["ok"] is True, canvas_cp
-    assert canvas_cp["checkpointStrategy"] == "unity_undo"
+    assert canvas_cp["checkpointStrategy"] == "scene_precision"
+    assert canvas_cp["sceneGuid"] == "untitled:7" and canvas_cp["scenePath"] == ""
 
     workflow_cp = prepare_scene_workflow_checkpoint(
         tmp_path,
@@ -239,7 +240,10 @@ def test_execution_target_and_checkpoints_support_dirty_and_untitled_scenes(
         prepare=lambda _root: {"ok": True, "checkpointId": "cp-untitled-prop"},
     )
     assert prop_cp["ok"] is True, prop_cp
-    assert prop_cp["checkpointStrategy"] == "unity_undo"
+    assert prop_cp["checkpointStrategy"] == "scene_precision"
+    assert prop_cp["sceneGuid"] == "untitled:7" and prop_cp["scenePath"] == ""
+    assert prop_cp["componentGlobalObjectId"] == "gid-comp-1"
+    assert prop_cp["propertyPath"] == "enabled"
 
     blend_cp = prepare_blendshape_checkpoint(
         tmp_path,

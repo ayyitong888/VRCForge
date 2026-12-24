@@ -12582,6 +12582,8 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(existing.read_text(encoding="utf-8"), "after")
 
     def test_archive_checkpoint_rejects_mutable_archive_path_outside_store(self) -> None:
+        from tests.test_checkpoint_write_completion import _write
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             project = root / "UnityProject"
@@ -12593,10 +12595,12 @@ class DashboardServerTests(unittest.TestCase):
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3", encoding="utf-8")
 
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            checkpoint = gateway.approval_transactions._create_pre_write_checkpoint(  # noqa: SLF001 - regression covers checkpoint metadata handling.
-                {"id": "approval-test", "targetTool": "vrcforge_test_archive_write"},
-                {"projectRoot": str(project)},
-            )
+            def write(path):
+                path.write_bytes(b"written")
+                return {"ok": True, "committed": True, "persistedReadback": True, "readback": {"saved": True}}
+
+            receipt, checkpoint = _write(project, gateway, write)
+            self.assertEqual(receipt["status"], "done")
             self.assertIsNotNone(checkpoint)
             self.assertTrue(checkpoint["ok"])
 
@@ -12616,6 +12620,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertFalse(preview["ok"])
             self.assertEqual(preview["reasonCode"], "checkpoint_archive_metadata_invalid")
             self.assertFalse(restored["ok"])
+            self.assertEqual((project / "Assets/target.asset").read_bytes(), b"written")
             self.assertEqual((project / "Assets" / "existing.txt").read_text(encoding="utf-8"), "before")
 
     def test_local_state_checkpoint_rejects_mutable_archive_path_outside_store(self) -> None:
@@ -12892,6 +12897,7 @@ class DashboardServerTests(unittest.TestCase):
             checks = {item["id"]: item for item in audit["checks"]}
             self.assertEqual(checks["local_skill_package_store"]["status"], "covered")
             self.assertEqual(checks["local_projected_user_skills"]["status"], "covered")
+            gateway.checkpoint_recovery.stop_archive_maintenance()
 
     def test_failed_write_after_checkpoint_returns_checkpoint_for_rollback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

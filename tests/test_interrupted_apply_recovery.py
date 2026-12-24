@@ -40,6 +40,29 @@ def create_unity_project(root: Path) -> Path:
     return project
 
 
+def _write_for_restore(project, gateway, *, fail=True):
+    from tests.test_checkpoint_write_completion import _write
+
+    target = project / "Assets/target.asset"
+    target.write_bytes(b"original")
+
+    def write(path):
+        path.write_bytes(b"written")
+        if fail:
+            raise RuntimeError("Connection lost after writing")
+        return {"ok": True, "committed": True, "persistedReadback": True, "readback": {"saved": True}}
+
+    receipt, checkpoint = _write(project, gateway, write)
+    assert receipt["status"] == ("unknown" if fail else "done"), receipt
+    recoveries = gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["recoveries"]
+    if fail:
+        recovery, = recoveries
+        assert recovery["checkpointId"] == checkpoint["id"]
+        return checkpoint, recovery
+    assert not recoveries
+    return checkpoint, None
+
+
 class InterruptedApplyRecoveryTests(unittest.TestCase):
     def test_failed_write_creates_blocking_recovery_and_restore_clears_it(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -230,11 +253,8 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             gateway.checkpoint_recovery.checkpoint_restore_handler = (
                 lambda _path, _context: {"ok": False, "error": "Unity reload is still blocked."}
             )
-            approval = {"id": "approval-recovery-limit", "targetTool": "vrcforge_test_write", "riskLevel": "high"}
-            arguments = {"projectRoot": str(project)}
-            checkpoint = gateway.approval_transactions._create_pre_write_checkpoint(approval, arguments)
+            checkpoint, recovery = _write_for_restore(project, gateway)
             self.assertTrue(checkpoint["ok"])
-            recovery = gateway.approval_transactions._start_apply_recovery(approval, arguments, checkpoint)
 
             for expected_count in (1, 2, 3):
                 result = gateway.checkpoint_recovery.restore_checkpoint(
@@ -288,15 +308,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             audit_path = root / "audit"
             gateway = AgentGateway(config_path, audit_path)
             gateway.approval_transactions.checkpoint_prepare_handler = lambda _path: {"ok": True}
-            checkpoint = gateway.approval_transactions._create_pre_write_checkpoint(
-                {"id": "approval-restart-limit", "targetTool": "vrcforge_test_write", "riskLevel": "high"},
-                {"projectRoot": str(project)},
-            )
-            recovery = gateway.approval_transactions._start_apply_recovery(
-                {"id": "approval-restart-limit", "targetTool": "vrcforge_test_write", "riskLevel": "high"},
-                {"projectRoot": str(project)},
-                checkpoint,
-            )
+            checkpoint, recovery = _write_for_restore(project, gateway)
 
             for expected_count in (1, 2, 3):
                 gateway = AgentGateway(config_path, audit_path)
@@ -354,10 +366,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             gateway.checkpoint_recovery.checkpoint_restore_handler = (
                 lambda _path, _context: {"ok": False, "error": "Unity reload is still blocked."}
             )
-            approval = {"id": "approval-marker-bound", "targetTool": "vrcforge_test_write", "riskLevel": "high"}
-            arguments = {"projectRoot": str(project)}
-            checkpoint = gateway.approval_transactions._create_pre_write_checkpoint(approval, arguments)
-            recovery = gateway.approval_transactions._start_apply_recovery(approval, arguments, checkpoint)
+            checkpoint, recovery = _write_for_restore(project, gateway)
 
             result = gateway.checkpoint_recovery.restore_checkpoint(
                 {
@@ -377,10 +386,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             root = Path(tmp)
             project = create_unity_project(root)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            checkpoint = gateway.approval_transactions._create_pre_write_checkpoint(
-                {"id": "approval-unbound-marker", "targetTool": "vrcforge_test_write", "riskLevel": "high"},
-                {"projectRoot": str(project)},
-            )
+            checkpoint, _ = _write_for_restore(project, gateway, fail=False)
             result = gateway.checkpoint_recovery.restore_checkpoint(
                 {
                     "checkpointId": checkpoint["id"],
@@ -403,10 +409,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             gateway.checkpoint_recovery.checkpoint_restore_handler = (
                 lambda _path, _context: {"ok": True}
             )
-            approval = {"id": "approval-backup-failure", "targetTool": "vrcforge_test_write", "riskLevel": "high"}
-            arguments = {"projectRoot": str(project)}
-            checkpoint = gateway.approval_transactions._create_pre_write_checkpoint(approval, arguments)
-            gateway.approval_transactions._start_apply_recovery(approval, arguments, checkpoint)
+            checkpoint, _ = _write_for_restore(project, gateway)
             with patch.object(
                 type(gateway.checkpoint_recovery),
                 "_create_archive_checkpoint",
@@ -423,6 +426,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             self.assertEqual(result["errorCode"], "recovery_safety_backup_failed")
             self.assertEqual(result["status"], "restore_safety_backup_failed")
             self.assertFalse((project / "Assets" / "generated-before-fail.txt").exists())
+            self.assertEqual((project / "Assets/target.asset").read_bytes(), b"written")
 
     def test_nonrecoverable_unity_prepare_failure_blocks_before_archive_or_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
