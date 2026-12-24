@@ -92,14 +92,12 @@ def test_internal_session_switch_persists_then_reenables_default(monkeypatch) ->
             {"planner": "llm", "summary": "Write one value.", "writeNeeded": True,
              "writeTool": "vrcforge_set_gameobject_active", "writeParams": {
                  "projectPath": str(project), "gameObjectPath": "SampleAvatar_Default", "active": True,
-                 "executionTarget": fixture._fixture_execution_target(project),
              }, "continueLoop": False, "nextStep": "call_tool"},
             {"planner": "llm", "summary": "Checkpoints are on.", "reply": "Checkpoints are on.",
              "nextStep": "done", "checkpointChoice": {"mode": "require", "quote": require_quote}},
             {"planner": "llm", "summary": "Write one value.", "writeNeeded": True,
              "writeTool": "vrcforge_set_gameobject_active", "writeParams": {
                  "projectPath": str(project), "gameObjectPath": "SampleAvatar_Default", "active": True,
-                 "executionTarget": fixture._fixture_execution_target(project),
              }, "continueLoop": False, "nextStep": "call_tool"},
         ])
         observed_policies = []
