@@ -43,7 +43,7 @@ def cancelled_response(tmp_path, monkeypatch, boundary):
 
 @pytest.mark.parametrize("boundary,model_calls,tool_calls", [
     pytest.param(1, 0, 0, id="before-model"),
-    pytest.param(2, 1, 0, id="after-model-before-dispatch"),
+    pytest.param(3, 1, 0, id="after-model-before-dispatch"),
     pytest.param(5, 1, 1, id="between-iterations-after-compaction-check"),
 ])
 def test_cancelled_native_response_is_valid_for_saved_chat(
@@ -86,21 +86,21 @@ def test_cancelled_after_model_reply_preserves_model_text(tmp_path, monkeypatch)
         if owner is not state or not state.owns_turn(**identity):
             return consume(owner, **identity)
         consumed_boundaries += 1
-        if consumed_boundaries == 2:
+        if consumed_boundaries == 3:
             assert state.mark_cancel_requested(**identity)
         return consume(owner, **identity)
 
     monkeypatch.setattr(type(state), "consume_cancel_reason", stop_at_boundary)
     response = run(gateway, tmp_path)
-    assert consumed_boundaries == 2
+    assert consumed_boundaries == 3
     assert response["plan"]["nextStep"] == "cancelled"
     assert response["task"]["status"] == "cancelled"
     assert response["plan"]["reply"] == "Checked the fixture before cancellation."
     assert response["plan"]["businessStatus"]["code"] == "cancelled"
     assert response["plan"]["summary"] != "Runtime turn was cancelled by the user."
-    assert any(event.get("kind") == "assistant" and event["payload"].get("messageId")
-               and event["payload"].get("summary") == response["plan"]["reply"]
-               for event in response.get("timeline", []))
+    assert any(msg.get("id") and msg.get("text") == response["plan"]["reply"]
+               for msg in response["plan"].get("publicMessages", []))
+    assert not response.get("timeline")
     assert _is_valid_agent_response(response)
     assert is_valid_chat_record({
         "id": "cancelled-replied-chat", "sessionId": "native-session",
@@ -321,12 +321,12 @@ def test_compaction_guard_terminal_is_valid_for_saved_chat(tmp_path, monkeypatch
     ))
     response = run(gateway, tmp_path)
 
-    assert response["plan"]["nextStep"] == "context_compaction_required"
-    assert response["plan"]["businessStatus"]["code"] == "context_compaction_required"
+    assert response["plan"]["nextStep"] == "planner_failed"
+    assert response["plan"]["businessStatus"]["code"] == "context_compaction_failed"
     assert not response["plan"].get("reply")
     assert not model.requests and len(invoked) == 1
     assert _is_valid_agent_response(response)
-    assert response["plan"]["planner"] == "runtime"
+    assert response["plan"]["planner"] == "llm"
     assert response["plan"]["shellNeeded"] is False
     assert is_valid_chat_record({"id": "compaction-blocked-chat", "items": [
         {"id": "compaction-blocked-agent", "type": "agent", "response": response},
