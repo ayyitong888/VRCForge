@@ -488,16 +488,24 @@ class ScopedCatalog:
     def read_for_result_hint(self):
         scope = self.snapshots
         if isinstance(scope, DispatchCatalogs):
+            # After dispatch, the permission-checked tool snapshot already has the
+            # reader alias. A fresh non-queued scope still primes the next plan.
+            tools = scope.get(self._key(scope.layer, scope.project_context_active, True))
+            if tools is not None:
+                return tools
             return self.read(scope.layer, project_context_active=scope.project_context_active, tools_only=scope.queued)
         return self.read("planning", tools_only=True)
 
     def allows(self, name: str) -> bool:
         return self.allowed is None or name in self.allowed
 
+    def _key(self, exposure_layer: str, project_context_active: bool, tools_only: bool):
+        return (self.profile, self.allowed, exposure_layer, project_context_active, tools_only)
+
     def read(self, exposure_layer: str, *, project_context_active: bool = True, tools_only: bool = False):
         if self.snapshots is None:
             return self._read(exposure_layer, project_context_active, tools_only)
-        key = (self.profile, self.allowed, exposure_layer, project_context_active, tools_only)
+        key = self._key(exposure_layer, project_context_active, tools_only)
         if key not in self.snapshots:
             full = self.snapshots.get((*key[:-1], False)) if tools_only else None
             self.snapshots[key] = (replace(full, skills=()) if full is not None else

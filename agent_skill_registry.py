@@ -124,7 +124,7 @@ class AgentSkillRegistryService:
         self._ports = ports
         self._tree_changes = SkillTreeChanges()
         self._registry_cache: dict[
-            tuple[str, str | None],
+            tuple[str, str | None, bool],
             tuple[Any, dict[str, Any], tuple[tuple[str, bool], ...], tuple[tuple[str, bool], ...]],
         ] = {}
 
@@ -183,8 +183,6 @@ class AgentSkillRegistryService:
     def _registry_cache_key(
         self,
         config: AgentGatewayConfig,
-        exposure_layer: str,
-        support_for: str | None,
         inputs: _SkillRegistryInputs,
     ) -> tuple[Any, ...]:
         from bundled_skill_delivery import bundled_docs_source_dir, bundled_source_dir
@@ -199,8 +197,6 @@ class AgentSkillRegistryService:
             *(self._tree_stat_sig(path) for path in roots[1:]),
         ))
         return (
-            exposure_layer,
-            support_for,
             current_os_key(),
             roots,
             signature,
@@ -208,7 +204,6 @@ class AgentSkillRegistryService:
             tuple(inputs.write_handlers[name] for name in sorted(inputs.write_handlers)),
             tuple((name, bool(self._ports.tool_visible(name, config))) for name in sorted(inputs.tools)),
             tuple((name, bool(self._ports.write_handler_visible(name, config))) for name in sorted(inputs.write_handlers)),
-            bool(self._ports.computer_use_model_invocable(config)),
         )
 
     @staticmethod
@@ -1281,21 +1276,24 @@ class AgentSkillRegistryService:
         *, support_for: str | None = None,
     ) -> dict[str, Any]:
         exposure_layer = normalize_exposure_layer(exposure_layer)
-        slot = (exposure_layer, support_for)
         with included_cost("registryTotal"), self.write_lock, included_cost("registryHeld"):
-            resolved_config = config or self._ports.ensure_config()
-            inputs = self._registry_inputs()
+            with included_cost("registryInputs"):
+                resolved_config = config or self._ports.ensure_config()
+                inputs = self._registry_inputs()
+            # Desktop authority is local to a turn. Keep each view across background reads.
+            slot = (exposure_layer, support_for, bool(self._ports.computer_use_model_invocable(resolved_config)))
             with included_cost("registrySignature"):
-                cache_key = self._registry_cache_key(resolved_config, exposure_layer, support_for, inputs)
+                cache_key = self._registry_cache_key(resolved_config, inputs)
             cached = self._registry_cache.get(slot)
-            if cached is not None and cached[0] == cache_key and self._env_bin_matches(cached[2], cached[3]):
+            if cached is None or cached[0] != cache_key or not self._env_bin_matches(cached[2], cached[3]):
+                with included_cost("registryBuild"):
+                    result = self._build_skill_registry(
+                        resolved_config, exposure_layer, support_for=support_for, _inputs=inputs,
+                    )
+                    cached = (cache_key, result, *self._env_bin_snapshot(result["skills"]))
+                    self._registry_cache[slot] = cached
+            with included_cost("registryCopy"):
                 return deepcopy(cached[1])
-            result = self._build_skill_registry(
-                resolved_config, exposure_layer, support_for=support_for, _inputs=inputs,
-            )
-            env_snap, bin_snap = self._env_bin_snapshot(result["skills"])
-            self._registry_cache[slot] = (cache_key, result, env_snap, bin_snap)
-            return deepcopy(result)
 
     def _build_skill_registry(
         self,
@@ -1310,6 +1308,8 @@ class AgentSkillRegistryService:
         builtin_skills = self._builtin_skill_definitions(config, inputs)
         application_skills = self._load_application_skills()
         user_skills = self._load_user_skills(capture)
+        from bundled_skill_delivery import LegacyProjectionCheck
+        legacy = LegacyProjectionCheck(self.user_skills_dir.parent / "skill-packages", application_skills)
         official_ids = {normalize_skill_id(str(item.get("name") or "")) for item in [*builtin_skills, *application_skills]}
         conflicts: dict[str, list[str]] = {}
         source_conflicts: list[dict[str, Any]] = []
@@ -1319,9 +1319,7 @@ class AgentSkillRegistryService:
             if user_id not in official_ids:
                 visible_user_skills.append(user_skill)
                 continue
-            from bundled_skill_delivery import is_exact_legacy_projection
-            package_store = self.user_skills_dir.parent / "skill-packages"
-            if any(item.get("name") == user_id and is_exact_legacy_projection(user_skill, package_store) for item in application_skills):
+            if legacy.matches(user_skill):
                 continue
             conflicts.setdefault(user_id, []).append(str(user_skill.get("storagePath") or ""))
             source_conflicts.append({

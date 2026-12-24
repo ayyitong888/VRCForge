@@ -1308,11 +1308,12 @@ class SkillPackageService:
                 versions[key] = row["version"]
         return versions
 
-    def list_installed(self) -> list[dict[str, Any]]:
+    def list_installed(self, *, package_ids: set[str] | None = None) -> list[dict[str, Any]]:
         registry = self.load_registry()
         return [
             self._decorate_installed_entry(dict(registry["skills"][key]), registry)
             for key in sorted(registry["skills"])
+            if package_ids is None or key in package_ids
         ]
 
     def verified_installed_entrypoint_bytes(

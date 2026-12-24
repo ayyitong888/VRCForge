@@ -201,6 +201,26 @@ def test_real_gateway_issues_current_turn_ref_and_reader_recovers_tail_parameter
         fixture.tearDown()
 
 
+def test_result_hint_reuses_dispatch_tools_without_loading_skills():
+    from dataclasses import replace
+    from backend.agent.planner import RuntimePlannerService
+    from backend.host import composition
+
+    source = replace(composition.create_runtime_planner_catalog(), read_skills=lambda *_: pytest.fail("hint loaded skills"))
+    planner = RuntimePlannerService(catalog=source, desktop=composition.AGENT_GATEWAY.desktop)
+    step = {"resultRead": {"nextRequest": {"tool": TOOL_NAME, "arguments": {"offset": 12}}}}
+    planner.begin_catalog_dispatch("execution", False, queued=False)
+    planner.catalog_view.read("execution", project_context_active=False, tools_only=True)
+    with patch.object(type(source), "read_tools", side_effect=AssertionError("reread tools")):
+        projected = observations.planner_result_read_step(planner.projection, step)
+    assert projected["resultRead"]["nextRequest"] == {"tool": "read_tool_result", "arguments": {"offset": 12}}
+    assert step["resultRead"]["nextRequest"]["tool"] == TOOL_NAME
+    with patch.object(type(source), "read_tools", wraps=source.read_tools) as read:
+        planner.begin_catalog_dispatch("planning", True, queued=True)
+        assert observations.planner_result_read_step(planner.projection, step) == projected
+        read.assert_called_once_with("planning", project_context_active=True)
+
+
 def test_reader_is_fresh_core_read_in_both_contexts_and_layers():
     from backend.host import composition
     for project in (False, True):

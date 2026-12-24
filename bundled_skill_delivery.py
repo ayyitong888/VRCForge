@@ -11,11 +11,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
+from backend.diagnostics.dispatch_timing import included_cost
 from backend.skills.catalog import PROJECTED_SKILL_STATE_NAME
-
 from backend.skills.package_projection import (
     PROJECTION_DIGEST_DOMAIN, PROJECTION_MAX_ENTRIES, PROJECTION_MAX_FILE_BYTES,
     PROJECTION_MAX_TOTAL_BYTES, SkillPackageProjectionService,
@@ -172,34 +173,37 @@ def validate_application_skill_source(skill: dict[str, Any]) -> Path:
     raise SkillPackageError("Application Skill identity or source path is invalid.")
 
 
-def is_exact_legacy_projection(skill: dict[str, Any], package_store: Path | None = None) -> bool:
-    """Recognize an untouched former app projection by its existing owner + tree digest."""
-    try:
-        source = next(item for item in application_skills() if item["packageId"] == skill.get("packageId"))
-        target = Path(str(skill.get("storagePath") or "")).parent
-        if target.name != Path(source["storagePath"]).parent.name:
+class LegacyProjectionCheck:
+    """Share verified package identities only within one Skill registry build."""
+
+    def __init__(self, package_store: Path, sources: list[dict[str, Any]]):
+        self.package_store = package_store
+        self.sources = {item["packageId"]: item for item in sources}
+
+    @cached_property
+    def installed(self) -> dict[str, dict[str, Any]]:
+        with included_cost("registryPackages"):
+            service = SkillPackageService(self.package_store, vrcforge_version=_runtime_version())
+            return {item["id"]: item for item in service.list_installed(package_ids=set(self.sources))}
+
+    def matches(self, skill: dict[str, Any]) -> bool:
+        try:
+            source = self.sources[skill["packageId"]]
+            target = Path(str(skill.get("storagePath") or "")).parent
+            if skill["name"] != source["name"] or target.name != Path(source["storagePath"]).parent.name:
+                return False
+            state_path = target / PROJECTED_SKILL_STATE_NAME
+            if _path_contains_symlink_like(state_path, target) or state_path.stat(follow_symlinks=False).st_size > 4096:
+                return False
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            if state.get("packageId") != source["packageId"]:
+                return False
+            if state.get("projectionDigest") != _projection_digest(target):
+                return False
+            installed = self.installed.get(source["packageId"])
+            return installed is None or bool(installed.get("official") and installed.get("verified"))
+        except (OSError, ValueError, KeyError, TypeError, SkillPackageError):
             return False
-        state_path = target / PROJECTED_SKILL_STATE_NAME
-        if _path_contains_symlink_like(state_path, target) or state_path.stat(follow_symlinks=False).st_size > 4096:
-            return False
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-        if state.get("packageId") != source["packageId"]:
-            return False
-        if state.get("projectionDigest") != _projection_digest(target):
-            return False
-        # Reuse the package service's existing official identity. The projection
-        # owner/digest above detects user edits; loading always uses the fixed
-        # application source, so no second per-file package verification is needed.
-        if package_store is not None:
-            service = SkillPackageService(package_store, vrcforge_version=_runtime_version())
-            installed = service.load_registry()["skills"]
-            if source["packageId"] in installed:
-                decorated = {item["id"]: item for item in service.list_installed()}.get(source["packageId"], {})
-                if not decorated.get("official") or not decorated.get("verified"):
-                    return False
-        return True
-    except (OSError, ValueError, KeyError, TypeError, StopIteration, SkillPackageError):
-        return False
 
 
 def _projection_digest(root: Path) -> str:

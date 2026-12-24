@@ -763,6 +763,27 @@ def test_cross_request_cache_reuses_unchanged_registry_and_invalidates_on_change
     assert cached_row["validation"]["status"] == "ok"
 
 
+def test_desktop_and_background_reads_keep_independent_validated_snapshots(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    tool = SkillToolDescriptor("interactive", "Desktop", "read/debug", False, False, True)
+    service, _ = _service(tmp_path, tools=(tool,))
+    service._ports = replace(service._ports, computer_use_model_invocable=lambda config: desktop)
+    builds = []
+    build = AgentSkillRegistryService._build_skill_registry
+
+    def record_build(self, *args, **kwargs):
+        builds.append(desktop)
+        return build(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentSkillRegistryService, "_build_skill_registry", record_build)
+    for desktop in (True, False, True, False):
+        skills = service.build_skill_registry()["skills"]
+        row = next(item for item in skills if item["name"] == tool.name)
+        assert row["disableModelInvocation"] is not desktop
+    assert builds == [True, False]
+
+
 def test_gateway_build_health_uses_cached_skill_registry_and_no_config_bypass(tmp_path, monkeypatch) -> None:
     gateway = _gateway(tmp_path)
     seen_configs: list[object] = []

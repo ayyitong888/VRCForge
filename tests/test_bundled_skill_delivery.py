@@ -144,6 +144,32 @@ def test_app_upgrade_uses_new_source_and_preserves_owned_old_projection(app_prof
     )
 
 
+def test_legacy_copies_share_one_package_read_per_registry_build(app_profile, monkeypatch):
+    app, gateway, _ = app_profile
+    projection = app.SKILL_PACKAGES.projection
+    monkeypatch.setattr(projection, "_ports", replace(projection._ports, validate_projection_name=lambda _name: None))
+    for source, manifest in delivery.application_skill_manifests():
+        projection.project_installed(source, manifest, enabled=True)
+
+    scans = []
+    verified = []
+
+    def load(service):
+        scans.append(service)
+        return {"skills": {key: {"id": key} for key in (delivery.PACKAGE_ID, delivery.DOCS_PACKAGE_ID, "other")}}
+
+    def decorate(service, entry, registry):
+        verified.append(entry["id"])
+        return {**entry, "official": True, "verified": entry["id"] == delivery.PACKAGE_ID}
+
+    monkeypatch.setattr(SkillPackageService, "load_registry", load)
+    monkeypatch.setattr(SkillPackageService, "_decorate_installed_entry", decorate)
+    registry = gateway.skills.build_skill_registry()
+    assert [conflict["name"] for conflict in registry["sourceConflicts"]] == [delivery.DOCS_SKILL_NAME]
+    assert len(scans) == 1
+    assert sorted(verified) == sorted([delivery.PACKAGE_ID, delivery.DOCS_PACKAGE_ID])
+
+
 def test_signed_trusted_installed_projection_is_verified_before_exemption(app_profile, tmp_path):
     app, gateway, root = app_profile
     source = delivery.bundled_source_dir()
@@ -161,20 +187,16 @@ def test_signed_trusted_installed_projection_is_verified_before_exemption(app_pr
     app.SKILL_PACKAGES.projection._ports = ports
 
     projected = gateway.skills.user_skills_dir / delivery.SKILL_NAME / "SKILL.md"
-    skill = {
-        **next(item for item in delivery.application_skills(version) if item["packageId"] == delivery.PACKAGE_ID),
-        "storagePath": str(projected),
-    }
     verified, _ = service.verified_installed_entrypoint_bytes(delivery.PACKAGE_ID, "manifest.json")
     assert verified["signature_status"] == "signed"
     assert verified["governance"]["signer_trust_status"] == "trusted"
     # A community-trusted signer is not an application publisher.
-    assert not delivery.is_exact_legacy_projection(skill, root / "skill-packages")
+    assert gateway.skills.build_skill_registry()["sourceConflictCount"] == 1
     service.designate_official_signer(key_pair.fingerprint, reason="focused regression fixture")
-    assert delivery.is_exact_legacy_projection(skill, root / "skill-packages")
+    assert gateway.skills.build_skill_registry()["sourceConflictCount"] == 0
 
     projected.write_bytes(projected.read_bytes() + b"\nuser edit\n")
-    assert not delivery.is_exact_legacy_projection(skill, root / "skill-packages")
+    assert gateway.skills.build_skill_registry()["sourceConflictCount"] == 1
 
 
 def test_forged_registry_row_cannot_authorize_legacy_projection(app_profile):
@@ -193,12 +215,7 @@ def test_forged_registry_row_cannot_authorize_legacy_projection(app_profile):
     }
     service.registry_path.parent.mkdir(parents=True, exist_ok=True)
     service.registry_path.write_text(json.dumps(registry), encoding="utf-8")
-    projected = gateway.skills.user_skills_dir / delivery.SKILL_NAME / "SKILL.md"
-    skill = {
-        **next(item for item in delivery.application_skills(read_vrcforge_version()) if item["packageId"] == delivery.PACKAGE_ID),
-        "storagePath": str(projected),
-    }
-    assert not delivery.is_exact_legacy_projection(skill, root / "skill-packages")
+    assert [row["name"] for row in gateway.skills.build_skill_registry()["sourceConflicts"]] == [delivery.SKILL_NAME]
 
 
 def test_modified_old_official_projection_is_preserved_and_reports_rename(app_profile):

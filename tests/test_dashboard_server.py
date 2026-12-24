@@ -2112,6 +2112,21 @@ class DashboardServerTests(unittest.TestCase):
         finally:
             workspace_selection.PROJECT_SNAPSHOT_SELECTION = original_service
 
+    def test_desktop_health_reports_gateway_without_loading_skill_catalog(self) -> None:
+        workspace = composition.WORKSPACE
+        with (
+            patch.object(workspace, "agent_health", side_effect=AssertionError("full gateway scan")),
+            patch.object(type(workspace.approvals), "list_approvals", return_value=[{"status": "pending"}, {"status": "applied"}]),
+        ):
+            full = workspace.build_health_components(None, selected_project_path="", unity_status_override={"connected": False})
+            bootstrap = workspace.build_bootstrap_app_health()["components"]
+
+        for components in (full, bootstrap):
+            gateway = components["agentGateway"]
+            self.assertNotEqual(gateway["status"], "error")
+            self.assertEqual(gateway["detail"]["pendingApprovalCount"], 1)
+            self.assertEqual(gateway["detail"]["mcpUrl"], f"{workspace.public_base_url}/mcp")
+
     def test_full_health_reads_project_cache_without_scheduling_refresh(self) -> None:
         original_service = workspace_selection.PROJECT_SNAPSHOT_SELECTION
         service = isolated_project_snapshot_service()

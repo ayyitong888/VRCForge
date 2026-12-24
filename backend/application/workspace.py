@@ -283,7 +283,7 @@ class WorkspaceSnapshots:
         approvals = [display_approval(row) for row in approval_snapshot["approvals"]]
         agent_manifest = None if defer_agent_catalog else self.safe_agent_manifest()
         agent_health = (
-            self.safe_startup_agent_health(
+            self.safe_agent_status(
                 approvals,
                 approvals_ok=bool(approval_snapshot["state"].get("ok")),
                 approvals_error=str(approval_snapshot["state"].get("error") or ""),
@@ -481,7 +481,7 @@ class WorkspaceSnapshots:
     ) -> dict[str, Any]:
         if api_config is None:
             api_config = self.providers.serialize_app_api_config()
-        agent_health = agent_health if agent_health is not None else self.safe_agent_health()
+        agent_health = agent_health if agent_health is not None else self.safe_agent_status()
         unity_status = readiness.CURRENT_UNITY_STATUS
         if unity_status and normalize_path_string(str(unity_status.get("projectPath") or "")).casefold() != normalize_path_string(workspace_selection.DASHBOARD_STATE.selected_project_path).casefold():
             unity_status = None
@@ -606,29 +606,34 @@ class WorkspaceSnapshots:
                 "error": str(exc),
             }
 
-    def safe_startup_agent_health(
+    def _agent_status(self, approvals: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Desktop status needs gateway configuration and the inbox, not a Skill catalog."""
+        config = self.external_config.ensure_config()
+        if approvals is None:
+            approvals = self.approvals.list_approvals(include_expired=False)
+        return {
+            "ok": True,
+            "runtimeAlive": True,
+            "enabled": config.enabled,
+            "requiresToken": config.require_token,
+            "mcpUrl": f"{self.public_base_url}/mcp",
+            "restUrl": f"{self.public_base_url}/api/agent",
+            "pendingApprovalCount": sum(1 for item in approvals if item.get("status") == "pending"),
+            "allowRoslynAdvanced": roslyn_available(config),
+        }
+
+    def safe_agent_status(
         self,
-        approvals: list[dict[str, Any]],
+        approvals: list[dict[str, Any]] | None = None,
         *,
         approvals_ok: bool = True,
         approvals_error: str = "",
     ) -> dict[str, Any]:
-        """Build the status-light subset without scanning tools or Skill storage."""
-
         try:
-            config = self.external_config.ensure_config()
-            pending_count = sum(1 for item in approvals if item.get("status") == "pending")
-            return {
-                "ok": approvals_ok,
-                "runtimeAlive": True,
-                "enabled": config.enabled,
-                "requiresToken": config.require_token,
-                "mcpUrl": f"{self.public_base_url}/mcp",
-                "restUrl": f"{self.public_base_url}/api/agent",
-                "pendingApprovalCount": pending_count if approvals_ok else None,
-                "allowRoslynAdvanced": roslyn_available(config),
-                **({"error": approvals_error or "Approval state could not be loaded."} if not approvals_ok else {}),
-            }
+            status = self._agent_status(approvals)
+            if not approvals_ok:
+                status.update(ok=False, pendingApprovalCount=None, error=approvals_error or "Approval state could not be loaded.")
+            return status
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
@@ -792,7 +797,7 @@ class WorkspaceSnapshots:
             else f"{api_config.get('providerLabel') or api_config.get('provider') or 'Provider'} API key is not configured.",
             {"provider": api_config.get("provider"), "model": api_config.get("model")},
         )
-        agent_health = self.agent_health()
+        agent_health = self._agent_status()
         components["agentGateway"] = health_component(
             "ok" if agent_health["enabled"] else "warning",
             "Agent Gateway is enabled." if agent_health["enabled"] else "Agent Gateway is disabled until enabled in the Launcher.",
