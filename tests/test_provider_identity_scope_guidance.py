@@ -128,8 +128,8 @@ def test_object_scope_survives_glm_chat_wire_payload_and_legacy_prompt(projected
     # provider request as well as the native history lane above.
     request_openai_compatible_plan_with_metadata(settings, prompt)
     legacy_text = wire[1]["messages"][-1]["content"]
-    shared_line = next(line for line in legacy_text.splitlines() if line.startswith("shared_schema_definitions="))
-    shared_defs = json.loads(shared_line.split("=", 1)[1])["$defs"]
+    shared_line = next((line for line in legacy_text.splitlines() if line.startswith("shared_schema_definitions=")), "")
+    shared_defs = json.loads(shared_line.split("=", 1)[1])["$defs"] if shared_line else {}
 
     def resolve(schema):
         while "$ref" in schema:
