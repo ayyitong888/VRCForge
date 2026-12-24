@@ -207,7 +207,8 @@ def test_shell_correction_needs_a_link_and_a_confirmed_result(linked, required, 
     assert first["outcome"]["status"] == "failed" and first["outcome"]["exitCode"] == 1
     assert (first["status"] == "superseded") is corrected
     assert (result.get("correctedActionId") == "first") is corrected
-    assert bool(loop.pending_obligations()) is not corrected
+    assert bool(loop.pending_obligations()) is (required and not corrected)
+    assert loop.action_blocks_completion("first") is not corrected
 
 
 def test_unconfirmed_result_names_its_source_without_leaking_the_command():
