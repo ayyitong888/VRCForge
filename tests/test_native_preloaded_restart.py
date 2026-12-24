@@ -105,7 +105,7 @@ def test_early_load_scan_and_fresh_process_resume_keep_complete_definitions(tmp_
         binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     saved = gateway.runtime_sessions.native_conversation("native-session", binding=binding)
     script = (
-        "import json,sys; from pathlib import Path; "
+        "import json,sys; from pathlib import Path; sys.path.insert(0, 'tests'); "
         "from tests.test_native_preloaded_restart import resumed_request; "
         "print(json.dumps(resumed_request(Path(sys.argv[1]))))"
     )
@@ -123,6 +123,9 @@ def test_early_load_scan_and_fresh_process_resume_keep_complete_definitions(tmp_
     assert "residentToolDefinitions" not in resumed_state
     original_wire_messages = model.requests[-1]["messages"][:-1]
     assert resumed["messages"][:len(original_wire_messages)] == original_wire_messages
-    assert len(resumed["messages"]) == len(saved["messages"]) + 2
+    assert len(resumed["messages"]) == len(saved["messages"]) + 3
     next_message = resumed["messages"][len(saved["messages"])]
     assert next_message == {"role": "user", "content": "Continue"}
+    feedback_message = resumed["messages"][len(saved["messages"]) + 1]
+    assert feedback_message["role"] == "system"
+    assert '"latestFeedback":{"clientTurnId":"after-restart"}' in feedback_message["content"]
