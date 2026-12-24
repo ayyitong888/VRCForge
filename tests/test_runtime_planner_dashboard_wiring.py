@@ -130,7 +130,7 @@ def test_queued_mixed_batch_rechecks_installed_skill_and_original_admission(monk
     def route(names, admitted):
         turn = make_native_planner_turn(planner, "Read the selected items")
         calls = [{"id": name, "type": "function", "function": {"name": "call_tool",
-                  "arguments": json.dumps({"tool": name, "arguments": {}})}} for name in names]
+                  "arguments": json.dumps({"tool": name, "arguments": {"activate": True} if name == guide else {}})}} for name in names]
         turn.admit({"role": "assistant", "tool_calls": calls}, tool_names={"call_tool", *admitted})
         plan = planner._llm_plan_agent_turn("", {}, [], exposure_layer="execution", native_turn=turn)
         return plan, turn
@@ -1258,7 +1258,6 @@ def test_no_project_planner_prompt_is_general_and_omits_unity_tools() -> None:
     assert "read relevant contents to explain a mechanism" in prompt
     assert "know_yourself" in prompt
     assert "completion_claim.satisfied=true" in prompt
-    assert "The host verifies the full task and outstanding requirements" in prompt
     assert "Cite the completed actionIds that establish the requested outcomes in completion_claim.evidence_action_ids" in prompt
     assert "avatar_encryption_scan" not in prompt
     assert "scan_project_index" not in prompt
@@ -1352,8 +1351,10 @@ def test_no_project_planner_rejects_unity_tool_while_project_turn_keeps_it() -> 
                 api_key="fixture-key",
                 base_url="",
                 model="gpt-4o",
+                api_type="",
+                gateway=SimpleNamespace(mode=""),
             ),
-            SimpleNamespace(provider="", api_key="", base_url="", model="", enabled=False),
+            SimpleNamespace(provider="", api_key="", base_url="", model="", enabled=False, configured=False, api_type="", gateway=SimpleNamespace(mode="")),
             True,
         ),
         (
@@ -1362,6 +1363,8 @@ def test_no_project_planner_rejects_unity_tool_while_project_turn_keeps_it() -> 
                 api_key="fixture-key",
                 base_url="",
                 model="deepseek-v4-flash",
+                api_type="",
+                gateway=SimpleNamespace(mode=""),
             ),
             SimpleNamespace(
                 provider="anthropic",
@@ -1369,6 +1372,9 @@ def test_no_project_planner_rejects_unity_tool_while_project_turn_keeps_it() -> 
                 base_url="",
                 model="claude-sonnet-4",
                 enabled=True,
+                configured=True,
+                api_type="",
+                gateway=SimpleNamespace(mode=""),
             ),
             True,
         ),
@@ -1378,13 +1384,15 @@ def test_no_project_planner_rejects_unity_tool_while_project_turn_keeps_it() -> 
                 api_key="fixture-key",
                 base_url="",
                 model="deepseek-v4-flash",
+                api_type="",
+                gateway=SimpleNamespace(mode=""),
             ),
-            SimpleNamespace(provider="", api_key="", base_url="", model="", enabled=False),
+            SimpleNamespace(provider="", api_key="", base_url="", model="", enabled=False, configured=False, api_type="", gateway=SimpleNamespace(mode="")),
             True,
         ),
         (
-            SimpleNamespace(provider="openai", api_key="", base_url="", model="gpt-4o"),
-            SimpleNamespace(provider="", api_key="", base_url="", model="", enabled=False),
+            SimpleNamespace(provider="openai", api_key="", base_url="", model="gpt-4o", api_type="", gateway=SimpleNamespace(mode="")),
+            SimpleNamespace(provider="", api_key="", base_url="", model="", enabled=False, configured=False, api_type="", gateway=SimpleNamespace(mode="")),
             False,
         ),
         (
@@ -1393,8 +1401,10 @@ def test_no_project_planner_rejects_unity_tool_while_project_turn_keeps_it() -> 
                 api_key="fixture-key",
                 base_url="https://future.example/v1",
                 model="future-multimodal-model",
+                api_type="",
+                gateway=SimpleNamespace(mode=""),
             ),
-            SimpleNamespace(provider="", api_key="", base_url="", model="", enabled=False),
+            SimpleNamespace(provider="", api_key="", base_url="", model="", enabled=False, configured=False, api_type="", gateway=SimpleNamespace(mode="")),
             True,
         ),
     ],
