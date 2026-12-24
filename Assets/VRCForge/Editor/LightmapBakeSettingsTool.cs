@@ -170,6 +170,7 @@ namespace VRCForge.Editor
                     foreach (var p in changes.Properties())
                         if (!JToken.DeepEquals(after[p.Name], p.Value))
                             throw new InvalidOperationException($"Unity returned {after[p.Name]} for {p.Name}, requested {p.Value}.");
+                    if (editSettings) EditorUtility.SetDirty(settings);
                     if (editScene || !EditorUtility.IsPersistent(settings)) EditorSceneManager.MarkSceneDirty(scene);
                     result["after"] = after;
                     result["changed"] = true;

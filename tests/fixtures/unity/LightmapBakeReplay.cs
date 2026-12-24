@@ -55,7 +55,11 @@ namespace UnityEditor
     class InitializeOnLoadMethodAttribute : Attribute { }
     static class EditorApplication { public static Action update; }
     static class AssetDatabase { public static string GetAssetPath(LightingSettings settings) => ""; }
-    static class EditorUtility { public static bool IsPersistent(LightingSettings settings) => false; }
+    static class EditorUtility
+    {
+        public static bool IsPersistent(LightingSettings settings) => false;
+        public static void SetDirty(LightingSettings settings) { }
+    }
     static class LightmapEditorSettings { static UnityEngine.Object GetLightmapSettings() => new(); }
     static class Undo
     {
