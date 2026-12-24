@@ -40,16 +40,16 @@ def test_actual_overlong_query_searches_leading_whole_keywords_and_marks_truncat
     assert result["matches"][0]["toolNames"] == ["unity_scan_materials"]
 
 
-def test_ranked_search_reports_truncation_without_requesting_a_nonexistent_page():
+def test_ranked_search_offers_more_candidates_without_an_unread_page():
     tools = tuple(
         PlannerTool(f"inspect_material_{i}", "Inspect material properties.", "read",
                     runtime_name=f"vrcforge_inspect_material_{i}", block=f"material/catalogue_{i}", write=False)
-        for i in range(6)
+        for i in range(12)
     )
     result = search_tool_leaves("inspect material", tools, {})
     assert result["ok"] is True
     assert result["status"] == "truncated"
-    assert len(result["matches"]) == 5
+    assert len(result["matches"]) == 8
     tool = "vrcforge_load_internal_tool_block"
     outcome = normalize_agent_tool_result(result, write=False, tool_name=tool)
     loop = AgentTaskLoop("Report the available tools")
@@ -57,7 +57,8 @@ def test_ranked_search_reports_truncation_without_requesting_a_nonexistent_page(
                        raw_result=result, outcome=outcome)
     assert loop.unfinished_pagination_info() is None
     assert outcome["truncated"] is True
-    assert "fallbackCall" in outcome["next"]["instruction"]
+    assert "nextCall" in outcome["next"]["instruction"]
+    assert "Continue reading" not in outcome["next"]["instruction"]
 
 
 def test_native_admission_accepts_overlong_query_before_search_normalization():

@@ -24,7 +24,7 @@ def test_sdk_builder_alert_reader_is_one_shared_lazy_diagnostics_tool() -> None:
     assert internal_tool_block_for_name(TOOL_NAME, "unity") == "diagnostics_build/build_runtime"
 
     schema = UNITY_READ_TOOL_INPUT_SCHEMAS[TOOL_NAME]
-    assert schema["required"] == ["projectPath", "avatarPath"]
+    assert schema["required"] == ["projectPath"]
     assert schema["additionalProperties"] is False
 
 

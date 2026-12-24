@@ -245,7 +245,6 @@ def test_gesture_manager_enter_play_mode_finalizer_returns_only_connection_ident
         "moduleConnected": True,
         "moduleType": "BlackStartX.GestureManager.Editor.Modules.Vrc3Module",
         "persistent": False,
-        "sceneDirty": False,
         "mutationStarted": True,
         "committed": True,
         "commitState": "complete",
@@ -254,7 +253,7 @@ def test_gesture_manager_enter_play_mode_finalizer_returns_only_connection_ident
                       "operationStatus": "success", "readbackVerified": True,
                       "transitionScheduled": False, "verificationRequired": False,
                       "identityVerification": {"verified": False, "status": "not_bound"},
-                      "readback": {key: value for key, value in expected.items() if key not in {"persistent", "sceneDirty", "mutationStarted", "committed", "commitState"}}}
+                      "readback": {key: value for key, value in expected.items() if key not in {"persistent", "mutationStarted", "committed", "commitState"}}}
     assert "menuTree" not in result
     assert "runtimeParameters" not in result
     assert "task_continuation" not in result

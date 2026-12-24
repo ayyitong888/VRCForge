@@ -24,6 +24,7 @@ from component_feature_write import (
     TOOL_NAME as COMPONENT_FEATURE_TOOL_NAME,
     build_wrapper_arguments as build_component_feature_wrapper,
 )
+from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES
 from constraint_source_write import (
     TOOL_NAME as CONSTRAINT_TOOL_NAME,
     build_wrapper_arguments as build_constraint_wrapper,
@@ -452,9 +453,7 @@ def test_component_feature_plan_and_approval_use_one_authoritative_mapping(
 
 
 def test_new_write_protocols_are_required_allowlisted_and_registered() -> None:
-    assert write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST.issubset(
-        write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
-    )
+    assert write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST.issubset(EXPECTED_TOOL_NAMES)
 
 
 def test_duplicate_scene_object_external_failure_reports_unknown_commit_state() -> None:
@@ -555,7 +554,7 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         PARAMETER_BIT_PACKING_TOOL_NAME,
         ATOMIC_REFERENCE_RENAME_TOOL_NAME,
     ):
-        assert tool_name in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
+        assert tool_name in EXPECTED_TOOL_NAMES
         assert tool_name in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
     for plan_tool in (
         "vrcforge_preview_scene_object_duplicate",

@@ -43,8 +43,8 @@ def _compile_and_run(tmp_path, source):
 
 
 def _writer_source(name):
-    path = f"Assets/VRCForge/Editor/{name}.cs"
     revision = os.environ.get("VRCFORGE_WARDROBE_SCENE_GIT_REF")
+    path = f"Assets/VRCForge/Editor/{name}.cs" if revision else f"Assets/VRCForge/Editor/Avatar/{name}.cs"
     if revision:
         return subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT,
                                        text=True, encoding="utf-8")

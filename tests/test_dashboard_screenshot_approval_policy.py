@@ -30,7 +30,7 @@ def test_external_capture_schema_exposes_strict_face_or_avatar_framing() -> None
     assert schema["required"] == ["projectPath"]
     assert schema["properties"]["angle"]["enum"] == ["front", "side_left", "side_right", "back", "bottom"]
     assert schema["properties"]["framing"]["enum"] == ["face", "avatar"]
-    assert schema["properties"]["captureScope"]["enum"] == ["face", "avatar"]
+    assert schema["properties"]["captureScope"]["enum"] == ["face", "avatar", "scene"]
     for field in ("pitch", "yaw", "roll"):
         assert schema["properties"][field]["minimum"] == -180.0
         assert schema["properties"][field]["maximum"] == 180.0

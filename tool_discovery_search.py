@@ -283,7 +283,7 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None, s
     exact_tool_matches = [
         t for t in records
         if t.name.casefold() == exact_leaf or t.runtime_name.casefold() == exact_leaf
-        or getattr(t, "original_name", "") == query
+        or (query and getattr(t, "original_name", "") == query)
     ]
     direct_matches = leaf_matches or exact_tool_matches
     best_topic_score = max((score[0] for score in relevance.values()), default=0.0)
@@ -417,6 +417,7 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None, s
         **({"nextCursor": offset, "nextCall": {"query": query, "tools": [], "cursor": offset,
             **({"source": source} if source else {})}} if more_matches else {}),
         "fallbackCall": {"tools": []},
-        **({"nextAction": "Search again with one operation and one target (for example, inspect material), or use fallbackCall to browse."} if not results else {}),
+        **({"nextAction": "Load a match that fits. Only if none does, use nextCall for more candidates, or search again with one operation and one target (for example, inspect material)."} if more_matches else
+           {"nextAction": "Search again with one operation and one target (for example, inspect material), or use fallbackCall to browse."} if not results else {}),
         "policy": "Copy a loadCall once for the needed leaf bundle; reuse loaded definitions. Loading never authorizes execution or writes.",
     }

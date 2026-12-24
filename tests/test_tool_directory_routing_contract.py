@@ -87,7 +87,7 @@ def test_directory_descriptions_cover_confirmed_capabilities() -> None:
     assert "avatar protection" in descriptions["behavior/interaction_generated_systems"]
     assert "attachment" in descriptions["diagnostics_build/validation_performance"]
     assert "property" in descriptions["diagnostics_build/compile_logs"]
-    assert "play mode" in descriptions["diagnostics_build/build_runtime"]
+    assert "Play mode" in descriptions["diagnostics_build/build_runtime"]
     assert "face-tuning" in descriptions["behavior/face_eye_lipsync"]
     assert "clothing FX" in descriptions["behavior/parameters_menus_layers"]
 

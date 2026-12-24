@@ -425,7 +425,23 @@ def build_native_plan_request(
 
     loaded_definitions = [] if child_read_only or inputs.catalog.allowed is not None else loaded_native_tool_definitions(selected)
     if blocks is not None or inputs.catalog.allowed is not None:
-        tool_selection.project_definition_history(projected_messages, marker, loaded_definitions, activated, state["availableToolNames"])
+        history_loaded, history_activated, history_names = loaded_definitions, activated, state["availableToolNames"]
+        if not child_read_only and inputs.catalog.allowed is None:
+            # Plan mode and an active Skill only limit tools for a while. Rewriting sent messages
+            # invalidates the provider cache, so only an unload or a project change may do it.
+            kept = dispatch_tools
+            if mode_constraint or exposure_layer != EXPOSURE_LAYER_EXECUTION:
+                kept = build_native_plan_request(
+                    inputs, [], observe={"internalToolSelections": observe.get("internalToolSelections")},
+                    exposure_layer=EXPOSURE_LAYER_EXECUTION, project_context_active=project_context_active,
+                    project_path=project_path, internal_tool_blocks=internal_tool_blocks, global_instructions="",
+                    project_instructions="", tool_block_ids=tool_block_ids, dispatch_only=True)[1]
+            history_names = [tool.name for tool in kept]
+            history_loaded = history_activated = [
+                {"name": tool.name,
+                 "description": observations.planner_tool_usage_description(tool.name, tool.description, write=tool.write),
+                 "parameters": dict(tool.input_schema)} for tool in kept]
+        tool_selection.project_definition_history(projected_messages, marker, history_loaded, history_activated, history_names)
 
     def last_slot_context(has_key: str) -> str | None:
         for item in reversed(projected_messages):

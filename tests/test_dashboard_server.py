@@ -5399,6 +5399,10 @@ class DashboardServerTests(unittest.TestCase):
                 "Assets/VRCForge/Core/MCP/VRCForgeInputAttribute.cs",
                 "Assets/VRCForge/Core/MCP/VRCForgeToolRegistry.cs",
                 "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs",
+                "Assets/VRCForge/VRCForge.Editor.asmdef",
+                "Assets/VRCForge/Editor/VRCForge.Editor.Json.dll",
+                "Assets/VRCForge/Editor/Avatar/VRCForge.Avatar.Editor.asmdef",
+                "Assets/VRCForge/Editor/World/VRCForge.World.Editor.asmdef",
                 "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs",
             )
             for relative in required:
@@ -5421,6 +5425,10 @@ class DashboardServerTests(unittest.TestCase):
                 "Assets/VRCForge/Core/MCP/VRCForgeInputAttribute.cs",
                 "Assets/VRCForge/Core/MCP/VRCForgeToolRegistry.cs",
                 "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs",
+                "Assets/VRCForge/VRCForge.Editor.asmdef",
+                "Assets/VRCForge/Editor/VRCForge.Editor.Json.dll",
+                "Assets/VRCForge/Editor/Avatar/VRCForge.Avatar.Editor.asmdef",
+                "Assets/VRCForge/Editor/World/VRCForge.World.Editor.asmdef",
                 "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs",
             ):
                 target = project / relative
@@ -11198,7 +11206,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_wardrobe_outfit_writer_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor"
-        source = (editor_dir / "WardrobeOutfitWriter.cs").read_text(encoding="utf-8")
+        source = (editor_dir / "Avatar" / "WardrobeOutfitWriter.cs").read_text(encoding="utf-8")
         # Declares the int-exclusive add-outfit write tool.
         self.assertIn("[VRCForgeCommand(", source)
         self.assertIn('toolId: "vrc_add_wardrobe_outfit"', source)
@@ -11231,7 +11239,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_wardrobe_manager_writer_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor"
-        source = (editor_dir / "WardrobeManagerWriter.cs").read_text(encoding="utf-8")
+        source = (editor_dir / "Avatar" / "WardrobeManagerWriter.cs").read_text(encoding="utf-8")
         self.assertIn("[VRCForgeCommand(", source)
         self.assertIn('toolId: "vrc_manage_wardrobe"', source)
         self.assertIn("public static object HandleCommand(JObject @params)", source)
@@ -11495,7 +11503,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_outfit_part_writer_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor"
-        source = (editor_dir / "WardrobeOutfitPartWriter.cs").read_text(encoding="utf-8")
+        source = (editor_dir / "Avatar" / "WardrobeOutfitPartWriter.cs").read_text(encoding="utf-8")
         # Declares the int-gated part toggle write tool.
         self.assertIn("[VRCForgeCommand(", source)
         self.assertIn('toolId: "vrc_add_outfit_part"', source)
@@ -11523,7 +11531,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_ma_component_writer_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor"
-        source = (editor_dir / "MAComponentWriter.cs").read_text(encoding="utf-8")
+        source = (editor_dir / "Avatar" / "MAComponentWriter.cs").read_text(encoding="utf-8")
         self.assertIn("[VRCForgeCommand(", source)
         self.assertIn('toolId: "vrc_add_modular_avatar_component"', source)
         self.assertIn("public static object HandleCommand(JObject @params)", source)
@@ -11980,7 +11988,7 @@ class DashboardServerTests(unittest.TestCase):
                 "vrcforge_get_scene_view_display",
                 "vrcforge_list_execution_targets", "vrcforge_list_avatars",
                 "vrcforge_get_gameobject", "vrcforge_get_property",
-                "vrcforge_inspect_skinned_mesh_deformation",
+                "vrcforge_inspect_skinned_mesh_deformation", "vrcforge_physics_query",
             },
         )
         self.assertTrue(
@@ -14795,10 +14803,11 @@ class DashboardServerTests(unittest.TestCase):
             "vrc_reparent_gameobject",
             "vrc_delete_gameobject",
             "vrc_set_gameobject_active",
+            "vrc_set_gameobject_layer",
         ):
             self.assertIn(f'toolId: "{tool_name}"', source)
         self.assertIn("[VRCForgeCommand(", source)
-        self.assertEqual(source.count("public static object HandleCommand(JObject @params)"), 6)
+        self.assertEqual(source.count("public static object HandleCommand(JObject @params)"), 7)
         # Reuses the shared reflection core rather than hard-referencing MA/VRC SDK assemblies.
         self.assertIn("ComponentCrudCore.ResolveGameObject", source)
         # Every write tool registers a Unity Undo entry for the checkpoint timeline.
@@ -14836,7 +14845,7 @@ class DashboardServerTests(unittest.TestCase):
                          "cleanup.Handle == beforeScene.Handle", "AssetPrefabCore.CountHierarchyPath(createdPath, cleanup.Handle) == 0"):
             self.assertIn(fragment, create_source)
         self.assertLess(create_source.index('ResolveLoadedSceneSnapshot(targetScene, "target scene")'),
-                        create_source.index("created = new GameObject(name)"))
+                        create_source.index("created = p.primitiveType == null ? new GameObject(name)"))
         for tool_class, readback_marker in (
             ("CreateGameObjectTool", "GlobalObjectId.GetGlobalObjectIdSlow(readback)"),
             ("SetGameObjectActiveTool", "readback.activeSelf != active"),
@@ -18596,6 +18605,10 @@ namespace VRCForge.Editor
                 "Assets/VRCForge/Core/MCP/VRCForgeInputAttribute.cs",
                 "Assets/VRCForge/Core/MCP/VRCForgeToolRegistry.cs",
                 "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs",
+                "Assets/VRCForge/VRCForge.Editor.asmdef",
+                "Assets/VRCForge/Editor/VRCForge.Editor.Json.dll",
+                "Assets/VRCForge/Editor/Avatar/VRCForge.Avatar.Editor.asmdef",
+                "Assets/VRCForge/Editor/World/VRCForge.World.Editor.asmdef",
                 "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs",
             ):
                 marker = project_dir / relative
@@ -18793,6 +18806,10 @@ namespace VRCForge.Editor
                 "Assets/VRCForge/Core/MCP/VRCForgeInputAttribute.cs",
                 "Assets/VRCForge/Core/MCP/VRCForgeToolRegistry.cs",
                 "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs",
+                "Assets/VRCForge/VRCForge.Editor.asmdef",
+                "Assets/VRCForge/Editor/VRCForge.Editor.Json.dll",
+                "Assets/VRCForge/Editor/Avatar/VRCForge.Avatar.Editor.asmdef",
+                "Assets/VRCForge/Editor/World/VRCForge.World.Editor.asmdef",
                 "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs",
             ):
                 marker = project / relative

@@ -2885,7 +2885,8 @@ class AgentTaskLoop:
         settled_write = False
         for action in reversed(list(self._actions.values())):
             tool_name = str(action.get("tool") or "")
-            if action.get("continuedBy"):
+            # A ranked tool search is a shortlist, not a source that must be read to the end.
+            if action.get("continuedBy") or tool_name == "vrcforge_load_internal_tool_block":
                 continue
             status = _status(action.get("status"))
             if status in {"superseded", "failed", "cancelled"}:
