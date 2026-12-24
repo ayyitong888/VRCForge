@@ -52,6 +52,7 @@ def test_approved_plan_keeps_exact_object_and_parent_paths(tool):
         "propertyPath": "name", "newName": "Renamed", "name": "Created",
         "parentPath": " Avatar ", "newParentPath": " Avatar / Parent ",
         "expectedCurrentBonePath": " Avatar / Bone ", "targetBonePath": " Avatar / New Bone ",
+        "active": False,
     }
     _, request = build_scene_execution_plan("vrcforge_" + tool, params)[0]
     for key in ("gameObjectPath", "parentPath", "newParentPath", "expectedCurrentBonePath", "targetBonePath"):
@@ -72,7 +73,10 @@ def test_approved_plan_keeps_exact_object_and_parent_paths(tool):
 def test_remaining_scene_plans_preserve_reported_path(tool, key):
     from unity_execution_plans_scene import build_scene_execution_plan
     path = "Avatar/Outfit/Part "
-    _, request = build_scene_execution_plan("vrcforge_" + tool, {key: path})[0]
+    params = {key: path}
+    if tool == "toggle_scene_object":
+        params["active"] = False
+    _, request = build_scene_execution_plan("vrcforge_" + tool, params)[0]
     assert request[key] == path
 
 
