@@ -68,9 +68,17 @@ def test_write_completion_claim_needs_the_exact_target_readback():
         return loop.record_action(kind="write", tool=tool, arguments=arguments, raw_result=value,
                                   outcome=outcome)["actionId"]
 
+    action_id = record(raw)
     plan = {"nextStep": "done", "planner": "llm", "completionClaim": {
-        "satisfied": True, "evidenceActionIds": [record(raw)],
+        "satisfied": True, "evidenceActionIds": [action_id],
     }}
-    assert loop.gate_terminal(plan)["nextStep"] == "paused"
+    unconfirmed = loop.gate_terminal(plan)
+    assert unconfirmed["nextStep"] == "done"
+    assert unconfirmed["completionClaim"]["evidenceActionIds"] == []
+    assert unconfirmed["task"]["unconfirmedActions"] == {action_id: "write"}
+    assert not loop.completed_action_ids()
     record({**raw, "verified": True, "readback": {"controllerPath": "Assets/FX.controller", "stateName": "Idle"}})
-    assert loop.gate_terminal(plan)["nextStep"] == "done"
+    verified = loop.gate_terminal(plan)
+    assert verified["nextStep"] == "done"
+    assert verified["completionClaim"]["evidenceActionIds"] == [action_id]
+    assert not verified["task"].get("unconfirmedActions")
