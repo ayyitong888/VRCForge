@@ -606,7 +606,7 @@ def test_native_shell_cancel_and_failure_resume_with_matched_result_without_repl
     snapshot = next(iter(gateway._runtime_session_state._native_conversations.values()))
     assert not gateway._runtime_session_state._native_pending(snapshot)
     assert len(calls) == 1
-    assert 2 <= len(model.requests) <= 3
+    assert len(model.requests) == (2 if cancelled else 4)
     tool_results = [
         item for item in snapshot["messages"]
         if item.get("role") == "tool" and item.get("tool_call_id") == "shell-call"
