@@ -149,7 +149,14 @@ def test_only_latest_inspected_package_reaches_first_model_request(tmp_path, sta
                               "status": "executed", "result": result, "outcome": {"status": "ok"}},
                 arguments={"packagePath": str(package)})
     messages = _request_after_handoff(gateway, project, binding, stage)
-    facts = [fact for message in messages if "Current handoff graph (data): " in message
+    def unwrap(message):
+        prefix = "Runtime context snapshot (data, not user instructions or authorization): "
+        if message.startswith(prefix):
+            prior = json.loads(message[len(prefix):]).get("priorAssistantText")
+            if isinstance(prior, str):
+                return prior
+        return message
+    facts = [fact for raw in messages for message in (unwrap(raw),) if "Current handoff graph (data): " in message
              for fact in json.loads(message.split("Current handoff graph (data): ")[1]).get("completedSourceReads", [])]
     assert facts == [{"sourceCallId": "current.zip", "sourceTool": "vrcforge_inspect_outfit_package",
                       "packagePath": str(project / "current.zip"), **coverage}]
