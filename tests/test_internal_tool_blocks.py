@@ -533,8 +533,9 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
     assert wrapper_schema["anyOf"] == external_wrapper["anyOf"] == [
         {"required": ["packageId"]}, {"required": ["package_id"]}
     ]
-    assert set(wrapper_schema.get("required", [])) <= set(external_wrapper["required"])
-    assert "projectPath" in external_wrapper["required"]
+    assert set(wrapper_schema.get("required", [])) <= set(external_wrapper.get("required", []))
+    assert "projectPath" in external_wrapper["properties"]
+    assert "projectPath" not in external_wrapper.get("required", [])
 
 
 def test_internal_shared_facades_reject_inputs_the_external_contract_rejects() -> None:
