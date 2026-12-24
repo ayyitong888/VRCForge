@@ -83,6 +83,7 @@ def test_gateway_exit_noop_is_completed_action(tmp_path):
 
 def test_unresolved_failure_still_blocks_done_after_inactive_noop():
     loop = AgentTaskLoop("Continue")
+    loop.require_action(kind="skill", tool="fixture")
     loop.exit_skill(name="ignored", reason="continue")
     loop.record_action(kind="skill", tool="fixture", arguments={}, raw_result={},
         outcome={"status": "failed", "summary": "still failed"})
