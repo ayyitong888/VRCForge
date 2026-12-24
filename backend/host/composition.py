@@ -2576,6 +2576,7 @@ host_lifecycle.runtime = host_lifecycle.DashboardLifecycle(
         emit_log=DASHBOARD_LOGS.emit_log_async,
         active_apply_recoveries=AGENT_GATEWAY.checkpoint_recovery._active_apply_recoveries,
         reconcile_unsettled=AGENT_GATEWAY.approval_transactions.reconcile_unsettled_apply_recoveries,
+        next_checkpoint_job_poll=AGENT_GATEWAY.approval_transactions.next_checkpoint_job_poll,
         list_interrupted=AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries,
     ),
 )

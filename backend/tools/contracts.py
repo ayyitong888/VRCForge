@@ -162,6 +162,13 @@ class AgentTool:
     await_observation: Callable[[Callable, Callable], tuple[dict[str, Any], bool]] | None = None
     effect: ToolEffect | str | None = None
     capabilities: tuple[str, ...] = ()
+    after_poll: Callable[[str, dict[str, Any], Any], None] | None = field(default=None, repr=False, compare=False)
+
+    def invoke(self, arguments: dict[str, Any]) -> Any:
+        result = self.handler(arguments)
+        if self.after_poll is not None:
+            self.after_poll(self.name, arguments, result)
+        return result
 
     def __post_init__(self) -> None:
         self.effect = declared_tool_effect(self.effect, self.write)

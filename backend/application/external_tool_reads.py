@@ -118,7 +118,7 @@ class ExternalToolReader:
                         # forged through MCP arguments; Know Yourself uses it only to
                         # omit the VRCForge-owned provider gate.
                         with bind_know_yourself_caller("external_mcp"):
-                            raw_result = tool.handler(tool_params)
+                            raw_result = tool.invoke(tool_params)
                 finally:
                     self._tool_owner_context.reset(owner_token)
                     self._tool_agent_context.reset(agent_token)

@@ -440,6 +440,9 @@ class WindowsDesktopController:
             raise
         finally:
             _desktop_mutation.reset(token)
+            finish = action.pop("_finishInputCheckpoint", None)
+            if finish is not None:
+                finish()
         if action.get("_inputCheckpoint"):
             result["checkpointId"] = action["_inputCheckpoint"]
         return result

@@ -112,7 +112,7 @@ class ToolDispatch:
                 agent_token = self.agent_context.set(agent_name)
                 owner_token = self.owner_context.set(f"agent:{agent_name}")
                 try:
-                    result = tool.handler(tool_params)
+                    result = tool.invoke(tool_params)
                 finally:
                     self.owner_context.reset(owner_token)
                     self.agent_context.reset(agent_token)

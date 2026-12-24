@@ -27,6 +27,7 @@ class AsyncJobWriter:
     execute: Callable[[dict[str, Any]], Any]
     status_reader: AgentTool | None
     build_tool: str = ""
+    read_once: Callable[[dict[str, Any]], Any] | None = None
 
     def status_receipt(self, job, project_path, session_id):
         reader = self.status_reader

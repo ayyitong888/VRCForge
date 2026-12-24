@@ -50,6 +50,8 @@ class GatewayRegistry:
             advanced=advanced,
             requires_user_activation=requires_user_activation,
             polling=polling,
+            after_poll=(lambda tool, args, result: self.approval_transactions.write_jobs.observe(tool, args, result))
+            if polling else None,
             progress_diagnostic_fields=progress_diagnostic_fields,
             await_observation=await_observation,
             effect=effect,

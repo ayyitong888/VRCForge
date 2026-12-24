@@ -199,7 +199,7 @@ def invoke_runtime_tool(
     agent_token = agent_context.set(tool_agent_name)
     owner_token = owner_context.set(tool_owner_id)
     try:
-        return tool.handler(tool_params)
+        return tool.invoke(tool_params)
     except PermissionError as exc:
         # Only native denials from the fixed file-read handlers define
         # this boundary; tool prose or a generic nonretryable error does not.

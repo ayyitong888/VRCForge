@@ -451,6 +451,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                     build_checkpoint_rollback_coverage_audit=self.checkpoint_recovery._build_checkpoint_rollback_coverage_audit,
                     classify_apply_recovery_incident=self.checkpoint_recovery._classify_apply_recovery_incident,
                     settle_archive_checkpoint=self.checkpoint_recovery.settle_archive_checkpoint,
+                    release_checkpoint=self.checkpoint_recovery.release_checkpoint,
                     create_archive_checkpoint=self.checkpoint_recovery._create_archive_checkpoint,
                     create_local_state_checkpoint=self.checkpoint_recovery._create_local_state_checkpoint,
                     create_project_chat_checkpoint=self.checkpoint_recovery._create_project_chat_checkpoint,
@@ -554,6 +555,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 save_config=self.external_config.save_config,
                 create_input_checkpoint=lambda action: self.approval_transactions.create_manual_project_checkpoint(
                     action, desktop_action_id=action["actionId"]),
+                settle_input_checkpoint=self.checkpoint_recovery.settle_archive_checkpoint,
                 shared_state_lock=self._lock,
                 ensure_config=self.external_config.ensure_config,
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,

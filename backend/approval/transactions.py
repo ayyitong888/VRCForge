@@ -23,6 +23,7 @@ from backend.approval.audit import iter_applied_events
 from backend.tools.mcp_client.runtime import McpAgentTools
 from backend.approval.review import review_decision, review_failure_reason
 from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
+from backend.approval.write_jobs import WriteJobCheckpoints
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
 from backend.common.redaction import redact_sensitive, summarize_params
 from backend.common.values import (
@@ -1033,6 +1034,7 @@ class ApprovalCheckpointRecoveryPorts:
     build_checkpoint_rollback_coverage_audit: Callable[..., dict[str, Any]]
     classify_apply_recovery_incident: Callable[[str, str], str]
     settle_archive_checkpoint: Callable[[dict[str, Any]], dict[str, Any]]
+    release_checkpoint: Callable[[str], None]
     create_archive_checkpoint: Callable[[Path, dict[str, Any]], dict[str, Any]]
     create_local_state_checkpoint: Callable[[dict[str, Any]], dict[str, Any]]
     create_project_chat_checkpoint: Callable[[Path, dict[str, Any]], dict[str, Any]]
@@ -1243,6 +1245,7 @@ class AgentApprovalTransactionService:
         "_project_write_locks",
         "_waiting_writes", "_scan_yields", "_external_call_stop",
         "_receipt_registry",
+        "write_jobs",
     )
 
     def __init__(
@@ -1272,6 +1275,7 @@ class AgentApprovalTransactionService:
         # One process-local receipt registry is shared by all modular patch
         # set operations; it is never split per file or per Agent surface.
         self._receipt_registry: dict[str, dict[str, Any]] = {}
+        self.write_jobs = WriteJobCheckpoints(ports.state.shared_state_lock, ports.checkpoint)
         self._restore_pending_approvals()
 
     @property
@@ -2959,6 +2963,7 @@ class AgentApprovalTransactionService:
         verification_baseline: dict[str, Any] = {}
         failure_layer = "approval_transaction"
         shell_owns_lane = False
+        capture_started = False
         try:
             user_constraints = self._ports.read_user_constraints()
             arguments = self._inject_user_constraints_for_apply(
@@ -3104,6 +3109,21 @@ class AgentApprovalTransactionService:
                         plan_start_index=plan_start_index,
                         plan_progress=plan_progress,
                     )
+                    capture_started = True
+                    checkpoint = self._record_write_return(checkpoint, result, recovery, approval)
+                    # The approved Unity handler verifies the Play Mode connection in its finalizer.
+                    deferred_entry = (not write_handler.requires_approved_execution_context
+                                      and is_gesture_manager_entry_pending(target_tool, result))
+                    if (write_handler.verification_finalize_handler is not None
+                            and not deferred_entry
+                            and pending_execution_receipt(result) is None
+                            and not (target_tool == "vrcforge_start_runtime_observation"
+                                     and str(ensure_dict(result).get("status") or "").casefold() == "pending")):
+                        verification_arguments = dict(arguments)
+                        verification_arguments.pop("_vrcforge_approved_execution", None)
+                        result = write_handler.verification_finalize_handler(
+                            verification_arguments, dict(verification_baseline), result,
+                        )
             if core_call_audits:
                 request_trace = {
                     "approvalId": approval_id,
@@ -3229,7 +3249,6 @@ class AgentApprovalTransactionService:
             job_pending = pending_execution is not None and not dispatch_invoked
             failure_layer = "checkpoint_finalize"
             checkpoint = self._finish_created_asset_checkpoint(checkpoint, result, pending=observation_pending or job_pending)
-            checkpoint = self._finish_operation_checkpoint(checkpoint, result, pending=observation_pending or pending_execution is not None)
             if checkpoint:
                 approval["checkpoint"] = checkpoint
             if recovery is not None:
@@ -3366,6 +3385,21 @@ class AgentApprovalTransactionService:
                 self._ports.state.approvals[approval_id] = stored
             return final_payload
         except Exception as exc:  # noqa: BLE001
+            if not capture_started and checkpoint and (checkpoint.get("status") == "pending_operation"
+                                                        or checkpoint.get("assetFootprint") and checkpoint.get("ok")):
+                checkpoint = self._record_write_return(
+                    checkpoint, getattr(exc, "raw_result", None), recovery, approval, handling_failure=True,
+                )
+            elif (checkpoint or {}).get("status") == "pending_shell":
+                if approval.get("shellSessionId"):
+                    # The exact process callback owns the after-state once bound.
+                    self._ports.checkpoint.release_checkpoint(checkpoint["id"])
+                else:
+                    checkpoint = self._ports.checkpoint.settle_shell_operation_checkpoint(checkpoint, launch_failed=True)
+                    approval["checkpoint"] = checkpoint
+                    if recovery is not None:
+                        recovery["checkpoint"] = checkpoint
+                    result = {"ok": False, "status": "not_executed", "mutationStarted": False, "error": str(exc)}
             if core_call_audits and request_trace is None:
                 request_trace = {
                     "approvalId": approval_id,
@@ -3500,6 +3534,7 @@ class AgentApprovalTransactionService:
             payload = _unify_write_payload(payload, completion_outcome)
             return self._goal.attach_terminal_resolution(payload, approval)
         finally:
+            self.write_jobs.finish_footprint(checkpoint)
             if not shell_owns_lane:
                 self._release_apply_lane(approval_id, project_lock_key if project_lock_acquired else "")
 
@@ -3820,7 +3855,10 @@ class AgentApprovalTransactionService:
             if not isinstance(approval, Mapping) or approval.get("status") != "applying" or not isinstance(in_flight, Mapping):
                 return None
             checkpoint = ensure_dict(approval.get("checkpoint"))
-            if checkpoint.get("status") != "ready" or not checkpoint.get("id"):
+            # The approved parent may be blocked on this very dialog. Its archive is
+            # durable, but its after-state cannot exist until the parent returns.
+            if (not checkpoint.get("id") or not checkpoint.get("ok")
+                    or checkpoint.get("status") not in {"ready", "pending_operation"}):
                 return None
             return {
                 "approved": True, "sourceApprovalId": str(approval_id),
@@ -3957,19 +3995,6 @@ class AgentApprovalTransactionService:
             ) as mutation:
                 result = write_handler.handler(handler_arguments)
                 mutation["outcome"] = _domain_write_receipt(result)
-            observation_pending = (
-                target_tool == "vrcforge_start_runtime_observation"
-                and isinstance(result, Mapping)
-                and str(result.get("status") or "").casefold() == "pending"
-            )
-            gm_entry_pending = is_gesture_manager_entry_pending(target_tool, result)
-            operation_pending = observation_pending or gm_entry_pending or pending_execution_receipt(result) is not None
-            if write_handler.verification_finalize_handler is not None and not operation_pending:
-                result = write_handler.verification_finalize_handler(
-                    dict(handler_arguments),
-                    dict(verification_baseline),
-                    result,
-                )
             return result
         checkpoint_id = str(ensure_dict(checkpoint).get("id") or "").strip()
         if checkpoint_required and (not checkpoint or checkpoint.get("ok") is not True or not checkpoint_id):
@@ -4075,17 +4100,6 @@ class AgentApprovalTransactionService:
                 "The approved Unity execution plan was not consumed exactly.",
                 status_code=409,
             )
-        observation_pending = (
-            target_tool == "vrcforge_start_runtime_observation"
-            and isinstance(result, Mapping)
-            and str(result.get("status") or "").casefold() == "pending"
-        )
-        if write_handler.verification_finalize_handler is not None and not observation_pending and pending_execution_receipt(result) is None:
-            result = write_handler.verification_finalize_handler(
-                dict(handler_arguments),
-                dict(verification_baseline),
-                result,
-            )
         return result
 
     def _finish_created_asset_checkpoint(self, checkpoint: Any, result: Any, *, pending: bool = False) -> Any:
@@ -4103,19 +4117,46 @@ class AgentApprovalTransactionService:
                 and receipt.get("status") == "pending" and receipt.get("waitEnded")):
             # A stopped observer must not claim ownership of unfinished SDK output.
             return {**checkpoint, "postStatePending": True, "sdkOperationId": receipt["operationId"]}
+        if pending and self.write_jobs.is_pending(checkpoint):
+            return checkpoint
         if pending or not verified:
             raise AgentGatewayError("Created-asset checkpoint requires verified terminal write completion.", status_code=409)
+        if "createdAssetPostState" in checkpoint:
+            return checkpoint
         from backend.approval.checkpoints import capture_created_asset_post_state
 
         updated = capture_created_asset_post_state(Path(str(checkpoint["projectRoot"])), checkpoint)
         self._ports.checkpoint.append_checkpoint(updated)
         return updated
 
-    def _finish_operation_checkpoint(self, checkpoint: Any, result: Any, *, pending: bool = False) -> Any:
-        if isinstance(checkpoint, dict) and checkpoint.get("restoreMode") == "operation":
-            if pending or checkpoint.get("postStatePending"):
+    def _record_write_return(self, checkpoint, result, recovery, approval=None, *, handling_failure=False):
+        if ensure_dict((recovery or {}).get("checkpoint")).get("partialImportOwnership"):
+            checkpoint = recovery["checkpoint"]
+        try:
+            checkpoint = self._finish_operation_checkpoint(checkpoint, result)
+        except Exception as exc:
+            if not handling_failure:
+                raise
+            # Preserve the writer's failure and finish its recovery ledger even when readback also failed.
+            checkpoint = {**checkpoint, "afterStateError": str(exc)}
+        if checkpoint:
+            if recovery is not None:
+                recovery["checkpoint"] = checkpoint
+            if approval is not None:
+                approval["checkpoint"] = checkpoint
+        return checkpoint
+
+    def _finish_operation_checkpoint(self, checkpoint: Any, result: Any) -> Any:
+        if isinstance(checkpoint, dict) and (checkpoint.get("restoreMode") == "operation" or checkpoint.get("assetFootprint")):
+            receipt = ensure_dict(_domain_write_receipt(result))
+            if checkpoint.get("postStatePending") or (receipt.get("schema") == "vrcforge.udonsharp.v1"
+                    and receipt.get("status") == "pending" and receipt.get("waitEnded")
+                    and not receipt.get("sourceWriteConfirmed")):
                 return checkpoint
-            return self._ports.checkpoint.settle_archive_checkpoint(checkpoint)
+            writer = self._ports.state.write_handlers.get(checkpoint.get("targetTool"))
+            if not receipt.get("sourceWriteConfirmed") and self.write_jobs.defer(checkpoint, result, writer):
+                return checkpoint
+            return self.write_jobs.capture(checkpoint, receipt)
         if not isinstance(checkpoint, dict) or checkpoint.get("strategy") != "scene_precision":
             return checkpoint
         from unity_mcp_core_client import get_cached_session_token
@@ -4194,10 +4235,10 @@ class AgentApprovalTransactionService:
             return updated
         receipt = _domain_write_receipt(result)
         if (
-            not pending
-            and isinstance(receipt, Mapping)
+            isinstance(receipt, Mapping)
             and receipt.get("changed") is False
             and receipt.get("mutationStarted") is False
+            and pending_execution_receipt(result) is None
         ):
             updated = {
                 **checkpoint,
@@ -4250,7 +4291,8 @@ class AgentApprovalTransactionService:
             "manual": not desktop_action_id,
         }
         if desktop_action_id:
-            record.update(targetTool="vrcforge_agent_desktop_action", operationId=desktop_action_id)
+            record.update(targetTool="vrcforge_agent_desktop_action", operationId=desktop_action_id,
+                          executionId=desktop_action_id, restoreMode="operation")
         with self._ports.checkpoint.project_storage_scope(project_root):
             if not is_unity_project_root(project_root):
                 record.update(
@@ -4267,6 +4309,8 @@ class AgentApprovalTransactionService:
             # synthetic approval, live Editor binding, or second checkpoint.
             archive = self._ports.checkpoint.create_archive_checkpoint(project_root, record)
             if archive.get("ok") is True:
+                if desktop_action_id:
+                    return {**archive, "checkpointId": archive["id"]}
                 return {
                     **archive, "checkpointId": archive["id"], "committed": True,
                     "status": "done", "checkpointStatus": archive["status"],
@@ -4561,6 +4605,25 @@ class AgentApprovalTransactionService:
                 for approval in self._ports.state.approvals.values()
                 if isinstance(approval, dict)
             )
+
+    def next_checkpoint_job_poll(self):
+        job = self.write_jobs.next_job()
+        if job is None:
+            return None
+
+        def poll():
+            token = job.checkpoint["id"]
+            project_root = job.checkpoint["projectRoot"]
+            if not self.try_acquire_background_project_read(token, project_root):
+                return
+            try:
+                self.write_jobs.poll(job, self._recovery_readback_probe)
+            except Exception as exc:  # A transient Unity disconnect cannot stop connection monitoring.
+                self._ports.append_audit({"event": "checkpoint_job_read_failed", "checkpointId": token,
+                                          "error": str(exc)})
+            finally:
+                self.release_background_project_read(token, project_root)
+        return poll
 
     def try_acquire_background_project_read(self, token: str, project_root: str = "", yield_signal: threading.Event | None = None) -> bool:
         normalized = str(token or "").strip()
@@ -4874,6 +4937,8 @@ class AgentApprovalTransactionService:
             record["note"] = note
         if write_failure is not None:
             record["writeFailure"] = write_failure
+        if auto_reconcile_status:
+            self.write_jobs.reconcile(record, readback or {}, auto_reconcile_status)
         saved = (self._ports.checkpoint.append_apply_recovery_entry(record, expected=expected) if expected is not None
                  else self._ports.checkpoint.append_apply_recovery_entry(record))
         if saved is None:
@@ -6561,6 +6626,7 @@ class AgentApprovalTransactionService:
         core_call_audits: list[dict[str, Any]] = []
         failure_layer = "external_mcp_transaction"
         handler_started = False
+        capture_started = False
         checkpoint: dict[str, Any] | None = None
         recovery: dict[str, Any] | None = None
         try:
@@ -6650,9 +6716,9 @@ class AgentApprovalTransactionService:
                     frozen_execution_plan,
                     recovery=recovery,
                 )
-            if (recovery or {}).get("checkpoint", {}).get("partialImportOwnership"):
-                checkpoint = recovery["checkpoint"]
             source_tool_result = result
+            capture_started = True
+            checkpoint = self._record_write_return(checkpoint, result, recovery)
             # Runtime observation owns a finite Unity sampling job.  Its start
             # call has already verified the target and trigger readback; keep
             # the explicit project lock only for this short start transaction
@@ -6786,7 +6852,6 @@ class AgentApprovalTransactionService:
             )
             strip_deleted_status_fields(completion_outcome)
             checkpoint = self._finish_created_asset_checkpoint(checkpoint, result, pending=operation_pending)
-            checkpoint = self._finish_operation_checkpoint(checkpoint, result, pending=operation_pending)
             if recovery is not None:
                 recovery["checkpoint"] = checkpoint
                 if not gm_entry_pending:
@@ -6878,6 +6943,9 @@ class AgentApprovalTransactionService:
             exception_text = str(exc)
             legacy_exception_details = external_exception_details(exc)
             exception_raw_result = external_exception_raw_result(legacy_exception_details)
+            if not capture_started and checkpoint and (checkpoint.get("status") == "pending_operation"
+                                                        or checkpoint.get("assetFootprint") and checkpoint.get("ok")):
+                checkpoint = self._record_write_return(checkpoint, exception_raw_result, recovery, handling_failure=True)
             if not handler_started and isinstance(checkpoint, Mapping) and checkpoint.get("ok") is False:
                 source_failure_result = checkpoint_failure_result(checkpoint)
                 failure_result = dict(source_failure_result)
@@ -7046,6 +7114,7 @@ class AgentApprovalTransactionService:
             )
             return payload
         finally:
+            self.write_jobs.finish_footprint(checkpoint)
             with self._ports.state.shared_state_lock:
                 self._ports.state.in_flight_apply_writes.pop(operation_id, None)
                 self._wake_waiting_writes(project_key=project_lock_key or None)

@@ -23,6 +23,7 @@ async def status_monitor_loop(
     active_apply_recoveries: Callable[[], list[dict[str, Any]]],
     reconcile_unsettled: Callable[..., Any],
     list_interrupted: Callable[[], dict[str, Any]],
+    next_checkpoint_job_poll: Callable[[], Callable[[], None] | None],
 ) -> None:
     global CURRENT_UNITY_STATUS
     global LAST_STATUS_CONNECTED
@@ -75,4 +76,6 @@ async def status_monitor_loop(
                         list_interrupted(),
                     )
 
+        if poll := next_checkpoint_job_poll():
+            await asyncio.to_thread(poll)
         await asyncio.sleep(workspace_selection.DASHBOARD_STATE.status_push_interval_seconds)

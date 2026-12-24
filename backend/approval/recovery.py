@@ -401,6 +401,7 @@ class AgentCheckpointRecoveryService:
         "_archive_prune_timer",
         "_archive_prune_closed",
         "_archive_prune_pending",
+        "_active_checkpoint_ids",
         "_apply_recovery_reader",
     )
 
@@ -430,7 +431,17 @@ class AgentCheckpointRecoveryService:
         self._archive_prune_timer: Timer | None = None
         self._archive_prune_closed = False
         self._archive_prune_pending = False
+        self._active_checkpoint_ids: set[str] = set()
         self._apply_recovery_reader = StatCachedApplyRecoveryReader()
+
+    def is_checkpoint_active(self, checkpoint_id: str) -> bool:
+        """A pending ledger row survives a crash. A live write belongs to this process."""
+        with self._ports.state.checkpoint_storage_lock:
+            return checkpoint_id in self._active_checkpoint_ids
+
+    def release_checkpoint(self, checkpoint_id: str) -> None:
+        with self._ports.state.checkpoint_storage_lock:
+            self._active_checkpoint_ids.discard(checkpoint_id)
 
     @property
     def checkpoint_log_path(self) -> Path:
@@ -2825,6 +2836,9 @@ class AgentCheckpointRecoveryService:
                 )
             self._append_checkpoint(result)
             if result.get("ok"):
+                if result.get("executionId"):
+                    with self._ports.state.checkpoint_storage_lock:
+                        self._active_checkpoint_ids.add(result["id"])
                 self._ports.append_audit({"event": "checkpoint_created", "checkpoint": result})
                 self.schedule_archive_prune()
             return result
@@ -2840,12 +2854,14 @@ class AgentCheckpointRecoveryService:
                 return current
             bound = {**current, "shellSessionId": session_id}
             self._append_checkpoint(bound)
+            self._active_checkpoint_ids.add(bound["id"])
             return bound
 
     def settle_shell_operation_checkpoint(
         self, checkpoint: dict[str, Any], *,
         refresh: Callable[[Path, list[str]], dict[str, Any]] | None = None,
         execute_elapsed_ms: float | None = None,
+        launch_failed: bool = False,
     ) -> dict[str, Any]:
         from shell_operation_checkpoint import (
             GIT_INDEX_MEMBER, capture_git_index, capture_git_ref_state, git_index_changes,
@@ -2860,6 +2876,11 @@ class AgentCheckpointRecoveryService:
             if current.get("status") != "pending_shell":
                 return current
             if not current.get("shellSessionId"):
+                if launch_failed:
+                    return self._publish_shell_completion({
+                        **current, "status": "ready", "shellSettledAt": utc_now_iso(),
+                        "shellChanges": {}, "shellGuards": {}, "shellDirectories": {},
+                    })
                 raise ValueError("Shell checkpoint was not bound to a process session.")
         refresh_result = None
         project = Path(current["projectRoot"])
@@ -2927,8 +2948,14 @@ class AgentCheckpointRecoveryService:
             settled = {**current, "ok": False, "status": "shell_after_unknown", "error": f"Shell after-state capture failed: {exc}"}
         if refresh_result is not None:
             settled["shellUnityRefresh"] = refresh_result
+        return self._publish_shell_completion(settled)
+
+    def _publish_shell_completion(self, settled: dict[str, Any]) -> dict[str, Any]:
         with self._ports.state.checkpoint_storage_lock:
-            self._append_checkpoint(settled)
+            try:
+                self._append_checkpoint(settled)
+            finally:
+                self.release_checkpoint(settled["id"])
         return settled
 
     @staticmethod
@@ -3179,10 +3206,18 @@ class AgentCheckpointRecoveryService:
 
     def settle_archive_checkpoint(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
         with self.project_storage_scope(checkpoint["projectRoot"]):
-            path = self._resolve_checkpoint_archive_path(checkpoint, "archive")
-            settled = capture_operation(checkpoint, path, self._iter_archive_project_files)
-            self._append_checkpoint(settled)
-            return settled
+            cid = checkpoint["id"]
+            try:
+                if not self.is_checkpoint_active(cid):
+                    current = self._load_checkpoint(cid)
+                    if current and isinstance(current.get("fileChanges"), dict):
+                        return current
+                path = self._resolve_checkpoint_archive_path(checkpoint, "archive")
+                settled = capture_operation(checkpoint, path, self._iter_archive_project_files)
+                self._append_checkpoint(settled)
+                return settled
+            finally:
+                self.release_checkpoint(cid)
 
     def _create_archive_checkpoint(
         self, project_root: Path, record: dict[str, Any], *, exact_files: list[str] | None = None,
@@ -3313,6 +3348,9 @@ class AgentCheckpointRecoveryService:
         record["storedBytes"] = metrics["storedBytes"]
         record["rollbackCoverageAudit"] = self._build_checkpoint_rollback_coverage_audit(record, phase="checkpoint")
         self._append_checkpoint(record)
+        if record.get("executionId") and (record["status"] == "pending_operation" or footprint):
+            with self._ports.state.checkpoint_storage_lock:
+                self._active_checkpoint_ids.add(record["id"])
         self._ports.append_audit({"event": "checkpoint_created", "checkpoint": record})
         self.schedule_archive_prune()
         return record

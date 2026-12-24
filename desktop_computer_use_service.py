@@ -94,6 +94,7 @@ class DesktopComputerUsePorts:
     normalize_filesystem_path: Callable[[str], str]
     normalize_execution_mode: Callable[[Any], str]
     create_input_checkpoint: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    settle_input_checkpoint: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     save_config: Callable[[Any], None] | None = None
     error_factory: Callable[[str, int], Exception] = (
         lambda detail, status: DesktopActionBrokerError(detail, status)
@@ -809,6 +810,7 @@ class DesktopComputerUseService:
         record = self._ports.create_input_checkpoint(action)
         if not record.get("ok"):
             raise DesktopExecutorError(record.get("error") or "Could not checkpoint the project before Unity input.")
+        action["_finishInputCheckpoint"] = lambda: self._ports.settle_input_checkpoint(record)
         return record["checkpointId"]
 
     def application_allowed(self, action: dict[str, Any], app: str) -> bool:

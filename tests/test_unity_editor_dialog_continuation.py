@@ -96,7 +96,9 @@ def pending_writer(tmp_path: Path, monkeypatch, request):
         monkeypatch.setattr(dialogs.native, "_enumerate_process_windows", lambda _pid: windows)
         click = Mock(side_effect=lambda *_args: windows.clear())
         monkeypatch.setattr(dialogs.native, "post_native_dialog_button_click", click)
-    parent_id = _approve(service, "vrcforge_fixture_native_import", {"projectPath": str(project)})
+    request = service._execute_write_request("vrcforge_fixture_native_import", {"projectPath": str(project)}, "fixture")
+    parent_id = request["approvalId"]
+    assert service.approve(parent_id)["ok"]
 
     def run_parent():
         try:
@@ -154,7 +156,7 @@ def test_dialog_child_continues_pending_writer_and_retains_parent_lock(pending_w
     parent = gateway._approvals[parent_id]
     assert parent["status"] == "applying"
     checkpoint = parent["checkpoint"]
-    assert checkpoint["status"] == "ready"
+    assert checkpoint["status"] == "pending_operation"
     assert Path(checkpoint["archivePath"]).is_file()
     assert checkpoint["archiveFiles"] == ["Assets/Scene.unity", "Assets/Scene.unity.meta"]
     proof = service.get_native_dialog_source_approval(parent_id)
@@ -188,6 +190,11 @@ def test_dialog_child_continues_pending_writer_and_retains_parent_lock(pending_w
         assert queued.result(timeout=5)["approval"]["id"] == other_id
     thread.join(5)
     assert parent_results[0]["approval"]["status"] == "applied", parent_results
+    settled = gateway.checkpoint_recovery._load_checkpoint(checkpoint["id"])
+    assert settled["status"] == "ready"
+    assert "Assets/Scene.unity" in settled["fileChanges"]
+    restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"]})
+    assert restored["ok"] and (project / "Assets/Scene.unity").read_text(encoding="utf-8") == "%YAML 1.1\n"
     assert not service._project_write_locks[key].locked()
     assert service.get_native_dialog_source_approval(parent_id) is None
 
