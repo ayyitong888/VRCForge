@@ -336,6 +336,7 @@ def test_unified_poll_bounded_wait_keeps_running_job_unknown(monkeypatch):
 @pytest.mark.parametrize("foreign", [{"job_id": "b" * 32}, {}, {"job_id": "a" * 32, "tool": "vrc_set_property"}])
 def test_refresh_resumes_original_job_after_mismatched_or_unidentified_receipt(monkeypatch, foreign):
     from types import SimpleNamespace
+    from types import SimpleNamespace
     from backend.host import composition as ds
 
     path = "D:/isolated"
@@ -376,13 +377,17 @@ def test_refresh_resumes_original_job_after_mismatched_or_unidentified_receipt(m
                                   "vrcforge_get_build_test_status", "vrcforge_get_avatar_upload_status"])
 @pytest.mark.parametrize("reply", [{"jobId": "b" * 32}, {}])
 def test_status_queries_reject_foreign_or_missing_identity_before_adopting_terminal_result(monkeypatch, tool, reply):
+    from types import SimpleNamespace
     from backend.host import composition as ds
 
     monkeypatch.setattr("execution_target.validate_execution_target", lambda *args, **kwargs: None)
     for owner in (job_status, build):
-        monkeypatch.setattr(owner, "load_dashboard_settings", lambda _: object())
+        monkeypatch.setattr(owner, "load_dashboard_settings", lambda _: SimpleNamespace(unity_project_path="D:/isolated"))
         monkeypatch.setattr(owner, "invoke_unity_mcp", lambda *args, **kwargs:
                             backend_values.McpResult(0, "", "", {"ok": True, "status": "completed", **reply}))
+    monkeypatch.setattr(build, "UnityMcpCoreClient", lambda *_args, **_kwargs: SimpleNamespace(
+        _request=lambda *_a, **_k: {"status": "completed", "result": {"ok": True, "status": "completed", **reply}},
+    ))
     with pytest.raises(ds.UnityMcpError) as exc:
         ds.AGENT_GATEWAY._tools[tool].handler({"jobId": "a" * 32, "projectPath": "D:/isolated",
                                               "executionTarget": {"scope": "project"}})
