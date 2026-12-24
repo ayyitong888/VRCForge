@@ -76,7 +76,7 @@ def test_web_guidance_only_names_currently_eligible_tools(availability):
         assert "Use available read-only evidence and state any remaining uncertainty" in guidance
         assert all(name not in guidance for name in (*names, "research/web_research"))
     instructions = request["instructions"]
-    sources = ("read-only observations of the current project", "historical receipt or archive as needed",
+    sources = ("read-only observations of the current project", "use its archive reader if guidanceRecovery still applies",
                "prefer official documentation", "community reports only as secondary leads")
     positions = [instructions.index(source) for source in sources]
     assert positions == sorted(positions)
