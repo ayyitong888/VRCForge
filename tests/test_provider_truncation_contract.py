@@ -207,7 +207,7 @@ def test_messages_stream_executes_only_calls_with_content_block_stop(monkeypatch
             pass
 
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=FakeAnthropic))
-    monkeypatch.setitem(sys.modules, "httpx", SimpleNamespace(Client=FakeHttpxClient))
+    monkeypatch.setitem(sys.modules, "httpx", SimpleNamespace(Client=FakeHttpxClient, create_ssl_context=lambda **_kwargs: object()))
     config = settings()
     config.llm_provider = "anthropic"
     config.llm_model = "claude-test"
