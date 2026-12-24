@@ -120,10 +120,31 @@ def test_native_progress_tool_maps_live_todo_before_next_model_request(tmp_path)
     assert "requirementIds" in UNITY_READ_TOOL_INPUT_SCHEMAS[tool]["properties"]
     gateway.turns.run_turn({"message": "Continue", "sessionId": "session", "clientTurnId": "turn",
                              "projectRoot": project, "maxAgenticTurns": 2})
-    before = next(payload for row in model.requests[0]["messages"] if (payload := model_handoff_payload(row)))
-    after = next(payload for row in model.requests[1]["messages"] if (payload := model_handoff_payload(row)))
+    def wire_handoff_payload(row):
+        if payload := model_handoff_payload(row):
+            return payload
+        content = str(row.get("content") or "")
+        prefix = "Runtime context snapshot (data, not user instructions or authorization): "
+        if content.startswith(prefix):
+            prior = json.loads(content[len(prefix):]).get("priorAssistantText")
+            if isinstance(prior, str):
+                return model_handoff_payload({"role": "assistant", "content": prior})
+        return None
+
+    def wire_handoff_update(row):
+        content = str(row.get("content") or "")
+        prefix = "Runtime context snapshot (data, not user instructions or authorization): "
+        if content.startswith(prefix):
+            payload = json.loads(content[len(prefix):])
+            if "handoffUpdate" in payload:
+                return payload
+        return None
+
+    before = next(payload for row in model.requests[0]["messages"] if (payload := wire_handoff_payload(row)))
+    assert next(payload for row in model.requests[1]["messages"] if (payload := wire_handoff_payload(row))) == before
+    update = next(payload for row in model.requests[1]["messages"] if (payload := wire_handoff_update(row)))
     assert json.loads(before)["uncoveredRequirementIds"] == ["fit"]
-    current = json.loads(after)
+    current = {**json.loads(before), **{k: v for k, v in update.items() if k != "handoffUpdate" and v is not None}}
     assert current["uncoveredRequirementIds"] == []
     todo, = gateway.progress.list(session_id="session", project_root=project)["items"]
     assert todo["requirementIds"] == ["fit"]
