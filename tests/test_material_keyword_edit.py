@@ -38,6 +38,7 @@ STUBS = STUBS.replace('public void SetKeyword(', 'public bool IsKeywordEnabled(s
 STUBS = STUBS.replace('public static bool IsMainAsset(', 'public static float DiskValue=.25f; public static bool IsMainAsset(')
 STUBS = STUBS.replace('TargetSaves++;if(Fault', 'TargetSaves++;DiskValue=Target.Value;if(Fault').replace('Target.Value=.25f;Target.renderQueue', 'Target.Value=DiskValue;Target.renderQueue')
 STUBS += r'''
+namespace UnityEngine { public static class Debug { public static void LogWarning(object message) {} } }
 namespace UnityEditor { public static class EditorJsonUtility {public static void FromJsonOverwrite(string json,UnityEngine.Material m){var s=JObject.Parse(json);m.Value=(float)s["value"];m.renderQueue=(int)s["queue"];m.shaderKeywords=s["keywords"].ToObject<string[]>();} public static string ToJson(UnityEngine.Material m)=>new JObject{["keywords"]=new JArray(m.shaderKeywords),["value"]=m.Value,["queue"]=m.renderQueue}.ToString();} }
 namespace UnityEditorInternal { public static class InternalEditorUtility { public static UnityEngine.Object[] LoadSerializedFileAndForget(string path)=>new UnityEngine.Object[]{new UnityEngine.Material {Value=UnityEditor.AssetDatabase.DiskValue,shader=UnityEditor.AssetDatabase.Shader,shaderKeywords=System.IO.File.ReadAllText(path).Split((char)44)}}; } }
 '''
