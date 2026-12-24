@@ -281,10 +281,10 @@ def test_external_facade_exposes_canonical_high_risk_scene_save() -> None:
         if tool["name"] == "vrcforge_scene_save"
     )
     assert current_scene_save["inputSchema"]["required"] == [
-        "projectPath",
         "action",
         "scenePath",
     ]
+    assert "projectPath" in current_scene_save["inputSchema"]["properties"]
     properties = current_scene_save["inputSchema"]["properties"]
     assert "executionTarget" not in properties
     assert properties["action"]["enum"] == ["save", "save_as"]
