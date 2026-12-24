@@ -610,6 +610,7 @@ class DashboardServerTests(unittest.TestCase):
         # unittest method models a fresh live App process, so reopen that owner
         # explicitly instead of weakening production shutdown fail-closed.
         composition._RUNTIME_PLANNER_MODEL.workers.start()
+        composition.AGENT_GATEWAY.shell.start()
         gateway = composition.AGENT_GATEWAY
         continuations_running = gateway.turns._runtime_continuation_accepting
         def restore_continuations():
@@ -3804,7 +3805,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 200)
         self.assertEqual(runtime.call_count, 1)
-        self.assertEqual(first.json()["contextCompaction"]["summary"], "transient replacement text")
+        self.assertTrue(first.json()["contextCompaction"]["applied"])
+        self.assertEqual(first.json()["contextCompaction"]["summaryDigest"], "abc123")
+        self.assertNotIn("summary", first.json()["contextCompaction"])
         self.assertEqual(second.json()["turnId"], "turn-durable")
         self.assertNotIn("contextCompaction", second.json())
         self.assertEqual(recoverable.json()["count"], 1)
@@ -4961,8 +4964,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(response["contextCompaction"]["applied"])
         self.assertTrue(response["contextCompaction"]["blocked"])
         self.assertEqual(response["contextCompaction"]["attempts"], 1)
+        self.assertEqual(response["contextCompaction"]["failureClass"], "provider_transient")
         self.assertGreaterEqual(response["contextCompaction"]["latencyMs"], 0)
-        self.assertEqual(response["plan"]["nextStep"], "context_compaction_required")
+        self.assertEqual(response["plan"]["nextStep"], "planner_failed")
+        self.assertEqual(response["plan"]["plannerFailure"]["code"], "provider_transient")
 
     def test_agent_runtime_rechecks_hard_limit_after_suppressed_mid_turn_retry(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -5028,7 +5033,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(response["contextCompaction"]["failureClass"], "suppressed_after_attempt")
         self.assertEqual(response["contextCompaction"]["suppressionReason"], "suppressed_after_attempt")
         self.assertEqual(response["contextCompaction"]["attempts"], 0)
-        self.assertEqual(response["plan"]["nextStep"], "context_compaction_required")
+        self.assertEqual(response["plan"]["nextStep"], "paused")
+        self.assertEqual(response["plan"]["reason"], "suppressed_after_attempt")
 
     def test_agent_runtime_cancel_during_compaction_keeps_original_window(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -5133,29 +5139,37 @@ class DashboardServerTests(unittest.TestCase):
                 )
 
             forwarded = runtime_message.call_args.args[0]
-            with composition.RUNTIME_PLANNER.turn_scope.bind(forwarded) as matching_metadata:
-                self.assertEqual(matching_metadata.verified_context_limit, 64_000)
+            with composition.RUNTIME_PLANNER.turn_scope.bind(forwarded) as unconfigured_metadata:
+                self.assertIsNone(unconfigured_metadata.verified_context_limit)
 
-            mismatched = AgentRuntimeMessageRequest.model_validate(
-                {
-                    "message": "continue",
-                    "provider": "ollama",
-                    "model": "other-model",
-                    "contextLimit": 64_000,
-                }
-            )
-            selected_params = agent_runtime_request_payload(mismatched)
-            with composition.RUNTIME_PLANNER.turn_scope.bind(selected_params) as selected_metadata:
-                self.assertEqual(selected_metadata.verified_context_limit, 64_000)
-
-            # A valid session model override is not a binding mismatch. Exercise
-            # the negative case against the model the resolver actually binds.
             with patch.object(
                 composition.PROVIDER_CONFIGURATION,
-                "resolve_session_config",
-                return_value=configured,
-            ), composition.RUNTIME_PLANNER.turn_scope.bind(selected_params) as mismatched_metadata:
-                self.assertIsNone(mismatched_metadata.verified_context_limit)
+                "model_context_window",
+                side_effect=lambda provider, model: 64_000 if (provider, model) == ("ollama", "model-id") else None,
+            ):
+                with composition.RUNTIME_PLANNER.turn_scope.bind(forwarded) as matching_metadata:
+                    self.assertEqual(matching_metadata.verified_context_limit, 64_000)
+
+                mismatched = AgentRuntimeMessageRequest.model_validate(
+                    {
+                        "message": "continue",
+                        "provider": "ollama",
+                        "model": "other-model",
+                        "contextLimit": 64_000,
+                    }
+                )
+                selected_params = agent_runtime_request_payload(mismatched)
+                with composition.RUNTIME_PLANNER.turn_scope.bind(selected_params) as selected_metadata:
+                    self.assertIsNone(selected_metadata.verified_context_limit)
+
+                # When session resolution binds back to the configured model,
+                # the verified window comes from that bound model's configuration.
+                with patch.object(
+                    composition.PROVIDER_CONFIGURATION,
+                    "resolve_session_config",
+                    return_value=configured,
+                ), composition.RUNTIME_PLANNER.turn_scope.bind(selected_params) as rebound_metadata:
+                    self.assertEqual(rebound_metadata.verified_context_limit, 64_000)
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(forwarded["_requestedContextLimit"], 64_000)
@@ -7826,7 +7840,9 @@ class DashboardServerTests(unittest.TestCase):
             payload = gateway.turns.run_turn({"message": "exercise distinct failures"})
 
         self.assertEqual(len(payload["steps"]), 3)
-        self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
+        self.assertEqual(payload["plan"]["nextStep"], "done")
+        self.assertEqual(payload["plan"]["reply"], "The attempted inputs failed.")
+        self.assertEqual(payload["plan"]["task"]["status"], "failed")
         self.assertNotIn("loopSuppression", payload["plan"])
 
     def test_runtime_loop_executes_distinct_tools_until_the_planner_finishes(self) -> None:
@@ -7897,11 +7913,13 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("taskCompletion", payload["plan"])
         self.assertNotIn("stepLimitReached", payload["plan"])
         self.assertNotIn("toolCallLimitReached", payload["plan"])
-        phases = [status["phase"] for status in runtime_statuses]
+        phases = [status["phase"] for status in runtime_statuses if "phase" in status]
         self.assertEqual(phases[0], "preparing")
         self.assertEqual(phases.count("running_tool"), 26)
-        self.assertGreaterEqual(phases.count("waiting_for_model"), 27)
         self.assertEqual(phases[-1], "verifying")
+        usage_updates = [status["contextUsage"] for status in runtime_statuses if "contextUsage" in status]
+        self.assertGreaterEqual(len(usage_updates), 27)
+        self.assertEqual(usage_updates[-1]["requestCount"], 27)
         self.assertTrue(all("reasoning" not in status and "prompt" not in status and "label" not in status for status in runtime_statuses))
         self.assertEqual(sum(event["timelineEvent"]["kind"] == "tool_call" for event in runtime_timeline_events), 26)
         self.assertEqual(sum(event["timelineEvent"]["kind"] == "tool_result" for event in runtime_timeline_events), 26)
@@ -8115,9 +8133,9 @@ class DashboardServerTests(unittest.TestCase):
                 "clientTurnId": "failure-reply-gateway-client-turn",
             })
 
-        assert payload["plan"]["nextStep"] == "tool_failed"
+        assert payload["plan"]["nextStep"] == "done"
         assert payload["plan"]["reply"] == failure_reply
-        assert payload["plan"]["completionGate"]["modelFailureReplyPreserved"] is True
+        assert payload["plan"]["task"]["status"] == "failed"
 
     def test_runtime_steer_replans_before_executing_a_stale_model_action(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -8267,6 +8285,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertTrue(accepted["accepted"])
                 return {"ok": True, "plan": {"nextStep": "done"}}
 
+            bind_test_runtime_planner(gateway, lambda _prompt: {})
             with patch.object(turn_loop, "run_turn_body", side_effect=body):
                 payload = gateway.turns.execute({})
 
@@ -8302,6 +8321,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertNotIn("private message", str(accepted))
                 return {"ok": True, "plan": {"nextStep": "done"}}
 
+            bind_test_runtime_planner(gateway, lambda _prompt: {})
             with patch.object(
                 gateway._runtime_followup_queue,
                 "enqueue",
@@ -8861,6 +8881,8 @@ class DashboardServerTests(unittest.TestCase):
                 api_key="fixture-key",
                 base_url="",
                 model="gpt-4o",
+                api_type="",
+                gateway=SimpleNamespace(mode=""),
             ),
         ), patch.object(
             composition.PROVIDER_CONFIGURATION,
@@ -8870,7 +8892,9 @@ class DashboardServerTests(unittest.TestCase):
                 api_key="",
                 base_url="",
                 model="",
+                api_type="",
                 enabled=False,
+                gateway=SimpleNamespace(mode=""),
             ),
         ):
             planning = composition.create_runtime_planner_catalog().read("planning")
@@ -13413,6 +13437,8 @@ class DashboardServerTests(unittest.TestCase):
             "vrcforge_open_unity_project": "editor_process_launch",
             "vrcforge_handle_unity_editor_dialog": "native_dialog_optional_operation_continuation",
             "vrcforge_restore_scene_view_shaded": "editor_view_state",
+            "vrcforge_cancel_lightmap_bake": "cancel_running_job",
+            "vrcforge_doctor_safe_fix": "doctor_safe_repair",
         }
         observed_no_rollback_tools = {
             name
@@ -17971,7 +17997,8 @@ namespace VRCForge.Editor
         self.assertIn('StartsWith("Assets/"', source)
         self.assertIn("FileAttributes.ReadOnly", source)
         self.assertIn("!fullTarget.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)", source)
-        self.assertIn("ComputeFileSha256", source)
+        self.assertNotIn("ComputeFileSha256", source)
+        self.assertIn("RestoreOwnedMaterialFile", source)
         self.assertIn("BuildSharedMaterialImpact", source)
         self.assertNotIn("ComputeImpactPartitionDigest", source)
         self.assertNotIn("ComputeImpactCommitment", source)
