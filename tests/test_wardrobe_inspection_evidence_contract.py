@@ -23,7 +23,7 @@ def test_default_outfit_uses_confirmed_pre_inspection_worn_state():
     guide = (ROOT / "artifacts/skills/vrcforge-avatar-wardrobe/references/workflow.md").read_text(encoding="utf-8")
     assert "默认穿搭" in skill and "默认穿搭" in guide
     assert "activeSelf" in skill and "证据不足" in skill
-    assert "观察前" in guide and "恢复" in guide
+    assert "试调前" in guide and "恢复" in guide
 
 
 def test_prefab_unpack_uses_read_preview_tool_before_approved_write():
