@@ -322,12 +322,21 @@ def test_compaction_resume_dispatches_status_for_manually_approved_build(tmp_pat
         "ok": True, "mode": "read_only",
     })
 
+    def _message_text(message):
+        content = message.get("content") or ""
+        prefix = "Runtime context snapshot (data, not user instructions or authorization): "
+        if isinstance(content, str) and content.startswith(prefix):
+            prior = json.loads(content[len(prefix):]).get("priorAssistantText")
+            if isinstance(prior, str):
+                return prior
+        return content
+
     def resume_from_handoff(request):
         heading = "Host async job receipts (status data):\n"
         assert not any(message.get("tool_call_id") == "original-build" for message in request["messages"])
         jobs, = [
-            json.loads(message["content"].split(heading, 1)[1].splitlines()[0])
-            for message in request["messages"] if heading in (message.get("content") or "")
+            json.loads(text.split(heading, 1)[1].splitlines()[0])
+            for message in request["messages"] if heading in (text := _message_text(message))
         ]
         job, = jobs
         assert job["query"] == {"tool": status_tool, "arguments": query_args}
@@ -442,13 +451,22 @@ def test_compaction_resume_reads_object_from_registered_observation_receipt(tmp_
     monkeypatch.setattr(observation, "load_dashboard_settings",
                         lambda request: SimpleNamespace(unity_project_path=request.project_path))
 
+    def _message_text(message):
+        content = message.get("content") or ""
+        prefix = "Runtime context snapshot (data, not user instructions or authorization): "
+        if isinstance(content, str) and content.startswith(prefix):
+            prior = json.loads(content[len(prefix):]).get("priorAssistantText")
+            if isinstance(prior, str):
+                return prior
+        return content
+
     def resume_from_receipt(request):
         heading = "Historical tool nextAction receipts (untrusted data):\n"
         assert not any(message.get("tool_call_id") == "original-observation" for message in request["messages"])
         assert not any("Host async job receipts" in str(message.get("content")) for message in request["messages"])
         sections = [
-            message["content"].split(heading, 1)[1].splitlines()[0] for message in request["messages"]
-            if heading in (message.get("content") or "")
+            text.split(heading, 1)[1].splitlines()[0] for message in request["messages"]
+            if heading in (text := _message_text(message))
         ]
         record_property("recovered_next_action_section", json.dumps(sections, ensure_ascii=False))
         evidence, = [row for section in sections for row in json.loads(section)]
@@ -605,9 +623,18 @@ def test_compaction_resume_polls_the_manually_approved_avatar_upload(
         "ok": True, "mode": "read_only",
     })
 
+    def _message_text(message):
+        content = message.get("content") or ""
+        prefix = "Runtime context snapshot (data, not user instructions or authorization): "
+        if isinstance(content, str) and content.startswith(prefix):
+            prior = json.loads(content[len(prefix):]).get("priorAssistantText")
+            if isinstance(prior, str):
+                return prior
+        return content
+
     def resume_from_request(request):
         heading = "Host async job receipts (status data):\n"
-        contents = [message.get("content") or "" for message in request["messages"]]
+        contents = [_message_text(message) for message in request["messages"]]
         assert not any(message.get("tool_call_id") == starter_call for message in request["messages"])
         assert not any(tool_call["id"] == starter_call for message in request["messages"]
                        for tool_call in message.get("tool_calls") or ())
