@@ -80,11 +80,11 @@ def test_failed_oauth_usage_reaches_runtime_receipt(tmp_path, monkeypatch):
                         lambda *args, **kwargs: {'output': [], 'status': 'completed', 'usage': USAGE})
     def fail(request):
         request_llm_plan_with_metadata(settings, '', native_messages=request['messages'], native_tools=request['tools'])
-    gateway, model, invoked = setup_gateway(tmp_path, [fail])
+    gateway, model, invoked = setup_gateway(tmp_path, [fail, fail])
     result = run(gateway, tmp_path)
-    assert not invoked and len(model.requests) == 1
+    assert not invoked and len(model.requests) == 2
     assert result['task']['status'] == 'planner_failed'
     usage = result['contextUsage']
-    assert usage['requestCount'] == 1
-    assert usage['inputTokens'] == 65 and usage['outputTokens'] == 19
-    assert usage['cacheReadTokens'] == 32 and usage['exact'] is True
+    assert usage['requestCount'] == 2
+    assert usage['inputTokens'] == 130 and usage['outputTokens'] == 38
+    assert usage['cacheReadTokens'] == 64 and usage['exact'] is True
