@@ -1662,7 +1662,10 @@ class AgentCheckpointRecoveryService:
         for index, entry in enumerate(entries):
             if entry.get("id") != entry_id:
                 continue
-            checkpoint = self._resolve_or_create_adjustment_base_checkpoint({**entry, **params})
+            # An overwrite captures the current project unless the caller selected a snapshot.
+            checkpoint = self._resolve_or_create_adjustment_base_checkpoint({
+                "projectRoot": entry.get("projectRoot"), "avatarPath": entry.get("avatarPath"), **params,
+            })
             if not checkpoint.get("ok"):
                 return checkpoint
             updated = self._build_adjustment_checkpoint_entry(
@@ -1692,7 +1695,9 @@ class AgentCheckpointRecoveryService:
         entry = self._load_adjustment_checkpoint(entry_id)
         if not entry or entry.get("deletedAt"):
             return {"ok": False, "error": "adjustment checkpoint was not found."}
-        preview = self.preview_restore_checkpoint({"checkpointId": str(entry.get("checkpointId") or "")})
+        preview = self.preview_restore_checkpoint({
+            "checkpointId": str(entry.get("checkpointId") or ""), "restoreMode": "history",
+        })
         preview["adjustmentCheckpoint"] = entry
         return preview
 

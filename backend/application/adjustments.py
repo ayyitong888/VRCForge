@@ -21,7 +21,7 @@ async def request_adjustment_restore(
     if not preview.get("ok"):
         raise ValueError(preview.get("error") or "Adjustment checkpoint is not restorable.")
     checkpoint = ensure_dict(preview.get("checkpoint"))
-    arguments = {"checkpointId": str(checkpoint.get("id") or ""), "preview": False}
+    arguments = {"checkpointId": str(checkpoint.get("id") or ""), "restoreMode": "history", "preview": False}
     if checkpoint.get("projectRoot"):
         arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
     payload = create_apply_request(

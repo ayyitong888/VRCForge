@@ -13950,8 +13950,19 @@ class DashboardServerTests(unittest.TestCase):
                         f"/api/app/adjustment-checkpoints/{entry_id}/overwrite",
                         json={"label": "Face B", "projectRoot": str(project), "compareGroup": "smile-test"},
                     ).json()
+                    face = project / "Assets" / "face.txt"
+                    face.write_text("later edit", encoding="utf-8")
                     preview = client.post(f"/api/app/adjustment-checkpoints/{entry_id}/preview").json()
                     apply_request = client.post(f"/api/app/adjustment-checkpoints/{entry_id}/apply").json()
+                    self.assertEqual(face.read_text(encoding="utf-8"), "later edit")
+                    self.assertEqual(preview["checkpoint"]["restoreMode"], "history")
+                    self.assertEqual(apply_request["approval"]["arguments"]["restoreMode"], "history")
+                    applied = client.post(
+                        f"/api/app/agent/approvals/{apply_request['approval']['id']}/approve",
+                        json={"expectedProjectRoot": str(project.resolve())},
+                    ).json()
+                    self.assertTrue(applied["execution"]["result"]["restored"], applied)
+                    self.assertEqual(face.read_text(encoding="utf-8"), "variant b")
                     deleted = client.delete(f"/api/app/adjustment-checkpoints/{entry_id}").json()
                     listed_after_delete = client.get("/api/app/adjustment-checkpoints", params={"kind": "face"}).json()
                     listed_with_deleted = client.get(

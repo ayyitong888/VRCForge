@@ -13,12 +13,14 @@ const bundle = await build({
       import { useState } from "react";
       import { createRoot } from "react-dom/client";
       import { initializeI18n } from "./src/i18n";
+      import { previewAdjustmentCheckpoint } from "./src/lib/api/checkpoints";
       import { useCheckpointViews } from "./src/features/checkpoints/use-checkpoint-views";
       import { useCheckpointWorkspaceController } from "./src/hooks/use-checkpoint-workspace-controller";
       import { CheckpointWorkspace } from "./src/components/checkpoints/checkpoint-workspace";
       import { RecoveryAttentionBanner } from "./src/components/checkpoints/recovery-attention-banner";
       import { AppTooltipLayer } from "./src/components/ui/app-tooltip";
       import { useRuntimeWorkspace } from "./src/hooks/use-runtime-workspace";
+      window.previewAdjustment = previewAdjustmentCheckpoint;
       const projectRoot = "E:/projects/Avatar Demo";
       const checkpoints = ["Face", "Body"].map((part) => ({
         id: "checkpoint-" + part,
@@ -266,6 +268,11 @@ try {
   });
   await page.setContent('<div id="root"></div>');
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  const [adjustmentRequest] = await Promise.all([
+    page.waitForRequest(request => request.url().includes("/adjustment-checkpoints/")),
+    page.evaluate(() => window.previewAdjustment("http://checkpoint-race.test", "face/a")),
+  ]);
+  assert.equal(adjustmentRequest.url(), "http://checkpoint-race.test/api/app/adjustment-checkpoints/face%2Fa/preview");
   const list = page.locator("[data-vrcforge-checkpoint-list]");
   const detail = page.locator("[data-vrcforge-checkpoint-detail]");
   assert.match(await list.innerText(), /Face\.mat[\s\S]*Body\.mat/);

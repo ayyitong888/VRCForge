@@ -285,7 +285,7 @@ export async function previewAdjustmentCheckpoint(
       request: { checkpointId, timeoutMs: 60000 },
     });
   }
-  return requestJson(`${endpoint}/api/app/adjustment-checkpoints/${encodeURIComponent(checkpointId)}/preview${history ? "?history=true" : ""}`, {
+  return requestJson(`${endpoint}/api/app/adjustment-checkpoints/${encodeURIComponent(checkpointId)}/preview`, {
     method: "POST",
   });
 }

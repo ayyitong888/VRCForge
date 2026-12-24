@@ -4591,7 +4591,10 @@ class AgentApprovalTransactionService:
             ))
             self._ports.checkpoint.append_checkpoint(record)
             return record
-        record["restoreMode"] = "operation"
+        if target_tool == "vrcforge_manual_adjustment_checkpoint":
+            record.update(restoreMode="history", manual=True)
+        else:
+            record["restoreMode"] = "operation"
         return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
 
     def has_in_flight_project_write(self) -> bool:
