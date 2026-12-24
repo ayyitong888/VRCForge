@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from backend.application.approvals import public_approval_http_payload
 from backend.host import composition
 from backend.host.gateway import AgentGateway
 from approved_unity_execution import current_approved_unity_execution
@@ -250,9 +251,9 @@ def test_double_approve_and_double_apply_execute_once_and_return_cached_receipt(
     reapprove = service.approve(approval_id)
     assert reapprove["ok"] is True
     assert reapprove["alreadyApplied"] is True
-    assert reapprove["execution"] == first_route["execution"]
+    assert public_approval_http_payload(reapprove)["execution"] == first_route["execution"]
     reapply = service.apply_approved({"approval_id": approval_id})
-    assert reapply == first_route["execution"]
+    assert reapply == reapprove["execution"]
     assert handler_runs == 1
 
 
