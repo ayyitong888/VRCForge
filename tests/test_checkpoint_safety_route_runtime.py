@@ -59,7 +59,8 @@ def _cases():
             ("backslash", ["Assets\\A.controller"]),
             ("mixed-valid-invalid", ["Assets/A.controller", "../secret"]),
         ):
-            add("scope-" + name, {**base, scope_key: scope}, phase == "reload" and name == "empty")
+            expected = name in {"project-settings", "package"} or (phase == "reload" and name == "empty")
+            add("scope-" + name, {**base, scope_key: scope}, expected)
     rows.append({"name": "unrelated-tool", "tool": "vrc_manage_fx_animator",
                  "arguments": {"projectPath": "D:/Actual", "checkpointFiles": ["Assets/A.controller"]},
                  "expected": False})
