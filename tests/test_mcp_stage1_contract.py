@@ -52,7 +52,7 @@ def test_external_blackbox_handshake_list_generation_and_planning_write_lock():
         return discover, planning, blocked, execution, allowed, refreshed
 
     discover, planning, blocked, execution, allowed, refreshed = asyncio.run(run())
-    assert discover["result"]["capabilities"]["tools"]["listChanged"] is True
+    assert discover["result"]["capabilities"]["tools"] == {}
     assert [item["name"] for item in planning["result"]["tools"]] == ["vrcforge_read_probe"]
     assert blocked["error"]["code"] == -32602
     assert {item["name"] for item in execution["result"]["tools"]} == set(tools)
