@@ -1344,6 +1344,7 @@
       "createObjectNotificationSummary": "在当前 Unity 场景中创建一个新对象。",
       "restoreTitle": "恢复项目检查点",
       "restoreSummary": "将项目恢复到检查点“{{checkpoint}}”。",
+      "restoreOperationSummary": "只撤销这一步操作，不会恢复整个项目（检查点：{{checkpoint}}）。",
       "restoreNotificationSummary": "将当前 Unity 项目恢复到已保存的检查点。",
       "commandTitle": "执行一项项目操作",
       "commandSummary": "将在“{{project}}”中执行一项请求的操作。",
@@ -2225,7 +2226,8 @@
     "operation": {
       "set_material_texture": "更换材质贴图",
       "scene_save": "保存场景",
-      "instantiate_prefab": "放置预制体"
+      "instantiate_prefab": "放置预制体",
+      "restore_checkpoint": "恢复前自动备份"
     },
     "interruptedWrites": "中断的写入",
     "noInterruptedWrites": "没有中断的写入。",
@@ -2265,7 +2267,13 @@
     "recoveryRestoreFailed": "恢复请求失败。",
     "checkpoints": "检查点",
     "previewHistory": "预览完整恢复",
-    "undoOperation": "仅撤销本次操作",
+    "undoOperation": "仅撤销这一步操作",
+    "undoOperationNotification": "只撤销这一步项目操作，不恢复整个项目。",
+    "undoCompleted": "已撤销这一步操作。",
+    "undoCanBeUndone": "如果撤错了，可以从检查点列表里的「恢复前自动备份」撤回来。",
+    "restorePending": "恢复审批正在等待确认。",
+    "restorePartial": "检查点已部分恢复。",
+    "restoreFailed": "恢复请求失败。",
     "restoreHistory": "完整恢复",
     "historyWarning": "完整恢复会覆盖所选范围内的后续修改，并删除检查点之后新增的文件。",
     "keptEdits": "将保留有冲突的文件",

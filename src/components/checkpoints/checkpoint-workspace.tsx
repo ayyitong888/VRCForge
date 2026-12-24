@@ -535,7 +535,7 @@ export function CheckpointWorkspace({
                 {preview.conflicts?.length ? (
                   <InlineAlert tone="warning">{i18n.t("checkpoint.keptEdits")} {preview.conflicts.map(item => item.path).join(", ")}</InlineAlert>
                 ) : null}
-                {preview.checkpoint?.restoreMode === "history" ? (
+                {preview.checkpoint?.restoreMode === "history" || preview.checkpoint?.manual === true ? (
                   <InlineAlert tone="warning">{i18n.t("checkpoint.historyWarning")}</InlineAlert>
                 ) : null}
                 {developerOptionsEnabled && preview.checkpoint ? (

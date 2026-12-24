@@ -25,12 +25,14 @@ const bundle = await build({
       const checkpoints = ["Face", "Body"].map((part) => ({
         id: "checkpoint-" + part,
         targetTool: "vrcforge_set_material_texture",
+        ...(part === "Face" ? { manual: true } : { restoreMode: "operation", afterStateSkippedFiles: ["Assets/Materials/Body.shader"] }),
         projectRoot,
         createdAt: "2026-11-08T16:16:42.111Z",
         archiveFiles: ["Assets/Materials/" + part + ".mat", "Assets/Materials/" + part + ".mat.meta"],
         ok: true,
         status: "ready",
-      }));
+      })).concat({ id: "checkpoint-auto", targetTool: "vrcforge_restore_checkpoint", projectRoot,
+        createdAt: "2026-11-08T16:17:42.111Z", ok: true, status: "ready" });
       const noop = () => {};
       function RecoveryFixture() {
         const [view, setView] = useState("chat");
@@ -276,6 +278,7 @@ try {
   const list = page.locator("[data-vrcforge-checkpoint-list]");
   const detail = page.locator("[data-vrcforge-checkpoint-detail]");
   assert.match(await list.innerText(), /Face\.mat[\s\S]*Body\.mat/);
+  assert.equal(await list.getByRole("button", { name: /Automatic pre-restore backup/ }).count(), 1, "automatic restore backups need a localized list label");
   assert.match(await detail.innerText(), /Restore Preview/);
   const bodyCheckpoint = list.getByRole("button", { name: /Body\.mat/ });
   assert.doesNotMatch(await bodyCheckpoint.innerText(), /checkpoint-Body/);
@@ -285,12 +288,17 @@ try {
   await bodyCheckpoint.click();
   assert.equal(await bodyCheckpoint.getAttribute("aria-pressed"), "true");
   const previewText = await detail.innerText();
-  assert.match(previewText, /Body\.mat[\s\S]*Changed files \(1\)[\s\S]*Assets\/Materials\/Body\.mat/);
+  assert.match(previewText, /Body\.mat[\s\S]*Files kept during undo because their post-write state could not be confirmed \(1\)[\s\S]*Assets\/Materials\/Body\.shader[\s\S]*Changed files \(1\)[\s\S]*Assets\/Materials\/Body\.mat/);
+  assert.doesNotMatch(previewText, /A full restore replaces later edits/);
   assert.doesNotMatch(previewText, /Temporary\.txt|vrcforge_set_material_texture/);
   await detail.getByText("Working tree (1)", { exact: true }).click();
   assert.match(await detail.innerText(), /Temporary\.txt/);
+  await list.getByRole("button", { name: /Face\.mat/ }).click();
+  assert.match(await detail.innerText(), /A full restore replaces later edits/,
+    "manual backup preview must warn that restoring can replace subsequent edits");
+  await list.getByRole("button", { name: /Body\.mat/ }).click();
   assert.equal(await page.evaluate(() => window.restored), undefined);
-  await detail.getByRole("button", { name: "Restore", exact: true }).click();
+  await detail.getByRole("button", { name: "Undo only this step", exact: true }).click();
   assert.equal(await page.evaluate(() => window.restored), "checkpoint-Body");
   await list.getByRole("button", { name: /Manage storage|checkpoint\.manageStorage/ }).click();
   assert.equal(await page.evaluate(() => window.managingStorage), true);
@@ -299,7 +307,7 @@ try {
     next: {instruction: "Read the component list."}
   }}));
   await page.getByRole("button", {name: "Test partial restore"}).click();
-  await page.getByText("Checkpoint partially restored. Fields restored. Order unknown. Read the component list.", {exact: true}).waitFor();
+  await page.getByText("The checkpoint was partially restored. Fields restored. Order unknown. Read the component list.", {exact: true}).waitFor();
   const recoveryArea = page.locator("#recovery");
   const recoveryBanner = recoveryArea.locator("[data-vrcforge-recovery-attention-banner]");
   await recoveryBanner.getByText("EarlierImport.zip", { exact: true }).waitFor({ timeout: 2_000 });

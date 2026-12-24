@@ -365,6 +365,7 @@ export type AgentApproval = {
 
 export type AgentCheckpoint = {
   restoreMode?: "operation" | "history";
+  manual?: boolean;
   id: string;
   strategy?: string;
   checkpointScope?: { kind?: string; pathspecs?: string[] };
@@ -387,7 +388,10 @@ export type AgentCheckpoint = {
 };
 
 export type AgentCheckpointRestoreResult = {
+  restored?: boolean;
   afterStateSkippedFiles?: string[];
+  restoreSafetyCheckpointId?: string;
+  safetyBackup?: { id?: string };
 };
 
 export type AgentCheckpointPreview = {

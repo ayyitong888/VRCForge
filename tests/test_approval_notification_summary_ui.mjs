@@ -28,17 +28,44 @@ for (const mode of [
   assert.equal(card.title, "checkpoint.restoreHistory");
   assert.equal(card.historyWarning, "checkpoint.historyWarning");
   assert.ok(card.summary.startsWith("checkpoint.historyWarning "));
-  assert.match(card.summary, /Approval required\. .*restoreSummary:saved/);
+  assert.match(card.summary, /restoreSummary:saved/);
+  assert.doesNotMatch(card.summary, /Approval required\./);
+  assert.equal(card.technicalDetails.explicitApprovalReason, "Approval required.");
 }
 const undo = presentApproval({ ...restore, arguments: { checkpointId: "saved", restoreMode: "operation" } }, translate);
 assert.equal(undo.historyWarning, undefined);
-assert.equal(undo.summary, "approval.presentation.restoreSummary:saved");
+assert.equal(undo.title, "checkpoint.undoOperation");
+assert.equal(undo.summary, "approval.presentation.restoreOperationSummary:saved");
+assert.equal(undo.notificationSummary, "checkpoint.undoOperationNotification");
+const checkpointReason = "Checkpoint restore always requires manual user approval outside the approved task's exact recovery scope.";
+const undoWithSystemReason = presentApproval({
+  ...restore,
+  arguments: { checkpointId: "saved", restoreMode: "operation" },
+  explicitApprovalReason: checkpointReason,
+}, translate);
+assert.equal(undoWithSystemReason.summary, "approval.presentation.restoreOperationSummary:saved");
+assert.equal(undoWithSystemReason.technicalDetails.explicitApprovalReason, checkpointReason);
 const undoWithSkippedFiles = presentApproval({
   ...restore,
   preview: { checkpoint: { id: "saved", restoreMode: "operation", afterStateSkippedFiles: ["Assets/A.cs", "Assets/B.prefab"] } },
 }, translate);
 assert.equal(undoWithSkippedFiles.summary,
-  "approval.presentation.restoreSummary:saved checkpoint.afterStateSkippedFiles:Assets/A.cs, Assets/B.prefab");
+  "approval.presentation.restoreOperationSummary:saved checkpoint.afterStateSkippedFiles:Assets/A.cs, Assets/B.prefab");
+assert.deepEqual(undoWithSkippedFiles.operationSkippedFiles, ["Assets/A.cs", "Assets/B.prefab"]);
+const historyWithSkippedFiles = presentApproval({
+  ...restore,
+  preview: { checkpoint: { id: "saved", restoreMode: "history", afterStateSkippedFiles: ["Assets/A.cs"] } },
+}, translate);
+assert.equal(historyWithSkippedFiles.operationSkippedFiles, undefined, "history restore must not show operation skip paths");
+assert.equal(historyWithSkippedFiles.historyWarning, "checkpoint.historyWarning");
+const manualBackup = presentApproval({
+  ...restore,
+  preview: { checkpoint: { id: "manual", manual: true } },
+  explicitApprovalReason: checkpointReason,
+}, translate);
+assert.equal(manualBackup.historyWarning, "checkpoint.historyWarning", "manual backup approval must warn about later edits");
+assert.doesNotMatch(manualBackup.summary, /Checkpoint restore always requires/);
+assert.equal(manualBackup.technicalDetails.explicitApprovalReason, checkpointReason);
 const importPaths = ["Assets/Dress", "Assets/Dress/Editor.cs", "Assets/Dress/Body.mat"];
 const importCard = presentApproval({
   id: "import", status: "pending", targetTool: "vrcforge_import_outfit_package",
@@ -223,6 +250,9 @@ for (const locale of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {
   assert.ok(messages.approval.presentation.generalTitle);
   assert.ok(messages.approval.presentation.generalNotificationSummary);
   assert.ok(messages.approval.presentation.rollbackSkippedByUser.includes("{{sourceQuote}}"));
+  assert.ok(messages.approval.presentation.restoreOperationSummary.includes("{{checkpoint}}"));
+  assert.ok(messages.checkpoint.undoCanBeUndone);
+  assert.ok(messages.checkpoint.operation.restore_checkpoint);
 }
 assert.equal(
   JSON.parse(await read("src/locales/zh-CN.json")).approval.presentation.rollbackSkippedByUser,

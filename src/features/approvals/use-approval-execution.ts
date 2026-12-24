@@ -198,8 +198,12 @@ export function useApprovalExecution({
         const skippedFiles = operationUndo && Array.isArray(checkpointResult.afterStateSkippedFiles)
           ? checkpointResult.afterStateSkippedFiles.filter((path): path is string => typeof path === "string")
           : [];
+        const safetyBackup = asRecord(checkpointResult.safetyBackup);
+        const hasSafetyBackup = (typeof checkpointResult.restoreSafetyCheckpointId === "string" && Boolean(checkpointResult.restoreSafetyCheckpointId.trim()))
+          || (typeof safetyBackup?.id === "string" && Boolean(safetyBackup.id.trim()));
         setRuntimeNotice([
-          t("checkpoint.restoreCompleted"),
+          t(operationUndo ? "checkpoint.undoCompleted" : "checkpoint.restoreCompleted"),
+          operationUndo && hasSafetyBackup ? t("checkpoint.undoCanBeUndone") : undefined,
           skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
         ].filter(Boolean).join(" "));
       }

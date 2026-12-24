@@ -7,6 +7,7 @@ from backend.application import approvals as approvals_application
 from backend.application import supervised_writes
 from backend.common import values as backend_values
 from backend.common.values import normalize_bool
+from backend.host.register_controls import register_checkpoint_writes
 from backend.host.register_world import register_world_writes
 from backend.sessions import repair as session_repair
 from backend.unity import (
@@ -1072,25 +1073,7 @@ def register_writes(
         "high",
         unity_backup.restore_safe_backup_sync,
     )
-    register_write_handler(
-        "vrcforge_create_project_checkpoint",
-        "When to use: for a requested project backup, create an existing-format checkpoint of Assets, Packages and ProjectSettings before work performed outside the bridge. When NOT to use: do not use this manual tool for routine pre-write checkpoints, claim later external edits are monitored, or restore files with it. Negative example: inspecting a project does not authorize creating a checkpoint.",
-        "medium",
-        approvals.create_manual_project_checkpoint,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_restore_checkpoint",
-        "When to use: restore one exact pre-write VRCForge checkpoint for its bound project. A matching incident from the current approved task can use that task's recovery authority. Other restores follow manual approval. When NOT to use: do not substitute an unrelated checkpoint, target another project, or retry a recovery the runtime has blocked. Negative example: a failed write alone does not identify which checkpoint to restore.",
-        "high",
-        lambda params: checkpoint_recovery.restore_checkpoint(params or {}),
-    )
-    register_write_handler(
-        "vrcforge_resolve_interrupted_apply_recovery",
-        "Mark an interrupted approved write as manually resolved after explicit confirmation.",
-        "medium",
-        lambda params: checkpoint_recovery.resolve_interrupted_apply_recovery(params or {}),
-    )
+    register_checkpoint_writes(register_write_handler, approvals, checkpoint_recovery)
     register_write_handler(
         "vrcforge_save_asset",
         "When to use: preview and save one exact existing dirty project asset in the authorized task through the active permission mode. It saves only that asset, and a clean asset is a no-op. When NOT to use: do not use for Scenes, project-wide SaveAssets, implicit persistence, or a different path. Negative example: use vrcforge_scene_save for a Scene and do not save other dirty assets as a side effect.",

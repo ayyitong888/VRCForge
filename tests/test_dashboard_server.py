@@ -13836,7 +13836,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_app_checkpoint_restore_request_uses_approval_path(self) -> None:
         from backend.approval.operation_undo import shell_current_file
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(composition.AGENT_GATEWAY._write_handlers):
             project = Path(tmp) / "UnityProject"
             (project / "Assets").mkdir(parents=True)
             (project / "Packages").mkdir()
@@ -13855,7 +13855,6 @@ class DashboardServerTests(unittest.TestCase):
                 proc = subprocess.run(["git", *args], cwd=str(project), capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
-            original_handlers = dict(composition.AGENT_GATEWAY._write_handlers)
             original_prepare = composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
             original_restore_prepare = composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler
             original_reload = composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler
@@ -13917,11 +13916,39 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(readback["checkpoint"]["safetyBackupForCheckpointId"], checkpoint_id)
                 self.assertEqual(readback["changedFiles"], ["D\tAssets/generated.txt"])
                 self.assertFalse((project / "Assets" / "generated.txt").exists())
+                agent = composition.AGENT_GATEWAY.approval_transactions
+                undo = agent._execute_write_request(
+                    "vrcforge_restore_checkpoint", {"checkpointId": checkpoint_id, "projectRoot": str(project)}, "fixture",
+                )
+                selected = composition.AGENT_GATEWAY._approvals[undo["approvalId"]]["preview"]["checkpoint"]
+                self.assertEqual(selected["restoreMode"], "operation")
+                self.assertEqual(selected["afterStateSkippedFiles"], ["Assets/busy.txt"])
             finally:
-                composition.AGENT_GATEWAY._write_handlers = original_handlers
                 composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
                 composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = original_restore_prepare
                 composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = original_reload
+
+    def test_agent_manual_backup_restore_identifies_full_replacement_before_approval(self) -> None:
+        from tests.test_runtime_checkpoint_policy import _project
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _project(Path(tmp))
+            target = project / "Assets/existing.txt"
+            target.write_bytes(b"initial")
+            agent = composition.AGENT_GATEWAY.approval_transactions
+            request = agent._execute_write_request(
+                "vrcforge_create_project_checkpoint", {"projectPath": str(project)}, "fixture",
+            )
+            agent.approve(request["approvalId"])
+            backup = agent.apply_approved({"approval_id": request["approvalId"]})["result"]
+            target.write_bytes(b"later")
+            restore = agent._execute_write_request(
+                "vrcforge_restore_checkpoint", {"checkpoint_id": backup["id"], "projectRoot": str(project)}, "fixture",
+            )
+            approval = composition.AGENT_GATEWAY._approvals[restore["approvalId"]]
+            self.assertEqual(approval["status"], "pending")
+            self.assertTrue(approval["preview"]["checkpoint"]["manual"])
+            self.assertEqual(target.read_bytes(), b"later")
 
     def test_adjustment_checkpoint_timeline_supports_crud_select_apply_and_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

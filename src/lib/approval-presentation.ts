@@ -99,16 +99,17 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
       ? approval.preview?.afterStateSkippedFiles || approval.preview?.checkpointPreview?.afterStateSkippedFiles || target?.afterStateSkippedFiles || []
       : [])
       .filter((path): path is string => typeof path === "string" && Boolean(path.trim()));
-    if (restoreMode === "history") {
+    if (restoreMode === "history" || (target?.manual === true && restoreMode !== "operation")) {
       historyWarning = t("checkpoint.historyWarning");
     }
-    title = t(historyWarning ? "checkpoint.restoreHistory" : "approval.presentation.restoreTitle");
+    title = t(restoreMode === "operation" ? "checkpoint.undoOperation"
+      : historyWarning ? "checkpoint.restoreHistory" : "approval.presentation.restoreTitle");
     summary = [
-      t("approval.presentation.restoreSummary", { checkpoint }),
+      t(restoreMode === "operation" ? "approval.presentation.restoreOperationSummary" : "approval.presentation.restoreSummary", { checkpoint }),
       skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
     ].filter(Boolean).join(" ");
     if (restoreMode === "operation" && skippedFiles.length) operationSkippedFiles = skippedFiles;
-    notificationSummary = t("approval.presentation.restoreNotificationSummary");
+    notificationSummary = t(restoreMode === "operation" ? "checkpoint.undoOperationNotification" : "approval.presentation.restoreNotificationSummary");
     rollback = t("approval.presentation.restoreEffect");
   } else if (
     approval.targetTool === "vrcforge_edit_file" ||
@@ -160,7 +161,11 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
 
   return {
     title,
-    summary: [historyWarning, approval.status === "pending" && approval.explicitApprovalReason, summary].filter(Boolean).join(" "),
+    summary: [
+      historyWarning,
+      approval.status === "pending" && approval.targetTool !== "vrcforge_restore_checkpoint" ? approval.explicitApprovalReason : undefined,
+      summary,
+    ].filter(Boolean).join(" "),
     historyWarning,
     notificationSummary,
     project,
@@ -176,6 +181,7 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
       projectRoot,
       agentReason: approval.reason,
       riskLevel: approval.riskLevel,
+      explicitApprovalReason: approval.explicitApprovalReason,
       preview: approval.preview,
     }),
   };

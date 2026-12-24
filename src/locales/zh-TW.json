@@ -1344,6 +1344,7 @@
       "createObjectNotificationSummary": "在目前 Unity 場景中建立一個新物件。",
       "restoreTitle": "還原專案檢查點",
       "restoreSummary": "將專案還原到檢查點「{{checkpoint}}」。",
+      "restoreOperationSummary": "只復原這一步操作，不會還原整個專案（檢查點：{{checkpoint}}）。",
       "restoreNotificationSummary": "將目前 Unity 專案還原到已儲存的檢查點。",
       "commandTitle": "執行一項專案操作",
       "commandSummary": "將在「{{project}}」中執行一項要求的操作。",
@@ -2225,7 +2226,8 @@
     "operation": {
       "set_material_texture": "更換材質貼圖",
       "scene_save": "儲存場景",
-      "instantiate_prefab": "放置預製物件"
+      "instantiate_prefab": "放置預製物件",
+      "restore_checkpoint": "復原前自動備份"
     },
     "interruptedWrites": "中斷的寫入",
     "noInterruptedWrites": "無中斷的寫入。",
@@ -2265,7 +2267,13 @@
     "recoveryRestoreFailed": "復原請求失敗。",
     "checkpoints": "檢查點",
     "previewHistory": "預覽完整還原",
-    "undoOperation": "僅復原本次操作",
+    "undoOperation": "僅復原這一步操作",
+    "undoOperationNotification": "只復原這一步專案操作，不還原整個專案。",
+    "undoCompleted": "已復原這一步操作。",
+    "undoCanBeUndone": "如果復原錯了，可以從檢查點清單中的「復原前自動備份」還原。",
+    "restorePending": "還原審批正在等待確認。",
+    "restorePartial": "檢查點已部分還原。",
+    "restoreFailed": "還原請求失敗。",
     "restoreHistory": "完整還原",
     "historyWarning": "完整還原會覆蓋所選範圍內的後續修改，並刪除檢查點之後新增的檔案。",
     "keptEdits": "將保留有衝突的檔案",

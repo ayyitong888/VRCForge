@@ -35,6 +35,7 @@ export async function requestRestoreCheckpoint(
   history = false,
 ): Promise<{ ok: boolean; status?: string; partialRestore?: boolean; what?: string; why?: string;
   next?: string | { instruction?: string }; approval?: AgentApproval; afterStateSkippedFiles?: string[];
+  restoreSafetyCheckpointId?: string; safetyBackup?: { id?: string };
   result?: AgentCheckpointRestoreResult; error?: string }> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("request_restore_checkpoint", {

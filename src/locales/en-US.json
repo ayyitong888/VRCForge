@@ -1356,6 +1356,7 @@
       "createObjectNotificationSummary": "Create a new object in the current Unity Scene.",
       "restoreTitle": "Restore a project checkpoint",
       "restoreSummary": "Restores the project to checkpoint {{checkpoint}}.",
+      "restoreOperationSummary": "Undo only this operation, not the whole project (checkpoint {{checkpoint}}).",
       "restoreNotificationSummary": "Restore the current Unity project to a saved checkpoint.",
       "commandTitle": "Run a requested project command",
       "commandSummary": "Runs one requested operation for {{project}}.",
@@ -2237,7 +2238,8 @@
     "operation": {
       "set_material_texture": "Change material texture",
       "scene_save": "Save scene",
-      "instantiate_prefab": "Add prefab"
+      "instantiate_prefab": "Add prefab",
+      "restore_checkpoint": "Automatic pre-restore backup"
     },
     "interruptedWrites": "Interrupted Writes",
     "noInterruptedWrites": "No interrupted writes.",
@@ -2277,7 +2279,13 @@
     "recoveryRestoreFailed": "Restore request failed.",
     "checkpoints": "Checkpoints",
     "previewHistory": "Preview full restore",
-    "undoOperation": "Undo this operation",
+    "undoOperation": "Undo only this step",
+    "undoOperationNotification": "Undo one project operation, not the whole project.",
+    "undoCompleted": "This operation was undone.",
+    "undoCanBeUndone": "If you undid the wrong step, restore “Automatic pre-restore backup” from the checkpoint list.",
+    "restorePending": "Restore approval is pending.",
+    "restorePartial": "The checkpoint was partially restored.",
+    "restoreFailed": "Restore request failed.",
     "restoreHistory": "Full restore",
     "historyWarning": "A full restore replaces later edits and deletes files added after the checkpoint within the selected scope.",
     "keptEdits": "Files with conflicts will be preserved.",

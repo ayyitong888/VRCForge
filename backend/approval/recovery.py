@@ -1742,6 +1742,18 @@ class AgentCheckpointRecoveryService:
         with self._checkpoint_storage_scope(params, write=False):
             return self._preview_restore_checkpoint_locked(params)
 
+    def prepare_restore_approval(self, params: dict[str, Any], preview: Any):
+        """Supply the restore card's scope when an agent did not request a file preview."""
+        details = ensure_dict(preview)
+        if (params.get("preview") is True or params.get("restoreMode") == "history"
+                or details.get("checkpoint") or details.get("checkpointPreview")):
+            return params, preview
+        checkpoint = self._load_checkpoint(str(params.get("checkpoint_id") or params.get("checkpointId") or "").strip())
+        if not checkpoint or self._checkpoint_requested_project_error(checkpoint, params):
+            return params, preview
+        fields = ("id", "manual", "restoreMode", "afterStateSkippedFiles")
+        return params, {**details, "checkpoint": {key: checkpoint[key] for key in fields if key in checkpoint}}
+
     def read_recheck_archive_scope(self, params: dict[str, Any]) -> dict[str, Any]:
         """Read SHA-256 evidence for a complete, exact file checkpoint."""
         with self._checkpoint_storage_scope(params, write=False):

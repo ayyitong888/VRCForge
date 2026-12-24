@@ -93,11 +93,14 @@ try {
     document.querySelector("#error").textContent]), [[], "", ""], "late A receipt must not refresh or notify B");
   await switched.close();
 
-  for (const mode of ["partial", "wrong-project", "repair", "applied", "pending", "other-approval", "lookup-unavailable", "global", "external"]) {
+  for (const mode of ["partial", "wrong-project", "repair", "applied", "pending", "other-approval", "lookup-unavailable", "global", "external", "checkpoint-undo", "checkpoint-undo-no-backup"]) {
     const submitted = mode === "global" || mode === "external"
       ? { ...receipt, projectRoot: undefined }
       : mode === "repair" ? { ...receipt, targetTool: "vrcforge_repair_project_chat_store" }
       : mode === "partial" ? { ...receipt, targetTool: "apply", taskContext: { sessionId: "owner" } }
+      : mode.startsWith("checkpoint-undo") ? { ...receipt, targetTool: "vrcforge_restore_checkpoint",
+        arguments: { checkpointId: "saved", restoreMode: "operation" },
+        preview: { checkpoint: { id: "saved", restoreMode: "operation" } } }
       : receipt;
     const page = await browser.newPage();
     await page.goto("about:blank");
@@ -118,6 +121,9 @@ try {
                 result: { resolvedApplyRecoveries: ["transaction"] },
               },
             });
+            if (mode.startsWith("checkpoint-undo")) return Promise.resolve({ ok: true, execution: { status: "executed",
+              result: { restored: true, afterStateSkippedFiles: ["Assets/Unknown.cs"],
+                ...(mode === "checkpoint-undo" ? { restoreSafetyCheckpointId: "safety-1" } : {}) } } });
             return Promise.reject(`Network Error: http://127.0.0.1:8757/api/app/agent/approvals/${receipt.id}/approve: os error 10060`);
           }
           if (mode === "lookup-unavailable") return Promise.reject("os error 10060");
@@ -136,7 +142,7 @@ try {
     const expectedCalls = [
       { command: "approve_agent_approval", request: { approvalId: submitted.id, expectedProjectRoot: submitted.projectRoot, globalOnly, timeoutMs: 180000 } },
     ];
-    if (mode !== "external" && mode !== "partial") {
+    if (mode !== "external" && mode !== "partial" && !mode.startsWith("checkpoint-undo")) {
       expectedCalls.push({ command: "fetch_agent_approvals", request: { projectRoot: submitted.projectRoot, globalOnly, timeoutMs: 30000 } });
     }
     assert.deepEqual(await page.evaluate(() => window.calls), expectedCalls,
@@ -148,6 +154,14 @@ try {
       assert.deepEqual(refreshes, ["workspace", "runtime", "checkpoints"]);
       assert.equal(await page.locator("#notice").textContent(), "");
       assert.equal(await page.locator("#error").textContent(), "");
+    } else if (mode === "checkpoint-undo" || mode === "checkpoint-undo-no-backup") {
+      const notice = await page.locator("#notice").textContent();
+      assert.match(notice, /^已撤销这一步操作。/);
+      assert.match(notice, /写入后状态无法确认，撤销时会保留：Assets\/Unknown\.cs。$/);
+      assert.equal(notice.includes("如果撤错了，可以从检查点列表里的「恢复前自动备份」撤回来。"), mode === "checkpoint-undo",
+        "undo-again text must only appear when the result names a real safety backup");
+      assert.equal(await page.locator("#error").textContent(), "");
+      assert.deepEqual(refreshes, ["workspace", "runtime", "checkpoints"]);
     } else if (mode === "applied" || mode === "global" || mode === "repair") {
       assert.equal(await page.locator("#notice").textContent(), "已核对审批记录，这项操作已执行。");
       assert.equal(await page.locator("#error").textContent(), "");

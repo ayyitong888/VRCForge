@@ -1344,6 +1344,7 @@
       "createObjectNotificationSummary": "現在の Unity シーンに新しいオブジェクトを作成します。",
       "restoreTitle": "プロジェクトのチェックポイントを復元",
       "restoreSummary": "プロジェクトをチェックポイント「{{checkpoint}}」へ戻します。",
+      "restoreOperationSummary": "プロジェクト全体ではなく、この操作だけを取り消します（チェックポイント: {{checkpoint}}）。",
       "restoreNotificationSummary": "現在の Unity プロジェクトを保存済みチェックポイントへ戻します。",
       "commandTitle": "プロジェクト操作を実行",
       "commandSummary": "「{{project}}」で要求された操作を 1 件実行します。",
@@ -2225,7 +2226,8 @@
     "operation": {
       "set_material_texture": "マテリアルのテクスチャを変更",
       "scene_save": "シーンを保存",
-      "instantiate_prefab": "プレハブを配置"
+      "instantiate_prefab": "プレハブを配置",
+      "restore_checkpoint": "復元前の自動バックアップ"
     },
     "interruptedWrites": "中断された書き込み",
     "noInterruptedWrites": "中断された書き込みはありません。",
@@ -2266,6 +2268,12 @@
     "checkpoints": "チェックポイント",
     "previewHistory": "全体の復元をプレビュー",
     "undoOperation": "この操作だけを元に戻す",
+    "undoOperationNotification": "プロジェクト全体ではなく、この操作だけを元に戻します。",
+    "undoCompleted": "この操作を元に戻しました。",
+    "undoCanBeUndone": "元に戻す操作が間違っていた場合は、チェックポイント一覧の「復元前の自動バックアップ」から戻せます。",
+    "restorePending": "復元の承認待ちです。",
+    "restorePartial": "チェックポイントを一部だけ復元しました。",
+    "restoreFailed": "復元リクエストに失敗しました。",
     "restoreHistory": "全体を復元",
     "historyWarning": "全体を復元すると、選択した範囲でチェックポイント以降の変更が上書きされ、後から追加したファイルが削除されます。",
     "keptEdits": "競合するファイルは保持されます。",

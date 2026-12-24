@@ -56,6 +56,29 @@ def register_observation_tools(register_tool, *, turns, goals) -> None:
     )
 
 
+def register_checkpoint_writes(register_write_handler, approvals, checkpoint_recovery) -> None:
+    register_write_handler(
+        "vrcforge_create_project_checkpoint",
+        "When to use: for a requested project backup, create an existing-format checkpoint of Assets, Packages and ProjectSettings before work performed outside the bridge. When NOT to use: do not use this manual tool for routine pre-write checkpoints, claim later external edits are monitored, or restore files with it. Negative example: inspecting a project does not authorize creating a checkpoint.",
+        "medium",
+        approvals.create_manual_project_checkpoint,
+        pre_write_checkpoint_required=False,
+    )
+    register_write_handler(
+        "vrcforge_restore_checkpoint",
+        "When to use: restore one exact pre-write VRCForge checkpoint for its bound project. A matching incident from the current approved task can use that task's recovery authority. Other restores follow manual approval. When NOT to use: do not substitute an unrelated checkpoint, target another project, or retry a recovery the runtime has blocked. Negative example: a failed write alone does not identify which checkpoint to restore.",
+        "high",
+        lambda params: checkpoint_recovery.restore_checkpoint(params or {}),
+        request_preparer=checkpoint_recovery.prepare_restore_approval,
+    )
+    register_write_handler(
+        "vrcforge_resolve_interrupted_apply_recovery",
+        "Mark an interrupted approved write as manually resolved after explicit confirmation.",
+        "medium",
+        lambda params: checkpoint_recovery.resolve_interrupted_apply_recovery(params or {}),
+    )
+
+
 def register_runtime_controls(
     register_tool, register_write_handler, *, turns, goals, continuations, desktop,
     progress, progress_writes, sub_agents, cross_session, tool_blocks, shell,

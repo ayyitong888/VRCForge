@@ -212,20 +212,23 @@ export function useCheckpointWorkspaceController({
       const payload = await requestRestoreCheckpoint(endpoint, checkpointId, history);
       requestScope.previews.delete(checkpointId);
       if (payload.status === "pending" || payload.status === "pending_approval") {
-        setCheckpointMessage("Restore approval is pending.");
+        setCheckpointMessage(t("checkpoint.restorePending"));
       } else if (payload.partialRestore || payload.status === "partial") {
         const next = typeof payload.next === "string" ? payload.next : payload.next?.instruction;
-        setCheckpointMessage(["Checkpoint partially restored.", payload.what, payload.why, next].filter(Boolean).join(" "));
+        setCheckpointMessage([t("checkpoint.restorePartial"), payload.what, payload.why, next].filter(Boolean).join(" "));
       } else if (payload.ok) {
         const operationUndo = !history && checkpointPreview?.checkpoint?.id === checkpointId
           && checkpointPreview.checkpoint.restoreMode === "operation";
         const skippedFiles = operationUndo ? (payload.afterStateSkippedFiles || payload.result?.afterStateSkippedFiles || []) : [];
+        const hasSafetyBackup = Boolean(payload.restoreSafetyCheckpointId?.trim() || payload.safetyBackup?.id?.trim()
+          || payload.result?.restoreSafetyCheckpointId?.trim() || payload.result?.safetyBackup?.id?.trim());
         setCheckpointMessage([
-          t("checkpoint.restoreCompleted"),
+          t(operationUndo ? "checkpoint.undoCompleted" : "checkpoint.restoreCompleted"),
+          operationUndo && hasSafetyBackup ? t("checkpoint.undoCanBeUndone") : undefined,
           skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
         ].filter(Boolean).join(" "));
       } else {
-        setCheckpointMessage(String(payload.error || "Restore request failed."));
+        setCheckpointMessage(payload.error || t("checkpoint.restoreFailed"));
       }
       await refresh();
       await loadCheckpoints();
