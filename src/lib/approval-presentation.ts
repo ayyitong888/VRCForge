@@ -9,6 +9,7 @@ export type ApprovalPresentation = {
   rollback: string;
   technicalDetails: Record<string, unknown>;
   importDetails?: string;
+  historyWarning?: string;
 };
 
 export function presentApproval(approval: AgentApproval, t: TFunction): ApprovalPresentation {
@@ -27,6 +28,7 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
   let rollback = t("approval.presentation.rollbackDepends");
 
   let importDetails: string | undefined;
+  let historyWarning: string | undefined;
   if (approval.targetTool === "vrcforge_import_outfit_package") {
     title = t("approval.presentation.importTitle");
     notificationSummary = title;
@@ -84,11 +86,16 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
     notificationSummary = t("approval.presentation.createObjectNotificationSummary");
     rollback = t("approval.presentation.rollbackAvailable");
   } else if (approval.targetTool === "vrcforge_restore_checkpoint") {
+    const target = approval.preview?.checkpoint || approval.preview?.checkpointPreview?.checkpoint;
     const checkpoint =
       readString(argumentsValue, "checkpointId", "checkpoint_id") ||
+      target?.id ||
       approval.checkpoint?.id ||
       t("approval.presentation.savedCheckpoint");
-    title = t("approval.presentation.restoreTitle");
+    if ((argumentsValue.restoreMode ?? target?.restoreMode) === "history") {
+      historyWarning = t("checkpoint.historyWarning");
+    }
+    title = t(historyWarning ? "checkpoint.restoreHistory" : "approval.presentation.restoreTitle");
     summary = t("approval.presentation.restoreSummary", { checkpoint });
     notificationSummary = t("approval.presentation.restoreNotificationSummary");
     rollback = t("approval.presentation.restoreEffect");
@@ -142,7 +149,8 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
 
   return {
     title,
-    summary: approval.status === "pending" && approval.explicitApprovalReason ? `${approval.explicitApprovalReason} ${summary}` : summary,
+    summary: [historyWarning, approval.status === "pending" && approval.explicitApprovalReason, summary].filter(Boolean).join(" "),
+    historyWarning,
     notificationSummary,
     project,
     rollback,

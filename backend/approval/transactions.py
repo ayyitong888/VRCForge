@@ -2189,6 +2189,7 @@ class AgentApprovalTransactionService:
             target_tool, full_permission_auto, mandatory_manual_approval_reason, matching_recovery,
             effect_declared=write_handler.effect_declared,
             owned_rollback=owned_rollback is not None,
+            restore_mode=arguments.get("restoreMode"),
         )
         if owned_rollback and not always_manual_reason:
             arguments[OWNED_ROLLBACK_ARGUMENT] = owned_rollback
@@ -6271,6 +6272,7 @@ class AgentApprovalTransactionService:
         always_manual_reason, _ = mandatory_write_confirmation(
             normalized_target, full_permission, mandatory_confirmation_reason,
             effect_declared=write_handler.effect_declared,
+            restore_mode=arguments.get("restoreMode"),
         )
         confirmation_reason = str(always_manual_reason or (
             (
@@ -7364,6 +7366,7 @@ class AgentApprovalTransactionService:
                     manual_reason = "The write handler's approval policy requires review."
             reason, _ = mandatory_write_confirmation(
                 target, mode == "roslyn_full_auto", manual_reason, effect_declared=handler.effect_declared,
+                restore_mode=args.get("restoreMode"),
             )
             if not reason and mode != "roslyn_full_auto":
                 reason = manual_reason

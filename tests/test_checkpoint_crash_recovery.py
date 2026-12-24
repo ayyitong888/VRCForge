@@ -72,3 +72,8 @@ def test_crash_allows_only_explicit_history_over_the_recorded_scope(tmp_path, ki
     assert (project / "Assets/existing.txt").read_bytes() == b"before"
     assert not (project / "Assets/new.asset").exists()
     assert later.exists() == (kind == "exact")
+    recovered = owner.restore_checkpoint({"checkpointId": restored["restoreSafetyCheckpointId"]})
+    assert recovered["ok"], recovered
+    assert (project / "Assets/existing.txt").read_bytes() == b"unfinished"
+    assert (project / "Assets/new.asset").read_bytes() == b"new"
+    assert later.read_bytes() == b"user"

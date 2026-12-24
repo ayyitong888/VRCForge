@@ -13866,11 +13866,10 @@ class DashboardServerTests(unittest.TestCase):
                     "high",
                     write_handler,
                 )
-                request = composition.AGENT_GATEWAY.approval_transactions.create_apply_request({
-                    "target_tool": "vrcforge_test_checkpoint_write",
-                    "arguments": {"projectRoot": str(project)},
-                })
-                approval_id = request["approval"]["id"]
+                request = composition.AGENT_GATEWAY.approval_transactions._execute_write_request(
+                    "vrcforge_test_checkpoint_write", {"projectRoot": str(project)}, "fixture",
+                )
+                approval_id = request["approvalId"]
                 composition.AGENT_GATEWAY.approval_transactions.approve(approval_id)
                 composition.AGENT_GATEWAY.approval_transactions.apply_approved({"approval_id": approval_id})
 
@@ -13880,19 +13879,24 @@ class DashboardServerTests(unittest.TestCase):
                     preview = client.post(f"/api/app/checkpoints/{checkpoint_id}/preview").json()
                     restore_request = client.post(f"/api/app/checkpoints/{checkpoint_id}/restore").json()
                     restore_approval_id = restore_request["approval"]["id"]
+                    self.assertEqual((project / "Assets/generated.txt").read_text(encoding="utf-8"), "after")
                     applied = client.post(
                         f"/api/app/agent/approvals/{restore_approval_id}/approve",
                         json={"expectedProjectRoot": str(project.resolve())},
                     ).json()
+                    safety_id = applied["execution"]["result"]["restoreSafetyCheckpointId"]
+                    readback = client.post(f"/api/app/checkpoints/{safety_id}/preview").json()
 
                 self.assertTrue(preview["ok"])
                 self.assertEqual(restore_request["status"], "pending")
                 self.assertEqual(restore_request["approval"]["targetTool"], "vrcforge_restore_checkpoint")
                 stored_restore = composition.AGENT_GATEWAY._approvals[restore_approval_id]  # noqa: SLF001 - verify executable approval payload.
                 self.assertEqual(stored_restore["arguments"]["projectRoot"], str(project.resolve()))
-                self.assertEqual(applied["execution"]["status"], "pending", applied)
+                self.assertEqual(applied["execution"]["status"], "done", applied)
                 self.assertTrue(applied["execution"]["result"]["restored"])
-                self.assertIn("Read back", applied["execution"]["next"]["instruction"])
+                self.assertEqual(applied["execution"]["outcome"]["persistenceState"], "persisted")
+                self.assertEqual(readback["checkpoint"]["safetyBackupForCheckpointId"], checkpoint_id)
+                self.assertEqual(readback["changedFiles"], ["D\tAssets/generated.txt"])
                 self.assertFalse((project / "Assets" / "generated.txt").exists())
             finally:
                 composition.AGENT_GATEWAY._write_handlers = original_handlers

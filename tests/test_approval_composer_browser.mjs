@@ -18,7 +18,7 @@ const approval = replay?.approval ?? {
   status: "pending",
   projectRoot: chat.projectPath,
   targetTool: "vrcforge_restore_checkpoint",
-  arguments: { checkpointId: "saved-checkpoint" },
+  arguments: { checkpointId: "saved-checkpoint", restoreMode: "history" },
   allowFutureEligible: false,
   taskContext: { objective: "Confirm the requested project operation. ".repeat(150) },
 };
@@ -258,6 +258,7 @@ try {
     const review = composerDock.getByRole("button", { name: "Review request", exact: true });
     await review.press("Enter");
     await composerDock.getByRole("button", { name: "Allow once", exact: true }).waitFor();
+    if (!replay) assert.match(await composerDock.innerText(), /A full restore replaces later edits.*deletes files/);
     assert.equal(requests.length, 0, "reviewing the pending request does not approve it");
     const collapse = composerDock.getByRole("button", { name: "Collapse request", exact: true });
     assert.ok(await collapse.evaluate((button) => button === document.activeElement),
@@ -279,6 +280,7 @@ try {
     await approvalEntry.evaluate((button) => button.click());
     const approve = card.getByRole("button", { name: "Allow once", exact: true });
     await approve.waitFor({ timeout: 4000 });
+    if (!replay) assert.match(await card.innerText(), /A full restore replaces later edits.*deletes files/);
     const panel = await card.boundingBox();
     const decision = await approve.boundingBox();
     assert.ok(panel && decision && decision.y + decision.height <= Math.min(panel.y + panel.height, page.viewportSize().height),

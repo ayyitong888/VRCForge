@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from agent_command_safety import is_path_within, looks_like_absolute_path, normalize_filesystem_path
 from atomic_file_replace import replace_with_retry
-from backend.approval import snapshot_lifecycle
+from backend.approval import restore_safety, snapshot_lifecycle
 from backend.approval.audit import AuditService
 from backend.approval.snapshot_store import SnapshotArchive, check_cancelled
 from backend.approval.operation_undo import capture_operation, operation_plan, publish_new, select_restore_mode
@@ -2468,20 +2468,8 @@ class AgentCheckpointRecoveryService:
             attempt_count = int(recovery.get("restoreAttemptCount") or 0)
         except (TypeError, ValueError):
             attempt_count = 0
-        backup_id = (
-            f"restore_safety_{recovery.get('id') or 'incident'}_"
-            f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}"
-        )
-        backup_record = {
-            "schema": "vrcforge.checkpoint.v1",
-            "id": backup_id,
-            "createdAt": utc_now_iso(),
-            "targetTool": "vrcforge_restore_checkpoint",
-            "reason": "Current-state safety backup before interrupted-write recovery restore.",
-            "projectRoot": str(checkpoint.get("projectRoot") or ""),
-            "recoveryId": str(recovery.get("id") or ""),
-            "safetyBackupForCheckpointId": str(checkpoint.get("id") or ""),
-        }
+        backup_record = restore_safety.safety_record(checkpoint, str(recovery.get("id") or ""))
+        backup_id = backup_record["id"]
         strategy = str(checkpoint.get("strategy") or "")
         project_root = Path(str(checkpoint.get("projectRoot") or ""))
         if strategy == "local_state_archive":
@@ -2607,42 +2595,33 @@ class AgentCheckpointRecoveryService:
                 "scenes": ensure_string_list(checkpoint_scenes),
                 "activeScenePath": str(checkpoint_prepare.get("activeScenePath") or "").strip(),
             }
+        safety = local_safety_backup if local_safety_backup is not None else {}
         if local_state_restore:
             payload = (
-                self._restore_project_chat_checkpoint(checkpoint)
+                self._restore_project_chat_checkpoint(checkpoint, safety)
                 if checkpoint.get("strategy") == "project_chat_archive"
                 else self._restore_local_state_checkpoint(checkpoint, safety_backup=local_safety_backup)
             )
         elif scene_precision_restore:
             payload = self._restore_scene_precision_checkpoint(checkpoint)
         elif shell_plan is not None:
-            payload = self._restore_shell_archive(checkpoint, shell_plan)
+            payload = self._restore_shell_archive(checkpoint, shell_plan, safety)
         elif checkpoint.get("strategy") == "archive":
             reload_scenes = ensure_string_list(
                 {**restore_prepare, **original_scene_context}.get("scenes")
             ) if self._checkpoint_restore_handler is not None else []
             payload = self._archive_reload_scene_error(checkpoint, reload_scenes)
             if payload is None:
-                payload = self._restore_archive_checkpoint(checkpoint)
+                payload = self._restore_archive_checkpoint(checkpoint, safety)
             else:
                 # No files changed: reopen the exact scenes closed by prepare, not older topology.
                 original_scene_context = {}
         else:
-            git_root = Path(str(checkpoint["gitRoot"]))
-            ref = str(checkpoint["checkpointRef"])
-            pathspecs = ensure_string_list(checkpoint.get("pathspecs"))
-            restore = run_git(git_root, ["restore", "--source", ref, "--worktree", "--", *pathspecs], timeout_seconds=120)
-            if not restore["ok"]:
-                payload = {
-                    "ok": False,
-                    "checkpoint": checkpoint,
-                    "error": restore["error"],
-                    "stdout": restore["stdout"],
-                    "stderr": restore["stderr"],
-                }
-            else:
-                payload = {"ok": True, "checkpoint": checkpoint, "restoredRef": ref,
-                           "cleaned": [], "error": ""}
+            payload = restore_safety.restore_git_files(self, checkpoint, run_git, safety)
+        if safety:
+            payload["safetyBackup"] = safety
+            if safety.get("ok"):
+                payload["restoreSafetyCheckpointId"] = safety["id"]
         if payload.get("ok"):
             payload["checkpointId"] = str(checkpoint.get("id") or "")
             payload["restored"] = not payload.get("partialRestore")
@@ -3059,7 +3038,8 @@ class AgentCheckpointRecoveryService:
             self.schedule_archive_prune()
         return result
 
-    def _restore_shell_archive(self, checkpoint: dict[str, Any], plan: tuple[dict, dict, list[str], list[dict[str, str]]]) -> dict[str, Any]:
+    def _restore_shell_archive(self, checkpoint: dict[str, Any], plan: tuple[dict, dict, list[str], list[dict[str, str]]],
+                               safety: dict[str, Any]) -> dict[str, Any]:
         from shell_operation_checkpoint import read_shell_baseline, restore_git_index, restore_git_ref_state, shell_directory_path
 
         actionable, expected_current, already, conflicts = plan
@@ -3112,6 +3092,7 @@ class AgentCheckpointRecoveryService:
                     current = {name: row[0] for name, row in actionable.items() if row[2] is not None}
                     restored, deleted = self._publish_project_archive_restore(
                         archive, archived, current, project, expected_current=expected_current,
+                        source_checkpoint=checkpoint, safety=safety,
                         shell_directories=sorted(to_create.values(), key=lambda item: len(item.parts)),
                         original_members=original_members,
                     )
@@ -3142,6 +3123,8 @@ class AgentCheckpointRecoveryService:
                 elif ("HEAD" in restored_git_refs and "shellGitIndexChanges" not in checkpoint
                       and git_before["headCommit"] != git_after["headCommit"]):
                     conflicts.append({"path": ".git/index", "reason": "git_index_state_unavailable"})
+        except restore_safety.SafetyBackupError as exc:
+            return restore_safety.failed_backup(checkpoint, exc, safety)
         except (OSError, ValueError, RuntimeError, KeyError, zipfile.BadZipFile) as exc:
             return {"ok": False, "checkpoint": checkpoint, "status": "restore_failed", "error": f"Operation restore failed: {exc}"}
         mutated = bool(restored or deleted or created or removed or restored_git_refs or restored_git_index)
@@ -3187,7 +3170,9 @@ class AgentCheckpointRecoveryService:
                 source_bytes = source.read_bytes()
             expected_digest = str(record.get("expectedSourceDigest") or "")
             current_digest = hashlib.sha256(source_bytes).hexdigest() if source_existed else ""
-            if not re.fullmatch(r"[0-9a-f]{64}", expected_digest) or not source_existed or current_digest != expected_digest:
+            if not record.get("safetyBackupForCheckpointId") and (
+                not re.fullmatch(r"[0-9a-f]{64}", expected_digest) or not source_existed or current_digest != expected_digest
+            ):
                 raise ValueError("Project chat store changed after the approval snapshot; retry recovery from a fresh scan.")
             archive_dir.mkdir(parents=True, exist_ok=True)
             if temp_path.exists():
@@ -3254,6 +3239,7 @@ class AgentCheckpointRecoveryService:
 
     def _create_archive_checkpoint(
         self, project_root: Path, record: dict[str, Any], *, exact_files: list[str] | None = None,
+        restore_files: dict[str, str | None] | None = None,
     ) -> dict[str, Any]:
         checkpoint_id = str(record["id"])
         project_key = self._checkpoint_project_key(project_root)
@@ -3276,7 +3262,12 @@ class AgentCheckpointRecoveryService:
         requested_files = ensure_string_list(exact_files if exact_files is not None else record.get("archiveFiles"))
         archive_files: list[str] = []
         project_base = Path(os.path.abspath(project_root))
-        if footprint_scope is not None:
+        if restore_files is not None:
+            if not restore_files or not record.get("safetyBackupForCheckpointId"):
+                raise ValueError("Missing restore safety scope.")
+            if not record.get("shellOperation"):
+                archive_files = list(restore_files)
+        elif footprint_scope is not None:
             archive_files = list(footprint_scope["archiveFiles"])
         elif requested_files:
             for name in requested_files:
@@ -3298,6 +3289,9 @@ class AgentCheckpointRecoveryService:
             record.pop("archiveFiles", None)
             record["archiveScopeFallbackReason"] = "target_or_metadata_unavailable"
         pathspecs = footprint_scope["pathspecs"] if footprint else [name for name in UNITY_PROJECT_CHECKPOINT_SCOPE if (project_root / name).is_dir()]
+        if restore_files is not None:
+            pathspecs = (list(UNITY_PROJECT_CHECKPOINT_SCOPE) if record.get("shellOperation") else
+                         sorted({name.partition("/")[0] for name in restore_files}))
         checkpoint_scope = footprint_scope or {
             "kind": "unity_project_files" if archive_files else "unity_project_top_level",
             "pathspecs": pathspecs,
@@ -3311,16 +3305,19 @@ class AgentCheckpointRecoveryService:
             archive_dir.mkdir(parents=True, exist_ok=True)
             if temp_path.exists():
                 temp_path.unlink()
-            with SnapshotArchive(temp_path, "w", full=not (archive_files or footprint)) as archive:
-                sources = (
-                    [(project_base / Path(*PurePosixPath(name).parts), name) for name in archive_files]
-                    if archive_files or footprint else
-                    self._iter_archive_project_files(project_base, pathspecs, record.setdefault("directoryBaseline", []) if record.get("restoreMode") == "operation" else None)
-                )
-                for source, relative in sources:
-                    _, size = archive.add_file(source, relative)
-                    file_count += 1
-                    total_bytes += size
+            with SnapshotArchive(temp_path, "w", full=not (archive_files or footprint or restore_files)) as archive:
+                if restore_files is not None:
+                    file_count, total_bytes = restore_safety.save_current_files(archive, project_base, record, restore_files)
+                else:
+                    sources = (
+                        [(project_base / Path(*PurePosixPath(name).parts), name) for name in archive_files]
+                        if archive_files or footprint else
+                        self._iter_archive_project_files(project_base, pathspecs, record.setdefault("directoryBaseline", []) if record.get("restoreMode") == "operation" else None)
+                    )
+                    for source, relative in sources:
+                        _, size = archive.add_file(source, relative)
+                        file_count += 1
+                        total_bytes += size
             metrics = archive.metrics
             read_s, compress_s = metrics["readMs"] / 1000, metrics["compressMs"] / 1000
             walk_s = time.perf_counter() - archive_started_clock - read_s - compress_s - metrics["hashMs"] / 1000
@@ -3821,16 +3818,22 @@ class AgentCheckpointRecoveryService:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "checkpoint": checkpoint, "error": str(exc)}
 
-    def _restore_project_chat_checkpoint(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
+    def _restore_project_chat_checkpoint(self, checkpoint: dict[str, Any], safety: dict) -> dict[str, Any]:
         with self._project_chat_checkpoint_lock:
-            return self._restore_project_chat_checkpoint_locked(checkpoint)
+            return self._restore_project_chat_checkpoint_locked(checkpoint, safety)
 
-    def _restore_project_chat_checkpoint_locked(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
+    def _restore_project_chat_checkpoint_locked(self, checkpoint: dict[str, Any], safety: dict) -> dict[str, Any]:
         try:
             source = self._project_chat_checkpoint_source(checkpoint)
             archived = self._read_project_chat_checkpoint_bytes(checkpoint)
             restored: list[str] = []
             deleted: list[str] = []
+            if not safety and (source.exists() or archived is not None):
+                safety.update(self._create_project_chat_checkpoint_locked(
+                    Path(checkpoint["projectRoot"]), restore_safety.safety_record(checkpoint),
+                ))
+                if not safety.get("ok"):
+                    return restore_safety.failed_backup(checkpoint, safety.get("error"), safety)
             if archived is None:
                 if source.exists():
                     source.unlink()
@@ -4037,7 +4040,8 @@ class AgentCheckpointRecoveryService:
         collected.sort(key=lambda item: item[1])
         return collected
 
-    def _restore_archive_checkpoint(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
+    def _restore_archive_checkpoint(self, checkpoint: dict[str, Any], safety: dict | None = None) -> dict[str, Any]:
+        safety = {} if safety is None else safety
         project_root = Path(os.path.abspath(str(checkpoint["projectRoot"])))
         archive_path = self._resolve_checkpoint_archive_path(checkpoint, "archive")
         pathspecs = ensure_string_list(checkpoint.get("pathspecs"))
@@ -4081,6 +4085,7 @@ class AgentCheckpointRecoveryService:
                     current = {name: target for name, (target, _, digest) in actions.items() if digest is not None}
                     restored, deleted = self._publish_project_archive_restore(
                         archive, selected, current, project_root, expected_current=expected,
+                        source_checkpoint=checkpoint, safety=safety,
                     )
                     from backend.approval.operation_undo import remove_created_directories
                     remove_created_directories(checkpoint, deleted)
@@ -4132,7 +4137,7 @@ class AgentCheckpointRecoveryService:
 
                 restored, deleted = self._publish_project_archive_restore(
                     archive, archived, current, project_root, shell_directories=move_directories, expected_current=expected,
-                    original_members=original_members,
+                    original_members=original_members, source_checkpoint=checkpoint, safety=safety,
                 )
 
                 if footprint:
@@ -4156,13 +4161,16 @@ class AgentCheckpointRecoveryService:
                 "cleaned": deleted,
                 "error": "",
             }
+        except restore_safety.SafetyBackupError as exc:
+            return restore_safety.failed_backup(checkpoint, exc, safety)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "checkpoint": checkpoint, "error": f"Archive restore failed: {exc}"}
 
     def _publish_project_archive_restore(
         self, archive: zipfile.ZipFile, archived: dict[str, zipfile.ZipInfo],
         current: dict[str, Path], project_root: Path,
-        *, expected_current: dict | None = None, shell_directories: Iterable[Path] = (),
+        *, source_checkpoint: dict, safety: dict,
+        expected_current: dict | None = None, shell_directories: Iterable[Path] = (),
         original_members: Mapping[str, tuple[zipfile.ZipFile, zipfile.ZipInfo]] | None = None,
     ) -> tuple[list[str], list[str]]:
         # Current-user, exclusive sibling files belong to this transaction only.
@@ -4212,6 +4220,12 @@ class AgentCheckpointRecoveryService:
                         flush_and_fsync(destination)
                 records.append({"name": relative, "target": target, "stage": stage,
                                 "backup": reserve(target.parent), "moved": False, "published": False})
+            reverse = {}
+            if records and not safety:
+                reverse = restore_safety.publication_backup(
+                    self, source_checkpoint, records, archive, original_members or {}, safety, expected_current or {},
+                )
+                expected_current = {**(expected_current or {}), **{name: row["before"] for name, row in reverse.items()}}
             if expected_current is not None:
                 from shell_operation_checkpoint import shell_current_file
 
@@ -4232,6 +4246,8 @@ class AgentCheckpointRecoveryService:
                 if record["stage"] is not None:
                     publish_new(record["stage"], target)
                     record["published"] = True
+            if reverse:
+                restore_safety.finish_backup(self, safety, reverse)
         except Exception as error:
             recovery_errors: list[str] = []
             for record in reversed(records):

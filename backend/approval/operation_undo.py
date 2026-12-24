@@ -88,12 +88,19 @@ def select_restore_mode(checkpoint, params, *, active=False):
 
 def shell_history(checkpoint, archive):
     """Compute a temporary replacement plan. Never attribute crash-time changes to the Shell."""
-    from shell_operation_checkpoint import load_shell_baseline_state, shell_file_changes
+    from shell_operation_checkpoint import load_shell_baseline_state, shell_checkpoint_path, shell_file_changes
 
     excluded = checkpoint.get("shellStoragePath", "")
     before, _, directories = load_shell_baseline_state(archive, excluded, checkpoint.get("originalArchiveRefs"))
     project = Path(checkpoint["projectRoot"])
-    changes, folders, _ = shell_file_changes(project, archive, excluded, baseline_state=(before, {}, directories))
+    if checkpoint.get("safetyBackupForCheckpointId"):
+        changes, folders = {}, {}
+        for name in checkpoint["shellSafetyFiles"]:
+            if not shell_checkpoint_path(name, excluded):
+                raise ValueError("Invalid Shell restore safety path.")
+            changes[name] = {"before": before.get(name), "after": shell_current_file(project, name)[1]}
+    else:
+        changes, folders, _ = shell_file_changes(project, archive, excluded, baseline_state=(before, {}, directories))
     return {**checkpoint, "shellChanges": changes, "shellGuards": {}, "shellDirectories": folders,
             "shellGitChanged": False, "shellGitIndexChanges": {}}
 

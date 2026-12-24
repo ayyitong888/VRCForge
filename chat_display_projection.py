@@ -69,7 +69,7 @@ def public_tool_input(value):
 
 
 def public_result(value):
-    info = pick(value, "ok status restored checkpointId checkpoint_id approvalId approval_id exitCode timedOut durationSeconds")
+    info = pick(value, "ok status restored checkpointId checkpoint_id restoreSafetyCheckpointId approvalId approval_id exitCode timedOut durationSeconds")
     if isinstance(value, dict):
         for key in ("approval", "question"):
             if isinstance(value.get(key), dict):

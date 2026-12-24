@@ -343,6 +343,8 @@ export type AgentApproval = {
     command?: string;
     cwd?: string;
     workspaceRoot?: string;
+    checkpoint?: Partial<AgentCheckpoint>;
+    checkpointPreview?: AgentCheckpointPreview;
     riskReasons?: string[];
     importSummary?: {
       targetFolders?: string[];

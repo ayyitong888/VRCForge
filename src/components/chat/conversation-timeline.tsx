@@ -1611,6 +1611,7 @@ export function InlineApprovalCard({
         <div className="min-w-0 flex-1 text-muted-foreground">
           <span className="font-medium text-foreground">{presentation.title}</span>
           {` · ${t("approval.awaitingInline")}`}
+          {presentation.historyWarning ? <p className="mt-1 text-warning">{presentation.historyWarning}</p> : null}
         </div>
         {canRequestChanges ? (
           <Button type="button" variant="outline" size="xs" className="shrink-0" disabled={Boolean(action)} onClick={() => setRevisionOpen((current) => !current)}>

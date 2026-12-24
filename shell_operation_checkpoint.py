@@ -86,6 +86,11 @@ def _read_content(path: Path, out: BinaryIO | None = None) -> tuple[str, int]:
 _DEFAULT_READ_CONTENT = _read_content
 
 
+def write_shell_manifest(archive: zipfile.ZipFile, files: dict[str, str], directories: list[str]) -> None:
+    archive.writestr(_MANIFEST, json.dumps(files, ensure_ascii=False, separators=(",", ":")))
+    archive.writestr(_DIRECTORIES, json.dumps(directories, ensure_ascii=False, separators=(",", ":")))
+
+
 def write_shell_baseline(
     project: Path, archive_path: Path, extra_excluded: str,
     *, git_index: bytes | None = None, timings: dict[str, Any] | None = None,
@@ -102,8 +107,7 @@ def write_shell_baseline(
                 continue
             files[name], size = archive.add_file(path, "before/" + name)
             total += size
-        archive.writestr(_MANIFEST, json.dumps(files, ensure_ascii=False, separators=(",", ":")))
-        archive.writestr(_DIRECTORIES, json.dumps(directories, ensure_ascii=False, separators=(",", ":")))
+        write_shell_manifest(archive, files, directories)
         if git_index is not None:
             archive.writestr(GIT_INDEX_MEMBER, git_index)
     if timings is not None:

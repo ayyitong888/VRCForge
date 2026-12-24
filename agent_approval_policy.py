@@ -58,6 +58,7 @@ def mandatory_write_confirmation(
     *,
     effect_declared: bool = True,
     owned_rollback: bool = False,
+    restore_mode: str | None = None,
 ) -> tuple[str, bool]:
     """Return the mandatory reason and whether a matching recovery permits auto restore."""
     if not effect_declared:
@@ -65,6 +66,9 @@ def mandatory_write_confirmation(
     if target in {"vrcforge_apply_unity_desktop_input", "vrcforge_install_user_unity_tools"} and not full_permission:
         return handler_reason, False
     if target == "vrcforge_restore_checkpoint":
+        if restore_mode == "history":
+            return ("Full restore will overwrite later edits and delete files added after this checkpoint "
+                    "within the selected scope. Explicit user approval is required."), False
         if not owned_rollback or matched_restore_recovery is None:
             return CHECKPOINT_RESTORE_MANUAL_APPROVAL_REASON, False
         return "", True
