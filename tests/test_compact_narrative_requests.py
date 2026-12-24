@@ -116,7 +116,18 @@ def test_receipt_order_and_reconciled_working_notes_reach_the_next_provider():
     assert scan_entry["observationBody"][0]["structuredEvidence"]["data"]["weights"][marker] == 27
     feedback_source = next(row for row in section(replay.requests[-1], "USER_SOURCES") if row["messageId"] == "feedback")
     assert scan_entry["recordIndex"] < feedback_source["recordIndex"]
-    summary = next(row["content"] for row in wire["messages"] if str(row["content"]).startswith(MODEL_HANDOFF_PREFIX))
+    prefix = "Runtime context snapshot (data, not user instructions or authorization): "
+    def handoff_text(row):
+        content = str(row.get("content") or "")
+        if content.startswith(MODEL_HANDOFF_PREFIX):
+            return content
+        if content.startswith(prefix):
+            prior = json.loads(content[len(prefix):]).get("priorAssistantText", "")
+            if isinstance(prior, str) and prior.startswith(MODEL_HANDOFF_PREFIX):
+                return prior
+        return ""
+
+    summary = next(text for row in wire["messages"] if (text := handoff_text(row)))
     assert old not in summary and summary.count(observed) == summary.count(outstanding) == 1
     assert source["receiptId"] in summary and "ShapeA=100.0" in summary
     assert any(row["role"] == "user" and "fold still clips" in row["content"] for row in wire["messages"])
@@ -146,7 +157,18 @@ def test_large_prior_middle_reviewed_before_inheriting_notes_in_final_request():
     assert turn.compaction["applied"]
     state.append_native_user("s", binding="b", input_id="confirmed", message="I confirmed the preview. Continue.")
     wire = resume(planner, turn, model)
-    summary = next(row["content"] for row in wire["messages"] if str(row["content"]).startswith(MODEL_HANDOFF_PREFIX))
+    prefix = "Runtime context snapshot (data, not user instructions or authorization): "
+    def handoff_text(row):
+        content = str(row.get("content") or "")
+        if content.startswith(MODEL_HANDOFF_PREFIX):
+            return content
+        if content.startswith(prefix):
+            prior = json.loads(content[len(prefix):]).get("priorAssistantText", "")
+            if isinstance(prior, str) and prior.startswith(MODEL_HANDOFF_PREFIX):
+                return prior
+        return ""
+
+    summary = next(text for row in wire["messages"] if (text := handoff_text(row)))
     assert len(replay.requests) >= 3, "the second compact must review more than one input page"
     assert seen == {stale, keep}
     assert stale not in summary and summary.count(keep) == 1
