@@ -76,6 +76,7 @@ public static class ExecutionTargetInspector {
   return new VRCForgeToolResult {Payload=Target};
  }
 }
+public static class SceneViewCaptureTool { public static void ShowPlayAvatar(GameObject avatar) {} }
 public static class GestureManagerRuntimeBridge {
  public class ManagerBinding { public object Module=new object(); public GameObject Avatar; public string ManagerPath; public string AvatarPath; }
  public static ManagerBinding Binding;
