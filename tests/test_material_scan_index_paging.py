@@ -58,10 +58,12 @@ def test_schema_matches_model_and_public_internal_projection():
     from dashboard_api_models import ShaderMaterialScanRequest
     schema=d.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor('vrcforge_scan_materials',write=False)['inputSchema']
     tools={x['name']:x for x in d.AGENT_GATEWAY.build_external_mcp_tools('execution',tool_blocks=['*'])}
+    from backend.external.catalog import CONTEXT_PROPERTY
     from backend.external.gateway_catalog import _external_project_input_schema
     public = tools['vrcforge_scan_materials']['inputSchema']
-    assert public == _external_project_input_schema('vrcforge_scan_materials', schema)
-    assert public['required'] == ['projectPath']
+    projected = _external_project_input_schema('vrcforge_scan_materials', schema)
+    assert public == {**projected, 'properties': {**projected.get('properties', {}), 'contextId': CONTEXT_PROPERTY}}
+    assert 'projectPath' not in public.get('required', [])
     assert public['properties']['projectPath']['minLength'] == 1
     assert {'offset','limit','indexOnly'}<=schema['properties'].keys()
     request=ShaderMaterialScanRequest(offset=2,limit=5,indexOnly=True)
