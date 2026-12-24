@@ -27,8 +27,8 @@ def test_inspection_claims_follow_visible_evidence_scope(native, project):
     else:
         prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect only", [], **kwargs)
     removed_checks_summary = (
-        "In the final summary, list each removedCompletionChecks entry from this work with its original TODO, "
-        "exact condition and whether evidence matched before removal. Removal does not establish acceptance."
+        "In the final summary list each removedCompletionChecks entry with its original TODO, exact condition, "
+        "whether evidence matched before removal and any scopeChange quote. Removal does not establish acceptance."
     )
     assert prompt.count(removed_checks_summary) == 1
     for rule in (
