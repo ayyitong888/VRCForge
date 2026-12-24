@@ -18,8 +18,8 @@ def test_recognition_is_separate_bounded_read_only_loop() -> None:
     first = next(step for step in steps if step["name"] == "inspect_relevant_existing_evidence")
     assert all(step["writes"] is False for step in steps[:steps.index(first) + 1])
 
-    assert "识别现有结构" in skill and "AnyState 只是扫描线索" in skill
-    assert "现有结构识别循环（只读）" in guide
+    assert "不用 `vrcforge_scan_wardrobe` 候选条目替代完整菜单" in skill
+    assert "## 1. 现有结构识别与按需读包内说明" in guide
     assert loop["writesAllowed"] is False
     assert loop["assumeAnyState"] is False
     assert loop["assumeParameterNameOrType"] is False
@@ -37,9 +37,9 @@ def test_recognition_is_separate_bounded_read_only_loop() -> None:
     assert target_read["useFullExecutionTargetWhenAccepted"] is True
     assert loop["confirmationRequiresFxAndClipEvidence"] is True
     assert loop["scanWardrobeIsOptionalClue"] is True
-    assert "先沿允许的只读路径继续识别" in guide
-    assert "Bool、Float、BlendTree" in skill
-    assert "不得隐式迁移成 Int" in guide
+    assert "按页读取只维护当前问题相关候选与游标" in guide
+    assert "Bool/Float/BlendTree" in skill
+    assert "不隐式迁成 Int" in skill
     assert first["boundedRecognitionLoop"] is True
     assert first["continueOnLocalUndetermined"] is True
     assert first["writes"] is False
