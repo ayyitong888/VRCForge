@@ -2,6 +2,7 @@
 import pytest
 from jsonschema import Draft202012Validator
 
+from backend.external.catalog import CONTEXT_PROPERTY
 from backend.external.gateway_catalog import _external_project_input_schema
 from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
 
@@ -17,7 +18,8 @@ def test_registered_schema_has_fields_and_internal_parity(catalog,suffix):
     schema=tools[name]["inputSchema"]
     assert set(schema["properties"])-{"promptSkillProvenance","executionTarget"}
     internal = gateway.external_catalog.shared_agent_tool_descriptor(name, write=name in gateway._write_handlers)["inputSchema"]
-    assert schema == _external_project_input_schema(name, internal)
+    projected = _external_project_input_schema(name, internal)
+    assert schema == {**projected, "properties": {**projected.get("properties", {}), "contextId": CONTEXT_PROPERTY}}
     assert not {"settings_path","unity_host","unity_port","unity_instance","api_key","model"}&schema["properties"].keys()
     Draft202012Validator.check_schema(schema)
 
