@@ -3,6 +3,7 @@ from backend.tools import scoped_catalog
 import pytest
 from jsonschema import Draft202012Validator
 
+from backend.external.catalog import CONTEXT_PROPERTY
 from backend.external.gateway_catalog import _external_project_input_schema
 
 NAMES = 'diagnose_package_install_errors export_interrupted_apply_incident_bundle list_checkpoints package_manager_status scan_modular_avatar scan_vrcfury unity_status unity_tools core_upgrade_status create_project install_unity_core project_catalog_registration_status project_create_plan register_project register_project_catalog restore_unity_core rollback_project_catalog_registration rollback_project_lifecycle scan_project_index select_project'.split()
@@ -18,7 +19,8 @@ def test_registered_public_parameters_and_parity(catalog, suffix):
     schema=tools[name]['inputSchema']
     assert set(schema['properties'])-{'promptSkillProvenance','executionTarget'}
     internal = gateway.external_catalog.shared_agent_tool_descriptor(name, write=name in gateway._write_handlers)['inputSchema']
-    assert schema == _external_project_input_schema(name, internal)
+    projected = _external_project_input_schema(name, internal)
+    assert schema == {**projected, 'properties': {**projected.get('properties', {}), 'contextId': CONTEXT_PROPERTY}}
     assert not {'settings_path','unity_host','unity_port','unity_instance','api_key','model'} & schema['properties'].keys()
     Draft202012Validator.check_schema(schema)
 
@@ -46,7 +48,9 @@ def test_receipt_selectors_and_restore_exact_fields(catalog):
         Draft202012Validator(schema).validate({'receipt_id':'receipt'})
         assert list(Draft202012Validator(schema).iter_errors({}))
     restore=tools['vrcforge_restore_unity_core']['inputSchema']
-    assert {'projectPath','backupPath','backupSha256','installedSha256'} <= set(restore['required'])
+    assert {'backupPath','backupSha256','installedSha256'} <= set(restore['required'])
+    assert 'projectPath' not in restore['required']
+    assert 'projectPath' in restore['properties']
 
 def test_application_project_writes_preserve_registered_identity_policy(catalog):
     from mcp_tool_descriptor import _APPLICATION_OWNED_WRITE_TOOLS
