@@ -50,8 +50,15 @@ def test_cross_process_edit_reads_message_not_window_caption(monkeypatch):
 
 def test_cross_process_control_timeout_does_not_return_caption_as_body(monkeypatch):
     _win32(monkeypatch, "unreadable", timeout=True)
-    with pytest.raises(OSError, match="control text"):
-        probe._enumerate_process_windows(42)
+    windows = probe._enumerate_process_windows(42)
+    assert windows[0]["controls"] == []
+    assert windows[0]["controlReadError"] == {"controlHandle": 101, "winError": 0}
+    assert probe.incomplete_window_reads(windows) == [{
+        "windowHandle": 100,
+        "title": windows[0]["title"],
+        "controlReadError": {"controlHandle": 101, "winError": 0},
+        "captionOnlyControlCount": 0,
+    }]
 
 
 def test_cross_process_control_truncation_uses_message_length(monkeypatch):
