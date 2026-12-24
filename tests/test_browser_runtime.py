@@ -138,7 +138,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
 
             def read_current_tab(request):
                 assert "browser" in runtime_state(request)["availableToolNames"]
-                assert "agent_desktop_action" not in runtime_state(request)["availableToolNames"]
+                assert "agent_desktop_action" in runtime_state(request)["availableToolNames"]
                 return call("read", "browser", {"operation": "read"})
 
             target = ""
