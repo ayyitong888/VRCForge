@@ -44,6 +44,8 @@ class Probe {
     static JObject InvokeTool(JObject p, TcpClient c, VRCForgeMcpConnectionSession s, bool modern) => throw new Exception("Unexpected dispatch");
     static JObject ReadMcpWriteOperation(JObject p) => throw new Exception("Unexpected dispatch");
     static JObject CancelMcpWriteOperation(JObject p) => throw new Exception("Unexpected dispatch");
+    static JObject RequestBuildTestStop(JObject p, VRCForgeMcpConnectionSession s) => throw new Exception("Unexpected dispatch");
+    static JObject WaitForBuildTest(JObject p, TcpClient c, VRCForgeMcpConnectionSession s) => throw new Exception("Unexpected dispatch");
     static JObject Result(JToken id, JToken result, bool modern) =>
         new JObject { ["id"] = id, ["result"] = result };
 
