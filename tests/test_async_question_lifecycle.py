@@ -434,7 +434,7 @@ def test_answer_after_last_native_model_boundary_starts_a_new_turn(tmp_path, mon
     try:
         answer = gateway.questions.answer(question["questionId"], {"sessionId": "native-continuation-session", "answer": "Example Outfit"})
         continuation = answer["runtimeContinuation"]
-        assert continuation["status"] == ("queued" if terminal_visible else "steered")
+        assert continuation["status"] == "queued"
     finally:
         release.set()
         runner.join(5)
