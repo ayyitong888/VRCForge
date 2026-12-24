@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from backend.common import values as backend_values
+from backend.external.catalog import CONTEXT_PROPERTY
 from backend.host import composition
 from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS
 from internal_tool_blocks import internal_tool_block_for_name
@@ -31,13 +32,15 @@ def test_ndmf_reader_is_exposed_as_one_shared_read_only_diagnostic():
         "minLength": 1,
         "description": " ".join(filter(None, (
             shared_project.get("description"),
-            "Supply the absolute project root on each external call. App project selection is unnecessary.",
+            "Supply the absolute project root when multiple Unity projects are connected. With one connected project, this field may be omitted.",
         ))),
     }
     assert descriptor["inputSchema"] == {
-        **shared, "properties": {**shared["properties"], "projectPath": external_project},
+        **shared,
+        "required": [field for field in shared.get("required", []) if field != "projectPath"],
+        "properties": {**shared["properties"], "projectPath": external_project, "contextId": CONTEXT_PROPERTY},
     }
-    assert descriptor["inputSchema"]["required"] == ["projectPath"]
+    assert descriptor["inputSchema"]["required"] == []
 
 
 def test_registered_ndmf_reader_routes_once_and_preserves_real_error_payload():
