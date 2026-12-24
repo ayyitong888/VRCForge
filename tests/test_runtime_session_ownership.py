@@ -89,7 +89,11 @@ def test_same_session_native_owner_cannot_settle_another_running_call():
 
 @pytest.mark.parametrize("prior", [{}, {"sessionId": "outer", "turnId": "outer-turn", "clientTurnId": "outer-cid"}])
 def test_failed_turn_restores_stream_identity_on_reused_worker(tmp_path, monkeypatch, prior):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
     sessions = gateway.runtime_sessions
 
     def body(_engine, params, **kwargs):
