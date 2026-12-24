@@ -61,4 +61,14 @@ def test_failed_compaction_can_retry_after_new_settled_history_in_same_turn():
     assert len(compactor.calls) == 2
     assert len(model.requests) == 2
     assert turn.compaction["applied"] is True
-    assert any(row.get("content") == "NEW_SETTLED_RESULT" for row in model.requests[-1]["messages"])
+    import json
+    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
+    assert any(
+        row.get("content") == "NEW_SETTLED_RESULT"
+        or (
+            isinstance(row.get("content"), str)
+            and row["content"].startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
+            and json.loads(row["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):]).get("priorAssistantText") == "NEW_SETTLED_RESULT"
+        )
+        for row in model.requests[-1]["messages"]
+    )
