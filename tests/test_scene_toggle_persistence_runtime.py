@@ -115,16 +115,18 @@ def test_toggle_schema_and_descriptions_reach_internal_and_external_agents():
     for name in ("vrcforge_toggle_scene_object", "vrcforge_set_gameobject_active"):
         assert name in external
         assert name in internal
+        from backend.external.catalog import CONTEXT_PROPERTY
         from backend.external.gateway_catalog import _external_project_input_schema
         public_schema = external[name]["inputSchema"]
-        assert public_schema == _external_project_input_schema(name, internal[name]["inputsSchema"])
-        assert "projectPath" in public_schema["required"]
+        projected = _external_project_input_schema(name, internal[name]["inputsSchema"])
+        assert public_schema == {**projected, "properties": {**projected.get("properties", {}), "contextId": CONTEXT_PROPERTY}}
+        assert "projectPath" not in public_schema.get("required", [])
         assert public_schema["properties"]["projectPath"]["minLength"] == 1
         description = external[name]["description"]
         assert "When to use:" in description
         assert "When NOT to use:" in description
     assert "saveAssets" in external["vrcforge_toggle_scene_object"]["inputSchema"]["properties"]
-    assert "saveAssets=false" in external["vrcforge_toggle_scene_object"]["description"]
+    assert "never saves the scene, even when saveAssets is supplied" in external["vrcforge_toggle_scene_object"]["description"]
     assert "saveAssets=false" in external["vrcforge_set_gameobject_active"]["description"]
 
 
