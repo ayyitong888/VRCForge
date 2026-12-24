@@ -108,7 +108,9 @@ def test_stage1_internal_and_external_agents_share_one_descriptor_source() -> No
         external_schema = external[name]["inputSchema"]
         assert [field for field in internal_schema["required"] if field != "projectPath"] == external_schema["required"]
         assert internal_schema["additionalProperties"] == external_schema["additionalProperties"]
-        assert set(internal_schema["properties"]) == set(external_schema["properties"])
+        from backend.external.catalog import CONTEXT_PROPERTY
+        assert set(internal_schema["properties"]) | {"contextId"} == set(external_schema["properties"])
+        assert external_schema["properties"]["contextId"] == CONTEXT_PROPERTY
         for property_name, internal_property in internal_schema["properties"].items():
             assert internal_property["type"] == external_schema["properties"][property_name]["type"]
 
