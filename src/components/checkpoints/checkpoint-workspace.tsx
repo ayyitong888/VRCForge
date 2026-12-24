@@ -640,8 +640,12 @@ export function CheckpointWorkspace({
 function CheckpointScope({ preview }: { preview: AgentCheckpointPreview }) {
   const changed = preview.changedFiles;
   const working = preview.workingTreeStatus;
+  const skippedFiles = preview.checkpoint?.restoreMode === "operation"
+    ? preview.afterStateSkippedFiles || preview.checkpoint.afterStateSkippedFiles
+    : undefined;
   return (
     <div className="grid gap-3">
+      {skippedFiles?.length ? <OutputBlock label={i18n.t("checkpoint.afterStateSkippedFilesLabel", { count: skippedFiles.length })} value={skippedFiles.join("\n")} /> : null}
       {changed ? <OutputBlock label={`${i18n.t("checkpoint.changedFiles")} (${changed.length})`} value={changed.join("\n")} /> : null}
       {working ? (
         <details className="min-w-0">

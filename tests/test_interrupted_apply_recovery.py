@@ -309,6 +309,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             gateway = AgentGateway(config_path, audit_path)
             gateway.approval_transactions.checkpoint_prepare_handler = lambda _path: {"ok": True}
             checkpoint, recovery = _write_for_restore(project, gateway)
+            gateway.checkpoint_recovery.stop_archive_maintenance()
 
             for expected_count in (1, 2, 3):
                 gateway = AgentGateway(config_path, audit_path)
@@ -334,6 +335,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
                     safety = gateway.checkpoint_recovery._load_checkpoint(safety_id)
                     self.assertIsNotNone(safety)
                     self.assertTrue(Path(safety["archivePath"]).is_file())
+                gateway.checkpoint_recovery.stop_archive_maintenance()
 
             gateway = AgentGateway(config_path, audit_path)
             prepare_calls: list[Path] = []
@@ -352,6 +354,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             )
             self.assertTrue(blocked["ok"], blocked)
             self.assertEqual(len(prepare_calls), 1)
+            gateway.checkpoint_recovery.stop_archive_maintenance()
 
     def test_external_prepare_marker_cannot_skip_real_unity_prepare(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

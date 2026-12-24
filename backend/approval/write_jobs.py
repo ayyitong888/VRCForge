@@ -86,10 +86,10 @@ class WriteJobCheckpoints:
             return checkpoint
         try:
             updated = capture_created_asset_post_state(Path(checkpoint["projectRoot"]), checkpoint)
-        except (OSError, ValueError):
-            # A missing move witness or unreadable file cannot establish ownership.
-            return checkpoint
-        self._checkpoints.append_checkpoint(updated)
+            self._checkpoints.append_checkpoint(updated)
+        except Exception as exc:
+            # An exact footprint needs all of its witnesses. Do not claim it or reread later edits.
+            return {**checkpoint, "afterStateError": str(exc)}
         return updated
 
     def next_job(self):

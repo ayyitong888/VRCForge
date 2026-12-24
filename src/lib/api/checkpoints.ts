@@ -1,5 +1,5 @@
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
-import type { AdjustmentCheckpoint, AgentApproval, AgentCheckpoint, AgentCheckpointPreview, InterruptedApplyRecovery, InterruptedApplyRecoveryPreview, InterruptedApplyRecoveryRecheck } from "./types";
+import type { AdjustmentCheckpoint, AgentApproval, AgentCheckpoint, AgentCheckpointPreview, AgentCheckpointRestoreResult, InterruptedApplyRecovery, InterruptedApplyRecoveryPreview, InterruptedApplyRecoveryRecheck } from "./types";
 
 export async function fetchCheckpoints(
   endpoint: string,
@@ -34,7 +34,8 @@ export async function requestRestoreCheckpoint(
   checkpointId: string,
   history = false,
 ): Promise<{ ok: boolean; status?: string; partialRestore?: boolean; what?: string; why?: string;
-  next?: string | { instruction?: string }; approval?: AgentApproval; result?: unknown; error?: string }> {
+  next?: string | { instruction?: string }; approval?: AgentApproval; afterStateSkippedFiles?: string[];
+  result?: AgentCheckpointRestoreResult; error?: string }> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("request_restore_checkpoint", {
       request: { checkpointId, history, timeoutMs: 180000 },

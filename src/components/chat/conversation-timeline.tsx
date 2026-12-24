@@ -1611,6 +1611,9 @@ export function InlineApprovalCard({
         <div className="min-w-0 flex-1 text-muted-foreground">
           <span className="font-medium text-foreground">{presentation.title}</span>
           {` · ${t("approval.awaitingInline")}`}
+          {presentation.operationSkippedFiles?.length ? (
+            <p className="mt-1">{t("checkpoint.afterStateSkippedFiles", { files: presentation.operationSkippedFiles.join(", ") })}</p>
+          ) : null}
           {presentation.historyWarning ? <p className="mt-1 text-warning">{presentation.historyWarning}</p> : null}
         </div>
         {canRequestChanges ? (

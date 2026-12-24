@@ -217,7 +217,13 @@ export function useCheckpointWorkspaceController({
         const next = typeof payload.next === "string" ? payload.next : payload.next?.instruction;
         setCheckpointMessage(["Checkpoint partially restored.", payload.what, payload.why, next].filter(Boolean).join(" "));
       } else if (payload.ok) {
-        setCheckpointMessage("Checkpoint restored.");
+        const operationUndo = !history && checkpointPreview?.checkpoint?.id === checkpointId
+          && checkpointPreview.checkpoint.restoreMode === "operation";
+        const skippedFiles = operationUndo ? (payload.afterStateSkippedFiles || payload.result?.afterStateSkippedFiles || []) : [];
+        setCheckpointMessage([
+          t("checkpoint.restoreCompleted"),
+          skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
+        ].filter(Boolean).join(" "));
       } else {
         setCheckpointMessage(String(payload.error || "Restore request failed."));
       }

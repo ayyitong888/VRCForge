@@ -243,9 +243,8 @@ def shell_directory_path(project: Path, name: str, extra_excluded: str) -> tuple
     return target, True
 
 
-def plan_shell_restore(
-    project: Path, changes: dict, extra_excluded: str,
-) -> tuple[dict, dict, list[str], list[dict[str, str]]]:
+def asset_change_groups(changes: dict, extra_excluded: str):
+    """Keep Unity assets, their metadata and both ends of witnessed moves together."""
     by_asset: dict[str, list[tuple[str, dict]]] = {}
     for name, row in changes.items():
         if (not shell_checkpoint_path(name, extra_excluded) or not isinstance(row, dict)
@@ -269,8 +268,14 @@ def plan_shell_restore(
         sources, destinations = removed_meta[digest], created_meta[digest]
         if len(sources) == len(destinations) == 1 and sources[0] != destinations[0]:
             by_asset[sources[0]].extend(by_asset.pop(destinations[0]))
+    return by_asset.values()
+
+
+def plan_shell_restore(
+    project: Path, changes: dict, extra_excluded: str,
+) -> tuple[dict, dict, list[str], list[dict[str, str]]]:
     actionable, expected_current, already, conflicts = {}, {}, [], []
-    for rows in by_asset.values():
+    for rows in asset_change_groups(changes, extra_excluded):
         chosen, observed, failed = {}, {}, {}
         if len({os.path.normcase(name) for name, _ in rows}) != len(rows):
             conflicts.extend({"path": name, "reason": "case_only_path_collision"} for name, _ in rows)

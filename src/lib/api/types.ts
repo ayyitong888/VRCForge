@@ -343,6 +343,7 @@ export type AgentApproval = {
     command?: string;
     cwd?: string;
     workspaceRoot?: string;
+    afterStateSkippedFiles?: string[];
     checkpoint?: Partial<AgentCheckpoint>;
     checkpointPreview?: AgentCheckpointPreview;
     riskReasons?: string[];
@@ -382,6 +383,11 @@ export type AgentCheckpoint = {
   archiveFiles?: string[];
   archiveAbsentFiles?: string[];
   statusBefore?: string[];
+  afterStateSkippedFiles?: string[];
+};
+
+export type AgentCheckpointRestoreResult = {
+  afterStateSkippedFiles?: string[];
 };
 
 export type AgentCheckpointPreview = {
@@ -389,6 +395,7 @@ export type AgentCheckpointPreview = {
   conflicts?: {path: string; reason: string}[];
   ok: boolean;
   checkpoint?: AgentCheckpoint;
+  afterStateSkippedFiles?: string[];
   changedFiles?: string[];
   workingTreeStatus?: string[];
   touchesDiskFiles?: boolean;

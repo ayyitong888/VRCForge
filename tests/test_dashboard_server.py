@@ -13834,6 +13834,8 @@ class DashboardServerTests(unittest.TestCase):
             composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
 
     def test_app_checkpoint_restore_request_uses_approval_path(self) -> None:
+        from backend.approval.operation_undo import shell_current_file
+
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "UnityProject"
             (project / "Assets").mkdir(parents=True)
@@ -13858,8 +13860,14 @@ class DashboardServerTests(unittest.TestCase):
             original_restore_prepare = composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler
             original_reload = composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler
 
+            def read_after(root, name):
+                if name == "Assets/busy.txt":
+                    raise PermissionError("File is in use")
+                return shell_current_file(root, name)
+
             def write_handler(args: dict) -> dict:
                 (Path(args["projectRoot"]) / "Assets" / "generated.txt").write_text("after", encoding="utf-8")
+                (Path(args["projectRoot"]) / "Assets" / "busy.txt").write_bytes(b"other program")
                 return {"ok": True}
 
             try:
@@ -13877,7 +13885,8 @@ class DashboardServerTests(unittest.TestCase):
                 )
                 approval_id = request["approvalId"]
                 composition.AGENT_GATEWAY.approval_transactions.approve(approval_id)
-                composition.AGENT_GATEWAY.approval_transactions.apply_approved({"approval_id": approval_id})
+                with patch("backend.approval.operation_undo.shell_current_file", read_after):
+                    composition.AGENT_GATEWAY.approval_transactions.apply_approved({"approval_id": approval_id})
 
                 with TestClient(composition.app) as client:
                     listed = client.get("/api/app/checkpoints", params={"projectRoot": str(project)}).json()
@@ -13894,12 +13903,16 @@ class DashboardServerTests(unittest.TestCase):
                     readback = client.post(f"/api/app/checkpoints/{safety_id}/preview").json()
 
                 self.assertTrue(preview["ok"])
+                self.assertEqual(preview["afterStateSkippedFiles"], ["Assets/busy.txt"])
+                self.assertEqual(restore_request["approval"]["preview"]["afterStateSkippedFiles"], ["Assets/busy.txt"])
                 self.assertEqual(restore_request["status"], "pending")
                 self.assertEqual(restore_request["approval"]["targetTool"], "vrcforge_restore_checkpoint")
                 stored_restore = composition.AGENT_GATEWAY._approvals[restore_approval_id]  # noqa: SLF001 - verify executable approval payload.
                 self.assertEqual(stored_restore["arguments"]["projectRoot"], str(project.resolve()))
                 self.assertEqual(applied["execution"]["status"], "done", applied)
                 self.assertTrue(applied["execution"]["result"]["restored"])
+                self.assertEqual(applied["execution"]["result"]["afterStateSkippedFiles"], ["Assets/busy.txt"])
+                self.assertEqual((project / "Assets/busy.txt").read_bytes(), b"other program")
                 self.assertEqual(applied["execution"]["outcome"]["persistenceState"], "persisted")
                 self.assertEqual(readback["checkpoint"]["safetyBackupForCheckpointId"], checkpoint_id)
                 self.assertEqual(readback["changedFiles"], ["D\tAssets/generated.txt"])

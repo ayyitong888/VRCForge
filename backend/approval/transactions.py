@@ -3388,9 +3388,7 @@ class AgentApprovalTransactionService:
         except Exception as exc:  # noqa: BLE001
             if not capture_started and checkpoint and (checkpoint.get("status") == "pending_operation"
                                                         or checkpoint.get("assetFootprint") and checkpoint.get("ok")):
-                checkpoint = self._record_write_return(
-                    checkpoint, getattr(exc, "raw_result", None), recovery, approval, handling_failure=True,
-                )
+                checkpoint = self._record_write_return(checkpoint, getattr(exc, "raw_result", None), recovery, approval)
             elif (checkpoint or {}).get("status") == "pending_shell":
                 if approval.get("shellSessionId"):
                     # The exact process callback owns the after-state once bound.
@@ -4122,23 +4120,21 @@ class AgentApprovalTransactionService:
             return checkpoint
         if pending or not verified:
             raise AgentGatewayError("Created-asset checkpoint requires verified terminal write completion.", status_code=409)
-        if "createdAssetPostState" in checkpoint:
+        if "createdAssetPostState" in checkpoint or "afterStateError" in checkpoint:
             return checkpoint
-        from backend.approval.checkpoints import capture_created_asset_post_state
+        return self.write_jobs.capture(checkpoint, {"verified": True})
 
-        updated = capture_created_asset_post_state(Path(str(checkpoint["projectRoot"])), checkpoint)
-        self._ports.checkpoint.append_checkpoint(updated)
-        return updated
-
-    def _record_write_return(self, checkpoint, result, recovery, approval=None, *, handling_failure=False):
+    def _record_write_return(self, checkpoint, result, recovery, approval=None):
         if ensure_dict((recovery or {}).get("checkpoint")).get("partialImportOwnership"):
             checkpoint = recovery["checkpoint"]
+        if not checkpoint:
+            return checkpoint
         try:
             checkpoint = self._finish_operation_checkpoint(checkpoint, result)
         except Exception as exc:
-            if not handling_failure:
-                raise
-            # Preserve the writer's failure and finish its recovery ledger even when readback also failed.
+            # Observation cannot change the writer's receipt or justify retrying the write.
+            if checkpoint.get("status") == "pending_operation" and not self.write_jobs.is_pending(checkpoint):
+                self._ports.checkpoint.release_checkpoint(checkpoint["id"])
             checkpoint = {**checkpoint, "afterStateError": str(exc)}
         if checkpoint:
             if recovery is not None:
@@ -6950,7 +6946,7 @@ class AgentApprovalTransactionService:
             exception_raw_result = external_exception_raw_result(legacy_exception_details)
             if not capture_started and checkpoint and (checkpoint.get("status") == "pending_operation"
                                                         or checkpoint.get("assetFootprint") and checkpoint.get("ok")):
-                checkpoint = self._record_write_return(checkpoint, exception_raw_result, recovery, handling_failure=True)
+                checkpoint = self._record_write_return(checkpoint, exception_raw_result, recovery)
             if not handler_started and isinstance(checkpoint, Mapping) and checkpoint.get("ok") is False:
                 source_failure_result = checkpoint_failure_result(checkpoint)
                 failure_result = dict(source_failure_result)

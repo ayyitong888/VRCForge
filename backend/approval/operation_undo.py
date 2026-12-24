@@ -8,7 +8,7 @@ from typing import Any
 from backend.approval.checkpoints import checkpoint_file_path
 from backend.approval.snapshot_store import SnapshotArchive, stable_key
 from backend.unity.footprint import checkpoint_restore_file_scope
-from shell_operation_checkpoint import _asset_group, plan_shell_restore, shell_current_file
+from shell_operation_checkpoint import _asset_group, asset_change_groups, plan_shell_restore, shell_current_file
 
 
 def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> dict:
@@ -18,23 +18,37 @@ def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> di
         before = {name: archive.digest(name) for name in archive.namelist()}
         if not all(before.values()):
             raise ValueError("Missing operation baseline.")
-        files = scope if scope is not None else (
+        # Probe baseline paths even when an inaccessible entry disappeared from the walk.
+        files = scope if scope is not None else before.keys() | {
             name for _, name in project_files(project, checkpoint["pathspecs"])
-        )
+        }
         after = {}
+        skipped = set()
         for name in files:
             if not checkpoint_file_path(name):
                 raise ValueError("Invalid operation path.")
             key = archive.key(name)
-            if key and (project / name).is_file() and stable_key(project / name) == key:
-                after[name] = before[name]
-            else:
-                after[name] = shell_current_file(project, name)[1]
-    names = before.keys() | after.keys()
+            try:
+                if key and (project / name).is_file() and stable_key(project / name) == key:
+                    after[name] = before[name]
+                else:
+                    after[name] = shell_current_file(project, name)[1]
+            except (OSError, ValueError):
+                # A sharing violation or a file changing during the read is not a deletion.
+                skipped.add(name)
+    names = (before.keys() | after.keys()) - skipped
     groups = {_asset_group(n) for n in names if before.get(n) != after.get(n)}
     changes = {n: {"before": before.get(n), "after": after.get(n)}
                for n in sorted(names) if _asset_group(n) in groups}
     result = {**checkpoint, "status": "ready", "fileChanges": changes}
+    if skipped:
+        blocked = {os.path.normcase(_asset_group(name)) for name in skipped}
+        for rows in asset_change_groups(changes, ""):
+            if any(os.path.normcase(_asset_group(name)) in blocked for name, _ in rows):
+                for name, _ in rows:
+                    skipped.add(name)
+                    del changes[name]
+        result["afterStateSkippedFiles"] = sorted(skipped)
     directories = set(result.pop("directoryBaseline", []))
     if scope is None:
         result["createdDirectories"] = sorted({

@@ -10,7 +10,7 @@ import {
   requestApprovalRevision,
 } from "../../lib/api";
 import type { ApprovalActionState, ConversationItem } from "../../lib/chat-types";
-import { approvalIdFromResponse, isAgentShellResult } from "../../lib/runtime-parsing";
+import { approvalIdFromResponse, asRecord, isAgentShellResult } from "../../lib/runtime-parsing";
 
 type UseApprovalExecutionParams = {
   endpoint: string;
@@ -189,6 +189,20 @@ export function useApprovalExecution({
       if (stillVisible() && payload.desktopAction) onDesktopAction?.(payload.desktopAction);
       const executionResult = payload.execution?.result;
       const shellResult = isAgentShellResult(executionResult) ? executionResult : undefined;
+      const checkpointResult = asRecord(executionResult);
+      if (stillVisible() && !payload.continuationError && !payload.execution?.error
+        && pendingTargetTool === "vrcforge_restore_checkpoint" && checkpointResult?.restored === true) {
+        const restoredCheckpoint = pendingApproval?.preview?.checkpoint || pendingApproval?.preview?.checkpointPreview?.checkpoint;
+        const restoreMode = pendingApproval?.arguments?.restoreMode ?? restoredCheckpoint?.restoreMode;
+        const operationUndo = restoreMode === "operation";
+        const skippedFiles = operationUndo && Array.isArray(checkpointResult.afterStateSkippedFiles)
+          ? checkpointResult.afterStateSkippedFiles.filter((path): path is string => typeof path === "string")
+          : [];
+        setRuntimeNotice([
+          t("checkpoint.restoreCompleted"),
+          skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
+        ].filter(Boolean).join(" "));
+      }
       const completionNotice =
         ["needs_user_action", "awaiting_approval"].includes(payload.execution?.status ?? "")
         && typeof payload.execution?.outcome?.summary === "string"

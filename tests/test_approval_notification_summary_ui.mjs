@@ -33,6 +33,12 @@ for (const mode of [
 const undo = presentApproval({ ...restore, arguments: { checkpointId: "saved", restoreMode: "operation" } }, translate);
 assert.equal(undo.historyWarning, undefined);
 assert.equal(undo.summary, "approval.presentation.restoreSummary:saved");
+const undoWithSkippedFiles = presentApproval({
+  ...restore,
+  preview: { checkpoint: { id: "saved", restoreMode: "operation", afterStateSkippedFiles: ["Assets/A.cs", "Assets/B.prefab"] } },
+}, translate);
+assert.equal(undoWithSkippedFiles.summary,
+  "approval.presentation.restoreSummary:saved checkpoint.afterStateSkippedFiles:Assets/A.cs, Assets/B.prefab");
 const importPaths = ["Assets/Dress", "Assets/Dress/Editor.cs", "Assets/Dress/Body.mat"];
 const importCard = presentApproval({
   id: "import", status: "pending", targetTool: "vrcforge_import_outfit_package",

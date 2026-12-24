@@ -9,13 +9,13 @@ from backend.host.gateway import AgentGateway
 
 
 @contextmanager
-def deny_replace(path):
+def deny_replace(path, *, allow_read=True):
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
                                   ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
     kernel.CreateFileW.restype = ctypes.c_void_p
     kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0, None)
+    handle = kernel.CreateFileW(str(path), 0x80000000, int(allow_read), None, 3, 0, None)
     assert handle != ctypes.c_void_p(-1).value, ctypes.get_last_error()
     try:
         yield

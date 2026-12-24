@@ -10,6 +10,7 @@ export type ApprovalPresentation = {
   technicalDetails: Record<string, unknown>;
   importDetails?: string;
   historyWarning?: string;
+  operationSkippedFiles?: string[];
 };
 
 export function presentApproval(approval: AgentApproval, t: TFunction): ApprovalPresentation {
@@ -29,6 +30,7 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
 
   let importDetails: string | undefined;
   let historyWarning: string | undefined;
+  let operationSkippedFiles: string[] | undefined;
   if (approval.targetTool === "vrcforge_import_outfit_package") {
     title = t("approval.presentation.importTitle");
     notificationSummary = title;
@@ -92,11 +94,20 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
       target?.id ||
       approval.checkpoint?.id ||
       t("approval.presentation.savedCheckpoint");
-    if ((argumentsValue.restoreMode ?? target?.restoreMode) === "history") {
+    const restoreMode = argumentsValue.restoreMode ?? target?.restoreMode;
+    const skippedFiles = (restoreMode === "operation"
+      ? approval.preview?.afterStateSkippedFiles || approval.preview?.checkpointPreview?.afterStateSkippedFiles || target?.afterStateSkippedFiles || []
+      : [])
+      .filter((path): path is string => typeof path === "string" && Boolean(path.trim()));
+    if (restoreMode === "history") {
       historyWarning = t("checkpoint.historyWarning");
     }
     title = t(historyWarning ? "checkpoint.restoreHistory" : "approval.presentation.restoreTitle");
-    summary = t("approval.presentation.restoreSummary", { checkpoint });
+    summary = [
+      t("approval.presentation.restoreSummary", { checkpoint }),
+      skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
+    ].filter(Boolean).join(" ");
+    if (restoreMode === "operation" && skippedFiles.length) operationSkippedFiles = skippedFiles;
     notificationSummary = t("approval.presentation.restoreNotificationSummary");
     rollback = t("approval.presentation.restoreEffect");
   } else if (
@@ -155,6 +166,7 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
     project,
     rollback,
     importDetails,
+    operationSkippedFiles,
     technicalDetails: importDetails ? {} : compactRecord({
       toolId: approval.targetTool,
       arguments: approval.arguments,

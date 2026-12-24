@@ -3234,6 +3234,9 @@ class AgentCheckpointRecoveryService:
                 settled = capture_operation(checkpoint, path, self._iter_archive_project_files)
                 self._append_checkpoint(settled)
                 return settled
+            except Exception as exc:
+                # Desktop inputs and background job callbacks also settle here, outside a write request.
+                return {**checkpoint, "afterStateError": str(exc)}
             finally:
                 self.release_checkpoint(cid)
 
@@ -3886,6 +3889,7 @@ class AgentCheckpointRecoveryService:
                                for name, (_, before, current) in sorted(actions.items())]
                     return {"ok": True, "checkpoint": checkpoint, "changedFiles": changed,
                             "workingTreeStatus": changed, "alreadyRestoredFiles": already, "conflicts": conflicts,
+                            "afterStateSkippedFiles": checkpoint.get("afterStateSkippedFiles", []),
                             "rollbackCoverageAudit": self._build_checkpoint_rollback_coverage_audit(checkpoint, phase="preview")}
                 archived: dict[str, tuple[int, int]] = {}
                 for info in archive.infolist():
@@ -4091,6 +4095,7 @@ class AgentCheckpointRecoveryService:
                     remove_created_directories(checkpoint, deleted)
                     return {"ok": True, "checkpoint": checkpoint, "restoredArchive": str(archive_path),
                             "restoredFiles": restored, "deletedFiles": deleted, "cleaned": deleted,
+                            "afterStateSkippedFiles": checkpoint.get("afterStateSkippedFiles", []),
                             "restoredFileCount": len(restored), "deletedFileCount": len(deleted),
                             "mutationStarted": bool(actions), "mutationApplied": bool(actions),
                             "conflicts": conflicts, "alreadyRestoredFiles": already, "partialRestore": bool(conflicts),
