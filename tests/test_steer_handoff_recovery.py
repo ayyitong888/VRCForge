@@ -64,7 +64,11 @@ def test_restart_requires_manual_confirmation_after_drain_or_stop(tmp_path, boun
 
 
 def test_settled_steer_has_one_tombstone_and_no_followup(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
 
     def body(_engine, params, **kwargs):
         params.update(_resolvedRuntimeSessionId="runtime", _resolvedRuntimeTurnId="server",
