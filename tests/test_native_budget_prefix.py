@@ -34,12 +34,13 @@ def test_runtime_budget_is_host_only_and_native_request_is_unchanged():
         assert json.dumps(a[key], ensure_ascii=False) == json.dumps(b[key], ensure_ascii=False)
         assert a[key] == unlimited[key]
     assert set(unlimited) == {'instructions', 'messages', 'tools', '_requestMetadata'}
-    assert a['messages'][:-1] == b['messages'][:-1] == unlimited['messages'][:-1] == before
+    assert a['messages'][:-2] == b['messages'][:-2] == unlimited['messages'][:-2] == before
+    assert unlimited['messages'][-2]['role'] == 'system' and unlimited['messages'][-2].get('runtimeObservation') is True
     assert unlimited['messages'][-1]['role'] == 'system'
     assert 'modelTurnBudget' not in json.loads(unlimited['messages'][-1]['content'].split(': ', 1)[1])
     assert 'modelTurnBudget' not in a['instructions']
     for request, budget in ((a, one), (b, two)):
-        assert len(request['messages']) == len(before) + 1
+        assert len(request['messages']) == len(before) + 2
         assert request['messages'][-1]['role'] == 'system'
         state = json.loads(request['messages'][-1]['content'].split(': ', 1)[1])
         assert 'modelTurnBudget' not in state
@@ -63,7 +64,9 @@ def test_compaction_retains_runtime_state_without_budget_and_guard_counts_it(suc
         without_budget = {**result, 'messages': result['messages'][:-1]}
         assert context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, without_budget)['beforeTokens'] < guard['beforeTokens']
     assert turn.compaction['applied'] is success
-    assert all(message['role'] != 'system' for message in state.native_conversation('s', binding='b')['messages'])
+    stored = state.native_conversation('s', binding='b')['messages']
+    assert all(message['role'] != 'system' or message.get('runtimeObservation') is True for message in stored)
+    assert not any(state._is_native_runtime_state_message(message) for message in stored)
     assert 'modelTurnBudget' not in json.dumps(state.native_conversation('s', binding='b'))
 
 
@@ -107,7 +110,11 @@ def test_entire_runtime_state_changes_only_tail_and_keeps_tool_authority():
     assert state(loaded)['loadedToolBlocks'] == ['core', 'domain']
     assert 'runtimeContextInformation' not in state(loaded)
     assert 'runtimeContextInformation' not in state(skill_enabled)
-    context = json.loads(skill_enabled['messages'][-2]['content'].split(': ', 1)[1])
+    context = next(
+        payload
+        for message in skill_enabled['messages'][len(history):-1]
+        if 'runtimeContextInformation' in (payload := json.loads(message['content'].split(': ', 1)[1]))
+    )
     assert '"items":[{"name":"guide","title":"Guide","description":"Complete guidance"}]' in context['runtimeContextInformation']
     assert state(changed)['shellExecutor'] == shell_data
     assert state(changed)['projectPath'] == 'C:/other'
