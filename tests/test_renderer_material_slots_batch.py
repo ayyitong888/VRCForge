@@ -142,7 +142,7 @@ def test_existing_authoritative_adapter_and_scene_plan_use_one_core_call(tmp_pat
  assert plan[0][1]["assignments"]==args["assignments"] and plan[0][1]["expectedProjectPath"]==str(tmp_path)
  assert validate_authoritative_unity_write_result(canonical,applied())["verified"] is True
  handler=composition.AGENT_GATEWAY._write_handlers["vrcforge_set_renderer_material_slot"]
- assert handler.pre_write_checkpoint_required is True and handler.requires_approved_execution_context is True
+ assert handler.pre_write_checkpoint_required is False and handler.unity_undo_tool == "vrc_set_renderer_material_slot" and handler.requires_approved_execution_context is True
 
 
 def test_batch_identity_scope_is_parameter_aware():
