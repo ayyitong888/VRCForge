@@ -305,7 +305,8 @@ def test_core_error_diagnostics_use_only_fixed_machine_codes() -> None:
         "unitypackage_async_cancelled",
     ):
         assert f'"{code}"' in importer
-    assert "VRCForgeToolResult.FailedWithException(failureCode, exception.Message, exception)" in importer
+    assert 'VRCForgeToolResult.FailedWithException(failureCode, (string)diagnostics["decision"]["summary"],' in importer
+    assert "exception, diagnostics);" in importer
 
 
 def test_unitypackage_import_job_poll_requires_descriptor_and_job_id() -> None:
