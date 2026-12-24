@@ -55,10 +55,11 @@ def test_legacy_first_dispatch_refits_ui_handoff_below_auto_trigger_without_mode
         {"role": "user", "text": latest, "messageId": "latest"},
         {"role": "agent", "text": MODEL_HANDOFF_PREFIX + json.dumps(handoff)},
     ]
-    projected, metadata, blocked = planner.legacy_compaction.compact(
-        message="Continue", params={"_contextCompactionLimit": 32_000}, observe={}, history=history,
-        loop_state=[], context_usage={}, adopt_handoff=True,
-    )
+    with planner.turn_scope.bind({}):
+        projected, metadata, blocked = planner.legacy_compaction.compact(
+            message="Continue", params={"_contextCompactionLimit": 32_000}, observe={}, history=history,
+            loop_state=[], context_usage={}, adopt_handoff=True,
+        )
     assert not blocked and not compactor.calls
     assert "targetAfterTokens" not in metadata
     assert metadata["afterTokens"] < metadata["triggerTokens"] <= metadata["beforeTokens"]
@@ -86,10 +87,11 @@ def test_legacy_handoff_between_half_and_trigger_is_preserved():
             "edges": [],
         })},
     ]
-    projected, metadata, blocked = planner.legacy_compaction.compact(
-        message="Continue", params={"_contextCompactionLimit": 32_000}, observe={}, history=history,
-        loop_state=[], context_usage={}, adopt_handoff=True,
-    )
+    with planner.turn_scope.bind({}):
+        projected, metadata, blocked = planner.legacy_compaction.compact(
+            message="Continue", params={"_contextCompactionLimit": 32_000}, observe={}, history=history,
+            loop_state=[], context_usage={}, adopt_handoff=True,
+        )
     assert projected == history
     assert metadata is None and not blocked and not compactor.calls
 
