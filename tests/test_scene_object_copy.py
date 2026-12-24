@@ -392,7 +392,7 @@ def test_csharp_domain_declares_both_static_tools_and_hard_fail_closed_guards() 
             "GetFileInformationByHandle",
             "NumberOfLinks",
             "FileAttributes.ReparsePoint",
-            "The recovery target travels through a filesystem link.",
+            "The asset target travels through a filesystem link:",
             "ReadStableAssetEvidence",
             "DeleteOwnedAsset",
             "AssetPathToGUIDOptions.OnlyExistingAssets",
