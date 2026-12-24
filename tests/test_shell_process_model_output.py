@@ -151,6 +151,7 @@ def test_harness_finishes_yielded_foreground_shell_after_independent_work(
                                                   "shell_params": {"yieldMs": 10}}),
         call("read", "vrcforge_read_text_file", {"path": "fixture.txt"}),
         {"role": "assistant", "content": "The work is complete."}, finish,
+        *([{"role": "assistant", "content": f"The shell exited with code {exit_code}."}] if exit_code else []),
     ])
     _set_mode(gateway, "roslyn_full_auto")
     tool = "vrcforge_shell_process"
@@ -161,7 +162,7 @@ def test_harness_finishes_yielded_foreground_shell_after_independent_work(
             "sessionId": "shell-inline", "clientTurnId": "single-turn", "projectRoot": str(tmp_path),
             "projectType": "general", "_projectContextActive": False, "maxAgenticTurns": 7})
         assert response["plan"]["nextStep"] == ("tool_failed" if exit_code else "done"), response["plan"]
-        assert len(model.requests) == 4 and len(reads) == 1
+        assert len(model.requests) == (5 if exit_code else 4) and len(reads) == 1
         launched = next(message["content"] for message in model.requests[1]["messages"]
                         if message.get("tool_call_id") == "shell")
         assert "vrcforge_shell_process" in launched and re.search(r"shell-[a-f0-9]{32}", launched)
