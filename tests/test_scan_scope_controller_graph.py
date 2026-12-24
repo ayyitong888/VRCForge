@@ -43,6 +43,9 @@ static class Resources {
  public static Object[] SceneObjects=Array.Empty<Object>();
  public static T[] FindObjectsOfTypeAll<T>()=>SceneObjects.OfType<T>().ToArray();
 }
+static class AvatarServices {
+ public static VRC.SDK3.Avatars.Components.VRCAvatarDescriptor[] Descriptors()=>Resources.FindObjectsOfTypeAll<VRC.SDK3.Avatars.Components.VRCAvatarDescriptor>();
+}
 static class AssetTools {
  public static List<AnimationClip> ReadControllerClips(AnimatorController controller)
   =>controller.hasClips?new List<AnimationClip>{new AnimationClip()}:new List<AnimationClip>();
