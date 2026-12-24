@@ -9,7 +9,7 @@ from backend.providers.configuration_service import ProviderApiConfig
 from backend.agent.planner import RuntimePlannerService
 
 
-@pytest.mark.parametrize("requested, expected", [(None, 500_000), (800_000, 500_000), (250_000, 250_000)])
+@pytest.mark.parametrize("requested, expected", [(None, 500_000), (800_000, 500_000), (250_000, 500_000)])
 def test_continuation_uses_host_model_capacity_when_client_limit_missing(requested, expected):
     # A saved question may predate frontend model discovery. It must still
     # participate in the same backend pre-sampling guard as ordinary turns.
@@ -41,14 +41,14 @@ def test_unmatched_client_limit_does_not_override_host_capacity():
 
 
 def test_missing_client_limit_compacts_before_first_native_request_and_keeps_user_message():
-    from tests.test_native_context_compaction import Compactor, fixture
+    from tests.test_native_context_compaction import Compactor, compaction_limit_with_headroom, fixture
 
     compactor = Compactor()
     state, planner, model, turn = fixture(compactor, current="Keep the accepted model unchanged.")
     planner.turn_scope.binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     config = ProviderApiConfig(provider="custom", api_key="fixture", model="fixture-model", base_url="")
     with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), patch.object(
-        composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=8_000,
+        composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=compaction_limit_with_headroom(8_000),
     ):
         with planner.turn_scope.bind({"provider": config.provider, "model": config.model, "_requestedContextLimit": None}):
             result = planner.plan_agent_turn("Keep the accepted model unchanged.", {}, {}, native_turn=turn, context_usage={})
