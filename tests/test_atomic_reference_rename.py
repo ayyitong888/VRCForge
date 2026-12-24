@@ -903,10 +903,15 @@ def test_dashboard_fastapi_preview_request_approval_and_apply_are_one_bound_chai
                 json={"expectedProjectRoot": project_path, "globalOnly": False},
             )
             assert apply_response.status_code == 200
-            execution = apply_response.json()["execution"]
+            payload = apply_response.json()
+            execution = payload["execution"]
             assert execution["status"] == "done"
-            assert execution["approval"]["status"] == "applied"
+            assert gateway._approvals[approval_id]["status"] == "applied"
             assert execution["result"]["ok"] is True
+            assert execution["detailRef"] == {"approvalId": approval_id}
+            detail = client.post("/api/app/agent/tool-detail", json=execution["detailRef"])
+            assert detail.status_code == 200, detail.text
+            assert detail.json()["step"]["result"]["ok"] is True
         finally:
             client.close()
 
