@@ -403,7 +403,7 @@ def test_deferred_bootstrap_rearms_full_health_without_a_completed_health_loop()
     """The production effect re-arms only when bootstrap health is deferred."""
     app = _read("src/App.tsx")
     effect_start = app.index("useEffect(() => {\n    if (!runtimeConnected || bootstrap?.health.deferredDiagnostics !== true) {")
-    effect_end = app.index("  useEffect(() => {", effect_start + 1)
+    effect_end = app.index("  useTrayAndQuit({", effect_start + 1)
     health_effect = app[effect_start:effect_end]
     assert "void refreshFullHealth(endpoint);" in health_effect
     assert "bootstrap?.health.deferredDiagnostics !== true" in health_effect
