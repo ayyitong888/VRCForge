@@ -4,7 +4,7 @@ sys.path.insert(0,'tests')
 from test_wardrobe_avatar_identity_runtime import _extract,_public
 def read_source(file):
  ref=os.environ.get('VRCFORGE_EXPRESSION_IDENTITY_GIT_REF')
- path='Assets/VRCForge/Editor/Generic/'+file
+ path='Assets/VRCForge/Editor/Avatar/'+file
  return subprocess.check_output(['git','show',f'{ref}:{path}'],text=True,encoding='utf8') if ref else Path(path).read_text(encoding='utf8')
 
 def test_expression_identity_rejects_ambiguous_names_before_mutation(tmp_path):
