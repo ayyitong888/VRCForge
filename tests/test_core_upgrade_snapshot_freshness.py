@@ -98,8 +98,17 @@ def test_readiness_accepts_the_production_core_compile_reply(tmp_path, status):
     # Stub the Unity API for an idle editor with a complete compilation capture.
     # The reader, command result, and Core wire projection are production C#.
     probe = r'''
-namespace UnityEngine { }
+namespace UnityEngine {
+    public enum LogType { Error, Assert, Warning, Log, Exception }
+    public static class Application {
+        public delegate void LogCallback(string condition, string stackTrace, LogType type);
+        public static event LogCallback logMessageReceivedThreaded;
+    }
+}
 namespace UnityEditor {
+    public static class AssemblyReloadEvents {
+        public static event Action beforeAssemblyReload;
+    }
     public sealed class InitializeOnLoadAttribute : Attribute { }
     public static class EditorApplication {
         public static bool isCompiling => false;
