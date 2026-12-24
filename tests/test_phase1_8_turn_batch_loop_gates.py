@@ -129,13 +129,13 @@ def test_compaction_at_85_keeps_pending_approval_and_manual_compaction_available
     assert session_read.status_code == 200 and "sessionReadOnly" not in session_read.json()["session"]
 
 
-def _bind_test_planner(gateway: AgentGateway, *, native_binding: str = "") -> RuntimePlannerService:
+def _bind_test_planner(gateway: AgentGateway, *, native_binding: str = "", verified_context_limit: int = 12000) -> RuntimePlannerService:
     planner = RuntimePlannerService(
         catalog=_Catalog(),
         desktop=_Desktop(),
         model=_NativeModel(),
         turn=_Turn(PlannerTurnMetadata(
-            verified_context_limit=12000,
+            verified_context_limit=verified_context_limit,
             native_binding=native_binding,
             provider="openai" if native_binding else "",
             model="requested" if native_binding else "",
@@ -262,7 +262,7 @@ def test_polling_import_20_times_not_flagged_as_loop(tmp_path: Path, monkeypatch
         assert progress.record(tool="vrcforge_test_import_poll", arguments={"jobId": "job-20"}, result={"status": "pending", "progress": 50}, status="pending", polling=True) == ""
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    _bind_test_planner(gateway)
+    _bind_test_planner(gateway, verified_context_limit=24000)
     monkeypatch.setattr(agent_retry, "wait_for_provider_retry", lambda *_a, **_kw: True)
     poll_count = 0
 
