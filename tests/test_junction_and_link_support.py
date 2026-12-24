@@ -266,7 +266,7 @@ def test_csharp_core_removed_hardlink_and_reparse_blocks_while_preserving_migrat
     for rel in cleaned_files:
         text = (editor_root / rel).read_text(encoding="utf-8")
         if rel == "SceneObjectCopyCore.cs":
-            recovery_check = method(text, "private static void ValidateRecoveryDiskPath(")
+            recovery_check = method(text, "internal static void ValidateRecoveryDiskPath(")
             assert "FileAttributes.ReparsePoint" in recovery_check
             text = text.replace(recovery_check, "")
         assert "NumberOfLinks != 1" not in text, f"{rel} still blocks NumberOfLinks != 1"
