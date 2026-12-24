@@ -215,22 +215,13 @@ def test_composition_workflow_atoms_have_internal_external_contract_parity() -> 
         )
         external_schema = external["inputSchema"]
         shared_schema = shared["inputSchema"]
-        project = shared_schema["properties"]["projectPath"]
-        external_project = {
-            **project, "type": "string", "minLength": 1,
-            "description": " ".join(filter(None, (
-                project.get("description"),
-                "Supply the absolute project root on each external call. App project selection is unnecessary.",
-            ))),
-        }
+        from backend.external.catalog import CONTEXT_PROPERTY
+        from backend.external.gateway_catalog import _external_project_input_schema
+        projected_schema = _external_project_input_schema(name, shared_schema)
         scoped_schema = {
-            **shared_schema, "properties": {**shared_schema["properties"], "projectPath": external_project},
+            **projected_schema,
+            "properties": {**projected_schema.get("properties", {}), "contextId": CONTEXT_PROPERTY},
         }
-        if "project_path" in shared_schema["properties"]:
-            scoped_schema["allOf"] = [*shared_schema.get("allOf", []),
-                {"anyOf": [{"required": ["projectPath"]}, {"required": ["project_path"]}]}]
-        else:
-            scoped_schema["required"] = list(dict.fromkeys([*shared_schema.get("required", []), "projectPath"]))
         assert external_schema == scoped_schema, name
         # The shared descriptor adds Prompt provenance to the atomic schema;
         # neither model surface may omit that envelope or alter atom fields.
