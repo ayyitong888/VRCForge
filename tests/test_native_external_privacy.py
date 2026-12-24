@@ -49,13 +49,15 @@ def test_direct_apply_is_hidden_and_its_operation_resource_excludes_approval(tmp
     # Exercise publication with the real internal pending-approval result.
     # No handler is run because the proposal has not been approved.
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    assert "private-fixture-replay" in json.dumps(result)
+    assert "_nativeConversationRef" in json.dumps(result)
+    assert "private-fixture-replay" not in json.dumps(result)
     receipt = gateway.resources.publish_mcp_tool_result_resource(
         "vrcforge_apply_approved", {"approval_id": approval_id}, result,
         source_mode="internal_agent",
     )
     public_resource = gateway.resources.read_mcp_resource(receipt["uri"])
     assert "private-fixture-replay" not in json.dumps(public_resource)
+    assert "_nativeConversationRef" not in json.dumps(public_resource)
 
 
 def test_stale_native_continuation_cannot_settle_a_later_turn_call(tmp_path):
