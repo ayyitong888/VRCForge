@@ -466,10 +466,12 @@ def test_real_gateway_restart_request_keeps_original_native_prefix(tmp_path):
         history=[{"role": "agent", "text": "UI-only summary must not replace tool history"}])
     sent = resumed_model.requests[0]
     persisted = saved["messages"]
-    projected = [{key: value for key, value in row.items() if key not in {"runtimeInputSource", "messageId"}}
-                 for row in persisted]
-    assert sent["messages"][:len(projected)] == projected
-    assert sent["messages"][len(projected)] == {"role": "user", "content": "Continue"}
+    first_wire_prefix = first_model.requests[-1]["messages"][:-1]
+    assert sent["messages"][:len(first_wire_prefix)] == first_wire_prefix
+    tail_projected = [{key: value for key, value in row.items() if key not in {"runtimeInputSource", "messageId"}}
+                      for row in persisted[len(first_wire_prefix):]]
+    assert sent["messages"][len(first_wire_prefix):len(persisted)] == tail_projected
+    assert sent["messages"][len(persisted)] == {"role": "user", "content": "Continue"}
     assert sent["tools"] == first_model.requests[-1]["tools"]
     assert {k: v for k, v in sent.items() if k != "messages"} == {
         k: v for k, v in first_model.requests[-1].items() if k != "messages"}
