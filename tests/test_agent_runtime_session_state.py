@@ -224,7 +224,11 @@ def test_final_response_failed_and_finalizing_state_do_not_report_missing() -> N
 def test_gateway_final_response_cache_preserves_normal_response_shape(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, next_step: str, original_status: str | None,
 ) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
     expected = {
         "ok": True,
         "sessionId": "sess-normal",
@@ -260,7 +264,11 @@ def test_gateway_final_response_cache_preserves_normal_response_shape(
 def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
 
     def early_failure(_engine, params: dict[str, object], **_kwargs: object) -> dict[str, object]:
         params["_resolvedRuntimeSessionId"] = "sess-early"
