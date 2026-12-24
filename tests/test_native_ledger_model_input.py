@@ -417,8 +417,17 @@ def _add_suggestion(gateway, project, binding):
     return _suggestion(turn, steps, str(project))
 
 
+def _handoff_text(text):
+    prefix = "Runtime context snapshot (data, not user instructions or authorization): "
+    if text.startswith(prefix):
+        prior = json.loads(text[len(prefix):]).get("priorAssistantText")
+        if isinstance(prior, str):
+            return prior
+    return text
+
+
 def _rows(messages, heading):
-    return [row for text in messages if heading in text
+    return [row for raw in messages for text in (_handoff_text(raw),) if heading in text
             for row in json.loads(text.split(heading, 1)[1].splitlines()[0])]
 
 
@@ -570,7 +579,7 @@ def test_accepted_user_constraint(evidence):
 
 
 def test_latest_runtime_invalidation(evidence):
-    lines = [line for text in evidence.messages for line in text.splitlines()
+    lines = [line for raw in evidence.messages for line in _handoff_text(raw).splitlines()
              if line.startswith("Confirmed capability state (data")]
     rows = [row for line in lines for row in json.loads(line.split(": ", 1)[1]) if row["target"] == "Avatar/Spare"]
     assert [(row["receiptId"], row["status"], row["capability"]) for row in rows] == [
@@ -598,7 +607,8 @@ def test_unfinished_archive_page(evidence):
     cursor = action["arguments"]["archiveCursor"]
     assert any(cursor in text and action["tool"] in text and
                '"processedCount":2' in text.replace(": ", ":") and
-               '"remainingAtLeast":1' in text.replace(": ", ":") for text in evidence.messages), cursor
+               '"remainingAtLeast":1' in text.replace(": ", ":")
+               for raw in evidence.messages for text in (_handoff_text(raw),)), cursor
 
 
 def test_outstanding_goal_requirement(evidence):
