@@ -50,7 +50,7 @@ def test_http_business_status_is_distinct_from_network_failure(monkeypatch, stat
         assert str(request.url) == diagnostics.API_URL
         assert "authorization" not in request.headers and "cookie" not in request.headers
         return httpx.Response(status)
-    monkeypatch.setattr(diagnostics.httpx, "Client", lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs))
     result = diagnostics.check_vrchat_connectivity({})
     assert result["reachable"] is True and result["httpStatus"] == status
     assert result["apiResponding"] is (status == 200)
@@ -61,7 +61,7 @@ def test_network_timeout_is_not_an_http_response(monkeypatch):
     client_type = httpx.Client
     def respond(request):
         raise httpx.ConnectTimeout("connection timed out", request=request)
-    monkeypatch.setattr(diagnostics.httpx, "Client", lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs))
     result = diagnostics.check_vrchat_connectivity({})
     assert result["reachable"] is False and result["errorType"] == "ConnectTimeout"
     assert "httpStatus" not in result
