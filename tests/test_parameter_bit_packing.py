@@ -1261,7 +1261,9 @@ def test_fastapi_preview_request_and_approved_execution_chain(
             assert execution["outcome"]["status"] == "pending"
             assert execution["result"]["ok"] is True
             if not ndmf_available:
-                applied = execution["result"]["result"]["payload"]["data"]
+                detail = client.post("/api/app/agent/tool-detail", json=execution["detailRef"])
+                assert detail.status_code == 200, detail.text
+                applied = detail.json()["step"]["result"]["result"]["payload"]["data"]
                 assert applied["budgetVerification"] == approval_preview["budgetVerification"]
                 assert applied["verified"] and applied["saved"]
         finally:
