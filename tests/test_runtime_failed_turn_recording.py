@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+from types import SimpleNamespace
 from backend.agent import loop as turn_loop
 from pathlib import Path
 import pytest
@@ -8,6 +10,7 @@ from agent_runtime_native_turn import NativeRuntimeTurn
 
 def test_mid_loop_409_records_failed_turn_and_terminal_without_masking(tmp_path, monkeypatch):
     gateway=AgentGateway(tmp_path/"config.json",tmp_path/"audit")
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
     error=AgentGatewayError("Exact target unavailable",status_code=409)
     def body(_engine, params,**kwargs):
         params.update(_resolvedRuntimeSessionId="failure-session",_resolvedRuntimeTurnId="failure-turn",_resolvedRuntimeClientTurnId="failure-client")
@@ -36,6 +39,7 @@ def test_mid_loop_409_records_failed_turn_and_terminal_without_masking(tmp_path,
 
 def test_failure_record_storage_error_does_not_replace_original(tmp_path, monkeypatch):
     gateway=AgentGateway(tmp_path/"config.json",tmp_path/"audit")
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
     original=AgentGatewayError("original 409",status_code=409)
     def body(_engine, params,**kwargs):
         params.update(_resolvedRuntimeSessionId="s",_resolvedRuntimeTurnId="t",_resolvedRuntimeClientTurnId="c",_runtimeTurnStarted=True)
@@ -48,6 +52,7 @@ def test_failure_record_storage_error_does_not_replace_original(tmp_path, monkey
 
 def test_native_settlement_error_preserves_original_failure_and_terminal(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
     original = NameError("name 'asset_segment' is not defined")
     published = []
     monkeypatch.setattr(gateway.turns, "_runtime_turn_completed", published.append)
@@ -76,6 +81,7 @@ def test_native_settlement_error_preserves_original_failure_and_terminal(tmp_pat
 
 def test_admission_error_is_not_a_started_failed_turn(tmp_path, monkeypatch):
     gateway=AgentGateway(tmp_path/"config.json",tmp_path/"audit")
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
     def body(_engine, params,**kwargs):
         raise AgentGatewayError("not admitted",status_code=409)
     monkeypatch.setattr(turn_loop, "run_turn_body",body)
@@ -86,6 +92,7 @@ def test_admission_error_is_not_a_started_failed_turn(tmp_path, monkeypatch):
 
 def test_failure_record_uses_existing_redactor_and_omits_unknown_usage(tmp_path, monkeypatch):
     gateway=AgentGateway(tmp_path/"config.json",tmp_path/"audit")
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(bind_tool_profile=lambda _profile: nullcontext()))
     def body(_engine, params,**kwargs):
         params.update(_resolvedRuntimeSessionId="s",_resolvedRuntimeTurnId="t",_resolvedRuntimeClientTurnId="c",_runtimeTurnStarted=True)
         raise AgentGatewayError("Authorization Bearer fake-test-secret",status_code=409)
