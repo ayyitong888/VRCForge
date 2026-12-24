@@ -173,7 +173,11 @@ def test_recovery_page_is_measured_before_compaction_commits():
     result = plan(planner, turn)
     assert result["nextStep"] == "context_compaction_required"
     assert compactor.result["recovery"], "the recovery candidate must actually reach compaction"
-    assert not model.requests and turn.snapshot() == before
+    after = turn.snapshot()
+    assert not model.requests
+    assert {k: v for k, v in after.items() if k != "messages"} == {k: v for k, v in before.items() if k != "messages"}
+    assert after["messages"][:len(before["messages"])] == before["messages"]
+    assert all(m.get("runtimeObservation") is True for m in after["messages"][len(before["messages"]):])
     assert "recovery" not in turn.compaction
 
 
