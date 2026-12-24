@@ -45,7 +45,8 @@ def test_policy_stays_append_only_in_final_provider_payload_and_after_disk_resta
                                 session, uuid.uuid4().hex, binding, uuid.uuid4().hex, [], None, None, None)
     resumed.persist_scan_result_policy()
     second = wire(native_request(restarted.turns.runtime_planner, resumed, tmp_path))
-    assert encoded(second["messages"][1:len(saved) + 1]) == encoded(saved)
+    saved_wire = [{key: value for key, value in row.items() if key != "runtimeObservation"} for row in saved]
+    assert encoded(second["messages"][1:len(saved) + 1]) == encoded(saved_wire)
     assert second["messages"][prefix_length] == first["messages"][prefix_length]
     assert sum(is_scan_result_policy_message(message) for message in second["messages"]) == 1
     assert encoded(second["messages"][0]) == encoded(old_wire["messages"][0])
