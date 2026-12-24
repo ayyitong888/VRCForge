@@ -274,7 +274,10 @@ def test_native_provider_history_suppresses_legacy_reread_only_in_generated_bloc
         {"role": "user", "content": old_line},
     ]
     projected = context_instructions.project_provider_history(planner.turn_scope.metadata, history)
-    assert projected[0]["content"] == MODEL_HANDOFF_PREFIX + fact + after
+    assert projected[0]["role"] == "system"
+    assert json.loads(projected[0]["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX)) == {
+        "source": "runtime", "priorAssistantText": MODEL_HANDOFF_PREFIX + fact + after,
+    }
     context = json.loads(projected[1]["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
     assert context["archivedGuidanceReads"] == [locator]
     assert context["historicalGuidanceNotes"]["quotes"] == [
@@ -316,7 +319,10 @@ def test_legacy_skill_delivery_note_does_not_schedule_a_read_or_discard_its_task
                    "archivedGuidanceReads": [source], "guidanceReadStatus": "Earlier coverage hint."})),
                {"role": "user", "content": delivery}]
     projected = context_instructions.project_provider_history(planner.turn_scope.metadata, history)
-    assert projected[0]["content"] == MODEL_HANDOFF_PREFIX + action + "\n" + before + after
+    assert projected[0]["role"] == "system"
+    assert json.loads(projected[0]["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX)) == {
+        "source": "runtime", "priorAssistantText": MODEL_HANDOFF_PREFIX + action + "\n" + before + after,
+    }
     ctx = json.loads(projected[1]["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
     assert ctx["historicalGuidanceNotes"]["quotes"] == [receipt]
     assert "guidanceRecovery" not in ctx
