@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Callable
 
@@ -9,6 +10,40 @@ from typing import Any, Callable
 # here so partial or stale project metadata cannot produce a false green.
 VRCHAT_SDK_PACKAGE_IDS = ["com.vrchat.avatars", "com.vrchat.base"]
 NEWTONSOFT_PACKAGE_IDS = ["com.unity.nuget.newtonsoft-json"]
+
+
+def validation_project_type(project_path: str | Path) -> str:
+    """Classify the configured project's VRChat SDK modules from manifests and packages."""
+    root = Path(project_path)
+    if not root.is_dir():
+        return "unknown"
+    found_manifest = False
+    dependencies: set[str] = set()
+    for relative in ("Packages/vpm-manifest.json", "Packages/manifest.json", "Packages/packages-lock.json"):
+        try:
+            manifest = json.loads((root / relative).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(manifest, dict):
+            continue
+        found_manifest = True
+        for key in ("dependencies", "locked"):
+            values = manifest.get(key)
+            if isinstance(values, dict):
+                dependencies.update(str(package_id) for package_id in values)
+    packages = root / "Packages"
+    for package in ("com.vrchat.worlds", "com.vrchat.avatars"):
+        if (packages / package).is_dir():
+            dependencies.add(package)
+    has_world = "com.vrchat.worlds" in dependencies
+    has_avatar = "com.vrchat.avatars" in dependencies
+    if has_world and has_avatar:
+        return "avatar_world"
+    if has_world:
+        return "world"
+    if has_avatar:
+        return "avatar"
+    return "unity" if found_manifest else "unknown"
 
 
 def _detect_required_packages(

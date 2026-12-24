@@ -17,7 +17,7 @@ def outfit_import_input_schema(*, require_project_path: bool) -> dict[str, Any]:
         "additionalProperties": False,
         "required": ["packagePath", "projectPath"] if require_project_path else ["packagePath"],
         "properties": {
-            "packagePath": {"type": "string", "minLength": 1, "description": "Exact existing filesystem path to a UnityPackage, package container (folder or ZIP), loose outfit folder, or one authorized PNG/JPG/JPEG file. A single file leaves its source .meta and siblings untouched and Unity generates new metadata. One prepared import has one target package and may include support packages. A loose folder copies every file into Assets/. Unity compiles included C# scripts and loads compatible DLLs according to their importer settings."},
+            "packagePath": {"type": "string", "minLength": 1, "description": "Exact existing filesystem path to a UnityPackage, package container (folder or ZIP), loose asset folder, or one authorized PNG/JPG/JPEG file. Clothes, furniture, and scene assets are supported. A single file leaves its source .meta and siblings untouched and Unity generates new metadata. One prepared import has one target package and may include support packages. A loose folder copies every file into Assets/. Unity compiles included C# scripts and loads compatible DLLs according to their importer settings."},
             "projectPath": {"type": "string", "minLength": 1, "description": "Exact existing Unity project root."},
             "targetFolder": {"type": "string", "description": "Optional project-relative Assets/... destination; applies when copying a loose folder or single image, creating missing folders, not when importing a UnityPackage. The plan shows existing destination paths that would be overwritten and requests confirmation before applying them."},
             "avatarTexturePaths": {
@@ -36,7 +36,7 @@ def outfit_import_input_schema(*, require_project_path: bool) -> dict[str, Any]:
                 "description": "Dependency handling: auto discovers filename-matched companion support packages; selected_only imports only the selected package.",
             },
             "selectedPrefab": {"type": "string", "description": "Optional exact prefab path selected from the preceding import plan; omit when importing a texture-only or single-FBX source."},
-            "baseAvatarName": {"type": "string", "description": "Optional exact base avatar name used by the import plan."},
+            "baseAvatarName": {"type": "string", "description": "Optional exact base Avatar name for compatibility checks in Avatar projects only."},
             "maxEntries": {"type": "integer", "minimum": 1, "maximum": 50000, "default": 5000},
         },
     }

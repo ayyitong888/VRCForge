@@ -294,7 +294,8 @@ def prepare_authoritative_unity_checkpoint_sync(
         )
         sealed_embedded_scope = (isinstance(risk_facts, dict) and risk_facts.get("checkpointScope") == "embedded_package_additions"
                                  and risk_facts.get("recommendedRiskLevel") == "high")
-        if code_bearing and not (sealed_code_bearing_scope or sealed_embedded_scope):
+        large_import = isinstance(risk_facts, dict) and int(risk_facts.get("estimatedCheckpointFileCount") or 0) > 4096
+        if code_bearing and not (sealed_code_bearing_scope or sealed_embedded_scope or large_import):
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved code-bearing import did not seal a full-project checkpoint scope.",
                     "mutationStarted": False, "saved": False}
@@ -304,7 +305,8 @@ def prepare_authoritative_unity_checkpoint_sync(
         )
         full_project_code_receipt = prepared.get("archiveScopeReason") == "code_bearing_package_full_project"
         if sealed_embedded_scope and prepared.get("ok") is True:
-            if prepared.get("archiveScopeReason") == "embedded_package_additions" and prepared.get("assetFootprint"):
+            if (prepared.get("archiveScopeReason") == "large_import_full_project"
+                    or prepared.get("archiveScopeReason") == "embedded_package_additions" and prepared.get("assetFootprint")):
                 return prepared
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "Embedded package additions require their exact created-file scope."}
@@ -312,7 +314,7 @@ def prepare_authoritative_unity_checkpoint_sync(
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The sealed import plan predates code-bearing full-project scope classification; re-plan and approve it again.",
                     "mutationStarted": False, "saved": False}
-        if code_bearing and prepared.get("ok") is True and not full_project_code_receipt:
+        if code_bearing and prepared.get("ok") is True and not full_project_code_receipt and prepared.get("archiveScopeReason") != "large_import_full_project":
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The code-bearing import checkpoint did not return a full-project scope receipt.",
                     "mutationStarted": False, "saved": False}

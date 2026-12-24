@@ -4,6 +4,11 @@ from backend.unity.visibility_batch import EDIT_MODE_PREVIEW_PROPERTY, SET_GAMEO
 from unity_shared_input_schemas import _GAME_OBJECT_PATH_PROPERTY, _PROJECT_PATH_PROPERTY
 
 
+_SCENE_SCOPE_PATH_PROPERTY = {
+    "type": "string",
+    "description": "Exact hierarchy path of an Avatar or any object in the loaded scene, with forward slashes between object names.",
+}
+
 SCENE_READ_SCHEMAS = {
     "vrcforge_get_gameobject": {
         "type": "object",

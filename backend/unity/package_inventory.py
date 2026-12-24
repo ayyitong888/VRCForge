@@ -3,8 +3,10 @@
 import hashlib
 import os
 import re
+import shutil
 import stat
 import tarfile
+import tempfile
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -66,6 +68,60 @@ def import_target_facts(
         "existingTargetPaths": existing_target_paths if embedded_only else existing_target_paths[:32],
         "overwriteFiles": overwrite_files if targets_checked else None,
         "existingDirectoryCount": existing_directories,
+    }
+
+
+def import_checkpoint_file_count(
+    project_root: Path | None,
+    expected_asset_paths: list[str],
+    folder_asset_paths: set[str],
+    *,
+    embedded_only: bool,
+) -> int:
+    """Count imported files, sidecars, and metadata for newly-created parent folders."""
+    package_roots = embedded_package_roots(expected_asset_paths) if embedded_only else set()
+    checkpoint_files: set[str] = set()
+    for name in expected_asset_paths:
+        if name not in folder_asset_paths:
+            checkpoint_files.add(name)
+        if name not in package_roots:
+            checkpoint_files.add(name if name.endswith(".meta") else name + ".meta")
+        parent = Path(name).parent
+        while len(parent.parts) > 1:
+            parent_name = parent.as_posix()
+            parent_exists = bool(project_root and (project_root / parent_name).is_dir())
+            if not parent_exists and parent_name not in package_roots:
+                checkpoint_files.add(parent_name + ".meta")
+            parent = parent.parent
+    return len(checkpoint_files)
+
+
+def unitypackage_import_space_facts(
+    project_root: Path | None,
+    archive_tar_bytes: list[int],
+    *,
+    extra_temporary_bytes: int = 0,
+) -> dict[str, Any]:
+    """Stage one expanded archive and its repacked copy while retaining all imported files."""
+    temporary_root = Path(tempfile.gettempdir()).resolve()
+    temporary_required = max(archive_tar_bytes, default=0) * 2 + extra_temporary_bytes
+    target_required = sum(archive_tar_bytes)
+    same_volume = project_root is not None and temporary_root.drive.casefold() == project_root.resolve().drive.casefold()
+    shared_required = temporary_required + target_required if same_volume else None
+    temporary_free = target_free = None
+    try:
+        temporary_free = shutil.disk_usage(temporary_root).free
+        if project_root is not None:
+            target_free = temporary_free if same_volume else shutil.disk_usage(project_root).free
+    except OSError:
+        pass
+    ready = temporary_free is not None and temporary_free >= (shared_required or temporary_required)
+    if project_root is not None:
+        ready = ready and target_free is not None and target_free >= target_required
+    return {
+        "ready": ready, "temporaryRequiredBytes": temporary_required, "temporaryAvailableBytes": temporary_free,
+        "targetRequiredBytes": target_required, "targetAvailableBytes": target_free,
+        "sharedVolumeRequiredBytes": shared_required,
     }
 
 
@@ -202,3 +258,135 @@ def is_safe_unitypackage_pathname(name: str) -> bool:
     if len(normalized) >= 2 and normalized[1] == ":":
         return False
     return all(part not in {".", ".."} for part in normalized.split("/"))
+
+
+def package_pathname_evidence(package: dict[str, Any]) -> list[Any]:
+    """Return complete pathname evidence, with a legacy receipt fallback."""
+    evidence = package.get("pathnamesEvidence")
+    if isinstance(evidence, list):
+        return evidence
+    legacy = package.get("pathnames")
+    return legacy if isinstance(legacy, list) else []
+
+
+def direct_unitypackage_preview(item: dict[str, Any]) -> dict[str, Any]:
+    estimated_tar_bytes = item.get("archiveTarBytes")
+    preview = {"estimatedTarBytes": estimated_tar_bytes} if type(estimated_tar_bytes) is int and estimated_tar_bytes > 0 else {}
+    if item.get("materializationIndex") is not None or not item.get("packageSource"):
+        return preview
+    source = item["packageSource"]
+    return {
+        **preview,
+        "expectedSize": source["size"],
+        "expectedMtimeUnixTicks": source["mtimeNs"] // 100,
+        "expectedSha256": source["sha256"],
+    }
+
+def build_unitypackage_import_risk_facts(
+    inspection: dict[str, Any],
+    *,
+    project_root: Path | None,
+    expected_asset_paths: list[str],
+    folder_asset_paths: list[str] | None = None,
+    plan_kind: str,
+    import_queue_count: int,
+) -> dict[str, Any]:
+    """Classify only effects that the prepared Unity import will trigger automatically."""
+
+    packages = [
+        package
+        for package in inspection.get("unityPackages") or []
+        if isinstance(package, dict)
+    ]
+    pathname_items = [
+        item
+        for package in packages
+        for item in package_pathname_evidence(package)
+        if isinstance(item, dict)
+    ]
+    pathnames = [
+        str(item.get("path") or "").replace("\\", "/").strip("/")
+        for item in pathname_items
+        if str(item.get("path") or "").strip()
+    ]
+    evidence_complete = bool(packages) and all(
+        package.get("pathnamesEvidenceComplete") is True for package in packages
+    )
+    summary = inspection.get("summary") if isinstance(inspection.get("summary"), dict) else {}
+    unsafe_pathname_count = int(summary.get("unsafePathnameCount") or 0)
+    code_payload_paths = [
+        path
+        for path in pathnames
+        if Path(path).suffix.casefold() in UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES
+    ]
+    project_settings_paths = [
+        path for path in pathnames if path.casefold().startswith("projectsettings/")
+    ]
+    packages_paths = [
+        path for path in pathnames if path.casefold().startswith("packages/")
+    ]
+    unsupported_paths = [
+        path
+        for path in pathnames
+        if not path.casefold().startswith("assets/")
+        and path not in project_settings_paths
+        and path not in packages_paths
+    ]
+
+    embedded_only = bool(embedded_package_roots(expected_asset_paths)) and all(
+        path.startswith("Packages/") for path in expected_asset_paths)
+    targets = import_target_facts(project_root, expected_asset_paths, embedded_only=embedded_only)
+    checkpoint_file_count = import_checkpoint_file_count(
+        project_root, expected_asset_paths, set(folder_asset_paths or ()), embedded_only=embedded_only,
+    )
+
+    reason_codes: list[str] = []
+    if not evidence_complete:
+        reason_codes.append("pathname_evidence_incomplete")
+    if unsafe_pathname_count:
+        reason_codes.append("unsafe_pathname")
+    if project_settings_paths:
+        reason_codes.append("project_settings_write")
+    if packages_paths:
+        reason_codes.append("packages_write")
+    if unsupported_paths:
+        reason_codes.append("unsupported_project_path")
+    if targets["existingTargetPathCount"]:
+        reason_codes.append("existing_asset_overwrite")
+    code_bearing_package = bool(code_payload_paths)
+    if code_bearing_package:
+        # A pathname list cannot prove the write footprint of import callbacks
+        # or compilation side effects. The checkpoint dispatcher must select
+        # the established full-project snapshot path for this package.
+        reason_codes.append("embedded_package_additions" if embedded_only else "code_bearing_package_requires_full_project_checkpoint")
+    large_import = checkpoint_file_count > 4096
+    if large_import:
+        reason_codes.append("large_import_requires_full_project_checkpoint")
+    if not targets["targetAbsenceChecked"]:
+        reason_codes.append("target_absence_unverified")
+    if plan_kind != "unitypackage_import" or import_queue_count != 1:
+        reason_codes.append("multi_or_materialized_import")
+
+    medium_eligible = not reason_codes
+    return {
+        "schema": "vrcforge.outfit_import_risk_facts.v1",
+        "pathnameEvidenceComplete": evidence_complete,
+        "pathnameCount": len(pathnames),
+        "unsafePathnameCount": unsafe_pathname_count,
+        "codePayloadCount": len(code_payload_paths),
+        "codePayloadPaths": code_payload_paths[:32],
+        "codeBearingPackage": code_bearing_package,
+        "fullProjectCheckpointRequired": (code_bearing_package and not embedded_only) or large_import,
+        "estimatedCheckpointFileCount": checkpoint_file_count,
+        "checkpointScope": "full_project" if (code_bearing_package and not embedded_only) or large_import else "embedded_package_additions" if embedded_only else "exact_assets",
+        "automaticCodeExecutionPlanned": False,
+        "projectSettingsPathCount": len(project_settings_paths),
+        "packagesPathCount": len(packages_paths),
+        "unsupportedProjectPathCount": len(unsupported_paths),
+        **targets,
+        "deleteRequested": False,
+        "importQueueCount": import_queue_count,
+        "mediumEligible": medium_eligible,
+        "recommendedRiskLevel": "medium" if medium_eligible else "high",
+        "reasonCodes": reason_codes,
+    }

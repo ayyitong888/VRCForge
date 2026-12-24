@@ -10,7 +10,7 @@ from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONEN
 
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
 from backend.external.catalog import CONTEXT_PROPERTY
-from backend.unity.scene_schemas import SCENE_READ_SCHEMAS
+from backend.unity.scene_schemas import _SCENE_SCOPE_PATH_PROPERTY, SCENE_READ_SCHEMAS
 from backend.tasks.todo_progress_schema import COMPLETION_CHECKS, SCOPE_CHANGES
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA
 from pdf_document_reader import PDF_READ_PROPERTIES
@@ -151,7 +151,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     **{name: {
         "type": "object", "additionalProperties": False,
         "properties": {
-            "avatarPath": {"type": "string", "description": "Optional saved avatar path/name filter; not a project identity lock."},
+            "avatarPath": {"type": "string", "description": "Optional saved path/name filter for an Avatar or any scene object. It does not select a project."},
             "offset": {"type": "integer", "minimum": 0, "default": 0},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
         },
@@ -306,7 +306,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object", "additionalProperties": False,
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "avatarPath": {"type": "string", "description": "Exact loaded-scene avatar hierarchy path; omit only when avatar selection is unambiguous."},
+            "avatarPath": _SCENE_SCOPE_PATH_PROPERTY,
             "rendererPaths": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": True,
                               "items": {"type": "string", "minLength": 1},
                               "description": "For material assignments, shaders or empty slots on specific MeshRenderer or SkinnedMeshRenderer objects, pass exact GameObject paths from hierarchy discovery. Returns sharedMaterials slots in order, including nulls. Do not combine with inventory selectors."},
@@ -407,7 +407,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object", "additionalProperties": False,
         "required": ["projectPath", "changes"],
         "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": _AVATAR_PATH_PROPERTY,
+            "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": _SCENE_SCOPE_PATH_PROPERTY,
             "instruction": {"type": "string", "minLength": 1, "description": "Requested shader change as natural language. Preserve real line breaks in longer instructions."},
             "inventory": {"type": "object", "additionalProperties": True}, "categoryOverrides": SHADER_CATEGORY_OVERRIDES_SCHEMA,
             "lockedMaterials": {"type": "array", "items": {"type": "string"}}, "lockedProperties": {"type": "array", "items": {"type": "string"}},
@@ -418,7 +418,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object", "additionalProperties": False,
         "required": ["projectPath", "instruction"],
         "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": _AVATAR_PATH_PROPERTY,
+            "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": _SCENE_SCOPE_PATH_PROPERTY,
             "instruction": {"type": "string", "minLength": 1, "description": "Requested shader change as natural language. Preserve real line breaks in longer instructions."},
             "inventory": {"type": "object", "additionalProperties": True}, "categoryOverrides": SHADER_CATEGORY_OVERRIDES_SCHEMA,
             "lockedMaterials": {"type": "array", "items": {"type": "string"}}, "lockedProperties": {"type": "array", "items": {"type": "string"}},
@@ -978,6 +978,15 @@ for _diagnostic_tool_name in ('vrcforge_optimization_aao_hidden_body_cut_plan',
     }
 for _diagnostic_tool_name in ("vrcforge_optimization_plan", "vrcforge_optimization_lac_profile_plan"):
     UNITY_READ_TOOL_INPUT_SCHEMAS[_diagnostic_tool_name]["properties"].update(_OPTIMIZATION_PROFILE_PROPERTIES)
+for _diagnostic_tool_name in ("vrcforge_optimization_material_slot_audit", "vrcforge_optimization_texture_vram_audit"):
+    UNITY_READ_TOOL_INPUT_SCHEMAS[_diagnostic_tool_name]["properties"].update({
+        "avatarPath": {
+            **_OPTIMIZATION_CONTEXT_PROPERTIES["avatarPath"],
+            "description": "Avatar or any object path in the scene. Omit for the current selection/default. Alias: avatar_path.",
+        },
+        "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Zero-based offset in the complete size-sorted audit. Continue with paging.nextRequest."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 200, "description": "Rows in this audit page, from 1 to 200."},
+    })
 UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_optimization_profile_diff"]["properties"].update(_VALIDATION_SNAPSHOT_PROPERTIES)
 UNITY_READ_TOOL_INPUT_SCHEMAS.update({
     "vrcforge_optimization_target_profile": {

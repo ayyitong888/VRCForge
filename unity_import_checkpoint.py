@@ -207,16 +207,26 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                     raise ValueError("The package has no complete asset footprint.")
         else:
             raise ValueError("This import kind has no proven asset footprint.")
-        if not destinations or len(destinations) > 4096:
+        if not destinations:
             raise ValueError("The import has no bounded file footprint.")
+        large_import = len(destinations) > 4096
         if imports_embedded_package:
-            if (plan.get("riskFacts", {}).get("checkpointScope") != "embedded_package_additions"
+            expected_scope = "full_project" if large_import else "embedded_package_additions"
+            if (plan.get("riskFacts", {}).get("checkpointScope") != expected_scope
                     or any(not path.startswith("Packages/") for path in destinations)):
                 raise ValueError("Embedded package additions need a separate exact-scope import plan.")
             for name in destinations:
                 target = project_root / name
                 if target.resolve() != target or target.exists():
                     raise ValueError(f"Embedded package import would overwrite a file or traverse a link: {name}")
+        if large_import:
+            inspected = prepare(project_root, checkpoint_files=None) if prepare else {"ok": True}
+            if inspected.get("ok") is not True:
+                return inspected
+            return {**inspected, "ok": True, "checkpointScope": "full_project",
+                    "estimatedCheckpointFileCount": len(destinations),
+                    "archiveScopeReason": "large_import_full_project"}
+        if imports_embedded_package:
             inspected = prepare(project_root, checkpoint_files=sorted(destinations)) if prepare else {"ok": True}
             if inspected.get("ok") is not True:
                 return inspected
@@ -224,8 +234,8 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 "schema": "vrcforge.asset_checkpoint_footprint.v1", "embeddedPackageRoots": sorted(embedded_package_roots(destinations)),
                 "archiveFiles": [], "archiveAbsentFiles": sorted(destinations), "archiveAbsentDirectories": sorted(directories),
             }}
+        risk_facts = plan.get("riskFacts") if isinstance(plan, dict) else None
         if code_bearing_paths:
-            risk_facts = plan.get("riskFacts") if isinstance(plan, dict) else None
             sealed_code_scope = (
                 isinstance(risk_facts, dict)
                 and risk_facts.get("codeBearingPackage") is True

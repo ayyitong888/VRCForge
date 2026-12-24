@@ -28,7 +28,7 @@ ASSEMBLY_DEFINITION_EXTENSIONS = {".asmdef"}
 TEXTURE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr"}
 MATERIAL_EXTENSIONS = {".mat"}
 MODEL_EXTENSIONS = {".fbx", ".blend", ".obj"}
-MAX_UNITYPACKAGE_SCAN_INPUT_BYTES = 1024 * 1024 * 1024
+MAX_UNITYPACKAGE_SCAN_INPUT_BYTES = 20 * 1024 * 1024 * 1024
 MAX_UNITYPACKAGE_MEMBERS = 200_000
 ASSET_META_GUID = re.compile(rb"(?m)^guid:[ \t]*([0-9a-f]{32})[ \t]*\r?$", re.IGNORECASE)
 UNITY_GUID = re.compile(r"[0-9a-f]{32}", re.IGNORECASE)
@@ -825,6 +825,7 @@ def _unitypackage_record(package_path: str, size: int, parsed: dict[str, Any]) -
         **({"packageSource": parsed["packageSource"]} if "packageSource" in parsed else {}),
         "parsedPathnameCount": len(pathnames),
         "archiveMemberCount": parsed["archiveMemberCount"],
+        "archiveTarBytes": parsed["archiveTarBytes"],
         "processedPathnameCount": parsed["processedPathnameCount"],
         "scanLimit": parsed["scanLimit"],
         "pathnames": pathnames[:200],
@@ -876,10 +877,13 @@ def _page_unitypackage_members(
     pathname_count = 0
     page_stop = max_entries
     unsafe_pathname_count = 0
+    archive_tar_bytes = 1024
     scan_limit = None
     try:
         for member in members:
             member_count += 1
+            member_tar_bytes = 512 + ((max(0, member.size) + 511) // 512) * 512
+            archive_tar_bytes += member_tar_bytes
             if member_count > MAX_UNITYPACKAGE_MEMBERS:
                 scan_limit = "archive_members"
                 break
@@ -908,7 +912,7 @@ def _page_unitypackage_members(
             if pathname_count >= page_stop:
                 yield _summarize_unitypackage_members(
                     records, package_path, "pathname_entries", member_count - 1,
-                    pathname_count, unsafe_pathname_count,
+                    pathname_count, unsafe_pathname_count, archive_tar_bytes - member_tar_bytes,
                 )
                 page_stop += max(1, page_size if page_size is not None else max_entries)
             pathname_count += 1
@@ -936,14 +940,15 @@ def _page_unitypackage_members(
     except _ScanByteLimit:
         scan_limit = "input_bytes"
     yield _summarize_unitypackage_members(
-        records, package_path, scan_limit, member_count, pathname_count, unsafe_pathname_count,
+        records, package_path, scan_limit, member_count, pathname_count, unsafe_pathname_count, archive_tar_bytes,
     )
 
 
 def _summarize_unitypackage_members(
     records: dict[str, dict[str, Any]], package_path: str, scan_limit: str | None,
-    member_count: int, pathname_count: int, unsafe_pathname_count: int,
+    member_count: int, pathname_count: int, unsafe_pathname_count: int, archive_tar_bytes: int,
 ) -> dict[str, Any]:
+    archive_tar_bytes = ((archive_tar_bytes + 10_239) // 10_240) * 10_240
     truncated = scan_limit is not None
     pathnames: list[dict[str, Any]] = []
     folder_pathnames: list[str] = []
@@ -987,6 +992,7 @@ def _summarize_unitypackage_members(
     return {
         "pathnamesEvidence": pathnames,
         "archiveMemberCount": member_count,
+        "archiveTarBytes": archive_tar_bytes,
         "processedPathnameCount": pathname_count,
         "unsafePathnameCount": unsafe_pathname_count,
         "folderPathnameCount": len(folder_pathnames) + len(inferred_roots),

@@ -20,7 +20,8 @@ from prepared_unity_execution import (
     prepared_evidence,
 )
 from backend.unity.package_inventory import (
-    embedded_package_roots, is_import_destination, prepared_import_summary, unitypackage_member_parts,
+    direct_unitypackage_preview, embedded_package_roots, is_import_destination, prepared_import_summary,
+    unitypackage_member_parts,
 )
 from outfit_package_inspector import TEXTURE_EXTENSIONS
 from outfit_import_planner import loose_outfit_inventory, select_loose_avatar_texture_assets
@@ -297,19 +298,6 @@ class PreparedOutfitImportPreparerPorts:
     temp_parent: Path
 
 
-def _direct_package_preview(item: dict[str, Any]) -> dict[str, Any]:
-    if item.get("materializationIndex") is not None:
-        return {}
-    source = item.get("packageSource")
-    if not source:
-        return {}
-    return {
-        "expectedSize": source["size"],
-        "expectedMtimeUnixTicks": source["mtimeNs"] // 100,
-        "expectedSha256": source["sha256"],
-    }
-
-
 class PreparedOutfitImportPreparer:
     """Seal one outfit-import plan without owning any live Unity capability."""
 
@@ -468,6 +456,7 @@ class PreparedOutfitImportPreparer:
                     "expectedAssetPathsComplete": raw.get("expectedAssetPathsComplete") is True,
                     "packageSource": raw.get("packageSource"),
                     "folderAssetPaths": raw.get("folderAssetPaths"),
+                    "archiveTarBytes": raw.get("archiveTarBytes"),
                     "materializationIndex": materialization_index,
                     "folderRootIdentity": folder_root_identity,
                 }
@@ -630,7 +619,7 @@ class PreparedOutfitImportPreparer:
                     "unityPackagePath": item["identity"]["path"],
                     "expectedAssetPaths": item["expectedAssetPaths"],
                     "interactive": False,
-                    **_direct_package_preview(item),
+                    **direct_unitypackage_preview(item),
                 },
             )
             for index, item in enumerate(queue)
@@ -1210,7 +1199,7 @@ class PreparedOutfitImportApprovedWriteService:
                     "unityPackagePath": identity["path"],
                     "expectedAssetPaths": expected_asset_paths,
                     "interactive": False,
-                    **_direct_package_preview(item),
+                    **direct_unitypackage_preview(item),
                 }
                 if tool_name != "vrc_import_unitypackage":
                     raise RuntimeError(

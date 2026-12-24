@@ -36,7 +36,7 @@ from unity_shared_input_schemas import (
     _GAME_OBJECT_PATH_PROPERTY,
 )
 from package_input_schemas import PACKAGE_INSTALL_INPUT_SCHEMA
-from backend.unity.scene_schemas import SCENE_WRITE_SCHEMAS, _SCENE_OBJECT_REQUIRED, _SCENE_OBJECT_SELECTOR
+from backend.unity.scene_schemas import _SCENE_SCOPE_PATH_PROPERTY, SCENE_WRITE_SCHEMAS, _SCENE_OBJECT_REQUIRED, _SCENE_OBJECT_SELECTOR
 from backend.unity.capture_visibility import HIDE_RENDERER_PATHS_SCHEMA
 from backend.unity.visibility_batch import (
     EDIT_MODE_PREVIEW_PROPERTY,
@@ -219,7 +219,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "avatarPath": {"type": "string", "description": "Exact avatar whose latest in-memory shader undo point is restored; omit only when the current avatar is already selected. Caller-supplied changes are not used."},
+            "avatarPath": {"type": "string", "description": "Exact path of an Avatar or any scene object whose latest in-memory shader undo point is restored. Omit only for the current selection. Caller-supplied changes are not used."},
         },
     },
     "vrcforge_reapply_shader_tuning_history": {
@@ -228,7 +228,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "historyId": {"type": "string", "minLength": 1, "description": "Exact existing saved shader history record ID; its stored changes are revalidated against current Unity facts."},
-            "avatarPath": {"type": "string", "description": "Exact avatar; omit only when bound by the saved record or current selection."},
+            "avatarPath": {"type": "string", "description": "Exact path of an Avatar or any scene object. Omit only when bound by the saved record or current selection."},
             "categoryOverrides": SHADER_CATEGORY_OVERRIDES_SCHEMA,
             "locked_materials": {"type": "array", "items": {"type": "string"}, "description": "Additional exact material IDs to lock during revalidation; existing saved/global locks remain effective."},
             "locked_properties": {"type": "array", "items": {"type": "string"}, "description": "Additional semantic property keys to lock during revalidation."},
@@ -240,7 +240,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "presetId": {"type": "string", "minLength": 1, "description": "Exact existing saved shader preset ID; its stored changes are revalidated against current Unity facts."},
-            "avatarPath": {"type": "string", "description": "Exact avatar; omit only when bound by the saved record or current selection."},
+            "avatarPath": {"type": "string", "description": "Exact path of an Avatar or any scene object. Omit only when bound by the saved record or current selection."},
             "categoryOverrides": SHADER_CATEGORY_OVERRIDES_SCHEMA,
             "locked_materials": {"type": "array", "items": {"type": "string"}, "description": "Additional exact material IDs to lock during revalidation; existing saved/global locks remain effective."},
             "locked_properties": {"type": "array", "items": {"type": "string"}, "description": "Additional semantic property keys to lock during revalidation."},
@@ -252,7 +252,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "changes"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "avatarPath": _AVATAR_PATH_PROPERTY,
+            "avatarPath": _SCENE_SCOPE_PATH_PROPERTY,
             "instruction": {"type": "string", "minLength": 1, "description": "Requested shader change as natural language. Preserve real line breaks in longer instructions."},
             "inventory": {"type": "object", "additionalProperties": True},
             "categoryOverrides": SHADER_CATEGORY_OVERRIDES_SCHEMA,
@@ -731,7 +731,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath"],
         "properties": {
             "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this capture."},
-            "avatarPath": {"type": "string", "description": "Optional exact avatar hierarchy path; omit only when the active avatar is unambiguous."},
+            "avatarPath": _SCENE_SCOPE_PATH_PROPERTY,
             "focusRegion": {"type": "string", "enum": list(get_args(FocusRegion)), "description": "Automatically frame this humanoid region with cameraMode=framed. Use angle to choose the viewpoint."},
             "focusRendererPath": {"type": "string", "minLength": 1, "description": "Exact Renderer hierarchy path on the selected Avatar for automatic close-up framing."},
             "cameraMode": {"type": "string", "enum": ["framed", "free"], "default": "framed", "description": "Use framed for angle or framing presets, or free for an explicit position, target and projection."},
@@ -797,7 +797,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "avatarPath": _AVATAR_PATH_PROPERTY,
+            "avatarPath": _SCENE_SCOPE_PATH_PROPERTY,
             "angles": {
                 "type": "array",
                 "items": {"type": "string", "enum": ["front", "side_left", "side_right", "back", "bottom"]},

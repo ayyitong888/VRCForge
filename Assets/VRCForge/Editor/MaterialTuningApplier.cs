@@ -19,7 +19,7 @@ namespace VRCForge.Editor
 
         public class Parameters
         {
-            [VRCForgeInput("Optional avatar root hierarchy path used to scope material lookup.", IsRequired = false)]
+            [VRCForgeInput("Optional hierarchy path of an Avatar or any scene object used to scope material lookup.", IsRequired = false)]
             public string avatarPath { get; set; } = "";
             [VRCForgeInput("One or more material changes. Each change requires materialId/material_id, semanticProperty/semantic_property, and after, target, or value.", IsRequired = true)]
             public JArray changes { get; set; } = new JArray();

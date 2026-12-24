@@ -104,7 +104,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Scene view yaw in degrees.", IsRequired = false)] public float? yaw { get; set; } = 0f;
             [VRCForgeInput("Scene view roll in degrees.", IsRequired = false)] public float? roll { get; set; } = 0f;
             [VRCForgeInput("Named deterministic framed angle: front, side_left, side_right, back, or bottom (true underneath view). Do not combine with pitch/yaw/roll or free camera.", IsRequired = false)] public string angle { get; set; } = "";
-            [VRCForgeInput("Optional avatar hierarchy path used for avatar-scoped capture.", IsRequired = false)] public string avatarPath { get; set; } = "";
+            [VRCForgeInput("Optional hierarchy path of an Avatar or any scene object to capture.", IsRequired = false)] public string avatarPath { get; set; } = "";
             [VRCForgeInput("Capture scope: avatar, face, or scene.", IsRequired = false)] public string captureScope { get; set; } = "avatar";
             [VRCForgeInput("Automatic humanoid close-up: chest, upper_torso, waist_hip, arm_left, arm_right, leg_left, leg_right, or foot.", IsRequired = false)] public string focusRegion { get; set; }
             [VRCForgeInput("Optional exact scene hierarchy path to a visible Renderer for automatic close-up.", IsRequired = false)] public string focusRendererPath { get; set; }

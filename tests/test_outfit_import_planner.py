@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import outfit_import_planner as planner
+from backend.unity import package_inventory
 from outfit_import_planner import (
     build_outfit_import_plan,
     build_post_import_outfit_validation,
@@ -766,9 +767,29 @@ def test_selected_only_loose_folder_without_package_requires_clarification(tmp_p
     assert any("selected_only" in warning for warning in result["plan"]["warnings"])
 
 
+@pytest.mark.parametrize("dependencies,avatar", [
+    ({}, False), ({"com.vrchat.worlds": "3.10.7"}, False), ({"com.vrchat.avatars": "3.10.7"}, True),
+])
+@pytest.mark.parametrize("loose", [False, True])
+def test_setup_and_compatibility_follow_project_sdk(tmp_path: Path, dependencies, avatar, loose) -> None:
+    project = tmp_path / "Project"
+    make_project(project, dependencies)
+    if loose:
+        source = tmp_path / "Furniture"
+        source.mkdir()
+        (source / "Chair.prefab").write_text("GameObject: {}", encoding="utf-8")
+    else:
+        source = tmp_path / "Furniture.unitypackage"
+        make_unitypackage(source)
+    result = build_outfit_import_plan(source, project_path=project)
+    assert any(item["id"] == "setup" for item in result["plan"]["steps"]) is avatar
+    assert ("supports the selected avatar" in str(result["warnings"])) is avatar
+    assert ("verify_base_avatar_compatibility" in result["dependencyPreflight"]["recommendedOrder"]) is avatar
+
+
 def test_avatar_compatibility_mismatch_blocks_import_request(tmp_path: Path) -> None:
     project = tmp_path / "milltina"
-    make_project(project)
+    make_project(project, {"com.vrchat.avatars": "3.10.7"})
     package = tmp_path / "Dress_Manuka.unitypackage"
     make_unitypackage(package)
 
@@ -785,7 +806,7 @@ def test_unknown_project_folder_name_does_not_assert_avatar_mismatch(tmp_path: P
     package = tmp_path / "Dress_Milltina.unitypackage"
     make_unitypackage(package)
     project = tmp_path / "test"
-    make_project(project)
+    make_project(project, {"com.vrchat.avatars": "3.10.7"})
 
     preview = build_outfit_import_plan(package, project_path=project)
     assert preview["plan"]["readyToApply"] is True
@@ -794,7 +815,7 @@ def test_unknown_project_folder_name_does_not_assert_avatar_mismatch(tmp_path: P
     assert preview["dependencyPreflight"]["compatibility"]["status"] == "needs_confirmation"
 
     known_project = tmp_path / "Manuka-Workshop"
-    make_project(known_project)
+    make_project(known_project, {"com.vrchat.avatars": "3.10.7"})
     preview = build_outfit_import_plan(package, project_path=known_project)
     assert preview["plan"]["readyToApply"] is False
     assert preview["dependencyPreflight"]["compatibility"]["status"] == "mismatch"
@@ -802,7 +823,7 @@ def test_unknown_project_folder_name_does_not_assert_avatar_mismatch(tmp_path: P
 
 def test_avatar_compatibility_does_not_match_short_alias_inside_words(tmp_path: Path) -> None:
     project = tmp_path / "milltina"
-    make_project(project)
+    make_project(project, {"com.vrchat.avatars": "3.10.7"})
     package = tmp_path / "GenericDress.unitypackage"
     with tarfile.open(package, mode="w:gz") as archive:
         write_tar_member(archive, "0001/pathname", b"Assets/Outfits/Textures/emission.png")
@@ -989,3 +1010,37 @@ def test_avatar_alias_override_malformed_file_is_ignored(tmp_path: Path, monkeyp
         assert "novaria" not in table
     finally:
         _reset_alias_cache()
+
+
+def test_unitypackage_import_space_checks_temp_and_project_volumes_separately(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(package_inventory.tempfile, "gettempdir", lambda: r"D:\\Temp")
+    monkeypatch.setattr(
+        package_inventory.shutil,
+        "disk_usage",
+        lambda path: SimpleNamespace(free=2000 if str(path).startswith("D:") else 1000),
+    )
+
+    result = package_inventory.unitypackage_import_space_facts(
+        Path(r"C:\\UnityProject"), [1000],
+    )
+
+    assert result["ready"] is True
+    assert result["temporaryRequiredBytes"] == 2000
+    assert result["targetRequiredBytes"] == 1000
+    assert result["sharedVolumeRequiredBytes"] is None
+
+
+def test_unitypackage_import_space_sums_staging_and_target_on_shared_volume(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(package_inventory.tempfile, "gettempdir", lambda: r"C:\\Temp")
+    monkeypatch.setattr(package_inventory.shutil, "disk_usage", lambda _path: SimpleNamespace(free=2999))
+
+    result = package_inventory.unitypackage_import_space_facts(
+        Path(r"C:\\UnityProject"), [1000],
+    )
+
+    assert result["ready"] is False
+    assert result["sharedVolumeRequiredBytes"] == 3000

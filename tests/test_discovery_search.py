@@ -544,14 +544,17 @@ def test_compiled_commands_do_not_grant_disabled_sdk_workflows(monkeypatch, modu
     gateway = composition.AGENT_GATEWAY
     monkeypatch.setattr(gateway.external_catalog, "unity_status", lambda: {
         "connected": True, "enabledModules": modules, "tools": {"vrcForgeToolNames": sorted(EXPECTED_TOOL_NAMES)}})
-    avatar = {"vrcforge_scan_avatar_items", "vrcforge_gesture_manager_enter_play_mode",
+    avatar = {"vrcforge_atomic_reference_rename", "vrcforge_preview_atomic_reference_rename",
+              "vrcforge_scan_avatar_items", "vrcforge_gesture_manager_enter_play_mode",
               "vrcforge_gesture_manager_set_parameter", "vrcforge_create_component_feature",
               "vrcforge_get_runtime_observation", "vrcforge_start_runtime_observation", "vrcforge_build_test_avatar"}
     world = set(UDON_COMMANDS) | {
         "vrcforge_get_clientsim_state", "vrcforge_get_world_runtime_state", "vrcforge_build_test_world",
     }
     sdk = {"vrcforge_build_test_readiness", "vrcforge_get_build_test_status", "vrcforge_read_vrchat_sdk_builder_alerts"}
-    common = {"vrcforge_get_gameobject", "vrcforge_add_component", "vrcforge_create_gameobject",
+    common = {"vrcforge_inspect_outfit_package", "vrcforge_plan_outfit_import", "vrcforge_import_outfit_package",
+              "vrcforge_optimization_material_slot_audit", "vrcforge_optimization_texture_vram_audit",
+              "vrcforge_get_gameobject", "vrcforge_add_component", "vrcforge_create_gameobject",
               "vrcforge_scene_save", "vrcforge_save_new_scene", "vrcforge_scan_materials",
               "vrcforge_list_execution_targets", "vrcforge_physics_query", "vrcforge_set_gameobject_layer",
               "vrcforge_set_material_shader", "vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"}
@@ -565,3 +568,20 @@ def test_compiled_commands_do_not_grant_disabled_sdk_workflows(monkeypatch, modu
     requests = set(STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES)
     assert internal & requests == (requests if "avatar" in modules else set())
     assert not external & requests  # these are internal approval request tools
+
+
+def test_world_can_find_generic_import_by_package_and_use(monkeypatch):
+    from backend.tools.project_visibility import project_visibility
+    from backend.unity.core_inventory import required_tool_names
+
+    modules = ["core", "world"]
+    status = {"connected": True, "enabledModules": modules,
+              "tools": {"vrcForgeToolNames": sorted(required_tool_names(modules))}}
+    assert project_visibility(status)("vrcforge_import_wardrobe_texture")
+    gateway = composition.AGENT_GATEWAY
+    monkeypatch.setattr(gateway.external_catalog, "unity_status", lambda: status)
+    internal = composition.create_runtime_planner_catalog().read("execution", project_context_active=True).visible_tools
+    external = gateway.build_external_mcp_tools("execution", ["*"])
+    for query in ("import unitypackage", "import furniture unitypackage", "import scene asset package"):
+        assert "unity_import_outfit_package" in search_tool_leaves(query, internal, {})["matches"][0]["toolNames"]
+        assert "vrcforge_import_outfit_package" in search_external_tools(query, external, {})["matches"][0]["toolNames"]

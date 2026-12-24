@@ -11,12 +11,17 @@ from typing import Any
 
 from outfit_material_dependencies import installed_material_guids, prefab_material_references
 from backend.unity.package_inventory import (
+    build_unitypackage_import_risk_facts, package_pathname_evidence,
     UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES, embedded_package_roots, import_diagnostics,
-    import_target_facts, is_import_destination,
+    import_checkpoint_file_count, import_target_facts, is_import_destination,
+    unitypackage_import_space_facts,
 )
-from outfit_package_inspector import ArchiveInspectionIndex, inspect_outfit_package, is_single_fbx_folder
+from outfit_package_inspector import (
+    MAX_UNITYPACKAGE_SCAN_INPUT_BYTES, ArchiveInspectionIndex, inspect_outfit_package, is_single_fbx_folder,
+)
 from backend.common.paths import authorized_path
 from prepared_loose_outfit_import import loose_outfit_files, loose_outfit_target_folder
+from unity_dependency_preflight import validation_project_type
 
 
 IMPORT_PLAN_SCHEMA = "vrcforge.outfit_import_plan.v1"
@@ -254,6 +259,7 @@ def build_outfit_import_plan(
     if inspection and any(
         (package.get("pathnamesEvidenceComplete") and "packageSource" not in package)
         or (package.get("missingAssetPayloadCount") and "missingPayloadEntries" not in package)
+        or (package.get("pathnamesEvidenceComplete") and "archiveTarBytes" not in package)
         for package in inspection.get("unityPackages", [])
     ):
         inspection = None
@@ -308,7 +314,10 @@ def build_outfit_import_plan(
         if selected_package
         else None
     )
-    effective_base_avatar_name = (base_avatar_name or "").strip() or infer_avatar_name_from_project(project_root)
+    avatar_project = project_root is not None and validation_project_type(project_root) in {"avatar", "avatar_world"}
+    effective_base_avatar_name = ""
+    if avatar_project:
+        effective_base_avatar_name = (base_avatar_name or "").strip() or infer_avatar_name_from_project(project_root)
     package_cache: dict[tuple[str, str], dict[str, Any]] = {}
     package_order_preflight = build_package_order_preflight(
         inspection=inspection,
@@ -334,7 +343,7 @@ def build_outfit_import_plan(
         source_path=source_path,
         selected_package=selected_package,
         base_avatar_name=effective_base_avatar_name,
-    )
+    ) if avatar_project else {}
     dependency_preflight = build_dependency_preflight(
         inspection,
         project_root,
@@ -434,7 +443,7 @@ def build_outfit_import_plan(
         )
         refresh = next(item for item in plan["steps"] if item["id"] == "refresh")
         refresh["description"] = (
-            "Refresh copied assets, enable streaming for selected avatar textures with mipmaps, "
+            "Refresh copied assets, enable streaming for selected textures with mipmaps, "
             "and read back their import settings before material assignment."
         )
 
@@ -451,6 +460,13 @@ def build_outfit_import_plan(
         "warnings": plan.get("warnings") or warnings,
         "privacy": {**privacy_policy(), "readsPrefabMaterialReferences": True},
     }
+
+
+def outfit_setup_steps(dependency_preflight: dict[str, Any]) -> list[dict[str, Any]]:
+    if not dependency_preflight.get("compatibility"):
+        return []
+    return [step("setup", "write", "vrcforge_add_outfit",
+                 "Continue Setup Outfit and wardrobe binding as a separate supervised plan.", enabled=False)]
 
 
 def build_unitypackage_plan(
@@ -487,6 +503,8 @@ def build_unitypackage_plan(
     import_queue = [dict(item) for item in import_queue if isinstance(item, dict)]
     expected_assets_complete = inspection_complete and bool(import_queue)
     expected_assets: list[str] = []
+    folder_asset_paths: list[str] = []
+    archive_tar_bytes: list[int] = []
     unsupported_targets = []
     for item in import_queue:
         package = (package_cache or {}).get(_package_cache_key(item, source_path))
@@ -510,6 +528,13 @@ def build_unitypackage_plan(
         if package and package.get("packageSource"):
             item["packageSource"] = package["packageSource"]
             item["folderAssetPaths"] = package.get("folderPathnamesEvidence", [])
+        raw_tar_bytes = package.get("archiveTarBytes") if package else None
+        tar_bytes = _nonnegative_int(raw_tar_bytes) or 0
+        item["archiveTarBytes"] = tar_bytes if tar_bytes >= 1024 else None
+        if item["archiveTarBytes"] is not None:
+            archive_tar_bytes.append(item["archiveTarBytes"])
+        if package:
+            folder_asset_paths.extend(package.get("folderPathnamesEvidence", []))
         item["unsafePathnameCount"] = int(package.get("unsafePathnameCount") or 0) if package else 0
         if package and package.get("scanLimit"):
             item["scanLimit"] = package["scanLimit"]
@@ -520,12 +545,22 @@ def build_unitypackage_plan(
         expected_assets_complete = expected_assets_complete and complete
         expected_assets.extend(paths)
     expected_assets = sorted(dict.fromkeys(expected_assets), key=str.casefold)
+    archive_sizes_complete = len(archive_tar_bytes) == len(import_queue) and bool(archive_tar_bytes)
+    archive_sizes_within_limit = archive_sizes_complete and all(
+        size <= MAX_UNITYPACKAGE_SCAN_INPUT_BYTES for size in archive_tar_bytes
+    )
+    disk_space = unitypackage_import_space_facts(
+        project_root, archive_tar_bytes,
+        extra_temporary_bytes=int(nested_queue_size or 0) if nested_size_verified else 0,
+    )
+    temp_space_ready = disk_space["ready"] and archive_sizes_within_limit
     ready = (
         not needs_extract
         and inspection_complete
         and expected_assets_complete
         and bool(expected_assets)
         and nested_size_ready
+        and temp_space_ready
         and bool(dependency_preflight.get("readyForImport"))
     )
     plan_warnings = list(warnings)
@@ -543,6 +578,28 @@ def build_unitypackage_plan(
         plan_warnings.append(
             "The selected UnityPackage has no verifiable import paths; import is blocked because created files could not be confirmed."
         )
+    if not archive_sizes_complete:
+        plan_warnings.append(
+            "Import blocked: the complete UnityPackage archive size is unavailable, so temporary disk space cannot be verified before approval."
+        )
+    elif not archive_sizes_within_limit:
+        plan_warnings.append(
+            f"Import blocked: the expanded UnityPackage archive exceeds the {MAX_UNITYPACKAGE_SCAN_INPUT_BYTES}-byte import limit."
+        )
+    elif not temp_space_ready:
+        if disk_space["temporaryAvailableBytes"] is None or (project_root and disk_space["targetAvailableBytes"] is None):
+            plan_warnings.append("Import blocked: free disk space could not be read for the temporary or project volume.")
+        elif disk_space["sharedVolumeRequiredBytes"] is not None:
+            plan_warnings.append(
+                f"Import blocked: staging and importing on the same volume require {disk_space['sharedVolumeRequiredBytes']} "
+                f"bytes of disk space. Only {disk_space['temporaryAvailableBytes']} bytes are available."
+            )
+        else:
+            plan_warnings.append(
+                f"Import blocked: insufficient disk space. Temporary storage needs {disk_space['temporaryRequiredBytes']} "
+                f"bytes and has {disk_space['temporaryAvailableBytes']}. The project needs "
+                f"{disk_space['targetRequiredBytes']} bytes and has {disk_space['targetAvailableBytes']}."
+            )
     if selected_prefab_path and selected_prefab_path not in expected_assets:
         plan_warnings.append("The container prefab is not a proven destination of the UnityPackage; find the imported prefab after refresh.")
         selected_prefab_path = ""
@@ -557,6 +614,7 @@ def build_unitypackage_plan(
         inspection,
         project_root=project_root,
         expected_asset_paths=expected_assets,
+        folder_asset_paths=folder_asset_paths,
         plan_kind=plan_kind,
         import_queue_count=len(import_queue),
     )
@@ -586,6 +644,7 @@ def build_unitypackage_plan(
             "selectedUnityPackage": package_entry_path,
             "selectedUnityPackageSizeBytes": selected_package_size,
             "nestedUnityPackageImportSizeBytes": nested_queue_size if nested_size_verified else None,
+            "diskSpace": disk_space,
             "actualPackagePath": str(actual_package_path) if actual_package_path else "",
             "importQueue": import_queue,
         },
@@ -612,7 +671,7 @@ def build_unitypackage_plan(
             step("checkpoint", "checkpoint", "vrc_prepare_checkpoint", "Inspect saved state and create a disk rollback checkpoint without saving; explicitly save intended unsaved changes before import."),
             step("import", "write", "vrc_import_unitypackage", "Import the UnityPackage queue through Unity AssetDatabase in dependency order.", enabled=ready),
             step("scan", "read", "vrcforge_find_assets", "Find imported prefab candidates after Unity refresh.", enabled=ready),
-            step("setup", "write", "vrcforge_add_outfit", "Continue Setup Outfit and wardrobe binding as a separate supervised plan.", enabled=False),
+            *outfit_setup_steps(dependency_preflight),
             step("validation", "read", "vrcforge_run_validation_report", "Run validation after apply when validators are available.", enabled=ready),
             step("rollback", "write", "vrcforge_restore_checkpoint", "Rollback must remove imported assets if the user restores the checkpoint.", enabled=ready),
         ],
@@ -676,108 +735,6 @@ def _nested_unitypackage_queue_size(
     return total, True
 
 
-def build_unitypackage_import_risk_facts(
-    inspection: dict[str, Any],
-    *,
-    project_root: Path | None,
-    expected_asset_paths: list[str],
-    plan_kind: str,
-    import_queue_count: int,
-) -> dict[str, Any]:
-    """Classify only effects that the prepared Unity import will trigger automatically."""
-
-    packages = [
-        package
-        for package in inspection.get("unityPackages") or []
-        if isinstance(package, dict)
-    ]
-    pathname_items = [
-        item
-        for package in packages
-        for item in package_pathname_evidence(package)
-        if isinstance(item, dict)
-    ]
-    pathnames = [
-        str(item.get("path") or "").replace("\\", "/").strip("/")
-        for item in pathname_items
-        if str(item.get("path") or "").strip()
-    ]
-    evidence_complete = bool(packages) and all(
-        package.get("pathnamesEvidenceComplete") is True for package in packages
-    )
-    summary = inspection.get("summary") if isinstance(inspection.get("summary"), dict) else {}
-    unsafe_pathname_count = int(summary.get("unsafePathnameCount") or 0)
-    code_payload_paths = [
-        path
-        for path in pathnames
-        if Path(path).suffix.casefold() in UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES
-    ]
-    project_settings_paths = [
-        path for path in pathnames if path.casefold().startswith("projectsettings/")
-    ]
-    packages_paths = [
-        path for path in pathnames if path.casefold().startswith("packages/")
-    ]
-    unsupported_paths = [
-        path
-        for path in pathnames
-        if not path.casefold().startswith("assets/")
-        and path not in project_settings_paths
-        and path not in packages_paths
-    ]
-
-    embedded_only = bool(embedded_package_roots(expected_asset_paths)) and all(
-        path.startswith("Packages/") for path in expected_asset_paths)
-    targets = import_target_facts(project_root, expected_asset_paths, embedded_only=embedded_only)
-
-    reason_codes: list[str] = []
-    if not evidence_complete:
-        reason_codes.append("pathname_evidence_incomplete")
-    if unsafe_pathname_count:
-        reason_codes.append("unsafe_pathname")
-    if project_settings_paths:
-        reason_codes.append("project_settings_write")
-    if packages_paths:
-        reason_codes.append("packages_write")
-    if unsupported_paths:
-        reason_codes.append("unsupported_project_path")
-    if targets["existingTargetPathCount"]:
-        reason_codes.append("existing_asset_overwrite")
-    code_bearing_package = bool(code_payload_paths)
-    if code_bearing_package:
-        # A pathname list cannot prove the write footprint of import callbacks
-        # or compilation side effects. The checkpoint dispatcher must select
-        # the established full-project snapshot path for this package.
-        reason_codes.append("embedded_package_additions" if embedded_only else "code_bearing_package_requires_full_project_checkpoint")
-    if not targets["targetAbsenceChecked"]:
-        reason_codes.append("target_absence_unverified")
-    if plan_kind != "unitypackage_import" or import_queue_count != 1:
-        reason_codes.append("multi_or_materialized_import")
-
-    medium_eligible = not reason_codes
-    return {
-        "schema": "vrcforge.outfit_import_risk_facts.v1",
-        "pathnameEvidenceComplete": evidence_complete,
-        "pathnameCount": len(pathnames),
-        "unsafePathnameCount": unsafe_pathname_count,
-        "codePayloadCount": len(code_payload_paths),
-        "codePayloadPaths": code_payload_paths[:32],
-        "codeBearingPackage": code_bearing_package,
-        "fullProjectCheckpointRequired": code_bearing_package and not embedded_only,
-        "checkpointScope": "embedded_package_additions" if embedded_only else "full_project" if code_bearing_package else "exact_assets",
-        "automaticCodeExecutionPlanned": False,
-        "projectSettingsPathCount": len(project_settings_paths),
-        "packagesPathCount": len(packages_paths),
-        "unsupportedProjectPathCount": len(unsupported_paths),
-        **targets,
-        "deleteRequested": False,
-        "importQueueCount": import_queue_count,
-        "mediumEligible": medium_eligible,
-        "recommendedRiskLevel": "medium" if medium_eligible else "high",
-        "reasonCodes": reason_codes,
-    }
-
-
 def build_loose_prefab_plan(
     source_path: Path,
     selected_prefab: dict[str, Any],
@@ -830,7 +787,7 @@ def build_loose_prefab_plan(
         },
         "selectedPrefab": str(selected_prefab.get("path") or ""),
         **({"expectedRenderableModelPath": f"{target_root}/{selected_model}"} if selected_model else {}),
-        **loose_outfit_inventory(target_root, source_paths, complete=expected_assets_complete),
+        **loose_outfit_inventory(target_root, source_paths, complete=expected_assets_complete, project_root=project_root),
         "dependencyPreflight": dependency_preflight,
         "writeTarget": "vrcforge_import_outfit_package" if ready else "",
         "steps": [
@@ -848,7 +805,7 @@ def build_loose_prefab_plan(
             step("checkpoint", "checkpoint", "vrc_prepare_checkpoint", "Inspect saved state and create a disk rollback checkpoint without saving; explicitly save intended unsaved changes before import."),
             step("copy", "write", "vrcforge_import_outfit_package", f"Copy loose outfit files into {target_root}.", enabled=ready),
             step("refresh", "write", "vrc_refresh_asset_database", "Refresh Unity AssetDatabase after copied assets.", enabled=ready),
-            step("setup", "write", "vrcforge_add_outfit", "Continue Setup Outfit and wardrobe binding as a separate supervised plan.", enabled=False),
+            *outfit_setup_steps(dependency_preflight),
             step("validation", "read", "vrcforge_run_validation_report", "Run validation after apply when validators are available.", enabled=ready),
             step("rollback", "write", "vrcforge_restore_checkpoint", "Rollback must remove copied loose assets if the user restores the checkpoint.", enabled=ready),
         ],
@@ -858,17 +815,23 @@ def build_loose_prefab_plan(
 
 def loose_outfit_inventory(
     target_root: str, paths: list[str], *, complete: bool, target_absence_checked: bool = False,
+    project_root: Path | None = None,
 ) -> dict[str, Any]:
     code_payload_paths = [
         path for path in paths
         if Path(path).suffix.casefold() in UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES
     ]
+    expected_paths = [f"{target_root}/{path}" for path in paths]
     inventory: dict[str, Any] = {
-        "expectedAssetPaths": [f"{target_root}/{path}" for path in paths],
+        "expectedAssetPaths": expected_paths,
         "expectedAssetPathCount": len(paths),
         "expectedAssetPathsComplete": complete,
     }
-    if code_payload_paths:
+    checkpoint_file_count = import_checkpoint_file_count(
+        project_root, expected_paths, set(), embedded_only=False,
+    )
+    large_import = checkpoint_file_count > 4096
+    if code_payload_paths or large_import:
         # A loose copy is followed by AssetDatabase.Refresh.  Code-related
         # files can compile and run editor callbacks during that refresh, so
         # the approved checkpoint must cover the whole Unity project.
@@ -879,9 +842,10 @@ def loose_outfit_inventory(
             "unsafePathnameCount": 0,
             "codePayloadCount": len(code_payload_paths),
             "codePayloadPaths": code_payload_paths,
-            "codeBearingPackage": True,
+            "codeBearingPackage": bool(code_payload_paths),
             "fullProjectCheckpointRequired": True,
             "checkpointScope": "full_project",
+            "estimatedCheckpointFileCount": checkpoint_file_count,
             "automaticCodeExecutionPlanned": False,
             "projectSettingsPathCount": 0,
             "packagesPathCount": 0,
@@ -893,7 +857,8 @@ def loose_outfit_inventory(
             "importQueueCount": 0,
             "mediumEligible": False,
             "recommendedRiskLevel": "high",
-            "reasonCodes": ["code_bearing_package_requires_full_project_checkpoint"],
+            "reasonCodes": (["code_bearing_package_requires_full_project_checkpoint"] if code_payload_paths else [])
+            + (["large_import_requires_full_project_checkpoint"] if large_import else []),
         }
     return inventory
 
@@ -1045,7 +1010,7 @@ def build_dependency_preflight(
         "recommendedOrder": [
             "inspect_package_pathnames",
             "verify_shader_and_addon_dependencies",
-            "verify_base_avatar_compatibility",
+            *(["verify_base_avatar_compatibility"] if compatibility_preflight else []),
             "import_required_material_or_texture_packages_first",
             "install_missing_dependencies_with_user_confirmation",
             "import_unitypackage_or_loose_prefab",
@@ -1760,15 +1725,6 @@ def expected_asset_paths_from_inspection(inspection: dict[str, Any]) -> list[str
     if paths or inspection.get("unityPackages"):
         return sorted(dict.fromkeys(paths), key=str.lower)
     return loose_asset_paths_from_inspection(inspection)
-
-
-def package_pathname_evidence(package: dict[str, Any]) -> list[Any]:
-    """Return complete pathname evidence, with a legacy receipt fallback."""
-    evidence = package.get("pathnamesEvidence")
-    if isinstance(evidence, list):
-        return evidence
-    legacy = package.get("pathnames")
-    return legacy if isinstance(legacy, list) else []
 
 
 def loose_asset_paths_from_inspection(inspection: dict[str, Any]) -> list[str]:

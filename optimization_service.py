@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from backend.unity.audit_paging import audit_page, add_audit_continuation_context
 from shader_adapter_registry import SHADER_ADAPTER_IDS, classify_shader_adapter, shader_adapter_definition
 
 
@@ -913,11 +914,11 @@ def build_optimization_tool_result(
     elif external_name == "optimization.dependency.doctor":
         result = dependency_doctor
     elif external_name == "optimization.texture-vram-audit":
-        result = build_texture_vram_audit(validation)
+        result = build_texture_vram_audit(validation, offset=params.get("offset", 0), limit=params.get("limit", 200))
     elif external_name == "optimization.lac.profile-plan":
         result = build_lac_profile_plan(profile, dependency_doctor, build_texture_vram_audit(validation))
     elif external_name == "optimization.material-slot-audit":
-        result = build_material_slot_audit(validation)
+        result = build_material_slot_audit(validation, offset=params.get("offset", 0), limit=params.get("limit", 200))
     elif external_name == "optimization.ttt.atlas-plan":
         result = build_ttt_atlas_plan(dependency_doctor, build_material_slot_audit(validation), build_texture_vram_audit(validation))
     elif external_name == "optimization.aao.trace-plan":
@@ -974,6 +975,7 @@ def build_optimization_tool_result(
         result = build_performance_tools_report(dependency_doctor, validation)
     else:
         raise ValueError(f"Unknown optimization tool: {tool_name}")
+    add_audit_continuation_context(result, params)
     if external_name in {"optimization.material-slot-audit", "optimization.shader.adapter-registry"}:
         source_failure = _required_material_source_failure(_validation_sources(validation))
         if source_failure:
@@ -1044,7 +1046,7 @@ def build_baseline_scan(params: dict[str, Any], validation: dict[str, Any]) -> d
     }
 
 
-def build_texture_vram_audit(validation: dict[str, Any]) -> dict[str, Any]:
+def build_texture_vram_audit(validation: dict[str, Any], *, offset: int = 0, limit: int = 200) -> dict[str, Any]:
     materials = _source_payload(_validation_sources(validation), "materials")
     textures = []
     seen: set[str] = set()
@@ -1073,7 +1075,13 @@ def build_texture_vram_audit(validation: dict[str, Any]) -> dict[str, Any]:
                 "duplicateKey": _texture_duplicate_key(name),
             }
         )
+    textures.sort(key=lambda item: (
+        item.get("bytes") is None,
+        -int(item["bytes"]) if item.get("bytes") is not None else 0,
+        item["name"].casefold(),
+    ))
     duplicate_groups = _duplicate_groups(textures)
+    page, paging = audit_page(textures, offset, limit, "vrcforge_optimization_texture_vram_audit")
     return {
         "readOnly": True,
         "summary": {
@@ -1082,13 +1090,14 @@ def build_texture_vram_audit(validation: dict[str, Any]) -> dict[str, Any]:
             "duplicateGroupCount": len(duplicate_groups),
             "scannerCoverage": "metadata" if textures else "unknown",
         },
-        "textures": textures[:200],
+        "textures": page,
+        "paging": paging,
         "duplicateGroups": duplicate_groups[:50],
         "notes": ["No texture import settings are changed by this audit."],
     }
 
 
-def build_material_slot_audit(validation: dict[str, Any]) -> dict[str, Any]:
+def build_material_slot_audit(validation: dict[str, Any], *, offset: int = 0, limit: int = 200) -> dict[str, Any]:
     sources = _validation_sources(validation)
     source_failure = _required_material_source_failure(sources)
     if source_failure:
@@ -1146,6 +1155,8 @@ def build_material_slot_audit(validation: dict[str, Any]) -> dict[str, Any]:
                 "flags": material_flags(" ".join(labels)),
             }
         )
+    renderers.sort(key=lambda item: (-int(item.get("slotCount") or 0), str(item.get("rendererPath") or "").casefold()))
+    page, paging = audit_page(renderers, offset, limit, "vrcforge_optimization_material_slot_audit")
     total_slots = sum(int(item.get("slotCount") or 0) for item in renderers)
     return {
         "readOnly": True,
@@ -1155,10 +1166,11 @@ def build_material_slot_audit(validation: dict[str, Any]) -> dict[str, Any]:
             "specialMaterialRendererCount": sum(1 for item in renderers if item.get("flags")),
             "atlasGroupCandidateCount": len([item for item in renderers if int(item.get("slotCount") or 0) > 1]),
         },
-        "renderers": renderers[:200],
+        "renderers": page,
+        "paging": paging,
         "atlasGroupHints": [
             {key: item[key] for key in ("renderer", "rendererPath", "sceneGuid", "rendererComponentId", "slotCount", "flags")}
-            for item in renderers
+            for item in page
             if int(item.get("slotCount") or 0) > 1
         ][:80],
         "notes": ["Atlas planning is read-only; material slot reduction usually needs coordination with AAO or mesh merge."],

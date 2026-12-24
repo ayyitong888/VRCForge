@@ -1167,6 +1167,8 @@ class OptimizationPlanRequest(BaseModel):
 
 class OptimizationToolRequest(OptimizationPlanRequest):
     tool: str = Field(default="", alias="tool")
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=200, ge=1, le=200)
 
     model_config = {"populate_by_name": True}
 

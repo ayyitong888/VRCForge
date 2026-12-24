@@ -15,7 +15,7 @@ from backend.common import values as backend_values
 from backend.tools import contracts as tool_contracts
 from backend.host import composition
 from backend.host.gateway import AgentGateway
-from dashboard_api_models import OptimizationApplyRequest, OptimizationPlanRequest, OptimizationValidationDeltaRequest
+from dashboard_api_models import OptimizationApplyRequest, OptimizationPlanRequest, OptimizationToolRequest, OptimizationValidationDeltaRequest
 from backend.external.config import AgentGatewayConfig
 from optimization_apply_preview import OptimizationApplyPreviewService
 from optimization_service import (
@@ -24,6 +24,7 @@ from optimization_service import (
     STABLE_OPTIMIZATION_APPLY_REQUEST_DEFINITIONS,
     STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES,
     build_dependency_doctor,
+    build_material_slot_audit,
     build_physbone_audit,
     build_optimization_report,
     build_optimization_tool_result,
@@ -80,6 +81,70 @@ def test_texture_vram_audit_reads_material_texture_dependency_metadata() -> None
     assert result["summary"]["largeTextureCount"] == 1
     assert result["summary"]["scannerCoverage"] == "metadata"
     assert result["textures"][0]["name"] == "Assets/Avatar/Textures/Face_Main.png"
+
+
+def test_texture_vram_audit_sorts_all_textures_before_paging_and_preserves_continuation() -> None:
+    textures = [
+        {
+            "propertyName": "_MainTex",
+            "textureName": f"Texture_{index:03}",
+            "assetPath": f"Assets/World/Texture_{index:03}.png",
+            "width": 256,
+            "height": 256,
+            "bytes": index + 1,
+        }
+        for index in range(400)
+    ]
+    validation = {"sources": {"materials": {"ok": True, "payload": {"materials": [{"textures": textures}]}}}}
+
+    first = build_optimization_tool_result(
+        "optimization.texture-vram-audit",
+        {"projectPath": "D:/World", "offset": 0, "limit": 200},
+        validation,
+    )["result"]
+    second = build_texture_vram_audit(validation, offset=first["paging"]["nextOffset"], limit=200)
+
+    assert first["summary"]["knownTextureCount"] == 400
+    assert len(first["textures"]) == 200
+    assert first["textures"][0]["name"] == "Assets/World/Texture_399.png"
+    assert first["paging"] == {
+        "total": 400, "offset": 0, "returned": 200, "remaining": 200,
+        "nextOffset": 200, "hasMore": True,
+        "nextRequest": {
+            "tool": "vrcforge_optimization_texture_vram_audit",
+            "arguments": {"offset": 200, "limit": 200, "projectPath": "D:/World"},
+        },
+    }
+    assert "200 sorted result(s) remain" in first["notes"][1]
+    assert second["textures"][0]["name"] == "Assets/World/Texture_199.png"
+    assert second["paging"]["remaining"] == 0
+    assert second["paging"]["hasMore"] is False
+    assert build_texture_vram_audit(validation, offset=401)["paging"]["remaining"] == 0
+
+
+def test_material_slot_audit_sorts_all_renderers_before_paging() -> None:
+    renderers = [
+        {
+            "rendererPath": f"Room/Renderer_{index:03}",
+            "rendererComponentId": f"renderer-{index}",
+            "materials": [f"Material_{index}_{slot}" for slot in range(index + 1)],
+        }
+        for index in range(400)
+    ]
+    validation = {"sources": {"materials": {"ok": True, "payload": {"materials": renderers}}}}
+
+    first = build_material_slot_audit(validation, limit=200)
+    second = build_material_slot_audit(validation, offset=first["paging"]["nextOffset"], limit=200)
+
+    assert first["summary"]["rendererCount"] == 400
+    assert first["summary"]["knownMaterialSlotCount"] == sum(range(1, 401))
+    assert first["renderers"][0]["rendererPath"] == "Room/Renderer_399"
+    assert first["renderers"][0]["slotCount"] == 400
+    assert first["paging"]["remaining"] == 200
+    assert first["paging"]["nextRequest"]["arguments"] == {"offset": 200, "limit": 200}
+    assert second["renderers"][0]["rendererPath"] == "Room/Renderer_199"
+    assert second["paging"]["remaining"] == 0
+    assert second["paging"]["hasMore"] is False
 
 
 def test_physbone_audit_counts_physbones_and_colliders_separately() -> None:
@@ -165,7 +230,8 @@ def test_optimization_routes_dispatch_to_composed_workflow(monkeypatch, tmp_path
     client = TestClient(composition.app)
     base = "/api/app/optimization"
     assert client.post(f"{base}/plan", json={"avatarPath": "Avatar"}).json() == {"ok": True}
-    assert client.post(f"{base}/tool", json={"tool": "probe", "avatarPath": "Avatar"}).json() == {"ok": True}
+    tool_params = OptimizationToolRequest(tool="probe", avatarPath="Room/Set", offset=200, limit=50).model_dump(by_alias=True)
+    assert client.post(f"{base}/tool", json=tool_params).json() == {"ok": True}
     assert client.post(f"{base}/apply-request", json={"tool": "probe"}).status_code == 400
     assert client.post(f"{base}/validation-delta", json={"approvalId": "proof-1"}).json() == {"ok": True}
     assert client.get(f"{base}/proofs", params={"limit": 3}).json() == {"ok": True}
@@ -174,7 +240,7 @@ def test_optimization_routes_dispatch_to_composed_workflow(monkeypatch, tmp_path
 
     params = OptimizationPlanRequest(avatar_path="Avatar").model_dump(by_alias=True)
     workflow.build_plan.assert_called_once_with(params)
-    workflow.build_tool.assert_called_once_with("probe", params)
+    workflow.build_tool.assert_called_once_with("probe", {key: value for key, value in tool_params.items() if key != "tool"})
     workflow.request_apply.assert_called_once_with(
         OptimizationApplyRequest(tool="probe").model_dump(by_alias=True), agent_name="desktop-agent"
     )

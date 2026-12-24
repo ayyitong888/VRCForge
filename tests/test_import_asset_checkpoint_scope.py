@@ -365,6 +365,28 @@ def test_code_bearing_package_uses_full_project_checkpoint_scope(tmp_path: Path)
     assert prepared == [None]
 
 
+def test_4500_asset_package_uses_full_project_checkpoint_for_exact_file_and_meta_scope(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    package = _unitypackage(
+        tmp_path / "Furniture.unitypackage",
+        [f"Assets/Furniture/item-{index:04d}.asset" for index in range(4500)],
+    )
+    prepared: list[object] = []
+
+    result = prepare_import_asset_checkpoint(
+        project,
+        _package_fixture(project, [package], kind="unitypackage_import"),
+        verify_project=lambda identity: Path(identity["projectPath"]),
+        prepare=lambda _root, *, checkpoint_files=None: prepared.append(checkpoint_files) or {"ok": True},
+    )
+
+    assert result["ok"] is True, result
+    assert result["checkpointScope"] == "full_project"
+    assert result["estimatedCheckpointFileCount"] == 9001
+    assert result["archiveScopeReason"] == "large_import_full_project"
+    assert prepared == [None]
+
+
 def test_code_bearing_full_project_prepare_failure_does_not_fallback_to_asset_scope(tmp_path: Path) -> None:
     project = _project(tmp_path)
     package = _unitypackage(

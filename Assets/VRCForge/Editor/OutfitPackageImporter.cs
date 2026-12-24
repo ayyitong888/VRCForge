@@ -27,6 +27,7 @@ namespace VRCForge.Editor
         private const string JobSessionPrefix = "VRCForge.UnityPackageImport.Job.";
         private const string ActiveJobSessionKey = "VRCForge.UnityPackageImport.ActiveJob";
         private const int MaxCompletedReadbackFailures = 3;
+        private const long MaxUnityPackageBytes = 20L * 1024 * 1024 * 1024;
         private const string CompletedReadbackFailed = "unitypackage_completed_readback_failed";
         private static readonly object JobLock = new object();
         private static readonly Dictionary<string, ImportJob> Jobs = new Dictionary<string, ImportJob>();
@@ -89,6 +90,9 @@ namespace VRCForge.Editor
 
             [VRCForgeInput("Size in bytes of the direct UnityPackage at preview.", IsRequired = false)]
             public long expectedSize { get; set; }
+
+            [VRCForgeInput("Estimated expanded UnityPackage tar bytes from the approved preview, used to check temporary and target disk space.", IsRequired = false)]
+            public long estimatedTarBytes { get; set; }
 
             [VRCForgeInput("Last write time of the direct UnityPackage at preview, in 100ns intervals since Unix epoch.", IsRequired = false)]
             public long? expectedMtimeUnixTicks { get; set; }
@@ -159,7 +163,7 @@ namespace VRCForge.Editor
                     {
                         var staged = ImportArchivePath(job);
                         Directory.CreateDirectory(Path.GetDirectoryName(staged));
-                        try { PrepareImportArchive(packagePath, staged, expectedAssetPaths, parameters); }
+                        try { PrepareImportArchive(packagePath, staged, expectedAssetPaths, parameters, job.projectPath); }
                         catch (Exception exception)
                         {
                             var cleanupError = exception.Data["temporaryArchiveCleanupError"] as string;
@@ -763,7 +767,8 @@ namespace VRCForge.Editor
         }
 
         private static void PrepareImportArchive(
-            string source, string destination, IEnumerable<string> approvedPaths, ImportUnityPackageParameters parameters)
+            string source, string destination, IEnumerable<string> approvedPaths, ImportUnityPackageParameters parameters,
+            string projectRoot)
         {
             var library = Assembly.LoadFrom(Path.Combine(EditorApplication.applicationContentsPath,
                 "Resources/PackageManager/Server/bin/ICSharpCode.SharpZipLib.dll"));
@@ -794,6 +799,20 @@ namespace VRCForge.Editor
 
             try
             {
+                if (parameters.estimatedTarBytes < 0)
+                    throw new InvalidDataException("The previewed expanded UnityPackage size is invalid.");
+                var temporarySpaceRequired = parameters.estimatedTarBytes > 0
+                    ? checked(parameters.estimatedTarBytes * 2)
+                    : 0;
+                var tempDrive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(destination)));
+                var targetDrive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(projectRoot)));
+                var targetSpaceRequired = parameters.estimatedTarBytes;
+                var temporaryFree = tempDrive.AvailableFreeSpace;
+                var targetFree = targetDrive.AvailableFreeSpace;
+                var sharedVolume = string.Equals(tempDrive.Name, targetDrive.Name, StringComparison.OrdinalIgnoreCase);
+                if ((sharedVolume && temporarySpaceRequired + targetSpaceRequired > temporaryFree)
+                    || (!sharedVolume && (temporarySpaceRequired > temporaryFree || targetSpaceRequired > targetFree)))
+                    throw new IOException($"UnityPackage import needs {temporarySpaceRequired} temporary bytes and {targetSpaceRequired} target bytes; available are {temporaryFree} and {targetFree}.");
                 using (var sourceFile = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var decoded = new FileStream(destination + ".tar", FileMode.CreateNew, FileAccess.ReadWrite,
                     FileShare.None, buffer.Length, FileOptions.DeleteOnClose))
@@ -815,8 +834,8 @@ namespace VRCForge.Editor
                         int read;
                         while ((read = gzip.Read(buffer, 0, buffer.Length)) != 0)
                         {
-                            if (decoded.Position + read > 1024L * 1024 * 1024)
-                                throw new InvalidDataException("UnityPackage exceeds the decompression budget.");
+                            if (decoded.Position + read > MaxUnityPackageBytes)
+                                throw new InvalidDataException("UnityPackage exceeds the 20 GiB decompression limit.");
                             decoded.Write(buffer, 0, read);
                         }
                     }

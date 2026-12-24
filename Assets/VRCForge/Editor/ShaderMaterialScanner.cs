@@ -26,7 +26,7 @@ namespace VRCForge.Editor
 
         public class Parameters
         {
-            [VRCForgeInput("Optional avatar root hierarchy path. If empty, all scene avatar roots are scanned.", IsRequired = false)]
+            [VRCForgeInput("Optional hierarchy path of an Avatar or any scene object. Omit to scan all scene roots.", IsRequired = false)]
             public string avatarPath { get; set; } = "";
 
             [VRCForgeInput("Asset-relative or absolute output path.", IsRequired = false)]
@@ -390,7 +390,7 @@ namespace VRCForge.Editor
 
             if (roots.Count == 0 && !string.IsNullOrEmpty(normalizedAvatarPath))
             {
-                throw new InvalidOperationException($"Could not locate avatar root: {normalizedAvatarPath}");
+                throw new InvalidOperationException($"Could not locate scene object: {normalizedAvatarPath}");
             }
 
             return roots.Values

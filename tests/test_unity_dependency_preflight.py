@@ -3,7 +3,43 @@ import json
 import pytest
 
 from package_install_workflow_service import PackageDetectionPorts, PackageDetectionService
-from unity_dependency_preflight import build_unity_dependency_preflight_report
+from unity_dependency_preflight import build_unity_dependency_preflight_report, validation_project_type
+
+
+@pytest.mark.parametrize(("metadata", "expected"), [
+    ("vpm-manifest.json", "world"),
+    ("manifest.json", "avatar"),
+    ("packages-lock.json", "world"),
+])
+def test_validation_project_type_reads_vpm_and_upm_package_metadata(tmp_path, metadata, expected):
+    packages = tmp_path / "Packages"
+    packages.mkdir()
+    package_id = "com.vrchat.worlds" if expected == "world" else "com.vrchat.avatars"
+    value = ({"locked": {package_id: "3.10.7"}} if metadata == "vpm-manifest.json"
+             else {"dependencies": {package_id: {"version": "3.10.7"}}})
+    (packages / metadata).write_text(json.dumps(value), encoding="utf-8")
+    assert validation_project_type(tmp_path) == expected
+
+
+def test_validation_project_type_detects_sdk_package_directory_without_manifest(tmp_path):
+    packages = tmp_path / "Packages"
+    packages.mkdir()
+    (packages / "com.vrchat.worlds").mkdir()
+    assert validation_project_type(tmp_path) == "world"
+
+
+def test_validation_project_type_classifies_plain_unity_manifest(tmp_path):
+    packages = tmp_path / "Packages"
+    packages.mkdir()
+    (packages / "manifest.json").write_text('{"dependencies":{}}', encoding="utf-8")
+    assert validation_project_type(tmp_path) == "unity"
+
+
+def test_validation_project_type_ignores_non_object_manifest(tmp_path):
+    packages = tmp_path / "Packages"
+    packages.mkdir()
+    (packages / "vpm-manifest.json").write_text("[]", encoding="utf-8")
+    assert validation_project_type(tmp_path) == "unknown"
 
 
 def test_sdk_template_reports_pending_until_unity_resolves_its_dependency(tmp_path):

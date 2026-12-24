@@ -12462,6 +12462,8 @@
         },
         "OptimizationToolRequest": {
           "properties": {
+            "offset": {"type": "integer", "minimum": 0.0, "title": "Offset", "default": 0},
+            "limit": {"type": "integer", "maximum": 200.0, "minimum": 1.0, "title": "Limit", "default": 200},
             "avatarPath": {"type": "string", "title": "Avatarpath", "default": ""},
             "projectPath": {"type": "string", "title": "Projectpath", "default": ""},
             "targetProfile": {"type": "string", "title": "Targetprofile", "default": "pc_conservative"},

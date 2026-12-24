@@ -15,17 +15,24 @@ from fastapi import HTTPException
 from backend.common import redaction
 from backend.unity import inspection as unity_inspection, validation_report_summary
 from backend.workspace import selection as workspace_selection
+from unity_dependency_preflight import validation_project_type
 from outfit_import_planner import build_post_import_outfit_validation, detect_magenta_materials
 
 
-_BATCH_SOURCES: ContextVar[dict | None] = ContextVar("validation_batch_sources", default=None)
-_BASE_VALIDATION_SOURCES = frozenset({
+BASE_VALIDATION_SOURCES = frozenset({
     "compile", "sdk_panel_alerts", "parameters", "menu", "fx",
     "animation_bindings", "materials", "wardrobe", "performance_pc",
 })
-_READINESS_VALIDATION_SOURCES = frozenset({
+READINESS_VALIDATION_SOURCES = frozenset({
     "dependencies", "environment", "package_manager", "avatar_items", "generated_residue",
 })
+AVATAR_VALIDATION_SOURCES = frozenset({
+    "sdk_panel_alerts", "parameters", "menu", "fx", "wardrobe",
+    "performance_pc", "performance_quest", "avatar_items", "dependencies",
+})
+
+
+_BATCH_SOURCES: ContextVar[dict | None] = ContextVar("validation_batch_sources", default=None)
 
 
 @contextmanager
@@ -37,25 +44,33 @@ def bind_validation_batch(samples):
         _BATCH_SOURCES.reset(token)
 
 
-def read_validation_sources(collect, params, include_readiness, include_quest, requested_sources=None):
+def read_validation_sources(collect, params, include_readiness, include_quest, requested_sources=None, project_type="unknown"):
     """Share observations only. Each consumer projects its own findings and build gate."""
+    if requested_sources is None:
+        needed = set(BASE_VALIDATION_SOURCES)
+        if include_readiness:
+            needed.update(READINESS_VALIDATION_SOURCES)
+        if include_quest:
+            needed.add("performance_quest")
+        if project_type in {"world", "unity"}:
+            # Without explicit clips this scan resolves an Avatar descriptor.
+            needed.discard("animation_bindings")
+        if project_type == "world":
+            needed.add("worlds_sdk")
+    else:
+        needed = set(requested_sources)
+    if project_type in {"world", "unity"}:
+        needed.difference_update(AVATAR_VALIDATION_SOURCES)
+    if project_type != "world":
+        needed.discard("worlds_sdk")
     samples = _BATCH_SOURCES.get()
     if samples is None:
-        return collect(params, include_readiness, include_quest, requested_sources=requested_sources)
-    needed = (
-        frozenset(requested_sources)
-        if requested_sources is not None
-        else (
-            _BASE_VALIDATION_SOURCES
-            | (_READINESS_VALIDATION_SOURCES if include_readiness else frozenset())
-            | (frozenset({"performance_quest"}) if include_quest else frozenset())
-        )
-    )
-    key = (params["projectPath"], params["avatarPath"], params["maxErrors"])
+        return collect(params, needed)
+    key = (params["projectPath"], params["avatarPath"], params["maxErrors"], project_type)
     pool = samples.setdefault(key, {})
     missing = needed - pool.keys()
     if missing:
-        pool.update(collect(params, include_readiness, include_quest, requested_sources=missing))
+        pool.update(collect(params, missing))
     return {name: pool[name] for name in pool if name in needed}
 
 
@@ -424,6 +439,22 @@ def _dependency_validation(findings: list[dict[str, Any]], result: dict[str, Any
             _validation_add_finding(findings, section, "Info", f"{label} package detected", f"{label} metadata is present; conflict scanners can use this context.", source, package_info)
         else:
             _validation_add_finding(findings, section, "Info", f"{label} package not detected", f"{label} is optional unless this avatar uses it.", source)
+
+
+def _world_sdk_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:
+    _validation_add_source_failure(findings, "VRChat Worlds SDK", "worlds_sdk", result)
+    if not result.get("ok"):
+        return
+    payload = result.get("payload") if isinstance(result.get("payload"), dict) else {}
+    packages = payload.get("packages") if isinstance(payload.get("packages"), dict) else {}
+    package = packages.get("worlds_sdk") if isinstance(packages.get("worlds_sdk"), dict) else {}
+    status = str(package.get("status") or "unknown")
+    if package.get("installed") is True:
+        _validation_add_finding(findings, "VRChat Worlds SDK", "Info", "VRChat Worlds SDK detected", "VRChat Worlds SDK package metadata is present.", "worlds_sdk", package)
+    elif package.get("installed") is False:
+        _validation_add_finding(findings, "VRChat Worlds SDK", "Error", "VRChat Worlds SDK not detected", "World validation and Build & Test require the VRChat Worlds SDK package.", "worlds_sdk", package)
+    else:
+        _validation_add_finding(findings, "VRChat Worlds SDK", "Warning", "VRChat Worlds SDK status is unknown", package.get("message") or f"VRChat Worlds SDK package status is {status}.", "worlds_sdk", package)
 
 
 def _environment_validation(findings: list[dict[str, Any]], result: dict[str, Any]) -> None:

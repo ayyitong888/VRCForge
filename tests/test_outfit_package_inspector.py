@@ -76,6 +76,19 @@ def test_unitypackage_inspection_reads_pathnames_not_asset_payload(tmp_path: Pat
     assert "SECRET_TEXTURE_PAYLOAD_SHOULD_NOT_APPEAR" not in rendered
 
 
+def test_unitypackage_scan_limit_is_twenty_gib_and_reports_expanded_tar_size(tmp_path: Path) -> None:
+    from outfit_package_inspector import MAX_UNITYPACKAGE_SCAN_INPUT_BYTES
+
+    package = tmp_path / "expanded-size.unitypackage"
+    make_unitypackage(package)
+    result = inspect_outfit_package(package, max_entries=10)
+
+    assert MAX_UNITYPACKAGE_SCAN_INPUT_BYTES == 20 * 1024 * 1024 * 1024
+    assert result["summary"]["truncated"] is False
+    assert result["unityPackages"][0]["pathnamesEvidenceComplete"] is True
+    assert result["unityPackages"][0]["archiveTarBytes"] > package.stat().st_size
+
+
 def test_native_unity_export_dot_prefix_parses_file_and_folder_entries(tmp_path: Path) -> None:
     package = tmp_path / "native-export.unitypackage"
     with tarfile.open(package, mode="w:gz") as archive:

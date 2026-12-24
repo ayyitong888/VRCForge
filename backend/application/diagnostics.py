@@ -1350,12 +1350,14 @@ class ValidationDiagnostics:
         params = params or {}
         project_value = str(params.get("projectPath") or params.get("project_path") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
         project_path = unity_validation._validation_resolve_project_path(project_value)
+        checks = self.dependency_preflight(project_path)["checks"] if project_path else {}
         return {
             "ok": True,
             "projectConfigured": bool(project_value),
             "projectReadable": project_path is not None,
             "packages": {
-                "vrchat_sdk": self.dependency_preflight(project_path)["checks"]["vrchatSdk"] if project_path else {},
+                "vrchat_sdk": checks.get("vrchatSdk", {}),
+                "worlds_sdk": checks.get("worlds", {}),
                 "modular_avatar": self.package_detection.detect(project_path, list(unity_inspection.ADDON_FRAMEWORKS["modular_avatar"]["packageIds"])),
                 "vrcfury": self.package_detection.detect(project_path, list(unity_inspection.ADDON_FRAMEWORKS["vrcfury"]["packageIds"])),
             },
@@ -1399,7 +1401,7 @@ class ValidationDiagnostics:
         }
 
 
-    def _collect_validation_sources(self, base_params, include_readiness, include_quest, requested_sources=None):
+    def _collect_validation_sources(self, base_params, selected):
         avatar_path = base_params["avatarPath"]
         collectors: dict[str, Callable[[], dict[str, Any]]] = {
             "compile": lambda: unity_job_status.read_agent_compile_errors(base_params),
@@ -1414,22 +1416,15 @@ class ValidationDiagnostics:
             "wardrobe": lambda: self.wardrobe.scan_wardrobe(base_params),
             "performance_pc": lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": False}),
             "dependencies": lambda: self.validation_dependency_status_sync(base_params),
+            "worlds_sdk": lambda: self.validation_dependency_status_sync(base_params),
             "environment": lambda: self.validation_environment_status_sync(base_params),
             "package_manager": lambda: self.package_install.package_manager_status(base_params),
             "avatar_items": lambda: self.wardrobe.scan_avatar_items(base_params),
             "generated_residue": lambda: unity_validation.scan_generated_asset_residue_sync(base_params),
             "performance_quest": lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": True}),
         }
-        if requested_sources is not None:
-            selected = [name for name in collectors if name in requested_sources]
-        else:
-            selected = [
-                name for name in collectors
-                if name in unity_validation._BASE_VALIDATION_SOURCES
-                or (include_readiness and name in unity_validation._READINESS_VALIDATION_SOURCES)
-                or (include_quest and name == "performance_quest")
-            ]
-        return {name: unity_validation._run_validation_source(name, collectors[name]) for name in selected}
+        return {name: unity_validation._run_validation_source(name, runner)
+                for name, runner in collectors.items() if name in selected}
 
     def build_validation_report_sync(self, params: dict[str, Any]) -> dict[str, Any]:
         params = params or {}
@@ -1452,20 +1447,23 @@ class ValidationDiagnostics:
             "maxErrors": max(1, min(max_errors, 200)),
             "includeConsoleFallback": True,
         }
-
+        project_type = unity_validation.validation_project_type(project_path)
+        project_type = "avatar" if project_type == "avatar_world" else project_type
         sources = unity_validation.read_validation_sources(
             self._collect_validation_sources, base_params, include_readiness, include_quest,
             requested_sources=requested_sources,
+            project_type=project_type,
         )
         findings: list[dict[str, Any]] = []
         if "compile" in sources:
             unity_validation._compile_validation(findings, sources["compile"])
-        if avatar_path:
+        if project_type in {"avatar", "avatar_world"} and avatar_path:
             unity_validation._validation_add_finding(findings, "Selected avatar", "Info", "Avatar path selected", "Validation ran against the selected avatar path.", "selected_avatar", {"avatarPath": avatar_path})
-        else:
+        elif project_type in {"avatar", "avatar_world", "unknown"}:
             unity_validation._validation_add_finding(findings, "Selected avatar", "Warning", "No avatar path selected", "Validation could not confirm a selected avatar path. Some scanners may fall back to the current Unity selection or all avatars.", "selected_avatar")
         for key, fn in (
             ("dependencies", unity_validation._dependency_validation),
+            ("worlds_sdk", lambda findings, result: unity_validation._world_sdk_validation(findings, result)),
             ("environment", unity_validation._environment_validation),
             ("package_manager", unity_validation._package_manager_validation),
             ("avatar_items", unity_validation._hierarchy_validation),
@@ -1479,11 +1477,11 @@ class ValidationDiagnostics:
         ):
             if key in sources:
                 fn(findings, sources[key])
-        if include_readiness and requested_sources is None:
+        if include_readiness and requested_sources is None and project_type not in {"world", "unity"}:
             unity_validation._coverage_gap_validation(findings)
         if "performance_pc" in sources:
             unity_validation._performance_validation(findings, sources["performance_pc"], "Performance PC", "performance_pc")
-        if include_quest and "performance_quest" in sources:
+        if include_quest and project_type not in {"world", "unity"} and "performance_quest" in sources:
             unity_validation._performance_validation(findings, sources["performance_quest"], "Performance Quest", "performance_quest")
 
         source_summaries = {
@@ -1517,17 +1515,28 @@ class ValidationDiagnostics:
             if isinstance(dependency_packages, dict)
             else {}
         )
-        sdk_alert_coverage, sdk_findings = sdk_panel_alert_report(
-            sources["sdk_panel_alerts"].get("payload") if "sdk_panel_alerts" in sources else None,
-            sdk_version=str(vrchat_sdk.get("version") or "") if isinstance(vrchat_sdk, dict) else "",
-        )
+        if project_type in {"world", "unity"}:
+            sdk_alert_coverage, sdk_findings = (
+                {"status": "not_applicable", "available": False, "exact": False, "sdkVersion": "",
+                 "reasonCode": "not_applicable_to_project_type", "authoritativeForSdkPanelAlerts": False,
+                 "readFrom": None, "returnedAlertCount": None, "countsByCategory": None},
+                [],
+            )
+        else:
+            sdk_alert_coverage, sdk_findings = sdk_panel_alert_report(
+                sources["sdk_panel_alerts"].get("payload") if "sdk_panel_alerts" in sources else None,
+                sdk_version=str(vrchat_sdk.get("version") or "") if isinstance(vrchat_sdk, dict) else "",
+            )
         for finding in sdk_findings:
             unity_validation._validation_add_finding(
                 findings, "VRChat SDK", finding["severity"], finding["title"],
                 finding["message"], "sdk_panel_alerts", finding["detail"],
             )
         counts = validation_report_summary._validation_severity_counts(findings)
-        gate = apply_sdk_panel_coverage(validation_report_summary._validation_gate(findings, enabled=gate_build), sdk_alert_coverage)
+        gate = validation_report_summary._validation_gate(findings, enabled=gate_build)
+        if project_type not in {"world", "unity"}:
+            gate = apply_sdk_panel_coverage(gate, sdk_alert_coverage)
+        gate.setdefault("checksStatus", gate.get("status", "unknown"))
         gate["authoritativeForSdkPanelAlerts"] = sdk_alert_coverage["authoritativeForSdkPanelAlerts"]
 
         return {
@@ -1538,6 +1547,7 @@ class ValidationDiagnostics:
             "autoFix": False,
             "generatedAt": unity_validation._validation_now(),
             "avatarPath": avatar_path,
+            "projectType": project_type,
             "projectPathConfigured": bool(project_path),
             "sdkControlPanelAlertCoverage": sdk_alert_coverage,
             "authoritativeForSdkPanelAlerts": sdk_alert_coverage["authoritativeForSdkPanelAlerts"],
