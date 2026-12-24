@@ -1729,6 +1729,332 @@
         "pending"
       ],
       "cleanup": "Finish or cancel the original job and restore its checkpoint."
+    },
+    {
+      "tool": "vrc_get_udonsharp_diagnostics",
+      "mode": "read",
+      "arguments": {
+        "scriptPath": "${UDONSHARP_SCRIPT_PATH}"
+      },
+      "requiredFixtures": [
+        "Saved World project with an existing UdonSharp script under Assets"
+      ],
+      "successFields": [
+        "ok",
+        "scriptPath",
+        "state",
+        "compilation",
+        "programCount",
+        "lastSdkDiagnostics",
+        "truncated"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_inspect_udonsharp",
+      "mode": "read",
+      "arguments": {
+        "scriptPath": "${UDONSHARP_SCRIPT_PATH}"
+      },
+      "requiredFixtures": [
+        "Saved World project with an existing UdonSharp script under Assets"
+      ],
+      "successFields": [
+        "ok",
+        "scriptPath",
+        "scriptGuid",
+        "programs",
+        "imported",
+        "classLoaded",
+        "bindings",
+        "truncated"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_get_clientsim_state",
+      "mode": "read",
+      "arguments": {},
+      "requiredFixtures": [
+        "Loaded World project with VRChat SDK ClientSim installed"
+      ],
+      "successFields": [
+        "installed",
+        "enabled",
+        "playing",
+        "instancePresent",
+        "initialized",
+        "localPlayerReady",
+        "ready",
+        "scenePath",
+        "source"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_get_world_runtime_state",
+      "mode": "read",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "objectPath": "${WORLD_RUNTIME_OBJECT_PATH}"
+      },
+      "requiredFixtures": [
+        "Saved World scene active in Play mode with a unique target object"
+      ],
+      "successFields": [
+        "scenePath",
+        "objectPath",
+        "instanceId",
+        "activeInHierarchy",
+        "source",
+        "lights",
+        "behaviours",
+        "truncated"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_world_build_readiness",
+      "mode": "read",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "maxErrors": 50
+      },
+      "requiredFixtures": [
+        "Saved active World scene with VRChat Worlds SDK"
+      ],
+      "successFields": [
+        "ready",
+        "builderAvailable",
+        "scenePath",
+        "requestedScenePath",
+        "descriptorCount",
+        "udonSharpErrors",
+        "checkedScene",
+        "alerts",
+        "blockingReasons"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_physics_query",
+      "mode": "read",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "queryType": "raycast",
+        "layerMask": -1,
+        "triggerPolicy": "UseGlobal",
+        "origin": {
+          "x": 0.0,
+          "y": 5.0,
+          "z": 0.0
+        },
+        "direction": {
+          "x": 0.0,
+          "y": -1.0,
+          "z": 0.0
+        },
+        "distance": 10.0,
+        "maxItems": 10
+      },
+      "requiredFixtures": [
+        "Saved active scene with at least one collider"
+      ],
+      "successFields": [
+        "scenePath",
+        "sceneHandle",
+        "queryType",
+        "layerMask",
+        "triggerPolicy",
+        "hits",
+        "returnedCount",
+        "truncated",
+        "complete",
+        "bufferSaturated"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_write_udonsharp_source",
+      "mode": "preview",
+      "arguments": {
+        "scriptPath": "${NEW_UDONSHARP_SCRIPT_PATH}",
+        "operation": "create",
+        "source": "${UDONSHARP_SOURCE}",
+        "operationId": "${UDONSHARP_OPERATION_ID}",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Idle World project with an absent runtime script path under Assets"
+      ],
+      "successFields": [
+        "ok",
+        "changed",
+        "executed",
+        "scriptPath",
+        "operationId",
+        "scope",
+        "skippedPrograms",
+        "beforeSource",
+        "mutationStarted"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_compile_udonsharp",
+      "mode": "preview",
+      "arguments": {
+        "scriptPath": "${UDONSHARP_SCRIPT_PATH}",
+        "scriptGuid": "${UDONSHARP_SCRIPT_GUID}",
+        "operationId": "${UDONSHARP_OPERATION_ID}",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Idle World project with a loaded UdonSharp script and existing program asset"
+      ],
+      "successFields": [
+        "ok",
+        "changed",
+        "executed",
+        "scriptPath",
+        "scriptGuid",
+        "programs",
+        "operationId",
+        "scope",
+        "skippedPrograms",
+        "mutationStarted"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_ensure_udonsharp_program",
+      "mode": "preview",
+      "arguments": {
+        "scriptPath": "${UDONSHARP_SCRIPT_PATH}",
+        "scriptGuid": "${UDONSHARP_SCRIPT_GUID}",
+        "operationId": "${UDONSHARP_OPERATION_ID}",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Idle World project with a loaded UdonSharp script under Assets"
+      ],
+      "successFields": [
+        "ok",
+        "changed",
+        "executed",
+        "scriptPath",
+        "scriptGuid",
+        "programs",
+        "operationId",
+        "scope",
+        "skippedPrograms",
+        "mutationStarted"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_bind_udonsharp",
+      "mode": "preview",
+      "arguments": {
+        "scriptPath": "${UDONSHARP_SCRIPT_PATH}",
+        "scriptGuid": "${UDONSHARP_SCRIPT_GUID}",
+        "objectId": "${WORLD_TARGET_OBJECT_ID}",
+        "programGuid": "${UDONSHARP_PROGRAM_GUID}",
+        "operation": "create",
+        "operationId": "${UDONSHARP_OPERATION_ID}",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Saved active World scene with a target GameObject and a compiled UdonSharp program asset"
+      ],
+      "successFields": [
+        "ok",
+        "changed",
+        "executed",
+        "scriptPath",
+        "scriptGuid",
+        "operationId",
+        "scope",
+        "mutationStarted",
+        "sceneSaved",
+        "objectId"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_set_udonsharp_variable",
+      "mode": "preview",
+      "arguments": {
+        "behaviourId": "${UDONSHARP_BEHAVIOUR_ID}",
+        "variable": "${UDONSHARP_VARIABLE_NAME}",
+        "declaredType": "${UDONSHARP_VARIABLE_TYPE}",
+        "value": "${UDONSHARP_VARIABLE_VALUE}",
+        "operationId": "${UDONSHARP_OPERATION_ID}",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Saved active World scene with a bound UdonSharpBehaviour exposing a serialized variable"
+      ],
+      "successFields": [
+        "ok",
+        "changed",
+        "executed",
+        "operationId",
+        "scope",
+        "mutationStarted",
+        "before",
+        "requested",
+        "sceneSaved",
+        "objectId",
+        "binding"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_set_gameobject_layer",
+      "mode": "preview",
+      "arguments": {
+        "gameObjectPath": "${SCENE_ROOT}",
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "layer": 0,
+        "preview": true
+      },
+      "requiredFixtures": [
+        "Unique GameObject in a loaded scene"
+      ],
+      "successFields": [
+        "preview",
+        "gameObjectPath",
+        "globalObjectId",
+        "oldLayer",
+        "newLayer"
+      ],
+      "cleanup": "No changes to restore."
+    },
+    {
+      "tool": "vrc_build_test_world",
+      "mode": "approved_async_apply",
+      "arguments": {
+        "projectPath": "${PROJECT_PATH}",
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "clientCount": 1
+      },
+      "requiredFixtures": [
+        "Saved active World scene with VRC_SceneDescriptor",
+        "VRChat Worlds SDK Builder logged in with local client installed"
+      ],
+      "successFields": [
+        "status",
+        "jobId",
+        "buildTool",
+        "projectPath",
+        "scenePath",
+        "clientCount",
+        "localOnly",
+        "mutationStarted",
+        "writeOccurred"
+      ],
+      "cleanup": "Poll the same jobId until status=completed; verify clientCountRestored and leave any user scene decision explicit."
     }
   ]
 }
