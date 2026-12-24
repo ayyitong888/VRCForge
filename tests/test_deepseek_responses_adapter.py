@@ -139,8 +139,7 @@ def test_nonstream_empty_completion_retries_once_then_succeeds() -> None:
         model="deepseek-v4-flash",
         prompt="p",
         instructions="s",
-        mode="probe",
-        structured_output=True,
+        mode="planner",
     ))
 
     assert response.text == '{"ok":true}'
@@ -158,7 +157,7 @@ def test_nonstream_empty_completion_retries_only_once() -> None:
             model="deepseek-v4-flash",
             prompt="p",
             instructions="s",
-            mode="probe",
+            mode="planner",
         ))
 
     assert len(holder["client"].responses.calls) == 2
