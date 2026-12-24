@@ -74,7 +74,7 @@ def _execute(monkeypatch, gateway: AgentGateway, wardrobe: CreateWardrobeApprove
     monkeypatch.setattr(
         type(service),
         "_call_external_mcp_write_handler",
-        lambda _self, _handler, _tool, _operation, arguments, _digest, _plan, recovery=None: wardrobe.execute(arguments),
+        lambda _self, _handler, _tool, _operation, arguments, _plan, recovery=None: wardrobe.execute(arguments),
     )
     prepared = service.prepare_external_mcp_write(
         "vrcforge_create_wardrobe",
