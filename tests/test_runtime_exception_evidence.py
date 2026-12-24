@@ -64,7 +64,7 @@ def test_original_core_error_reaches_next_native_request_and_external_caller(tmp
         for expected in ("component_property_read_failed", "MissingField", "correct MissingField", "System.MissingFieldException"):
             assert expected in receipt["content"]
         assert "fixture-secret-never-model" not in receipt["content"]
-        assert result["task"]["status"] == ("failed" if lane == "scalar" else "tool_failed")
+        assert result["task"]["status"] == "failed"
         config = gateway.external_config.ensure_config()
         config.enabled = True
         gateway.external_config.save_config(config)
