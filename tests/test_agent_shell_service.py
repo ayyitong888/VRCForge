@@ -1531,7 +1531,7 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
     gateway.external_config.save_config(config)
     applied = []
 
-    def apply(_service, params):
+    def apply(_service, params, *, automatic_mode=""):
         pending = gateway.approval_transactions.get_trusted_task_context(params["approval_id"])
         applied.append(pending)
         if len(applied) == 3:
