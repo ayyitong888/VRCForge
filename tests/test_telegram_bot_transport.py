@@ -57,7 +57,9 @@ def test_proxy_modes_set_httpx_options_without_fallback(monkeypatch):
         async def aclose(self):
             pass
 
-    monkeypatch.setattr(transport_module.httpx, "AsyncClient", FakeClient)
+    import httpx
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
     TelegramBotTransport("123456:secret-token")
     TelegramBotTransport("123456:secret-token", proxy_mode="direct")
     TelegramBotTransport("123456:secret-token", proxy_mode="custom", proxy_url="http://127.0.0.1:8080")
