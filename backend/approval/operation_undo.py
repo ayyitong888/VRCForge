@@ -55,14 +55,26 @@ def operation_plan(checkpoint: dict[str, Any], archive: SnapshotArchive):
     return plan_shell_restore(Path(checkpoint["projectRoot"]), changes, "")
 
 
-def select_restore_mode(checkpoint, params):
+def select_restore_mode(checkpoint, params, *, active=False):
     """History replacement requires an explicit choice for automatic disk checkpoints."""
-    if checkpoint.get("strategy") not in {"archive", "git"} or checkpoint.get("shellOperation"):
+    if checkpoint.get("strategy") not in {"archive", "git"}:
         return checkpoint
-    if params.get("restoreMode") == "history" and not checkpoint.get("assetFootprint"):
+    if active:
+        return {"ok": False, "checkpoint": checkpoint, "status": "not_executed", "mutationStarted": False,
+                "errorCode": "checkpoint_operation_active", "error": "The selected operation is still running."}
+    if params.get("restoreMode") == "history":
         if params.get("_vrcforge_incident_restore_auto"):
             return {"ok": False, "error": "History replacement requires explicit approval."}
-        return {**checkpoint, "restoreMode": "history"}
+        selected = {**checkpoint, "restoreMode": "history"}
+        if checkpoint.get("status") == "shell_after_unknown":
+            # Only the after-state failed. The original archive is still validated before use.
+            selected["ok"] = True
+        return selected
+    if checkpoint.get("shellOperation"):
+        return checkpoint if checkpoint.get("status") == "ready" else unowned(checkpoint)
+    if (checkpoint.get("assetFootprint") and checkpoint.get("executionId")
+            and not isinstance(checkpoint.get("createdAssetPostState"), dict)):
+        return unowned(checkpoint)
     if checkpoint.get("restoreMode") == "operation":
         if checkpoint.get("status") != "ready" or not isinstance(checkpoint.get("fileChanges"), dict):
             return unowned(checkpoint)
@@ -72,6 +84,18 @@ def select_restore_mode(checkpoint, params):
     ):
         return unowned(checkpoint)
     return checkpoint
+
+
+def shell_history(checkpoint, archive):
+    """Compute a temporary replacement plan. Never attribute crash-time changes to the Shell."""
+    from shell_operation_checkpoint import load_shell_baseline_state, shell_file_changes
+
+    excluded = checkpoint.get("shellStoragePath", "")
+    before, _, directories = load_shell_baseline_state(archive, excluded, checkpoint.get("originalArchiveRefs"))
+    project = Path(checkpoint["projectRoot"])
+    changes, folders, _ = shell_file_changes(project, archive, excluded, baseline_state=(before, {}, directories))
+    return {**checkpoint, "shellChanges": changes, "shellGuards": {}, "shellDirectories": folders,
+            "shellGitChanged": False, "shellGitIndexChanges": {}}
 
 
 def unowned(checkpoint):

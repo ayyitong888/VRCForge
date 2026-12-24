@@ -952,8 +952,8 @@ class AgentCheckpointRecoveryService:
         # A lightweight summary below the physical limit needs no ledger lookup.
         if limit and total_bytes > limit and protected_ids is None:
             records = snapshot_lifecycle.latest_records(self)
-            retained = snapshot_lifecycle.retained_ids(archives, records)
-            protected_ids = (self._recovery_checkpoint_archive_ids() | snapshot_lifecycle.pending_ids(records)
+            retained = snapshot_lifecycle.retained_ids(archives, records, self._active_checkpoint_ids)
+            protected_ids = (snapshot_lifecycle.recovery_ids(self, records)
                              | self._original_archive_dependents(archives, records).keys()
                              | retained)
         baseline = snapshot_lifecycle.retained_bytes(archives, retained) if retained else 0
@@ -977,9 +977,9 @@ class AgentCheckpointRecoveryService:
         config = config or self._ports.ensure_config()
         archives = self._checkpoint_archive_files()
         records = snapshot_lifecycle.latest_records(self)
-        recovery_ids = self._recovery_checkpoint_archive_ids() | snapshot_lifecycle.pending_ids(records)
+        recovery_ids = snapshot_lifecycle.recovery_ids(self, records)
         original_ids = self._original_archive_dependents(archives, records).keys()
-        retained = snapshot_lifecycle.retained_ids(archives, records)
+        retained = snapshot_lifecycle.retained_ids(archives, records, self._active_checkpoint_ids)
         protected_ids = recovery_ids | original_ids | retained
         labels = self._checkpoint_archive_labels()
         items = [
@@ -991,7 +991,8 @@ class AgentCheckpointRecoveryService:
                 "modifiedAt": item["modifiedAt"],
                 "protected": item["checkpointId"] in recovery_ids or item["checkpointId"] in original_ids,
                 "autoCleanupProtected": item["checkpointId"] in protected_ids,
-                "protectionReason": ("active_recovery" if item["checkpointId"] in recovery_ids else
+                "protectionReason": ("active_write" if item["checkpointId"] in self._active_checkpoint_ids else
+                                     "active_recovery" if item["checkpointId"] in recovery_ids else
                                      "operation_original" if item["checkpointId"] in original_ids else
                                      "project_baseline" if item["checkpointId"] in retained else ""),
                 "label": labels.get(item["checkpointId"], ""),
@@ -1356,6 +1357,10 @@ class AgentCheckpointRecoveryService:
             if checkpoint_id
             else {"ok": False, "error": "recovery has no checkpointId."}
         )
+        if checkpoint_preview.get("errorCode") == "checkpoint_ownership_unknown":
+            # No after-state survived the interruption. Only preview a history replacement.
+            checkpoint_preview = self.preview_restore_checkpoint({**checkpoint_params, "restoreMode": "history"})
+        history = ensure_dict(checkpoint_preview.get("checkpoint")).get("restoreMode") == "history"
         payload = {
             "ok": True,
             "schema": APPLY_RECOVERY_SCHEMA,
@@ -1367,6 +1372,7 @@ class AgentCheckpointRecoveryService:
                 "arguments": {
                     "checkpointId": checkpoint_id,
                     "recoveryId": str(recovery.get("id") or ""),
+                    **({"restoreMode": "history"} if history else {}),
                     "preview": False,
                 },
             },
@@ -1799,6 +1805,22 @@ class AgentCheckpointRecoveryService:
             }
         return None
 
+    def _select_restore_checkpoint(self, checkpoint, params):
+        checkpoint = select_restore_mode(checkpoint, params, active=self.is_checkpoint_active(checkpoint["id"]))
+        if "strategy" not in checkpoint and "error" in checkpoint:
+            return checkpoint
+        available = self._checkpoint_available(checkpoint)
+        if not available.get("ok"):
+            return available
+        if checkpoint.get("shellOperation") and checkpoint.get("restoreMode") == "history":
+            from backend.approval.operation_undo import shell_history
+            try:
+                with SnapshotArchive(self._resolve_checkpoint_archive_path(checkpoint, "archive")) as archive:
+                    return shell_history(checkpoint, archive)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, zipfile.BadZipFile) as exc:
+                return {"ok": False, "checkpoint": checkpoint, "error": str(exc)}
+        return checkpoint
+
     def _preview_restore_checkpoint_locked(self, params: dict[str, Any]) -> dict[str, Any]:
         checkpoint = self._load_checkpoint(str(params.get("checkpoint_id") or params.get("checkpointId") or "").strip())
         if not checkpoint:
@@ -1806,15 +1828,13 @@ class AgentCheckpointRecoveryService:
         project_error = self._checkpoint_requested_project_error(checkpoint, params)
         if project_error:
             return project_error
-        if checkpoint.get("shellOperation") and checkpoint.get("shellSessionId") and checkpoint.get("status") == "pending_shell":
+        if (checkpoint.get("shellOperation") and checkpoint.get("shellSessionId")
+                and checkpoint.get("status") == "pending_shell" and self.is_checkpoint_active(checkpoint["id"])):
             return {"ok": True, "checkpoint": checkpoint, "status": "pending_shell", "requiresShellStop": True,
                     "changedFiles": [], "workingTreeStatus": []}
-        checkpoint = select_restore_mode(checkpoint, params)
-        if "strategy" not in checkpoint and "error" in checkpoint:
+        checkpoint = self._select_restore_checkpoint(checkpoint, params)
+        if checkpoint.get("ok") is False:
             return checkpoint
-        available = self._checkpoint_available(checkpoint)
-        if not available.get("ok"):
-            return available
         if checkpoint.get("strategy") == "local_state_archive":
             return self._preview_local_state_checkpoint(checkpoint)
         if checkpoint.get("strategy") == "project_chat_archive":
@@ -1896,6 +1916,8 @@ class AgentCheckpointRecoveryService:
             project_error = self._checkpoint_requested_project_error(checkpoint, params)
             if project_error:
                 return project_error
+            if not self.is_checkpoint_active(checkpoint_id):
+                return None
             if any(params.get(key) for key in ("recovery_id", "recoveryId", "id")):
                 try:
                     recovery = self._select_apply_recovery(params)
@@ -2140,12 +2162,9 @@ class AgentCheckpointRecoveryService:
             return {"ok": False, "status": "not_executed", "errorCode": "checkpoint_recovery_mismatch",
                     "error": "The selected incident is unavailable or no longer active for this checkpoint.",
                     "mutationStarted": False, "committed": False}
-        checkpoint = select_restore_mode(checkpoint, params)
-        if "strategy" not in checkpoint and "error" in checkpoint:
+        checkpoint = self._select_restore_checkpoint(checkpoint, params)
+        if checkpoint.get("ok") is False:
             return checkpoint
-        available = self._checkpoint_available(checkpoint)
-        if not available.get("ok"):
-            return available
         if checkpoint.get("shellOperation"):
             if recovery and recovery.get("checkpointId") != checkpoint["id"]:
                 return {"ok": False, "errorCode": "checkpoint_recovery_mismatch",
@@ -3025,6 +3044,9 @@ class AgentCheckpointRecoveryService:
         with self._scan_mutation(checkpoint["projectRoot"], "vrcforge_restore_checkpoint"):
             result = self._execute_checkpoint_restore(checkpoint, {}, shell_plan=plan)
         pending = ensure_dict(checkpoint.get("shellPendingUnityRefresh"))
+        # A history plan describes the current disk, not the original Shell's after-state.
+        if checkpoint.get("restoreMode") == "history" and (pending or result.get("status") == "restored_unity_reload_failed"):
+            checkpoint = self._load_checkpoint(checkpoint["id"])
         if result.get("status") == "restored_unity_reload_failed":
             refresh = {key: list(dict.fromkeys([*ensure_string_list(pending.get(key)), *ensure_string_list(result.get(key))]))
                        for key in ("restoredFiles", "deletedFiles")}
@@ -4032,7 +4054,7 @@ class AgentCheckpointRecoveryService:
             footprint_scope = validate_asset_footprint(footprint_root, checkpoint) if footprint else None
             asset_move = footprint and ensure_dict(checkpoint.get("assetFootprint")).get("assetMove")
             move_directories = []
-            if asset_move:
+            if asset_move and checkpoint.get("restoreMode") != "history":
                 from unity_asset_move import verify_move_checkpoint_after_state
 
                 move_directories = verify_move_checkpoint_after_state(footprint_root, checkpoint)
@@ -4069,7 +4091,11 @@ class AgentCheckpointRecoveryService:
                             "conflicts": conflicts, "alreadyRestoredFiles": already, "partialRestore": bool(conflicts),
                             "status": "partial" if conflicts else "restored"}
                 expected = None
-                if footprint:
+                if footprint and checkpoint.get("restoreMode") == "history":
+                    # Explicit replacement is still confined to the trusted existing/absent file list.
+                    current = {name: footprint_root / name for name in checkpoint_restore_file_scope(checkpoint)
+                               if (footprint_root / name).is_file()}
+                elif footprint:
                     proof = checkpoint
                     if asset_move and checkpoint.get("createdAssetPostState") is None:
                         from unity_asset_move import expected_move_destination_state
@@ -5343,7 +5369,8 @@ class AgentCheckpointRecoveryService:
                 reason_code="checkpoint_creation_failed",
                 next_action="Review the checkpoint failure and create a new checkpoint.",
             )
-        if checkpoint.get("shellOperation") and (checkpoint.get("status") != "ready" or not isinstance(checkpoint.get("shellChanges"), dict)):
+        if (checkpoint.get("shellOperation") and checkpoint.get("restoreMode") != "history"
+                and (checkpoint.get("status") != "ready" or not isinstance(checkpoint.get("shellChanges"), dict))):
             return self._checkpoint_unavailable(
                 checkpoint, error="Shell write after-state has not been captured.",
                 reason_code="shell_checkpoint_not_settled",

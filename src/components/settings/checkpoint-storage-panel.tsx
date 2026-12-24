@@ -78,7 +78,7 @@ export function CheckpointStoragePanel({
     [usage?.archives],
   );
   const selectableIds = useMemo(
-    () => archives.map((item) => item.checkpointId),
+    () => archives.filter((item) => item.protectionReason !== "active_write").map((item) => item.checkpointId),
     [archives],
   );
 
@@ -320,12 +320,13 @@ export function CheckpointStoragePanel({
           <ul className="mt-3 max-h-72 overflow-auto rounded-lg border border-border">
             {archives.map((item) => {
               const id = item.checkpointId;
+              const writing = item.protectionReason === "active_write";
               const isProtected = isActiveRecoveryProtection(item);
               const isAutoProtected = isAutoCleanupProtected(item);
-              const protectionLabel = isProtected
+              const protectionLabel = writing ? t("settings.checkpointArchiveWriting") : isProtected
                 ? t("settings.checkpointArchiveRecoveryProtected")
                 : t("settings.checkpointArchiveRecentProtected");
-              const protectionHint = isProtected
+              const protectionHint = writing ? t("settings.checkpointArchiveWritingHint") : isProtected
                 ? t("settings.checkpointArchiveRecoveryProtectedHint")
                 : t("settings.checkpointArchiveRecentProtectedHint");
               const checked = selected.has(id);
@@ -340,7 +341,7 @@ export function CheckpointStoragePanel({
                   <Checkbox
                     checked={checked}
                     aria-label={localTime ? title + ", " + localTime : title}
-                    disabled={disabled}
+                    disabled={disabled || writing}
                     onCheckedChange={() => toggleOne(id)}
                     className="disabled:opacity-50"
                   />

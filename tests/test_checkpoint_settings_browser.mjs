@@ -24,6 +24,10 @@ const bundle = await build({
         { checkpointId: "latest2", sizeBytes: 262144, protected: false, autoCleanupProtected: true, protectionReason: "recent" },
         { checkpointId: "recovering", sizeBytes: 524288, protected: true, autoCleanupProtected: true, protectionReason: "active_recovery" },
       ]);
+      window.setWriteActive = active => setArchives(rows => rows.map(row => row.checkpointId === "latest2"
+        ? { ...row, label: active ? "Running write" : "Interrupted write", protected: active,
+            autoCleanupProtected: active, protectionReason: active ? "active_write" : "" }
+        : row));
       const sizeBytes = archives.reduce((sum, archive) => sum + archive.sizeBytes, 0);
       const status = { gateway: { checkpointArchiveMaxSizeMb: quota.maxSizeMb, checkpointArchiveUsage: {
         ok: true, directory: "/fixture", archives, sizeBytes, protectedSizeBytes: Math.min(quota.protectedSizeBytes, sizeBytes),
@@ -84,11 +88,25 @@ try {
   await refresh({ maxSizeMb: 0 }, "unlimited", false);
   await refresh({ maxSizeMb: 1.5 }, "at", false);
   await refresh({ maxSizeMb: 1 }, "over", true);
-  const boxes = page.getByRole("checkbox");
+  const automatic = page.getByRole("checkbox", { name: "Automatic checkpoints" });
+  assert.equal(await automatic.isChecked(), true);
+  const boxes = page.getByRole("listitem").getByRole("checkbox");
   assert.equal(await boxes.count(), 3);
   assert.equal(await boxes.nth(0).isEnabled(), true);
   assert.equal(await boxes.nth(1).isEnabled(), true);
   assert.equal(await boxes.nth(2).isEnabled(), true);
+  await page.evaluate(() => window.setWriteActive(true));
+  const running = page.getByRole("checkbox", { name: "Running write" });
+  assert.equal(await running.isDisabled(), true);
+  await page.getByRole("button", { name: "Select all", exact: true }).click();
+  assert.equal(await running.isChecked(), false);
+  await page.evaluate(() => window.setWriteActive(false));
+  const interrupted = page.getByRole("checkbox", { name: "Interrupted write" });
+  assert.equal(await interrupted.isEnabled(), true);
+  await interrupted.check();
+  assert.equal(await interrupted.isChecked(), true);
+  await page.getByRole("button", { name: "Invert", exact: true }).click();
+  assert.equal(await automatic.isChecked(), true, "archive selections never toggle automatic backups");
   await boxes.nth(0).check();
   await boxes.nth(2).check();
   await page.getByRole("button", { name: "Delete selected", exact: true }).click();

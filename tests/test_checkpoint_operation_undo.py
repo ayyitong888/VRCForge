@@ -78,12 +78,28 @@ def test_undo_rechecks_claimed_bytes_at_publication(tmp_path, monkeypatch):
 
 
 def test_unsettled_undo_never_assumes_a_later_edit_belongs_to_the_agent(tmp_path):
+    from backend.host.gateway import AgentGateway
+    from tests.test_checkpoint_write_completion import _write
+
     project, gateway = _unity_project(tmp_path)
-    checkpoint = _begin(gateway, project)
+    running = gateway.checkpoint_recovery
+    observed = []
+
+    def interrupt(path):
+        path.write_bytes(b"partial")
+        checkpoint, = running.list_checkpoints()["checkpoints"]
+        observed.append(checkpoint["id"])
+        request = {"checkpointId": checkpoint["id"], "restoreMode": "history"}
+        assert running.restore_checkpoint(request)["errorCode"] == "checkpoint_operation_active"
+        assert path.read_bytes() == b"partial"
+        raise SystemExit("no terminal receipt")
+
+    with pytest.raises(SystemExit, match="no terminal receipt"):
+        _write(project, gateway, interrupt)
     target = project / "Assets/later"
     target.write_text("unknown")
-    recovery = gateway.checkpoint_recovery
-    result = recovery.restore_checkpoint({"checkpointId": checkpoint["id"]})
+    recovery = AgentGateway(tmp_path / "config.json", tmp_path / "audit").checkpoint_recovery
+    result = recovery.restore_checkpoint({"checkpointId": observed[0]})
     assert result["errorCode"] == "checkpoint_ownership_unknown"
     assert target.read_text() == "unknown"
     assert not result["mutationStarted"]

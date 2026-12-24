@@ -492,7 +492,8 @@ export function CheckpointWorkspace({
                     ) : (
                       <RotateCcw className="h-4 w-4" />
                     )}
-                    {i18n.t("checkpoint.recoveryConfirmRestore")}
+                    {i18n.t(restorableRecovery?.checkpoint?.restoreMode === "history"
+                      ? "checkpoint.restoreHistory" : "checkpoint.recoveryConfirmRestore")}
                   </Button> : selectedRecoveryId && !recoveryBusyId ? (
                     <Button type="button" variant="outline" onClick={() => onPreviewRecovery(selectedRecoveryId)}>
                       {i18n.t("checkpoint.recoveryViewRestoreImpact")}
@@ -565,7 +566,8 @@ export function CheckpointWorkspace({
                     onClick={() => preview.checkpoint?.id && onRestore(preview.checkpoint.id, preview.checkpoint.restoreMode === "history")}
                   >
                     {restoringId ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
-                    {i18n.t(preview.checkpoint?.restoreMode === "operation" ? "checkpoint.undoOperation" : "checkpoint.restore")}
+                    {i18n.t(preview.checkpoint?.restoreMode === "operation" ? "checkpoint.undoOperation"
+                      : preview.checkpoint?.restoreMode === "history" ? "checkpoint.restoreHistory" : "checkpoint.restore")}
                   </Button>
                 </div>
               </div>
@@ -590,6 +592,9 @@ export function CheckpointWorkspace({
             ) : (
               <div className="grid gap-4">
                 <CheckpointScope preview={adjustmentPreview} />
+                {adjustmentPreview.checkpoint?.restoreMode === "history" ? (
+                  <InlineAlert tone="warning">{i18n.t("checkpoint.historyWarning")}</InlineAlert>
+                ) : null}
                 <div className="grid gap-3">
                   <DataLine label="Adjustment" value={adjustmentPreview.adjustmentCheckpoint?.label || "-"} />
                   <DataLine label="Kind" value={adjustmentPreview.adjustmentCheckpoint?.kind || "-"} />
@@ -660,7 +665,7 @@ function RecoveryRestoreImpact({ preview }: { preview: AgentCheckpointPreview })
     </InlineAlert>;
   }
   const roots = checkpoint?.pathspecs || checkpoint?.checkpointScope?.pathspecs || [];
-  const fullArchive = checkpoint?.strategy === "archive" && roots.length > 0
+  const fullArchive = checkpoint?.strategy === "archive" && !checkpoint.restoreMode && roots.length > 0
     && !checkpoint.archiveFiles?.length && !checkpoint.archiveAbsentFiles
     && checkpoint.checkpointScope?.kind !== "unity_project_asset_footprint";
   const scopedFiles = (checkpoint?.archiveFiles?.length || 0) + (checkpoint?.archiveAbsentFiles?.length || 0);
@@ -673,6 +678,9 @@ function RecoveryRestoreImpact({ preview }: { preview: AgentCheckpointPreview })
   const archive = checkpoint?.strategy === "archive";
   return (
     <div className="grid min-w-0 gap-3" data-vrcforge-recovery-restore-impact>
+      {checkpoint?.restoreMode === "history" ? (
+        <InlineAlert tone="warning">{i18n.t("checkpoint.historyWarning")}</InlineAlert>
+      ) : null}
       {fullArchive ? <InlineAlert tone="warning">
         {i18n.t("checkpoint.recoveryFullArchiveWarning", { scope: roots.join(", ") })}
       </InlineAlert> : scopedFiles ? <DataLine label={i18n.t("checkpoint.recoveryRestoreScope")}

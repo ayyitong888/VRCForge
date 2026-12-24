@@ -6,6 +6,7 @@ import pytest
 
 from backend.approval.snapshot_store import SnapshotArchive, object_path, snapshot_cancellation
 from backend.host.gateway import AgentGateway
+from tests.test_external_checkpoint_choice import TOOL, arguments, fixture_gateway
 
 
 @pytest.fixture
@@ -67,26 +68,69 @@ def test_middle_snapshot_release_preserves_both_neighbors_and_relocation(project
         assert scene.read_text() == f"version-{index}"
 
 
-def test_over_quota_retains_shared_baseline_and_pending_but_collects_old_content(project):
-    root, service = project
+def test_over_quota_retains_shared_baseline_and_pending_but_collects_old_content(tmp_path, monkeypatch):
+    gateway, root, target, _ = fixture_gateway(tmp_path)
+    service, approvals = gateway.checkpoint_recovery, gateway.approval_transactions
+    monkeypatch.setattr(type(service), "schedule_archive_prune", lambda self: None)
     large = root / "Assets" / "texture.png"
     large.write_bytes(os.urandom(2 * 1024 * 1024))
-    old = capture(root, service, 0)
+    old = approvals._execute_write_request(TOOL, arguments(root), "fixture")["approval"]["checkpoint"]
     large.write_bytes(os.urandom(2 * 1024 * 1024))
-    active = capture(root, service, 1, restoreMode="operation")
+    current_id = approvals._execute_write_request(TOOL, arguments(root), "fixture")["approval"]["checkpoint"]["id"]
+    current = service._load_checkpoint(current_id)
+    during = {}
+
+    def write(_):
+        active = service._read_checkpoint_entries(limit=1)[0]
+        during.update(checkpoint=active, prune=service.prune_checkpoint_archives(max_size_mb=1),
+                      delete=service.delete_checkpoint_archives([active["id"]]))
+        target.write_text("writing")
+        return {"ok": True, "verified": True, "mutationStarted": True,
+                "mutationApplied": True, "committed": True, "readback": {"value": target.read_text()}}
+
+    name = "vrcforge_live_checkpoint_fixture"
+    approvals.register_write_handler(name, "Write in the test project.", "medium", write,
+                                     pre_write_checkpoint_required=True)
+    assert approvals._execute_write_request(name, arguments(root), "fixture")["status"] == "done"
+    active, result = during["checkpoint"], during["prune"]
     assert active["status"] == "pending_operation"
-    current = capture(root, service, 2)
-    result = service.prune_checkpoint_archives(max_size_mb=1)
     assert not result["overLimit"] and result["deletedCount"] == 1
     assert result["baselineBytes"] > 2 * 1024 * 1024
-    assert result["budgetedBytes"] == Path(active["archivePath"]).stat().st_size
+    assert result["budgetedBytes"] == Path(current["archivePath"]).stat().st_size
     assert result["deleted"][0]["checkpointId"] == old["id"]
-    assert service.delete_checkpoint_archives([active["id"]])["deletedCount"] == 0
+    assert during["delete"]["deletedCount"] == 0
     assert service.prune_checkpoint_archives(max_size_mb=1)["deletedCount"] == 0
     actual = sum(f.stat().st_size for f in service.checkpoint_store_dir.rglob("*") if f.is_file())
     assert actual == result["remainingBytes"] == service.checkpoint_archive_usage_summary()["sizeBytes"]
     with SnapshotArchive(current["archivePath"]) as archive:
         assert archive.read("Assets/texture.png") == large.read_bytes()
+    assert service.restore_checkpoint({"checkpointId": active["id"]})["ok"]
+    assert target.read_text() == "after"
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_unfinished_archive_is_reclaimable_when_capture_fails_or_gateway_restarts(tmp_path, monkeypatch, automatic):
+    gateway, root, target, _ = fixture_gateway(tmp_path)
+    service = gateway.checkpoint_recovery
+    monkeypatch.setattr(type(service), "schedule_archive_prune", lambda self: None)
+    (root / "Assets" / "texture.png").write_bytes(os.urandom(1_100_000))
+
+    def interrupted(*_):
+        raise OSError("after-state unavailable")
+
+    monkeypatch.setattr("backend.approval.recovery.capture_operation", interrupted)
+    gateway.approval_transactions._execute_write_request(TOOL, arguments(root), "fixture")
+    checkpoint, = service._read_checkpoint_entries(limit=None)
+    cid = checkpoint["id"]
+    assert checkpoint["status"] == "pending_operation" and target.read_text() == "after"
+    if automatic:
+        service = AgentGateway(gateway.external_config.path, gateway.audit_dir).checkpoint_recovery
+    assert service.restore_checkpoint({"checkpointId": cid})["errorCode"] == "checkpoint_ownership_unknown"
+    item, = service.checkpoint_archive_usage()["archives"]
+    assert not item["protected"] and not item["autoCleanupProtected"]
+    result = service.prune_checkpoint_archives(max_size_mb=1) if automatic else service.delete_checkpoint_archives([cid])
+    assert result["deletedCount"] == 1 and result["deleted"][0]["checkpointId"] == cid
+    assert not Path(checkpoint["archivePath"]).exists() and target.read_text() == "after"
 
 
 def test_cancel_mid_stream_has_no_published_tree(project):
@@ -102,7 +146,6 @@ def test_cancel_mid_stream_has_no_published_tree(project):
 
 
 def test_real_legacy_project_zips_rotate_oldest_first_and_keep_one_full_baseline(tmp_path, monkeypatch):
-    from tests.test_external_checkpoint_choice import TOOL, arguments, fixture_gateway
     gateway, root, target, _ = fixture_gateway(tmp_path)
     service = gateway.checkpoint_recovery
     monkeypatch.setattr(type(service), "schedule_archive_prune", lambda self: None)
@@ -135,8 +178,6 @@ def test_real_legacy_project_zips_rotate_oldest_first_and_keep_one_full_baseline
 
 
 def test_budget_excludes_each_project_full_snapshot_but_counts_extra_versions(tmp_path, monkeypatch):
-    from tests.test_external_checkpoint_choice import fixture_gateway
-
     gateway, first, _, _ = fixture_gateway(tmp_path)
     second = tmp_path / "Second"
     for name in ("Assets", "Packages", "ProjectSettings"):

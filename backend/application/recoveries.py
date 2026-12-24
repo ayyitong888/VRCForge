@@ -68,11 +68,16 @@ async def request_interrupted_recovery_restore(
     preview = preview_recovery({"recoveryId": recovery_id})
     if not preview.get("ok"):
         raise LookupError(preview.get("error") or "Interrupted apply recovery was not found.")
-    checkpoint = ensure_dict(ensure_dict(preview.get("checkpointPreview")).get("checkpoint"))
+    impact = ensure_dict(preview.get("checkpointPreview"))
+    if not impact.get("ok"):
+        raise ValueError(impact.get("error") or "Interrupted apply recovery has no restorable checkpoint.")
+    checkpoint = ensure_dict(impact.get("checkpoint"))
     checkpoint_id = str(checkpoint.get("id") or "")
     if not checkpoint_id:
         raise ValueError("Interrupted apply recovery has no restorable checkpoint.")
     arguments = {"checkpointId": checkpoint_id, "preview": False}
+    if checkpoint.get("restoreMode") == "history":
+        arguments["restoreMode"] = "history"
     if checkpoint.get("projectRoot"):
         arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
     payload = create_apply_request({

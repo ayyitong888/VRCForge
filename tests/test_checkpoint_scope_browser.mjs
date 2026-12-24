@@ -340,12 +340,15 @@ try {
   assert.match(await impact.innerText(), /Assets\/NewScene\.unity\s+Assets\/NewScene\.unity\.meta/);
   assert.match(await impact.innerText(), /Will replace \(1\)\s+Assets\/Rig\.prefab/);
   assert.match(await impact.innerText(), /Will recreate \(1\)\s+ProjectSettings\/Settings\.asset/);
+  assert.equal(await recoveryDetails.getByRole("button", { name: "Confirm Restore", exact: true }).count(), 1);
   await recoveryDetails.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.deepEqual(recoveryRequests, ["preview", "preview", "preview"]);
+  archive.restoreMode = "history";
   await recoveryArea.getByRole("button", { name: "Preview Restore", exact: true }).last().click();
   await impact.getByText("Will delete (2)", { exact: true }).waitFor();
   assert.deepEqual(recoveryRequests, ["preview", "preview", "preview", "preview"]);
-  await recoveryDetails.getByRole("button", { name: "Confirm Restore", exact: true }).click();
+  assert.match(await impact.innerText(), /A full restore replaces later edits.*deletes files/);
+  await recoveryDetails.getByRole("button", { name: "Full restore", exact: true }).click();
   await recoveryDetails.getByText("Write partially restored. Fields restored. Order unknown. Read the component list.", { exact: true }).waitFor();
   assert.deepEqual(recoveryRequests, ["preview", "preview", "preview", "preview", "restore"]);
   await Promise.all([

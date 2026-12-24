@@ -139,7 +139,7 @@ def _release(item, counts, blocked, audit):
     return {"path": str(path), "checkpointId": item["checkpointId"], "sizeBytes": size}
 
 
-def retained_ids(rows, records):
+def retained_ids(rows, records, active):
     """Keep one complete baseline per project, including pre-snapshot project ZIPs."""
     newest = {}
     for row in sorted(rows, key=lambda r: (r["modifiedAt"], r["checkpointId"]), reverse=True):
@@ -147,7 +147,8 @@ def retained_ids(rows, records):
         if path.parent in newest or row.get("unreadable"):
             continue
         record = records.get(cid, {})
-        if normalize_filesystem_path(record.get("archivePath") or "") != normalize_filesystem_path(str(path)):
+        if (cid not in active and _missing_after(record)
+                or normalize_filesystem_path(record.get("archivePath") or "") != normalize_filesystem_path(str(path))):
             continue
         if not row["snapshot"]:
             if (record.get("strategy") != "archive" or record.get("archiveFiles") is not None
@@ -181,9 +182,18 @@ def latest_records(service):
     return latest
 
 
-def pending_ids(records):
-    return {cid for cid, record in records.items()
-            if record.get("status") in {"pending_operation", "pending_shell"}}
+def _missing_after(record):
+    if record.get("status") in {"pending_operation", "pending_shell", "shell_after_unknown"}:
+        return True
+    if record.get("assetFootprint") and record.get("executionId"):
+        return not isinstance(record.get("createdAssetPostState"), dict)
+    field = "shellChanges" if record.get("shellOperation") else "fileChanges"
+    return record.get("restoreMode") == "operation" and not isinstance(record.get(field), dict)
+
+
+def recovery_ids(service, records):
+    referenced = service._recovery_checkpoint_archive_ids()
+    return service._active_checkpoint_ids | {cid for cid in referenced if not _missing_after(records.get(cid, {}))}
 
 
 def _inventory(rows):
@@ -197,7 +207,6 @@ def delete_archives(service, checkpoint_ids):
     rows = service._checkpoint_archive_files()
     counts, blocked = _inventory(rows)
     records = latest_records(service)
-    pending = pending_ids(records)
     referenced = service._recovery_checkpoint_archive_ids()
     dependents = service._original_archive_dependents(rows, records)
     remaining = {row["checkpointId"] for row in rows}
@@ -207,7 +216,8 @@ def delete_archives(service, checkpoint_ids):
         cid = row["checkpointId"]
         if cid not in requested or remaining.intersection(dependents.get(cid, ())):
             continue
-        if cid in pending or (row["snapshot"] and cid in referenced):
+        if cid in service._active_checkpoint_ids or (
+                row["snapshot"] and cid in referenced and not _missing_after(records.get(cid, {}))):
             continue
         try:
             deleted.append(_release(row, counts, blocked, audit))
@@ -242,12 +252,12 @@ def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None):
     reclaimed = sweep(root, rows, stopped) if limit > 0 else 0
     initial = remaining + reclaimed
     records = latest_records(service)
-    protected = (set(protected_checkpoint_ids or ()) | service._recovery_checkpoint_archive_ids() | pending_ids(records)
+    protected = (set(protected_checkpoint_ids or ()) | recovery_ids(service, records)
                  | service._original_archive_dependents(rows, records).keys())
     if limit <= 0:
         return {**service.checkpoint_archive_usage(config), "maxSizeMb": limit, "limitEnabled": False,
                 "deletedCount": 0, "deletedBytes": 0, "protectedCount": len(protected)}
-    baselines = retained_ids(rows, records)
+    baselines = retained_ids(rows, records, service._active_checkpoint_ids)
     protected.update(baselines)
     baseline_bytes = retained_bytes(rows, baselines)
     target = limit * MB + baseline_bytes
