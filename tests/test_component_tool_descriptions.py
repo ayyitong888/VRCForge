@@ -37,12 +37,12 @@ def test_lazy_component_tool_discovery_explains_safe_add_paths():
     ma_preview = definitions["vrcforge_preview_add_modular_avatar_component"]["description"]
     ma_write = definitions["vrcforge_add_modular_avatar_component"]["description"]
 
-    assert "UnityEngine.CanvasGroup" in add
+    assert "Verified scene-only changes use Unity Undo." in add
     assert "custom MonoBehaviour" in add
-    assert "full-project checkpoint" in add
-    assert "callbacks may affect assets" in add
+    assert "Component callbacks can affect assets and follow the project backup setting." in add
     assert "vrcforge_preview_add_modular_avatar_component" in add
-    assert "full-project checkpoint" in remove
+    assert "Verified scene-only changes use Unity Undo." in remove
+    assert "Removal callbacks can affect assets and follow the project backup setting." in remove
     assert "When NOT to use:" in remove and "Negative example:" in remove
     for description in (ma_preview, ma_write):
         assert "fully-qualified nadena.dev.modular_avatar.core type" in description
