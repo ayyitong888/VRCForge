@@ -137,8 +137,8 @@ def test_native_invalid_audit_can_correct_and_finish(tmp_path, multi):
     assert len(model.requests) == 3
     if multi:
         # This fixture proves corrected dispatch, not fabricated visual acceptance.
-        assert result["plan"]["nextStep"] == "needs_user_action"
+        assert result["plan"]["nextStep"] == "tool_failed"
         assert result["steps"][-1]["tool"] == audit_tool
-        assert result["steps"][-1]["outcome"]["verification"]["state"] == "needs_user_action"
+        assert result["steps"][-1]["outcome"]["verification"]["state"] == "failed"
     else:
         assert result["plan"]["nextStep"] == "done"
