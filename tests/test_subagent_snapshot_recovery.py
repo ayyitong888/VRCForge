@@ -41,6 +41,8 @@ def test_subagent_publishes_durable_running_state_before_work_finishes(tmp_path,
         assert [payload["status"] for name, payload in events if name == "subAgentTasks"] == ["queued", "running"]
         assert events[-1][1] == {
             "taskId": running["id"], "parentChatId": "manual-chat",
+            "parentSessionId": "", "parentTurnId": "", "parentClientTurnId": "",
+            "provider": "", "model": "", "providerRoute": {"provider": "", "model": "", "thinkingLevel": ""},
             "status": "running", "revision": running["revision"],
         }
         release.set()
