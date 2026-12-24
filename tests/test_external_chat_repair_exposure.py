@@ -81,7 +81,8 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
         descriptor = next(item for item in execution if item["name"] == name)
         assert descriptor["write"] is True
         assert descriptor["_meta"]["toolBlock"] == "checkpoint"
-        assert set(descriptor["inputSchema"]["required"]) == {"projectPath", "expectedDigest", "storeId"}
+        assert set(descriptor["inputSchema"]["required"]) == {"expectedDigest", "storeId"}
+        assert "projectPath" not in descriptor["inputSchema"]["required"]
         assert "executionTarget" not in descriptor["inputSchema"]["properties"]
         assert {"projectPath", "projectRoot", "expectedDigest", "storeId"} <= set(descriptor["inputSchema"]["properties"])
 
