@@ -41,8 +41,15 @@ static class EditorApplication {
     public static void Tick() => update?.Invoke();
 }
 
-sealed class Descriptor {
+sealed class VRCForgeToolDescriptor {
+    public string Name = "tool";
     public MethodInfo Handler = typeof(Probe).GetMethod("Handler");
+    public Func<bool> HasActiveWrite;
+}
+
+static class InvocationConsoleCapture {
+    public static long Begin() => 0;
+    public static JObject End(long cursor) => new JObject { ["available"] = true };
 }
 
 static class UnityAsyncJobRegistry {
@@ -66,14 +73,18 @@ class Probe {
     static readonly object SubmissionGate = new object();
     static readonly HashSet<string> Consumed = new HashSet<string>();
     static readonly List<string> Calls = new List<string>();
+    static readonly Dictionary<string, JObject> ActiveWriteOwners = new Dictionary<string, JObject>();
+    static JObject publishedWriteOwner;
     static bool stopping, executingWrite, writeContinuation, SimulateIsCompilingForTesting;
     static SynchronizationContext editorSynchronizationContext;
     static long editorUpdateTick;
     static string LastAuthorizationFailure;
     const string descriptorProjectPath = "/project";
-    static bool HasActiveWrite() => executingWrite || writeContinuation;
-    static Descriptor FindTool(string name) => new Descriptor();
-    static bool IsInvocationStillAuthorized(PendingInvocation pending, Descriptor descriptor) => true;
+    static JObject RefreshWriteOwner() => executingWrite || writeContinuation ? new JObject { ["source"] = "unity", ["tool"] = "first" } : null;
+    static JObject InvocationWriteOwner(PendingInvocation pending) => new JObject { ["source"] = "unity", ["tool"] = pending.ToolName };
+    static void AttachInvocationConsole(JObject response, long cursor) { }
+    static VRCForgeToolDescriptor FindTool(string name) => new VRCForgeToolDescriptor { Name = name };
+    static bool IsInvocationStillAuthorized(PendingInvocation pending, VRCForgeToolDescriptor descriptor) => true;
     static bool ConsumeApprovedExecutionId(string id) => Consumed.Add(id);
     static void RequestInvocationDrain() { }
     static JObject ReadMcpWriteOperation(JObject p) => UnityAsyncJobRegistry.ReadMcpWriteSnapshot(p.Value<string>("executionId"));
@@ -159,12 +170,13 @@ def test_native_async_writers_hold_slot_with_separate_read_poll_tools(tmp_path):
                              if "HasActiveWrite => active" in line)
     start_observation_probe = next(line.strip() for line in observation.splitlines()
                                    if "HasActiveWrite => RuntimeObservation.HasActiveWrite" in line)
-    active_queue_probe = method(core_source("Scheduling"), "private static bool HasActiveWrite(")
+    active_queue_probe = method(core_source("Scheduling"), "private static JObject RefreshWriteOwner(")
     compile_probe(tmp_path, r'''
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using Newtonsoft.Json.Linq;
 using VRCForge.Core.MCP;
 
@@ -186,12 +198,15 @@ static class RuntimeObservationStartTool {
 }
 class Probe {
     static bool executingWrite;
+    static JObject publishedWriteOwner;
+    static readonly Dictionary<string, JObject> ActiveWriteOwners = new Dictionary<string, JObject>();
     static VRCForgeToolDescriptor Descriptor(Type type) =>
         new VRCForgeToolDescriptor(type, null, new VRCForgeCommandAttribute(type.Name) { UsesContinuation = true }, null);
     static VRCForgeToolDescriptor[] tools = new [] {
         Descriptor(typeof(AssetDatabaseRefreshTool)), Descriptor(typeof(RuntimeObservationStartTool)),
     };
     ACTIVE_QUEUE_PROBE
+    static bool HasActiveWrite() => RefreshWriteOwner() != null;
     static void Check(bool ok, string label) {
         if (!ok) throw new InvalidOperationException(label);
         Console.WriteLine("PASS " + label);
