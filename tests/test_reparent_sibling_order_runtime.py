@@ -57,6 +57,7 @@ static class ComponentCrudCore {
  public static string NormalizePath(string p)=>(p??"").Trim('/');
  public static string GetHierarchyPath(Transform t)=>t.parent==null?t.name:GetHierarchyPath(t.parent)+"/"+t.name;
 }
+static class SceneWritePreflight {public static object CheckEditMode()=>null;}
 static class SceneObjectCopyCore {
  public static Scene Current;public static bool CorruptReadback,UnchangedDigest;public static string Initial;
  public static string Digest()=>string.Join("|",Current.roots.Select(t=>t.name+":"+string.Join(",",t.children.Select(c=>c.name))));
