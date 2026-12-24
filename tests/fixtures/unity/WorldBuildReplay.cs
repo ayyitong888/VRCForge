@@ -65,6 +65,12 @@ namespace VRC.SDKBase
     }
 }
 namespace UdonSharp { static class UdonSharpProgramAsset { public static bool AnyUdonSharpScriptHasError() => false; } }
+static class UpdateLayers
+{
+    public static bool LayersReady, MatrixReady;
+    public static bool AreLayersSetup() => LayersReady;
+    public static bool IsCollisionLayerMatrixSetup() => MatrixReady;
+}
 class VRCSdkControlPanel : UnityEngine.Object
 {
     public static VRCSdkControlPanel window;
@@ -146,8 +152,10 @@ class Probe
         var invalid = (JObject)args.DeepClone();
         invalid["scenePath"] = "Assets/Other.unity";
         Check(Call(invalid).Kind == VRCForgeToolResultKind.Failed && EditorApplication.update == null);
-        foreach (var mode in new[] { "cold", "cancel", "signedOut", "timeout", "validation" })
+        foreach (var mode in new[] { "cold", "cancel", "signedOut", "timeout", "layers", "matrix", "validation" })
         {
+            UpdateLayers.LayersReady = mode != "layers" && mode != "signedOut";
+            UpdateLayers.MatrixReady = mode != "matrix" && mode != "signedOut";
             VRCSdkControlPanel.window = null;
             VRC.Core.APIUser.IsLoggedIn = mode == "cold";
             var start = Call(args);
@@ -186,7 +194,11 @@ class Probe
                 panel.CheckedForIssues = true;
                 Tick();
             }
-            else Tick(29);
+            else
+            {
+                if (mode == "layers" || mode == "matrix") panel.Select(selected);
+                Tick(29);
+            }
             var result = (JObject)Call(request).Payload;
             Check(panel.BuilderSelections == (mode == "signedOut" ? 0 : 1));
             Check(EditorApplication.update == null && EditorPrefs.Value == null && !WorldBuildTestTool.HasActiveWrite);
@@ -194,8 +206,16 @@ class Probe
             if (mode == "validation") Check((string)result["error"] == panel.Error && !(bool)result["sdkInvoked"]);
             if (mode == "signedOut" || mode == "timeout")
                 Check(((string)result["error"]).Contains("signed out") == (mode == "signedOut"));
+            if ((string)result["status"] == "failed")
+            {
+                var message = (string)result["error"];
+                Check(message.Contains("VRChat Layers") == (mode == "layers"));
+                Check(message.Contains("Collision Matrix") == (mode == "matrix"));
+                if (mode == "layers" || mode == "matrix")
+                    Check(message.Contains("30 seconds") && message.Contains("no checked cache") && !(bool)result["sdkInvoked"]);
+            }
         }
-        Check(EditorApplication.Opens == 5);
+        Check(EditorApplication.Opens == 7);
         foreach (var mode in new[] { "success", "failed", "stop", "before" })
         {
             int? original = mode == "failed" ? 5 : null;

@@ -115,7 +115,14 @@ namespace VRCForge.Editor
                     if (!(bool)inspection["ready"] || now > deadline)
                     {
                         State["readiness"] = inspection;
-                        var reason = string.Join(" ", inspection["blockingReasons"].Values<string>());
+                        var reasons = (JArray)inspection["blockingReasons"];
+                        // The SDK skips scene validation until project layer setup is complete.
+                        if (initializing && panel != null && APIUser.IsLoggedIn)
+                        {
+                            if (!UpdateLayers.AreLayersSetup()) reasons.Add("VRChat Layers are not configured.");
+                            if (!UpdateLayers.IsCollisionLayerMatrixSetup()) reasons.Add("The VRChat Collision Matrix is not configured.");
+                        }
+                        var reason = string.Join(" ", reasons.Values<string>());
                         throw new InvalidOperationException((now >= deadline ? "SDK World Builder timed out after 30 seconds. " : "") + reason);
                     }
                     Builder = builder;
