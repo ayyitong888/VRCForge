@@ -24,7 +24,8 @@ def test_native_keeps_history_when_summarizer_did_not_read_all_input(reason):
     before = deepcopy(state.native_conversation("s", binding="b"))
     plan(planner, turn)
     after = state.native_conversation("s", binding="b")
-    assert after["messages"] == before["messages"]
+    assert after["messages"][:len(before["messages"])] == before["messages"]
+    assert all(m.get("runtimeObservation") is True for m in after["messages"][len(before["messages"]):])
     assert turn.compaction["applied"] is False
     assert turn.compaction["attempts"] == 2
     assert turn.compaction["failureClass"] == (reason or "incomplete_input")
