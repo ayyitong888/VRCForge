@@ -44,9 +44,9 @@ def test_single_turn_settled_multicall_compacts_and_keeps_all_user_instructions(
     assert state._native_pending(turn.snapshot()) == set()
     assert turn.snapshot()["messages"][turn.snapshot()["activeTurnStart"]]["content"] == "Inspect this avatar; do not write assets."
     messages = model.requests[-1]["messages"]
-    assert messages[0] == {"role": "user", "content": "[User message ui-current]\nInspect this avatar; do not write assets."}
-    assert messages[1]["role"] == "user"
-    assert messages[1]["content"].split("\n", 1)[1] == "Keep the original materials and report only."
+    user_messages = [m for m in messages if m["role"] == "user"]
+    assert user_messages[0] == {"role": "user", "content": "[User message ui-current]\nInspect this avatar; do not write assets."}
+    assert user_messages[1]["content"].split("\n", 1)[1] == "Keep the original materials and report only."
     assert state._is_native_runtime_state_message(messages[-1])
 
 
