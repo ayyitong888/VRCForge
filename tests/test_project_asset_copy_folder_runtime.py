@@ -23,7 +23,7 @@ def test_actual_folder_recovery_methods(tmp_path):
  cleanup=extract(core,"internal static bool DeleteOwnedStagingFolder")
  seam=r'''
 using System; using System.IO; using System.Linq; using System.Collections.Generic; using System.Security.Cryptography; using System.Globalization;
-class StagingFolderLease { internal string FolderPath; internal string FolderGuid; internal string FolderIdentity; }
+class StagingFolderLease { internal string FolderPath; internal string FolderGuid; internal string FolderIdentity; internal string FolderMetaDigest = string.Empty; }
 class StableAssetEvidence { internal string Bytes; }
 class ProjectAssetCopySnapshot { internal string DestinationPath; }
 class ProjectAssetCopyException : Exception { internal ProjectAssetCopyException(string s):base(s){} }
@@ -41,11 +41,12 @@ static class SceneObjectCopyCore {
  internal static bool SafeSiblingFileExists(string p,string s) { return File.Exists(p+s); }
  internal static void RejectProjectPathReparsePoints(string p) { if((File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0) throw new Exception("link"); }
  internal static void VerifyOwnedStagingFolder(StagingFolderLease l) { if(!Directory.Exists(l.FolderPath)||l.FolderIdentity!="identity"||l.FolderGuid!="guid") throw new Exception("identity drift"); }
+ internal static string ReadOwnedFolderMetaDigest(string absoluteFolder, string expectedGuid) { var path = absoluteFolder + ".meta"; RejectProjectPathReparsePoints(path); using (var sha = SHA256.Create()) return string.Concat(sha.ComputeHash(File.ReadAllBytes(path)).Select(b => b.ToString("x2", CultureInfo.InvariantCulture))); }
 '''
  runner=r'''
  static int failures;
  static void Check(bool ok,string name){Console.WriteLine((ok?"PASS ":"FAIL ")+name);if(!ok) failures++;}
- static CreatedFolder Create(string p) { Directory.CreateDirectory(p); File.WriteAllText(p+".meta","original metadata"); return new CreatedFolder { Lease=new StagingFolderLease{FolderPath=p,FolderGuid="guid",FolderIdentity="identity"},MetaDigest=ReadFolderMetaDigest(p)}; }
+ static CreatedFolder Create(string p) { Directory.CreateDirectory(p); File.WriteAllText(p+".meta","original metadata"); var digest = ReadFolderMetaDigest(p); return new CreatedFolder { Lease=new StagingFolderLease{FolderPath=p,FolderGuid="guid",FolderIdentity="identity",FolderMetaDigest=digest},MetaDigest=digest}; }
  static int Main(string[] args) {
   string root=args[0]; Directory.CreateDirectory(root);
   var outer=Create(Path.Combine(root,"partial")); var absent=new ProjectAssetCopySnapshot{DestinationPath=Path.Combine(outer.Lease.FolderPath,"copy.anim")};
