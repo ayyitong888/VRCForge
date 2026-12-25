@@ -25,6 +25,12 @@ if (-not $pyinstaller) {
     throw "PyInstaller is required to build backend/vrcforge_backend.exe."
 }
 
+# PyInstaller packs whatever is installed, so match requirements.txt first.
+& python -m pip install --disable-pip-version-check -r (Join-Path $repoRoot "requirements.txt")
+if ($LASTEXITCODE -ne 0) {
+    throw "Installing requirements.txt failed. The backend was not built."
+}
+
 New-Item -ItemType Directory -Force -Path $resolvedOutputDir | Out-Null
 $tempDist = Join-Path $repoRoot "build\pyinstaller_dist"
 Remove-Item -LiteralPath $tempDist -Recurse -Force -ErrorAction SilentlyContinue

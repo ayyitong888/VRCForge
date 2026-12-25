@@ -178,6 +178,15 @@ const {
     // Subsequent remount hits cache with 0 network calls.
     await loadChatResourceImage(scope, uri, new AbortController().signal);
     assert.equal(imageHits, 1, "cached image requires 0 extra HTTP POSTs");
+    // A row replaced while its image is loading must not join the read it just cancelled.
+    clearChatResourceImageCache();
+    const replacedRow = new AbortController();
+    const cancelled = loadChatResourceImage(scope, uri, replacedRow.signal).catch((error) => error.name);
+    await new Promise((r) => setTimeout(r, 5));
+    replacedRow.abort();
+    const newRow = loadChatResourceImage(scope, uri, new AbortController().signal);
+    assert.equal(await cancelled, "AbortError");
+    assert.equal(await newRow, `data:image/png;base64,${pngBase64}`);
   } finally {
     clearChatResourceImageCache();
     await new Promise((r) => server.close(r));

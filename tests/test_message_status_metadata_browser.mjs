@@ -71,7 +71,7 @@ try {
  const replyTime=replyActions.locator('time');
  assert.equal(await replyTime.getAttribute('datetime',{timeout:3000}),'2026-10-19T12:05:00.000Z',
    'a saved final reply supplies the time when the turn has no completedAt');
- assert.equal(await replyTime.innerText(),'5:05','reply time uses the local hour and minute without leading zero or AM/PM');
+ assert.equal(await replyTime.innerText(),'05:05','reply time uses the same local hour and minute format as the other messages');
  const timeRect=await replyTime.boundingBox();
  const lastButton=await replyActions.getByRole('button').last().boundingBox();
  assert.ok(timeRect.x >= lastButton.x + lastButton.width,'reply time sits after the action buttons');

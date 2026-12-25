@@ -149,8 +149,8 @@ try {
   await page.getByRole("button", { name: "Later" }).filter({ hasText: "Later" }).first().click();
   await page.locator("[data-question-capture-previews] button").click();
   await preview.getByRole("img", { name: "side" }).waitFor();
-  assert.deepEqual(reads.slice(start), [[side, "turn-second"], [front, "turn-first"], [side, "turn-second"]],
-    "two questions sharing an action fetch only their own frame, including after answering the first");
+  assert.deepEqual(reads.slice(start), [[side, "turn-second"]],
+    "two questions sharing an action show only their own frame, and a frame that was already loaded is not fetched again");
   console.log("visual checkpoint question UI: dismissal/reopen without answer, every choice closes the question, retry preserves answer, image preview passed");
 } finally {
   await browser?.close();

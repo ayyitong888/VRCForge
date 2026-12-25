@@ -440,8 +440,7 @@ internal sealed class MainForm : Form
             $"配置文件: {paths.AgentGatewayConfigPath.FullName}\r\n" +
             $"日志目录: {paths.LogsDir.FullName}\r\n\r\n" +
             "外部 agent 可以读取状态、日志、截图和生成方案；写入 Unity 前必须先创建 approval，并由用户确认后才能 apply。\r\n" +
-            "Approval 确认使用 Launcher 内部 token，不会复制给外部 agent。\r\n" +
-            "Roslyn Advanced Power Mode 仍需额外开启 VRCFORGE_ENABLE_ROSLYN，并通过 Unity 警告弹窗。";
+            "Approval 确认使用 Launcher 内部 token，不会复制给外部 agent。";
     }
 
     private string BuildCodexMcpConfig()

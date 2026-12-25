@@ -1,7 +1,7 @@
 # VRCForge User Manual / 使用手册
 
-VRCForge is a local desktop agent workspace for VRChat avatar editing.
-VRCForge 是一个面向 VRChat Avatar 编辑的本地桌面 Agent 工作区。
+VRCForge is a local desktop agent workspace for Unity projects, including VRChat Avatars and Worlds.
+VRCForge 是一个面向 Unity 工程的本地桌面 Agent 工作区，支持 VRChat Avatar 和 World。
 
 This manual explains the public workflow and feature status without project-specific paths or private configuration details.
 
@@ -60,7 +60,11 @@ In 1.12.1, **Settings → Storage → Automatic checkpoints** is on by default. 
 | Outfit setup wrapper and VPM package status/install | Outfit 安装封装与 VPM 包状态/安装 | 已可用 / Available |
 | Avatar performance scan | Avatar 性能扫描 | 已可用 / Available |
 | Unity compile-error reading | Unity 编译错误读取 | 已可用 / Available |
-| Roslyn Advanced Power Mode | Roslyn 高级模式 | 已可用 / Available |
+| Custom Editor scripts | 没有现成工具时，Agent 可编写编辑器脚本，编译后从菜单运行 | Beta |
+| Scene lighting and lightmap baking | 天空盒、环境光、雾、静态标记与光照贴图烘焙 | Beta |
+| World scene tools | 场景物体查找、出生点、座椅、碰撞层、指定视角截图与通行空间检查 | Beta |
+| UdonSharp authoring | UdonSharp 源码编辑、编译诊断、行为挂载与变量设置 | Beta |
+| World local testing | ClientSim 交互检查，单客户端与多客户端本地测试 | Beta |
 | Generic Unity CRUD tools | 通用 Unity CRUD 工具 | Beta, local tests pass |
 | Generic avatar authoring primitives | Expression parameters / menu controls / FX animator states | Beta, local tests pass; preview path covered by wardrobe workflow |
 | Modular Avatar component writer | MergeArmature / BoneProxy / MenuInstaller / MergeAnimator / Parameters | Beta, Unity live previews pass |

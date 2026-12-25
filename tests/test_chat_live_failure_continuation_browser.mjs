@@ -135,9 +135,8 @@ try {
     assert.equal(await toggle.getAttribute("aria-expanded"), "false");
     assert.equal(await group.locator("[data-agent-process-content]").count(), 0);
     const heading = await toggle.innerText();
-    assert.match(heading, /调用了 5 个工具/);
-    assert.match(heading, /检查编辑器运行状态/);
-    assert.match(heading, /失败/);
+    assert.match(heading, /1 次场景修改，执行了 1 条命令/, id + ": the closed row names the kinds of work it holds");
+    assert.match(heading, /1 次失败记录/);
     assert.doesNotMatch(heading, /read installed skill|progress replace|install unity core|Run command|vrcforge_/i);
     await toggle.click();
     const rows = group.locator('[class~="group/run"]');

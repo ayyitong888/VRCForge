@@ -130,7 +130,11 @@ export async function loadChatResourceImage(
       if (settled) return;
       settled = true;
       shared.subscribers -= 1;
-      if (shared.subscribers <= 0) shared.controller.abort();
+      if (shared.subscribers <= 0) {
+        // A replacement row can ask again before this cancelled read settles.
+        if (inFlightReads.get(key) === shared) inFlightReads.delete(key);
+        shared.controller.abort();
+      }
       reject(new DOMException("Aborted", "AbortError"));
     };
     signal.addEventListener("abort", onAbort, { once: true });

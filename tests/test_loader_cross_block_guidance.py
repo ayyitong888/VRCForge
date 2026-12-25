@@ -206,3 +206,15 @@ def test_overlapping_loads_report_only_their_own_selection(monkeypatch):
     assert sessions.internal_tool_selections(session) == {
         MESH: sorted([SHAPES, preview]), HIERARCHY: [ITEMS],
     }
+
+
+def test_editor_script_guidance_only_names_steps_every_unity_project_has():
+    from backend.context.instructions import build_runtime_scope_instruction
+    from backend.unity.core_inventory import required_tool_names
+
+    for orchestrator in (False, True):
+        assert "Editor script with a MenuItem" in build_runtime_scope_instruction(True, orchestrator=orchestrator)
+    assert "Editor script" not in build_runtime_scope_instruction(False)
+    for modules in (["core"], ["core", "avatar"], ["core", "world"]):
+        assert {"vrc_refresh_asset_database", "vrc_get_compile_errors", "vrc_inspect_editor_capabilities",
+                "vrc_execute_unity_editor_menu"} <= set(required_tool_names(modules))

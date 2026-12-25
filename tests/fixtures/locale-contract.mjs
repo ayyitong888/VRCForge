@@ -20,7 +20,11 @@ export function assertLocaleKeysAndPlaceholders(name, entries, english) {
     if (!key.endsWith("_one")) continue;
     const base = key.slice(0, -"_one".length);
     const other = `${base}_other`;
-    if (!english.has(other)) continue;
+    if (!english.has(other)) {
+      // English can add a singular next to its base text. Other languages may use the base text alone.
+      if (english.has(base) && !entries.has(key)) expected.delete(key);
+      continue;
+    }
     expected.delete(key);
     expected.delete(other);
     // i18next also accepts the base key for languages with a single form.

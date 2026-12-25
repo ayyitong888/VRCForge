@@ -644,6 +644,13 @@ def test_backend_packaging_collects_and_verifies_approval_services() -> None:
     assert "'backend.approval.transactions'" in required
 
 
+def test_backend_packaging_installs_listed_library_versions_first() -> None:
+    source = (REPO_ROOT / "packaging" / "build_backend.ps1").read_text(encoding="utf-8")
+
+    install = source.index('-m pip install --disable-pip-version-check -r (Join-Path $repoRoot "requirements.txt")')
+    assert install < source.index("& $pyinstaller.Source `")
+
+
 def test_backend_packaging_collects_skill_registry_service() -> None:
     source = (REPO_ROOT / "packaging" / "build_backend.ps1").read_text(encoding="utf-8")
 

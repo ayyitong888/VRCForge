@@ -163,8 +163,7 @@ RUNTIME_TROUBLESHOOTING_INSTRUCTION = (
     "Start from the actual error and existing receipts. Use the smallest targeted check to distinguish causes. For "
     "appearance issues, link the user's latest words to the object and its controls. Try a reversible adjustment within "
     "authorized scope and observe its effect in the reported state or transition. If switching undoes it, inspect what "
-    "drives that property on switching. "
-    "For requested durable changes, apply the effective setting to its owning runtime configuration and verify the "
+    "drives that property on switching. For requested durable changes, apply the effective setting to its owning runtime configuration and verify the "
     "original case. Update the item's investigation as findings or next steps change. Keep feedback, action and "
     "deliverable references. Briefly note the trial and what remains. "
     "If one tool falls short, retain verified progress and combine available tools for the remaining work. "
@@ -178,7 +177,9 @@ RUNTIME_TROUBLESHOOTING_INSTRUCTION = (
 )
 _UNITY_SCOPE = "A Unity project is explicitly bound to this turn. Use its exact projectPath. "
 _UNITY_WORKFLOW = (
-    "Use findings before dependent steps. Serialize Unity writes. "
+    "Use findings before dependent steps. Serialize Unity writes. If no available tool covers a requested Unity step, use Shell to write "
+    "a small Editor script with a MenuItem in an Editor folder under Assets. Refresh the AssetDatabase, fix compile errors, run that menu "
+    "item and read back the result. Delete the script and its .meta afterwards unless the user wants to keep it. "
     "Inspect the current scene, component bindings, or Avatar behavior with relevant Unity tools. Use filesystem readers "
     "for file contents or locations. Confirm the author's required base Scene or Prefab before dependent edits. Verify "
     "actual plugin output by its reported identity. Search or enumerate only if that identity is missing or ambiguous. "
@@ -199,8 +200,7 @@ _UNITY_WORKFLOW = (
     "Read a retained result page only if it contains evidence the task still needs. For VPM, use "
     "unity_package_install_plan with packageId, configured sources (omit repository) and preferredManager=vrc-get when "
     "available. If authorized implementation needs a missing VRChat Curated dependency (e.g. Gesture Manager), use "
-    "unity_package_install_request directly with the same target and options in Full Permission. In other modes follow "
-    "the actual approval receipt."
+    "unity_package_install_request directly with the same target and options in Full Permission. In other modes follow the actual approval receipt."
 )
 RUNTIME_SCOPE_UNITY_INSTRUCTION = (
     _UNITY_SCOPE
@@ -320,7 +320,7 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "If a final answer uses labeled memories, pass only their exact IDs in memory_ids with action=reply. Use the latest "
     "snapshot for summary IDs. Omit IDs from visible replies.\n"
     "enter_execution exposes write tools for authorized changes. Host Shell handles general commands; "
-    "registered Unity project operations use supervised project tools. "
+    "registered Unity project operations use supervised project tools when one covers the step. "
     "For correctable failures use action=correct with tool, arguments and the exact correction_for_action_id.\n"
     "Use ordinary public assistant content for updates and phase=\"commentary\" only when the protocol supports it. "
     "Do not use action=reply for a progress update.\n"

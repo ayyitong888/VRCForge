@@ -60,7 +60,8 @@ assert.match(card, /buildDurableTimelineRows\(\[item\.event\], undefined, \[\], 
 const timelineEventBranch = card.slice(card.indexOf('if (item.type === "timeline_event")'), card.indexOf("const isStreaming ="));
 assert.doesNotMatch(timelineEventBranch, /MessageActions|createdAt/, "an event row must not receive its own chat-message timestamp");
 const agentBranch = card.slice(card.indexOf("const isStreaming ="));
-assert.match(agentBranch, /createdAt=\{showReplyActions && !approvalWaitWithoutReply \? assistantReplyTimestamp\(item\)/,
+assert.match(agentBranch, /const showTurnFooter = showReplyActions && !approvalWaitWithoutReply && !subAgentWaitWithoutReply;/);
+assert.match(agentBranch, /createdAt=\{showTurnFooter \? assistantReplyTimestamp\(item\)/,
   "only the reply owner shows the terminal or recorded final message time");
 assert.doesNotMatch(projection, /`Tool:|`Command:|`Write:/);
 assert.match(projection, /export function copyableAgentDialogueText/);

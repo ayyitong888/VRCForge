@@ -110,27 +110,11 @@ and is disabled by default until enabled in desktop settings.
 
 VRCForge ships predefined Unity tools for normal avatar reads and writes. Dry-run previews show the MCP tool payload that will be sent to Unity, not generated executable code.
 
-Roslyn is preserved only as Advanced Power Mode. It is disabled by default and is not part of the normal app workflow. Snippets are compiled in-memory: the primary backend is Roslyn (only 4 DLLs: Microsoft.CodeAnalysis, Microsoft.CodeAnalysis.CSharp, System.Collections.Immutable, System.Reflection.Metadata), with a zero-install CodeDom fallback when those DLLs are absent. To install the Roslyn backend, define `VRCFORGE_ENABLE_ROSLYN` in Unity scripting define symbols and run:
+VRCForge does not compile or run C# snippets directly. When no built-in tool covers a Unity step, the agent can write an Editor script into the project, wait for Unity to compile it, and run it from the menu. Writing the file and running the menu item both follow the current permission mode and checkpoint settings.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File tools/install-roslyn-support.ps1 -ProjectPath "PATH_TO_UNITY_PROJECT"
-```
-
-Every Roslyn call must pass `confirmAdvancedPowerMode=true`. The desktop app records the first full-permission risk confirmation permanently and synchronizes it to Unity, so normal app calls do not repeat the modal. Direct calls that bypass the app retain a one-time Unity warning fallback; cancelling it prevents execution.
+VRCForge 不直接编译或执行 C# 片段。没有现成工具能完成的 Unity 操作，Agent 可以在工程里编写编辑器脚本，等 Unity 编译后从菜单运行。写入文件和运行菜单都遵循当前的权限模式和检查点设置。
 
 Use the read-only Unity tool `vrc_get_compile_errors` (gateway name `vrcforge_get_compile_errors`) to read the last Unity compile errors after a failed project compile. It combines `CompilationPipeline` capture with a Unity Console fallback so agent repair loops can see compiler diagnostics.
-
-Use the read-only Unity tool `vrc_check_roslyn_status` to verify the installed DLLs, `VRCFORGE_ENABLE_ROSLYN` flag, and runtime type loading before requesting execution. For CI or local Unity batch checks, run:
-
-```powershell
-Unity.exe -batchmode -quit -projectPath "PATH_TO_UNITY_PROJECT" -executeMethod VRCForge.Editor.RoslynStatusTool.BatchStatusSmoke -logFile roslyn-status-smoke.log
-```
-
-To prove the snippet pipeline can dynamically compile and execute inside Unity, run the fixed safe execution smoke. It compiles a hardcoded C# snippet through the same in-memory compilation path and expects `result=42` (the log includes which compiler backend was used):
-
-```powershell
-Unity.exe -batchmode -quit -projectPath "PATH_TO_UNITY_PROJECT" -executeMethod VRCForge.Editor.RoslynStatusTool.BatchExecutionSmoke -logFile roslyn-execution-smoke.log
-```
 
 ## Windows Setup / Windows 安装器
 
