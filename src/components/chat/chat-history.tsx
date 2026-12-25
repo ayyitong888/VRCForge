@@ -24,6 +24,7 @@ import type { TranscriptViewportHandle } from "./chat-transcript-viewport";
 import { ChatHistoryViewport } from "./chat-history-viewport";
 import { useChatTurnMarkers } from "./use-chat-turn-markers";
 import { isExternalRuntimeStream } from "../../lib/runtime-stream-owner";
+import { isHiddenHistoryItem } from "../../hooks/use-chat-history-pages";
 import { automaticTurnWaitStage, hasEndedTurn, isActiveRuntimeRunStatus, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
 import type { ReactNode } from "react";
 import { ChatApproval, type ApprovalDecisions } from "./chat-approval";
@@ -292,6 +293,7 @@ export function ChatHistory({
         deferPendingQuestionCards?: boolean;
       },
     ) => {
+      if (isHiddenHistoryItem(item)) return null;
       const questionAlreadyShown = item.type === "question_answer" && Boolean(item.question)
         && !questionOwnership.shouldRenderStandalonePrompt(item.questionId, shownStandaloneQuestionIds);
       if (item.type === "question_answer" && item.question && item.selectedOptionId !== "skip" && !questionAlreadyShown) {
@@ -355,7 +357,8 @@ export function ChatHistory({
           && run.clientTurnId !== turnId && run.startedAt && isActiveRuntimeRunStatus(run.status)))) return null;
       const itemRuntimeActive = item.type === "streaming" && !isExternalRuntimeStream(item) ? undefined
         : runtimeActive ?? (questionRuntime && questionContinuationDisplay(questionRuntime) === "active");
-      const automaticWait = item.type === "agent" ? automaticTurnWaitStage(item.response, subAgentTasks || [], runtimeRuns) : null;
+      const automaticWait = item.type === "agent" && (!round || item === round.last)
+        ? automaticTurnWaitStage(item.response, subAgentTasks || [], runtimeRuns) : null;
       const sharedProcess = options?.roundSharedProcess ?? (round ? buildRoundSharedProcess(round, false)
         .segments[round.members.indexOf(item as ChatProcessRound["members"][number])] : undefined);
       const historyPage = readOnlyHistory ? undefined : historyTimelinePageFor?.(item);
@@ -528,7 +531,7 @@ export function ChatHistory({
     <ChatForkBoundary parentId={forkedFromChatId} forkPointMessageId={forkPointMessageId} onOpenParent={onOpenChatById}
       parentTitle={lookupChatTitle?.(forkedFromChatId) || forkSourceTitle || forkedFromChatId} />
   ) : null;
-  const firstOwnItem = forkBoundary ? conversationItems.findIndex((item) => !item.forkInherited) : -1;
+  const firstOwnItem = forkBoundary ? conversationItems.findIndex((item) => !item.forkInherited && !isHiddenHistoryItem(item)) : -1;
   return !hasHistory ? (
     <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-5 md:p-8" data-empty-chat-content>
       <div className="w-full max-w-3xl">

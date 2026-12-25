@@ -103,3 +103,24 @@ def test_initial_handoff_card_provenance_is_typed_and_separate_from_chat_input()
     assert is_valid_chat_record({**branch, "items": [{**handoff_card, "handoffSource": "user"}]})
     assert not is_valid_chat_record({**branch, "items": [{**handoff_card, "handoffSource": "tool"}]})
     assert not is_valid_chat_record({**branch, "items": [{**handoff_card, "initialHandoff": "true"}]})
+
+
+def test_packed_chat_page_counts_only_visible_items_against_page_limit():
+    from chat_transcript_pages import PAGE_ITEMS, packed_chat_page
+
+    items = []
+    for i in range(15):
+        items.append({"id": f"msg-{i}", "type": "user", "text": f"Visible {i}"})
+        for j in range(3):
+            items.append({
+                "id": f"subagent-event-t{i}-{j}",
+                "type": "timeline_event",
+                "event": {"id": f"subagent-event-t{i}-{j}", "kind": "subagent", "payload": {"status": "completed"}},
+            })
+    chat = {"id": "c1", "sessionId": "s1", "items": items}
+    page, start = packed_chat_page(chat, len(items), projected=True)
+    visible = [item for item in page["items"] if item["type"] == "user"]
+    assert len(visible) == PAGE_ITEMS
+    assert visible[0]["id"] == "msg-3"
+    assert visible[-1]["id"] == "msg-14"
+    assert start > 0

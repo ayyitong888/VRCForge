@@ -123,6 +123,7 @@ const GENERAL_AGENT_TOOL_IDS = new Set([
   "vrcforge_progress_update",
   "vrcforge_progress_delete",
   "vrcforge_ask_user",
+  "vrcforge_call_user",
   "vrcforge_delegate_subagent",
   "vrcforge_classify_shell",
   "vrcforge_execute_shell",
@@ -137,6 +138,12 @@ export function timelineInvocationDisplayLabel(label: string): string {
   if (!label.startsWith("vrcforge_")) return label;
   const unityName = label.slice("vrcforge_".length);
   return unityName.startsWith("unity_") ? unityName : `unity_${unityName}`;
+}
+
+export function isQuestionControlTool(tool: string | undefined): boolean {
+  if (!tool) return false;
+  const label = timelineInvocationDisplayLabel(tool);
+  return label === "ask_user" || label === "call_user";
 }
 
 export function isToolDirectoryInvocation(tool: string): boolean {
@@ -167,6 +174,7 @@ const TOOL_OPERATION_KEYS: Record<string, string> = {
   agent_desktop_action: "agent.timeline.desktopAction",
   read_tool_result: "agent.timeline.readHistory",
   ask_user: "agent.timeline.askUser",
+  call_user: "agent.timeline.askUser",
   web_search: "agent.timeline.webSearch",
   web_fetch: "agent.timeline.webRead",
   read_text_file: "agent.timeline.readFile",

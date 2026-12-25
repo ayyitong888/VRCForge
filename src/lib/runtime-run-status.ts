@@ -59,6 +59,9 @@ export function automaticTurnWaitStage(
   const children = tasks.filter(task => (!task.parentSessionId || !session || task.parentSessionId === session)
     && matchesParentTurn(owner, task.parentClientTurnId, task.parentTurnId));
   if (!children.length) {
+    if (runs.some(run => session && run.sessionId === session
+      && (run.parentClientTurnId || run.parentTurnId)
+      && matchesParentTurn(owner, run.parentClientTurnId, run.parentTurnId))) return null;
     // Before the registry loads on reopen, the archived lifecycle already knows
     // whether delegation finished. Late older events must not bring the wait back.
     const latest = new Map<string, { revision: number; status: string }>();
@@ -76,7 +79,7 @@ export function automaticTurnWaitStage(
     return "waiting";
   }
   if (children.some(task => ["queued", "running", "cancelling", "waiting_for_approval", "waiting_for_continuation"].includes(task.status))) return "waiting";
-  if (children.every(task => task.parentContinuationStatus === "interrupted")) return null;
+  if (children.every(task => task.parentContinuationStatus === "interrupted" || task.parentContinuationStatus === "delivered")) return null;
   return "handoff";
 }
 

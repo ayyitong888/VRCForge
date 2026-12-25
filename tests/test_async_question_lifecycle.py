@@ -1012,3 +1012,38 @@ def test_deferring_one_review_finishes_independent_work_before_pausing(tmp_path,
         expected = {"partial_write": "exec-import", "independent_todo": "missing_acceptance_receipt",
                     "other_review": "visual_review_pending"}
         assert expected[remaining] in correction["content"]
+
+
+def test_async_question_answered_while_origin_parked_for_subagent_keeps_round_parent(tmp_path):
+    gateway, _ = _write_gateway(tmp_path, [
+        call("ask", "vrcforge_ask_user", {"question": "Keep the default outfit?", "blocking": False}),
+        call("delegate", "vrcforge_delegate_subagent", {"role": "project_index_review", "task": "Inspect files."}),
+        {"role": "assistant", "content": "Keeping default outfit for the ongoing round."},
+    ], [])
+    gateway.register_tool(
+        "vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.",
+        "plan/preview", gateway.continuations.create_runtime_question, effect="session",
+    )
+    gateway.register_tool(
+        "vrcforge_delegate_subagent", "When to use: inspect. When NOT to use: write.", "plan/preview",
+        lambda _params: {"ok": True, "status": "running", "taskId": "child-running"}, effect="session",
+    )
+    origin = _run(gateway, tmp_path, message="Ask about the outfit and delegate inspection.")
+    assert origin["plan"]["nextStep"] == "waiting_for_tool"
+    [question] = gateway.questions.list(session_id=origin["sessionId"])["questions"]
+
+    completed = threading.Event()
+    gateway.turns._runtime_turn_completed = lambda _result: completed.set()
+    answer = gateway.questions.answer(
+        question["questionId"], {"sessionId": origin["sessionId"], "answer": "Keep default"},
+    )
+    assert answer["runtimeContinuation"]["status"] == "queued"
+    assert completed.wait(5)
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
+
+    [follow_run] = gateway.runtime_runs.list_runs(
+        session_id=origin["sessionId"], client_turn_id=answer["runtimeContinuation"]["clientTurnId"],
+    )["runs"]
+    event = follow_run["continuationEvent"]
+    assert event["parentTurnId"] == origin["turnId"]
+    assert event["parentClientTurnId"] == origin["clientTurnId"]

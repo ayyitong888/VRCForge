@@ -12,6 +12,7 @@ import {
   isFinalAssistantPresentationEntry,
   isRuntimeAssistantEvent,
   isStepKindAnswer,
+  isQuestionControlTool,
   isSubAgentTimelineTool,
   isToolDirectoryInvocation,
   legacyCancelledPlanPlaceholder,
@@ -720,6 +721,11 @@ export function buildDurableTimelineRows(
         && inFlightStatus(storedInvocation.status.toLowerCase())
         ? { ...storedInvocation, status: "interrupted" }
         : storedInvocation;
+      const invocationStatus = invocation.status.toLowerCase();
+      if (isQuestionControlTool(invocation.label)
+        && (invocation.recoveredBy || !["failed", "error", "denied"].includes(invocationStatus))) {
+        continue;
+      }
       processInvocations.push(invocation);
       const detail = invocationResults.get(invocation.id);
       const unresolved = !invocation.recoveredBy && ["partial", "unknown", "rollback_failed", "blocked"].includes(invocation.status);

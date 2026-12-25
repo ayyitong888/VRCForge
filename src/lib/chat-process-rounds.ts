@@ -1,4 +1,5 @@
 import { approvalIdFromResponse } from "./runtime-parsing";
+import { isWaitingForSubAgent } from "./runtime-run-status";
 import type { ConversationItem } from "./chat-types";
 
 type Segment = Extract<ConversationItem, { type: "agent" | "streaming" }>;
@@ -34,6 +35,46 @@ const archivedMarkers: Record<string, string> = {
 
 function runOf(item: Segment) {
   return item.type === "agent" ? item.response : item;
+}
+
+function orderRoundMembers(
+  members: ReadonlySet<Segment>,
+  parents: ReadonlyMap<Segment, Segment>,
+  positions: ReadonlyMap<ConversationItem, number>,
+): Segment[] {
+  const children = new Map<Segment, Segment[]>();
+  const inDegree = new Map<Segment, number>();
+  for (const segment of members) {
+    inDegree.set(segment, 0);
+    children.set(segment, []);
+  }
+  for (const segment of members) {
+    const parent = parents.get(segment);
+    if (parent && members.has(parent) && parent !== segment) {
+      children.get(parent)!.push(segment);
+      inDegree.set(segment, (inDegree.get(segment) ?? 0) + 1);
+    }
+  }
+  const byPos = (a: Segment, b: Segment) => (positions.get(a) ?? 0) - (positions.get(b) ?? 0);
+  const ready = [...members].filter(segment => (inDegree.get(segment) ?? 0) === 0).sort(byPos);
+  const ordered: Segment[] = [];
+  while (ready.length) {
+    const current = ready.shift()!;
+    ordered.push(current);
+    for (const child of children.get(current) ?? []) {
+      const remaining = (inDegree.get(child) ?? 1) - 1;
+      inDegree.set(child, remaining);
+      if (remaining === 0) {
+        ready.push(child);
+        ready.sort(byPos);
+      }
+    }
+  }
+  if (ordered.length < members.size) {
+    const seen = new Set(ordered);
+    for (const segment of [...members].filter(s => !seen.has(s)).sort(byPos)) ordered.push(segment);
+  }
+  return ordered;
 }
 
 export function conversationItemStart(item: ConversationItem): number {
@@ -94,6 +135,13 @@ export function projectProcessRounds(items: ConversationItem[], sessionId = "", 
       const marker = archivedMarkers[run.continuationSource];
       const offset = marker ? run.clientTurnId.lastIndexOf(marker) : -1;
       if (offset > 0) parent = clients.get(key(item, run.clientTurnId.slice(0, offset)));
+      else if (run.continuationSource === "question_answered") {
+        const questionOffset = run.clientTurnId.lastIndexOf(":question:");
+        if (questionOffset > 0) {
+          const origin = clients.get(key(item, run.clientTurnId.slice(0, questionOffset)));
+          if (origin?.type === "agent" && isWaitingForSubAgent(origin.response.plan)) parent = origin;
+        }
+      }
     }
     if (parent && parent !== item) parents.set(item, parent);
   }
@@ -134,11 +182,11 @@ export function projectProcessRounds(items: ConversationItem[], sessionId = "", 
   const rounds = new Map<ConversationItem, ChatProcessRound>();
   const positions = new Map(orderedItems.map((item, i) => [item, i]));
   for (const [first, members] of membersByRoot) {
-    const ordered = [...members];
+    const ordered = orderRoundMembers(members, parents, positions);
     const last = ordered[ordered.length - 1];
     const round: ChatProcessRound = {
-      key: processRoundStableKey(first),
-      first,
+      key: processRoundStableKey(ordered[0] ?? first),
+      first: ordered[0] ?? first,
       last,
       members: ordered,
       failures: 0,

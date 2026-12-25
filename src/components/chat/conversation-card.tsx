@@ -26,7 +26,7 @@ import { isSelectedTextAttachment } from "../../lib/chat-types";
 import { elapsedSecondsSince, providerWaitingWindow, type AgentRuntimePhase } from "../../lib/chat-streaming";
 import { copyableAgentDialogueText, formatPayload, includesQuestionText, isStoppedRuntimeResponse } from "../../lib/conversation-utils";
 import { projectVisionFailureNotice } from "../../lib/vision-failure-notice";
-import { hasEndedTurn, isActiveRuntimeRunStatus, isInterruptedRuntimeTurn } from "../../lib/runtime-run-status";
+import { hasEndedTurn, isActiveRuntimeRunStatus, isInterruptedRuntimeTurn, isWaitingForSubAgent } from "../../lib/runtime-run-status";
 import type { PathToSkillOperationSummary } from "../../lib/path-to-skill-context";
 import { cn, formatCount } from "../../lib/utils";
 import { assistantReplyTimestamp, formatLocalMessageTime, formatMessageDateSeparator, parseMessageTimestamp } from "../../lib/message-time";
@@ -693,12 +693,18 @@ function ConversationCardView({
   const liveReply = showLiveText && isStreaming ? <div className="text-chat-body" data-chat-live-reply data-chat-quote-content><ChatMarkdown text={item.text} /></div> : null;
   const liveQuestionActions = showLiveText && isStreaming ? renderQuestionActions?.(item.text) : null;
 
+  const hasFinalAnswer = response
+    ? materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent)
+    : false;
   const approvalWaitWithoutReply = response
-    ? response.plan.completionGate?.reason === "approval_pending"
-      && !materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent)
+    ? response.plan.completionGate?.reason === "approval_pending" && !hasFinalAnswer
+    : false;
+  const subAgentWaitWithoutReply = response
+    ? isWaitingForSubAgent(response.plan) && !hasFinalAnswer && !publicFinalDialogue(response)
     : false;
   const showReplyActions = !sharedProcess || (sharedProcess.last && !sharedProcess.live && !sharedProcess.waitingForUser && !sharedProcess.waitingForApproval);
-  const model = response && showReplyActions && !approvalWaitWithoutReply && !isInterruptedRuntimeTurn(response)
+  const showTurnFooter = showReplyActions && !approvalWaitWithoutReply && !subAgentWaitWithoutReply;
+  const model = response && showTurnFooter && !isInterruptedRuntimeTurn(response)
     ? chatModelName(response.model) : "";
   const awaitingApproval = Boolean(response && !hidePendingApproval && response.shell?.status === "pending_approval");
   const completedAtMs = response
@@ -707,7 +713,7 @@ function ConversationCardView({
   const turnStates = response
     ? [response.status, response.turnStatus?.status, response.plan.nextStep].map(status => status?.trim().toLowerCase() || "")
     : [];
-  const forkableReply = response && onForkItem && showReplyActions && runtimeActive !== true
+  const forkableReply = response && onForkItem && showTurnFooter && runtimeActive !== true
     && !turnStates.some(status => UNFINISHED_TURN_STATES.has(status) || isActiveRuntimeRunStatus(status))
     && (Number.isFinite(completedAtMs) || hasEndedTurn(response))
     && publicFinalDialogue(response);
@@ -822,14 +828,14 @@ function ConversationCardView({
           ) : null}
           {!isStreaming && response && !compactAgentReply ? <MessageActions
             preferTooltipBelow
-            createdAt={showReplyActions && !approvalWaitWithoutReply ? assistantReplyTimestamp(item) : undefined}
+            createdAt={showTurnFooter ? assistantReplyTimestamp(item) : undefined}
             metadata={model ? <span data-agent-turn-provider className="min-w-0 max-w-[45%] truncate text-2xs">{model}</span> : null}
             memoryUsage={response.memoryUsage}
-            onCopy={showReplyActions && (copyableReply || response.timelineTruncated) && onCopyItem ? () =>
+            onCopy={showTurnFooter && (copyableReply || response.timelineTruncated) && onCopyItem ? () =>
               onCopyItem({ ...item, response }) : undefined}
             onFork={forkableReply && onForkItem ? () => onForkItem(item.id) : undefined}
-            onRetry={showReplyActions && canRetry && !isInterruptedRuntimeTurn(response) ? () => onRetryItem?.(item.id) : undefined}
-            onEdit={showReplyActions && canEdit ? () => onEditItem?.(item.id) : undefined}
+            onRetry={showReplyActions && (!subAgentWaitWithoutReply || !automaticWait) && canRetry && !isInterruptedRuntimeTurn(response) ? () => onRetryItem?.(item.id) : undefined}
+            onEdit={showTurnFooter && canEdit ? () => onEditItem?.(item.id) : undefined}
             onSaveAsSkill={saveOperationSummary ? () => onSaveOperationAsSkill?.(saveOperationSummary) : undefined}
             saveOperationTool={saveOperationTool}
             saveOperationClientTurnId={response.clientTurnId}

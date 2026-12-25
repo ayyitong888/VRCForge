@@ -27,14 +27,13 @@ from backend.sessions.queue import AgentRuntimeFollowupQueue
 from backend.sessions import admission as session_admission, runs as session_runs
 from backend.sessions.runs import AgentRuntimeRunLedger
 from agent_runtime_event_projection import project_runtime_turn_event
-from agent_task_loop import repair_legacy_subagent_batch_identities, approval_task_context, prepare_approval_task_continuation, prepare_shell_task_continuation, prepare_sub_agent_task_continuation
+from agent_task_loop import repair_legacy_subagent_batch_identities, prepare_approval_task_continuation, prepare_shell_task_continuation, prepare_sub_agent_task_continuation
 from backend.agent.cancellation import cancelled_runtime_plan
 from backend.agent.turns import TurnEngine
-from backend.agent.action_policy import deferred_review_plan
+from backend.agent.question_continuations import build_question_continuation_dispatch
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.agent.events import QuestionUpdates
 from backend.approval.audit import AuditService
-from backend.approval.checkpoints import is_unity_project_root
 
 
 if TYPE_CHECKING:
@@ -446,121 +445,28 @@ class RuntimeContinuations:
         new_turn: bool = False,
     ) -> Mapping[str, Any] | None:
         """Resume one foreground task through the existing planner continuation path."""
-        seed = dict(task_seed or {})
-        browser_open = ensure_dict(seed.pop("_browserOpenRequest", None))
-        browser_adult_confirmed = browser_open.pop("adultConfirmed", False) is True
-        browser_click_target = str(seed.pop("_browserClickTarget", "") or "")
-        browser_approved = seed.pop("_authenticatedBrowserApproved", False) is True
-        foreground_app = seed.pop("_foregroundAppQuestionAnswer", False) is True
-        feedback_pending = bool(seed.pop("_authenticatedQuestionFeedbackPending", False))
-        client_turn_id = self._question_continuation_client_turn_id(question_id, seed)
-        seed.pop("_questionFeedbackRevision", None)
-        task_context = approval_task_context(seed, tool="vrcforge_ask_user", arguments=ensure_dict(seed.get("requestedArguments")))
-        if task_context is None:
-            return None
-        task_context["continueAfterApproval"] = True
-        completion = {
-            "actionId": seed.get("requestedActionId") or "",
-            "kind": seed.get("requestedKind") or "skill",
-            "tool": seed.get("requestedTool") or "vrcforge_ask_user",
-            "status": "completed",
-            "outcome": {
-                "status": "completed",
-                "summary": "The user answered the pending Question.",
-                "questionId": question_id,
-            },
-        }
-        prepared = prepare_approval_task_continuation(
-            {"id": question_id, "taskContext": task_context, "agentName": seed.get("agentName")},
-            {"status": "applied", "taskCompletion": completion, "result": {"questionId": question_id}},
+        client_turn_id = self._question_continuation_client_turn_id(question_id, task_seed)
+        built = build_question_continuation_dispatch(
+            question_id,
+            task_seed,
+            continuation_prompt,
+            client_turn_id=client_turn_id,
+            new_turn=new_turn,
+            read_parked_origin=lambda sid, cid, tid: self._runtime_run_ledger.read_terminal_continuation(
+                session_id=sid, client_turn_id=cid, turn_id=tid, include_parked=True,
+            ),
         )
-        if prepared is None:
+        if built is None:
             return None
-        params = ensure_dict(prepared.get("params"))
-        params["clientTurnId"] = client_turn_id
-        params["planMode"] = task_context.get("planMode") is True
-        project_type = seed.get("_foregroundProjectType") or seed.get("_projectType")
-        project_root = str(params.get("projectRoot") or "")
-        if foreground_app and project_type not in ("unity", "general"):
-            # Older saved questions have a bound root but no project type.
-            project_type = "unity" if project_root and is_unity_project_root(Path(project_root)) else "general"
-        if project_type in ("unity", "general"):
-            params["_projectType"] = project_type
-            params["_projectContextActive"] = project_type == "unity" and bool(project_root)
-        if seed.get("followupLaneId"):
-            params["followupLaneId"] = str(seed["followupLaneId"])
-        params["message"] = str(seed.get("objective") or "") + "\n" + continuation_prompt
-        if feedback_pending and not new_turn:
-            params["_questionFeedbackPending"] = True
-        authenticated_attachments = seed.pop("_authenticatedUserAttachments", None)
-        if isinstance(authenticated_attachments, list) and authenticated_attachments:
-            params["attachments"] = authenticated_attachments
-        continuation = ensure_dict(prepared.get("taskContinuation"))
-        continuation["source"] = "question_answered"
-        authenticated_answer = str(seed.pop("_authenticatedUserAnswer", "") or "")
-        continuation["questionId"] = question_id
-        if authenticated_answer:
-            continuation["authenticatedQuestionAnswer"] = {
-                "questionId": question_id,
-                "answer": authenticated_answer,
-                "sessionId": str(seed.get("sessionId") or ""),
-                "turnId": str(seed.get("turnId") or ""),
-                "clientTurnId": str(seed.get("clientTurnId") or ""),
-                "projectRoot": str(seed.get("projectRoot") or ""),
-            }
-        if isinstance(authenticated_attachments, list) and authenticated_attachments:
-            continuation["authenticatedQuestionAttachments"] = authenticated_attachments
-        continuation["plannerObservation"] = {
-            "tool": "vrcforge_ask_user", "kind": "skill", "status": "completed",
-            "result": {"questionId": question_id, "answer": continuation_prompt},
-        }
-        if browser_open:
-            continuation["plannerObservation"]["result"]["answer"] = (
-                f"The user authorized only this browser open request: {json.dumps(browser_open, ensure_ascii=False)}. Repeat it once."
-                if browser_approved else "The user did not allow opening the page. Continue without opening it."
-            )
-        elif browser_click_target:
-            continuation["plannerObservation"]["result"]["answer"] = (
-                f"The user authorized only browser click target {browser_click_target}. Repeat that exact click once."
-                if browser_approved else "The user did not authorize the click. Continue without it."
-            )
-        if seed.get("_toolLoopPause") is True:
-            # Tool-loop decisions have no pending native call to resume.
-            # Keep task obligations, but append to the current conversation.
-            context = dict(ensure_dict(continuation.get("context")))
-            context.pop("_nativeConversation", None)
-            context.pop("_nativeAdmittedToolNames", None)
-            continuation["context"] = context
-        if new_turn:
-            params["message"] = authenticated_answer or "Please see my attached answer to the previous question."
-            if authenticated_answer:
-                params["_humanUserMessageSource"] = {
-                    "source": "app_user_message", "message": authenticated_answer,
-                    "sessionId": params["session_id"], "clientTurnId": client_turn_id,
-                    "projectRoot": params["projectRoot"],
-                }
-            # Carry the reply and its question context, without restoring an old
-            # task's tool proposals, approvals, or snapshot over newer history.
-            continuation = {key: continuation[key] for key in ("source", "questionId", "plannerObservation")}
-            continuation["previousObjective"] = str(seed.get("objective") or "")
-            if seed.get("_questionBlocking") and seed.get("_questionResolution") == "later":
-                continuation["terminalPlan"] = deferred_review_plan(question_id)
+        params = built["params"]
+        continuation = built["continuation"]
         self.signal_background_activity("question_task_continuation")
-        agent_name = str(prepared.get("agentName") or "desktop-agent")
         try:
-            with self.turns.runtime_planner.turn_scope.bind_runtime_model(params) as metadata:
-                with self._desktop.runtime_turn_context(
-                    params, browser_parent_turn_id=str(seed.get("clientTurnId") or ""),
-                    browser_open_decision=(browser_open["url"], browser_open.get("browser", ""), browser_approved) if browser_open else None,
-                    browser_adult_confirmed=browser_adult_confirmed,
-                    browser_click_target=browser_click_target, browser_click_approved=browser_approved,
-                    browser_available=foreground_app,
-                    desktop_foreground=foreground_app and not (browser_open or browser_click_target),
-                    desktop_user_instruction=authenticated_answer if foreground_app else "",
-                ):
+            with self.turns.runtime_planner.turn_scope.bind_runtime_model(params):
+                with self._desktop.runtime_turn_context(params, **built["desktopContext"]):
                     return self.turns.execute(
                         params,
-                        agent_name=agent_name,
+                        agent_name=built["agentName"],
                         task_continuation=continuation,
                         continuation_shutdown_guard=True,
                     )

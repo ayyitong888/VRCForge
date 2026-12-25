@@ -832,7 +832,7 @@ fn sanitize_context_usage(value: &serde_json::Value) -> Option<serde_json::Value
 
 fn runtime_continuation_source(source: &str) -> bool {
     matches!(source, "approval_finished" | "approval_revision_requested" | "shell_process_finished"
-        | "sub_agent_finished" | "question_answered" | "foreground_completed" | "foreground_interrupted")
+        | "sub_agent_waiting" | "sub_agent_finished" | "question_answered" | "foreground_completed" | "foreground_interrupted")
 }
 
 fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json::Value> {
@@ -900,9 +900,17 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
     if let Some(status) = bounded_safe_identifier(payload.get("status")) {
         result["status"] = status.into();
     }
-    let started_at = bounded_event_text(payload.get("startedAt"), 80);
-    if !started_at.is_empty() {
-        result["startedAt"] = serde_json::Value::String(started_at);
+    for key in ["startedAt", "completedAt"] {
+        let timestamp = bounded_event_text(payload.get(key), 80);
+        if !timestamp.is_empty() {
+            result[key] = serde_json::Value::String(timestamp);
+        }
+    }
+    for key in ["model", "provider", "providerLabel"] {
+        let value = bounded_event_text(payload.get(key), 160);
+        if !value.is_empty() {
+            result[key] = serde_json::Value::String(value);
+        }
     }
     if let Some(reason) = bounded_safe_identifier(plan.and_then(|item| item.get("reason"))) {
         result["plan"]["reason"] = serde_json::Value::String(reason);
@@ -932,7 +940,7 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
     }
     if let Some(gate) = plan.and_then(|item| item.get("completionGate")) {
         let mut projected_gate = serde_json::Map::new();
-        for key in ["status", "reason"] {
+        for key in ["status", "reason", "questionId"] {
             if let Some(identifier) = bounded_safe_identifier(gate.get(key)) {
                 projected_gate.insert(key.to_string(), serde_json::Value::String(identifier));
             }
@@ -979,6 +987,21 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
                 "afterTokens": after,
                 "contextLimit": limit,
             });
+        }
+    }
+    if let Some(memory_usage) = payload.get("memoryUsage").and_then(|item| item.as_array()) {
+        let references: Vec<serde_json::Value> = memory_usage
+            .iter()
+            .take(32)
+            .filter_map(|item| {
+                let object = item.as_object()?;
+                let id = bounded_event_text(object.get("id"), 180);
+                let text = bounded_event_text(object.get("text"), 500);
+                (!id.is_empty() && !text.is_empty()).then(|| serde_json::json!({ "id": id, "text": text }))
+            })
+            .collect();
+        if !references.is_empty() {
+            result["memoryUsage"] = serde_json::Value::Array(references);
         }
     }
     if let Some(consumed) = payload.get("consumedSteerInputIds").and_then(|item| item.as_array()) {
@@ -1106,6 +1129,42 @@ mod turn_status_tests {
         assert_eq!(result["plan"]["publicMessages"][0], partial);
         assert_eq!(result["plan"]["outputTruncation"], json!({"reason": "output_limit_exhausted", "extensions": 3}));
         assert_eq!(result["plan"]["unresolvedArgumentValidation"], json!({"actionId": "action-rejected"}));
+    }
+
+    #[test]
+    fn forwards_sub_agent_waiting_model_completed_at_question_gate_and_memory_usage() {
+        let waiting = sanitize_runtime_turn_event(&json!({
+            "schema": "vrcforge.runtime_turn_event.v1",
+            "continuationSource": "sub_agent_waiting",
+            "sessionId": "session", "turnId": "turn-wait", "clientTurnId": "client-wait",
+            "status": "parked",
+            "model": "gpt-6.3-astra", "provider": "openai", "providerLabel": "OpenAI",
+            "startedAt": "2026-12-23T15:52:56Z",
+            "plan": {"nextStep": "waiting_for_tool", "reason": "sub_agent_pending",
+                     "completionGate": {"status": "running", "reason": "sub_agent_pending"}},
+        })).unwrap();
+        assert_eq!(waiting["continuationSource"], "sub_agent_waiting");
+        assert_eq!(waiting["model"], "gpt-6.3-astra");
+        assert_eq!(waiting["provider"], "openai");
+        assert_eq!(waiting["providerLabel"], "OpenAI");
+
+        let finished = sanitize_runtime_turn_event(&json!({
+            "schema": "vrcforge.runtime_turn_event.v1",
+            "continuationSource": "question_answered",
+            "sessionId": "session", "turnId": "turn-done", "clientTurnId": "client-done",
+            "model": "gpt-6.3-astra",
+            "startedAt": "2026-12-23T17:47:11Z",
+            "completedAt": "2026-12-23T17:47:34Z",
+            "memoryUsage": [{"id": "mem-1", "text": "Keep new material", "private": "strip"}],
+            "plan": {"nextStep": "needs_user_action", "reply": "Review?",
+                     "completionGate": {"status": "needs_user_action", "reason": "question_pending",
+                                        "questionId": "question_20261223_174655_910371_55ff8f", "private": "omit"}},
+        })).unwrap();
+        assert_eq!(finished["model"], "gpt-6.3-astra");
+        assert_eq!(finished["completedAt"], "2026-12-23T17:47:34Z");
+        assert_eq!(finished["plan"]["completionGate"]["questionId"], "question_20261223_174655_910371_55ff8f");
+        assert!(finished["plan"]["completionGate"].get("private").is_none());
+        assert_eq!(finished["memoryUsage"], json!([{"id": "mem-1", "text": "Keep new material"}]));
     }
 }
 

@@ -38,17 +38,23 @@ export function completeChatItemOrder(
   const retained = new Set(dedupedAfter.map(item => item.id));
   const hiddenBefore = new Map<string, string[]>();
   let hidden: string[] = [];
+  let leadingHidden: string[] | undefined;
+  let seenFirstRetained = false;
   for (const id of dedupedAck) {
     if (!owned.has(id) && !retained.has(id)) hidden.push(id);
     else if (retained.has(id)) {
-      if (hidden.length) hiddenBefore.set(id, hidden);
+      if (hidden.length) {
+        if (!seenFirstRetained) leadingHidden = hidden;
+        else hiddenBefore.set(id, hidden);
+      }
+      seenFirstRetained = true;
       hidden = [];
     }
   }
   const existing = new Set(dedupedAck);
   let lastExisting = dedupedAfter.length - 1;
   while (lastExisting >= 0 && !existing.has(dedupedAfter[lastExisting].id)) lastExisting--;
-  const order: string[] = [];
+  const order: string[] = leadingHidden ? [...leadingHidden] : [];
   for (const [index, item] of dedupedAfter.entries()) {
     if (index === lastExisting + 1) order.push(...hidden);
     order.push(...(hiddenBefore.get(item.id) ?? []), item.id);

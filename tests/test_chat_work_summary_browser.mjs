@@ -52,12 +52,16 @@ const edits={...item,id:'mixed-edits',response:{...item.response,steps:[],timeli
   fileTargetId:[undefined,1,2,2,3][i],targetLabel:'same-name'}))}};
 const commands={...item,id:'just-commands',response:{...item.response,steps:[],timeline:edits.response.timeline.filter(e=>e.payload.tool==='vrcforge_execute_shell')}};
 const moreActivities={...item,id:'more-activities',response:{...item.response,steps:[],timeline:[
-  ['web_search','web_fetch'],['read_local_image','read_local_image'],['capture_scene_view'],['get_property'],
-  ['list_directory'],['progress_update'],['ask_user'],['read_tool_result'],['list_internal_tool_blocks'],
-].flatMap((tools,i)=>[
-  ...tools.map((tool,j)=>e('task-'+i+'-'+j,3*i+j,'tool_result',{tool:'vrcforge_'+tool,actionId:'a-'+i+'-'+j,status:'ok'})),
-  e('comment-'+i,3*i+2,'assistant',{phase:'commentary',summary:'Step '+i}),
-])}};
+  ...[
+    ['web_search','web_fetch'],['read_local_image','read_local_image'],['capture_scene_view'],['get_property'],
+    ['list_directory'],['progress_update'],['ask_user'],['read_tool_result'],['list_internal_tool_blocks'],
+  ].flatMap((tools,i)=>[
+    ...tools.map((tool,j)=>e('task-'+i+'-'+j,3*i+j,'tool_result',{tool:'vrcforge_'+tool,actionId:'a-'+i+'-'+j,status:'ok'})),
+    e('comment-'+i,3*i+2,'assistant',{phase:'commentary',summary:'Step '+i}),
+  ]),
+  e('task-ask-fail',40,'tool_result',{tool:'vrcforge_ask_user',actionId:'a-ask-fail',status:'failed'}),
+  e('comment-ask-fail',41,'assistant',{phase:'commentary',summary:'Step fail'}),
+]}};
 const durationItem=(id,seconds)=>({id,type:'agent',response:{clientTurnId:id+'-turn',plan:{nextStep:'done',reply:'duration fixture'},timeline:durationTimeline(seconds)}});
 const pending={id:'pending',type:'streaming',clientTurnId:'pending-turn',text:'',timeline:[e('p',0,'tool_call',{actionId:'p',tool:'vrcforge_write_file',status:'prepared'})]};
 const recovered={id:'recovered',type:'streaming',clientTurnId:'recovered-turn',text:'',timeline:[e('r1',0,'tool_call',{actionId:'r1',tool:'unity_bind_execution_target',status:'started'}),e('r1r',1,'tool_result',{actionId:'r1',tool:'unity_bind_execution_target',status:'ok'}),e('r2',2,'tool_call',{actionId:'r2',tool:'unity_get_gameobject',status:'started'}),e('r2r',190,'tool_result',{actionId:'r2',tool:'unity_get_gameobject',status:'ok'})]};
@@ -378,7 +382,7 @@ try {
   await expandSettledTools(activities);
   const headers = activities.locator('[data-agent-tool-call-group] button');
   assert.deepEqual(await headers.evaluateAll(rows=>rows.map(row=>row.querySelector('svg').dataset.activityIcon)),
-    ['web','image','capture','inspect','list','progress','question','history','tools']);
+    ['web','image','capture','inspect','list','progress','history','tools','question']);
   await headers.first().click();
   assert.equal(await activities.locator('svg.lucide-globe').count(),3,'web summary, search and fetch all use the globe');
   const commands = page.locator('#commands');

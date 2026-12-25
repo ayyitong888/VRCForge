@@ -195,7 +195,10 @@ def run_turn_body(
     is_child = child_read_only or agent_name == "sub-agent-worker"
     continuation_context = ensure_dict(continuation.get("context"))
     continuation_source = str(continuation.get("source") or "").strip()
-    identity = continuation_identity(continuation_source, continuation_context)
+    identity = continuation_identity(
+        continuation_source,
+        continuation_context or ensure_dict(continuation.get("roundParent")),
+    )
     continuation_completion = ensure_dict(continuation.get("completion"))
     mode = params["agentMode"]
     plan_mode = not is_child and mode == "plan"

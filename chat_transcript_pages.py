@@ -86,6 +86,16 @@ def read_chat_page(chat: dict[str, Any], path: Path, end: int) -> tuple[dict[str
     return hydrate_chat(page, path), start
 
 
+def _is_hidden_history_item(item: dict[str, Any]) -> bool:
+    item_type = item.get("type")
+    if item_type == "subagent":
+        return True
+    if item_type == "timeline_event":
+        event = item.get("event")
+        return isinstance(event, dict) and event.get("kind") == "subagent"
+    return item_type == "compact" and bool(item.get("timelineEventId"))
+
+
 def packed_chat_page(
     chat: dict[str, Any], boundary: int, *, forward: bool = False, projected: bool = False,
 ) -> tuple[dict[str, Any], int]:
@@ -93,6 +103,8 @@ def packed_chat_page(
     cursor = boundary
     remaining_bytes = PAGE_BYTES
     tail = []
+    visible_count = 0
+    max_total_items = PAGE_ITEMS * 8
     step = 1 if forward else -1
     limit = len(items) if forward else 0
     while cursor != limit:
@@ -104,7 +116,8 @@ def packed_chat_page(
                 and not (item.get("queueEnvelope") or {}).get("queueId")):
             cursor += step
             continue
-        if len(tail) >= PAGE_ITEMS:
+        hidden = _is_hidden_history_item(item)
+        if len(tail) >= max_total_items or (not hidden and visible_count >= PAGE_ITEMS):
             break
         size = _item_bytes(item, projected=projected)
         # A single large item stays whole; the existing IPC transport pages it.
@@ -113,6 +126,8 @@ def packed_chat_page(
         cursor += step
         remaining_bytes -= size
         tail.append(item)
+        if not hidden:
+            visible_count += 1
 
     if not forward:
         tail.reverse()

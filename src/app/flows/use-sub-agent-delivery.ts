@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { acknowledgeSubAgentHandoff, fetchSubAgent, type SubAgentTask } from "../../lib/api";
 import { subAgentLifecycleItems } from "../../lib/chat-timeline-presentation";
+import { conversationItemStart } from "../../lib/chat-process-rounds";
 import { chatStorageValuesEqual } from "../../lib/chat-storage-reconcile";
 import type { ConversationItem } from "../../lib/chat-types";
 import { isMergedAdopted, subAgentAdoptedHistoryItem } from "../../lib/subagent-merge";
@@ -9,6 +10,51 @@ import type { useChatSessions } from "../../hooks/use-chat-sessions";
 
 type ParentHistory = Pick<ReturnType<typeof useChatSessions>,
   "getChatById" | "loadChatOwner" | "readReleasedChatItems" | "updateChat" | "touchChat" | "persistChatsNow">;
+
+function insertIndexForSubAgentItem(items: readonly ConversationItem[], entry: ConversationItem): number {
+  if (entry.type === "timeline_event" && entry.event.kind === "subagent") {
+    const { clientTurnId, turnId } = entry.event;
+    if (clientTurnId || turnId) {
+      let parentIdx = -1;
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const candidate = items[i];
+        if (candidate.type === "agent") {
+          const cid = candidate.response.clientTurnId;
+          const tid = candidate.response.turnId || candidate.response.turn_id;
+          if ((clientTurnId && cid === clientTurnId) || (turnId && tid === turnId)) {
+            parentIdx = i;
+            break;
+          }
+        } else if (candidate.type === "streaming") {
+          if ((clientTurnId && candidate.clientTurnId === clientTurnId) || (turnId && candidate.turnId === turnId)) {
+            parentIdx = i;
+            break;
+          }
+        }
+      }
+      if (parentIdx >= 0) {
+        let idx = parentIdx + 1;
+        while (idx < items.length) {
+          const next = items[idx];
+          if (next.type === "timeline_event" && next.event.kind === "subagent"
+            && ((clientTurnId && next.event.clientTurnId === clientTurnId) || (turnId && next.event.turnId === turnId))) {
+            idx += 1;
+            continue;
+          }
+          break;
+        }
+        return idx;
+      }
+    }
+  }
+  const entryTime = conversationItemStart(entry);
+  if (!Number.isFinite(entryTime)) return items.length;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const existingTime = conversationItemStart(items[i]);
+    if (Number.isFinite(existingTime) && existingTime <= entryTime) return i + 1;
+  }
+  return 0;
+}
 
 export function useSubAgentDelivery(endpoint: string, isCurrentEndpoint: (endpoint: string) => boolean, {
   getChatById, loadChatOwner, readReleasedChatItems, updateChat, touchChat, persistChatsNow,
@@ -83,14 +129,15 @@ export function useSubAgentDelivery(endpoint: string, isCurrentEndpoint: (endpoi
             return handoffChanged && item.id === handoffId ? [] : [item];
           });
           if (replacements.size) {
-            items.push(...replacements.values());
-            items.sort((left, right) => {
-              const leftCreatedAt = "createdAt" in left ? left.createdAt : left.type === "subagent" ? left.task.mergedAt || left.task.updatedAt : "";
-              const rightCreatedAt = "createdAt" in right ? right.createdAt : right.type === "subagent" ? right.task.mergedAt || right.task.updatedAt : "";
-              const leftTime = Date.parse(leftCreatedAt || "");
-              const rightTime = Date.parse(rightCreatedAt || "");
+            const added = [...replacements.values()].sort((left, right) => {
+              const leftTime = conversationItemStart(left);
+              const rightTime = conversationItemStart(right);
               return Number.isFinite(leftTime) && Number.isFinite(rightTime) ? leftTime - rightTime : 0;
             });
+            for (const entry of added) {
+              const targetIdx = insertIndexForSubAgentItem(items, entry);
+              items.splice(targetIdx, 0, entry);
+            }
           }
           const next = { ...chat, items };
           return structureChanged || handoffChanged ? touchChat(next, task.updatedAt || chat.updatedAt) : next;

@@ -22,16 +22,44 @@ type PendingPageCommit = { scope: PageScope; local: boolean; token: object; reso
 
 type VisibleItems = () => Set<string>;
 
+export function isHiddenHistoryItem(item: ConversationItem): boolean {
+  return item.type === "subagent"
+    || (item.type === "timeline_event" && item.event.kind === "subagent")
+    || (item.type === "compact" && Boolean(item.timelineEventId));
+}
+
+function visibleItemCount(items: readonly ConversationItem[]): number {
+  let count = 0;
+  for (const item of items) {
+    if (!isHiddenHistoryItem(item)) count += 1;
+  }
+  return count;
+}
+
+function sliceTrailingVisible(items: ConversationItem[], limit: number): ConversationItem[] {
+  let visible = 0;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (!isHiddenHistoryItem(items[i])) {
+      visible += 1;
+      if (visible > limit) return items.slice(i + 1);
+    }
+  }
+  return items;
+}
+
 function trimWindowPages(pages: Page[], newer: boolean, visibleItems?: VisibleItems) {
   // Keep cursors intact even when the byte budget splits a page after one item.
-  let count = pages.reduce((sum, page) => sum + page.chat.items.length, 0);
+  let count = pages.reduce((sum, page) => sum + visibleItemCount(page.chat.items), 0);
   if (count <= MAX_WINDOW_ITEMS) return pages;
   const visible = visibleItems?.();
   while (pages.length > 1 && count > MAX_WINDOW_ITEMS) {
-    const far = newer ? pages.shift()! : pages.pop()!;
-    // The reader may have crossed the window while this request was in flight.
-    if (far.chat.items.some(item => visible?.has(item.id))) return null;
-    count -= far.chat.items.length;
+    const far = newer ? pages[0] : pages[pages.length - 1];
+    // Preserve any visible row without deadlocking paging when legacy out-of-order
+    // timestamps or tall items span the window.
+    if (far.chat.items.some(item => visible?.has(item.id))) break;
+    if (newer) pages.shift();
+    else pages.pop();
+    count -= visibleItemCount(far.chat.items);
   }
   return pages;
 }
@@ -290,14 +318,14 @@ export function useChatHistoryPages(
       // Restrict edits and additions to this span of the authoritative ID order.
       // A stale catalog order may precede a freshly fetched page.
       if (start >= 0 && end > start) {
-        items = partialOwnerOrder.slice(Math.max(start, end - MAX_WINDOW_ITEMS), end)
-          .flatMap(id => byId.get(id) ?? []);
+        const span = partialOwnerOrder.slice(start, end).flatMap(id => byId.get(id) ?? []);
+        items = sliceTrailingVisible(span, MAX_WINDOW_ITEMS);
       } else {
         const order = new Set(partialOwnerOrder);
         items = loaded.filter(item => order.has(item.id)).map(item => byId.get(item.id)!);
         if (!lastPage.after) {
           const included = new Set(items.map(item => item.id));
-          items = [...items, ...owner.items.filter(item => !included.has(item.id))].slice(-MAX_WINDOW_ITEMS);
+          items = sliceTrailingVisible([...items, ...owner.items.filter(item => !included.has(item.id))], MAX_WINDOW_ITEMS);
         }
       }
     }
