@@ -98,7 +98,7 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
     ? elapsedSecondsSince(activeTask.startedAt, end) : undefined;
   const copyItem = currentRead?.copyItem;
   const conversationEndRef = useRef<HTMLDivElement>(null);
-  const { onScroll } = useConversationScroll({ chatKey: activeThread?.id || "", endRef: conversationEndRef });
+  const { onScroll, beginReading } = useConversationScroll({ chatKey: activeThread?.id || "", endRef: conversationEndRef });
   const canCancel = activeTask ? canCancelSubAgentTask(activeTask) : false;
   const canRetry = activeTask?.status === "failed" && !activeTask.mergeDecision;
   const canResume = activeTask ? canResumeSubAgentTask(activeTask) : false;
@@ -165,7 +165,39 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
         {activeTask.mergeDecision ? <div className="flex items-center gap-2 px-5 py-2 text-xs">
           <Badge tone="muted">{t(activeTask.mergeDecision === "adopted" ? "subagent.mergedBadge" : "subagent.dismissedBadge")}</Badge>
         </div> : null}
-        <div className="app-scrollbar min-h-0 flex-1 overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6" data-vrcforge-subagent-conversation-scroll data-chat-history-scroll onScroll={(event) => onScroll(event.currentTarget)}>
+        <div
+          className="app-scrollbar min-h-0 flex-1 overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6"
+          data-vrcforge-subagent-conversation-scroll
+          data-chat-history-scroll
+          style={{ overflowAnchor: "none" }}
+          onClickCapture={(event) => {
+            const title = event.target instanceof Element
+              && event.target.closest<HTMLElement>("button[data-activity-toggle]:enabled, button[aria-expanded]:enabled, summary");
+            if (title && event.currentTarget.contains(title)) beginReading(undefined, title);
+          }}
+          onPointerDown={(event) => {
+            const node = event.currentTarget;
+            if (event.target === node && event.clientX >= node.getBoundingClientRect().left + node.clientLeft + node.clientWidth) {
+              beginReading(undefined, undefined, "drag");
+            }
+          }}
+          onPointerUp={() => beginReading(undefined, undefined, "release")}
+          onPointerCancel={() => beginReading(undefined, undefined, "release")}
+          onTouchStart={() => beginReading()}
+          onKeyDown={(event) => {
+            if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+            if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest("input,textarea,select")
+              || (event.key === " " && event.target.closest("button,summary,[role=button]")))) return;
+            if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) beginReading();
+            else if (["ArrowDown", "PageDown", "End", " "].includes(event.key)) beginReading(undefined, undefined, "down");
+          }}
+          onWheel={(event) => {
+            if (event.defaultPrevented || event.ctrlKey || event.shiftKey) return;
+            if (event.deltaY > 0) beginReading(undefined, undefined, "down");
+            else if (event.deltaY < 0) beginReading();
+          }}
+          onScroll={(event) => onScroll(event.currentTarget)}
+        >
           <div className="mx-auto max-w-3xl space-y-6">
           {childQuestions.length > 0 && onAnswerQuestion && onDismissQuestion ? (
             <AgentQuestionCard questions={childQuestions} onAnswerQuestion={onAnswerQuestion}

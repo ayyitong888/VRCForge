@@ -71,7 +71,7 @@ export function AgentQuestionCard({
   useEffect(() => {
     if (revealIndex < 0) return;
     setIndex(revealIndex);
-    const frame = window.requestAnimationFrame(() => cardRef.current?.focus());
+    const frame = window.requestAnimationFrame(() => cardRef.current?.focus({ preventScroll: true }));
     return () => window.cancelAnimationFrame(frame);
   }, [reveal, revealIndex]);
 

@@ -4,7 +4,7 @@ type Point = { selector: string; index: number; round: boolean; y: number; text?
 export type ReadingContent = { point: Point; adjacent?: Point; streamingTurn?: string };
 
 const reply = ":is([data-chat-live-reply],[data-vrcforge-final-reply]) .chat-markdown";
-const title = "[data-activity-toggle]";
+const title = ":is([data-activity-toggle], [data-agent-capture-images] > button[aria-expanded], summary)";
 const keys = ["data-chat-reading-id", "data-subagent-report", "data-subagent-activity"];
 const keyed = keys.map(key => "[" + key + "]").join(",");
 

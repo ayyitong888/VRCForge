@@ -23,10 +23,14 @@ type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "marke
   onScrollToBottom: () => void;
 };
 
-function belongsToHistory(node: HTMLElement, target: EventTarget | null) {
+function belongsToHistory(node: HTMLElement, target: EventTarget | null, deltaY = 0) {
   if (!(target instanceof Node) || !node.contains(target)) return false;
   for (let pane = target instanceof Element ? target : target.parentElement; pane && pane !== node; pane = pane.parentElement) {
-    if (pane.scrollHeight > pane.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(pane).overflowY)) return false;
+    if (pane.scrollHeight > pane.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(pane).overflowY)) {
+      if (deltaY < 0 && pane.scrollTop <= 0) continue;
+      if (deltaY > 0 && pane.scrollHeight - pane.clientHeight - pane.scrollTop < 1) continue;
+      return false;
+    }
   }
   return true;
 }
@@ -56,7 +60,7 @@ export function ChatHistoryViewport({
     if (!historyScroller) return;
     const selectionChanged = () => {
       const selection = document.getSelection();
-      if (selection && !selection.isCollapsed && belongsToHistory(historyScroller, selection.anchorNode)) {
+      if (selection && !selection.isCollapsed && selection.anchorNode && historyScroller.contains(selection.anchorNode)) {
         actions.current.onBeginReading();
       }
     };
@@ -126,8 +130,9 @@ export function ChatHistoryViewport({
           style={{ overflowAnchor: "none" }}
           tabIndex={0}
           onClickCapture={event => {
-            const title = event.target instanceof Element && event.target.closest<HTMLElement>("button[data-activity-toggle]:enabled");
-            if (title && belongsToHistory(event.currentTarget, title)) onBeginReading(undefined, title);
+            const title = event.target instanceof Element
+              && event.target.closest<HTMLElement>("button[data-activity-toggle]:enabled, button[aria-expanded]:enabled, summary");
+            if (title && event.currentTarget.contains(title)) onBeginReading(undefined, title);
           }}
           onPointerDown={event => {
             const node = event.currentTarget;
@@ -155,7 +160,7 @@ export function ChatHistoryViewport({
           onWheel={(event) => {
             if (event.defaultPrevented || event.ctrlKey || event.shiftKey) return;
             const node = event.currentTarget;
-            if (!belongsToHistory(node, event.target)) return;
+            if (!belongsToHistory(node, event.target, event.deltaY)) return;
             if (event.deltaY > 0) onBeginReading(undefined, undefined, "down");
             if (event.deltaY < 0) {
               onBeginReading();

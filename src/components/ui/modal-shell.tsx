@@ -52,7 +52,7 @@ export const ModalShell = forwardRef<HTMLDialogElement, ModalShellProps>(functio
       if (restoreFocus && opener instanceof HTMLElement) {
         // A nested modal can still be closing during this cleanup.
         queueMicrotask(() => {
-          if (!dialog.open && opener.isConnected && document.activeElement === document.body) opener.focus();
+          if (!dialog.open && opener.isConnected && document.activeElement === document.body) opener.focus({ preventScroll: true });
         });
       }
     };

@@ -19,22 +19,45 @@ export const ChatTranscriptViewport = forwardRef<TranscriptViewportHandle, {
 }>(({ rows, scroller }, ref) => {
   const list = useRef<VirtuosoHandle>(null);
   const mountedCount = useRef(0);
-  const committed = useRef<{ keys: string[]; first: number; generation: number }>();
+  const committed = useRef<{ keys: string[]; messageIds: string[][]; first: number; generation: number }>();
   const previous = committed.current;
   const currentIndex = new Map(rows.map((row, index) => [row.key, index]));
-  const previousIndex = previous?.keys.findIndex(key => currentIndex.has(key)) ?? -1;
+  let previousIndex = previous?.keys.findIndex(key => currentIndex.has(key)) ?? -1;
+  let matchedCurrentIndex = previousIndex >= 0 ? currentIndex.get(previous!.keys[previousIndex])! : -1;
+  if (previous && previousIndex < 0 && rows.length) {
+    // When a prepended page merges into an existing process round, its row key changes
+    // even though the underlying messages are still mounted. Match by overlapping messageIds
+    // so Virtuoso is not unnecessarily torn down and remounted.
+    const indexByMessageId = new Map<string, number>();
+    rows.forEach((row, index) => {
+      for (const id of row.messageIds) {
+        if (!indexByMessageId.has(id)) indexByMessageId.set(id, index);
+      }
+    });
+    for (let i = 0; i < previous.messageIds.length; i += 1) {
+      const hit = previous.messageIds[i].find(id => indexByMessageId.has(id));
+      if (hit !== undefined) {
+        previousIndex = i;
+        matchedCurrentIndex = indexByMessageId.get(hit)!;
+        break;
+      }
+    }
+  }
   // Use Virtuoso's inverse scrolling only for prepends. Increasing firstItemIndex
   // on eviction leaves stale size estimates on subsequent downward passes.
   // useConversationScroll restores the shared message when reading forward.
+  const anchorDelta = previous && previousIndex >= 0 ? matchedCurrentIndex - previousIndex : 0;
   const first = previous && previousIndex >= 0
-    ? previous.first - currentIndex.get(previous.keys[previousIndex])!
+    ? (anchorDelta > 0 ? previous.first - anchorDelta : previous.first)
     : FIRST_INDEX;
   // Preserve the shared rows while their indices change. The old pixel
   // range can miss them after either a prepend or a leading page eviction.
   const shifted = previous ? Math.max(previousIndex, previous.first - first) : 0;
   const overscan = shifted ? { top: shifted + mountedCount.current, bottom: 0 } : 0;
   const generation = (previous?.generation ?? 0) + (previous?.keys.length && rows.length && previousIndex < 0 ? 1 : 0);
-  useLayoutEffect(() => { committed.current = { keys: rows.map(row => row.key), first, generation }; }, [rows, first, generation]);
+  useLayoutEffect(() => {
+    committed.current = { keys: rows.map(row => row.key), messageIds: rows.map(row => row.messageIds), first, generation };
+  }, [rows, first, generation]);
 
   useImperativeHandle(ref, () => ({
     scrollToMessage(messageId, align = "center", offset = 0) {

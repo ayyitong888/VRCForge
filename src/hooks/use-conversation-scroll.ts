@@ -68,8 +68,29 @@ function readerMovement(scroll: ActiveScroll, remaining: number, saved?: Reading
   return delta;
 }
 
-function observeLayout(scroll: ActiveScroll, list: HTMLElement | null, resize: () => void) {
+function observeLayout(
+  scroll: ActiveScroll,
+  list: HTMLElement | null,
+  resize: () => void,
+  onScrollBy: (requestedTop: number) => boolean,
+) {
   const { node } = scroll;
+  const hadOwnScrollBy = Object.prototype.hasOwnProperty.call(node, "scrollBy");
+  const prevScrollBy = node.scrollBy;
+  const nativeScrollBy = prevScrollBy.bind(node);
+  node.scrollBy = ((arg1?: ScrollToOptions | number, arg2?: number) => {
+    const requestedTop = typeof arg1 === "number" ? (arg2 ?? 0) : (arg1?.top ?? 0);
+    const requestedLeft = typeof arg1 === "number" ? arg1 : (arg1?.left ?? 0);
+    if (!requestedTop) {
+      if (typeof arg1 === "number") nativeScrollBy(arg1, arg2 ?? 0);
+      else nativeScrollBy(arg1);
+      return;
+    }
+    if (requestedLeft) nativeScrollBy(requestedLeft, 0);
+    if (onScrollBy(requestedTop)) {
+      nativeScrollBy({ top: requestedTop, behavior: "auto" });
+    }
+  }) as typeof node.scrollBy;
   const sizes = new ResizeObserver(resize);
   sizes.observe(node);
   if (list) sizes.observe(list);
@@ -96,7 +117,16 @@ function observeLayout(scroll: ActiveScroll, list: HTMLElement | null, resize: (
       window.removeEventListener("resize", resize);
     }
   }
-  return { watch, disconnect() { watch(); changes.disconnect(); sizes.disconnect(); } };
+  return {
+    watch,
+    disconnect() {
+      watch();
+      changes.disconnect();
+      sizes.disconnect();
+      if (hadOwnScrollBy) node.scrollBy = prevScrollBy;
+      else delete (node as { scrollBy?: unknown }).scrollBy;
+    },
+  };
 }
 
 /** Follow a growing transcript only while its reader is at the bottom. */
@@ -116,6 +146,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
   const active = useRef<ActiveScroll>();
   const observer = useRef<ReturnType<typeof observeLayout>>();
   const resize = useRef<() => void>();
+  const scrollByHandler = useRef<(requestedTop: number) => boolean>();
   const pending = useRef<{ newer: boolean }>();
   const [pinned, setPinned] = useState(true);
 
@@ -152,6 +183,11 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const content = anchor && captureContent(anchor, viewport, clicked);
     observer.current?.watch(anchor ?? undefined);
     const anchorId = anchor?.dataset.conversationItemId;
+    const previousSaved = positions.current.get(scroll.key);
+    if (!anchor && !scroll.pinned && previousSaved?.anchorId) {
+      positions.current.set(scroll.key, { ...previousSaved, top: scroll.top, pinned: false });
+      return;
+    }
     positions.current.set(scroll.key, { top: scroll.top, pinned: scroll.pinned, anchorId, content,
       offset: anchor ? anchor.getBoundingClientRect().top - top : undefined });
     rememberAnchor?.(anchorId);
@@ -173,7 +209,9 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     // Virtuoso compensates a prepend and subsequent size estimates with a
     // scrollBy equal to the range change. Keep the reader's original anchor
     // until ResizeObserver can measure it against the committed layout.
-    if (!edge && delta < 0 && delta === node.scrollHeight - scroll.height) return;
+    const heightChange = node.scrollHeight - scroll.height;
+    if (!edge && heightChange !== 0 && Math.abs(delta - heightChange) <= 1
+      && (delta < 0 || (!scroll.pinned && !scroll.downwardInput && scroll.dragTop === undefined))) return;
     const edgeLoad = edge === "older" ? loadOlder : edge === "newer" ? loadNewer : undefined;
     // Events from our own corrections report the position already recorded.
     if (!edgeLoad && !delta) {
@@ -319,8 +357,44 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       active.current = scroll;
       moveScroll(scroll, scroll.pinned ? node.scrollHeight : saved?.top ?? 0);
       setPinned(scroll.pinned);
-      observer.current = observeLayout(scroll, end?.parentElement ?? null, () => resize.current?.());
+      const bound = scroll;
+      observer.current = observeLayout(
+        bound,
+        end?.parentElement ?? null,
+        () => resize.current?.(),
+        (requestedTop) => scrollByHandler.current ? scrollByHandler.current(requestedTop) : true,
+      );
     }
+    const bound = scroll;
+    scrollByHandler.current = (requestedTop) => {
+      if (active.current !== bound) return true;
+      if (bound.navigation && !bound.navigation.signal.aborted) return true;
+      if (bound.pinned) {
+        moveScroll(bound, node.scrollHeight);
+        return false;
+      }
+      const savedPosition = positions.current.get(bound.key);
+      const anchor = savedPosition?.anchorId ? findItem(node, savedPosition.anchorId) : null;
+      if (anchor) {
+        const movement = pending.current
+          ? readerMovement(bound, node.scrollHeight - node.clientHeight - node.scrollTop, savedPosition)
+          : 0;
+        const viewportTop = node.getBoundingClientRect().top;
+        const content = savedPosition?.content ? contentDelta(anchor, savedPosition.content, viewportTop) : undefined;
+        const delta = content ?? anchor.getBoundingClientRect().top - viewportTop - (savedPosition?.offset ?? 0);
+        if (Math.abs(delta + movement) > 0.5) {
+          moveScroll(bound, node.scrollTop + delta + movement);
+          if (movement) captureReadingPosition(bound);
+        } else {
+          bound.height = node.scrollHeight;
+          bound.viewport = node.clientHeight;
+        }
+        return false;
+      }
+      // Only allow speculative Virtuoso scrollBy offsets during a page commit or restore.
+      // Outside those transitions, unanchored upward-scrolling compensation can jump thousands of pixels.
+      return Boolean((pending.current || bound.restoring) && requestedTop);
+    };
     resize.current = () => {
       if (active.current !== scroll) return;
       reconcile(scroll, false, true);
@@ -346,6 +420,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     active.current = undefined;
     pending.current = undefined;
     resize.current = undefined;
+    scrollByHandler.current = undefined;
   }, []);
 
   // Detach before expanding work or requesting another turn, even when
