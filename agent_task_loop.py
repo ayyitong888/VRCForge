@@ -2857,7 +2857,7 @@ class AgentTaskLoop:
         next_req = next((source.get("nextRequest") for source in sources if isinstance(source.get("nextRequest"), Mapping)), None)
         cursor = None
         for source in sources:
-            for key in ("nextCursor", "cursor", "nextOffset", "nextTextOffset", "nextPage", "nextPageTextOffset"):
+            for key in ("nextCursor", "cursor", "nextTextOffset", "nextOffset", "nextPage", "nextPageTextOffset"):
                 val = source.get(key)
                 if val not in (None, ""):
                     cursor = val

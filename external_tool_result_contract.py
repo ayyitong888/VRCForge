@@ -332,7 +332,9 @@ def classify_receipt_status(
         if direct_status not in allowed_schema_statuses:
             invalid_explicit_status = True
     elif explicit_raw and explicit_raw not in _KNOWN_INPUT_STATUS_TOKENS and not has_error_structure:
-        invalid_explicit_status = True
+        # A read reporting ok=true may name its finding in its own words, such as
+        # "warnings_found". That word is result data, not a failed call.
+        invalid_explicit_status = write or receipt.get("ok") is not True
 
     if invalid_explicit_status:
         return ("unknown" if write else "failed"), True
@@ -995,7 +997,8 @@ def canonical_result_facts(
         or "committed" in facts
         or (write and status is not None)
     ):
-        if facts.get("mutationStarted") is False and facts.get("committed") is False:
+        # A read that changed nothing has no commit to recover.
+        if facts.get("mutationStarted") is False and (facts.get("committed") is False or not write):
             commit_state = "not_started"
         elif facts.get("committed") is True:
             commit_state = "complete"

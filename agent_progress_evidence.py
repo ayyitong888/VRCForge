@@ -108,6 +108,13 @@ def _matches_selector(check, receipt):
             and _contains(receipt["result"], check["result"]))
 
 
+def _unlinked_card(check, receipt):
+    """An unlinked visual card cannot satisfy an unrelated TODO's bare pass selector."""
+    return bool(receipt.get("visualAcceptance")) and not receipt.get("reviewedTodoIds") and not (
+        {"questionId", "question", "visualEvidenceTarget", "reviewedCaptureIds", "reviewedActionIds"}
+        & (check["arguments"].keys() | check["result"].keys()))
+
+
 def selects_receipt(check, receipt):
     if "subtaskId" in check:
         return any(fact.get("receiptId") == receipt["id"] and fact.get("target") == check["target"]
@@ -118,7 +125,7 @@ def selects_receipt(check, receipt):
                 and _contains(receipt["arguments"], {k: v for k, v in check["arguments"].items() if k != "fxClipOffset"})
                 and _contains(receipt["result"], {k: v for k, v in check["result"].items()
                                                   if k in ("avatarPath", "scenePath", "observationMode", "clipPaths", "blendshapeNames")}))
-    return _matches_selector(check, receipt)
+    return not _unlinked_card(check, receipt) and _matches_selector(check, receipt)
 
 
 def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],
@@ -132,10 +139,7 @@ def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],
         if key in matched or "subtaskId" in check:
             continue
         for receipt in receipts:
-            if (receipt.get("visualAcceptance") and not (receipt.get("reviewedTodoIds") or rechecked_questions)
-                    and not {"questionId", "question", "visualEvidenceTarget", "reviewedCaptureIds", "reviewedActionIds"} &
-                    (check["arguments"].keys() | check["result"].keys())):
-                # An unlinked card cannot satisfy an unrelated TODO's bare pass selector.
+            if not rechecked_questions and _unlinked_card(check, receipt):
                 continue
             if receipt["tool"] == DRIVER_SCAN:
                 if (check["tool"] in receipt.get("completionTools", (DRIVER_SCAN,))

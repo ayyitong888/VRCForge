@@ -81,13 +81,6 @@ def same_lexical_path(left: Path | str | None, right: Path | str | None) -> bool
     return lexical_abspath(left) == lexical_abspath(right)
 
 
-def _under_root(value: Any, root: str, field: str) -> str:
-    path = normalize_project_root(value)
-    if not is_lexical_path_within(path, root):
-        raise ExecutionTargetError("identity_path_outside_project", f"ExecutionTarget {field} is outside the bound project.")
-    return path
-
-
 def is_untitled_scene_identity(scene: Mapping[str, Any] | None) -> bool:
     if not isinstance(scene, Mapping):
         return False
@@ -95,23 +88,6 @@ def is_untitled_scene_identity(scene: Mapping[str, Any] | None) -> bool:
     asset_path = str(scene.get("assetPath") or "").strip()
     abs_path = str(scene.get("absolutePath") or scene.get("path") or "").strip()
     return guid.startswith("untitled:") and not asset_path and not abs_path
-
-
-def _scene_absolute_path(scene: Mapping[str, Any], root: str) -> str:
-    """Resolve a Core scene identity that may expose only its assetPath."""
-
-    if is_untitled_scene_identity(scene):
-        return ""
-    explicit = scene.get("absolutePath") or scene.get("path")
-    if explicit:
-        return _under_root(explicit, root, "scene.absolutePath")
-    asset_path = scene.get("assetPath")
-    if isinstance(asset_path, str) and asset_path.strip():
-        # Keep containment and extension checks below authoritative; this only
-        # supplies the filesystem candidate when Core omitted absolutePath.
-        candidate = Path(root) / asset_path.replace("/", os.sep)
-        return _under_root(str(candidate), root, "scene.assetPath")
-    return _under_root(None, root, "scene.absolutePath")
 
 
 def _identity_scope_for_target(target: Mapping[str, Any]) -> str:

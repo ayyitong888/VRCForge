@@ -60,9 +60,9 @@ def build_project_prefs_router(prefs_path: Callable[[], Path], events: Dashboard
                 prefs_path(), request.custom_projects, request.custom_paths, request.hidden_paths,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise runtime_http_error("workflow_request_failed", 422, exc) from exc
         except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"鏃犳硶鍐欏叆椤圭洰閰嶇疆: {exc}") from exc
+            raise runtime_http_error("workflow_request_failed", 500, exc, message=f"无法写入项目配置: {exc}") from exc
         await events.broadcast("projects", selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(
             use_cache=True, refresh_async=False,
         ))

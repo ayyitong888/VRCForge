@@ -118,6 +118,7 @@ RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS = 180.0
 
 _TERMINAL_CHILD_STATUSES = frozenset({"completed", "failed", "paused", "interrupted"})
 _PENDING_CHILD_DELIVERY = frozenset({"pending", "dispatching"})
+_NO_EFFECT_STATUSES = frozenset({"not_executed", "unknown", "denied", "failed", "rolled_back", "rollback_failed"})
 
 
 def _restored_actions(actions, session_id, get_task, runs):
@@ -3070,7 +3071,8 @@ def run_turn_body(
                 last_plan = pause_plan
                 break
             if not step_failure_class:
-                cache_effect = not process_observation and (
+                # Only a confirmed effect answers an identical call with its receipt.
+                cache_effect = not process_observation and step_outcome_status not in _NO_EFFECT_STATUSES and (
                     action_kind in {"write", "shell"} or (tool_definition and tool_definition.write)
                 )
                 last_effect_receipt = (planned_action_id, result_value) if cache_effect else None

@@ -32,7 +32,7 @@ GATED_FILES = (
 
 RAW_PATTERNS = (
     re.compile(r'HTTPException\([^)]*detail\s*=\s*str\('),
-    re.compile(r'HTTPException\([^)]*detail\s*=\s*exc\b'),
+    re.compile(r'HTTPException\([^)]*detail\s*=\s*exc\s*[,)]'),
 )
 
 

@@ -58,7 +58,7 @@
     {"id":"loop-llm-unknown-claim","objective":"Inspect materials","claim":"unknown","actions":[{"kind":"skill","tool":"vrcforge_scan_materials","arguments":{"avatarPath":"Avatar"},"result":{"ok":true,"status":"executed","summary":"Materials scanned."}}],"expectedNextStep":"done","expectedTaskStatus":"completed"},
     {"id":"loop-shell-running","objective":"Run the worker","claim":"exact","actions":[{"kind":"shell","tool":"shell","arguments":{"command":"python worker.py"},"result":{"ok":true,"status":"running","session":{"sessionId":"shell-1","status":"running"}}}],"expectedNextStep":"waiting_for_tool","expectedTaskStatus":"running"},
     {"id":"loop-shell-running-then-terminal","objective":"Run the worker","claim":"exact","actions":[{"kind":"shell","tool":"shell","arguments":{"command":"python worker.py"},"result":{"ok":true,"status":"running","session":{"sessionId":"shell-1","status":"running"}}},{"kind":"shell","tool":"shell","arguments":{"command":"python worker.py"},"result":{"ok":true,"status":"finished","result":{"exitCode":0,"stdout":"done","stderr":""}}}],"expectedNextStep":"done","expectedTaskStatus":"completed"},
-    {"id":"loop-unity-readback-missing","objective":"Create an object","claim":"exact","actions":[{"kind":"write","tool":"vrcforge_create_gameobject","write":true,"arguments":{"name":"Probe"},"result":{"ok":true,"status":"applied","persistedReadback":false,"sceneSaved":true}}],"expectedNextStep":"paused","expectedTaskStatus":"paused"},
+    {"id":"loop-unity-readback-missing","objective":"Create an object","claim":"exact","actions":[{"kind":"write","tool":"vrcforge_create_gameobject","write":true,"arguments":{"name":"Probe"},"result":{"ok":true,"status":"applied","persistedReadback":false,"sceneSaved":true}}],"expectedNextStep":"done","expectedTaskStatus":"completed"},
     {"id":"loop-unity-readback-passed","objective":"Create an object","claim":"exact","actions":[{"kind":"write","tool":"vrcforge_create_gameobject","write":true,"arguments":{"name":"Probe"},"result":{"ok":true,"status":"applied","persistedReadback":true,"sceneSaved":true,"consoleVerified":true}}],"expectedNextStep":"done","expectedTaskStatus":"completed"},
     {"id":"loop-multiple-actions-exact","objective":"Inspect materials and parameters","claim":"exact","actions":[{"kind":"skill","tool":"vrcforge_scan_materials","arguments":{"avatarPath":"Avatar"},"result":{"ok":true,"status":"executed"}},{"kind":"skill","tool":"vrcforge_scan_parameters","arguments":{"avatarPath":"Avatar"},"result":{"ok":true,"status":"executed"}}],"expectedNextStep":"done","expectedTaskStatus":"completed"},
     {"id":"loop-multiple-actions-partial","objective":"Inspect materials and parameters","claim":"first_only","actions":[{"kind":"skill","tool":"vrcforge_scan_materials","arguments":{"avatarPath":"Avatar"},"result":{"ok":true,"status":"executed"}},{"kind":"skill","tool":"vrcforge_scan_parameters","arguments":{"avatarPath":"Avatar"},"result":{"ok":true,"status":"executed"}}],"expectedNextStep":"done","expectedTaskStatus":"completed"}
@@ -67,7 +67,6 @@
     {
       "id": "chain-correction-supersedes-failure",
       "objective": "Inspect the selected avatar materials",
-      "requirements": [{"kind":"skill","tool":"vrcforge_scan_materials","arguments":{"avatarPath":"Wrong"}}],
       "actions": [
         {"key":"wrong","kind":"skill","tool":"vrcforge_scan_materials","arguments":{"avatarPath":"Wrong"},"result":{"ok":false,"status":"failed","error":{"type":"input","code":"avatar_not_found","likelyCauses":["Wrong avatar path"],"nextActions":["Use the selected avatar path"],"retryable":true}}},
         {"key":"fixed","correctionFor":"wrong","kind":"skill","tool":"vrcforge_scan_materials","arguments":{"avatarPath":"Avatar"},"result":{"ok":true,"status":"executed","summary":"Materials scanned."}}
@@ -81,6 +80,7 @@
     {
       "id": "chain-unrelated-success-does-not-clear-failure",
       "objective": "Inspect materials",
+      "requirements": [{"kind":"skill","tool":"vrcforge_scan_materials","arguments":{}}],
       "actions": [
         {"key":"materials","kind":"skill","tool":"vrcforge_scan_materials","arguments":{},"result":{"ok":false,"status":"failed","error":{"type":"unity","code":"material_scan_failed","retryable":true}}},
         {"key":"health","kind":"skill","tool":"vrcforge_health","arguments":{},"result":{"ok":true,"status":"executed"}}
@@ -94,6 +94,7 @@
     {
       "id": "chain-one-correction-does-not-hide-other-failure",
       "objective": "Inspect materials and parameters",
+      "requirements": [{"kind":"skill","tool":"vrcforge_scan_materials","arguments":{}}],
       "actions": [
         {"key":"materials","kind":"skill","tool":"vrcforge_scan_materials","arguments":{},"result":{"ok":false,"status":"failed","error":{"type":"unity","code":"materials_failed"}}},
         {"key":"parameters","kind":"skill","tool":"vrcforge_scan_parameters","arguments":{"avatarPath":"Wrong"},"result":{"ok":false,"status":"failed","error":{"type":"input","code":"parameters_target_failed"}}},

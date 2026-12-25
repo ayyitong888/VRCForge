@@ -1,4 +1,4 @@
-from dashboard_api_models import AgentRuntimeMessageRequest
+from dashboard_api_models import AgentRuntimeMessageRequest, SingleChatTranscriptRequest
 from backend.transport.http import turns as turn_routes
 from backend.context import assembly as context_assembly
 from backend.context import observations
@@ -12,6 +12,7 @@ import pytest
 
 from backend.host import composition
 from backend.host.gateway import AgentGateway
+from backend.sessions import history, project_index, transcripts
 from agent_memory_tools import MEMORY_TOOL_NAMES, bind_memory_tool_context, register_memory_tools, requested_memory_tool
 from agent_task_loop import canonical_action_id
 from memory_consolidation import MemoryConsolidationService
@@ -186,7 +187,7 @@ def test_real_planner_catalog_selects_memory_write_and_exposes_no_scope_override
 
 @pytest.mark.parametrize("project", [False, True])
 @pytest.mark.parametrize("request_prefix", ["记住", "覚えておいて："])
-def test_real_runtime_memory_write_returns_receipt_and_exact_completion(project, request_prefix):
+def test_real_runtime_memory_write_returns_receipt_and_exact_completion(tmp_path, monkeypatch, project, request_prefix):
     import test_agent_loop_p0 as loop_tests
     fixture = loop_tests.AgentLoopP0Tests("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()
@@ -223,19 +224,29 @@ def test_real_runtime_memory_write_returns_receipt_and_exact_completion(project,
         observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.turns.runtime_planner.projection, last)
         assert receipt["memoryId"] in observation
         assert "memoryReceipt=" in observation
-        assert result["plan"]["completionClaim"]["evidenceActionIds"] == [action_id]
-        action, = result["plan"]["task"]["actions"]
+        # The desktop receives a display copy. The complete turn stays in the run ledger.
+        turn = gateway.runtime_runs.read_chat_turn(result["sessionId"], result["clientTurnId"], result["turnId"])
+        assert turn["plan"]["completionClaim"]["evidenceActionIds"] == [action_id]
+        action, = turn["plan"]["task"]["actions"]
         assert action["actionId"] == action_id and action["status"] == "completed"
         assert action["outcome"]["readback"]["memoryId"] == stored["memoryId"]
         created_at = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
-        chats = [{
+        chat = {
             "id": "explicit-memory-receipt",
+            "sessionId": result["sessionId"],
             "projectPath": project_root,
             "items": [
                 {"id": "u1", "type": "user", "text": user_message, "createdAt": created_at},
                 {"id": "a1", "type": "agent", "status": "completed", "text": "已记住", "response": result},
             ],
-        }]
+        }
+        # Saving the chat restores the complete turn before memory capture reads it.
+        monkeypatch.setattr(project_index, "chat_transcripts_path", lambda: tmp_path / "chats.json")
+        monkeypatch.setattr(project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
+        monkeypatch.setattr(history, "_runtime_history", gateway.runtime_runs)
+        _, (saved, _), _ = transcripts.commit_single_chat(SingleChatTranscriptRequest(
+            chatId=chat["id"], projectPath=project_root, chat=chat))
+        chats = [saved]
         scope = MemoryScope("project", project_scope_key(project_root)) if project else MemoryScope("user", "user")
         assert service.capture_automatic_chat_sources(chats, scope=scope, project_root=project_root)["acceptedCount"] == 0
         assert len(service.accepted_store.list_active()) == 1

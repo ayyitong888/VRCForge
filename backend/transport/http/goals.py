@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
 from backend.application.goals import BackgroundGoalActions, GoalWakeTimedOut
 from backend.tasks.goals import AgentGoalService, AgentGoalServiceError
@@ -167,6 +167,6 @@ async def app_wake_agent_goal(goal_id: str, request: AgentGoalWakeRequest) -> di
     try:
         return await background.wake(goal_id, request)
     except GoalWakeTimedOut as exc:
-        raise HTTPException(status_code=504, detail=str(exc)) from exc
+        raise runtime_http_error("agent_goal_request_failed", 504, exc) from exc
     except AgentGoalServiceError as exc:
         raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc

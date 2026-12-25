@@ -35,18 +35,18 @@ def build_router(
         try:
             return recheck({"recoveryId": recovery_id})
         except AgentGatewayError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
 
     @router.post("/api/app/recoveries/{recovery_id}/restore")
     async def app_request_restore_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
         try:
             payload = await request_restore(recovery_id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise runtime_http_error("checkpoint_request_failed", 400, exc) from exc
         except AgentGatewayError as exc:
             raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
         except LookupError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise runtime_http_error("checkpoint_request_failed", 404, exc) from exc
         denied_goal = payload.get("goalDelivery")
         if denied_goal is not None:
             await broadcast_goal_state({})

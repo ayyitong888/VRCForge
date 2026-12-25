@@ -13,6 +13,7 @@ from backend.common import atomic_io
 from backend.sessions import project_index as chat_project_index
 from backend.sessions import transcripts
 from backend.host import composition as server
+from session_store_integrity import scan_session_store
 import test_dashboard_server as _dashboard_fixture
 
 
@@ -48,11 +49,11 @@ def test_complete_agent_items_over_index_limit_round_trip(storage, project_owned
     target = transcripts.chat_store_target(path, scope='project' if project_owned else 'app', project_path=str(project))
     loaded, source, recovery = transcripts.load_chat_transcript_file(target, scope='project' if project_owned else 'app')
     assert recovery is None and source['status'] == 'ok'
-    assert loaded == [chat]
+    assert loaded == [{**chat, 'compactionRecoveryRefs': []}]
     assert path.stat().st_size < chat_project_index.CHAT_TRANSCRIPTS_MAX_BYTES
     # Old readers must identify an unsupported document, not quarantine new references.
     assert json.loads(path.read_text(encoding='utf-8'))['version'] == 2
-    old_scan = server.scan_session_store(replace(target, known_document_versions=(1,)))
+    old_scan = scan_session_store(replace(target, known_document_versions=(1,)))
     assert old_scan['status'] == 'unsupported'
 
 

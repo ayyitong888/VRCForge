@@ -91,7 +91,7 @@ def build_router(
         except AgentGatewayError as exc:
             raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise runtime_http_error("checkpoint_request_failed", 400, exc) from exc
 
     @router.post("/api/app/adjustment-checkpoints/{entry_id}/preview")
     def app_preview_adjustment_checkpoint_restore(entry_id: str) -> dict[str, Any]:
@@ -107,6 +107,6 @@ def build_router(
         except AgentGatewayError as exc:
             raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise runtime_http_error("checkpoint_request_failed", 400, exc) from exc
 
     return router

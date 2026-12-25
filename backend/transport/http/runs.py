@@ -90,7 +90,7 @@ def build_runs_http_routes(
                 project_path=projectPath, turn_id=turnId,
             )
         except runtime_timeline.ChatTimelineNotFound as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise runtime_http_error("agent_runtime_request_failed", 404, exc) from exc
         except AgentGatewayError as exc:
             raise runtime_http_error("agent_runtime_request_failed", exc.status_code, exc) from exc
 

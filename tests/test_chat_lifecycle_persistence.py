@@ -36,7 +36,7 @@ def test_lifecycle_events_survive_actual_chat_storage_write_and_read(tmp_path, m
     result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     assert result["ok"] is True
     saved = json.loads((tmp_path / "chats.json").read_text(encoding="utf-8"))["chats"]
-    assert saved == [chat]
+    assert saved == [{**chat, "compactionRecoveryRefs": []}]
     assert all(is_valid_chat_record(row) for row in saved)
 
 
@@ -76,7 +76,7 @@ def test_question_answer_item_survives_actual_chat_storage_write(tmp_path, monke
     result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     assert result["ok"] is True
     saved = json.loads((tmp_path / "chats.json").read_text(encoding="utf-8"))["chats"]
-    assert saved == [chat]
+    assert saved == [{**chat, "compactionRecoveryRefs": []}]
 
 
 def test_generated_title_and_generic_runtime_failure_reply_survive_chat_storage(tmp_path, monkeypatch):
@@ -122,7 +122,7 @@ def test_generated_title_and_generic_runtime_failure_reply_survive_chat_storage(
 
     assert saved["ok"] is True
     stored = json.loads((tmp_path / "chats.json").read_text(encoding="utf-8"))["chats"]
-    assert stored == [chat]
+    assert stored == [{**chat, "compactionRecoveryRefs": []}]
 
 
 def test_explicit_test_chat_marker_survives_project_scoped_storage_and_snapshot(tmp_path, monkeypatch):
@@ -146,7 +146,7 @@ def test_explicit_test_chat_marker_survives_project_scoped_storage_and_snapshot(
     result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     assert result["ok"] is True
     saved = json.loads((project / ".vrcforge" / "chat-transcripts.json").read_text(encoding="utf-8"))["chats"]
-    assert saved == [chat]
+    assert saved == [{**chat, "compactionRecoveryRefs": []}]
 
     page = snapshot_page({"chats": saved})
     projected = json.loads(page["text"])

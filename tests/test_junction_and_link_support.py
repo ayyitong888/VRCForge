@@ -16,7 +16,6 @@ from backend.host.gateway import AgentGateway
 from asset_text_resources import publish_asset_text
 from backend.unity.footprint import validate_asset_footprint
 from checkpoint_unity_evidence import capture_project_disk_snapshot
-from execution_target import ExecutionTargetError, _under_root
 from mcp_resource_registry import McpResourceRegistry
 from unity_yaml_inspection import inspect_unity_yaml
 
@@ -107,29 +106,6 @@ def test_local_upm_junction_allows_package_reads_while_rejecting_parent_traversa
                     "assetPath": "Packages/com.example.localupm/../../UnityProject/Assets/inside_by_dotdot.prefab",
                 },
                 str,
-            )
-
-        accepted = _under_root(
-            str(project_root / "Packages" / "com.example.localupm" / "Shader" / "LinkedShader.hlsl"),
-            str(project_root),
-            "assetPath",
-        )
-        assert accepted.endswith("LinkedShader.hlsl")
-
-        with pytest.raises(ExecutionTargetError):
-            _under_root(
-                str(
-                    project_root
-                    / "Packages"
-                    / "com.example.localupm"
-                    / ".."
-                    / ".."
-                    / ".."
-                    / "ExternalPackages"
-                    / "secret.hlsl"
-                ),
-                str(project_root),
-                "assetPath",
             )
 
 

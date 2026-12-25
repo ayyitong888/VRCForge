@@ -229,7 +229,7 @@ def test_native_project_selection_failure_is_not_a_pending_question(tmp_path, mo
     assert not find_current_pending_question(result["steps"])
     step = next(step for step in result["steps"] if step.get("tool") == TOOL_NAME)
     assert step["outcome"]["status"] == "failed"
-    assert result["plan"]["nextStep"] != "done"
+    assert result["plan"]["task"]["status"] == "failed"
     assert gateway.runtime_runs.list_runs(limit=10)["runs"][0]["status"] == "failed"
 
 

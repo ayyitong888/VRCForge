@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
 from backend.tools.contracts import AgentGatewayError
 from backend.transport.errors import runtime_http_error
@@ -27,7 +27,7 @@ def build_router(*, list_checkpoints, preview_restore_checkpoint, request_restor
         except AgentGatewayError as exc:
             raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise runtime_http_error("checkpoint_request_failed", 400, exc) from exc
 
     return router
 

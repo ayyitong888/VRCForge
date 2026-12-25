@@ -707,8 +707,12 @@ def test_auto_safe_run_stores_derived_summary_without_accepting_memories(
     wrong_source = env.client.post("/api/app/agent/memory/review/run", json={
         **rebuild_request, "rebuildSourceIds": ["not-in-this-scope"],
     })
-    assert wrong_source.status_code == 400
+    assert wrong_source.status_code == 200, wrong_source.text
+    assert wrong_source.json()["sourceLimits"] == [
+        {"sourceId": "not-in-this-scope", "reason": "source_unavailable"},
+    ]
     assert phases == expected_phases
+    rebuild_request["expectedRevision"] = wrong_source.json()["revision"]
 
     extracted = "During this task the user requested an outfit without blue accent."
     overview = extracted

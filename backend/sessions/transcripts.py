@@ -1320,6 +1320,7 @@ def write_chat_transcripts_storage(
     archive_writes: dict[Path, bytes] = {}
     archive_chats_by_store: dict[Path, list[dict[str, Any]]] = {}
     stored_chats_for_digest: list[dict[str, Any]] = []
+    stored_recovery_refs: dict[str, dict[str, Any]] = {}
 
     def archive_document(records: list[dict[str, Any]], path: Path, **fields: Any) -> str:
         cache_key = str(path.resolve(strict=False)).casefold()
@@ -1330,6 +1331,8 @@ def write_chat_transcripts_storage(
         for source, packed_chat in zip(records, packed, strict=True):
             packed_chat.update(history._chat_with_recovery_index(packed_chat, source, {}, None))
             packed_chat.pop("compactionRecoveryRefsIncomplete", None)
+            # The returned digest must describe the record exactly as it is read back.
+            stored_recovery_refs[packed_chat["id"]] = {"compactionRecoveryRefs": packed_chat["compactionRecoveryRefs"]}
         for digest, blob in blobs.items():
             archive_writes[chat_archive_blob_path(path, digest)] = blob["data"]
         archive_chats_by_store[path] = packed
@@ -1529,7 +1532,7 @@ def write_chat_transcripts_storage(
         app_target = chat_store_target(app_path, scope="app")
         app_scan = scan_session_store(app_target)
         app_source = {"storeId": app_scan.get("storeId"), "scope": "app", "exists": app_scan.get("exists"), "digest": app_scan.get("digest"), "status": app_scan.get("status")}
-        stored_chats_for_digest.extend(app_chats)
+        stored_chats_for_digest.extend({**chat, **stored_recovery_refs[chat["id"]]} for chat in app_chats)
         source_revisions.append(app_source)
         index_source, _index_recovery = inspect_chat_project_index()
         source_revisions.append(index_source)
@@ -1539,7 +1542,7 @@ def write_chat_transcripts_storage(
             source = {"storeId": project_scan.get("storeId"), "scope": "project", "exists": project_scan.get("exists"), "digest": project_scan.get("digest"), "status": project_scan.get("status")}
             source_project_path = str(project_index.resolve_chat_project_root(str(group["projectPath"])) or group["projectPath"])
             stored_chats_for_digest.extend(
-                {**chat, "projectPath": source_project_path}
+                {**chat, **stored_recovery_refs[chat["id"]], "projectPath": source_project_path}
                 for chat in group["chats"]
             )
             source_revisions.append(source)

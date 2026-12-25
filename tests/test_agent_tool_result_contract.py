@@ -180,6 +180,7 @@ def test_write_with_readback_error_keeps_written_fact_and_failed_observation():
 def test_read_outputs_preserve_failure_guidance_in_each_surface():
     for surface in ("internal", "external"):
         for raw, status in [({"ok": True}, "ok"), ({"matches": []}, "empty"),
+                            ({"ok": True, "status": "warnings_found"}, "ok"),
                             ({"truncated": True}, "truncated"), ({"ok": False}, "failed"),
                             ({"status": "unrecognised_status"}, "failed"), ({"status": "awaiting_approval"}, "failed")]:
             raw = {**raw, "what": "请求读取场景", "why": "需要选择目标", "next": {"action": "follow_instruction", "instruction": "选择要读的场景"}}

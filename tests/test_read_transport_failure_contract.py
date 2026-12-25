@@ -71,6 +71,15 @@ def test_uncertain_write_or_unknown_operation_is_not_promoted_to_no_write(kind, 
         assert facts["safeToRetry"] is False
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_successful_read_carries_no_write_recovery_advice(nested):
+    body = {"ok": True, "mutationStarted": False, "findings": []}
+    raw = {"ok": True, "toolName": "vrc_inspect", "result": body} if nested else body
+    outcome = normalize_agent_tool_result(raw, fallback_summary="Inspect.", write=False)
+    assert outcome["status"] == "ok" and outcome["mutationStarted"] is False
+    assert not {"recovery", "nextAction", "safeToRetry"} & outcome.keys()
+
+
 def test_known_read_keeps_custom_recovery_and_next_action():
     exc = captured_transport_exception()
     recovery = {"required": True, "reason": "Inspect the separate failed checkpoint before continuing."}

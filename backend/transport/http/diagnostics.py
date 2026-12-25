@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from backend.application.diagnostics import Diagnostics, TraceLoggingRequiresDeveloperOptions
 from backend.transport.auth import DashboardAuth
-from backend.transport.errors import http_error_detail
+from backend.transport.errors import http_error_detail, runtime_http_error
 from dashboard_api_models import DiagnosticsConfigRequest, DoctorFixRequest, SupportBundleRequest, SupportFeedbackPreviewRequest, UnityMcpRepairRequest
 from doctor_service import DoctorServiceError
 
@@ -98,7 +98,7 @@ def build_router(diagnostics: Diagnostics, auth: DashboardAuth) -> APIRouter:
         try:
             payload = await asyncio.to_thread(diagnostics.settings.update_app_diagnostics_guarded, request)
         except TraceLoggingRequiresDeveloperOptions as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise runtime_http_error("config_request_failed", 409, exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Unsupported diagnostic log level.") from exc
         await diagnostics.logs.emit_log_async(

@@ -615,7 +615,8 @@ def test_unity_shell_constant_write_target(bound_shell, command, allowed):
     assert result["risk"] == ("high" if allowed else "reject"), result
     if allowed:
         assert result["requiresApproval"] and not result["readOnly"]
-        assert shell.classify(params, bound_project_root=root)["risk"] == "reject"
+        in_project = shell.classify(params, bound_project_root=root)
+        assert in_project["risk"] == "high" and in_project["requiresApproval"]
 
 
 def test_packaged_shell_starts_in_user_home(monkeypatch, tmp_path):

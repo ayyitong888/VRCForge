@@ -12,7 +12,7 @@ def test_source_task_loop_shell_failure_plan_has_explicit_field():
 
     requested = {"command": "fixture-timeout", "cwd": "fixture", "timeout_seconds": 1}
     loop = AgentTaskLoop("run controlled shell fixture", session_id="fixture-session", turn_id="fixture-turn")
-    seed = loop.approval_seed(requested_tool="shell", requested_arguments=requested)
+    seed = loop.approval_seed(requested_tool="shell", requested_kind="shell", requested_arguments=requested)
     prepared = prepare_shell_task_continuation(seed, {
         "shellSessionId": "fixture-shell",
         "status": "finished",
@@ -82,6 +82,7 @@ def test_real_subprocess_timeout_producer_response_is_saved_and_not_replayed(tmp
         loop.require_action(kind="shell", tool="shell", arguments=requested)
         seed = loop.approval_seed(
             requested_tool="shell",
+            requested_kind="shell",
             requested_arguments=requested,
             continue_after_approval=True,
         )
@@ -119,7 +120,7 @@ def test_real_subprocess_timeout_producer_response_is_saved_and_not_replayed(tmp
         saved, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
         loaded = chat_routes.read_chat_transcripts(Request({"type": "http", "query_string": b""}))
         assert saved["ok"] is True
-        assert loaded["chats"] == [chat]
+        assert loaded["chats"] == [{**chat, "compactionRecoveryRefs": []}]
         assert loaded["chats"][0]["items"][0]["response"]["plan"]["nextStep"] == "tool_failed"
     finally:
         gateway.shell.shutdown()

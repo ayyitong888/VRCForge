@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from backend.application import handoff as handoff_application
 from backend.sessions import handoff
 from backend.transport.auth import DashboardAuth
+from backend.transport.errors import runtime_http_error
 from dashboard_api_models import SessionForkRequest, SessionHandoffSendRequest
 from session_handoff_service import SessionHandoffService
 
@@ -25,7 +26,7 @@ def build_handoff_fork_router(auth: DashboardAuth, actions: handoff_application.
                 body.source_chat_id, body.model_dump(by_alias=True, exclude_none=True),
             )
         except handoff_application.HandoffForkConflict as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise runtime_http_error("workflow_request_failed", 409, exc) from exc
         if result is None:
             raise HTTPException(status_code=404, detail="Source conversation is unavailable.")
         return result
@@ -58,7 +59,7 @@ def build_handoff_send_router(auth: DashboardAuth, actions: handoff_application.
         try:
             return actions.send(body)
         except handoff_application.HandoffUnavailable as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            raise runtime_http_error("workflow_request_failed", exc.status_code, exc) from exc
 
     return router
 
@@ -77,7 +78,7 @@ def build_handoff_action_router(auth: DashboardAuth, actions: handoff_applicatio
             try:
                 return actions.action(handoff_id, action)
             except handoff_application.HandoffUnavailable as exc:
-                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+                raise runtime_http_error("workflow_request_failed", exc.status_code, exc) from exc
         route.__name__ = "<lambda>"
         return route
 

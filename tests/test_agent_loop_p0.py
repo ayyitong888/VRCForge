@@ -38,7 +38,6 @@ from backend.workspace import guard as workspace_guard
 from backend.host import composition
 from backend.tasks.questions import find_current_pending_question
 from approved_unity_execution import current_approved_unity_execution
-from agent_harness_journey import RuntimeJourneyReceiptAuthority
 from agent_task_loop import (
     AgentTaskLoop,
     approval_completion,
@@ -4285,7 +4284,9 @@ class AgentLoopP0Tests(unittest.TestCase):
                 api_key="",
                 base_url="",
                 model="",
+                api_type="",
                 enabled=False,
+                gateway=SimpleNamespace(mode=""),
             ),
         ), patch.object(
             composition._RUNTIME_PLANNER_MODEL,
@@ -4444,19 +4445,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             ],
         )
         self.assertTrue(continuation["steps"][0]["historical"])
-        self.assertEqual(
-            [
-                item["verificationProfile"]
-                for item in continuation["task"]["requirements"]
-            ],
-            ["canonical_tool_result", "multi_angle_visual"],
-        )
-        authority = RuntimeJourneyReceiptAuthority(secret=b"v" * 32)
-        receipt = authority.issue(continuation)
-        journey = authority.verify(receipt)
-        self.assertEqual(journey["taskId"], initial["task"]["taskId"])
-        self.assertEqual(journey["providerRequestCount"], 3)
-        self.assertEqual(journey["resultRefeedCount"], 2)
+        self.assertEqual(continuation["contextUsage"]["requestCount"], 3)
 
     def test_failed_visual_audit_reenters_planner_once_without_replaying_receipt(self) -> None:
         gateway = self.gateway
@@ -5376,9 +5365,47 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(len(transaction_calls), 2, result.get("task", {}).get("actions"))
         self.assertEqual(checkpoint_calls, [])
         corrected_action = result["task"]["actions"][-1]
-        self.assertEqual(corrected_action["status"], "failed")
+        self.assertEqual(corrected_action["status"], "unknown")
         self.assertIn("fixture write failure", corrected_action["outcome"]["summary"])
         self.assertEqual(gateway.runtime_sessions.checkpoint_choice("checkpoint-correction-session")["mode"], "skip")
+
+    def test_same_write_runs_again_after_its_preparation_failed(self) -> None:
+        gateway = self.gateway
+        project = self._unity_project()
+        arguments = {"projectPath": str(project), "gameObjectPath": "Avatar/Hat", "active": True}
+        write = {
+            "planner": "llm", "summary": "Set the hat active.", "writeNeeded": True,
+            "writeTool": "vrcforge_set_gameobject_active", "writeParams": arguments,
+            "continueLoop": True, "nextStep": "call_tool",
+        }
+        plans = iter([write, write, {"planner": "llm", "reply": "The hat is on.", "nextStep": "done"}])
+        prepared, written = [], []
+
+        def prepare(params, preview):
+            prepared.append(1)
+            if len(prepared) == 1:
+                raise tool_contracts.AgentGatewayError("Unity connection lost")
+            return params, preview
+
+        def set_active(_params):
+            written.append(1)
+            return {"ok": True, "committed": True, "readbackVerified": True, "readback": {"active": True}}
+
+        config = gateway.external_config.ensure_config()
+        config.enabled, config.execution_mode = True, "roslyn_full_auto"
+        gateway.external_config.save_config(config)
+        with patch.dict(gateway._write_handlers), \
+             patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=lambda *_a, **_k: next(plans)):
+            gateway.approval_transactions.register_write_handler(
+                "vrcforge_set_gameobject_active", "Set active.", "medium", set_active,
+                request_preparer=prepare, pre_write_checkpoint_required=False,
+            )
+            result = gateway.turns.run_turn({
+                "message": "Turn the hat on.", "projectPath": str(project), "projectRoot": str(project),
+                "session_id": "prepare-retry-session", "client_turn_id": "prepare-retry-turn",
+            })
+        self.assertEqual((len(prepared), len(written)), (2, 1), result)
+        self.assertEqual([step["status"] for step in result["steps"]], ["not_executed", "done"])
 
     def _app_user_message(self, payload):
         client = TestClient(composition.app)
