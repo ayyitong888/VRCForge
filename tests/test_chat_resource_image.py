@@ -120,7 +120,7 @@ def test_authenticated_chat_image_endpoint_uses_scoped_chat_and_registry(tmp_pat
         lookups.append((chat_id, scope))
         return chat if chat_id == chat["id"] and scope == str(project) else None
 
-    monkeypatch.setattr(session_handoff_storage, "_load_handoff_chat", load_chat)
+    monkeypatch.setattr(session_handoff_storage, "_load_packed_handoff_chat", load_chat)
     request = chat_models.ChatResourceImageRequest(
         uri=uri,
         chatId=chat["id"],
@@ -151,7 +151,7 @@ def test_chat_image_http_route_is_registered_and_requires_app_auth(tmp_path, mon
     monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
     monkeypatch.setattr(server.APP_AUTH, "required", True)
     monkeypatch.setattr(server.APP_AUTH, "session_token", "isolated-chat-resource-test-token")
-    monkeypatch.setattr(session_handoff_storage, "_load_handoff_chat", lambda chat_id, scope: (
+    monkeypatch.setattr(session_handoff_storage, "_load_packed_handoff_chat", lambda chat_id, scope: (
         chat if chat_id == chat["id"] and scope == str(project) else None
     ))
     body = {
@@ -177,3 +177,90 @@ def test_chat_image_http_route_is_registered_and_requires_app_auth(tmp_path, mon
         assert response.json()["pngBase64"]
     finally:
         client.close()
+
+
+def test_read_resource_image_ledger_fast_path_skips_full_archive_decode(tmp_path, monkeypatch):
+    project, registry, uri, session_id, client_turn_id, chat = _scene_resource(tmp_path)
+    packed_chat = {k: v for k, v in chat.items() if k != "items"}
+    packed_chat["items"] = []
+    full_decode_called = []
+
+    def fail_full_decode():
+        full_decode_called.append(True)
+        raise AssertionError("fast path must not decode full archived chat")
+
+    def ledger_reader(*, session_id, client_turn_id, after_sequence=0, limit=200):
+        return {
+            "run": {"sessionId": session_id, "clientTurnId": client_turn_id, "projectRoot": str(project)},
+            "events": [{
+                "kind": "tool_result",
+                "payload": {
+                    "captures": [{
+                        "angle": "front",
+                        "preview": {
+                            "schema": "vrcforge.scene_capture_preview.v1",
+                            "mimeType": "image/png",
+                            "captureId": uri.split("/")[-1].split("?")[0],
+                            "resourceUri": uri,
+                        },
+                    }],
+                },
+            }],
+            "nextSequence": 1,
+            "hasMore": False,
+        }
+
+    result = read_chat_scene_image_resource(
+        registry,
+        uri=uri,
+        session_id=session_id,
+        client_turn_id=client_turn_id,
+        project_path=str(project),
+        chat=packed_chat,
+        runtime_timeline_reader=ledger_reader,
+        load_full_chat=fail_full_decode,
+    )
+    assert result["uri"] == uri
+    assert result["pngBase64"]
+    assert full_decode_called == []
+
+    # Multi-continuation child turn (clientTurnId = rootTaskId:subagent:...) is also authorized.
+    child_session = "sub-session-worker"
+    child_turn = "sub_task_root:subagent:grandchild_1"
+    png_path = tmp_path / "approved" / "child.png"
+    Image.new("RGBA", (8, 8), (40, 120, 220, 255)).save(png_path, format="PNG")
+    token = registry.context.set(f"runtime:{child_session}")
+    try:
+        child_preview = publish_scene_capture_preview(
+            registry, png_path, str(project),
+            {"sessionId": child_session, "approvalId": "approval-child-image"}, f"runtime:{child_session}",
+        )
+    finally:
+        registry.context.reset(token)
+    child_uri = child_preview["resourceUri"]
+    capture_id = child_preview["captureId"]
+
+    child_result = read_chat_scene_image_resource(
+        registry,
+        uri=child_uri,
+        session_id=child_session,
+        client_turn_id=child_turn,
+        project_path=str(project),
+        chat=packed_chat,
+        runtime_timeline_reader=lambda *, session_id, client_turn_id, after_sequence=0, limit=200: {
+            "run": {"sessionId": session_id, "clientTurnId": client_turn_id, "projectRoot": str(project)},
+            "events": [{
+                "kind": "tool_result",
+                "payload": {"captures": [{"preview": {
+                    "schema": "vrcforge.scene_capture_preview.v1",
+                    "mimeType": "image/png",
+                    "captureId": capture_id,
+                    "resourceUri": child_uri,
+                }}]},
+            }],
+            "nextSequence": 1,
+            "hasMore": False,
+        },
+        child_turn_sessions=lambda _cid, _sid, _proj: {"sub_task_root": child_session},
+    )
+    assert child_result["uri"] == child_uri

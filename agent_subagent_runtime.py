@@ -228,7 +228,8 @@ def run_child_runtime(turns, *, task: str, child_session_id: str, model: str,
                       task_source: str = "parent_agent",
                       allowed_tools: list[str] | tuple[str, ...] | None = None,
                       provider: str = "", thinking_level: str = "", execution_worker: bool = False,
-                      general_read_roots: tuple[str, ...] | None = None) -> dict:
+                      general_read_roots: tuple[str, ...] | None = None,
+                      parent_chat_id: str = "") -> dict:
     if cancel_event.is_set():
         return {"ok": False, "status": "cancelled", "childSessionId": child_session_id,
                 "finalReport": "", "summaryText": "Request cancelled.", "rawResult": {}, "stepCount": 0}
@@ -242,6 +243,8 @@ def run_child_runtime(turns, *, task: str, child_session_id: str, model: str,
         "_subAgentInputSource": task_source,
         "_subAgentSelectedMaterials": project_child_selected_materials(selected_materials, is_resume=is_resume),
     }
+    if parent_chat_id:
+        params["chatId"] = parent_chat_id
     if execution_worker:
         params["_executionWorker"] = {
             "taskId": client_turn_id, "systemPrompt": system_prompt,

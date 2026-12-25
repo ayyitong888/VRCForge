@@ -43,6 +43,29 @@ def _session_handoff_principal_digest() -> str:
     return hashlib.sha256((str(state_root.resolve()) + ":" + seed).encode()).hexdigest()
 
 
+def _load_packed_handoff_chat(chat_id: str, scope: str) -> Mapping[str, Any] | None:
+    """Locate one chat's packed metadata without decompressing archived blobs."""
+    normalized = (project_index.normalize_chat_project_key(scope) or str(scope).strip().casefold()) if scope else ""
+    targets: list[tuple[Path, str]] = [(project_index.chat_transcripts_path(), "")]
+    for project_path in project_index.load_chat_project_index_paths():
+        if not normalized or project_index.normalize_chat_project_key(project_path) == normalized:
+            target = project_index.project_chat_transcripts_path(project_path)
+            if target is not None:
+                targets.append((target, project_path))
+    for path, project_path in targets:
+        target_scope = project_index.normalize_chat_project_key(project_path) if project_path else ""
+        kind = "project" if project_path else "app"
+        store_target = transcripts.chat_store_target(path, scope=kind, project_path=project_path or None)
+        document, _source, recovery = transcripts._read_packed_chat_source(store_target, kind, project_path or "")
+        if recovery:
+            raise ChatPortConflict("chat store recovery required")
+        for chat in document.get("chats", []):
+            if str(chat.get("id") or "") == chat_id:
+                owned = transcripts._owned_chat(chat, project_path or "")
+                return {**owned, "handoffScope": target_scope}
+    return None
+
+
 def _load_handoff_chat(chat_id: str, scope: str) -> Mapping[str, Any] | None:
     normalized = (project_index.normalize_chat_project_key(scope) or str(scope).strip().casefold()) if scope else ""
     targets: list[tuple[Path, str]] = [(project_index.chat_transcripts_path(), "")]

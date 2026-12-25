@@ -347,6 +347,7 @@ export async function sendAgentMessage(
 export async function fetchAgentRuns(
   endpoint: string,
   params: { limit?: number; sessionId?: string; projectRoot?: string; clientTurnId?: string; scope?: "notifications" } = {},
+  signal?: AbortSignal,
 ): Promise<AgentRuntimeRunLedger> {
   const query = new URLSearchParams();
   if (params.limit) {
@@ -368,9 +369,9 @@ export async function fetchAgentRuns(
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<AgentRuntimeRunLedger>("fetch_agent_runs", {
       request: { ...params, timeoutMs: 30000 },
-    });
+    }, signal);
   }
-  return requestJson<AgentRuntimeRunLedger>(`${endpoint}/api/app/agent/runs${suffix}`, { preferTauriIpc: true });
+  return requestJson<AgentRuntimeRunLedger>(`${endpoint}/api/app/agent/runs${suffix}`, { preferTauriIpc: true, signal });
 }
 
 export async function requestAgentRunCancel(

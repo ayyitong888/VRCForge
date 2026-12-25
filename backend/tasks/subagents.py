@@ -18,13 +18,40 @@ SUB_AGENT_LIST_SCHEMA = "vrcforge.sub_agent_tasks.v2"
 class SubAgentTaskReads:
     """Reads share the registry's lock, live records and archive readers."""
 
+    @staticmethod
+    def _root_chat_id_for_task(task: Any, by_session: dict[str, Any]) -> str:
+        seen: set[str] = set()
+        current = task
+        while current is not None:
+            if current.parent_chat_id:
+                return current.parent_chat_id
+            parent_session = getattr(current, "parent_session_id", "") or ""
+            if not parent_session or parent_session in seen:
+                return ""
+            seen.add(parent_session)
+            current = by_session.get(parent_session)
+        return ""
+
     def child_turn_sessions(self, chat_id: str, session_id: str, project_path: str) -> dict[str, str]:
-        """Map each delegated turn to its session without loading its full result."""
+        """Map each delegated turn (including nested children) to its session without loading results."""
         if not chat_id or not session_id or not project_path:
             return {}
         with self._lock:
-            candidates = [(task.id, task.child_session_id, task.project_path) for task in self._tasks.values()
-                          if task.parent_chat_id == chat_id and task.parent_session_id == session_id
+            all_tasks = list(self._tasks.values())
+            by_session = {t.child_session_id: t for t in all_tasks if t.child_session_id}
+            allowed_parents = {session_id}
+            grew = True
+            while grew:
+                grew = False
+                for task in all_tasks:
+                    root_chat = self._root_chat_id_for_task(task, by_session)
+                    if (root_chat == chat_id and task.parent_session_id in allowed_parents
+                            and task.child_session_id and task.child_session_id not in allowed_parents):
+                        allowed_parents.add(task.child_session_id)
+                        grew = True
+            candidates = [(task.id, task.child_session_id, task.project_path) for task in all_tasks
+                          if self._root_chat_id_for_task(task, by_session) == chat_id
+                          and task.parent_session_id in allowed_parents
                           and task.child_session_id and task.project_path]
         project = normalize_filesystem_path(project_path)
         return {turn: child for turn, child, path in candidates
@@ -67,11 +94,13 @@ class SubAgentTaskReads:
                 for task_id, archived_task in archived_tasks.items():
                     task_map.setdefault(task_id, archived_task)
             tasks = sorted(task_map.values(), key=lambda item: item.created_at, reverse=True)
+            by_session = {t.child_session_id: t for t in task_map.values() if t.child_session_id}
+            resolved_chats = {t.id: self._root_chat_id_for_task(t, by_session) for t in tasks}
             page_size = max(1, min(int(limit), 200))
             if parent_chat_id is None:
                 tasks = tasks[:page_size]
             else:
-                scoped = [task for task in tasks if task.parent_chat_id == parent_chat_id]
+                scoped = [task for task in tasks if resolved_chats.get(task.id) == parent_chat_id]
                 # Keep work that still needs attention reachable after the history page fills.
                 tasks = scoped[:page_size] + [
                     task for task in scoped[page_size:]
@@ -80,7 +109,12 @@ class SubAgentTaskReads:
                     or (task.status in {"completed", "failed", "paused"}
                         and not task.merge_decision and not task.parent_continuation_status)
                 ]
-            payloads = [self._serialize_task(task, desktop=desktop) for task in tasks]
+            payloads = []
+            for task in tasks:
+                payload = self._serialize_task(task, desktop=desktop)
+                if not payload.get("parentChatId") and resolved_chats.get(task.id):
+                    payload["parentChatId"] = resolved_chats[task.id]
+                payloads.append(payload)
             if include_events and payloads:
                 events_by_task: dict[str, list[dict[str, Any]]] = {task.id: [] for task in tasks}
                 for event in self.recent_events(limit=500):
@@ -101,13 +135,23 @@ class SubAgentTaskReads:
 
     def get_task(self, task_id: str, include_events: bool = True) -> dict[str, Any]:
         with self._lock:
+            by_session = {t.child_session_id: t for t in self._tasks.values() if t.child_session_id}
             task = self._tasks.get(task_id)
             if task:
-                return {"ok": True, "task": self._serialize_task(task, include_events=include_events)}
+                payload = self._serialize_task(task, include_events=include_events)
+                if not payload.get("parentChatId"):
+                    resolved = self._root_chat_id_for_task(task, by_session)
+                    if resolved:
+                        payload["parentChatId"] = resolved
+                return {"ok": True, "task": payload}
             archived_task, archived_events = self._load_archived_task_locked(task_id, include_events=include_events)
             if not archived_task:
                 return {"ok": False, "error": "sub-agent task was not found."}
             payload = self._serialize_task(archived_task, include_events=False)
+            if not payload.get("parentChatId"):
+                resolved = self._root_chat_id_for_task(archived_task, by_session)
+                if resolved:
+                    payload["parentChatId"] = resolved
             if include_events:
                 payload["events"] = archived_events
             return {"ok": True, "task": payload}
@@ -155,7 +199,7 @@ def child_terminal_result(raw: dict[str, Any], plan: dict[str, Any], run_status:
                       and not plan.get("scopeDenied") and not gate and claim_satisfied
                       and (not failure or settled_worker))
     if report.strip() and (ordinary_final or reported_reads):
-        return {"ok": True, "status": "completed", "finalReport": report}
+        return {"ok": True, "status": "completed", "finalReport": report, "summaryText": report[:1000]}
 
     error = str(issue_description(notice) or notice.get("message") or gate.get("why") or failure.get("error")
                 or ("The child submitted a report without confirming completion." if report.strip() else "")

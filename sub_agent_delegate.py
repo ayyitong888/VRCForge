@@ -42,7 +42,8 @@ class RuntimeSkillGateway(Protocol):
                           max_steps: int | None, project_path: str,
                           selected_materials: list[dict[str, Any]], client_turn_id: str, task_source: str,
                           is_resume: bool, allowed_tools: list[str] | tuple[str, ...] | None,
-                          cancel_event: Any, general_read_roots: tuple[str, ...] | None) -> dict[str, Any]: ...
+                          cancel_event: Any, general_read_roots: tuple[str, ...] | None,
+                          parent_chat_id: str = "") -> dict[str, Any]: ...
 
 
 def _checkpoint(cancel_event: Any) -> None:
@@ -540,6 +541,7 @@ def run_readonly_llm_agent(
         is_resume=bool(payload.get("isResume")),
         allowed_tools=payload["tools"],
         general_read_roots=read_roots if isinstance(read_roots, tuple) else (),
+        parent_chat_id=str(payload.get("parentChatId") or ""),
         cancel_event=cancel_event,
     )
     _checkpoint(cancel_event)

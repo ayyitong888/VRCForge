@@ -87,3 +87,60 @@ def test_parent_model_comes_from_the_delegating_turn(tmp_path):
         assert public["model"] == "role-override"
     finally:
         registry.shutdown()
+
+
+def test_nested_grandchild_tasks_resolve_root_parent_chat_and_summary_uses_final_report(tmp_path):
+    from backend.tasks.subagents import child_terminal_result
+    from sub_agent_tasks import summarize_worker_result
+
+    # 1. Completed worker result must carry summaryText / summarize_worker_result must fall back to finalReport.
+    terminal = child_terminal_result(
+        {"steps": []},
+        {"nextStep": "done", "reply": "All 4 outfits fitted and verified in Gesture Manager."},
+        "completed",
+        execution_worker=True,
+    )
+    assert terminal["ok"] is True
+    assert terminal["summaryText"] == "All 4 outfits fitted and verified in Gesture Manager."
+    assert summarize_worker_result({"ok": True, "status": "completed", "finalReport": "Detailed worker report."}) == "Detailed worker report."
+
+    # 2. Legacy grandchildren with empty parentChatId resolve to their root chat via parentSessionId.
+    registry = SubAgentTaskRegistry(
+        artifact_dir=tmp_path,
+        roles=[SubAgentRole(id="fixture", title="Fixture", description="Worker")],
+        handlers={"fixture": lambda task, _: {"ok": True, "finalReport": f"Report: {task['task']}"}},
+    )
+    try:
+        worker = registry.create_task(
+            role="fixture", display_name="Worker", task="Outer task",
+            parent_chat_id="root-chat", parent_session_id="root-session",
+            project_path=str(tmp_path), params={},
+        )["task"]
+        registry._threads[worker["id"]].join(5)
+        with registry._lock:
+            registry._tasks[worker["id"]].child_session_id = "worker-session"
+
+        grandchild = registry.create_task(
+            role="fixture", display_name="Reader", task="Nested read",
+            parent_chat_id="", parent_session_id="worker-session",
+            project_path=str(tmp_path), params={},
+        )["task"]
+        registry._threads[grandchild["id"]].join(5)
+        with registry._lock:
+            registry._tasks[grandchild["id"]].child_session_id = "grandchild-session"
+
+        listed = registry.list_tasks(parent_chat_id="root-chat")["tasks"]
+        by_id = {row["id"]: row for row in listed}
+        assert worker["id"] in by_id
+        assert grandchild["id"] in by_id, "legacy grandchild with empty parentChatId must appear under root chat"
+        assert by_id[grandchild["id"]]["parentChatId"] == "root-chat"
+        assert by_id[grandchild["id"]]["summary"] == "Report: Nested read"
+
+        detail = registry.get_task(grandchild["id"])["task"]
+        assert detail["parentChatId"] == "root-chat"
+
+        sessions = registry.child_turn_sessions("root-chat", "root-session", str(tmp_path))
+        assert sessions[worker["id"]] == "worker-session"
+        assert sessions[grandchild["id"]] == "grandchild-session"
+    finally:
+        registry.shutdown()

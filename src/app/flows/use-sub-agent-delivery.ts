@@ -80,6 +80,10 @@ export function useSubAgentDelivery(endpoint: string, isCurrentEndpoint: (endpoi
           if (pending) retry ??= "owner";
           continue;
         }
+        // Nested grandchildren belong to their parent worker's childSessionId, not the root chat timeline.
+        if (task.parentSessionId && parentChat.sessionId && task.parentSessionId !== parentChat.sessionId) {
+          continue;
+        }
         const eventItems = subAgentLifecycleItems(task, t("agent.subagentTask"));
         const handoffId = `subagent-${task.id}`;
         const released = await readReleasedChatItems(parentChat.id, [...eventItems.map(item => item.id), handoffId]);

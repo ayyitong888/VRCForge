@@ -23,7 +23,7 @@ def read_resource_image(request, registry, read_timeline, child_turn_sessions) -
     if registry is None:
         raise HTTPException(status_code=503, detail="Chat image Resources are unavailable.")
     try:
-        chat = handoff._load_handoff_chat(request.chat_id, request.project_path)
+        chat = handoff._load_packed_handoff_chat(request.chat_id, request.project_path)
     except ChatPortConflict as exc:
         raise HTTPException(status_code=409, detail="Chat history is not currently readable.") from exc
     if not isinstance(chat, Mapping):
@@ -38,7 +38,10 @@ def read_resource_image(request, registry, read_timeline, child_turn_sessions) -
             chat=chat,
             runtime_timeline_reader=read_timeline,
             child_turn_sessions=child_turn_sessions,
+            load_full_chat=lambda: handoff._load_handoff_chat(request.chat_id, request.project_path),
         )
+    except ChatPortConflict as exc:
+        raise HTTPException(status_code=409, detail="Chat history is not currently readable.") from exc
     except (ValueError, McpResourceError) as exc:
         raise HTTPException(status_code=404, detail="Chat image Resource is unavailable.") from exc
     return {"ok": True, **image}

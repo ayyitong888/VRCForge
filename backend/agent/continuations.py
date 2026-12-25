@@ -569,7 +569,8 @@ class RuntimeContinuations:
                           cancel_event: threading.Event, client_turn_id: str = "", is_resume: bool = False,
                           task_source: str = "parent_agent", thinking_level: str = "", execution_worker: bool = False,
                           allowed_tools: list[str] | tuple[str, ...] | None = None, provider: str = "",
-                          general_read_roots: tuple[str, ...] | None = None) -> dict[str, Any]:
+                          general_read_roots: tuple[str, ...] | None = None,
+                          parent_chat_id: str = "") -> dict[str, Any]:
         from agent_subagent_runtime import run_child_runtime
         return run_child_runtime(self.turns, task=task, child_session_id=child_session_id, model=model,
                                  system_prompt=system_prompt, max_steps=max_steps, project_path=project_path,
@@ -578,7 +579,7 @@ class RuntimeContinuations:
                                  task_source=task_source,
                                  allowed_tools=allowed_tools, provider=provider,
                                  thinking_level=thinking_level, execution_worker=execution_worker,
-                                 general_read_roots=general_read_roots)
+                                 general_read_roots=general_read_roots, parent_chat_id=parent_chat_id)
 
     def _restore_approval_history(self, trusted_context: dict[str, Any]):
         native_ref = trusted_context.get("_nativeConversationRef")

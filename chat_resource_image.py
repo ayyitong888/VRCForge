@@ -22,6 +22,7 @@ def read_chat_scene_image_resource(
     chat: Mapping[str, object],
     runtime_timeline_reader: Callable[..., dict] | None = None,
     child_turn_sessions: Callable[[str, str, str], dict[str, str]] | None = None,
+    load_full_chat: Callable[[], Mapping[str, object] | None] | None = None,
 ) -> dict[str, str]:
     """Read a captured scene image only when its exact URI belongs to this chat turn."""
     session_id = _required(session_id, "sessionId")
@@ -51,17 +52,27 @@ def read_chat_scene_image_resource(
     if not chat_project or _normalized_project(chat_project) != _normalized_project(project_path):
         raise ValueError("Chat image Resource belongs to a different project.")
     parent = str(chat.get("sessionId") or "")
-    if session_id == parent:
-        response = _matching_chat_response(chat, session_id, client_turn_id, uri)
-    else:
+    if session_id != parent:
         # Child turns are owned by the task registry, never by parent message text.
-        if not child_turn_sessions or child_turn_sessions(
-            str(chat.get("id") or ""), parent, project_path,
-        ).get(client_turn_id) != session_id:
+        sessions = child_turn_sessions(str(chat.get("id") or ""), parent, project_path) if child_turn_sessions else {}
+        owns_child = sessions.get(client_turn_id) == session_id or any(
+            child_sid == session_id and (client_turn_id.startswith(f"{root_id}:") or client_turn_id.startswith(f"{root_id}~"))
+            for root_id, child_sid in sessions.items()
+        )
+        if not owns_child:
             raise ValueError("Chat image Resource belongs to a different chat session.")
-        response = None
-    if response is None and not _runtime_capture_has_uri(runtime_timeline_reader, session_id, client_turn_id, project_path, uri):
-        raise ValueError("Chat image Resource is not present in this assistant reply.")
+        if not _runtime_capture_has_uri(runtime_timeline_reader, session_id, client_turn_id, project_path, uri):
+            raise ValueError("Chat image Resource is not present in this assistant reply.")
+    else:
+        authorized = _runtime_capture_has_uri(runtime_timeline_reader, session_id, client_turn_id, project_path, uri)
+        if not authorized:
+            authorized = _matching_chat_response(chat, session_id, client_turn_id, uri) is not None
+        if not authorized and load_full_chat is not None:
+            full_chat = load_full_chat()
+            if isinstance(full_chat, Mapping):
+                authorized = _matching_chat_response(full_chat, session_id, client_turn_id, uri) is not None
+        if not authorized:
+            raise ValueError("Chat image Resource is not present in this assistant reply.")
 
     capture_id = parts.path.removeprefix("/")
     envelope = registry.validate_reference(

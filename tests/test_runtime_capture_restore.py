@@ -106,7 +106,7 @@ def test_original_persisted_capture_restore_and_image_authorization(monkeypatch,
     registry = McpResourceRegistry(registry_dir)
     from backend.host import composition as server
     monkeypatch.setattr(server, 'AGENT_GATEWAY', SimpleNamespace(resources=SimpleNamespace(registry=registry), runtime_runs=instance))
-    monkeypatch.setattr(session_handoff_storage, '_load_handoff_chat', lambda chat_id, scope: chat
+    monkeypatch.setattr(session_handoff_storage, '_load_packed_handoff_chat', lambda chat_id, scope: chat
                         if chat_id == chat['id'] and scope == chat['projectPath'] else None)
     for uri in uris:
         args = dict(uri=uri, session_id=chat['sessionId'], client_turn_id=client,

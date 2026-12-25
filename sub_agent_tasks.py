@@ -2243,6 +2243,8 @@ def summarize_worker_result(result: dict[str, Any]) -> str:
         return "Worker finished."
     if result.get("summaryText"):
         return str(result.get("summaryText"))[:1000]
+    if isinstance(result.get("finalReport"), str) and result["finalReport"].strip():
+        return result["finalReport"].strip()[:1000]
     summary = result.get("summary")
     if isinstance(summary, dict):
         parts: list[str] = []

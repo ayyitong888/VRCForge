@@ -175,6 +175,11 @@ export function ChatHistory({
   } = view;
   const childThreads = useMemo(() => new Map((subAgentTasks || []).map(task =>
     [task.id, task.childSessionId || task.id])), [subAgentTasks]);
+  const stableResourceImageContext = useMemo(() => (
+    !readOnlyHistory && resourceImageEndpoint && resourceChatId && resourceProjectPath
+      ? { endpoint: resourceImageEndpoint, chatId: resourceChatId, projectPath: resourceProjectPath }
+      : undefined
+  ), [readOnlyHistory, resourceImageEndpoint, resourceChatId, resourceProjectPath]);
   const sharedRounds = useMemo(() => new WeakMap<ChatProcessRound, {
     header: SharedTurnProcess; segments: SharedTurnProcess[];
   }>(), [conversationRenderScope, childThreads]);
@@ -391,6 +396,7 @@ export function ChatHistory({
             item={item}
             developerOptionsEnabled={developerOptionsEnabled}
             sharedProcess={sharedProcess}
+            childThreads={childThreads}
             historyTimelinePage={historyPage}
             processOpen={expandedProcesses[renderKey]}
             onProcessOpenChange={open => expandProcess(renderKey, open)}
@@ -418,11 +424,7 @@ export function ChatHistory({
             steeringNavAnchorKeys={steeringAnchorsByOwner.get(renderKey)}
             steeringRevealSequence={steeringReveal?.ownerKey === renderKey ? steeringReveal.sequence : undefined}
             initialUserContent={initialNode}
-            chatResourceImageContext={!readOnlyHistory && resourceImageEndpoint && resourceChatId && resourceProjectPath ? {
-              endpoint: resourceImageEndpoint,
-              chatId: resourceChatId,
-              projectPath: resourceProjectPath,
-            } : undefined}
+            chatResourceImageContext={stableResourceImageContext}
             attachmentPayloads={attachmentPayloads}
             approval={approval}
             hidePendingApproval={!liveAgent || approvalsByOrigin.has(item)}

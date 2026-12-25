@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../../lib/utils";
 import type { ChatImageSource } from "./chat-image-preview";
-import { loadChatResourceImage, type ChatResourceImageScope } from "./load-chat-resource-image";
+import { evictChatResourceImageCache, loadChatResourceImage, peekChatResourceImageCache, type ChatResourceImageScope } from "./load-chat-resource-image";
 
 export const ChatResourceImageContext = createContext<ChatResourceImageScope | null>(null);
 
@@ -17,7 +17,19 @@ export function ChatCaptureThumbnail({ uri, alt, className, onOpen }: { uri: str
   return <AuthenticatedChatResourceImage uri={uri} alt={alt} context={context} className="h-full w-full object-contain" thumbnail={{ className, onOpen }} />;
 }
 
-function CaptureThumbnailPlaceholder({ className, label }: { className: string; label: string }) {
+function CaptureThumbnailPlaceholder({ className, label, onRetry }: { className: string; label: string; onRetry?: () => void }) {
+  if (onRetry) {
+    return (
+      <button
+        type="button"
+        onClick={onRetry}
+        data-chat-image-retry
+        className={cn("flex w-full cursor-pointer items-center justify-center rounded-md border border-border bg-muted/40 px-2 text-center text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
+      >
+        <span role="status">{label}</span>
+      </button>
+    );
+  }
   return <span role="status" className={cn("flex w-full items-center justify-center rounded-md border border-border bg-muted/40 px-2 text-center text-xs text-muted-foreground", className)}>
     {label}
   </span>;
@@ -33,10 +45,12 @@ export function AuthenticatedChatResourceImage({
   tooltip?: string;
   thumbnail?: { className: string; onOpen: (image: ChatImageSource) => void };
 }) {
-  const [src, setSrc] = useState("");
-  const [status, setStatus] = useState<"loading" | "loaded" | "unavailable">("loading");
+  const [retryCount, setRetryCount] = useState(0);
+  const initialCached = peekChatResourceImageCache(context, uri) || "";
+  const [src, setSrc] = useState(initialCached);
+  const [status, setStatus] = useState<"loading" | "loaded" | "unavailable">(initialCached ? "loaded" : "loading");
   const slotRef = useRef<HTMLSpanElement | null>(null);
-  const [visible, setVisible] = useState(() => !thumbnail || typeof IntersectionObserver === "undefined");
+  const [visible, setVisible] = useState(() => Boolean(initialCached) || !thumbnail || typeof IntersectionObserver === "undefined");
   const { t } = useTranslation();
   useEffect(() => {
     if (!thumbnail || visible) return;
@@ -53,26 +67,49 @@ export function AuthenticatedChatResourceImage({
   }, [thumbnail, visible]);
   useEffect(() => {
     if (!visible) return;
+    const cached = peekChatResourceImageCache(context, uri);
+    if (cached) {
+      setSrc(cached);
+      setStatus("loaded");
+      return;
+    }
     const controller = new AbortController();
     setSrc("");
     setStatus("loading");
     void loadChatResourceImage(context, uri, controller.signal)
-      .then(setSrc)
+      .then((dataUrl) => {
+        if (!controller.signal.aborted) setSrc(dataUrl);
+      })
       .catch(() => {
         if (!controller.signal.aborted) setStatus("unavailable");
       });
     return () => controller.abort();
-  }, [context.endpoint, context.chatId, context.projectPath, context.sessionId, context.clientTurnId, uri, visible]);
+  }, [context.endpoint, context.chatId, context.projectPath, context.sessionId, context.clientTurnId, uri, visible, retryCount]);
   const unavailable = status === "unavailable";
+  const handleRetry = () => {
+    evictChatResourceImageCache(context, uri);
+    setVisible(true);
+    setRetryCount((count) => count + 1);
+  };
   if (!src || unavailable) {
     if (thumbnail) {
       return (
         <span ref={slotRef} className={cn("block", thumbnail.className)}>
-          <CaptureThumbnailPlaceholder className="h-full w-full" label={t(unavailable ? "chat.imageUnavailable" : "common.loading")} />
+          <CaptureThumbnailPlaceholder
+            className="h-full w-full"
+            label={t(unavailable ? "chat.imageUnavailable" : "common.loading")}
+            onRetry={unavailable ? handleRetry : undefined}
+          />
         </span>
       );
     }
-    if (unavailable) return <span role="status">{alt ? `${alt} · ${t("chat.imageUnavailable")}` : t("chat.imageUnavailable")}</span>;
+    if (unavailable) {
+      return (
+        <button type="button" onClick={handleRetry} data-chat-image-retry className="inline cursor-pointer underline-offset-2 hover:underline">
+          <span role="status">{alt ? `${alt} · ${t("chat.imageUnavailable")}` : t("chat.imageUnavailable")}</span>
+        </button>
+      );
+    }
     return alt ? <span>{alt}</span> : null;
   }
   // Inline images have no reserved box. Reveal them at their intrinsic size
@@ -80,7 +117,10 @@ export function AuthenticatedChatResourceImage({
   const image = <img className={className} src={src} alt={alt} data-app-tooltip={tooltip}
     style={thumbnail || status === "loaded" ? undefined : { display: "none" }}
     onLoad={thumbnail ? undefined : () => setStatus("loaded")}
-    onError={() => setStatus("unavailable")} />;
+    onError={() => {
+      evictChatResourceImageCache(context, uri);
+      setStatus("unavailable");
+    }} />;
   return thumbnail ? (
     <button
       type="button"

@@ -121,6 +121,7 @@ function ConversationCardView({
   steeringNavAnchorKeys,
   initialUserContent,
   sharedProcess,
+  childThreads,
   historyTimelinePage,
   processOpen,
   onProcessOpenChange,
@@ -179,6 +180,7 @@ function ConversationCardView({
   steeringRevealSequence?: number;
   initialUserContent?: ReactNode;
   sharedProcess?: SharedTurnProcess;
+  childThreads?: ReadonlyMap<string, string>;
   historyTimelinePage?: HistoryTimelinePage;
   processOpen?: boolean;
   onProcessOpenChange?: (open: boolean) => void;
@@ -726,6 +728,7 @@ function ConversationCardView({
     renderElapsed: true,
     processTitleElapsed: elapsedSecondsSince(streamingCreatedAt, streamingNowMs),
     sharedProcess,
+    childThreads,
     activeSubAgentEvents,
     questionRows,
     interleavedUserMessages,
@@ -757,6 +760,7 @@ function ConversationCardView({
     })(),
     hideTurnMetadata: compactAgentReply,
     sharedProcess,
+    childThreads,
     activeSubAgentEvents: activeSubAgentEvents?.size ? activeSubAgentEvents : undefined,
     automaticWait,
     questionRows,

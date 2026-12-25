@@ -21,7 +21,7 @@ import { useConversationScroll } from "../../hooks/use-conversation-scroll";
 import { capturePreviewsForQuestion } from "../../features/chat/questions/capture-previews";
 
 export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = "", developerOptionsEnabled = false,
-  onCancel, onRetry, onResume, onMerge, busyTaskIds, onClose, onCloseSidebar, onCopyItem, onOpenChatById, emptyMessage, timelineCache,
+  onSelect, onCancel, onRetry, onResume, onMerge, busyTaskIds, onClose, onCloseSidebar, onCopyItem, onOpenChatById, emptyMessage, timelineCache,
   questions = [], onLoadQuestion, onAnswerQuestion, onDismissQuestion, onStopQuestionContinuation,
 }: {
   tasks: SubAgentTask[];
@@ -31,6 +31,7 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
   timelineCache?: SubAgentTimelineCache;
   endpoint?: string;
   developerOptionsEnabled?: boolean;
+  onSelect?: (taskId: string) => void;
   onRetry: (taskId: string) => void;
   onCancel: (taskId: string) => void;
   onResume: (taskId: string, question: string) => Promise<boolean>;
@@ -56,6 +57,9 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
   const threads = useMemo(() => groupSubAgentThreads(tasks), [tasks]);
   const activeThread = threads.find((thread) => thread.turns.some((turn) => turn.id === selected?.id));
   const activeTask = activeThread ? latestSubAgentTask(selected, activeThread.task) : null;
+  const parentThread = activeTask?.parentSessionId
+    ? threads.find((thread) => thread.id !== activeThread?.id && thread.turns.some((turn) => turn.childSessionId === activeTask.parentSessionId))
+    : undefined;
   const childSessionId = activeTask?.childSessionId || "";
   const projectRoot = activeTask?.projectPath || "";
   const chatResourceImageContext = activeTask?.parentChatId && projectRoot ? {
@@ -112,7 +116,7 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
     <section className="flex h-full min-h-0 flex-col overflow-hidden bg-transparent" data-vrcforge-subagent-workspace-surface>
       <header className="shrink-0 border-b border-border px-3 py-2">
         <div className="flex items-center gap-2">
-      <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 p-0" onClick={onClose}
+      <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 p-0" onClick={() => parentThread && onSelect ? onSelect(parentThread.task.id) : onClose()}
             data-app-tooltip={t("subagent.backToList")} aria-label={t("subagent.backToList")} data-vrcforge-subagent-back>
             <ArrowLeft className="h-3.5 w-3.5" />
           </Button>
@@ -176,6 +180,8 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
               }} />
           ) : null}
           <SubAgentConversation key={activeThread.id} endpoint={endpoint} developerOptionsEnabled={developerOptionsEnabled} onCopyItem={onCopyItem} onOpenChatById={onOpenChatById}
+            onOpenSubAgent={onSelect}
+            childTasks={tasks}
             chatResourceImageContext={chatResourceImageContext}
             timelineCache={timelineCache} selectedTaskId={activeTask.id} onTurnRead={recordReadTurn}
             turns={activeThread.turns.map((turn) => turn.id === activeTask.id ? activeTask : turn)} />

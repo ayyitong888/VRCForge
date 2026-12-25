@@ -3,12 +3,12 @@ import { ChevronRight, Code2, Loader2, RefreshCw } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { fetchSubAgent, type AgentRuntimeResponse, type SubAgentTask } from "../../lib/api";
-import { readChildTimeline, type TurnTimeline } from "../../features/subagents/child-timeline";
+import { belongsToChildTurn, readChildTimeline, type TurnTimeline } from "../../features/subagents/child-timeline";
 import { ApiError } from "../../lib/api/http";
 import type { ConversationItem } from "../../lib/chat-types";
 import { normalizeAgentRuntimePhase, normalizeRuntimePauseStatus } from "../../lib/chat-streaming";
 import { projectConversationSteeringMessages } from "../../lib/chat-steering-projection";
-import { isFinalAssistantTimelineEvent, materializeRuntimeTimeline, mergeConversationTimelineItems, mergeRuntimeTimelines, projectRuntimeResponseForDisplay, runtimeTerminalStatusKey } from "../../lib/chat-timeline-presentation";
+import { isFinalAssistantTimelineEvent, materializeRuntimeTimeline, mergeConversationTimelineItems, mergeRuntimeTimelines, projectRuntimeResponseForDisplay, runtimeTerminalStatusKey, subAgentLifecycleItems } from "../../lib/chat-timeline-presentation";
 import { conversationRoundDateSeparators } from "../../lib/message-time";
 import { displaySubAgentStatus, hasIncompleteChildReport, subAgentTaskIssueText } from "../../lib/subagent-ui";
 import { subAgentResultSummaryText } from "../../lib/subagent-merge";
@@ -45,8 +45,8 @@ function childPauseStatusText(value: unknown): string {
 
 function recordedResponse(turn: SubAgentTask): AgentRuntimeResponse | undefined {
   const result = turn.result?.rawResult as Partial<AgentRuntimeResponse> | undefined;
-  if (turn.childSessionId && (result?.sessionId || result?.session_id) === turn.childSessionId
-    && result?.clientTurnId === turn.id && (result.turnId || result.turn_id) && result.plan) {
+  if (result && turn.childSessionId && (result.sessionId || result.session_id) === turn.childSessionId
+    && belongsToChildTurn(result.clientTurnId, turn.id) && (result.turnId || result.turn_id) && result.plan) {
     return result as AgentRuntimeResponse;
   }
 }
@@ -182,14 +182,16 @@ function TurnTechnicalDetails({ turn, readError }: { turn: SubAgentTask; readErr
 }
 
 /** Read the child's existing public ledger; opening a conversation never starts a turn. */
-export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled = false, onCopyItem, onOpenChatById,
-  chatResourceImageContext, selectedTaskId, onTurnRead, timelineCache }: {
+export function SubAgentConversation({ endpoint, turns, childTasks = [], developerOptionsEnabled = false, onCopyItem, onOpenChatById,
+  onOpenSubAgent, chatResourceImageContext, selectedTaskId, onTurnRead, timelineCache }: {
   endpoint: string;
   turns: SubAgentTask[];
+  childTasks?: SubAgentTask[];
   chatResourceImageContext?: Pick<ChatResourceImageScope, "endpoint" | "chatId" | "projectPath">;
   developerOptionsEnabled?: boolean;
   onCopyItem?: (item: ConversationItem) => Promise<boolean>;
   onOpenChatById?: (chatId: string) => void;
+  onOpenSubAgent?: (taskId: string) => void;
   selectedTaskId?: string;
   onTurnRead?: (taskId: string, dialogue: ReadTurnDialogue) => void;
   timelineCache?: SubAgentTimelineCache;
@@ -265,7 +267,7 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
     if (!selectedTurn) return undefined;
     const turn = withRecordedResult(selectedTurn, selectedTimeline?.detail);
     const run = selectedTimeline?.run;
-    const ledgerModel = run && turn.childSessionId && run.sessionId === turn.childSessionId && run.clientTurnId === turn.id
+    const ledgerModel = run && turn.childSessionId && run.sessionId === turn.childSessionId && belongsToChildTurn(run.clientTurnId, turn.id)
       ? run.model?.trim() : "";
     return {
       model: subAgentConversationModel(turn) || ledgerModel || "",
@@ -275,8 +277,21 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
   useEffect(() => {
     if (selectedTaskId && dialogue) onTurnRead?.(selectedTaskId, dialogue);
   }, [selectedTaskId, dialogue, onTurnRead]);
+  const scopedChildTasks = useMemo(() => (sessionId ? childTasks.filter((task) => task.parentSessionId === sessionId) : []), [childTasks, sessionId]);
+  const childThreads = useMemo(() => new Map(scopedChildTasks.map((task) => [task.id, task.childSessionId || task.id])), [scopedChildTasks]);
+  const childLifecycleItems = useMemo(() => scopedChildTasks.flatMap((task) => {
+    const items = subAgentLifecycleItems(task, t("agent.subagentTask"));
+    return items.map((entry) => {
+      const ownerTurn = turnsWithResults.find((candidate) => belongsToChildTurn(entry.event.clientTurnId, candidate.id))
+        ?? (turnsWithResults.length === 1 ? turnsWithResults[0] : undefined);
+      if (!ownerTurn) return entry;
+      const targetClientTurnId = recordedResponse(ownerTurn)?.clientTurnId || ownerTurn.id;
+      return { ...entry, event: { ...entry.event, clientTurnId: targetClientTurnId, turnId: undefined } };
+    });
+  }), [scopedChildTasks, turnsWithResults, t]);
   const projection = projectConversationSteeringMessages(mergeConversationTimelineItems(
     turnsWithResults.flatMap(turn => turnItems(turn, timelineFor(turn.id))),
+    childLifecycleItems,
   ));
   const loading = Boolean(endpoint && sessionId && !readError && turns.some(turn => !timelineFor(turn.id)));
   const hasContent = turnsWithResults.some(turn => turn.task?.trim() || turn.summary?.trim() || turn.result || timelineFor(turn.id)?.events.length);
@@ -336,7 +351,9 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
         return (
           <section key={turn.id} data-subagent-conversation-turn={turn.id}>
             {dateSeparators.has(item) ? <MessageDateSeparator timestamp={dateSeparators.get(item)} /> : null}
-            <ConversationCard item={item} onCopyItem={onCopyItem} onOpenChatById={onOpenChatById} agentReplySupplement={supplement}
+            <ConversationCard item={item} onCopyItem={onCopyItem} onOpenChatById={onOpenChatById} onOpenSubAgent={onOpenSubAgent}
+              childThreads={childThreads.size ? childThreads : undefined}
+              agentReplySupplement={supplement}
               agentPauseSupplement={typedBudgetPause ? pauseDetails : undefined}
               agentProcessSupplement={historicalInspection ? (
                 <div data-subagent-inspection-activity>

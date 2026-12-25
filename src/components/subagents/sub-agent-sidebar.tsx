@@ -198,7 +198,7 @@ export function SubAgentSidebar({
       </div> : null}
       {openThread ? (
         <div className="min-h-0 flex-1 overflow-hidden" data-vrcforge-subagent-sidebar-thread>
-          <SubAgentWorkspaceSurface key={surfaceProps.endpoint} {...surfaceProps} roles={roles} tasks={tasks} selected={surfaceProps.selected}
+          <SubAgentWorkspaceSurface key={surfaceProps.endpoint} {...surfaceProps} onSelect={onSelect} roles={roles} tasks={tasks} selected={surfaceProps.selected}
             emptyMessage={error ? "" : t("common.loading")} onClose={onBack} onCloseSidebar={onClose} />
         </div>
       ) : null}

@@ -89,6 +89,7 @@ export function buildAgentTimelineRows({
   elapsedSeconds,
   hideTurnMetadata = false,
   sharedProcess,
+  childThreads,
   activeSubAgentEvents,
   automaticWait,
   questionRows,
@@ -122,6 +123,7 @@ export function buildAgentTimelineRows({
   elapsedSeconds?: number;
   hideTurnMetadata?: boolean;
   sharedProcess?: SharedTurnProcess;
+  childThreads?: ReadonlyMap<string, string>;
   activeSubAgentEvents?: ReadonlyMap<string, string>;
   automaticWait?: AutomaticWaitStage | null;
   questionRows?: TimedDialogueRow[];
@@ -229,6 +231,7 @@ export function buildAgentTimelineRows({
       waiting,
       legacyTools,
       sharedProcess,
+      childThreads,
       activeSubAgentEvents,
       questionRows,
       activeApprovalId: approval?.id,
@@ -476,6 +479,7 @@ export function buildDurableTimelineRows(
     processTitleElapsed?: number;
     processSupplement?: ReactNode;
     sharedProcess?: SharedTurnProcess;
+    childThreads?: ReadonlyMap<string, string>;
     activeSubAgentEvents?: ReadonlyMap<string, string>;
     questionRows?: TimedDialogueRow[];
     activeApprovalId?: string;
@@ -657,7 +661,7 @@ export function buildDurableTimelineRows(
         grouped.add(next.id);
       }
       rows.push(<SubAgentStartRow key={entry.id} events={group} active={options.activeSubAgentEvents}
-        threads={options.sharedProcess?.childThreads} onOpen={options.onOpenSubAgent} />);
+        threads={options.sharedProcess?.childThreads ?? options.childThreads} onOpen={options.onOpenSubAgent} />);
       continue;
     }
     if (entry.type === "subagent_dispatch") {
