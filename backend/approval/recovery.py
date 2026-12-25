@@ -31,6 +31,7 @@ from backend.approval.checkpoint_timing import (
     StatCachedApplyRecoveryReader,
     finalize_archive_timing,
     ms,
+    read_incremental_checkpoint_entries,
 )
 from backend.approval.checkpoints import (
     checkpoint_file_path, checkpoint_file_members,
@@ -418,9 +419,7 @@ class AgentCheckpointRecoveryService:
         # recovery metadata. A replaced archive or changed scope invalidates
         # the earlier verdict.
         self._archive_validation_cache: dict[tuple[str, int, int, str], tuple[bool, str]] = {}
-        self._checkpoint_entry_cache: dict[
-            tuple[str, int, int, str], tuple[dict[str, Any], ...]
-        ] = {}
+        self._checkpoint_entry_cache: dict[str, Any] = {}
         self._checkpoint_cache_lock = Lock()
         self._project_chat_checkpoint_lock = ports.project_chat_checkpoint_lock
         self._checkpoint_project_root_resolver: Callable[[], str] | None = None
@@ -884,6 +883,7 @@ class AgentCheckpointRecoveryService:
                     handle.write(repaired_bytes)
                     flush_and_fsync(handle)
                 temporary.replace(log_path)
+                self._invalidate_checkpoint_log_cache()
                 fsync_directory_best_effort(log_path.parent)
                 changed = True
 
@@ -1238,6 +1238,7 @@ class AgentCheckpointRecoveryService:
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
             replace_with_retry(tmp, path)
+            self._invalidate_checkpoint_log_cache()
         return changed
 
     def _remove_old_relocate_parents(self, start: Path, root: Path) -> None:
@@ -5604,8 +5605,6 @@ class AgentCheckpointRecoveryService:
                 handle.write(line)
                 handle.flush()
             flush_and_fsync(handle)
-        with self._checkpoint_cache_lock:
-            self._checkpoint_entry_cache.clear()
         self._maybe_record_adjustment_checkpoint(record)
 
     def _checkpoint_archive_files(self) -> list[dict[str, Any]]:
@@ -5679,46 +5678,33 @@ class AgentCheckpointRecoveryService:
                 break
             current = current.parent
 
+    def _invalidate_checkpoint_log_cache(self) -> None:
+        with self._checkpoint_cache_lock:
+            self._checkpoint_entry_cache.clear()
+
     def _read_checkpoint_entries(self, limit: int | None = 500, project_root: str = "") -> list[dict[str, Any]]:
         log_path = self._ports.checkpoint_log_path()
         normalized_project = normalize_filesystem_path(project_root) if project_root else ""
-        try:
-            metadata = log_path.stat()
-            cache_key = (
-                os.path.normcase(str(log_path.resolve())),
-                int(metadata.st_size),
-                int(metadata.st_mtime_ns),
-                normalized_project,
-            )
-        except OSError:
-            return []
-        with self._checkpoint_cache_lock:
-            entries = self._checkpoint_entry_cache.get(cache_key) if limit is not None else None
-        if entries is None:
+
+        def parse_line(raw_line: bytes, at_start: bool) -> dict[str, Any] | None:
             try:
-                # Entries are append-only. A read can safely use complete rows
-                # from the snapshot while a writer fsyncs an unrelated project.
-                lines = _split_lf_jsonl_lines(log_path.read_bytes())
-            except OSError:
-                return []
-            parsed: list[dict[str, Any]] = []
-            for index, raw_line in enumerate(lines):
-                try:
-                    line = raw_line.decode("utf-8-sig" if index == 0 else "utf-8")
-                    payload = _load_strict_json(line)
-                except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-                    continue
-                if _checkpoint_record_state(payload) == "valid":
-                    if not normalized_project or normalize_filesystem_path(str(payload.get("projectRoot") or "")) == normalized_project:
-                        parsed.append(payload)
-            if limit is None:
-                return list(reversed(parsed))
-            entries = tuple(parsed[-1000:])
-            with self._checkpoint_cache_lock:
-                self._checkpoint_entry_cache[cache_key] = entries
-                while len(self._checkpoint_entry_cache) > 4:
-                    self._checkpoint_entry_cache.pop(next(iter(self._checkpoint_entry_cache)))
-        return list(reversed(entries[-max(1, min(limit, 1000)) :]))
+                line = raw_line.decode("utf-8-sig" if at_start else "utf-8")
+                payload = _load_strict_json(line)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                return None
+            return payload if _checkpoint_record_state(payload) == "valid" else None
+
+        parsed = read_incremental_checkpoint_entries(
+            self._checkpoint_entry_cache, self._checkpoint_cache_lock, log_path, parse_line,
+        )
+        if normalized_project:
+            parsed = [
+                payload for payload in parsed
+                if normalize_filesystem_path(str(payload.get("projectRoot") or "")) == normalized_project
+            ]
+        if limit is None:
+            return list(reversed(parsed))
+        return list(reversed(parsed[-max(1, min(limit, 1000)) :]))
 
     def _load_checkpoint(self, checkpoint_id: str) -> dict[str, Any] | None:
         if not checkpoint_id:

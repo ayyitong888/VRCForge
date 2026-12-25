@@ -148,15 +148,16 @@ def test_checkpoint_list_reuses_parsed_log_until_log_changes(
     gateway, checkpoint = _archive_checkpoint(tmp_path)
     log_path = gateway.checkpoint_recovery._ports.checkpoint_log_path()
     calls = 0
-    real_read_bytes = Path.read_bytes
+    real_open = Path.open
 
-    def count_log_reads(path: Path) -> bytes:
+    def count_log_reads(path: Path, *args, **kwargs):
         nonlocal calls
-        if path == log_path:
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if path == log_path and "r" in str(mode):
             calls += 1
-        return real_read_bytes(path)
+        return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_bytes", count_log_reads)
+    monkeypatch.setattr(Path, "open", count_log_reads)
 
     first = gateway.checkpoint_recovery.list_checkpoints()
     second = gateway.checkpoint_recovery.list_checkpoints()
