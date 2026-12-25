@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
-from atomic_file_replace import iter_jsonl_generations
+from backend.reflection.investigation_cache import InvestigationJournalCache, iter_jsonl_rows
 from backend.tasks.progress import _unsuccessful, _use_attribution
 from agent_runtime_input import chat_input_source, legacy_goal_input_ids
 from execution_target import project_root_key
@@ -17,18 +17,18 @@ from agent_investigation_context import compact_investigation, investigation_rec
 from agent_progress_evidence import investigation_refs
 
 
-def _rows(path):
+_INTERNAL_CACHE = InvestigationJournalCache()
+_QUESTION_CREATED_FIELDS = ("question", "reviewedTodoIds", "rechecksQuestionId", "reviewedActionIds", "createdAt")
+
+
+def _rows(path, *, resume_offset: int | None = None, boundary_out: dict | None = None):
     """Read the retained journal generations, oldest first; a damaged inventory cannot prove deletion."""
-    for part in reversed(iter_jsonl_generations(path)):
-        if not part.exists():
-            continue
-        with part.open(encoding="utf-8") as stream:
-            for line in stream:
-                yield_project_scan_if_requested()
-                if line.strip():
-                    row = json.loads(line)
-                    if isinstance(row, dict):
-                        yield row
+    return iter_jsonl_rows(
+        path,
+        yield_check=yield_project_scan_if_requested,
+        resume_offset=resume_offset,
+        boundary_out=boundary_out,
+    )
 
 
 def _same_project(value, project):
@@ -51,17 +51,32 @@ def attribute_uses(gateway, investigation, project, work_item, actions, observat
         _use_attribution(use, experiences, {work_item}, actions, observations)
 
 
-def _receipt(step, action, ref, *, lookup_tool, is_write_tool, projection=None):
-    tool = step.get("tool", "")
-    registered = lookup_tool(tool)
-    writes = is_write_tool(tool)
-    effect = "write" if writes else registered.effective_effect.value if registered else "unknown"
+def _raw_receipt(step, action, ref, *, projection=None):
     fields, aliases, result = projection or investigation_receipt(step)
     observation = project_observation(result)
-    return {"actionId": action, "resultRef": ref, "tool": tool if registered or writes else "", "effect": effect, "status": step.get("status", ""),
+    return {"actionId": action, "resultRef": ref, "_rawTool": step.get("tool", ""), "status": step.get("status", ""),
             "aliases": sorted(alias for alias in aliases if isinstance(alias, str)),
             **({"deliveryRefs": fields["deliveryRefs"]} if "deliveryRefs" in fields else {}),
             "observation": observation, **({"failure": True} if _unsuccessful(step) else {})}
+
+
+def _resolve_receipt(raw, *, lookup_tool, is_write_tool):
+    tool = raw.get("_rawTool", "")
+    registered = lookup_tool(tool)
+    writes = is_write_tool(tool)
+    effect = "write" if writes else registered.effective_effect.value if registered else "unknown"
+    resolved = {key: value for key, value in raw.items() if key != "_rawTool"}
+    resolved["tool"] = tool if registered or writes else ""
+    resolved["effect"] = effect
+    return resolved
+
+
+def _receipt(step, action, ref, *, lookup_tool, is_write_tool, projection=None):
+    return _resolve_receipt(
+        _raw_receipt(step, action, ref, projection=projection),
+        lookup_tool=lookup_tool,
+        is_write_tool=is_write_tool,
+    )
 
 
 def _work(key, group, ref):
@@ -147,9 +162,60 @@ def _touch(work, row, journal):
     revisions[journal] = (row["id"], revisions.get(journal, ("", 0))[1] + 1)
 
 
-def _internal(project, chats, experiences, *, progress, questions_store, runtime_runs, lookup_tool, is_write_tool):
+def _apply_question_row(row, project, by_session, questions) -> bool:
+    if not _same_project(row.get("projectRoot"), project) or row.get("sessionId") not in by_session:
+        return False
+    qid = row.get("questionId")
+    if row.get("event") == "question_created":
+        questions[qid] = {key: row[key] for key in _QUESTION_CREATED_FIELDS if key in row}
+        return False
+    if row.get("event") != "question_answered" or qid not in questions:
+        return False
+    question = questions[qid]
+    added_links = False
+    for work in by_session[row["sessionId"]]:
+        reviewed = question.get("reviewedTodoIds") or ()
+        if reviewed and work["workItemRef"] not in reviewed:
+            continue
+        if (qid not in work["links"] and question.get("rechecksQuestionId") not in work["links"]
+                and (not reviewed or question.get("createdAt", "") < work["createdAt"])):
+            continue
+        feedback = {key: row[key] for key in ("questionId", "answer", "resolution", "questionFeedbackRevision") if key in row}
+        feedback.update(question=question.get("question", ""), status="answered", at=row.get("createdAt"))
+        _append(work["feedback"], feedback)
+        _append(work["sources"], qid)
+        for action_id in question.get("reviewedActionIds") or ():
+            if action_id not in work["links"]:
+                work["links"].add(action_id)
+                added_links = True
+        _touch(work, row, "questions")
+    return added_links
+
+
+def _apply_run_row(event, project, by_session, consumed_inputs, linked_inputs) -> None:
+    if event.get("sessionId") not in by_session or not _same_project(event.get("projectRoot"), project):
+        return
+    session = event["sessionId"]
+    consumed_inputs[session].update(linked_inputs[session].intersection(event.get("consumedSteerInputIds") or ()))
+    for step in event.get("steps", ()):
+        if step.get("historical") or not (action := step.get("actionId")):
+            continue
+        projection = investigation_receipt(step)
+        fields, aliases, _ = projection
+        result_ref = fields.get("resultRef") or fields.get("operationResource") or action
+        for work in by_session[session]:
+            if work["links"].isdisjoint(aliases):
+                continue
+            receipt = _raw_receipt(step, action, result_ref, projection=projection)
+            _append(work["receipts"], receipt)
+            _append(work["sources"], result_ref)
+            _append(work["sources"], step.get("skillActivationReceiptId"))
+            _touch(work, event, "runtime")
+
+
+def _load_progress_sessions(events, project):
     active = {}
-    for event in _rows(progress.log_path):
+    for event in events:
         if not _same_project(event.get("projectRoot"), project) or not (session := event.get("sessionId")):
             continue
         group = active.setdefault(session, {})
@@ -181,53 +247,29 @@ def _internal(project, chats, experiences, *, progress, questions_store, runtime
             work["links"].update((row.get("completionEvidence") or {}).values())
             work["links"].update(row.get("pendingVisualReviewIds") or [])
             _touch(work, event, "progress")
-    by_session = {session: working for session, group in active.items()
-                  if (working := [work for work in group.values() if work["investigation"]])}
+    return {session: working for session, group in active.items()
+            if (working := [work for work in group.values() if work["investigation"]])}
+
+
+def _internal(project, chats, experiences, *, progress, questions_store, runtime_runs, lookup_tool, is_write_tool):
+    by_session, consumed_inputs = _INTERNAL_CACHE.load_or_scan(
+        project_key=project_root_key(project),
+        progress_path=progress.log_path,
+        questions_path=questions_store.log_path,
+        runs_path=runtime_runs.log_path,
+        yield_check=yield_project_scan_if_requested,
+        load_progress=lambda events: _load_progress_sessions(events, project),
+        apply_question=lambda row, sessions, questions: _apply_question_row(row, project, sessions, questions),
+        apply_run=lambda event, sessions, consumed, linked: _apply_run_row(event, project, sessions, consumed, linked),
+    )
     if not by_session:
         return [], True
-    questions = {}
-    for row in _rows(questions_store.log_path):
-        if not _same_project(row.get("projectRoot"), project) or row.get("sessionId") not in by_session:
-            continue
-        qid = row.get("questionId")
-        if row.get("event") == "question_created":
-            questions[qid] = row
-        elif row.get("event") == "question_answered" and qid in questions:
-            question = questions[qid]
-            for work in by_session[row["sessionId"]]:
-                reviewed = question.get("reviewedTodoIds") or ()
-                if reviewed and work["workItemRef"] not in reviewed:
-                    continue
-                if (qid not in work["links"] and question.get("rechecksQuestionId") not in work["links"]
-                        and (not reviewed or question.get("createdAt", "") < work["createdAt"])):
-                    continue
-                feedback = {key: row[key] for key in ("questionId", "answer", "resolution", "questionFeedbackRevision") if key in row}
-                feedback.update(question=question.get("question", ""), status="answered", at=row.get("createdAt"))
-                _append(work["feedback"], feedback)
-                _append(work["sources"], qid)
-                work["links"].update(question.get("reviewedActionIds") or [])
-                _touch(work, row, "questions")
-    consumed_inputs = {session: set() for session in by_session}
-    linked_inputs = {session: set().union(*(work["feedbackRefs"] for work in works)) for session, works in by_session.items()}
-    for event in _rows(runtime_runs.log_path):
-        if event.get("sessionId") not in by_session or not _same_project(event.get("projectRoot"), project):
-            continue
-        session = event["sessionId"]
-        consumed_inputs[session].update(linked_inputs[session].intersection(event.get("consumedSteerInputIds") or ()))
-        for step in event.get("steps", ()):
-            if step.get("historical") or not (action := step.get("actionId")):
-                continue
-            projection = investigation_receipt(step)
-            fields, aliases, _ = projection
-            result_ref = fields.get("resultRef") or fields.get("operationResource") or action
-            for work in by_session[event["sessionId"]]:
-                if work["links"].isdisjoint(aliases):
-                    continue
-                receipt = _receipt(step, action, result_ref, lookup_tool=lookup_tool, is_write_tool=is_write_tool, projection=projection)
-                _append(work["receipts"], receipt)
-                _append(work["sources"], result_ref)
-                _append(work["sources"], step.get("skillActivationReceiptId"))
-                _touch(work, event, "runtime")
+    for works in by_session.values():
+        for work in works:
+            resolved = []
+            for raw in work["receipts"]:
+                _append(resolved, _resolve_receipt(raw, lookup_tool=lookup_tool, is_write_tool=is_write_tool))
+            work["receipts"] = resolved
     for chat in chats:
         yield_project_scan_if_requested()
         session = chat.get("sessionId") or chat.get("session_id")

@@ -572,3 +572,57 @@ def test_official_windows_persist_across_restart_and_unknown_is_not_written(tmp_
     assert reopened.cached_official_window(replace(config, provider="other-provider")) is None
     assert reopened.cached_official_window(replace(config, model="other-model")) is None
     assert calls == []
+
+
+def test_switching_chatgpt_accounts_reuses_live_oauth_catalog_without_refetch(tmp_path: Path, monkeypatch) -> None:
+    import chatgpt_integration.service as oauth_service_module
+
+    fetch_calls: list[str] = []
+
+    class FakeChatGPTAuth:
+        def __init__(self) -> None:
+            self._catalogs = {
+                "acct-a": {"gpt-6.3-astra": {"id": "gpt-6.3-astra", "contextWindow": 272_000}},
+                "acct-b": {"gpt-6.3-astra": {"id": "gpt-6.3-astra", "contextWindow": 272_000}},
+            }
+
+        def models(self, account_id: str):
+            fetch_calls.append(account_id)
+            return list(self._catalogs[account_id].values())
+
+        def model_metadata(self, account_id: str, model: str, *, discover: bool = False):
+            if discover and account_id not in self._catalogs:
+                self.models(account_id)
+            return dict(self._catalogs.get(account_id, {}).get(model, {}))
+
+    monkeypatch.setattr(oauth_service_module, "get_chatgpt_auth_service", lambda: FakeChatGPTAuth())
+    service = _service(context_cache_path=tmp_path / "model-context-windows.json")
+    acct_a = ProviderApiConfig(provider="chatgpt", api_key="acct-a", base_url="https://api.openai.com/v1", model="gpt-6.3-astra")
+    acct_b = ProviderApiConfig(provider="chatgpt", api_key="acct-b", base_url="https://api.openai.com/v1", model="gpt-6.3-astra")
+
+    assert service.resolve_context_limit(acct_a, discover=True) == 272_000
+    assert service.resolve_context_limit(acct_b, discover=True) == 272_000
+    assert fetch_calls == []
+
+
+def test_switching_to_previously_loaded_api_model_reuses_live_catalog(tmp_path: Path) -> None:
+    calls: list[tuple[Any, ...]] = []
+    service = _service(calls=calls, context_cache_path=tmp_path / "model-context-windows.json")
+    first = _config("openai")
+    second = replace(first, api_key="second-key")
+
+    def openai_client(key, url, _timeout):
+        calls.append(("openai", key, url))
+        return _client({"data": [{"id": first.model, "context_window": 256_000 if key == first.api_key else 128_000}]})
+
+    service._sdk = replace(service._sdk, openai_client=openai_client)
+
+    assert service.resolve_context_limit(first) == 256_000
+    # Simulate Settings loading models for the second account before activating it.
+    service.fetch_provider_models(second)
+    assert service.resolve_context_limit(second) == 128_000
+    assert service.resolve_context_limit(first) == 256_000
+    assert [call for call in calls if call[0] == "openai"] == [
+        ("openai", first.api_key, first.base_url),
+        ("openai", second.api_key, second.base_url),
+    ]

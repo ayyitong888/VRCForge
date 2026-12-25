@@ -628,7 +628,8 @@ class McpResourceRegistry:
             with self._transaction(store=store) as connection:
                 topics = connection.execute(
                     "SELECT l.base_uri, json_extract(r.payload,'$.data.projectRoot') "
-                    "FROM latest l JOIN records r ON r.uri=l.uri WHERE l.base_uri LIKE 'vrcforge://knowledge/%'"
+                    "FROM latest l JOIN records r ON r.uri=l.uri "
+                    "WHERE l.base_uri >= 'vrcforge://knowledge/' AND l.base_uri < 'vrcforge://knowledge0'"
                 )
                 for canonical, bound in topics:
                     if not bound or project_root_key(bound) != project_root_key(project_root):

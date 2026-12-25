@@ -97,6 +97,87 @@ def test_investigation_history_resolves_artifact_from_attempt_delivery(tmp_path)
     assert receipt["evidenceRef"] == "returned" and receipt["deliveryRefs"] == [artifact]
 
 
+def test_investigation_internal_reuses_exact_and_append_only_journal_cache(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import backend.reflection.investigation_cache as inv_cache
+    import investigation_sources as inv
+
+    inv._INTERNAL_CACHE.clear()
+    progress, runs, questions = (SimpleNamespace(log_path=tmp_path / name)
+                                 for name in ("progress.jsonl", "runs.jsonl", "questions.jsonl"))
+    project = str(tmp_path)
+    scope = {"sessionId": "session-cache", "projectRoot": project, "createdAt": "2026-12-08T00:00:00Z"}
+    work = {**scope, "id": "p1", "event": "progress_created", "progressId": "item",
+            "investigation": {"lastAttempt": {"actionRef": "act-1"}, "deliveryRefs": ["act-1", "act-2"],
+                              "feedbackRefs": ["q-1"]}}
+    step1 = {"actionId": "act-1", "tool": "scan_a", "status": "ok", "resultRead": {"resultRef": "ref-1"}}
+    step_late = {"actionId": "act-late", "tool": "scan_late", "status": "ok", "resultRead": {"resultRef": "ref-late"}}
+    step2 = {"actionId": "act-2", "tool": "scan_b", "status": "ok", "resultRead": {"resultRef": "ref-2"}}
+    q_created = {**scope, "id": "qc1", "event": "question_created", "questionId": "q-1",
+                 "question": "Looks right?", "reviewedActionIds": ["act-late"]}
+    progress.log_path.write_text(json.dumps(work) + "\n", encoding="utf8")
+    questions.log_path.write_text(json.dumps(q_created) + "\n", encoding="utf8")
+    runs.log_path.write_text(
+        json.dumps({**scope, "id": "r1", "steps": [step1, step_late]}) + "\n",
+        encoding="utf8",
+    )
+
+    first, ok1 = inv._internal(project, [], set(), progress=progress, questions_store=questions, runtime_runs=runs,
+                               lookup_tool=lambda _: None, is_write_tool=lambda _: False)
+    assert ok1 is True
+    assert [a["actionRef"] for a in first[0]["evidence"]["attempts"]] == ["act-1"]
+
+    parsed_rows = []
+    real_loads = inv_cache.json.loads
+
+    def counting_loads(text, *args, **kwargs):
+        parsed_rows.append(text)
+        return real_loads(text, *args, **kwargs)
+
+    monkeypatch.setattr(inv_cache.json, "loads", counting_loads)
+
+    # 1. Exact repeat (e.g. phase=commit inside source_commit locks): zero JSON lines parsed.
+    second, ok2 = inv._internal(project, [], set(), progress=progress, questions_store=questions, runtime_runs=runs,
+                                lookup_tool=lambda _: None, is_write_tool=lambda _: False)
+    assert ok2 is True and second == first
+    assert parsed_rows == []
+
+    # 2. Append-only run growth: only the single appended line is parsed.
+    with runs.log_path.open("a", encoding="utf8") as stream:
+        stream.write(json.dumps({**scope, "id": "r2", "steps": [step2]}) + "\n")
+    third, ok3 = inv._internal(project, [], set(), progress=progress, questions_store=questions, runtime_runs=runs,
+                               lookup_tool=lambda _: None, is_write_tool=lambda _: False)
+    assert ok3 is True
+    assert len(parsed_rows) == 1
+    assert [a["actionRef"] for a in third[0]["evidence"]["attempts"]] == ["act-1", "act-2"]
+
+    # 3. Newly answered question adding reviewedActionIds triggers clean full rescan without double counting.
+    parsed_rows.clear()
+    with questions.log_path.open("a", encoding="utf8") as stream:
+        stream.write(json.dumps({**scope, "id": "qa1", "event": "question_answered", "questionId": "q-1",
+                                 "answer": "Approved", "resolution": "accepted"}) + "\n")
+    fourth, ok4 = inv._internal(project, [], set(), progress=progress, questions_store=questions, runtime_runs=runs,
+                                lookup_tool=lambda _: None, is_write_tool=lambda _: False)
+    assert ok4 is True
+    assert [a["actionRef"] for a in fourth[0]["evidence"]["attempts"]] == ["act-1", "act-late", "act-2"]
+    inv._INTERNAL_CACHE.clear()
+    uncached, ok_uncached = inv._internal(project, [], set(), progress=progress, questions_store=questions,
+                                          runtime_runs=runs, lookup_tool=lambda _: None, is_write_tool=lambda _: False)
+    assert ok_uncached is True and fourth == uncached
+
+    # 4. Damaged tail JSON still fails closed.
+    with runs.log_path.open("a", encoding="utf8") as stream:
+        stream.write("{broken-json\n")
+    try:
+        inv._internal(project, [], set(), progress=progress, questions_store=questions, runtime_runs=runs,
+                      lookup_tool=lambda _: None, is_write_tool=lambda _: False)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected ValueError on damaged journal tail")
+
+
 def test_lean_todo_observations_follow_scoped_write_and_restore_receipts(tmp_path):
     from tests.test_outfit_trial_safety import SHAPES, _fit, _photo, _record, _restore, _write
     from tests.test_todo_lean_and_readonly import SCOPE, _domain

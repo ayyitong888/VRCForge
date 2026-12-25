@@ -88,15 +88,20 @@ class ProviderModelCatalogService:
                                           if type(limit) is int and limit > 0}
         return windows
 
-    def cached_official_window(self, config: ProviderApiConfig) -> int | None:
+    def _cached_official_window(self, config: ProviderApiConfig) -> tuple[int | None, bool]:
         source = self._model_cache_key(config)
         with self._context_lock:
+            live = source in self._model_cache
             if config.provider == "chatgpt":
                 # The account's OAuth model picker also refreshes this catalog.
                 for item in self._catalog_items(config, discover=False):
                     if item.get("id") == config.model and (tokens := self._advertised_context_window(item)) is not None:
                         self._record_official_windows_locked(source, {config.model: tokens})
-            return self._official_windows.get(source, {}).get(config.model)
+                        live = True
+            return self._official_windows.get(source, {}).get(config.model), live
+
+    def cached_official_window(self, config: ProviderApiConfig) -> int | None:
+        return self._cached_official_window(config)[0]
 
     def _record_official_windows_locked(self, source: tuple[str, str, str], advertised: dict[str, int]) -> None:
         models = self._official_windows.get(source, {})
@@ -185,9 +190,7 @@ class ProviderModelCatalogService:
 
     def resolve_context_limit(self, config: ProviderApiConfig, *, discover: bool = True) -> int | None:
         """Resolve the per-model user setting, then the provider window."""
-        configured = self.coerce_positive_int(config.context_window)
-        official = self.official_context_window(config, discover=discover)
-        return configured or official
+        return self.coerce_positive_int(config.context_window) or self.official_context_window(config, discover=discover)
 
     def official_context_window(self, config: ProviderApiConfig, *, discover: bool = False) -> int | None:
         """Read a saved value, probing the directory at most once at turn admission."""
@@ -197,15 +200,13 @@ class ProviderModelCatalogService:
             with self._context_lock:
                 refresh = self._active_context_model is not None and self._active_context_model != key
                 self._active_context_model = key
-        if not refresh:
-            cached = self.cached_official_window(config)
-            if cached is not None or not discover or not config.model:
-                return cached
-        if discover and config.model:
-            try:
-                self.fetch_provider_models(config)
-            except Exception:  # noqa: BLE001 - unknown metadata is not a connection failure
-                pass
+        cached, live = self._cached_official_window(config)
+        if (not refresh or live) and cached is not None or not discover or not config.model:
+            return cached
+        try:
+            self.fetch_provider_models(config)
+        except Exception:  # noqa: BLE001 - unknown metadata is not a connection failure
+            pass
         return self.cached_official_window(config)
 
     def _advertised_context_window(self, item: dict[str, Any]) -> int | None:

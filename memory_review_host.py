@@ -1637,6 +1637,9 @@ class MemoryReviewHost:
                 )
 
                 def accept_with_fresh_sources() -> None:
+                    if scope.kind == "project":
+                        # Warm append-only investigation caches outside the global commit locks.
+                        self._collect_sources(scope, canonical_project)
                     with self._source_commit():
                         inventory = self._source_inventory(
                             self._collect_sources(scope, canonical_project)
