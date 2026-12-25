@@ -26,6 +26,21 @@ _TREE = "snapshot.json"
 BLOB_MARKER = b"vrcforge.blob.v1"
 _STORED = {".gz", ".jpeg", ".jpg", ".mp3", ".mp4", ".ogg", ".png", ".unitypackage", ".webm", ".zip"}
 _cancel = ContextVar("snapshot_cancel", default=None)
+_ntfs_volume_cache: ContextVar[dict[int, bool] | None] = ContextVar("snapshot_ntfs_volume_cache", default=None)
+
+
+@contextmanager
+def snapshot_volume_cache():
+    existing = _ntfs_volume_cache.get()
+    if existing is not None:
+        yield existing
+        return
+    cache: dict[int, bool] = {}
+    token = _ntfs_volume_cache.set(cache)
+    try:
+        yield cache
+    finally:
+        _ntfs_volume_cache.reset(token)
 
 
 @contextmanager
@@ -61,10 +76,17 @@ def stable_key(path: Path) -> tuple[int, ...] | None:
         with open(path, "rb", buffering=0) as source:
             handle = msvcrt.get_osfhandle(source.fileno())
             info = os.fstat(source.fileno())
-            fs = ctypes.create_unicode_buffer(32)
-            basic = (ctypes.c_longlong * 5)()  # FILE_BASIC_INFO, ChangeTime is the fourth LARGE_INTEGER
-            if not _volume(handle, None, 0, None, None, None, fs, len(fs)) or fs.value != "NTFS":
+            vol_cache = _ntfs_volume_cache.get()
+            dev = int(info.st_dev)
+            is_ntfs = vol_cache.get(dev) if (vol_cache is not None and dev) else None
+            if is_ntfs is None:
+                fs = ctypes.create_unicode_buffer(32)
+                is_ntfs = bool(_volume(handle, None, 0, None, None, None, fs, len(fs)) and fs.value == "NTFS")
+                if vol_cache is not None and dev:
+                    vol_cache[dev] = is_ntfs
+            if not is_ntfs:
                 return None
+            basic = (ctypes.c_longlong * 5)()  # FILE_BASIC_INFO, ChangeTime is the fourth LARGE_INTEGER
             if not _basic(handle, 0, basic, ctypes.sizeof(basic)):
                 return None
             change = basic[3]

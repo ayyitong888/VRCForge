@@ -24,7 +24,7 @@ from agent_command_safety import is_path_within, looks_like_absolute_path, norma
 from atomic_file_replace import replace_with_retry
 from backend.approval import restore_safety, snapshot_lifecycle
 from backend.approval.audit import AuditService
-from backend.approval.snapshot_store import SnapshotArchive, check_cancelled
+from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, snapshot_volume_cache
 from backend.approval.operation_undo import capture_operation, operation_plan, publish_new, select_restore_mode
 from backend.approval.checkpoint_timing import (
     ShellSettleTimer,
@@ -3376,7 +3376,7 @@ class AgentCheckpointRecoveryService:
             archive_dir.mkdir(parents=True, exist_ok=True)
             if temp_path.exists():
                 temp_path.unlink()
-            with SnapshotArchive(temp_path, "w", full=is_full_snapshot) as archive:
+            with snapshot_volume_cache(), SnapshotArchive(temp_path, "w", full=is_full_snapshot) as archive:
                 if restore_files is not None:
                     file_count, total_bytes = restore_safety.save_current_files(archive, project_base, record, restore_files)
                 else:
@@ -4075,6 +4075,10 @@ class AgentCheckpointRecoveryService:
 
     @staticmethod
     def _iter_archive_project_files(project_root: Path, pathspecs: list[str], directories: list[str] | None = None) -> list[tuple[Path, str]]:
+        from backend.approval.win_dir_scan import (
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, WIN_BATCH_SCAN, iter_dir_entries,
+        )
+
         root = Path(os.path.abspath(project_root))
         collected: list[tuple[Path, str]] = []
         visited_dirs: set[tuple[int, int]] = set()
@@ -4086,6 +4090,50 @@ class AgentCheckpointRecoveryService:
                 base_stat = base.stat()
                 visited_dirs.add((int(base_stat.st_dev), int(base_stat.st_ino)))
             except OSError:
+                continue
+            if WIN_BATCH_SCAN:
+                stack: list[tuple[Path, str, int]] = [(base, name, int(base_stat.st_dev))]
+                while stack:
+                    cur_dir, cur_rel, cur_dev = stack.pop()
+                    check_cancelled()
+                    if directories is not None and cur_dir != base:
+                        directories.append(cur_rel)
+                    try:
+                        entries = iter_dir_entries(cur_dir)
+                    except OSError:
+                        continue
+                    entries.sort(key=lambda item: item[0])
+                    child_dirs: list[tuple[Path, str, int]] = []
+                    for entry_name, attrs, file_id in entries:
+                        child_path = cur_dir / entry_name
+                        child_rel = f"{cur_rel}/{entry_name}"
+                        if attrs & FILE_ATTRIBUTE_REPARSE_POINT:
+                            try:
+                                target_stat = child_path.stat()
+                            except OSError:
+                                continue
+                            if stat.S_ISDIR(target_stat.st_mode):
+                                key = (int(target_stat.st_dev), int(target_stat.st_ino))
+                                if key not in visited_dirs:
+                                    visited_dirs.add(key)
+                                    child_dirs.append((child_path, child_rel, int(target_stat.st_dev)))
+                            elif stat.S_ISREG(target_stat.st_mode):
+                                collected.append((child_path, child_rel))
+                        elif attrs & FILE_ATTRIBUTE_DIRECTORY:
+                            if file_id:
+                                key = (cur_dev, file_id)
+                            else:
+                                try:
+                                    dstat = child_path.stat()
+                                except OSError:
+                                    continue
+                                key = (int(dstat.st_dev), int(dstat.st_ino))
+                            if key not in visited_dirs:
+                                visited_dirs.add(key)
+                                child_dirs.append((child_path, child_rel, key[0]))
+                        else:
+                            collected.append((child_path, child_rel))
+                    stack.extend(reversed(child_dirs))
                 continue
             for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=True):
                 check_cancelled()

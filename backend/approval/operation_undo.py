@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.approval.checkpoints import checkpoint_file_path
-from backend.approval.snapshot_store import SnapshotArchive, stable_key
+from backend.approval.snapshot_store import SnapshotArchive, snapshot_volume_cache, stable_key
 from backend.unity.footprint import checkpoint_restore_file_scope
 from shell_operation_checkpoint import _asset_group, asset_change_groups, plan_shell_restore, shell_current_file
 
@@ -14,7 +14,7 @@ from shell_operation_checkpoint import _asset_group, asset_change_groups, plan_s
 def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> dict:
     project = Path(checkpoint["projectRoot"])
     scope = checkpoint_restore_file_scope(checkpoint)
-    with SnapshotArchive(archive_path) as archive:
+    with snapshot_volume_cache(), SnapshotArchive(archive_path) as archive:
         before = {name: archive.digest(name) for name in archive.namelist()}
         if not all(before.values()):
             raise ValueError("Missing operation baseline.")

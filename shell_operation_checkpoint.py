@@ -50,6 +50,31 @@ def shell_checkpoint_path(name: str, extra_excluded: str = "") -> bool:
 
 
 def _entries(project: Path, extra_excluded: str):
+    from backend.approval.win_dir_scan import (
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, WIN_BATCH_SCAN, iter_dir_entries,
+    )
+
+    if WIN_BATCH_SCAN:
+        stack: list[tuple[Path, str]] = [(project, "")]
+        while stack:
+            parent, rel_prefix = stack.pop()
+            dirs: list[tuple[str, Path]] = []
+            files: list[tuple[str, Path]] = []
+            for name, attrs, _file_id in iter_dir_entries(parent):
+                if attrs & FILE_ATTRIBUTE_REPARSE_POINT:
+                    continue
+                relative = f"{rel_prefix}/{name}" if rel_prefix else name
+                if not shell_checkpoint_path(relative, extra_excluded):
+                    continue
+                target = parent / name
+                (dirs if attrs & FILE_ATTRIBUTE_DIRECTORY else files).append((relative, target))
+            for relative, target in dirs:
+                yield relative, target, True
+            for relative, target in files:
+                yield relative, target, False
+            stack.extend((target, relative) for relative, target in reversed(dirs))
+        return
+
     def read_error(exc: OSError):
         raise exc
 
@@ -95,12 +120,12 @@ def write_shell_baseline(
     project: Path, archive_path: Path, extra_excluded: str,
     *, git_index: bytes | None = None, timings: dict[str, Any] | None = None,
 ) -> tuple[int, int]:
-    from backend.approval.snapshot_store import SnapshotArchive
+    from backend.approval.snapshot_store import SnapshotArchive, snapshot_volume_cache
 
     files, directories = {}, []
     total = 0
     started = time.perf_counter()
-    with SnapshotArchive(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+    with snapshot_volume_cache(), SnapshotArchive(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
         for name, path, is_directory in _entries(project, extra_excluded):
             if is_directory:
                 directories.append(name)
@@ -172,21 +197,22 @@ def shell_file_changes(
         baseline_state if baseline_state is not None
         else load_shell_baseline_state(archive, extra_excluded, references)
     )
-    from backend.approval.snapshot_store import SnapshotArchive, stable_key
+    from backend.approval.snapshot_store import SnapshotArchive, snapshot_volume_cache, stable_key
 
     # Legacy stat manifests have no change counter. They cannot prove equality.
     stat_before = ({name: archive.key("before/" + name) for name in before}
                    if isinstance(archive, SnapshotArchive) else {})
-    after_directories, after = collect_shell_after_state(
-        _entries(project, extra_excluded),
-        before,
-        step_before,
-        stat_before,
-        stable_key=stable_key, stat_key_fn=_file_stat_key,
-        read_content_fn=_read_content,
-        is_default_reader=_read_content is _DEFAULT_READ_CONTENT,
-        timings=timings,
-    )
+    with snapshot_volume_cache():
+        after_directories, after = collect_shell_after_state(
+            _entries(project, extra_excluded),
+            before,
+            step_before,
+            stat_before,
+            stable_key=stable_key, stat_key_fn=_file_stat_key,
+            read_content_fn=_read_content,
+            is_default_reader=_read_content is _DEFAULT_READ_CONTENT,
+            timings=timings,
+        )
     names = set(before) | set(after)
     changed_directories = before_directories ^ after_directories
     immediate_groups = {
