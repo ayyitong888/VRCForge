@@ -4205,6 +4205,7 @@ class AgentApprovalTransactionService:
                     "setup",
                     "setupOutfit",
                     "steps",
+                    "receipt",
                     "stepResults",
                     "results",
                 ):
