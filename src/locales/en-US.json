@@ -1278,6 +1278,9 @@
       "desktopAction": "Interacted with editor",
       "inspectScene": "Inspected scene & assets",
       "modifyScene": "Updated scene & assets",
+      "refreshAssets": "Refreshed asset database",
+      "scanWardrobe": "Scanned wardrobe",
+      "readSkill": "Read skill guide",
       "readHistory": "Read saved output"
     }
   },
@@ -1824,6 +1827,7 @@
     "resume": "Ask a follow-up",
     "resumeQuestionLabel": "New question for this child",
     "resumeQuestionPlaceholder": "What should it investigate next?",
+    "resumeWorkerPlaceholder": "What should it work on next?",
     "resumeQuestionHint": "Enter a new question to continue this child conversation.",
     "roles": {
       "projectIndexReview": "Project",

@@ -35,10 +35,12 @@ export function SubAgentStartRow({ events, active, threads, onOpen }: {
     else groups.set(m.state, [m]);
   }
   const list = new Intl.ListFormat(i18n.resolvedLanguage || i18n.language);
+  const directMember = members.length === 1 && members[0].taskId && onOpen ? members[0] : undefined;
   return (
-    <div data-subagent-start-group className="min-w-0 px-1 text-chat-detail text-muted-foreground">
-      <button type="button" aria-expanded={open} data-activity-toggle onClick={() => setOpen(value => !value)}
-        className="group/agents flex min-h-7 max-w-full items-center gap-1.5 rounded-sm text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <div data-subagent-start-group data-agent-process-row className="min-w-0 px-1 text-chat-detail text-muted-foreground">
+      <button type="button" aria-expanded={directMember ? undefined : open} data-activity-toggle
+        onClick={() => directMember ? onOpen?.(directMember.taskId!) : setOpen(value => !value)}
+        className="group/agents flex min-h-6 max-w-full items-center gap-1.5 rounded-sm py-0.5 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <span aria-hidden="true" className="flex shrink-0 -space-x-1">
           {members.slice(0, 3).map(m => <SubAgentMark key={m.id} threadId={m.thread || m.id} compact />)}
         </span>
@@ -59,9 +61,9 @@ export function SubAgentStartRow({ events, active, threads, onOpen }: {
             </Fragment>;
           })}
         </span>
-        <ChevronRight aria-hidden className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : "opacity-60 group-hover/agents:opacity-100"}`} />
+        <ChevronRight aria-hidden className={`size-3.5 shrink-0 transition-transform ${!directMember && open ? "rotate-90" : "opacity-60 group-hover/agents:opacity-100"}`} />
       </button>
-      {open && <ul className="ml-2 mt-1 space-y-1 border-l border-border/70 pl-4">
+      {!directMember && open && <ul className="ml-2 mt-1 space-y-1 border-l border-border/70 pl-4">
         {members.map(m => <li key={m.id} data-subagent-member={m.id}>
           <button type="button" disabled={!m.taskId || !onOpen} onClick={() => m.taskId && onOpen?.(m.taskId)}
             className="flex min-h-6 max-w-full items-center gap-1.5 rounded-sm text-left enabled:hover:text-foreground enabled:hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">

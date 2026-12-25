@@ -5,7 +5,7 @@ import type { SubAgentRole } from "../../lib/api";
 import { elapsedSecondsSince } from "../../lib/chat-streaming";
 import { canCancelSubAgentTask } from "../../lib/subagent-merge";
 import { groupSubAgentThreads } from "../../lib/subagent-threads";
-import { displaySubAgentStatus, isActiveSubAgentStatus, subAgentModelDisplay, subAgentRoleLabel, subAgentStatusTone, subAgentTaskIssueText } from "../../lib/subagent-ui";
+import { displaySubAgentStatus, formatUnifiedDuration, isActiveSubAgentStatus, stripSubAgentMarkdown, subAgentLocalizedName, subAgentModelDisplay, subAgentRoleLabel, subAgentStatusTone, subAgentTaskIssueText } from "../../lib/subagent-ui";
 import { Badge } from "../ui/badge";
 import { SubAgentMark } from "./sub-agent-panel";
 import { SubAgentWorkspaceSurface } from "./sub-agent-workspace-surface";
@@ -22,17 +22,24 @@ export type SubAgentSidebarProps = Omit<SurfaceProps, "onClose" | "onCloseSideba
   error: string;
 };
 
-function compactDuration(seconds: number | undefined, language: string): string {
-  if (seconds === undefined) return "";
-  const format = (value: number, unit: Intl.NumberFormatOptions["unit"]) =>
-    new Intl.NumberFormat(language, { style: "unit", unit, unitDisplay: "narrow" }).format(value);
-  if (seconds < 60) return format(seconds, "second");
-  if (seconds < 3600) return [format(Math.floor(seconds / 60), "minute"), format(seconds % 60, "second")].join(" ");
-  return [format(Math.floor(seconds / 3600), "hour"), format(Math.floor(seconds % 3600 / 60), "minute")].join(" ");
+function threadElapsedSeconds(thread: ReturnType<typeof groupSubAgentThreads>[number], now: number): number | undefined {
+  let total = 0;
+  let hasAny = false;
+  for (const turn of thread.turns) {
+    const active = isActiveSubAgentStatus(turn.status);
+    const end = active ? now : Date.parse(turn.stoppedAt || turn.updatedAt || "");
+    const seconds = Number.isFinite(end) ? elapsedSecondsSince(turn.startedAt, end) : undefined;
+    if (seconds !== undefined) {
+      total += seconds;
+      hasAny = true;
+    }
+  }
+  return hasAny ? total : undefined;
 }
 
 function ThreadListRow({
   thread,
+  disambiguate,
   onSelect,
   onCancel,
   busy,
@@ -40,13 +47,14 @@ function ThreadListRow({
   now,
 }: {
   thread: ReturnType<typeof groupSubAgentThreads>[number];
+  disambiguate?: boolean;
   onSelect: (taskId: string) => void;
   onCancel: (taskId: string) => void;
   busy: boolean;
   roles: SubAgentRole[];
   now: number;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const task = thread.task;
   const tone = subAgentStatusTone(task.status);
   const statusClass = tone === "ok"
@@ -56,15 +64,21 @@ function ThreadListRow({
       : tone === "danger"
         ? "text-destructive"
         : "text-muted-foreground";
-  const active = isActiveSubAgentStatus(task.status);
-  const end = active ? now : Date.parse(task.stoppedAt || task.updatedAt || "");
-  const elapsed = Number.isFinite(end) ? elapsedSecondsSince(task.startedAt, end) : undefined;
-  const timeLabel = compactDuration(elapsed, i18n.language);
-  const name = task.displayName || subAgentRoleLabel(task.role, roles) || task.id;
+  const elapsed = threadElapsedSeconds(thread, now);
+  const timeLabel = formatUnifiedDuration(elapsed);
+  const baseName = subAgentLocalizedName(task, roles);
+  const taskHint = disambiguate ? stripSubAgentMarkdown((thread.turns[0]?.task || task.task || "").split(/\r?\n/)[0] || "").slice(0, 28) : "";
+  const showHint = Boolean(taskHint && !baseName.includes(taskHint));
+  const tooltipName = showHint ? `${baseName} · ${taskHint}` : baseName;
   const roleLabel = task.role ? subAgentRoleLabel(task.role, roles) : "";
   const modelInfo = subAgentModelDisplay(task);
   const errorText = subAgentTaskIssueText(task);
-  const summary = (errorText || task.summary || task.task || "").trim().split(/\r?\n/).filter((line) => line.trim()).at(0)?.trim();
+  const rawSummary = errorText
+    || (task.summary && task.summary.trim() !== "Worker finished." ? task.summary : "")
+    || task.task
+    || "";
+  const firstLine = rawSummary.trim().split(/\r?\n/).filter((line) => line.trim()).at(0) || "";
+  const summary = stripSubAgentMarkdown(firstLine);
 
   return (
     <div className="flex min-w-0 items-stretch gap-1" data-vrcforge-subagent-thread-row={thread.id}>
@@ -73,14 +87,17 @@ function ThreadListRow({
         variant="ghost"
         className="h-auto min-h-12 min-w-0 flex-1 justify-start gap-2.5 px-2 py-1.5 text-left"
         onClick={() => onSelect(task.id)}
-        data-app-tooltip={summary || name}
+        data-app-tooltip={summary || tooltipName}
         data-vrcforge-open-subagent-thread={thread.id}
       >
         <SubAgentMark threadId={thread.id} />
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{name}</span>
-            {roleLabel && roleLabel !== name ? (
+            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+              <span>{baseName}</span>
+              {showHint ? <span className="font-normal text-muted-foreground"> · {taskHint}</span> : null}
+            </span>
+            {roleLabel && roleLabel !== baseName ? (
               <Badge tone="muted" className="h-4 shrink-0 px-1.5 text-2xs font-normal" data-subagent-role={task.role}>
                 {roleLabel}
               </Badge>
@@ -90,11 +107,11 @@ function ThreadListRow({
           <span className="mt-0.5 flex min-w-0 items-center gap-2 text-xs">
             <span className={`shrink-0 ${statusClass}`}>{displaySubAgentStatus(task.status)}</span>
             {modelInfo.hasExplicitRoute && modelInfo.assignedLabel ? (
-              <span className="min-w-0 truncate text-2xs text-muted-foreground/85" data-subagent-assigned-model>
+              <span className="max-w-[9rem] shrink-0 truncate text-2xs text-muted-foreground/85" data-subagent-assigned-model>
                 {modelInfo.assignedLabel}
               </span>
             ) : null}
-            {summary ? <span className="min-w-0 truncate text-muted-foreground">{summary}</span> : null}
+            {summary ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary}</span> : null}
           </span>
         </span>
       </Button>
@@ -133,6 +150,13 @@ function ThreadSection({
   const visibleThreads = expanded ? threads : threads.slice(0, 10);
   const remaining = threads.length - visibleThreads.length;
   if (!threads.length) return null;
+  const taskHintsByName = new Map<string, Set<string>>();
+  for (const thread of visibleThreads) {
+    const label = subAgentLocalizedName(thread.task, roles);
+    const hint = stripSubAgentMarkdown((thread.turns[0]?.task || thread.task.task || "").split(/\r?\n/)[0] || "").slice(0, 28);
+    if (!taskHintsByName.has(label)) taskHintsByName.set(label, new Set());
+    if (hint) taskHintsByName.get(label)!.add(hint);
+  }
 
   return (
     <section className="min-w-0" data-vrcforge-subagent-section={done ? "done" : "active"}>
@@ -142,8 +166,9 @@ function ThreadSection({
       </h2>
       <div className="space-y-1">
         <div className="space-y-1">
-          {visibleThreads.map((thread) => <ThreadListRow key={thread.id} thread={thread} onSelect={onSelect}
-            onCancel={onCancel} busy={busyTaskIds.has(thread.task.id)} roles={roles} now={now} />)}
+          {visibleThreads.map((thread) => <ThreadListRow key={thread.id} thread={thread}
+            disambiguate={(taskHintsByName.get(subAgentLocalizedName(thread.task, roles))?.size || 0) > 1}
+            onSelect={onSelect} onCancel={onCancel} busy={busyTaskIds.has(thread.task.id)} roles={roles} now={now} />)}
         </div>
         {remaining > 0 ? <Button type="button" variant="ghost" size="sm" className="mt-1 w-full justify-start px-2 text-muted-foreground"
           onClick={() => setExpanded(true)} data-vrcforge-subagent-show-more={done ? "done" : "active"}>

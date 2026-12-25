@@ -183,7 +183,7 @@ export function Composer({
     if (!element || typeof ResizeObserver === "undefined") return;
     const update = () => {
       const width = element.getBoundingClientRect().width;
-      if (width > 0) setWideToolbar(width >= 480);
+      if (width > 0) setWideToolbar(width >= 600);
     };
     update();
     const observer = new ResizeObserver(update);

@@ -1266,6 +1266,9 @@
       "desktopAction": "エディター操作を実行",
       "inspectScene": "シーンとアセットを確認",
       "modifyScene": "シーンとアセットを更新",
+      "refreshAssets": "アセットDBを更新",
+      "scanWardrobe": "ワードローブをスキャン",
+      "readSkill": "スキルガイドを読み込み",
       "readHistory": "保存済みの結果を読み込み"
     }
   },
@@ -1812,6 +1815,7 @@
     "resume": "続けて質問",
     "resumeQuestionLabel": "子エージェントへの新しい質問",
     "resumeQuestionPlaceholder": "次に何を調べますか？",
+    "resumeWorkerPlaceholder": "次に何を実行しますか？",
     "resumeQuestionHint": "同じ子エージェントの会話を続けるには、新しい質問を入力してください。",
     "roles": {
       "projectIndexReview": "プロジェクト",

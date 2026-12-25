@@ -363,7 +363,7 @@ export function SubAgentConversation({ endpoint, turns, childTasks = [], develop
                 </div>
               ) : undefined}
               streamingStatus={item.type === "streaming" ? {} : undefined}
-              compactAgentReply developerOptionsEnabled={developerOptionsEnabled}
+              compactAgentReply={turns.length <= 1} developerOptionsEnabled={developerOptionsEnabled}
               chatResourceImageContext={chatResourceImageContext}
               initialUserContent={<div data-subagent-user-message data-subagent-task-source={input.type === "user" ? "user" : "subagent"}>
                 <ConversationCard item={input} userMessageAuthor={taskSourceLabel(turn, t)} onCopyItem={onCopyItem} />

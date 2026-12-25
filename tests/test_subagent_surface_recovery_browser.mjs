@@ -820,7 +820,6 @@ try {
     assert.match(await row.innerText(), /Surface worker A/);
     assert.equal(await page.locator("[data-agent-waiting-for-subagent]").count(), 0);
     await row.click();
-    await page.locator("[data-subagent-member] button").click();
     const panel = page.locator("[data-vrcforge-subagent-workspace-surface]");
     await panel.getByText("Surface worker A", { exact: true }).first().waitFor();
     assert.equal(await composer.inputValue(), "Draft kept in the parent chat");

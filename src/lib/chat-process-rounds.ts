@@ -197,8 +197,17 @@ export function projectProcessRounds(items: ConversationItem[], sessionId = "", 
       orderedItems[slots[i]] = segment;
       rounds.set(segment, round);
       const events = segment.timeline || (segment.type === "agent" ? segment.response.timeline : undefined);
-      round.failures += events?.filter(event => event.kind === "tool_result"
-        && ["error", "failed"].includes(event.payload?.status?.toLowerCase() || "")).length || 0;
+      const recovered = new Set<string>();
+      for (const event of events || []) {
+        const corrected = event.payload?.correctionForActionId;
+        if (corrected) recovered.add(corrected);
+      }
+      const eventFailures = events?.filter(event => event.kind === "tool_result"
+        && ["error", "failed", "denied", "rollback_failed"].includes(event.payload?.status?.toLowerCase() || "")
+        && !(event.payload?.actionId && recovered.has(event.payload.actionId))).length || 0;
+      const authoritativeFailures = segment.type === "agent" && typeof segment.response.timelineFailureCount === "number"
+        ? segment.response.timelineFailureCount : 0;
+      round.failures += Math.max(eventFailures, authoritativeFailures);
       const start = Date.parse((segment.type === "agent" && segment.response.startedAt) || segment.createdAt || events?.[0]?.timestamp || "");
       if (segment.type === "agent") {
         const end = Date.parse(segment.completedAt || segment.response.completedAt || events?.[events.length - 1]?.timestamp || "");

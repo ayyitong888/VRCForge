@@ -48,6 +48,46 @@ export function subAgentRoleLabel(role: string, configuredRoles: SubAgentRole[] 
   }
 }
 
+const DEFAULT_ROLE_DISPLAY_NAMES: Record<string, string> = {
+  "execution worker": "llm_worker",
+  "read-only llm sub-agent": "llm_readonly",
+  "read-only worker": "llm_readonly",
+};
+
+export function subAgentLocalizedName(
+  task: Pick<SubAgentTask, "id" | "displayName" | "role" | "handler">,
+  configuredRoles: SubAgentRole[] = [],
+): string {
+  const raw = (task.displayName || "").trim();
+  const normalized = raw.toLowerCase();
+  const mappedRole = DEFAULT_ROLE_DISPLAY_NAMES[normalized];
+  if (mappedRole) return subAgentRoleLabel(BUILT_IN_ROLES.has(task.role || "") ? task.role! : mappedRole, configuredRoles);
+  if (raw) return raw;
+  return subAgentRoleLabel(task.role || task.handler || "", configuredRoles) || task.id;
+}
+
+export function stripSubAgentMarkdown(text: string): string {
+  return text
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function formatUnifiedDuration(seconds: number | undefined): string {
+  if (seconds === undefined || !Number.isFinite(seconds)) return "";
+  const total = Math.max(0, Math.round(seconds));
+  const minutes = Math.floor(total / 60);
+  const hours = Math.floor(minutes / 60);
+  if (hours > 0) return i18n.t("format.hoursMinutes", { h: hours, m: minutes % 60 });
+  if (minutes > 0) return i18n.t("format.minutesSeconds", { m: minutes, s: total % 60 });
+  return i18n.t("format.seconds", { n: total });
+}
+
 export function subAgentStatusTone(status: string): "ok" | "warn" | "danger" | "muted" {
   if (status === "completed") {
     return "ok";

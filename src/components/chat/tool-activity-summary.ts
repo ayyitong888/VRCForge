@@ -26,6 +26,7 @@ const operationIcons: Record<string, ActivityIcon> = {
   ...categories,
   viewImage: "image", captureScene: "capture", visualAudit: "vision", desktopAction: "desktop",
   deletePath: "delete", movePath: "move", updateProgress: "progress", askUser: "question",
+  refreshAssets: "retry", scanWardrobe: "inspect", readSkill: "read",
   readHistory: "history", discoverTools: "tools", runSubagent: "subagent",
   "chat.toolDirectoryActivity": "tools", "chat.conversationHistoryActivity": "history", "chat.localBuildTestActivity": "build",
 };

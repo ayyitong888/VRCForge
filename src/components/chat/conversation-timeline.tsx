@@ -248,6 +248,7 @@ export function buildAgentTimelineRows({
       onOpenSubAgent,
       renderQuestionActions,
       planReply: response.plan.reply,
+      timelineFailureCount: response.timelineFailureCount,
     },
   );
   const missingFinalAnswer = response.plan.reason === "native_final_answer_missing";
@@ -438,10 +439,10 @@ function CaptureImageActivity({ receipts, compact }: { receipts: CaptureReceipt[
   })));
   const expanded = userExpanded ?? (!compact && flatImages.length <= AUTO_PREVIEW_LIMIT);
   return (
-    <div data-agent-capture-images data-agent-process-content className="text-muted-foreground">
+    <div data-agent-capture-images data-agent-process-content data-agent-process-row className="text-muted-foreground">
       <button
         type="button"
-        className="flex min-h-7 items-center gap-1.5 rounded-sm px-1 py-1 text-chat-detail text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex min-h-6 items-center gap-1.5 rounded-sm px-1 py-0.5 text-chat-detail text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
       >
@@ -493,6 +494,7 @@ export function buildDurableTimelineRows(
     onOpenChatById?: (chatId: string) => void;
     onOpenSubAgent?: (taskId: string) => void;
     planReply?: string;
+    timelineFailureCount?: number;
     renderQuestionActions?: (reply: string) => ReactNode;
   } = {},
 ): ReactNode[] {
@@ -612,23 +614,27 @@ export function buildDurableTimelineRows(
         });
       }
     }
+    const genericShellTitle = /^Prepared a shell step/i;
+    const singleCommandTitle = calls.length === 1 && issue?.commandTitle && !genericShellTitle.test(issue.commandTitle)
+      ? issue.commandTitle : undefined;
     rows.push(
-      <div key={`tools-${calls[0].invocation.id}`} className={compactCaptures && immediate.length ? "flex flex-wrap items-center gap-x-2 [&>div:has(button[aria-expanded=true])]:w-full" : undefined}
-        data-agent-tool-call-group data-agent-process-content data-chat-reading-id={"group:" + calls[0].invocation.id}>
+      <div key={`tools-${calls[0].invocation.id}`}
+        data-agent-tool-call-group data-agent-process-content data-agent-process-row data-chat-reading-id={"group:" + calls[0].invocation.id}>
         <WorkSegmentRow
           kind="tool"
           scrollTools={calls.length > 6}
-          activity={issue?.commandTitle ? "command" : groupSummary.icon}
-          title={issue?.commandTitle || groupSummary.title}
-          summaryMeta={issue?.commandTitle && calls.length > 1 ? i18n.t("agent.timeline.callTools", { count: calls.length }) : undefined}
+          activity={singleCommandTitle ? "command" : groupSummary.icon}
+          title={singleCommandTitle || groupSummary.title}
           hasMoreResults={(options.live || calls.length === 1) && calls.some(({ invocation }) => invocation.pagination?.hasMore)}
           statusLabel={statusLabel}
           showStatus={Boolean(statusLabel)}
           statusTone={issue ? stepStatusTone(issue.status) === "danger" ? "danger" : "warn" : "muted"}
         >
-          {() => calls.map(({ invocation, detail }) => renderDirectTimelineInvocation(invocation, detail, options))}
+          {() => <>
+            {immediate.length ? <CaptureImageActivity compact={compactCaptures} receipts={immediate} /> : null}
+            {calls.map(({ invocation, detail }) => renderDirectTimelineInvocation(invocation, detail, options))}
+          </>}
         </WorkSegmentRow>
-        {immediate.length ? <CaptureImageActivity compact={compactCaptures} receipts={immediate} /> : null}
       </div>,
     );
   };
@@ -673,8 +679,9 @@ export function buildDurableTimelineRows(
       const resume = label === "vrcforge_resume_subagent";
       if (!wait && (failed || (!children && !resume))) {
         const text = failed ? (resume ? "chat.childResumeFailed" : "chat.childStartFailed") : "chat.childDelegate";
-        rows.push(<div key={entry.id} className="flex items-center gap-1.5 px-1 text-chat-detail text-muted-foreground">
-          <Bot className="size-3.5" aria-hidden />{i18n.t(text)}
+        rows.push(<div key={entry.id} data-agent-process-row data-subagent-dispatch-failed={failed || undefined}
+          className={cn("flex min-h-6 items-center gap-1.5 px-1 py-0.5 text-chat-detail", failed ? "text-destructive" : "text-muted-foreground")}>
+          <Bot className="size-3.5 shrink-0" aria-hidden />{i18n.t(text)}
         </div>);
       }
       continue;
@@ -683,8 +690,8 @@ export function buildDurableTimelineRows(
       flushToolCalls(entry.startedAt);
       flushQueuedCaptures(entry.startedAt);
       rows.push(
-        <div key={entry.id} data-agent-context-compaction className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
-          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+        <div key={entry.id} data-agent-context-compaction data-agent-process-row className="flex min-h-6 items-center gap-1.5 px-1 py-0.5 text-xs text-muted-foreground">
+          <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{i18n.t("compact.autoCompleted")}</span>
         </div>,
       );
@@ -733,7 +740,8 @@ export function buildDurableTimelineRows(
       processInvocations.push(invocation);
       const detail = invocationResults.get(invocation.id);
       const unresolved = !invocation.recoveredBy && ["partial", "unknown", "rollback_failed", "blocked"].includes(invocation.status);
-      if (invocation.kind === "process" || unresolved
+      const alwaysShowUnresolved = unresolved && (open || forceOpen || ["rollback_failed", "blocked"].includes(invocation.status));
+      if (invocation.kind === "process" || alwaysShowUnresolved
         || (["needs_user_action", "awaiting_approval"].includes(invocation.status) && pendingApprovalFromReceipt(detail))) {
         flushToolCalls(storedInvocation.startedAt);
         flushQueuedCaptures(storedInvocation.startedAt);
@@ -757,8 +765,11 @@ export function buildDurableTimelineRows(
   }
   const captureRows = open || !hasProcessActivity ? buildCaptureImageRows(steps, publicText, events, seenCaptureUris) : [];
   hasProcessActivity ||= captureRows.length > 0;
-  const failureText = historicalFailureLabel(options.legacyTools?.size
-    ? Array.from(options.legacyTools, ({ step }) => step) : processInvocations);
+  const localFailures = (options.legacyTools?.size
+    ? Array.from(options.legacyTools, ({ step }) => step) : processInvocations)
+    .filter((invocation) => !("recoveredBy" in invocation && invocation.recoveredBy) && stepStatusTone(invocation.status || "") === "danger").length;
+  const totalFailures = Math.max(localFailures, options.timelineFailureCount ?? 0);
+  const failureText = totalFailures ? i18n.t("agent.timeline.failureRecords", { count: totalFailures }) : "";
   const hasCommentary = presentation.entries.some(entry => entry.type === "assistant" && entry.phase === "commentary");
   if (!options.sharedProcess && (hasProcessActivity || (options.renderElapsed && (hasCommentary || Number.isFinite(turnElapsed))))) {
     rows.unshift(hasProcessActivity ? (
@@ -921,9 +932,18 @@ function TimelineApprovalReceipt({invocation, detail, pendingApproval, activeApp
 // Use the persisted result's explicit path, never its prose or file contents,
 // to identify the object. The full path remains in the expandable detail.
 function invocationTarget(detail: unknown): string {
-  if (!detail || typeof detail !== "object" || !("path" in detail)) return "";
-  const path = (detail as { path?: unknown }).path;
-  return typeof path === "string" ? path.trim().replace(/\\/g, "/").split("/").filter(Boolean).pop() || "" : "";
+  if (!detail || typeof detail !== "object") return "";
+  const record = detail as { path?: unknown; query?: unknown; url?: unknown };
+  if (typeof record.path === "string" && record.path.trim()) {
+    return record.path.trim().replace(/\\/g, "/").split("/").filter(Boolean).pop() || "";
+  }
+  if (typeof record.query === "string" && record.query.trim()) {
+    return record.query.trim().slice(0, 60);
+  }
+  if (typeof record.url === "string" && record.url.trim()) {
+    try { return new URL(record.url.trim()).hostname; } catch { return record.url.trim().slice(0, 60); }
+  }
+  return "";
 }
 
 function summarizeToolGroup(
@@ -980,7 +1000,7 @@ function turnProcessDisplayTitle(
 
 function renderTurnElapsed(elapsedSeconds: number | undefined) {
   return (
-    <div key="turn-elapsed" className="flex items-center gap-x-2 px-1 text-chat-detail text-muted-foreground tabular-nums">
+    <div key="turn-elapsed" data-agent-process-row className="flex min-h-6 items-center gap-x-2 px-1 py-0.5 text-chat-detail text-muted-foreground tabular-nums">
       <span data-chat-turn-elapsed data-agent-turn-process-title>{turnProcessDisplayTitle(elapsedSeconds, i18n.t)}</span>
     </div>
   );
@@ -1456,13 +1476,13 @@ export function RunRow({
   const [open, setOpen] = useState(false);
   const Icon = activityIcons[icon];
   return (
-    <div data-chat-reading-id={readingId} className="min-w-0 text-muted-foreground" style={timelineOrder !== undefined ? { order: timelineOrder } : undefined}>
+    <div data-chat-reading-id={readingId} data-agent-process-row className="min-w-0 text-muted-foreground" style={timelineOrder !== undefined ? { order: timelineOrder } : undefined}>
       <button
         type="button"
         data-activity-toggle
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="group/run flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:text-foreground focus-visible:text-foreground"
+        className="group/run flex min-h-6 w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors hover:text-foreground focus-visible:text-foreground"
       >
         <Icon data-activity-icon={icon} className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span className="min-w-0 truncate text-chat-detail" data-app-tooltip={title}>{title}</span>
@@ -1543,7 +1563,7 @@ export function WorkSegmentRow({
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = forceOpen || (controlledOpen ?? userOpen ?? openByDefault);
   return (
-    <div className="min-w-0 text-muted-foreground">
+    <div data-agent-process-row className="min-w-0 text-muted-foreground">
       <button
         type="button"
         data-activity-toggle
@@ -1558,7 +1578,7 @@ export function WorkSegmentRow({
         }}
         className={cn(
           "group/work-segment flex w-full min-w-0 items-center gap-y-0.5 px-1 text-left transition-colors hover:text-foreground focus-visible:text-foreground",
-          kind === "tool" ? "min-h-8 flex-nowrap gap-x-2 overflow-hidden whitespace-nowrap py-1" : "min-h-8 flex-wrap gap-x-2 py-1",
+          kind === "tool" ? "min-h-6 flex-nowrap gap-x-2 overflow-hidden whitespace-nowrap py-0.5" : "min-h-6 flex-wrap gap-x-2 py-0.5",
         )}
       >
         {processHeader ? (
@@ -1586,9 +1606,10 @@ export function WorkSegmentRow({
         <div
           className={cn(
             scrollTools && "max-h-[min(40vh,20rem)] overflow-y-auto",
-            kind === "tool" ? "relative mt-1 pl-6 before:pointer-events-none before:absolute before:inset-y-0 before:left-[11px] before:border-l before:border-border/70 before:content-['']" : "mt-1.5 space-y-1.5",
+            kind === "tool" ? "relative mt-1 pl-6 before:pointer-events-none before:absolute before:inset-y-0 before:left-[11px] before:border-l before:border-border/70 before:content-['']" : "mt-2 space-y-3",
           )}
           data-agent-process-content
+          data-agent-process-body={kind !== "tool" ? true : undefined}
         >
           {typeof children === "function" ? children() : children}
         </div>

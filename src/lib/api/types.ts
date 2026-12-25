@@ -800,6 +800,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
   status?: string;
   turnStatus?: { status?: string };
   timelineTruncated?: boolean;
+  timelineFailureCount?: number;
   timelineSource?: ChatTimelineSource;
   /** Provider-reported model actually used for this completed response. */
   model?: string;

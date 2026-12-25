@@ -792,7 +792,7 @@ function ConversationCardView({
         data-conversation-streaming-turn={isStreaming ? item.clientTurnId : undefined}
         data-vrcforge-agent-client-turn={!isStreaming ? (response?.clientTurnId || undefined) : undefined}
       >
-        <div className="relative flex w-full flex-col gap-2.5 text-sm leading-relaxed">
+        <div className="relative flex w-full flex-col gap-3 text-sm leading-relaxed">
           {initialUserContent}
           {sharedProcess?.first && !sharedProcess.managedByContainer ? <SharedTurnProcessHeader process={sharedProcess} /> : null}
           <div
@@ -1183,7 +1183,7 @@ function MessageActions({
   const memoryPanelId = useId();
   const memoryLabel = memoryUsage?.length ? t("chat.memoryUsage", { count: memoryUsage.length }) : "";
   const timestamp = typeof createdAt === "number" ? createdAt : parseMessageTimestamp(createdAt);
-  const timeLabel = formatLocalMessageTime(timestamp, i18n.language, align === "left");
+  const timeLabel = formatLocalMessageTime(timestamp, i18n.language);
   const time = timestamp !== undefined && timeLabel ? (
     <time dateTime={new Date(timestamp).toISOString()} className="shrink-0 px-1 text-xs text-muted-foreground">{timeLabel}</time>
   ) : null;

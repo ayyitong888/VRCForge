@@ -1266,6 +1266,9 @@
       "desktopAction": "執行介面操作",
       "inspectScene": "檢查場景與資產",
       "modifyScene": "修改場景與資產",
+      "refreshAssets": "重新整理資源庫",
+      "scanWardrobe": "掃描衣櫃",
+      "readSkill": "讀取技能說明",
       "readHistory": "讀取歷史結果"
     }
   },
@@ -1812,6 +1815,7 @@
     "resume": "繼續追問",
     "resumeQuestionLabel": "輸入新的追問",
     "resumeQuestionPlaceholder": "接下來希望它繼續調查什麼？",
+    "resumeWorkerPlaceholder": "接下來希望它繼續執行什麼？",
     "resumeQuestionHint": "必須輸入新問題，才會在同一個子代理工作階段中繼續。",
     "roles": {
       "projectIndexReview": "專案",

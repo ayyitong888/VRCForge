@@ -7,7 +7,7 @@ import { filterQuestionsForRuntimeScope } from "../../lib/runtime-scope";
 import { elapsedSecondsSince } from "../../lib/chat-streaming";
 import type { ConversationItem } from "../../lib/chat-types";
 import { canAdoptSubAgentResult, canCancelSubAgentTask, canDismissSubAgentResult, canResumeSubAgentTask } from "../../lib/subagent-merge";
-import { displaySubAgentStatus, isActiveSubAgentStatus, subAgentModelDisplay, subAgentRoleLabel, subAgentStatusTone } from "../../lib/subagent-ui";
+import { displaySubAgentStatus, formatUnifiedDuration, isActiveSubAgentStatus, subAgentLocalizedName, subAgentModelDisplay, subAgentRoleLabel, subAgentStatusTone } from "../../lib/subagent-ui";
 import { latestSubAgentTask } from "../../lib/subagent-state";
 import { groupSubAgentThreads } from "../../lib/subagent-threads";
 import { Badge } from "../ui/badge";
@@ -89,6 +89,10 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
   const localExecution = activeTask?.handler && activeTask.handler !== "llm_readonly" && activeTask.handler !== "llm_worker" && !activeTask.childSessionId;
   const executionLabel = chatModelName(activeModel, modelDisplay?.assignedProvider) || t(localExecution ? "subagent.modelNotUsed"
     : activeTask && isActiveSubAgentStatus(activeTask.status) ? "subagent.modelPending" : "subagent.modelNotRecorded");
+  const showAssignedModel = Boolean(modelDisplay?.hasExplicitRoute && modelDisplay.assignedLabel
+    && modelDisplay.assignedLabel.trim().toLowerCase() !== executionLabel.trim().toLowerCase());
+  const activeDisplayName = activeTask ? subAgentLocalizedName(activeTask, roles) : t("subagent.conversation");
+  const isExecutionWorker = activeTask?.handler === "llm_worker" || activeTask?.role === "llm_worker";
   const end = Date.parse(activeTask?.stoppedAt || "");
   const elapsed = activeTask && !activeTask.childSessionId && !subAgentInspectionConclusion(activeTask, t) && Number.isFinite(end)
     ? elapsedSecondsSince(activeTask.startedAt, end) : undefined;
@@ -121,9 +125,9 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
             <ArrowLeft className="h-3.5 w-3.5" />
           </Button>
           {activeThread ? <SubAgentMark threadId={activeThread.id} /> : null}
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">{activeTask?.displayName || t("subagent.conversation")}</span>
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{activeDisplayName}</span>
           {elapsed !== undefined ? <span className="shrink-0 text-xs tabular-nums text-muted-foreground" data-subagent-duration>
-            {t("agent.elapsed", { time: `${elapsed}s` })}
+            {t("agent.elapsed", { time: formatUnifiedDuration(elapsed) })}
           </span> : null}
           {activeTask ? <Badge tone={subAgentStatusTone(activeTask.status)}>{displaySubAgentStatus(activeTask.status)}</Badge> : null}
           {copyItem && onCopyItem ? <MessageCopyButton key={copyItem.id} onCopy={() => onCopyItem(copyItem)} data-subagent-copy-reply /> : null}
@@ -138,9 +142,9 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
               {roleLabel}
             </Badge>
           ) : null}
-          {modelDisplay?.hasExplicitRoute && modelDisplay.assignedLabel ? (
+          {showAssignedModel ? (
             <span className="min-w-0 [overflow-wrap:anywhere]" data-subagent-assigned-model>
-              {t("subagent.assignedModelValue", { model: modelDisplay.assignedLabel })}
+              {t("subagent.assignedModelValue", { model: modelDisplay!.assignedLabel })}
             </span>
           ) : null}
           <span className="min-w-0 [overflow-wrap:anywhere]" data-subagent-model>
@@ -201,7 +205,7 @@ export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = ""
                   rows={1}
                   value={resumeQuestion}
                   onChange={(event) => setResumeQuestion(event.target.value)}
-                  placeholder={t("subagent.resumeQuestionPlaceholder")}
+                  placeholder={t(isExecutionWorker ? "subagent.resumeWorkerPlaceholder" : "subagent.resumeQuestionPlaceholder")}
                   required
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {

@@ -122,8 +122,34 @@ def _timestamp(value: object) -> float | None:
         return None
 
 
+def timeline_failure_count(events: list[dict[str, Any]]) -> int:
+    recovered = {
+        str(payload.get("correctionForActionId") or "").strip()
+        for event in events
+        if isinstance(event, Mapping) and isinstance(payload := event.get("payload"), Mapping)
+        and payload.get("correctionForActionId")
+    }
+    count = 0
+    for event in events:
+        if not isinstance(event, Mapping) or event.get("kind") != "tool_result":
+            continue
+        payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
+        status = str(payload.get("status") or "").strip().lower()
+        if status not in ("failed", "error", "denied", "rollback_failed", "not_executed"):
+            continue
+        action_id = str(payload.get("actionId") or "").strip()
+        if action_id and action_id in recovered:
+            continue
+        count += 1
+    return count
+
+
 def apply_timeline_span_metadata(events: list[dict[str, Any]], info: dict[str, Any], result: dict[str, Any]) -> None:
-    """Recover the displayed duration before a long timeline is reduced to its preview."""
+    """Recover the displayed duration and failure count before a long timeline is reduced to its preview."""
+    existing = info.get("timelineFailureCount")
+    failure_count = max(existing if type(existing) is int else 0, timeline_failure_count(events))
+    if failure_count > 0:
+        info["timelineFailureCount"] = failure_count
     start = _timestamp(info.get("startedAt"))
     end = _timestamp(info.get("completedAt"))
     for event in events:

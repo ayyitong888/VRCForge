@@ -123,6 +123,10 @@ try{
  assert.ok(calls.every(c=>c.sessionId===response.sessionId&&c.clientTurnId===response.clientTurnId));
  const live={id:'live',type:'streaming',clientTurnId:response.clientTurnId,text:'Checking the captured result.',timeline:[{id:'capture',sequence:0,kind:'tool_result',timestamp:new Date().toISOString(),payload:{tool:'capture',actionId:'capture',captures}}]};
  await page.evaluate(({live,context})=>window.mount(live,context),{live,context});
+ const liveGroup=page.locator('[data-conversation-streaming-turn] [data-agent-tool-call-group]').first();
+ await liveGroup.waitFor();
+ assert.equal(await page.locator('[data-conversation-streaming-turn] [data-agent-capture-images]').count(),0,'capture gallery stays merged inside the tool group until expanded');
+ await liveGroup.locator('button[data-activity-toggle]').first().click();
  await page.locator('[data-conversation-streaming-turn] [data-agent-capture-images]').first().waitFor();
  while(await page.locator('[data-conversation-streaming-turn] [data-agent-capture-images] button[aria-expanded=false]').count()) await page.locator('[data-conversation-streaming-turn] [data-agent-capture-images] button[aria-expanded=false]').first().click();
  await page.waitForFunction(count=>document.querySelectorAll('[data-conversation-streaming-turn] [data-agent-capture-image] img').length===count,unique.size);
@@ -153,9 +157,13 @@ try{
    event('br','tool_result',3,{tool:'capture',actionId:'b',status:'ok',captures:captures.slice(1)}),
  ]};
  await page.evaluate(({item,context})=>window.mount(item,context),{item:consecutive,context});
+ const consecutiveGroup=page.locator('[data-agent-tool-call-group]');
+ await consecutiveGroup.first().waitFor();
+ assert.equal(await consecutiveGroup.count(),1,'capture receipts do not split a consecutive tool group');
+ assert.equal(await page.locator('[data-agent-capture-images]').count(),0,'consecutive captures stay merged inside the tool group until expanded');
+ await consecutiveGroup.locator('button[data-activity-toggle]').first().click();
  await page.locator('[data-agent-capture-images]').waitFor();
- assert.equal(await page.locator('[data-agent-tool-call-group]').count(),1,'capture receipts do not split a consecutive tool group');
- assert.equal(await page.locator('[data-agent-capture-images]').count(),1,'consecutive captures have one row');
+ assert.equal(await page.locator('[data-agent-capture-images]').count(),1,'consecutive captures have one row inside the expanded tool group');
  const originalCount=unique.size;
  const shots=Array.from({length:86},(_,i)=>{
    const captureId=preview.captureId.slice(0,-4)+i.toString(16).padStart(4,'0');

@@ -388,8 +388,7 @@ export function ChatHistory({
           {...historyInteraction}
           tabIndex={item.type === "agent" ? -1 : undefined}
           className={item.type === "agent" ? "rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring" : undefined}
-          data-chat-task={taskId} data-chat-task-continuation={taskContinuation || undefined}
-          style={taskContinuation ? { marginTop: "0.75rem" } : undefined}>
+          data-chat-task={taskId} data-chat-task-continuation={taskContinuation || undefined}>
           {!options?.suppressTopBoundaries && itemIndex === firstOwnItem ? forkBoundary : null}
           {roundStartedAt !== undefined ? <MessageDateSeparator timestamp={roundStartedAt} /> : null}
           <ConversationCard

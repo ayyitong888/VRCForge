@@ -940,8 +940,7 @@ try {
   // The main feed summarizes a child. Assigned and reported models belong to its workspace.
   const workerRow = page.locator("[data-test-worker-timeline] [data-subagent-start-group]").last();
   await workerRow.waitFor();
-  await workerRow.locator("button[aria-expanded=false]").click();
-  await workerRow.locator("[data-subagent-member]").first().waitFor();
+  assert.equal(await workerRow.locator("button[aria-expanded]").count(), 0);
   assert.equal(await workerRow.locator("[data-subagent-role], [data-subagent-assigned-model]").count(), 0);
   assert.doesNotMatch(await workerRow.innerText(), /gpt-4.1-mini/);
 

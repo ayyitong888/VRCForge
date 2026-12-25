@@ -16,7 +16,7 @@ export function QuestionCaptureGallery({ captures, context, unavailableCaptureId
   const unavailable = [...new Set(unavailableCaptureIds.map(id => id.trim()).filter(Boolean))];
   if (!captures.length && !unavailable.length) return null;
   return <>
-    <div className="mb-3" data-question-capture-previews={captures.length ? "" : undefined}
+    <div className="mt-2.5 mb-0" data-question-capture-previews={captures.length ? "" : undefined}
       data-question-history-captures={historyQuestionId}>
       {captures.length ? <div className="flex gap-2 overflow-x-auto">
         {captures.map(capture => (

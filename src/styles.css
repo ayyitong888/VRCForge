@@ -25,8 +25,10 @@
   }
 }
 
-[data-agent-process-content] > [data-subagent-activity] + [data-subagent-activity] {
-  margin-top: 0;
+[data-vrcforge-turn-timeline] > [data-agent-process-row] + [data-agent-process-row],
+[data-agent-process-body] > [data-agent-process-row] + [data-agent-process-row],
+[data-chat-process-round-rail] > [data-conversation-item-id]:not(:has([data-vrcforge-final-reply])):has([data-vrcforge-turn-timeline] > [data-agent-process-row]:last-child) + [data-conversation-item-id]:has([data-vrcforge-turn-timeline] > [data-agent-process-row]:first-child) {
+  margin-top: 0.25rem;
 }
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {

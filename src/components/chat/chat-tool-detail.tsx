@@ -2,7 +2,9 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { useTranslation } from "react-i18next";
 import { fetchChatToolDetail, type AgentShellResult, type ChatToolDetailRef } from "../../lib/api";
 import { Button } from "../ui/button";
-import { chatRunErrorKey, isToolDirectoryInvocation, runtimeToolDisplayNameKey, type TimelineInvocation } from "../../lib/chat-timeline-presentation";
+import { chatRunErrorKey, isToolDirectoryInvocation, runtimeToolDisplayNameKey, toolOperationDisplayKey, type TimelineInvocation } from "../../lib/chat-timeline-presentation";
+import { ChatCaptureThumbnail } from "../../features/chat/media/chat-resource-image";
+import { ChatImagePreview, type ChatImageSource } from "../../features/chat/media/chat-image-preview";
 import { AlertTriangle, Check, CircleStop, ExternalLink } from "lucide-react";
 import i18n from "../../i18n";
 
@@ -118,9 +120,28 @@ export function outcomeLabel(invocation: TimelineInvocation): string {
   }
 }
 
+function extractDetailCaptures(value: unknown): Array<{ uri: string; label: string }> {
+  const result = value as { captures?: unknown[]; preview?: unknown; angle?: unknown } | undefined;
+  if (!result || typeof result !== "object") return [];
+  const seen = new Set<string>();
+  const images: Array<{ uri: string; label: string }> = [];
+  for (const capture of Array.isArray(result.captures) ? result.captures : [result]) {
+    if (!capture || typeof capture !== "object") continue;
+    const { preview, angle } = capture as { preview?: Record<string, unknown>; angle?: unknown };
+    const uri = String(preview?.resourceUri || "");
+    if (preview?.schema !== "vrcforge.scene_capture_preview.v1" || preview?.mimeType !== "image/png"
+      || !/^vrcforge:\/\/scene-capture-preview\/[0-9a-f-]+\?/i.test(uri) || seen.has(uri)) continue;
+    seen.add(uri);
+    const angleKey = typeof angle === "string" ? angle.replace(/[\[\]\n]/g, " ").trim() : "";
+    images.push({ uri, label: angleKey ? i18n.t(`chat.captureAngles.${angleKey}`, angleKey) : i18n.t("chat.imagePreview") });
+  }
+  return images;
+}
+
 function InvocationDetailCard({ invocation, detail, failureBody }: {
   invocation: TimelineInvocation; detail?: unknown; failureBody?: ReactNode;
 }) {
+  const [preview, setPreview] = useState<ChatImageSource | null>(null);
   const normalizedStatus = invocation.status.toLowerCase();
   const danger = ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(normalizedStatus);
   const running = ["started", "running", "pending", "awaiting_approval"].includes(normalizedStatus);
@@ -134,17 +155,21 @@ function InvocationDetailCard({ invocation, detail, failureBody }: {
   const internalControl = isToolDirectoryInvocation(invocation.label);
   const pendingResult = normalizedStatus === "pending" && invocation.kind === "tool";
   const titleInPlainLanguage = runtimeToolDisplayNameKey(invocation.label);
+  const operationKey = toolOperationDisplayKey(invocation.label, invocation.kind);
   const inspection = invocation.label === OUTFIT_INSPECTION_TOOL
     ? asOutfitInspectionResult(detail) : null;
   const directory = invocation.label === "vrcforge_list_directory" || invocation.label === "list_directory"
     ? asDirectoryResult(detail) : null;
+  const captureImages = extractDetailCaptures(detail);
   const title = directory ? i18n.t("agent.timeline.listDirectory") : invocation.kind === "command"
     ? "Shell"
     : invocation.kind === "file_edit"
-      ? "File edit"
+      ? i18n.t("agent.timeline.editFile")
       : invocation.kind === "subagent"
-        ? "Sub-agent"
-        : "Tool";
+        ? i18n.t("agent.subagentTask")
+        : operationKey
+          ? i18n.t(operationKey)
+          : i18n.t("agent.callTool");
   const result = asRecord(detail);
   const truncated = normalizedStatus === "truncated" || result?.truncated === true
     || result?.stdoutTruncated === true || result?.stderrTruncated === true;
@@ -152,6 +177,7 @@ function InvocationDetailCard({ invocation, detail, failureBody }: {
     : normalizedStatus === "prepared" ? i18n.t("chat.runtimePhase.preparing") : stoppedLabel || (running
       ? pendingResult ? i18n.t("chat.runtimeTerminal.operationAwaitingResult") : invocation.status
       : succeeded ? i18n.t("step.done") : invocation.status);
+  const showRawToolLabel = (danger || (!directory && !captureImages.length && !operationKey)) && !titleInPlainLanguage;
   return (
     <div
       data-agent-invocation-output-card
@@ -159,7 +185,7 @@ function InvocationDetailCard({ invocation, detail, failureBody }: {
     >
       <div className="px-2 pb-1 pt-1.5 text-chat-detail leading-5 text-muted-foreground">{title}</div>
       <div className="app-scrollbar max-h-[208px] overflow-auto overscroll-contain px-2 py-2 font-mono text-chat-detail leading-5 text-muted-foreground select-text">
-        {(!directory || danger) && !titleInPlainLanguage
+        {showRawToolLabel
           ? <div className="whitespace-pre-wrap break-words">{invocation.label}</div> : null}
         {danger ? (
           <>
@@ -180,11 +206,23 @@ function InvocationDetailCard({ invocation, detail, failureBody }: {
             <ToolDiagnostics value={detail} />
           </>
         ) : inspection ? (
-          <div className="mt-3 font-sans">
+          <div className="mt-2 font-sans">
             <OutfitInspectionEvidence inspection={inspection} />
             <ToolDiagnostics value={detail} />
           </div>
-        ) : <pre className="mt-3 whitespace-pre">{detail !== undefined ? formatPayload(detail)
+        ) : captureImages.length ? (
+          <div className="space-y-2 font-sans" data-agent-tool-detail-captures>
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {captureImages.map((img) => (
+                <div key={img.uri} className="w-24 shrink-0">
+                  <ChatCaptureThumbnail uri={img.uri} alt={img.label} className="h-20 w-24" onOpen={setPreview} />
+                  <div className="mt-1 truncate text-2xs text-muted-foreground">{img.label}</div>
+                </div>
+              ))}
+            </div>
+            <ToolDiagnostics value={detail} />
+          </div>
+        ) : <pre className={cn(showRawToolLabel && "mt-2", "whitespace-pre")}>{detail !== undefined ? formatPayload(detail)
           : invocation.summary || (invocation.kind === "command" ? `$ ${invocation.label}` : "-")}</pre>}
       </div>
       <div
@@ -197,6 +235,7 @@ function InvocationDetailCard({ invocation, detail, failureBody }: {
         {truncated ? <span>{i18n.t("agent.timeline.toolResultTruncated")}</span> : null}
         <span>{status}</span>
       </div>
+      {preview ? <ChatImagePreview {...preview} onClose={() => setPreview(null)} /> : null}
     </div>
   );
 }

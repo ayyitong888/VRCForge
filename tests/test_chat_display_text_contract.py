@@ -124,3 +124,59 @@ def test_packed_chat_page_counts_only_visible_items_against_page_limit():
     assert visible[0]["id"] == "msg-3"
     assert visible[-1]["id"] == "msg-14"
     assert start > 0
+
+
+def test_display_projection_preserves_pre_truncation_timeline_failure_count():
+    from backend.sessions.timeline import _desktop_turn
+    from chat_display_projection import PREVIEW_EVENTS, display_chat_item, project_response
+
+    events = []
+    for index in range(30):
+        status = "ok"
+        action_id = f"act-{index}"
+        payload = {"tool": "unity_inspect", "actionId": action_id, "status": status}
+        if index == 1:
+            payload["status"] = "failed"
+        elif index == 2:
+            payload["status"] = "failed"
+            payload["actionId"] = "act-recovered"
+        elif index == 3:
+            payload["status"] = "ok"
+            payload["correctionForActionId"] = "act-recovered"
+        elif index == 4:
+            payload["status"] = "error"
+        elif index == 5:
+            payload["status"] = "denied"
+        elif index == 6:
+            payload["status"] = "rollback_failed"
+        elif index == 7:
+            payload["status"] = "not_executed"
+        events.append({
+            "id": f"ev-{index}",
+            "kind": "tool_result",
+            "sequence": index,
+            "timestamp": f"2026-12-24T01:00:{index:02d}Z",
+            "payload": payload,
+        })
+    response = {
+        "sessionId": "s1",
+        "turnId": "t1",
+        "clientTurnId": "c1",
+        "plan": {"reply": "Done."},
+        "timeline": events,
+    }
+    chat = {
+        "id": "chat-1",
+        "projectPath": "E:/fixture",
+        "items": [{"id": "item-1", "type": "agent", "response": response}],
+    }
+    displayed = display_chat_item(chat["items"][0], chat)
+    assert displayed["response"]["timelineTruncated"] is True
+    assert len(displayed["timeline"]) == PREVIEW_EVENTS
+    assert displayed["response"]["timelineFailureCount"] == 5
+    # Re-projecting keeps the authoritative count intact.
+    assert project_response(displayed["response"])["timelineFailureCount"] == 5
+    # Live/run desktop turn projection also records pre-truncation failure count.
+    desktop = _desktop_turn(response)
+    assert desktop["timelineTruncated"] is True
+    assert desktop["timelineFailureCount"] == 5
