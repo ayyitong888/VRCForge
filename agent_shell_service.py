@@ -27,6 +27,7 @@ from agent_command_safety import (
 from agent_shell_deny import destructive_shell_denial, irreversible_shell_reason
 from agent_shell_powershell import parse_powershell
 from backend.desktop.powershell_parser import ParserWorker
+from backend.desktop.powershell_readonly import args_are_read_only as _ps_args_are_read_only
 from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
 from backend.approval.review import ShellAutoReview
 from backend.providers.errors import RuntimePlannerProviderCancelledError
@@ -447,12 +448,21 @@ class AgentShellService:
         git_argv = self._read_only_git_argv(command, environment)
         irreversible_reason = irreversible_shell_reason(command, segments=native_segments)
         user_requested, user_request_basis = _user_requested_irreversible(params)
+        powershell_execution = (len(command) > SHELL_INLINE_LIMIT) or (native_shell_argv(command) is None)
+        read_pipeline_ok = native_segments is None or read_pipeline
         read_only = (not irreversible_reason) and (
             bool(git_argv)
             or (
-                (native_segments is None or read_pipeline)
+                read_pipeline_ok
                 and bool(command_segments)
-                and all(self._args_are_read_only(words, environment) for words in command_segments)
+                and all(
+                    self._args_are_read_only(
+                        words, environment,
+                        powershell_execution=powershell_execution,
+                        read_pipeline=read_pipeline_ok,
+                    )
+                    for words in command_segments
+                )
             )
         )
         risk = "high" if (protected_project is not None and not read_only) or bool(irreversible_reason) else "low"
@@ -1229,64 +1239,18 @@ class AgentShellService:
         return None
 
     @staticmethod
-    def _args_are_read_only(words: list[str], environment: dict[str, str]) -> bool:
-        if not words:
-            return False
-        command_name, *args = [strip_quotes(word).lower() for word in words]
-        if command_name in {
-            "get-childitem", "dir", "ls", "get-content", "type", "findstr", "get-item",
-            "test-path", "resolve-path", "get-command", "get-filehash", "get-location", "select-object", "select-string",
-            "measure-object", "sort-object", "format-list", "format-table", "out-string",
-        }:
-            return True
-        if command_name in {"set-location", "cd", "chdir", "sl"}:
-            locations: list[str] = []
-            expect_path = False
-            for arg in args:
-                if arg in {"-path", "-literalpath"}:
-                    if expect_path:
-                        return False
-                    expect_path = True
-                elif arg == "-passthru":
-                    if expect_path:
-                        return False
-                elif arg.startswith(("-path:", "-literalpath:")):
-                    if expect_path:
-                        return False
-                    locations.append(arg.split(":", 1)[1])
-                elif arg.startswith("-"):
-                    return False
-                else:
-                    expect_path = False
-                    locations.append(arg)
-            if expect_path or len(locations) != 1 or not locations[0]:
-                return False
-            target = locations[0]
-            if ":" in target:
-                drive = target.split(":", 1)[0]
-                if len(drive) != 1 or not drive.isalpha():
-                    return False
-            return True
-        if command_name in {"rg", "rg.exe"}:
-            if any(key.upper() == "RIPGREP_CONFIG_PATH" for key in environment):
-                return False
-            for arg in args:
-                if arg == "--":
-                    break
-                if (arg in {"--pre", "--pre-glob", "--output", "--search-zip", "--hostname-bin"}
-                        or arg.startswith(("--pre=", "--pre-glob=", "--output=", "--search-zip=", "--hostname-bin="))
-                        or (arg.startswith("-") and not arg.startswith("--") and "z" in arg[1:])):
-                    return False
-            return True
-        if command_name in {"python", "node", "npm", "uv", "git", "git.exe"} and args in (["--version"], ["-v"]):
-            return True
-        if command_name in {"node", "node.exe"} and len(args) == 2 and args[0] in {"--check", "-c"}:
-            return not args[1].startswith("-") and not any(key.upper() == "NODE_OPTIONS" for key in environment)
-        if command_name in {"bash", "bash.exe"} and len(args) == 2 and args[0] == "-n":
-            return not args[1].startswith("-") and not any(key.upper() in {"BASH_ENV", "ENV"} for key in environment)
-        if command_name == "where" and len(args) == 1:
-            return bool(re.fullmatch(r"[a-zA-Z0-9_.-]+", args[0] or ""))
-        return False
+    def _args_are_read_only(
+        words: list[str],
+        environment: dict[str, str],
+        *,
+        powershell_execution: bool = False,
+        read_pipeline: bool = False,
+    ) -> bool:
+        return _ps_args_are_read_only(
+            words, environment,
+            powershell_execution=powershell_execution,
+            read_pipeline=read_pipeline,
+        )
 
     def manual_approval_reason(self, classification: dict[str, Any]) -> str:
         if classification.get("irreversible"):
