@@ -111,7 +111,8 @@ def write_shell_baseline(
         if git_index is not None:
             archive.writestr(GIT_INDEX_MEMBER, git_index)
     if timings is not None:
-        timings.update(archive.metrics, parentCheckpointId=archive.parent_id)
+        timings.update(archive.metrics, parentCheckpointId=archive.parent_id,
+                       baselineObjectBytes=archive.unique_object_bytes)
         timings["walkMs"] = max(0, ms(time.perf_counter() - started) - sum(
             timings.get(k, 0) for k in ("readMs", "hashMs", "compressMs")))
     return len(files), total

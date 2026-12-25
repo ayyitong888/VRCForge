@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import zipfile
 from collections import Counter
 from pathlib import Path
@@ -77,17 +78,42 @@ def copy_objects(root, target):
         shutil.copy2(obj, dest)
 
 
+def stored_bytes(root):
+    """Size of the whole store without opening an archive. Never below what a prune counts."""
+    if not root.is_dir():
+        return 0
+    total, pending = 0, [str(root)]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except FileNotFoundError:
+                        continue
+        except FileNotFoundError:
+            continue
+    return total
+
+
 def archive_files(root):
     """Charge each blob once, to its newest referencing tree (oldest-first rotation)."""
     rows = []
     if not root.is_dir():
         return rows
     for path in root.rglob("*.zip"):
-        if not path.is_file():
-            continue
         try:
             info = path.stat()
+        except FileNotFoundError:
+            continue
         except OSError:
+            rows.append(dict(path=path, checkpointId=path.stem, sizeBytes=0, archiveBytes=0,
+                             modifiedAt=0.0, objects=(), snapshot=False, unreadable=True, statFailed=True))
+            continue
+        if not stat.S_ISREG(info.st_mode):
             continue
         rows.append(dict(path=path, checkpointId=path.stem, sizeBytes=info.st_size, archiveBytes=info.st_size,
                          modifiedAt=info.st_mtime, objects=(), snapshot=False))
@@ -96,6 +122,8 @@ def archive_files(root):
     sizes = {}
     cache = {}
     for row in sorted(rows, key=lambda x: x["modifiedAt"], reverse=True):
+        if row.get("unreadable"):
+            continue
         path = row["path"]
         try:
             with zipfile.ZipFile(path) as archive:
@@ -237,7 +265,23 @@ def delete_archives(service, checkpoint_ids):
             "deleted": deleted[:50], **{k: usage[k] for k in ("sizeBytes", "sizeMb", "archiveCount")}}
 
 
-def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None):
+def retained_bytes_by_project(rows, ids):
+    """Per-project baseline bytes matching retained_bytes()."""
+    counted = set()
+    by_project = {}
+    for row in rows:
+        if row["checkpointId"] in ids:
+            key = row["path"].parent.name
+            amount = row["archiveBytes"]
+            for obj in row["objects"]:
+                if obj not in counted:
+                    counted.add(obj)
+                    amount += row["objectSizes"].get(obj, 0)
+            by_project[key] = by_project.get(key, 0) + amount
+    return by_project
+
+
+def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None, headroom=False, baselines_out=None):
     from checkpoint_unity_evidence import cleanup_checkpoint_evidence
     config = service._ports.ensure_config()
     limit = normalize_checkpoint_archive_max_size_mb(
@@ -259,21 +303,27 @@ def prune_archives(service, max_size_mb=None, *, protected_checkpoint_ids=None):
                 "deletedCount": 0, "deletedBytes": 0, "protectedCount": len(protected)}
     baselines = retained_ids(rows, records, service._active_checkpoint_ids)
     protected.update(baselines)
-    baseline_bytes = retained_bytes(rows, baselines)
+    baseline_by_project = retained_bytes_by_project(rows, baselines)
+    baseline_bytes = sum(baseline_by_project.values())
+    if baselines_out is not None:
+        baselines_out.clear()
+        baselines_out.update(baseline_by_project)
     target = limit * MB + baseline_bytes
     deleted = []
     audit = service._ports.append_audit
     if remaining > target:
         counts, blocked = _inventory(rows)
         rows.sort(key=lambda x: (x["modifiedAt"], x["checkpointId"]))
+        # Leave a tenth free on background runs so every later write does not re-prune.
+        floor = (target - limit * MB // 10) if headroom else target
         try:
             for row in rows:
-                if remaining <= target or stopped():
+                if remaining <= floor or stopped():
                     break
                 cid, path = row["checkpointId"], row["path"]
                 record = records.get(cid, {})
                 raw = record.get("archivePath")
-                if (cid in protected or not isinstance(raw, str) or not Path(raw).is_absolute()
+                if (cid in protected or row.get("statFailed") or not isinstance(raw, str) or not Path(raw).is_absolute()
                         or normalize_filesystem_path(raw) != normalize_filesystem_path(str(path))
                         or _path_is_link_like(path) or not path.resolve().is_relative_to(root)):
                     continue

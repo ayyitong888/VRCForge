@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 import time
 import zipfile
@@ -135,6 +136,7 @@ class SnapshotArchive(zipfile.ZipFile):
         self._files = {}
         self._index = {}
         self.parent_id = None
+        self._object_sizes: dict[str, int] = {}
         self.metrics = dict(storedBytes=0, readBytes=0, reusedFiles=0, hashMs=0., readMs=0., compressMs=0.)
         super().__init__(path, mode, **kwargs)
         try:
@@ -200,12 +202,25 @@ class SnapshotArchive(zipfile.ZipFile):
         with zipfile.ZipFile(object_path(self.directory, digest)) as blob:
             return _VerifiedSource(blob.open("data"), digest)
 
+    @property
+    def unique_object_bytes(self) -> int:
+        return sum(self._object_sizes.values())
+
     def add_file(self, path, name):
         check_cancelled()
         key = stable_key(path)
         row = self._index.get(key)
-        if row and object_path(self.directory, row[0]).is_file():
+        blob_size = None
+        if row:
+            try:
+                blob_stat = object_path(self.directory, row[0]).stat()
+                if stat.S_ISREG(blob_stat.st_mode):
+                    blob_size = blob_stat.st_size
+            except OSError:
+                blob_size = None
+        if row and blob_size is not None:
             self.metrics["reusedFiles"] += 1
+            self._object_sizes[row[0]] = blob_size
         else:
             row = self._store(path)
         self._files[name] = row
@@ -240,11 +255,14 @@ class SnapshotArchive(zipfile.ZipFile):
                 temp.replace(dest)
                 self._created.append(dest)
                 fsync_directory_best_effort(dest.parent)
-                self.metrics["storedBytes"] += dest.stat().st_size
+                blob_size = dest.stat().st_size
+                self.metrics["storedBytes"] += blob_size
+                self._object_sizes[digest] = blob_size
             else:
                 with zipfile.ZipFile(dest) as previous:
                     stored = previous.getinfo("data")
                     info.compress_size, info.compress_type = stored.compress_size, stored.compress_type
+                self._object_sizes[digest] = dest.stat().st_size
             return [digest, key if len(key) == 5 else None, size, info.compress_size,
                     info.CRC, info.compress_type, info.date_time]
         finally:

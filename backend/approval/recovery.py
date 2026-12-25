@@ -405,6 +405,9 @@ class AgentCheckpointRecoveryService:
         "_archive_prune_timer",
         "_archive_prune_closed",
         "_archive_prune_pending",
+        "_archive_prune_initialized",
+        "_archive_prune_store_dir",
+        "_archive_prune_baselines",
         "_active_checkpoint_ids",
         "_apply_recovery_reader",
     )
@@ -435,6 +438,9 @@ class AgentCheckpointRecoveryService:
         self._archive_prune_timer: Timer | None = None
         self._archive_prune_closed = False
         self._archive_prune_pending = False
+        self._archive_prune_initialized = False
+        self._archive_prune_store_dir = ""
+        self._archive_prune_baselines: dict[str, int] | None = None
         self._active_checkpoint_ids: set[str] = set()
         self._apply_recovery_reader = StatCachedApplyRecoveryReader()
 
@@ -881,6 +887,8 @@ class AgentCheckpointRecoveryService:
                 fsync_directory_best_effort(log_path.parent)
                 changed = True
 
+            if changed:
+                self._archive_prune_baselines = None
             after = self._inspect_checkpoint_storage_locked()
             after_ok = after.get("status") == "ok"
             return {
@@ -1059,7 +1067,10 @@ class AgentCheckpointRecoveryService:
 
     def delete_checkpoint_archives(self, checkpoint_ids: Any) -> dict[str, Any]:
         with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
-            return snapshot_lifecycle.delete_archives(self, checkpoint_ids)
+            result = snapshot_lifecycle.delete_archives(self, checkpoint_ids)
+            if result.get("deletedCount"):
+                self._archive_prune_baselines = None
+            return result
 
     def relocate_checkpoint_archives(self, target_directory: Any) -> dict[str, Any]:
         with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
@@ -1152,6 +1163,8 @@ class AgentCheckpointRecoveryService:
         # 3) 切换配置 + 内存覆盖，从此 checkpoint_store_dir 指向新目录。
         config.checkpoint_archive_dir = str(new_resolved)
         self._ports.save_config(config)
+        self._archive_prune_baselines = None
+        self._archive_prune_store_dir = ""
 
         # 4) 复制与改写都成功后，再清理旧目录里的 ZIP（尽力而为）。
         removed_old = 0
@@ -1260,13 +1273,35 @@ class AgentCheckpointRecoveryService:
             self._archive_prune_timer = timer
             timer.start()
 
+    def _record_full_snapshot_baseline(self, project_key: str, baseline_bytes: int) -> None:
+        baselines = self._archive_prune_baselines
+        norm_dir = os.path.normcase(str(self._ports.checkpoint_store_dir()))
+        if baselines is not None and self._archive_prune_store_dir == norm_dir:
+            self._archive_prune_baselines = {**baselines, project_key: baseline_bytes}
+
     def _run_archive_prune(self) -> None:
         with self._archive_prune_lock:
             if self._archive_prune_closed:
                 return
             self._archive_prune_pending = False
         try:
-            self.prune_checkpoint_archives()
+            # A full prune opens every archive while all project writes wait. After the
+            # first scan on startup, repeat it only when the store can exceed its budget.
+            limit = normalize_checkpoint_archive_max_size_mb(self._ports.ensure_config().checkpoint_archive_max_size_mb)
+            if limit <= 0:
+                return
+            store_dir = self._ports.checkpoint_store_dir()
+            norm_dir = os.path.normcase(str(store_dir))
+            run_full = not self._archive_prune_initialized or self._archive_prune_store_dir != norm_dir
+            if not run_full:
+                total = snapshot_lifecycle.stored_bytes(store_dir)
+                limit_bytes = limit * snapshot_lifecycle.MB
+                if total <= limit_bytes:
+                    return
+                baselines = self._archive_prune_baselines
+                if baselines is not None and total <= limit_bytes + sum(baselines.values()):
+                    return
+            self.prune_checkpoint_archives(headroom=True)
         except OSError as exc:
             self._ports.append_audit({"event": "checkpoint_archive_prune_failed", "error": str(exc)})
         finally:
@@ -1298,11 +1333,21 @@ class AgentCheckpointRecoveryService:
         max_size_mb: int | None = None,
         *,
         protected_checkpoint_ids: set[str] | None = None,
+        headroom: bool = False,
     ) -> dict[str, Any]:
         with self._storage_maintenance(), self._ports.state.apply_recovery_ledger_lock:
-            return snapshot_lifecycle.prune_archives(
+            baselines: dict[str, int] = {}
+            result = snapshot_lifecycle.prune_archives(
                 self, max_size_mb, protected_checkpoint_ids=protected_checkpoint_ids,
+                headroom=headroom, baselines_out=baselines,
             )
+            if result.get("limitEnabled"):
+                self._archive_prune_initialized = True
+                self._archive_prune_store_dir = os.path.normcase(str(self._ports.checkpoint_store_dir()))
+                self._archive_prune_baselines = baselines
+            else:
+                self._archive_prune_baselines = None
+            return result
 
     @staticmethod
     def _project_visible_apply_recoveries(recoveries: list[dict[str, Any]], project_root: str) -> list[dict[str, Any]]:
@@ -2842,6 +2887,7 @@ class AgentCheckpointRecoveryService:
                 flush_s = time.perf_counter() - t_flush
                 total_ms = ms(time.perf_counter() - started_clock)
                 parent_id = baseline_timings.pop("parentCheckpointId")
+                baseline_object_bytes = baseline_timings.pop("baselineObjectBytes", 0)
                 result.update(
                     ok=True, status="pending_shell", fileCount=file_count, uncompressedBytes=uncompressed,
                     archiveBytes=archive_path.stat().st_size,
@@ -2864,6 +2910,7 @@ class AgentCheckpointRecoveryService:
                 if result.get("executionId"):
                     with self._ports.state.checkpoint_storage_lock:
                         self._active_checkpoint_ids.add(result["id"])
+                self._record_full_snapshot_baseline(directory.name, result["archiveBytes"] + baseline_object_bytes)
                 self._ports.append_audit({"event": "checkpoint_created", "checkpoint": result})
                 self.schedule_archive_prune()
             return result
@@ -2981,6 +3028,8 @@ class AgentCheckpointRecoveryService:
                 self._append_checkpoint(settled)
             finally:
                 self.release_checkpoint(settled["id"])
+                if settled.get("status") != "ready":
+                    self._archive_prune_baselines = None
         return settled
 
     @staticmethod
@@ -3252,6 +3301,7 @@ class AgentCheckpointRecoveryService:
                 return settled
             except Exception as exc:
                 # Desktop inputs and background job callbacks also settle here, outside a write request.
+                self._archive_prune_baselines = None
                 return {**checkpoint, "afterStateError": str(exc)}
             finally:
                 self.release_checkpoint(cid)
@@ -3320,11 +3370,12 @@ class AgentCheckpointRecoveryService:
         archive_started_clock = time.perf_counter()
         file_count = total_bytes = 0
         walk_s = read_s = compress_s = flush_s = 0.0
+        is_full_snapshot = not (archive_files or footprint or restore_files)
         try:
             archive_dir.mkdir(parents=True, exist_ok=True)
             if temp_path.exists():
                 temp_path.unlink()
-            with SnapshotArchive(temp_path, "w", full=not (archive_files or footprint or restore_files)) as archive:
+            with SnapshotArchive(temp_path, "w", full=is_full_snapshot) as archive:
                 if restore_files is not None:
                     file_count, total_bytes = restore_safety.save_current_files(archive, project_base, record, restore_files)
                 else:
@@ -3400,6 +3451,8 @@ class AgentCheckpointRecoveryService:
         if record.get("executionId") and (record["status"] == "pending_operation" or footprint):
             with self._ports.state.checkpoint_storage_lock:
                 self._active_checkpoint_ids.add(record["id"])
+        if is_full_snapshot:
+            self._record_full_snapshot_baseline(project_key, record["archiveBytes"] + archive.unique_object_bytes)
         self._ports.append_audit({"event": "checkpoint_created", "checkpoint": record})
         self.schedule_archive_prune()
         return record
