@@ -5746,10 +5746,17 @@ class AgentCheckpointRecoveryService:
             self._checkpoint_entry_cache, self._checkpoint_cache_lock, log_path, parse_line,
         )
         if normalized_project:
-            parsed = [
-                payload for payload in parsed
-                if normalize_filesystem_path(str(payload.get("projectRoot") or "")) == normalized_project
-            ]
+            seen_roots: dict[str, bool] = {}
+            filtered: list[dict[str, Any]] = []
+            for payload in parsed:
+                raw_root = str(payload.get("projectRoot") or "")
+                matched = seen_roots.get(raw_root)
+                if matched is None:
+                    matched = normalize_filesystem_path(raw_root) == normalized_project
+                    seen_roots[raw_root] = matched
+                if matched:
+                    filtered.append(payload)
+            parsed = filtered
         if limit is None:
             return list(reversed(parsed))
         return list(reversed(parsed[-max(1, min(limit, 1000)) :]))

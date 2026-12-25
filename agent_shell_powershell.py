@@ -16,6 +16,7 @@ class PowerShellSyntax:
     commands: list[list[str]]
     error: str
     read_pipeline: bool = False
+    expanded_commands: list[list[str]] | None = None
 
 
 def parse_powershell(executable: str, command: str, cwd: Path, *, resolve_paths: bool,
@@ -23,4 +24,9 @@ def parse_powershell(executable: str, command: str, cwd: Path, *, resolve_paths:
     if not cwd.is_dir():
         raise NotADirectoryError(str(cwd))
     document = json.loads(worker.request(executable, _PARSE, command, resolve_paths, cancelled))
-    return PowerShellSyntax(document["commands"], document["error"] or "", bool(document["readPipeline"]))
+    return PowerShellSyntax(
+        document["commands"],
+        document["error"] or "",
+        bool(document["readPipeline"]),
+        document.get("expandedCommands"),
+    )

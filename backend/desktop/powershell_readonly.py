@@ -112,14 +112,18 @@ function IsConstantAssignment($stmt) {
     }
     return $false
 }
-$commands = @(foreach ($c in $ast.FindAll({param($a)
+$commands = New-Object System.Collections.Generic.List[object]
+$expandedCommands = New-Object System.Collections.Generic.List[object]
+foreach ($c in $ast.FindAll({param($a)
     $a -is [Management.Automation.Language.CommandAst] -or
     $a -is [Management.Automation.Language.FileRedirectionAst] -or
     ($a -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $a.Static)
 }, $true)) {
     if ($c -is [Management.Automation.Language.FileRedirectionAst]) {
         if (IsErrorNullRedirect $c) { continue }
-        ,@("", ">", (ReadScalar $c.Location))
+        $row = [string[]]@("", ">", (ReadScalar $c.Location))
+        $commands.Add($row)
+        $expandedCommands.Add($row)
         continue
     }
     if ($c -is [Management.Automation.Language.InvokeMemberExpressionAst]) {
@@ -128,14 +132,21 @@ $commands = @(foreach ($c in $ast.FindAll({param($a)
         $operation = $c.Member.Value
         $arguments = @(foreach ($e in $c.Arguments) { ReadScalar $e })
         if (!$arguments.Count) { continue }
+        $row = $null
         if ($operation -in 'WriteAllText', 'WriteAllBytes', 'WriteAllLines', 'AppendAllText', 'AppendAllLines',
                           'Create', 'CreateDirectory', 'OpenWrite', 'SetAttributes', 'SetLastWriteTime') {
-            ,@('set-content', $arguments[0])
-        } elseif ($operation -eq 'Delete') { ,@('remove-item', $arguments[0]) }
-        elseif ($operation -eq 'Move' -and $arguments.Count -ge 2) { ,@('move-item', $arguments[0], $arguments[1]) }
-        elseif ($operation -eq 'Copy' -and $arguments.Count -ge 2) { ,@('copy-item', $arguments[0], $arguments[1]) }
+            $row = [string[]]@('set-content', $arguments[0])
+        } elseif ($operation -eq 'Delete') { $row = [string[]]@('remove-item', $arguments[0]) }
+        elseif ($operation -eq 'Move' -and $arguments.Count -ge 2) { $row = [string[]]@('move-item', $arguments[0], $arguments[1]) }
+        elseif ($operation -eq 'Copy' -and $arguments.Count -ge 2) { $row = [string[]]@('copy-item', $arguments[0], $arguments[1]) }
+        if ($null -ne $row) {
+            $commands.Add($row)
+            $expandedCommands.Add($row)
+        }
         continue
     }
+    $rawWords = [string[]]@(foreach ($e in $c.CommandElements) { [string](ReadScalar $e) })
+    $commands.Add($rawWords)
     $words = New-Object System.Collections.Generic.List[string]
     for ($i = 0; $i -lt $c.CommandElements.Count; $i++) {
         $e = $c.CommandElements[$i]
@@ -154,9 +165,9 @@ $commands = @(foreach ($c in $ast.FindAll({param($a)
             $words.Add([string](ReadScalar $e))
         }
     }
-    ,@($words)
-})
-$readPipeline = !$ast.BeginBlock -and !$ast.ProcessBlock -and !$ast.DynamicParamBlock -and
+    $expandedCommands.Add($words.ToArray())
+}
+$readPipeline = !$ast.UsingStatements.Count -and !$ast.BeginBlock -and !$ast.ProcessBlock -and !$ast.DynamicParamBlock -and
     !$ast.CleanBlock -and !$ast.ParamBlock -and $ast.EndBlock -and !$ast.EndBlock.Traps.Count -and
     $ast.EndBlock.Statements.Count -ge 1
 if ($readPipeline) {
@@ -190,7 +201,8 @@ if ($readPipeline) {
     if ($readPipeline -and ($elementCount -lt 1 -or $elementCount -ne $commands.Count)) { $readPipeline = $false }
 }
 @{error = ($errors | Select-Object -First 1 -ExpandProperty Message)
-  commands = $commands
+  commands = $commands.ToArray()
+  expandedCommands = $expandedCommands.ToArray()
   readPipeline = $readPipeline} | ConvertTo-Json -Depth 5 -Compress
 }
 while ($null -ne ($line = [Console]::In.ReadLine())) {

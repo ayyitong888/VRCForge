@@ -353,6 +353,7 @@ class AgentShellService:
         # Delegate PowerShell expressions, compound commands and file bodies
         # to the actual parser before applying path policy.
         native_segments = None
+        expanded_segments = None
         read_pipeline = False
         if (not tokens or len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command
                 or SHELL_NATIVE_BLOCK_PATTERN.search(command)):
@@ -370,8 +371,9 @@ class AgentShellService:
                                             "Correct the reported PowerShell syntax and retry.",
                                             {"parserError": syntax.error}))
             native_segments = syntax.commands
+            expanded_segments = syntax.expanded_commands if syntax.expanded_commands is not None else syntax.commands
             read_pipeline = syntax.read_pipeline
-        command_segments = native_segments if native_segments is not None else [tokens]
+        command_segments = expanded_segments if native_segments is not None else [tokens]
         requested_project_value = str(
             params.get("projectRoot")
             or params.get("project_root")
