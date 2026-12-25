@@ -36,7 +36,7 @@ def register_authoring_writes(registry, register_write_handler):
             "create a material asset with an installed shader and optional color, numeric and texture properties",
             "do not overwrite an existing material", "use set_material_shader to switch an existing shader"),
         "vrcforge_set_static_editor_flags": (
-            "set Unity static flags such as ContributeGI on one scene object, optionally including children, with Unity Undo",
+            "set Unity static flags such as ContributeGI on one scene object, optionally including its hierarchy, with Unity Undo",
             "do not edit model import settings", "generate lightmap UVs through set_model_import_settings"),
         "vrcforge_set_render_settings": (
             "edit the active scene skybox, ambient lighting or fog with Unity Undo without saving the scene",

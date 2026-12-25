@@ -24,6 +24,24 @@ def test_unity_dialog_probe_is_discoverable_when_editor_stops_responding(query):
     ), result["matches"]
 
 
+@pytest.mark.parametrize(
+    ("query", "expected_tool"),
+    [
+        ("hide body under clothes", "unity_optimization_aao_hidden_body_cut_plan"),
+        ("check WD", "unity_scan_fx_animator"),
+        ("check write defaults", "unity_scan_fx_animator"),
+        ("write defaults mixed", "unity_manage_fx_animator"),
+        ("delete object with children", "unity_delete_gameobject"),
+    ],
+)
+def test_common_avatar_phrases_find_their_tool(query, expected_tool):
+    catalogue = composition.create_runtime_planner_catalog().read("execution", project_context_active=True)
+
+    result = search_tool_leaves(query, catalogue.visible_tools, {})
+
+    assert any(expected_tool in match["toolNames"] for match in result["matches"]), result["matches"]
+
+
 def test_actual_broad_queries_rank_their_subject_over_shared_inspect_and_avatar_terms():
     catalog = composition.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
