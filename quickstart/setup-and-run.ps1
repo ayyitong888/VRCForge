@@ -140,7 +140,7 @@ function Get-PythonExecutable {
         }
     }
 
-    throw "Python was not found. Install Python 3.10+ and make sure python is on PATH."
+    throw "Python was not found. Install Python 3.12+ and make sure python is on PATH."
 }
 
 function Get-PythonVersion {
@@ -344,8 +344,8 @@ Write-Ok "PowerShell $($PSVersionTable.PSVersion)"
 Write-Step "Checking Python"
 $pythonExe = Get-PythonExecutable
 $pythonVersion = Get-PythonVersion -PythonExe $pythonExe
-if ($pythonVersion -lt [version]"3.10.0") {
-    throw "Python 3.10+ is required. Found $pythonVersion at $pythonExe"
+if ($pythonVersion -lt [version]"3.12.0") {
+    throw "Python 3.12+ is required. Found $pythonVersion at $pythonExe"
 }
 Write-Ok "Python $pythonVersion at $pythonExe"
 Ensure-Pip -PythonExe $pythonExe
