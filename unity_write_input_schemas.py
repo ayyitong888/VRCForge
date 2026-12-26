@@ -1,7 +1,7 @@
 """Canonical supervised-write input schemas; execution remains in registered handlers."""
 from __future__ import annotations
 
-from typing import Any, get_args
+from typing import Any
 
 from backend.unity.transaction_contract import NAME as TRANSACTION_TOOL, SCHEMA as TRANSACTION_SCHEMA
 from backend.unity.udon_contract import SCHEMAS as UDON_SCHEMAS
@@ -20,7 +20,6 @@ from unity_shared_input_schemas import (
     AVATAR_DESCRIPTOR_WRITE_PUBLIC_INPUT_SCHEMA,
     EXPRESSION_MENU_MANAGE_PUBLIC_INPUT_SCHEMA,
     EXPRESSION_PARAMETERS_MANAGE_PUBLIC_INPUT_SCHEMA,
-    FocusRegion,
     MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA,
     MATERIAL_VARIANT_FLATTEN_PUBLIC_INPUT_SCHEMA,
     MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA,
@@ -735,7 +734,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this capture."},
             "avatarPath": _SCENE_SCOPE_PATH_PROPERTY,
-            "focusRegion": {"type": "string", "enum": list(get_args(FocusRegion)), "description": "Automatically frame this humanoid region with cameraMode=framed. Use angle to choose the viewpoint."},
+            "focusRegion": {"type": "string", "minLength": 1, "description": "Automatically frame this exact bone hierarchy path with cameraMode=framed. Use angle to choose the viewpoint."},
             "focusRendererPath": {"type": "string", "minLength": 1, "description": "Exact Renderer hierarchy path on the selected Avatar for automatic close-up framing."},
             "cameraMode": {"type": "string", "enum": ["framed", "free"], "default": "framed", "description": "Use framed for angle or framing presets, or free for an explicit position, target and projection."},
             "cameraPosition": {"$ref": "#/$defs/vector3"},

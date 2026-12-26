@@ -106,7 +106,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Named deterministic framed angle: front, side_left, side_right, back, or bottom (true underneath view). Do not combine with pitch/yaw/roll or free camera.", IsRequired = false)] public string angle { get; set; } = "";
             [VRCForgeInput("Optional hierarchy path of an Avatar or any scene object to capture.", IsRequired = false)] public string avatarPath { get; set; } = "";
             [VRCForgeInput("Capture scope: avatar, face, or scene.", IsRequired = false)] public string captureScope { get; set; } = "avatar";
-            [VRCForgeInput("Automatic humanoid close-up: chest, upper_torso, waist_hip, arm_left, arm_right, leg_left, leg_right, or foot.", IsRequired = false)] public string focusRegion { get; set; }
+            [VRCForgeInput("Exact bone hierarchy path to frame.", IsRequired = false)] public string focusRegion { get; set; }
             [VRCForgeInput("Optional exact scene hierarchy path to a visible Renderer for automatic close-up.", IsRequired = false)] public string focusRendererPath { get; set; }
             [VRCForgeInput("Include all Gesture Manager runtime parameters in capture status.", IsRequired = false)] public bool? includeGestureManagerParameters { get; set; } = false;
             [VRCForgeInput("Exact Gesture Manager parameter names to include without returning the full parameter list.", IsRequired = false)] public string[] gestureManagerParameterNames { get; set; } = Array.Empty<string>();
@@ -147,7 +147,7 @@ namespace VRCForge.Editor
                 }
                 var avatarPath = @params?["avatarPath"]?.ToString() ?? string.Empty;
                 var captureScope = (@params?["captureScope"]?.ToString() ?? "avatar").Trim().ToLowerInvariant();
-                var focusRegion = (@params?["focusRegion"]?.ToString() ?? string.Empty).Trim().ToLowerInvariant();
+                var focusRegion = (@params?["focusRegion"]?.ToString() ?? string.Empty).Trim();
                 var focusRendererPath = NormalizeTransformPath(@params?["focusRendererPath"]?.ToString());
                 var focused = focusRegion.Length > 0 || focusRendererPath.Length > 0;
                 if (captureScope != "avatar" && captureScope != "face" && captureScope != "scene")
@@ -1311,25 +1311,13 @@ namespace VRCForge.Editor
                 bounds = PadBounds(rendererBounds, 1.10f, 0.03f);
                 return true;
             }
-            if (animator == null || !animator.isHuman) return false;
-            var bones = region switch
-            {
-                "chest" => new[] { HumanBodyBones.Chest, HumanBodyBones.UpperChest, HumanBodyBones.LeftUpperArm, HumanBodyBones.RightUpperArm },
-                "upper_torso" => new[] { HumanBodyBones.Spine, HumanBodyBones.Chest },
-                "waist_hip" => new[] { HumanBodyBones.Hips, HumanBodyBones.LeftUpperLeg, HumanBodyBones.RightUpperLeg },
-                "arm_left" => new[] { HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand },
-                "arm_right" => new[] { HumanBodyBones.RightUpperArm, HumanBodyBones.RightLowerArm, HumanBodyBones.RightHand },
-                "leg_left" => new[] { HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot },
-                "leg_right" => new[] { HumanBodyBones.RightUpperLeg, HumanBodyBones.RightLowerLeg, HumanBodyBones.RightFoot },
-                "foot" => new[] { HumanBodyBones.LeftFoot, HumanBodyBones.LeftToes, HumanBodyBones.RightFoot, HumanBodyBones.RightToes },
-                _ => Array.Empty<HumanBodyBones>()
-            };
-            var joints = bones.Select(animator.GetBoneTransform).Where(bone => bone != null).Select(bone => bone.position).ToArray();
+            var joint = SkinnedMeshRegionInspection.ResolveBone(root, region);
+            var joints = joint.Cast<Transform>().Select(t=>t.position).Prepend(joint.position).ToArray();
             if (joints.Length == 0) return false;
             bounds = new Bounds(joints[0], Vector3.zero);
-            foreach (var joint in joints.Skip(1)) bounds.Encapsulate(joint);
+            foreach (var point in joints.Skip(1)) bounds.Encapsulate(point);
             var avatarBounds = MeasureSubject(root, false, renderer, rendererBounds);
-            bounds.Expand(Mathf.Max(avatarBounds.size.y * (region == "chest" ? 0.21f : 0.13f), 0.03f));
+            bounds.Expand(Mathf.Max(avatarBounds.size.y * 0.13f, 0.03f));
             return renderer == null || bounds.Intersects(rendererBounds);
         }
 

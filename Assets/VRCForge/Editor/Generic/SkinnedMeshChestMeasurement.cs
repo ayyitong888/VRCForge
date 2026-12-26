@@ -11,16 +11,20 @@ namespace VRCForge.Editor
         private const float ApexBandMeters = 0.003f;
         private const float PoseToleranceMeters = 0.001f;
 
-        private static readonly HumanBodyBones[] TorsoBones =
+        private static HashSet<Transform> TorsoChain(Animator avatar, HumanBodyBones start)
         {
-            HumanBodyBones.Hips, HumanBodyBones.Spine, HumanBodyBones.Chest,
-            HumanBodyBones.UpperChest, HumanBodyBones.Neck
-        };
-
-        private static readonly HumanBodyBones[] InfluenceBones =
-        {
-            HumanBodyBones.Spine, HumanBodyBones.Chest, HumanBodyBones.UpperChest, HumanBodyBones.Neck
-        };
+            var first = avatar.GetBoneTransform(start);
+            var current = avatar.GetBoneTransform(HumanBodyBones.Neck);
+            var chain = new HashSet<Transform>();
+            if (!first || !current || !current.IsChildOf(first)) return chain;
+            while (current != first)
+            {
+                chain.Add(current);
+                current = current.parent;
+            }
+            chain.Add(first);
+            return chain;
+        }
 
         internal sealed class Result
         {
@@ -93,7 +97,7 @@ namespace VRCForge.Editor
             var points = frame.MeshPoints(source, rest);
             var faces = TriangleIndices(mesh);
             var covered = SkinnedMeshRegionInspection.TriangleVertexCoverage(mesh);
-            var influenced = SkinnedMeshRegionInspection.InfluencedVertices(source, animator, InfluenceBones);
+            var influenced = SkinnedMeshRegionInspection.InfluencedVertices(source, TorsoChain(animator, HumanBodyBones.Spine).Contains);
             var anterior = new bool[points.Length];
             var side = new bool[points.Length];
             var frontRadius = new float[points.Length];
@@ -241,7 +245,7 @@ namespace VRCForge.Editor
             internal Vector3[] MeshPoints(SkinnedMeshRenderer renderer, Vector3[] baked) =>
                 baked.Select(point => Point(renderer.transform.TransformPoint(point))).ToArray();
 
-            internal Vector3[] Torso() => TorsoBones.Select(avatar.GetBoneTransform).Where(bone => bone != null)
+            internal Vector3[] Torso() => TorsoChain(avatar, HumanBodyBones.Hips)
                 .Select(bone => Point(bone.position)).OrderBy(point => point.y).ToArray();
         }
 
@@ -300,7 +304,7 @@ namespace VRCForge.Editor
             var baseline = referenceFrame.MeshPoints(reference, referenceBaked);
             var used = SkinnedMeshRegionInspection.TriangleVertexCoverage(mesh);
             var baselineUsed = SkinnedMeshRegionInspection.TriangleVertexCoverage(referenceMesh);
-            var mask = SkinnedMeshRegionInspection.InfluencedVertices(renderer, animator, InfluenceBones);
+            var mask = SkinnedMeshRegionInspection.InfluencedVertices(renderer, TorsoChain(animator, HumanBodyBones.Spine).Contains);
             var affected = AffectedVertices(mesh, indices, mask).Where(index =>
                 used[index] && baselineUsed[index] && Finite(points[index]) && Finite(baseline[index])).ToArray();
             result.FitIndices = affected;

@@ -1852,7 +1852,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Which SkinnedMeshRenderer instance to inspect when several exist (default 0).", IsRequired = false)]
             public int? componentIndex { get; set; } = 0;
 
-            [VRCForgeInput("Humanoid region: chest, upper_torso, waist_hip, or upper_arm, forearm, hand, thigh, calf, foot with _left or _right suffix.", IsRequired = false)]
+            [VRCForgeInput("Exact weighted bone hierarchy path under the target Animator.", IsRequired = false)]
             public string boneRegion { get; set; }
 
             [VRCForgeInput("Include up to five active BlendShapes ranked by displacement on the anomalous measured region (default true).", IsRequired = false)]
@@ -1890,8 +1890,6 @@ namespace VRCForge.Editor
             if (paths == null) return null;
             if (paths.Length == 0 || paths.Distinct(StringComparer.Ordinal).Count() != paths.Length)
                 throw new ArgumentException("Layer fit requires distinct exact renderer paths.");
-            if (p.orderedLayerRendererPaths != null && p.boneRegion != "chest")
-                throw new ArgumentException("orderedLayerRendererPaths requires the chest region.");
             var avatar = body.GetComponentInParent<Animator>(true);
             if (avatar == null) throw new ArgumentException("Layer fit requires an enclosing Avatar Animator.");
             var layers = new List<Renderer>();
@@ -2012,11 +2010,9 @@ namespace VRCForge.Editor
                 var restVertices = SkinnedMeshRegionInspection.SourceVectors(renderer.sharedMesh);
                 var playVertices = baked.vertices ?? new Vector3[0];
                 var chestOptions = p.chestBlendshapeNames != null || p.exclusiveChestBlendshapeNames != null || !p.measureChestShape || p.orderedLayerRendererPaths != null;
-                if (chestOptions && p.boneRegion != "chest")
-                    throw new ArgumentException("Chest measurements and ordered clothing layers require boneRegion chest.");
                 if (!string.IsNullOrWhiteSpace(p.boneRegion))
                     return SkinnedMeshRegionInspection.Measure(renderer, componentIndex, p, restVertices, playVertices, baked.normals);
-                if (p.referenceGameObjectPath != null || p.clothingRendererPaths != null || p.footwearRendererPaths != null || p.referencePlane != null)
+                if (chestOptions || p.referenceGameObjectPath != null || p.clothingRendererPaths != null || p.footwearRendererPaths != null || p.referencePlane != null)
                     throw new ArgumentException("Reference and clothing or footwear measurements require boneRegion.");
                 var failure = SkinnedMeshRegionInspection.AlignmentFailure(renderer.sharedMesh, restVertices,
                     playVertices, renderer.sharedMesh.GetBonesPerVertex().Length);

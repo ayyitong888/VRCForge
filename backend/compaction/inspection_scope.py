@@ -91,6 +91,8 @@ def inspection_scope(step):
                             "regionTopologyVertexCount", "regionOrphanedVertexCount", "regionReferencedFiniteVertexCount"))
     scope = {"kind": "geometry", "requested": requested, "observed": observed,
              "counts": counts, "status": "unconfirmed"}
+    if requested.get("boneRegion"):
+        scope["requestedBoneObserved"] = observed.get("boneRegion") == requested["boneRegion"]
     count = counts.get("regionMeasuredVertexCount")
     if not data.get("boneRegion"):
         for name in ("rest", "play", "world"):

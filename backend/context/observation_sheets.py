@@ -15,9 +15,10 @@ def groups(result, limit):
     """Keep positions even when a Resource is unavailable. Never shift later views."""
     frames = result.get("frames")
     batch = result.get("stateBatch")
+    scene = result.get("schema") == "vrcforge.scene_observation.v1"
     extra = batch.get("additionalViews", []) if isinstance(batch, Mapping) else []
     if (not isinstance(frames, list) or not frames or not isinstance(extra, list)
-            or result.get("sampledFrameCount") != len(frames) - 1):
+            or (not scene and result.get("sampledFrameCount") != len(frames) - 1)):
         yield {"error": "Completed observation has incomplete frame coverage."}
         return
     cells = []
@@ -29,13 +30,14 @@ def groups(result, limit):
         for index, view in enumerate((frame, *frame.get("additionalViews", []))):
             sample = frame.get("sampleIndex")
             if (not isinstance(view, Mapping) or type(sample) is not int
-                    or view.get("viewIndex", 0 if batch is None else None) != index):
+                    or (not scene and view.get("viewIndex", 0 if batch is None else None) != index)):
                 yield {"error": "Observation sample or view order is unavailable."}
                 return
             cells.append({"schema": "vrcforge.runtime_observation_frame.v1", "jobId": result.get("jobId"),
-                          "avatarPath": result.get("avatarPath"), "fileIndex": len(cells),
+                          **({"scenePath": result["scenePath"]} if scene else {"avatarPath": result.get("avatarPath")}),
+                          "fileIndex": len(cells),
                           "width": result.get("width"), "height": result.get("height"),
-                          "sampleIndex": sample, "viewIndex": index, "resourceUri": view.get("resourceUri")})
+                          "sampleIndex": sample, "viewIndex": view["viewIndex"] if scene else index, "resourceUri": view.get("resourceUri")})
     width, height = result.get("width"), result.get("height")
     if not all(type(n) is int and 0 < n <= MAX_PREVIEW_EDGE for n in (width, height)):
         yield {"error": "Observation dimensions are unavailable or exceed the image limit."}

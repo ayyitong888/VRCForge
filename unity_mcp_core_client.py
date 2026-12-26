@@ -93,6 +93,11 @@ def bind_runtime_core_write_settlement() -> Iterator[None]:
         _RUNTIME_CORE_WRITE_SETTLEMENT.reset(token)
 
 
+def runtime_stop_requested() -> bool:
+    admit = _RUNTIME_CORE_DISPATCH.get()
+    return admit is not None and not admit(write=False, settlement_read=False)
+
+
 class UnityMcpRuntimeStopped(UnityMcpCoreError):
     """The current runtime stopped before this business request was sent."""
 

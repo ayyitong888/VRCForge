@@ -334,6 +334,29 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
         "sideEffects": "none",
         "tags": ["validation", "build-test", "readiness"],
     },
+    **{
+        name: {
+            "title": title,
+            "permissionMode": "read_only",
+            "inputs": ["Exact project, scene and observation targets."],
+            "outputs": [evidence],
+            "sideEffects": effects,
+            "tags": ["unity", "observation"],
+        }
+        for name, title, evidence, effects in (
+            ("vrcforge_capture_views", "Capture Views", "Ordered camera images and missing coverage.", "local image artifacts"),
+            ("vrcforge_solve_mesh_fit", "Solve Mesh Fit", "Baked before and after crossings, pose checks and residual.", "none"),
+            ("vrcforge_inspect_ndmf_dry_run", "Inspect NDMF Dry Run", "Static scope or isolated pass results.", "plug-in execution only in a dedicated copy"),
+            ("vrcforge_inspect_world_lighting", "Inspect World Lighting", "GI, UV, light, material and collision diagnostics.", "none"),
+            ("vrcforge_get_world_observation", "Get World Observation", "Job state, observations and exit status.", "none"),
+        )
+    },
+    "vrcforge_observe_world_batch": {
+        "title": "Observe World Batch", "permissionMode": "controlled_write",
+        "inputs": ["Exact project, scene and observation targets."],
+        "outputs": ["Measured scope and evidence for observe world batch."],
+        "sideEffects": "local Play and observation artifacts", "tags": ["unity", "observation"],
+    },
     "vrcforge_get_clientsim_state": {
         "title": "World ClientSim State",
         "inputs": ["Unity project path."],

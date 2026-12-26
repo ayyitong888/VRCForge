@@ -9,7 +9,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_inspect_blendshape_impact",
-        Summary = "when-to-use: measure blendshape vertex displacement, humanoid regions, effect direction, and same-renderer geometric overlap on one scene avatar. when-NOT-to-use: do not use for runtime animation drivers or to change blendshape weights or assets. Negative example: a name match alone is not evidence of geometric overlap.",
+        Summary = "when-to-use: measure blendshape vertex displacement, dominant bone paths, effect direction, and same-renderer geometric overlap on one scene avatar. when-NOT-to-use: do not use for runtime animation drivers or to change blendshape weights or assets. Negative example: a name match alone is not evidence of geometric overlap.",
         Access = VRCForgeCommandAccess.ReadOnly)]
     public static class BlendshapeImpactInspector
     {
@@ -53,10 +53,9 @@ namespace VRCForge.Editor
             public string path;
             public Mesh mesh;
             public Vector3[] baseVertices;
-            public BoneWeight[] weights;
+            public int[] weights;
             public Transform[] bones;
             public Vector3[] bindCenters;
-            public Dictionary<Transform, string> boneRegions;
             public Vector3[] frameDeltas;
         }
 
@@ -110,16 +109,15 @@ namespace VRCForge.Editor
                 {
                     var item = renderers.First(renderer => renderer.renderer == pageGroup.Key);
                     item.baseVertices = item.mesh.vertices;
-                    item.weights = item.mesh.boneWeights;
+                    item.weights = SkinnedMeshLayerFit.DominantIndices(item.mesh);
                     item.bones = item.renderer.bones;
-                    if (item.weights.Length != item.baseVertices.Length || !item.weights.Any(weight => DominantBone(weight) >= 0))
+                    if (item.weights.Length != item.baseVertices.Length || !item.weights.Any(weight => weight >= 0))
                         throw new InvalidOperationException($"Cannot measure BlendShape impact on '{item.path}': bone weights are missing.");
                     var bindPoses = item.mesh.bindposes;
                     if (bindPoses.Length == 0 || bindPoses.Length != item.bones.Length ||
                         bindPoses.Any(pose => pose.determinant == 0f || float.IsNaN(pose.determinant) || float.IsInfinity(pose.determinant)))
                         throw new InvalidOperationException($"Cannot measure BlendShape impact on '{item.path}': bind poses are missing or invalid.");
                     item.bindCenters = bindPoses.Select(pose => pose.inverse.MultiplyPoint3x4(Vector3.zero)).ToArray();
-                    item.boneRegions = BuildBoneRegions(item.renderer.GetComponentInParent<Animator>());
                     item.frameDeltas = new Vector3[item.mesh.vertexCount];
                     var candidates = pageGroup.Concat(selected.Where(shape => shape.renderer == item.renderer &&
                             (shape.weight != 0f || explicitNames.Contains(shape.name))))
@@ -148,7 +146,7 @@ namespace VRCForge.Editor
                     analyzedShapeCount = page.Count, offset, limit, hasMore = more,
                     nextOffset = more ? (int?)(offset + page.Count) : null,
                     rendererCoverage = coverage, analyses,
-                    notes = new[] { "Regions are inferred from Humanoid bone weights and bone positions; unmapped or non-humanoid vertices are grouped as unclassified.", "Effect direction compares measured shape deltas with the dominant weighted bone center and is a geometric heuristic." }
+                    notes = new[] { "Regions identify actual dominant weighted bone paths.", "Effect direction compares measured shape deltas with the dominant weighted bone center and is a geometric heuristic." }
                 };
                 return VRCForgeToolResult.Completed("Measured selected blendshape displacement and same-renderer overlap on one avatar.", payload);
             }
@@ -177,7 +175,7 @@ namespace VRCForge.Editor
                     var delta = data.frameDeltas[vertex];
                     if (delta.sqrMagnitude <= DisplacementThreshold * DisplacementThreshold) continue;
                     affected.Add(vertex);
-                    var boneIndex = DominantBone(data.weights[vertex]);
+                    var boneIndex = data.weights[vertex];
                     if (boneIndex < 0 || boneIndex >= data.bindCenters.Length || data.bones[boneIndex] == null)
                         throw new InvalidOperationException($"Cannot measure BlendShape impact on '{data.path}': an affected vertex has no valid bone weight and bind pose.");
                     var center = data.bindCenters[boneIndex];
@@ -189,10 +187,10 @@ namespace VRCForge.Editor
             }
             foreach (var vertex in affected)
             {
-                var bone = data.bones[DominantBone(data.weights[vertex])];
+                var bone = data.bones[data.weights[vertex]];
                 bones.TryGetValue(bone, out var boneCount);
                 bones[bone] = boneCount + 1;
-                var region = Region(bone, data.boneRegions);
+                var region = ComponentCrudCore.GetHierarchyPath(bone);
                 regions.TryGetValue(region, out var count);
                 regions[region] = count + 1;
             }
@@ -216,49 +214,6 @@ namespace VRCForge.Editor
                 })
                 .Where(item => item.score >= OverlapThreshold)
                 .Select(item => (object)new { shapes = new[] { new { name = source.name, index = source.index }, new { name = item.other.name, index = item.other.index } }, jaccard = item.score }).ToArray();
-        }
-
-        private static int DominantBone(BoneWeight weight)
-        {
-            var index = weight.boneIndex0; var value = weight.weight0;
-            if (weight.weight1 > value) { index = weight.boneIndex1; value = weight.weight1; }
-            if (weight.weight2 > value) { index = weight.boneIndex2; value = weight.weight2; }
-            if (weight.weight3 > value) { index = weight.boneIndex3; value = weight.weight3; }
-            return value > 0 ? index : -1;
-        }
-
-        private static Dictionary<Transform, string> BuildBoneRegions(Animator animator)
-        {
-            var regions = new Dictionary<Transform, string>();
-            if (animator == null || !animator.isHuman) return regions;
-            var mapping = new[]
-            {
-                (HumanBodyBones.Head, "head_face"), (HumanBodyBones.Neck, "neck"), (HumanBodyBones.UpperChest, "chest"),
-                (HumanBodyBones.Chest, "chest"), (HumanBodyBones.Spine, "upper_torso"), (HumanBodyBones.Hips, "waist_hip"),
-                (HumanBodyBones.LeftUpperArm, "upper_arm_left"), (HumanBodyBones.RightUpperArm, "upper_arm_right"),
-                (HumanBodyBones.LeftLowerArm, "forearm_left"), (HumanBodyBones.RightLowerArm, "forearm_right"),
-                (HumanBodyBones.LeftHand, "hand_left"), (HumanBodyBones.RightHand, "hand_right"),
-                (HumanBodyBones.LeftUpperLeg, "thigh_left"), (HumanBodyBones.RightUpperLeg, "thigh_right"),
-                (HumanBodyBones.LeftLowerLeg, "calf_left"), (HumanBodyBones.RightLowerLeg, "calf_right"),
-                (HumanBodyBones.LeftFoot, "foot_left"), (HumanBodyBones.RightFoot, "foot_right")
-            };
-            foreach (var item in mapping)
-            {
-                var transform = animator.GetBoneTransform(item.Item1);
-                if (transform != null) regions[transform] = item.Item2;
-            }
-            return regions;
-        }
-
-        private static string Region(Transform bone, Dictionary<Transform, string> boneRegions)
-        {
-            var current = bone;
-            while (current != null)
-            {
-                if (boneRegions.TryGetValue(current, out var region)) return region;
-                current = current.parent;
-            }
-            return "unclassified";
         }
 
     }

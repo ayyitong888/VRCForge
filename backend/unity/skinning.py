@@ -121,7 +121,7 @@ def inspect_skinned_mesh_deformation_sync(params: dict[str, Any]) -> dict[str, A
     payload.setdefault("ok", payload.get("success") is not False)
     if fit := covered_limb_fit_readback(payload):
         payload["coveredLimbFit"] = fit
-    if count := regional_measurement_count(payload):
+    if payload.get("boneRegion") == params.get("boneRegion") and (count := regional_measurement_count(payload)):
         payload["regionMeasurementSummary"] = f"{payload['boneRegion']} 实测 {count} 个点"
     return payload
 

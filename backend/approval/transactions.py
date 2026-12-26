@@ -137,6 +137,7 @@ def _noop_scan_completion(
 PATCH_SET_SCHEMA = "vrcforge.modular_patch_set.v1"
 _OWNED_ROLLBACK_CATEGORY = "owned-rollback"
 _LOCAL_PLAY_TOOLS = {
+    "vrcforge_observe_world_batch",
     "vrcforge_set_play_mode", "vrcforge_gesture_manager_enter_play_mode",
     "vrcforge_gesture_manager_set_parameter", "vrcforge_start_runtime_observation",
 }
@@ -1172,6 +1173,13 @@ def _reconcile_failure_outcome(
     else:
         final_status = wf_status
     completion_outcome["status"] = final_status
+    if (final_status == "partial" and isinstance(failure_result, Mapping)
+            and failure_result.get("status") == "cancelled" and failure_result.get("finalPlayMode") is False
+            and failure_result.get("jobId")):
+        # The job stopped and Edit mode was observed. Neither fact verifies persistence.
+        completion_outcome["readback"] = {k: failure_result[k] for k in (
+            "finalPlayMode", "finalScenePath", "finalSceneDirty", "capturedCount"
+        ) if k in failure_result}
     if not completion_outcome.get("summary"):
         completion_outcome["summary"] = fallback_summary
     for key in ("what", "why", "next"):
@@ -3126,7 +3134,7 @@ class AgentApprovalTransactionService:
                                       and is_gesture_manager_entry_pending(target_tool, result))
                     if (write_handler.verification_finalize_handler is not None
                             and not deferred_entry
-                            and pending_execution_receipt(result) is None
+                            and (pending_execution_receipt(result) is None or target_tool == "vrcforge_observe_world_batch")
                             and not (target_tool == "vrcforge_start_runtime_observation"
                                      and str(ensure_dict(result).get("status") or "").casefold() == "pending")):
                         verification_arguments = dict(arguments)
@@ -5720,16 +5728,10 @@ class AgentApprovalTransactionService:
                 "postRestoreValidationRequired": True,
                 "note": "The result returns previousProjectPath; reselect that validated project to reverse the selection.",
             }
-        if handler.name in {
-            "vrcforge_gesture_manager_enter_play_mode",
-            "vrcforge_gesture_manager_set_parameter",
-            "vrcforge_start_runtime_observation",
-            "vrcforge_select_scene_object",
-            "vrcforge_set_play_mode",
-        }:
+        if handler.name in _LOCAL_PLAY_TOOLS or handler.name == "vrcforge_select_scene_object":
             restore_tool = (
                 "vrcforge_set_play_mode"
-                if handler.name == "vrcforge_gesture_manager_enter_play_mode"
+                if handler.name in {"vrcforge_gesture_manager_enter_play_mode", "vrcforge_observe_world_batch"}
                 else "vrcforge_gesture_manager_set_parameter"
                 if handler.name == "vrcforge_start_runtime_observation"
                 else handler.name
@@ -6761,8 +6763,7 @@ class AgentApprovalTransactionService:
             )
             gm_entry_pending = is_gesture_manager_entry_pending(target_tool, result)
             pending_execution = pending_execution_receipt(result)
-            job_pending = bool(pending_execution and pending_execution.get("triggered") is not True)
-            operation_pending = observation_pending or gm_entry_pending or pending_execution is not None
+            operation_pending = observation_pending or gm_entry_pending or (pending_execution is not None and target_tool != "vrcforge_observe_world_batch")
             if write_handler.verification_finalize_handler is not None and not operation_pending:
                 failure_layer = "completion_verification_finalize"
                 verification_arguments = dict(arguments)
@@ -6772,6 +6773,8 @@ class AgentApprovalTransactionService:
                     dict(verification_baseline),
                     result,
                 )
+                if target_tool == "vrcforge_observe_world_batch":
+                    source_tool_result = result
             if core_call_audits:
                 request_trace = {
                     "operationId": operation_id,

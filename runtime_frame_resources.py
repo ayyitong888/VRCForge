@@ -61,12 +61,13 @@ def status_png_reader():
 
 
 def publish_verified_frames(registry, receipt, artifact_root, execution_target, *, read_png=_checked_bytes):
-    if receipt.get("schema") != "vrcforge.runtime_observation.v1" or receipt.get("status") != "completed" or receipt.get("verified") is not True or not isinstance(receipt.get("readback"), dict):
+    scene = receipt.get("schema") == "vrcforge.scene_observation.v1"
+    if (not scene and receipt.get("schema") != "vrcforge.runtime_observation.v1") or receipt.get("status") != "completed" or receipt.get("verified") is not True or not isinstance(receipt.get("readback"), dict):
         raise ValueError("Only independently verified observation receipts may publish frame resources.")
     frames = receipt.get("frames")
-    if not isinstance(frames, list) or not 2 <= len(frames) <= 33:
+    if not isinstance(frames, list) or not (1 if scene else 2) <= len(frames) <= (16 if scene else 33):
         raise ValueError("Verified observation frames missing or unbounded.")
-    identity = {"executionTarget": execution_target or {}, "avatarPath": receipt["avatarPath"], "coreIdentity": receipt.get("coreIdentity"), "jobId": receipt["jobId"]}
+    identity = {"executionTarget": execution_target or {}, **({"scenePath": receipt["scenePath"]} if scene else {"avatarPath": receipt["avatarPath"]}), "coreIdentity": receipt.get("coreIdentity"), "jobId": receipt["jobId"]}
     sealed = []
     for index, frame in enumerate(frames):
         data = {"jobId": receipt["jobId"], "fileIndex": index, "artifactRoot": str(Path(artifact_root).resolve()),
@@ -79,7 +80,7 @@ def publish_verified_frames(registry, receipt, artifact_root, execution_target, 
     entries = [dict(base_uri=f"vrcforge://runtime-observation/{receipt['jobId']}/frames/{data['fileIndex']}",
         name=f"Runtime observation {receipt['jobId']} frame {data['fileIndex']}", resource_type=RESOURCE_TYPE, data=data,
         identity=identity, source_mode="captured_runtime_frame", refresh_rule="Historical captured frame; start a new observation for new evidence. Reading never mutates Unity.",
-        description="One verified PNG frame from the recorded Avatar/Core identity; historical evidence, not a live view.")
+        description="One verified PNG frame from the recorded observation identity; historical evidence, not a live view.")
         for data in sealed]
     records = registry.publish_many(entries)
     return [{**frame, "resourceUri": record["uri"], "mimeType": "image/png"} for frame, record in zip(frames, records)]

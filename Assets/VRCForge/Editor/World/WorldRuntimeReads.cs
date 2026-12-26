@@ -58,14 +58,12 @@ namespace VRCForge.Editor
             var scene = SceneManager.GetActiveScene();
             if (!EditorApplication.isPlaying || string.IsNullOrEmpty(scene.path) || scene.path != p.scenePath)
                 return VRCForgeToolResult.Failed("Requested saved scene is not active in Play.");
-            var parts = p.objectPath.Split('/');
-            var matches = scene.GetRootGameObjects().Where(go => go.name == parts[0]).Select(go => go.transform);
-            foreach (var part in parts.Skip(1))
-                matches = matches.SelectMany(t => t.Cast<Transform>()).Where(t => t.name == part);
-            var found = matches.ToArray();
-            if (found.Length != 1)
-                return VRCForgeToolResult.Failed("Expected exactly one scene object.", new { matchCount = found.Length });
-            var target = found[0].gameObject;
+            return VRCForgeToolResult.Completed("World Play observation.", Observe(scene, p));
+        }
+
+        internal static JObject Observe(Scene scene, Parameters p)
+        {
+            var target = DiagnosticViews.Resolve(scene, p.objectPath);
             var lights = new JArray();
             foreach (var light in target.GetComponents<Light>())
                 lights.Add(new JObject
@@ -86,9 +84,19 @@ namespace VRCForge.Editor
                     ["activeAndEnabled"] = behaviour.isActiveAndEnabled, ["fields"] = fields
                 });
             }
-            return VRCForgeToolResult.Completed("World Play observation.", new
+            var t = target.transform;
+            var animators = target.GetComponents<Animator>().Select(a => new {
+                instanceId=a.GetInstanceID(), a.isInitialized, a.enabled,
+                layers=a.isInitialized ? Enumerable.Range(0,a.layerCount).Select(i => {
+                    var state=a.GetCurrentAnimatorStateInfo(i);
+                    return new { layer=i, state.fullPathHash, state.normalizedTime, transition=a.IsInTransition(i) };
+                }).ToArray() : null
+            }).ToArray();
+            return JObject.FromObject(new
             {
-                p.scenePath, p.objectPath, instanceId = target.GetInstanceID(), target.activeInHierarchy,
+                p.scenePath, p.objectPath, instanceId = target.GetInstanceID(), target.activeSelf, target.activeInHierarchy, animators,
+                position=DiagnosticViews.XYZ(t.position), rotation=new[]{t.rotation.x,t.rotation.y,t.rotation.z,t.rotation.w},
+                localScale=DiagnosticViews.XYZ(t.localScale),
                 observedAt = DateTime.UtcNow.ToString("o"), source = "Unity Play / Light / UdonBehaviour",
                 lights, behaviours, truncated = false,
                 unavailableFields = behaviours.Count == 0 ? p.fields : null
@@ -106,7 +114,16 @@ namespace VRCForge.Editor
                 var result = new JObject { ["type"] = type.FullName };
                 if (value == null) result["value"] = JValue.CreateNull();
                 else if (type.IsPrimitive || value is string) result["value"] = JToken.FromObject(value);
-                else result["unavailable"] = "Non-scalar value";
+                else if (value is Vector3 vector) result["value"] = DiagnosticViews.XYZ(vector);
+                else if (value is Quaternion q) result["value"] = new JArray(q.x,q.y,q.z,q.w);
+                else if (value is Color c) result["value"] = new JArray(c.r,c.g,c.b,c.a);
+                else if (value is UnityEngine.Object obj && obj) result["value"] = new JObject { ["instanceId"]=obj.GetInstanceID(), ["name"]=obj.name };
+                else if (value is Array array && type.GetElementType().IsPrimitive)
+                {
+                    result["value"]=JArray.FromObject(array.Cast<object>().Take(64));
+                    result["omitted"]=Math.Max(0,array.Length-64);
+                }
+                else result["unavailable"] = "Unsupported field type";
                 return result;
             }
             catch (Exception error) { return new JObject { ["unavailable"] = error.Message }; }

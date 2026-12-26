@@ -3,10 +3,13 @@ from __future__ import annotations
 
 from functools import partial
 
-from backend.unity import build as unity_build, job_status as unity_job_status, observation as unity_observation, udon
+from backend.unity import diagnostics, build as unity_build, job_status as unity_job_status, observation as unity_observation, udon
 
 
 def register_world_reads(registry) -> None:
+    for key, (use, avoid) in diagnostics.READS.items():
+        registry.register_tool("vrcforge_" + key, f"When to use: {use}. When NOT to use: never {avoid} Negative example: no asset writes.",
+                               "read/debug", partial(diagnostics.invoke, key), write=False)
     for preview, writer in udon.PREVIEWS.items():
         registry.register_tool(
             preview, f"When to use: inspect scope without writing. {udon.WRITES[writer]} "
@@ -30,6 +33,13 @@ def register_world_reads(registry) -> None:
 
 
 def register_world_writes(registry, register_write_handler) -> None:
+    register_write_handler(
+        "vrcforge_observe_world_batch",
+        "When to use: run an approved ordered local ClientSim batch from idle Edit Mode, observe objects and frames, then exit owned Play. When NOT to use: no remote test or persistent edits. Negative example: never take over another Play session.",
+        "medium", partial(diagnostics.invoke, "observe_world_batch"), request_preparer=diagnostics.prepare,
+        requires_approved_execution_context=True, approved_execution_plan_builder=diagnostics.plan,
+        verification_finalize_handler=diagnostics.finalize, pre_write_checkpoint_required=False,
+    )
     for name in udon.WRITES:
         register_write_handler(
             name, udon.description(name), "high", partial(udon.execute, name),

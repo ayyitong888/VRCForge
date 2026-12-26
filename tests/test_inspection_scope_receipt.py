@@ -36,6 +36,7 @@ def test_first_model_measurement_and_exact_archive_read(tmp_path):
     observation, = json.loads(reply["content"])["observations"]
     scope = observation["handoffReceipt"]["inspectionScope"]
     assert scope["requested"]["boneRegion"] == "forearm_left"
+    assert scope["requestedBoneObserved"] is False
     assert scope["status"] == "measured" and scope["observed"]["boneRegion"] == "forearm_right"
     assert scope["counts"] == {"regionVertexCount": 12, "regionMeasuredVertexCount": 7}
     assert scope["reportedLayerPairs"] == [{"indeterminateCount": 3, "indeterminateSamplesTruncated": True}]

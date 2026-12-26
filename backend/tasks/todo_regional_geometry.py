@@ -1,24 +1,11 @@
 """Read measured regional points and clothing layer metrics from Core receipts."""
 
-from typing import get_args
-
 from backend.common.values import ensure_dict, ensure_list
-from unity_shared_input_schemas import BoneRegion
-
-_BONE_REGIONS = get_args(BoneRegion)
-_CLOTHING_FIT_REGIONS = {"upper_arm", "forearm", "thigh", "calf"}
-
-
-def _region_parts(region):
-    if not isinstance(region, str):
-        return "", ""
-    stem, _, side = region.rpartition("_")
-    return (stem, side) if side in {"left", "right"} else (region, "")
 
 
 def regional_measurement_count(result):
     measured = result.get("regionMeasuredVertexCount")
-    if result.get("boneRegion") not in _BONE_REGIONS or type(measured) is not int or measured <= 0:
+    if not isinstance(result.get("boneRegion"), str) or not result["boneRegion"].strip("/") or type(measured) is not int or measured <= 0:
         return 0
     for key in ("regionVertexCount", "regionFiniteVertexCount"):
         if key in result and (type(result[key]) is not int or result[key] < measured):
@@ -27,9 +14,6 @@ def regional_measurement_count(result):
 
 
 def _covered_limb_paths(result):
-    part, side = _region_parts(result.get("boneRegion"))
-    if not side or part not in _CLOTHING_FIT_REGIONS:
-        return set()
     avatar, body = result.get("avatarPath"), result.get("gameObjectPath")
     paths = ensure_list(result.get("limbCoveringRendererPaths"))
     if not paths or not isinstance(avatar, str) or not avatar.strip("/") or not isinstance(body, str):

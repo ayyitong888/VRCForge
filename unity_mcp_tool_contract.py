@@ -76,6 +76,8 @@ READ_ONLY_TOOL_NAMES = UDON_READ_NAMES | BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
         "vrc_get_lightmap_bake_settings",
         "vrc_get_lightmap_bake_status",
         "vrc_scan_mesh_triangles",
+        "vrc_capture_views", "vrc_solve_mesh_fit", "vrc_inspect_ndmf_dry_run",
+        "vrc_inspect_world_lighting", "vrc_get_world_observation",
         "vrc_get_clientsim_state", "vrc_get_world_runtime_state", "vrc_world_build_readiness",
         "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties",
         "vrc_get_runtime_observation",

@@ -253,6 +253,11 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_query_engram",
             "vrcforge_get_ndmf_errors",
             "vrcforge_doctor_report",
+            "vrcforge_capture_views",
+            "vrcforge_solve_mesh_fit",
+            "vrcforge_inspect_ndmf_dry_run",
+            "vrcforge_inspect_world_lighting",
+            "vrcforge_get_world_observation",
             "vrcforge_get_clientsim_state",
             "vrcforge_get_world_runtime_state",
             "vrcforge_build_test_readiness",
@@ -432,5 +437,5 @@ EXTERNAL_MCP_WRITE_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_repair_project_chat_store",
         }
     ),
-    "diagnostics": frozenset({"vrcforge_build_test_world", "vrcforge_build_test_avatar", "vrcforge_capture_screenshot"}),
+    "diagnostics": frozenset({"vrcforge_observe_world_batch", "vrcforge_build_test_world", "vrcforge_build_test_avatar", "vrcforge_capture_screenshot"}),
 }

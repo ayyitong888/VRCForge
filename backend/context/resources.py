@@ -60,7 +60,7 @@ def read_native_tool_image_resource(
         from runtime_frame_resources import RESOURCE_TYPE, _checked_bytes
         record = registry.validate_reference(
             uri, expected_type=RESOURCE_TYPE, context_id=context_id, project_root=project_path,
-            expected_identity={"jobId": preview["jobId"], "avatarPath": preview["avatarPath"]},
+            expected_identity={"jobId": preview["jobId"], **({"scenePath": preview["scenePath"]} if "scenePath" in preview else {"avatarPath": preview["avatarPath"]})},
         )
         data = record["data"]
         if any(data[key] != preview[key] for key in ("fileIndex", "sampleIndex", "width", "height")):

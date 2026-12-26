@@ -29,6 +29,12 @@ namespace VRCForge.Editor
         // The editor thread owns these records. Socket threads read an immutable snapshot.
         private static readonly Dictionary<string, JObject> ActiveWriteOwners = new Dictionary<string, JObject>();
         private static JObject publishedWriteOwner;
+        internal static void ResumeWriteOwner(string tool, JObject owner)
+        {
+            ActiveWriteOwners[tool] = owner;
+            Volatile.Write(ref publishedWriteOwner, owner);
+        }
+        internal static JObject CurrentWriteOwner => Volatile.Read(ref publishedWriteOwner);
 
         private enum InvocationLane
         {

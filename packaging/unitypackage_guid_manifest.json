@@ -792,6 +792,30 @@
     {
       "path": "Assets/VRCForge/Editor/World/WorldEngram.cs",
       "guid": "9395864fcc204eefa255cf16383e6937"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/DiagnosticViews.cs",
+      "guid": "acab6668ff1f4ae09d2897235b92339e"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Generic/MeshFitSolver.cs",
+      "guid": "afae95a75dee4c1aa2410bbb4974cc2c"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/IsolatedPreviewEditor.cs",
+      "guid": "0b951c3b2ea74eb58a45996dbb25f6a3"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/NdmfDryRun.cs",
+      "guid": "8b86541889774f95be6d66c86056b944"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/WorldObservation.cs",
+      "guid": "3a2df96173774fd486ceede5cfe39e2d"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/WorldPreflight.cs",
+      "guid": "4fdb1576cacd41be9ac082f3d3ca9f95"
     }
   ]
 }

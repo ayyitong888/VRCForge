@@ -39,7 +39,7 @@ namespace VRCForge.Tests.EditMode
                 var result = SkinnedMeshRegionInspection.Measure(renderer, 0,
                     new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
                     {
-                        boneRegion = "chest", measureChestShape = false, includeSuspectBlendshapes = false
+                        boneRegion = ComponentCrudCore.GetHierarchyPath(renderer.rootBone), measureChestShape = false, includeSuspectBlendshapes = false
                     }, rest, baked, null);
                 AssertUnmeasurable(result, 6, restCount, bakedCount, 6);
             });
@@ -217,7 +217,7 @@ namespace VRCForge.Tests.EditMode
                     var result = SkinnedMeshRegionInspection.Measure(renderer, 0,
                         new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
                         {
-                            boneRegion = "chest", referenceGameObjectPath = reference.name, includeSuspectBlendshapes = false,
+                            boneRegion = ComponentCrudCore.GetHierarchyPath(chest), referenceGameObjectPath = reference.name, includeSuspectBlendshapes = false,
                         }, rest, baked, null);
                     Assert.That(result.IsSuccessful, Is.True, result.Message);
                     var findings = (JArray)JObject.FromObject(result.Payload)["geometryFindings"];
@@ -246,15 +246,15 @@ namespace VRCForge.Tests.EditMode
             Assert.That((float)location["worldMeters"]["z"], Is.EqualTo(expected.z).Within(0.00001f));
         }
 
-        [TestCase("upper_arm_left", HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm, false)]
-        [TestCase("upper_arm_left", HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm, true)]
-        [TestCase("forearm_left", HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand, false)]
-        [TestCase("forearm_left", HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand, true)]
-        [TestCase("thigh_left", HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, false)]
-        [TestCase("thigh_left", HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, true)]
-        [TestCase("calf_left", HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot, false)]
-        [TestCase("calf_left", HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot, true)]
-        public void LimbFitIncludesAuxiliaryBonesUntilTheNextMappedBone(string region, HumanBodyBones start,
+        [TestCase(HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm, false)]
+        [TestCase(HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm, true)]
+        [TestCase(HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand, false)]
+        [TestCase(HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand, true)]
+        [TestCase(HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, false)]
+        [TestCase(HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, true)]
+        [TestCase(HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot, false)]
+        [TestCase(HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot, true)]
+        public void LimbFitIncludesAuxiliaryBonesUntilTheNextMappedBone(HumanBodyBones start,
             HumanBodyBones end, bool unreadableGarment)
         {
             var garmentMesh = new Mesh();
@@ -312,7 +312,7 @@ namespace VRCForge.Tests.EditMode
                     var result = SkinnedMeshRegionInspection.Measure(renderer, 0,
                         new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
                         {
-                            boneRegion = region, clothingRendererPaths = new[] { coverPath }, includeSuspectBlendshapes = false
+                            boneRegion = ComponentCrudCore.GetHierarchyPath(proximal), clothingRendererPaths = new[] { coverPath }, includeSuspectBlendshapes = false
                         }, mesh.vertices, mesh.vertices, mesh.normals);
 
                     Assert.That(result.IsSuccessful, Is.True, result.Message);
@@ -682,7 +682,7 @@ namespace VRCForge.Tests.EditMode
                 var spineResult = SkinnedMeshRegionInspection.Measure(renderer, 0,
                     new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
                     {
-                        boneRegion = "chest", measureChestShape = false, includeSuspectBlendshapes = false
+                        boneRegion = ComponentCrudCore.GetHierarchyPath(spine), measureChestShape = false, includeSuspectBlendshapes = false
                     }, mesh.vertices, mesh.vertices, null);
                 Assert.That(spineResult.IsSuccessful, Is.True, spineResult.Message);
                 var spinePayload = JObject.FromObject(spineResult.Payload);
@@ -708,7 +708,7 @@ namespace VRCForge.Tests.EditMode
                 var auxResult = SkinnedMeshRegionInspection.Measure(renderer, 0,
                     new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
                     {
-                        boneRegion = "chest", measureChestShape = false, includeSuspectBlendshapes = false
+                        boneRegion = ComponentCrudCore.GetHierarchyPath(chest), measureChestShape = false, includeSuspectBlendshapes = false
                     }, auxVerts, bakedRigid, null);
                 Assert.That(auxResult.IsSuccessful, Is.True, auxResult.Message);
                 var auxPayload = JObject.FromObject(auxResult.Payload);
@@ -722,7 +722,7 @@ namespace VRCForge.Tests.EditMode
                 var collapsedResult = SkinnedMeshRegionInspection.Measure(renderer, 0,
                     new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
                     {
-                        boneRegion = "chest", measureChestShape = false, includeSuspectBlendshapes = false
+                        boneRegion = ComponentCrudCore.GetHierarchyPath(chest), measureChestShape = false, includeSuspectBlendshapes = false
                     }, auxVerts, collapsed, null);
                 Assert.That(collapsedResult.IsSuccessful, Is.True, collapsedResult.Message);
                 var findings = (JArray)JObject.FromObject(collapsedResult.Payload)["geometryFindings"];
@@ -771,7 +771,7 @@ namespace VRCForge.Tests.EditMode
                 var result = SkinnedMeshRegionInspection.Measure(renderer, 0,
                     new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
                     {
-                        boneRegion = "thigh_left", includeSuspectBlendshapes = false
+                        boneRegion = ComponentCrudCore.GetHierarchyPath(thigh), includeSuspectBlendshapes = false
                     }, mesh.vertices, mesh.vertices, null);
                 Assert.That(result.IsSuccessful, Is.True, result.Message);
                 var payload = JObject.FromObject(result.Payload);

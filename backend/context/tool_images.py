@@ -63,8 +63,10 @@ def image_candidates(loop_state):
             candidates.extend(("vrcforge.scene_capture_preview.v1", capture["preview"], capture)
                               for capture in result["captures"]
                               if isinstance(capture, Mapping) and isinstance(capture.get("preview"), Mapping))
-        if (succeeded and tool_name == "vrcforge_get_runtime_observation"
-                and result.get("schema") == "vrcforge.runtime_observation.v1"
+        if (succeeded and ((tool_name == "vrcforge_get_runtime_observation"
+                and result.get("schema") == "vrcforge.runtime_observation.v1")
+                or (tool_name in {"vrcforge_capture_views", "vrcforge_observe_world_batch", "vrcforge_get_world_observation"}
+                    and result.get("schema") == "vrcforge.scene_observation.v1"))
                 and result.get("status") == "completed" and result.get("verified") is True):
             identity = ("observation", str(result.get("jobId")))
             if identity not in seen:

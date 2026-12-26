@@ -26,12 +26,11 @@ from dashboard_api_models import (
     VisionCaptureStatusRequest,
 )
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, install_prepared_calls, prepared_call
-from unity_shared_input_schemas import FocusRegion
 from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
 
 
 class _ToolCaptureRequest(VisionCaptureRequest):
-    focus_region: FocusRegion | None = Field(default=None, alias="focusRegion")
+    focus_region: str | None = Field(default=None, alias="focusRegion")
     focus_renderer_path: str | None = Field(default=None, alias="focusRendererPath", min_length=1)
 
     @model_validator(mode="after")

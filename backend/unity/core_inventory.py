@@ -59,7 +59,7 @@ CORE_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | SCENE_AUTHORING_COMMANDS | frozen
     "vrc_apply_diagnostic_fix",
     "vrc_apply_material_tuning",
     "vrc_atomic_reference_rename",
-    "vrc_capture_scene_view",
+    "vrc_capture_scene_view", "vrc_capture_views", "vrc_solve_mesh_fit", "vrc_inspect_ndmf_dry_run",
     "vrc_create_component_feature",
     "vrc_create_gameobject",
     "vrc_create_safe_backup",
@@ -139,7 +139,7 @@ CORE_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | SCENE_AUTHORING_COMMANDS | frozen
 WORLD_TOOL_NAMES = frozenset(UDON_COMMANDS.values()) | frozenset({
     "vrc_build_test_world",
     "vrc_get_clientsim_state",
-    "vrc_get_world_runtime_state",
+    "vrc_get_world_runtime_state", "vrc_inspect_world_lighting", "vrc_observe_world_batch", "vrc_get_world_observation",
     "vrc_world_build_readiness",
 })
 EXPECTED_TOOL_NAMES = CORE_TOOL_NAMES | AVATAR_TOOL_NAMES | WORLD_TOOL_NAMES

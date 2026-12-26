@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace VRCForge.Editor
 {
-    internal static class SkinnedMeshLayerFit
+    internal static partial class SkinnedMeshLayerFit
     {
         private const float Contact = 0.0005f;
         private const float OpeningGuard = 0.001f;
@@ -62,7 +62,7 @@ namespace VRCForge.Editor
         }
 
         private static PairResult MeasurePair(string innerPath, Surface inner, string outerPath, Surface outer,
-            Func<int, bool> scope, Quaternion orientation, Vector3 up)
+            Func<int, bool> scope, Quaternion orientation, Vector3 up, List<Witness> all = null)
         {
             var directions = Directions(orientation);
             var observations = new Sample[inner.points.Length];
@@ -137,6 +137,7 @@ namespace VRCForge.Editor
             result.confirmedUpperProtrusionCount = witnesses.Count(witness => Vector3.Dot(witness.normal, up) >= Facing);
             result.confirmedLowerProtrusionCount = witnesses.Count(witness => Vector3.Dot(witness.normal, up) <= -Facing);
             result.confirmedLateralProtrusionCount = witnesses.Count - result.confirmedUpperProtrusionCount - result.confirmedLowerProtrusionCount;
+            all?.AddRange(witnesses);
             result.crossingWitnesses = witnesses.Take(EvidenceSamples).ToArray();
             result.witnessesTruncated = witnesses.Count > result.crossingWitnesses.Length;
             result.indeterminateSamplesTruncated = result.indeterminateCount > result.indeterminateVertexSamples.Sum(pair => pair.Value.Count);

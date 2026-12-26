@@ -17,13 +17,13 @@ def test_regional_reference_inputs_and_findings_reach_the_agent(monkeypatch):
     arguments = {
         "gameObjectPath": "TestAvatar/Body",
         "componentIndex": 0,
-        "boneRegion": "foot_left",
+        "boneRegion": "TestAvatar/Rig/Bone.036",
         "referenceGameObjectPath": "ReferenceAvatar/Body",
         "footwearRendererPaths": ["TestAvatar/Left Shoe"],
         "referencePlane": {"point": {"x": 0, "y": 1, "z": 0}, "normal": {"x": 0, "y": 1, "z": 0}},
     }
     expected = {
-        "boneRegion": "foot_left",
+        "boneRegion": "TestAvatar/Rig/Bone.036",
         "regionMeasuredVertexCount": 16,
         "referenceGeometry": {"removedTriangleCount": 3},
         "footGeometry": {"soleHeightMeters": -0.012},
@@ -34,7 +34,7 @@ def test_regional_reference_inputs_and_findings_reach_the_agent(monkeypatch):
     assert validator.is_valid(params)
     assert validator.is_valid({key: params[key] for key in ("projectPath", "gameObjectPath", "componentIndex")})
     assert not validator.is_valid({key: value for key, value in params.items() if key != "referencePlane"})
-    assert not validator.is_valid({**params, "boneRegion": "forearm_left"})
+    assert not validator.is_valid({**params, "boneRegion": ""})
 
     monkeypatch.setattr(skinning, "load_dashboard_settings", lambda _: SimpleNamespace())
 
@@ -45,7 +45,7 @@ def test_regional_reference_inputs_and_findings_reach_the_agent(monkeypatch):
 
     monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
     response = composition.AGENT_GATEWAY._tools[tool].handler(params)
-    assert response == {"ok": True, **expected, "regionMeasurementSummary": "foot_left 实测 16 个点"}
+    assert response == {"ok": True, **expected, "regionMeasurementSummary": "TestAvatar/Rig/Bone.036 实测 16 个点"}
     observation = composition.RUNTIME_PLANNER.projection.observe_result({
         "kind": "read", "status": "executed", "tool": tool, "result": response,
     })
@@ -56,7 +56,7 @@ def test_regional_reference_inputs_and_findings_reach_the_agent(monkeypatch):
 def test_chest_fit_options_keep_declared_alternatives_separate_from_landmarks(monkeypatch):
     tool = "vrcforge_inspect_skinned_mesh_deformation"
     request = {
-        "gameObjectPath": "Avatar/Body", "componentIndex": 0, "boneRegion": "chest",
+        "gameObjectPath": "Avatar/Body", "componentIndex": 0, "boneRegion": "Avatar/Rig/A",
         "referenceGameObjectPath": "Reference/Body",
         "chestBlendshapeNames": ["Flat", "Small", "Large", "Independent"],
         "exclusiveChestBlendshapeNames": ["Small", "Large"],
@@ -66,7 +66,7 @@ def test_chest_fit_options_keep_declared_alternatives_separate_from_landmarks(mo
     params = {"projectPath": "D:/Unity/Avatar", **request}
     validator = tool_argument_validator(canonical_unity_read_tool_input_schema(tool))
     assert validator.is_valid(params)
-    assert not validator.is_valid({**params, "boneRegion": "forearm_left"})
+    assert not validator.is_valid({**params, "boneRegion": ""})
     assert not validator.is_valid({**params, "orderedLayerRendererPaths": ["Avatar/Dress", "Avatar/Dress"]})
     for required in ("referenceGameObjectPath", "chestBlendshapeNames", "boneRegion"):
         assert not validator.is_valid({key: value for key, value in params.items() if key != required})
@@ -91,18 +91,18 @@ def test_chest_fit_options_keep_declared_alternatives_separate_from_landmarks(mo
 @pytest.mark.parametrize("paths", [["Avatar/Sleeve"], []])
 def test_limb_coverage_inputs_and_results_cross_the_registered_reader(monkeypatch, paths):
     tool = "vrcforge_inspect_skinned_mesh_deformation"
-    request = {"gameObjectPath": "Avatar/Body", "componentIndex": 0, "boneRegion": "forearm_left",
+    request = {"gameObjectPath": "Avatar/Body", "componentIndex": 0, "boneRegion": "Avatar/Rig/B",
                "clothingRendererPaths": paths}
     params = {"projectPath": "D:/Unity/Avatar", **request}
     validator = tool_argument_validator(canonical_unity_read_tool_input_schema(tool))
     assert validator.is_valid(params)
-    assert not validator.is_valid({**params, "boneRegion": "chest"})
+    assert not validator.is_valid({**params, "boneRegion": ""})
     assert not validator.is_valid({key: value for key, value in params.items() if key != "boneRegion"})
 
     def core(_settings, command, arguments, *, preserve_tool_error):
         assert command == "vrc_inspect_skinned_mesh_deformation"
         assert arguments == request and preserve_tool_error
-        facts = {"boneRegion": "forearm_left", "avatarPath": "Avatar", "gameObjectPath": "Avatar/Body",
+        facts = {"boneRegion": "Avatar/Rig/B", "avatarPath": "Avatar", "gameObjectPath": "Avatar/Body",
                  "limbCoveringRendererPaths": paths}
         if paths:
             facts["limbRestDiameterMm"] = 60
@@ -132,7 +132,7 @@ def test_limb_coverage_inputs_and_results_cross_the_registered_reader(monkeypatc
 def test_partial_layer_samples_preserve_missing_and_reported_values():
     body, sleeve, lining = "Avatar/Body", "Avatar/Sleeve", "Avatar/Lining"
     result = {
-        "boneRegion": "forearm_left", "avatarPath": "Avatar", "gameObjectPath": body,
+        "boneRegion": "Avatar/Rig/B", "avatarPath": "Avatar", "gameObjectPath": body,
         "limbCoveringRendererPaths": [sleeve, lining],
         "layerFit": {
             "declaredLayers": [{"path": path, "active": True} for path in (body, sleeve, lining)],
@@ -147,9 +147,9 @@ def test_partial_layer_samples_preserve_missing_and_reported_values():
 
 
 def test_deformation_read_validity_depends_on_measured_points_and_requested_region():
-    result = {"boneRegion": "forearm_left", "regionVertexCount": 65, "regionFiniteVertexCount": 64,
+    result = {"boneRegion": "Avatar/Rig/B", "regionVertexCount": 65, "regionFiniteVertexCount": 64,
               "regionMeasuredVertexCount": 54, "collapsedVertexRatio": 54 / 65, "bakedToRestScaleRatio": 0.4332}
-    receipt = {"arguments": {"boneRegion": "forearm_left"}, "result": result}
+    receipt = {"arguments": {"boneRegion": "Avatar/Rig/B"}, "result": result}
     assert deformation_allows_completion(receipt)
     assert not deformation_allows_completion({**receipt, "arguments": {"boneRegion": "forearm_right"}})
     for count in (0, None, True, 66, 65):
@@ -159,7 +159,7 @@ def test_deformation_read_validity_depends_on_measured_points_and_requested_regi
 @pytest.mark.parametrize("include", [None, False])
 def test_regional_suspect_blendshapes_reach_the_agent_or_respect_opt_out(monkeypatch, include):
     tool = "vrcforge_inspect_skinned_mesh_deformation"
-    request = {"gameObjectPath": "Example/Body", "componentIndex": 0, "boneRegion": "upper_arm_left"}
+    request = {"gameObjectPath": "Example/Body", "componentIndex": 0, "boneRegion": "Avatar/Rig/C"}
     if include is not None:
         request["includeSuspectBlendshapes"] = include
     params = {"projectPath": "D:/Unity/Avatar", **request}
@@ -167,7 +167,7 @@ def test_regional_suspect_blendshapes_reach_the_agent_or_respect_opt_out(monkeyp
         {"name": "SleeveFit", "currentWeight": 67.0, "affectedVertexCount": 31,
          "rmsDisplacementMeters": 0.02, "maximumDisplacementMeters": 0.03},
     ]
-    geometry = {"boneRegion": "upper_arm_left", "regionMeasuredVertexCount": 31,
+    geometry = {"boneRegion": "Avatar/Rig/C", "regionMeasuredVertexCount": 31,
                 "geometryFindings": [{"code": "regional_vertices_collapsed", "collapsedVertexCount": 31}]}
     if include is not False:
         geometry["suspectBlendshapes"] = suspects
@@ -185,7 +185,7 @@ def test_regional_suspect_blendshapes_reach_the_agent_or_respect_opt_out(monkeyp
     monkeypatch.setattr(skinning, "load_dashboard_settings", lambda _: SimpleNamespace())
     monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
     response = composition.AGENT_GATEWAY._tools[tool].handler(params)
-    assert response == {**geometry, "ok": True, "regionMeasurementSummary": "upper_arm_left 实测 31 个点"}
+    assert response == {**geometry, "ok": True, "regionMeasurementSummary": "Avatar/Rig/C 实测 31 个点"}
     observation = composition.RUNTIME_PLANNER.projection.observe_result({
         "kind": "read", "status": "executed", "tool": tool, "result": response,
     })

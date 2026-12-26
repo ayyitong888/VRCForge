@@ -5,6 +5,7 @@ heuristics. Catalog coverage tests reject newly exposed unmapped names.
 Dispatch/control wrappers without a decoded target remain unknown.
 """
 from types import MappingProxyType
+from backend.unity.world_runtime_schemas import SCENE_DIAGNOSTIC_READ_SCHEMAS
 
 _TOOLS_BY_PHASE = {
     '找工具': (
@@ -220,6 +221,7 @@ _TOOLS_BY_PHASE = {
         'vrcforge_avatar_encryption_research_report',
         'vrcforge_avatar_encryption_scan',
         'vrcforge_avatar_upload_readiness',
+        *SCENE_DIAGNOSTIC_READ_SCHEMAS,
         'vrcforge_get_clientsim_state',
         'vrcforge_get_world_runtime_state',
         'vrcforge_build_test_readiness',
@@ -539,6 +541,7 @@ _TOOLS_BY_PHASE = {
         'vrcforge_avatar_encryption_remove_request',
         'vrcforge_build_and_upload_avatar',
         'vrcforge_build_parameter_bit_packed_clone',
+        'vrcforge_observe_world_batch',
         'vrcforge_build_test_world',
         'vrcforge_build_test_avatar',
         'vrcforge_capture_multi_screenshot',
