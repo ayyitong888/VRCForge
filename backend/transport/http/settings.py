@@ -8,6 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query
 
 from backend.application.settings import AppSettings
+from backend.sessions.usage import UsageHistory
 from backend.tools.contracts import AgentGatewayError
 from backend.transport.errors import runtime_http_error
 from backend.transport.models import DataRootUpdateRequest
@@ -16,7 +17,7 @@ from data_root_settings_service import data_root_settings_status, update_data_ro
 from developer_options_guard import DeveloperOptionsChallengeError
 
 
-def build_settings_router(settings: AppSettings, log_dir: Path) -> APIRouter:
+def build_settings_router(settings: AppSettings, log_dir: Path, usage: UsageHistory) -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/app/permission")
@@ -58,6 +59,10 @@ def build_settings_router(settings: AppSettings, log_dir: Path) -> APIRouter:
             raise runtime_http_error("internal_error", 409, exc) from exc
         await settings.broadcast("advancedSettings", payload["settings"])
         return payload
+
+    @router.get("/api/app/settings/usage")
+    def read_usage() -> dict[str, Any]:
+        return usage.snapshot()
 
     @router.get("/api/app/settings/data-root")
     def read_agentic_app_data_root(includeRetained: Annotated[bool, Query(include_in_schema=False)] = True) -> dict[str, Any]:

@@ -4806,6 +4806,15 @@ pub async fn delete_chat_permanently(
     .await
 }
 
+#[tauri::command]
+pub async fn fetch_usage() -> Result<serde_json::Value, String> {
+    blocking_backend_json_request(|| {
+        backend_json_request("GET", "/api/app/settings/usage".to_string(), None, Some(30_000))
+            .map(sanitize_webview_response)
+    })
+    .await
+}
+
 /// GET /api/app/settings/data-root - read the current user data root.
 #[tauri::command]
 pub async fn fetch_data_root(request: DesktopTimeoutRequest) -> Result<serde_json::Value, String> {

@@ -2560,7 +2560,7 @@ export default function App() {
                       onStopQuestionContinuation={stopRuntimeQuestionContinuation}
                       disabledReason={activeChatPending || hasPendingFiles() ? t("common.loading") : pendingReplyQuestionId ? "" : chatDisabledReason}
                       developerOptionsEnabled={developerOptionsEnabled}
-                      contextUsage={contextUsage}
+                      contextUsage={contextUsage} onOpenUsage={() => openSettingsSection("usage")}
                       activeGoal={activeAgentGoal}
                       goalEndpoint={endpoint}
                     />

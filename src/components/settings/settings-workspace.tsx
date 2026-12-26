@@ -8,6 +8,7 @@ import { focusSettingsSearchResult, type SettingsSearchSelection } from "../../l
 import type { DiagnosticsStatus, DiagnosticLogLevel, ExternalAgentConnectorClient, ExternalAgentConnectorStatus } from "../../lib/api";
 import { Button } from "../ui/button";
 import { BackgroundGoalSettings } from "./background-goal-settings";
+import { UsageSettings } from "./usage-settings";
 import { CheckpointStoragePanel } from "./checkpoint-storage-panel";
 import { DeveloperOptionsControl } from "./developer-options-control";
 import { DiagnosticsSettingsPanel } from "./diagnostics-settings-panel";
@@ -220,6 +221,8 @@ export function SettingsWorkspace({
             refreshSignal={memoryReviewRefreshSignal}
           />
         </section>
+
+        {visibleSection === "usage" ? <UsageSettings endpoint={endpoint} /> : null}
 
         {visibleSection === "storage" ? (
           <>

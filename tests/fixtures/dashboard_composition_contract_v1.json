@@ -238,6 +238,14 @@
       },
       {
         "kind": "APIRoute",
+        "name": "read_usage",
+        "path": "/api/app/settings/usage",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "read_agentic_app_data_root",
         "path": "/api/app/settings/data-root",
         "methods": [
@@ -2885,6 +2893,26 @@
             "422": {
               "description": "Validation Error",
               "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}
+            }
+          }
+        }
+      },
+      "/api/app/settings/usage": {
+        "get": {
+          "summary": "Read Usage",
+          "operationId": "read_usage_api_app_settings_usage_get",
+          "responses": {
+            "200": {
+              "description": "Successful Response",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "type": "object",
+                    "title": "Response Read Usage Api App Settings Usage Get"
+                  }
+                }
+              }
             }
           }
         }

@@ -55,6 +55,7 @@ from backend.application import capture as capture_application
 from backend.application import protection as protection_application
 from backend.application import supervised_writes
 from backend.application import chats as chat_application
+from backend.sessions.usage import UsageHistory
 from backend.application import approvals as approvals_application
 from backend.application import adjustments as adjustments_application
 from backend.application import checkpoints as checkpoints_application
@@ -944,7 +945,8 @@ APP_SETTINGS = settings_workflow.AppSettings(
     logs=DASHBOARD_LOGS,
     broadcast=EVENT_BUS.broadcast,
 )
-app.include_router(build_settings_router(APP_SETTINGS, LOG_DIR))
+USAGE_HISTORY = UsageHistory(lambda: AGENT_GATEWAY.runtime_runs.log_path)
+app.include_router(build_settings_router(APP_SETTINGS, LOG_DIR, USAGE_HISTORY))
 app.include_router(build_title_router(CHAT_TITLE_SERVICE))
 
 

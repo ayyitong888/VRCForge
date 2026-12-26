@@ -1,4 +1,5 @@
 @import "./theme.css";
+@import "./components/settings/usage.css";
 @import "katex/dist/katex.min.css";
 @import "./components/chat/markdown-code-block.css";
 

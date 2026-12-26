@@ -1,8 +1,15 @@
+import type { ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import type { AgentContextUsage } from "../../lib/api";
 import { formatCount } from "../../lib/utils";
 
-export function UsageSummary({ usage, compactionUsage }: { usage?: AgentContextUsage; compactionUsage?: AgentContextUsage }) {
+export function UsageLink({ onOpenUsage, ...props }: ComponentProps<"button"> & { onOpenUsage?: () => void }) {
+  const { t } = useTranslation();
+  return <button type="button" {...props} onClick={onOpenUsage}
+    aria-label={[props["aria-label"], t("usage.open")].filter(Boolean).join(" · ")} />;
+}
+
+export function UsageSummary({ usage, compactionUsage, onOpenUsage }: { onOpenUsage?: () => void; usage?: AgentContextUsage; compactionUsage?: AgentContextUsage }) {
   const { t } = useTranslation();
   const taskTotal = usage?.taskTotalAvailable === true || usage?.scope === "task_total_context_usage";
   const tokenValue = (value: unknown): string =>
@@ -53,6 +60,7 @@ export function UsageSummary({ usage, compactionUsage }: { usage?: AgentContextU
           </div>
         </div>
       ) : null}
+    {onOpenUsage && <UsageLink onOpenUsage={onOpenUsage} className="mt-2 text-primary hover:underline">{t("usage.open")}</UsageLink>}
     </details>
   );
 }

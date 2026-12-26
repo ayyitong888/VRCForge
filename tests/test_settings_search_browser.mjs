@@ -18,6 +18,8 @@ import en from './src/locales/en-US.json';
 import zh from './src/locales/zh-CN.json';
 import tw from './src/locales/zh-TW.json';
 import ja from './src/locales/ja-JP.json';
+import { ContextUsageMeter } from './src/components/chat/composer';
+import { UsageSummary } from './src/components/chat/usage-summary';
 import { AppSidebar } from './src/components/sidebar/app-sidebar';
 import { useSettingsNavigation } from './src/hooks/use-settings-navigation';
 import { ModelsSettingsSection } from './src/features/providers/models-settings-section';
@@ -42,9 +44,10 @@ const props = {
  instructions:{agentNotes:'fixture-private-notes',agentNotesLoaded:true,agentNotesPath:'',notesMessage:'',savingNotes:false,onSaveNotes:mutate,onAgentNotesChange:mutate},
 };
 function Fixture() {
+ const [chat,setChat] = useState(false);
  const [developer,setDeveloper] = useState(false);
  const {activeSettingsSection:section,settingsSearchSelection:selection,openSettingsSection,selectSettingsSearchResult:select} =
-   useSettingsNavigation({activeView:'settings',openSettings:mutate});
+   useSettingsNavigation({activeView:chat?'chat':'settings',openSettings:()=>setChat(false)});
  const [collapsed, setCollapsed] = useState(false);
  const [apiProvider,setApiProvider] = useState('chatgpt');
  const [running,setRunning] = useState(false);
@@ -54,16 +57,18 @@ function Fixture() {
  const visionEnabled = false;
  window.fixture = {select, setModel, setRunning, setDeveloper, setCollapsed, apiProvider, setApiProvider, visionProvider, setVisionProvider, visionEnabled, language:code=>i18n.changeLanguage(code), entries:SETTINGS_SEARCH_ENTRIES,
   search:query=>searchSettings(query,key=>i18n.t(key),developer), label:key=>i18n.t(key), loadInputPredictionModels};
+ if(chat) return <><ContextUsageMeter onOpenUsage={()=>openSettingsSection('usage')}/>
+  <UsageSummary onOpenUsage={()=>openSettingsSection('usage')}/></>;
  return <div style={{display:'grid',gridTemplateColumns:(collapsed?'56px':'260px')+' minmax(0,1fr)',height:'100vh'}}>
  <AppSidebar collapsed={collapsed} activeView='settings' activeSettingsSection={section} developerOptionsEnabled={developer}
   projectItems={[]} chatSidebar={{temporaryChats:[],testChats:[],projectChatsByPath:new Map()}}
-  onOpenSettingsSection={openSettingsSection} onSelectSettingsSearchResult={select} onBackFromSettings={()=>{}} />
+  onOpenSettingsSection={openSettingsSection} onSelectSettingsSearchResult={select} onBackFromSettings={()=>setChat(true)} />
  <SettingsWorkspace {...props} runtimeConnected={running} activeSection={section} developerOptionsEnabled={developer}
   searchSelection={selection} onSectionChange={openSettingsSection} apiProvider={apiProvider}
   renderModels={navigation=><ModelsSettingsSection {...navigation} endpoint={location.origin}
    runtimeConnected={running} developerOptionsEnabled={developer} chatRunSending={running} editor={{
     apiConnectionSaved:apiProvider === 'openai', runtimeLocked:running, contextWindow:[],
-    api:{provider:apiProvider, apiKey:'fixture-secret-value',baseUrl:'',apiType:'openai',keySaved:false,saving:false,
+    api:{provider:apiProvider,gateway:{mode:'default',headers:[]}, apiKey:'fixture-secret-value',baseUrl:'',apiType:'openai',keySaved:false,saving:false,
       loadingModels:false,modelsError:'',testingProvider:'',providerTestMessage:'',
       models:[{id:'a-model'},{id:'b-model'}], model, thinkingLevel:"high",
       reasoningVariants:{variants:[{key:'high',displayKey:'provider.reasoning_high'},{key:'low',displayKey:'provider.reasoning_low'}]},
@@ -73,7 +78,7 @@ function Fixture() {
       onSubmit:e=>{e.preventDefault();window.savedSelection=true;}},
     oauth:{apiProvider,apiModel:model,savingApiConfig:false,testingProvider:'',providerTestMessage:'',providerTestPassed:false,
       onTestProvider:mutate,onProviderConfigChanged:mutate},
-    vision:{provider:visionProvider, enabled:visionEnabled,apiKey:'',baseUrl:'',model:'',saving:false,
+    vision:{provider:visionProvider,gateway:{mode:'default',headers:[]}, enabled:visionEnabled,apiKey:'',baseUrl:'',model:'',saving:false,
       onProviderChange:mutate,onApiKeyChange:mutate,onBaseUrlChange:mutate,onModelChange:mutate,
       onEnabledChange:mutate,onSubmit:mutate,onClear:mutate},
     prediction:{effectiveInputPredictionModel:"",inputPredictionReasoningEffort:"",inputPredictionApiType:"auto",
@@ -91,12 +96,13 @@ function Fixture() {
 createRoot(document.getElementById('root')).render(<Fixture/>);
 `}, bundle:true,write:false,format:'esm',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'}});
 const css = await postcss([tailwindcss]).process('@tailwind base;\n@tailwind components;\n@tailwind utilities;', {from:'src/styles.css'});
-const appStyles = await readFile('src/theme.css','utf8');
+const appStyles = await readFile('src/theme.css','utf8') + '\n' + await readFile('src/components/settings/usage.css','utf8');
 const writes=[];
 const server=createServer((req,res)=>{
  if(req.method !== 'GET') writes.push(req.url);
  if(req.url==='/fixture.js'){res.setHeader('Content-Type','text/javascript');res.end(bundle.outputFiles[0].text);}
  else if(req.url==='/'){res.setHeader('Content-Type','text/html');res.end('<!doctype html><style>'+appStyles+'\n'+css.css+'</style><div id="root"></div><script type="module" src="/fixture.js"></script>');}
+ else if(req.url==='/api/app/settings/usage'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({today:'2024-03-01',longestMs:null,buckets:[]}));}
  else if(req.url==='/api/chatgpt/status'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({accounts:[{id:'fixture',label:'Fixture',connected:true}],activeAccountId:'fixture',activeModel:'a-model',activeThinkingLevel:'high'}));}
  else if(req.url==='/api/chatgpt/models'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({models:['a-model','b-model'].map(id=>({id,name:id,supportedReasoningLevels:[{effort:'low'},{effort:'high'}]}))}));}
  else if(req.url==='/api/chatgpt/activate'){res.setHeader('Content-Type','application/json');res.end('{"ok":true}');}
@@ -128,6 +134,7 @@ try {
  const preferences=page.getByRole('navigation',{name:'Preferences'});
  const agent=page.getByRole('navigation',{name:'Agent',exact:true});
  const application=page.getByRole('navigation',{name:'Application'});
+ await checkUsage(page, application, input);
  await preferences.getByRole('button',{name:'Chat',exact:true}).click();
  assert.equal(await page.getByRole('heading',{name:'Chat',exact:true}).count(),1);
  assert.equal(await page.locator('[data-settings-panel="enter"]').count(),1);
@@ -336,8 +343,86 @@ try {
  assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{chatgpt:'b-model',custom:'local-model-id'});
  assert.ok(await api.locator('button[type="submit"]').isDisabled());
  await api.getByText(await page.evaluate(()=>window.fixture.label('provider.chooseModelToSave')),{exact:true}).waitFor();
- await selectAppOption(api.locator('[data-onboarding-provider="model"]').getByRole('combobox'), 'a-model');
+ await api.locator('[data-onboarding-provider="model"] input[list]').fill('a-model');
  assert.ok(await api.locator('button[type="submit"]').isEnabled());
  assert.deepEqual(errors,[]);
  console.log('PASS real sidebar/settings: '+entries.length+' ordinary landing targets, subscription/API tabs, vision disclosure, startup animation, developer visibility, label/help search, keyboard, clear, no result, 4 locales, Telegram disclosure, no mutations');
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}
+async function checkUsage(page, application, input) {
+ const nav = application.getByRole("button");
+ assert.deepEqual((await nav.allTextContents()).slice(0,2), ["Usage","Storage"]);
+ await nav.first().click();
+ const panel = page.locator('[data-settings-panel="usage"]');
+ const summary = panel.locator(".usage-summary strong");
+ await panel.getByText("No usage recorded").waitFor();
+ assert.deepEqual(await summary.allTextContents(),Array(5).fill("—"));
+ const row = (date, totalTokens) => ({
+   date, totalTokens, requests:1, model:"sample", inputTokens:totalTokens, outputTokens:0,
+   cacheReadTokens:totalTokens/2, cacheComplete:true, missing:["reasoningTokens","cacheWriteTokens"]
+ });
+ const fixture = {today:"2024-03-01",longestMs:95000,buckets:[
+   row("2023-12-30",4),row("2023-12-31",8),row("2024-01-01",10),row("2024-02-29",20),row("2024-03-01",30)
+ ]};
+ const route = "**/api/app/settings/usage";
+ await page.route(route, r=>r.fulfill({json:fixture}));
+ const general = page.getByRole("button",{name:"General",exact:true});
+ for (const word of ["用量","Token","热力图","usage"]) {
+   await general.click();
+   await input.fill(word);
+   await page.locator('[data-settings-search-result="usage:usage.activity"]').click();
+   await panel.locator(".usage-grid").waitFor();
+   await input.fill("");
+ }
+ assert.deepEqual(await summary.allTextContents(),["72","30","1 min 35 sec","3 days","2 days"]);
+ const cells = panel.locator("[data-day]");
+ assert.equal(await cells.count(),366);
+ const december = await panel.locator(".usage-months span").last().boundingBox();
+ assert.equal(december.x,(await panel.locator('[data-day="2024-12-01"]').boundingBox()).x);
+ const leap = panel.locator('[data-day="2024-02-29"]');
+ await leap.hover();
+ await panel.getByRole("tooltip").getByText(/20 tokens/).waitFor();
+ await leap.click();
+ const details = panel.locator("[data-usage-details]");
+ assert.match(await details.innerText(),/Feb 29, 2024/);
+ assert.match(await details.innerText(),/50%/);
+ await leap.press("ArrowDown");
+ assert.equal(await page.evaluate(()=>document.activeElement.dataset.day),"2024-03-01");
+ await page.keyboard.press("Enter");
+ for(const [label,total] of [["Last 7 days",50],["Last 30 days",50],["Last 90 days",72],["All time",72]]){
+   await details.getByRole("button",{name:label}).click();
+   assert.equal(await details.locator("dd").first().innerText(),String(total));
+ }
+ await panel.getByRole("button",{name:"Weekly"}).click();
+ assert.equal(await cells.count(),53);
+ await panel.locator('[data-day="2024-03-03"]').click();
+ assert.equal(await details.locator("dd").first().innerText(),"50");
+ await panel.getByRole("button",{name:"Cumulative"}).click();
+ await cells.last().click();
+ assert.equal(await details.locator("dd").first().innerText(),"72");
+ await panel.getByRole("button",{name:"Previous year"}).click();
+ await panel.getByRole("button",{name:"Daily"}).click();
+ assert.equal(await cells.count(),365);
+ const back = page.getByRole("button",{name:await page.evaluate(()=>window.fixture.label("settings.backToApp"))});
+ await back.click();
+ await page.locator("[data-context-meter]").click();
+ await panel.waitFor();
+ await back.click();
+ await page.locator("[data-usage-summary] summary").click();
+ await page.locator("[data-usage-summary] button").click();
+ await panel.waitFor();
+ await general.click();
+ fixture.buckets = [{...row("2024-03-01",0), cacheComplete:false,missing:["cacheReadTokens"],cacheReadTokens:undefined}];
+ await nav.first().click();
+ await summary.first().waitFor();
+ assert.deepEqual(await summary.allTextContents(),["0","0","1 min 35 sec","0 days","0 days"]);
+ await panel.getByRole("button",{name:"Usage details"}).click();
+ assert.equal(await details.locator("dd").nth(7).innerText(),"—");
+ await general.click();
+ fixture.buckets = [{...fixture.buckets[0],totalTokens:undefined,missing:["totalTokens"]}];
+ await nav.first().click();
+ await panel.getByRole("status").waitFor();
+ assert.equal(await summary.first().innerText(),"—");
+ await general.click();
+ await page.unroute(route);
+ console.log("PASS usage navigation, chat links, search, leap year, date selection, ranges, weekly and cumulative totals, streaks, unknown and zero");
+}

@@ -14,7 +14,7 @@ export type SettingsSearchSelection = { entry: SettingsSearchEntry; requestId: n
 export const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
   general: "settings.navGeneral", chat: "settings.navChat", notifications: "settings.navNotifications",
   about: "settings.navAbout", permissions: "settings.navPermissions", models: "settings.navModels",
-  memory: "settings.navMemory", storage: "settings.navStorage", connectors: "settings.navConnectors",
+  memory: "settings.navMemory", usage: "settings.navUsage", storage: "settings.navStorage", connectors: "settings.navConnectors",
   instructions: "settings.navInstructions", developer: "settings.navDeveloper",
 };
 
@@ -57,6 +57,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...group("models", "vision", [["settings.visionProfile", "settings.visionProfileDesc"], ["vision.enabledLabel", "vision.disabledDescription"], ["provider.apiProvider"], ["provider.apiKey"], ["provider.baseUrl"], ["provider.model"]]),
   ...group("models", "input-prediction-model", [["settings.inputPredictionModel", "settings.inputPredictionModelDesc"]]),
   ...group("memory", "memory", [["settings.memoryEnabled", "settings.memoryEnabledDesc"], ["settings.crossSessionMemory", "settings.crossSessionMemoryDesc"], ["settings.memoryReviewTitle", "settings.memoryReviewDesc"]]),
+  ...group("usage", "usage", [["usage.activity", "usage.search"]]),
   ...group("storage", "checkpoints", [
     ["settings.storage"], ["settings.autoCheckpointsEnabled", "settings.autoCheckpointsEnabledHint"],
     ["settings.checkpointArchiveCapacity"], ["settings.checkpointArchiveLimit", "settings.checkpointArchiveLimitHint"],

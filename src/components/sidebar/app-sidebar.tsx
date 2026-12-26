@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  BarChart3,
   Bell,
   Bot,
   Boxes,
@@ -47,6 +48,7 @@ const SETTINGS_NAV_GROUPS = [
     { section: "connectors", icon: Plug },
   ] },
   { label: "settings.navApplication", items: [
+    { section: "usage", icon: BarChart3 },
     { section: "storage", icon: Database },
     { section: "about", icon: Info },
     { section: "developer", icon: Bug },

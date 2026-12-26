@@ -17,6 +17,7 @@ import { AGENT_MODES, resolveAgentMode } from "../../lib/agent-mode";
 import { Button } from "../ui/button";
 import { hasTauriInternals } from "../../lib/api/http";
 import { ChatGptOAuthComposerReasoningControl, ComposerReasoningMenu } from "../../features/chatgpt-oauth/composer-reasoning-control";
+import { UsageLink } from "./usage-summary";
 import { ComposerLinkInput } from "./composer-link-input";
 import { ComposerToolLabel } from "./composer-tool-label";
 import { SubAgentRoutePicker } from "./subagent-route-picker";
@@ -91,7 +92,7 @@ export function Composer({
   attachments = [],
   onAttachFiles,
   onRemoveAttachment,
-  contextUsage,
+  contextUsage, onOpenUsage,
   developerOptionsEnabled = false,
   model,
   apiReasoning,
@@ -146,6 +147,7 @@ export function Composer({
   onAttachFiles?: (files: ComposerFileInput) => void;
   onRemoveAttachment?: (id: string) => void;
   contextUsage?: ContextUsage;
+  onOpenUsage?: () => void;
   developerOptionsEnabled?: boolean;
   model?: string;
   apiReasoning?: { efforts: string[]; disabled: boolean; save: (level: string) => Promise<void> };
@@ -710,7 +712,7 @@ export function Composer({
             "flex shrink-0 items-center gap-2",
             questionPromptVisible ? "contents" : wideToolbar ? "col-start-3 row-start-1" : "col-start-2 row-start-1",
           )}>
-            <ContextUsageMeter usage={contextUsage} developerOptionsEnabled={developerOptionsEnabled}
+            <ContextUsageMeter onOpenUsage={onOpenUsage} usage={contextUsage} developerOptionsEnabled={developerOptionsEnabled}
               className={questionPromptVisible ? `col-start-6 ${questionInputRow}` : ""} />
             {editing && !sending ? (
               <>
@@ -784,8 +786,8 @@ export function Composer({
 
 const compactTokens = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 0 });
 
-export function ContextUsageMeter({ usage, className = "", developerOptionsEnabled = false }: {
-  usage?: ContextUsage; className?: string; developerOptionsEnabled?: boolean;
+export function ContextUsageMeter({ usage, onOpenUsage, className = "", developerOptionsEnabled = false }: {
+  usage?: ContextUsage; onOpenUsage?: () => void; className?: string; developerOptionsEnabled?: boolean;
 }) {
   const estimated = usage?.source === "compaction_estimate";
   const measured = usage?.source === "provider_usage" && usage.exact;
@@ -836,9 +838,8 @@ export function ContextUsageMeter({ usage, className = "", developerOptionsEnabl
     cacheLabel,
   ].join("\n");
   return (
-    <div
+    <UsageLink onOpenUsage={onOpenUsage}
       className={cn("flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
-      tabIndex={0}
       aria-label={`${contextLabel}\n${cacheLabel}`}
       data-app-tooltip={tooltip}
       data-app-tooltip-heading={i18n.t("chat.contextMeterWindow")}
@@ -861,7 +862,7 @@ export function ContextUsageMeter({ usage, className = "", developerOptionsEnabl
         ) : null}
       </svg>
       {cacheStats ? <span className="text-xs tabular-nums text-muted-foreground" data-cache-hit-badge aria-hidden="true">{steadyPercent}</span> : null}
-    </div>
+    </UsageLink>
   );
 }
 

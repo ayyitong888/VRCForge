@@ -339,6 +339,7 @@ fn main() {
             generate_chat_input_prediction,
             validate_chat_input_prediction_model,
             cancel_chat_input_prediction,
+            fetch_usage,
             fetch_data_root,
             fetch_diagnostics,
             report_chat_storage_failure,
