@@ -819,7 +819,6 @@ SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
 )
 SUB_AGENT_ACTIONS = subagent_application.SubAgentActions(
     SUB_AGENT_COLLABORATION, AGENT_GATEWAY.turns.scope,
-    child_catalog=lambda active: RUNTIME_CATALOG.read_tools("execution", project_context_active=active),
 )
 AGENT_GATEWAY.bind_runtime_subagent_control(
     active_parent_task_ids=SUB_AGENT_COLLABORATION.active_parent_task_ids,

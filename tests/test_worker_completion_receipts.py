@@ -1,11 +1,13 @@
 """Completion and shared Play accounting at the native worker boundary."""
-from types import SimpleNamespace
+import pytest
 
 from agent_task_loop import AgentTaskLoop
 from backend.agent.play_rounds import PlayRounds, owner_session
-from backend.application.subagents import SubAgentActions
+from backend.context import native
+from backend.host import composition as host
 from backend.tasks.subagents import child_terminal_result, child_failure_notes
 from tests.test_native_runtime_gateway import AgentGateway
+from tests.test_native_tool_ordering import resident_definitions, runtime_state
 
 
 def test_worker_report_is_independent_of_exploratory_failures_and_unsatisfied_claims():
@@ -57,16 +59,31 @@ def test_play_reservations_are_shared_by_parent_and_child(tmp_path):
     assert child.reserve("extra")["result"]["playRounds"]["used"] == 1
 
 
-def test_child_desktop_capability_depends_on_profile_and_actual_visibility():
-    tool = SimpleNamespace(runtime_name="vrcforge_agent_desktop_action", requires_user_activation=True)
-    catalog = SimpleNamespace(visible_tools=[tool], computer_use_model_invocable=False)
-    actions = SubAgentActions(None, None, lambda active: catalog)
-    worker = dict(toolProfile="execution", handler="llm_worker")
-    assert actions.capabilities(worker)["desktopReason"]
-    catalog.computer_use_model_invocable = True
-    assert actions.capabilities(worker)["desktop"]
-    assert not actions.capabilities(dict(worker, tools=[]))["desktop"]
-    assert not actions.capabilities(dict(worker, toolProfile="read-only"))["desktop"]
+@pytest.mark.parametrize("foreground", [True, False])
+def test_delegate_request_separates_parent_desktop_from_child_roles(foreground):
+    with host.AGENT_GATEWAY.desktop.runtime_turn_context({"_projectType": "general"}, desktop_foreground=foreground):
+        request, _ = native.build_native_plan_request(
+            host.RUNTIME_PLANNER.projection, [], observe={}, exposure_layer="execution",
+            project_context_active=False, project_path="", internal_tool_blocks=["core"],
+            global_instructions="", project_instructions="",
+        )
+    assert ("agent_desktop_action" in runtime_state(request)["availableToolNames"]) is foreground
+    delegate = next(t for t in resident_definitions(request) if t["name"] == "delegate_subagent")
+    role = delegate["parameters"]["properties"]["role"]
+    assert "llm_worker" in role["enum"]
+    assert "desktop=available" not in role["description"]
+    assert "No child role can use the desktop" in role["description"]
+
+
+def test_child_receipts_keep_profiles_and_tool_limits_without_inheriting_foreground():
+    with host.AGENT_GATEWAY.desktop.runtime_turn_context({"_projectType": "general"}, desktop_foreground=True):
+        for role in host.AGENT_GATEWAY.external_catalog.roles:
+            for tools in (None, [], ["vrcforge_read_text_file"]):
+                result = host.SUB_AGENT_ACTIONS.capabilities(
+                    dict(toolProfile=role.tool_profile, handler=role.handler, tools=tools))
+                assert result["desktop"] is False and result["desktopReason"]
+                assert result["toolProfile"] == role.tool_profile and result["tools"] == tools
+
 
 def test_play_limit_only_binds_play_and_does_not_absorb_unlimited_requests(tmp_path):
     from backend.agent.play_rounds import play_limit

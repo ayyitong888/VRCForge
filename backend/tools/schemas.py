@@ -347,7 +347,6 @@ def build_sub_agent_input_schema(
     roles: list[SubAgentRole] | None = None,
     *,
     read_only_roles_only: bool = False,
-    desktop_available: bool = False,
 ) -> dict[str, Any]:
     """Build the public delegate schema from the executable role catalogue."""
 
@@ -363,11 +362,12 @@ def build_sub_agent_input_schema(
                 "type": "string",
                 "enum": role_ids,
                 "description": f"Optional; omit for {DEFAULT_SUB_AGENT_ROLE} for general read-only research. "
+                "No child role can use the desktop. Only the foreground parent may handle GUI clicks, menus and "
+                "dialogs when desktop control is available and authorized. "
                 "Choose a conversational agent for interpretation or follow-up questions. "
                 "Single-run inspectors return the results of their predefined operation. " + "; ".join(
                     f"{role.id} ({'conversational agent' if role.handler in {'llm_readonly', 'llm_worker'} else 'single-run inspector'}, "
-                    f"{role.title}): {role.description} Profile={role.tool_profile}, "
-                    f"desktop={'available' if desktop_available and role.handler == 'llm_worker' and role.tools is None else 'unavailable'}"
+                    f"{role.title}): {role.description} Profile={role.tool_profile}"
                     for role in roles
                 ),
             },

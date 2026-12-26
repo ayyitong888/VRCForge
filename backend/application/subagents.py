@@ -112,20 +112,15 @@ async def acknowledge_handoff(
 class SubAgentActions:
     tasks: SubAgentCollaborationService
     scope: TurnScope
-    child_catalog: Callable | None = None
 
-    def capabilities(self, task):
-        profile = task.get("toolProfile", "read-only")
-        allowed = task.get("tools")
-        worker = profile == "execution" and task.get("handler") == "llm_worker"
-        desktop = False
-        if worker and allowed is None and self.child_catalog:
-            catalog = self.child_catalog(bool(task.get("projectPath")))
-            desktop = any(t.runtime_name == "vrcforge_agent_desktop_action"
-                          and (not t.requires_user_activation or catalog.computer_use_model_invocable)
-                          for t in catalog.visible_tools)
-        return {"toolProfile": profile, "tools": allowed, "desktop": desktop,
-                **({} if desktop else {"desktopReason": "Desktop control is unavailable in this child tool profile or active catalog."})}
+    @staticmethod
+    def capabilities(task: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "toolProfile": task.get("toolProfile", "read-only"),
+            "tools": task.get("tools"),
+            "desktop": False,
+            "desktopReason": "Child turns do not inherit the parent conversation's foreground desktop access.",
+        }
 
     def delegate(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Create one task-linked worker without exposing its task seed."""
