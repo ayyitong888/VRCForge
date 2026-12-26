@@ -2155,10 +2155,9 @@ PREPARED_OUTFIT_IMPORT_APPROVED_WRITE = PreparedOutfitImportApprovedWriteService
         log=DASHBOARD_LOGS.emit_log,
         map_error=lambda exc: to_http_exception(exc),
         handled_errors=(RuntimeError, UnityMcpError, ValueError),
-        verify_imported_asset_content=lambda package_path, project_path, asset_paths: verify_unitypackage_asset_content(
-            package_path, project_path, asset_paths,
-            lambda path, label: capture_regular_file(path, label=label),
-            lambda path, label: capture_directory(path, label=label),
+        verify_imported_asset_content=lambda package_path, project_path, guids: verify_unitypackage_asset_content(
+            package_path, project_path, list(guids), capture_regular_file, capture_directory,
+            completed_guids=guids,
         ),
     )
 )

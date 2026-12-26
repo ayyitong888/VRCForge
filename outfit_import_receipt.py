@@ -147,11 +147,19 @@ def package_preview_receipt(result: dict[str, Any]) -> dict[str, Any]:
 def completed_package_import_receipt(result: dict[str, Any]) -> dict[str, Any]:
     """Find this operation's successful receipt in the normal approval wrapper."""
     from agent_tool_result_contract import _views
+    from external_tool_result_contract import is_mcp_error_status
 
     for view in _views(result):
+        if view.get("ok") is False or is_mcp_error_status(str(view.get("status") or "")):
+            return {}
         if view.get("ok") is True and type(view.get("importedPrefabCount")) is int:
-            return {"status": "imported", **{
+            receipt = {"status": "imported", **{
                 key: view[key] for key in ("kind", "committed", "commitState", "importedPrefabCount", "importedMaterialCount",
                                            "importedTextureCount", "nextTool", "nextAction") if key in view
             }}
+            content = view.get("contentReadback") or {}
+            if "packageBytesMatch" in content:
+                receipt["packageBytesMatch"] = content["packageBytesMatch"]
+                receipt["rewrittenOnImport"] = content["rewrittenOnImport"]
+            return receipt
     return {}

@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import os
+import re
 import stat
 import tarfile
 from contextlib import contextmanager
@@ -106,21 +107,28 @@ def _core_failure_diagnostics(exc: BaseException) -> dict[str, Any]:
     }
 
 
+def _import_meta_guid(data: bytes) -> str:
+    # Only the top-level identity counts. Importers can also store nested GUID references.
+    match = re.search(rb"(?m)^guid:[ \t]*([0-9a-fA-F]{32})[ \t]*\r?$", data.removeprefix(b"\xef\xbb\xbf"))
+    return match[1].decode("ascii").lower() if match else ""
+
+
 def verify_unitypackage_asset_content(
     package_path: str | Path,
     project_path: str | Path,
     expected_asset_paths: list[str],
     capture_regular_file: Callable[[Path, str], tuple[dict[str, Any], str]],
     capture_directory: Callable[[Path, str], dict[str, Any]] | None = None,
+    *,
+    completed_guids: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Compare package files or folder identities with exact persisted targets."""
-    expected = {str(path).replace("\\", "/").strip(): None for path in expected_asset_paths}
+    """Recovery requires exact bytes. A completed live import also binds Core and disk GUIDs."""
+    expected = {str(path).replace("\\", "/").strip() for path in expected_asset_paths}
     if not expected:
-        return {"verified": True, "checked": 0, "assets": []}
+        return {"verified": True, "checked": 0, "assets": [], "packageBytesMatch": True, "rewrittenOnImport": []}
     roots = embedded_package_roots(expected)
-    package_assets: dict[str, tuple[str, str | None]] = {}
+    package_assets: dict[str, dict[str, Any]] = {}
     guid_assets: dict[str, dict[str, Any]] = {}
-    pathname_order = 0
     with tarfile.open(Path(package_path), mode="r|*") as archive:
         for member in archive:
             if not member.isfile():
@@ -129,75 +137,69 @@ def verify_unitypackage_asset_content(
             if parts is None or parts[1] not in {"pathname", "asset", "asset.meta"}:
                 continue
             guid, leaf = parts
-            record = guid_assets.setdefault(
-                guid,
-                {"hasAsset": False, "assetSha256": None, "folderAsset": False, "pathnames": []},
-            )
+            record = guid_assets.setdefault(guid, {"group": guid})
             extracted = archive.extractfile(member)
+            if extracted is None:
+                raise RuntimeError(f"UnityPackage member is unreadable: {member.name}")
             if leaf == "pathname":
-                if extracted is None:
-                    continue
                 asset_path = extracted.read(32768).decode("utf-8", errors="replace").strip().replace("\\", "/")
                 if asset_path in expected:
-                    record["pathnames"].append((pathname_order, asset_path))
-                pathname_order += 1
+                    # Retain the same record as later members arrive in any archive order.
+                    package_assets[asset_path] = record
             elif leaf == "asset.meta":
-                record["folderAsset"] = (
-                    extracted is not None
-                    and b"folderAsset: yes" in extracted.read(32768)
-                )
+                meta = extracted.read(32768)
+                record["folderAsset"] = b"folderAsset: yes" in meta
+                if completed_guids is not None:
+                    record["guid"] = _import_meta_guid(meta)
             else:
-                record["hasAsset"] = True
-                if extracted is None:
-                    record["assetSha256"] = None
-                    continue
-                digest = hashlib.sha256()
-                while chunk := extracted.read(1024 * 1024):
-                    digest.update(chunk)
-                record["assetSha256"] = digest.hexdigest()
+                record["assetSha256"] = hashlib.file_digest(extracted, "sha256").hexdigest()
 
-    pathname_records = sorted(
-        (
-            (order, asset_path, record)
-            for record in guid_assets.values()
-            for order, asset_path in record["pathnames"]
-        ),
-        key=lambda item: item[0],
-    )
-    for _, asset_path, record in pathname_records:
-        if record["hasAsset"]:
-            if record["assetSha256"] is None:
-                raise RuntimeError(f"UnityPackage asset payload is missing for {asset_path}.")
-            package_assets[asset_path] = ("file", record["assetSha256"])
-        elif record["folderAsset"] or asset_path in roots:
-            package_assets[asset_path] = ("folder", None)
-        else:
-            raise RuntimeError(f"UnityPackage asset payload is missing for file {asset_path}.")
-    missing = sorted(set(expected) - set(package_assets))
+    missing = sorted(expected - package_assets.keys())
     if missing:
         raise RuntimeError(f"UnityPackage content readback is incomplete for: {missing}")
     project_root = Path(project_path).expanduser().resolve()
     checked: list[dict[str, Any]] = []
-    for asset_path, (asset_kind, package_sha256) in package_assets.items():
+    rewritten: list[str] = []
+    for asset_path, record in package_assets.items():
+        package_sha256 = record.get("assetSha256")
+        if package_sha256 is None and not record.get("folderAsset") and asset_path not in roots:
+            raise RuntimeError(f"UnityPackage asset payload is missing for file {asset_path}.")
         if not is_import_destination(asset_path, roots):
             raise RuntimeError(f"UnityPackage content readback target escaped approved asset roots: {asset_path}")
         target = project_root / asset_path
         if target.resolve() != target:
             raise RuntimeError(f"UnityPackage content readback target crossed a filesystem link: {asset_path}")
-        if asset_kind == "folder":
+        if completed_guids is not None:
+            # Shared folders retain their project GUID. Their Core and disk identities must agree.
+            if package_sha256 is not None or asset_path in roots:
+                source_guid = record.get("guid", record["group"] if asset_path in roots else "")
+                if not source_guid or source_guid != completed_guids.get(asset_path):
+                    raise RuntimeError(f"Imported asset GUID differs from the package: {asset_path}")
+            metadata = Path(f"{target}.meta")
+            if asset_path not in roots or os.path.lexists(metadata):
+                if metadata.resolve() != metadata or not metadata.is_file():
+                    raise RuntimeError(f"Imported asset metadata is missing or linked: {asset_path}")
+                with metadata.open("rb") as handle:
+                    guid = _import_meta_guid(handle.read(32768))
+                if guid != completed_guids[asset_path]:
+                    raise RuntimeError(f"Persisted asset GUID differs from Unity: {asset_path}")
+        if package_sha256 is None:
             if capture_directory is None:
                 raise RuntimeError(f"Folder readback helper is unavailable for {asset_path}.")
-            capture_directory(target, f"Imported folder readback {asset_path}")
+            capture_directory(target, label=f"Imported folder readback {asset_path}")
             checked.append({"assetPath": asset_path, "kind": "folder"})
             continue
-        _, target_sha256 = capture_regular_file(target, f"Imported asset readback {asset_path}")
+        _, target_sha256 = capture_regular_file(target, label=f"Imported asset readback {asset_path}")
         if target_sha256 != package_sha256:
-            raise RuntimeError(
-                f"Imported asset content readback mismatch for {asset_path}: "
-                f"package={package_sha256}, target={target_sha256}"
-            )
+            if completed_guids is None:
+                raise RuntimeError(
+                    f"Imported asset content readback mismatch for {asset_path}: "
+                    f"package={package_sha256}, target={target_sha256}"
+                )
+            rewritten.append(asset_path)
         checked.append({"assetPath": asset_path, "kind": "file", "packageSha256": package_sha256, "targetSha256": target_sha256})
-    return {"verified": True, "checked": len(checked), "assets": checked}
+    return {"verified": True, "checked": len(checked), "assets": checked, "packageBytesMatch": not rewritten,
+            "rewrittenOnImport": rewritten}
 
 
 def classify_prepared_outfit_import_risk(arguments: dict[str, Any]) -> str:
@@ -672,7 +674,7 @@ class PreparedOutfitImportApprovedWritePorts:
     log: Callable[[str, str, str, dict[str, Any]], None]
     map_error: Callable[[Exception], Exception]
     handled_errors: tuple[type[BaseException], ...]
-    verify_imported_asset_content: Callable[[str | Path, str | Path, list[str]], dict[str, Any]] | None = None
+    verify_imported_asset_content: Callable[[str | Path, str | Path, dict[str, str]], dict[str, Any]] | None = None
     read_model_renderers: Callable[[Any, str, int], dict[str, Any]] | None = None
     supports_avatar_texture_refresh: Callable[[Any], bool] | None = None
 
@@ -1364,27 +1366,28 @@ class PreparedOutfitImportApprovedWriteService:
             failure_layer = "project_identity_verification"
             self._ports.verify_project_identity(project_identity)
             content_readback = None
-            if self._ports.verify_imported_asset_content is not None:
-                target_index = evidence.get("targetIndex")
-                if not isinstance(target_index, int) or not 0 <= target_index < len(queue):
-                    raise RuntimeError("Prepared outfit target index evidence is invalid.")
-                target_item = queue[target_index]
-                target_identity = target_item.get("identity") if isinstance(target_item, dict) else None
-                if not isinstance(target_identity, dict):
-                    raise RuntimeError("Prepared outfit target package identity is invalid.")
-                content_readback = self._ports.verify_imported_asset_content(
-                    str(target_identity.get("path") or ""),
-                    str(project_identity.get("projectPath") or ""),
-                    [str(path) for path in target_item.get("expectedAssetPaths") or []],
-                )
-            content_receipt_verified = (
-                content_readback is None
-                or (
-                    isinstance(content_readback, dict)
-                    and content_readback.get("verified") is True
-                )
-            )
-            if not nested_receipts_complete or not content_receipt_verified:
+            if nested_receipts_complete and self._ports.verify_imported_asset_content is not None:
+                failure_layer = "unitypackage_content_readback"
+                assets = []
+                rewritten = []
+                for item in imports:
+                    job = item["unityImport"]
+                    guids = {row["assetPath"]: row["guid"] for row in item["expectedAssets"]}
+                    readback = self._ports.verify_imported_asset_content(
+                        item["path"], str(project_root), guids,
+                    )
+                    if not isinstance(readback, dict) or readback.get("verified") is not True:
+                        raise RuntimeError(f"UnityPackage content readback failed for job {job['jobId']}.")
+                    if readback["rewrittenOnImport"] and (
+                        job.get("importCompletedObserved") is not True
+                        or job.get("importCompletionEvidence") != "matched_import_package_completed_event"
+                    ):
+                        raise RuntimeError(f"Imported bytes differ without a matching Unity completion event for job {job['jobId']}.")
+                    assets.extend(readback["assets"])
+                    rewritten.extend(readback["rewrittenOnImport"])
+                content_readback = {"verified": True, "checked": len(assets), "assets": assets,
+                                    "packageBytesMatch": not rewritten, "rewrittenOnImport": rewritten}
+            if not nested_receipts_complete:
                 return {
                     "ok": False,
                     "failureLayer": "unity_core_receipt_validation",
@@ -1424,7 +1427,7 @@ class PreparedOutfitImportApprovedWriteService:
             return {
                 "ok": True,
                 # Every entry in ``imports`` has passed _job_receipt and the
-                # optional content callback has verified the persisted bytes.
+                # content callback records byte differences separately from identity.
                 # Keep the refresh transaction's own unknown commit facts
                 # nested below; they must not erase the completed import receipt.
                 "mutationStarted": True,

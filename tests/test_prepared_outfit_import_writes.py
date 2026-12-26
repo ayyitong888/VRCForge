@@ -80,6 +80,8 @@ def _pending_import(arguments: dict, job_id: str = JOB_ID) -> backend_values.Mcp
 def _completed_import(arguments: dict, job_id: str = JOB_ID, overrides: dict | None = None) -> backend_values.McpResult:
     payload = {
         "ok": True,
+        "importCompletedObserved": True,
+        "importCompletionEvidence": "matched_import_package_completed_event",
         "pending": False,
         "status": "completed",
         "jobId": job_id,
@@ -380,8 +382,71 @@ def _approved(
     )
 
 
-def test_execute_uses_target_index_and_real_content_callback_after_import(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("fault", ["", "missing", "wrong_guid", "wrong_meta", "no_event", "core_failed", "missing_type", "nested_guid"])
+def test_completed_import_reads_back_dependency_and_target(tmp_path, monkeypatch, fault):
+    project = _project(tmp_path)
+    paths = ["Assets/Coat.mat", "Assets/Coat.prefab"]
+    queue = []
+    receipts = {}
+    for index, path in enumerate(paths):
+        guid = f"{index + 10:032x}"
+        package = tmp_path / f"{index}.unitypackage"
+        meta = f"fileFormatVersion: 2\nguid: {guid}\n".encode()
+        with tarfile.open(package, "w") as archive:
+            for leaf, data in (("asset", b"original"), ("asset.meta", meta), ("pathname", path.encode())):
+                member = tarfile.TarInfo(f"./{guid}/{leaf}")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+        queue.append(dict(actualPackagePath=str(package), role="target" if index else "dependency",
+                          expectedAssetPaths=[path], expectedAssetPathsComplete=True))
+        receipts[path] = dict(assetPath=path, guid=guid, assetType="UnityEngine.GameObject" if index else "UnityEngine.Material")
+        if index or fault != "missing":
+            (project / path).write_bytes(b"original" if index else b"reserialized")
+            disk_meta = meta
+            if not index and fault == "wrong_meta":
+                disk_meta = b"guid: " + b"f" * 32
+            if not index and fault == "nested_guid":
+                disk_meta = b"Importer:\n  guid: " + guid.encode()
+            (project / (path + ".meta")).write_bytes(disk_meta)
+    plan = _plan(project, package)
+    plan["plan"].update(kind="unitypackage_import_sequence", expectedAssetPaths=paths)
+    plan["plan"]["source"]["importQueue"] = queue
+    prepared, _ = _prepare(tmp_path, plan, {"packagePath": str(package), "projectPath": str(project)})
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
+
+    def invoke(_settings, tool, arguments, **kwargs):
+        if tool == "vrc_refresh_asset_database":
+            return backend_values.McpResult(0, "", "", {"ok": True})
+        path = arguments["expectedAssetPaths"][0]
+        row = receipts[path]
+        changes = {"expectedAssets": [row]}
+        if path == paths[0]:
+            if fault == "wrong_guid":
+                row["guid"] = "f" * 32
+            if fault == "missing_type":
+                row["assetType"] = ""
+            if fault == "no_event":
+                changes.update(importCompletedObserved=False, importCompletionEvidence="")
+            if fault == "core_failed":
+                changes.update(ok=False, status="error", error="import failed")
+        return _completed_import(arguments, job_id=row["guid"], overrides=changes)
+
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
+    verify = composition.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.verify_imported_asset_content
+    result = _approved(verify_imported_asset_content=verify).execute(prepared)
+    if fault:
+        assert result["ok"] is False and result["checkpointRecoveryRequired"] is True
+        return
+    assert result["ok"] is True and result["commitState"] == "complete"
+    content = result["contentReadback"]
+    assert content["checked"] == 2 and content["packageBytesMatch"] is False
+    assert content["rewrittenOnImport"] == paths[:1]
+    assert content["assets"][0]["packageSha256"] != content["assets"][0]["targetSha256"]
+
+
+@pytest.mark.parametrize("variant", ["normal", "legacy_event", "shared_folder", "normalized_guid"])
+def test_execute_uses_real_content_callback_after_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str,
 ) -> None:
     project = _project(tmp_path)
     package = tmp_path / "candidate.unitypackage"
@@ -391,11 +456,18 @@ def test_execute_uses_target_index_and_real_content_callback_after_import(
     folder.mkdir()
     content = b"persisted prefab bytes"
     target.write_bytes(content)
+    folder_meta = b"fileFormatVersion: 2\nguid: " + b"b" * 32 + b"\nfolderAsset: yes\n"
+    file_meta = b"fileFormatVersion: 2\nguid: " + b"a" * 32 + b"\n"
+    folder_guid = ("c" if variant == "shared_folder" else "b") * 32
+    Path(f"{folder}.meta").write_bytes(folder_meta.replace(b"b" * 32, folder_guid.encode()))
+    disk = b"\xef\xbb\xbfguid:\t" + b"A" * 32 + b"\r\n" if variant == "normalized_guid" else file_meta
+    Path(f"{target}.meta").write_bytes(disk)
     with tarfile.open(package, "w") as archive:
         entries = (
             ("folder/pathname", b"Assets/Outfits/Folder"),
-            ("folder/asset.meta", b"fileFormatVersion: 2\nfolderAsset: yes\n"),
+            ("folder/asset.meta", folder_meta),
             ("file/pathname", b"Assets/Outfits/Dress.prefab"),
+            ("file/asset.meta", file_meta),
             ("file/asset", content),
         )
         for name, data in entries:
@@ -413,16 +485,16 @@ def test_execute_uses_target_index_and_real_content_callback_after_import(
             start_arguments.update(arguments)
             return _pending_import(arguments)
         if tool == "vrc_import_unitypackage":
-            return _completed_import(start_arguments)
+            event = {"importCompletionEvidence": "legacy_non_restored_async_readback"} if variant == "legacy_event" else {}
+            return _completed_import(start_arguments, overrides={**event, "expectedAssets": [
+                {"assetPath": "Assets/Outfits/Folder", "guid": folder_guid, "assetType": "UnityEditor.DefaultAsset"},
+                {"assetPath": "Assets/Outfits/Dress.prefab", "guid": "a" * 32, "assetType": "UnityEngine.GameObject"},
+            ]})
         return backend_values.McpResult(0, "", "", {"ok": True})
 
     monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved(
-        verify_imported_asset_content=lambda package_path, project_path, asset_paths: verify_unitypackage_asset_content(
-            package_path, project_path, asset_paths,
-            lambda path, label: capture_regular_file(path, label=label),
-            lambda path, label: capture_directory(path, label=label),
-        )
+        verify_imported_asset_content=composition.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.verify_imported_asset_content,
     ).execute(prepared)
     assert result["ok"] is True
     assert result["mutationStarted"] is True
@@ -527,10 +599,7 @@ def test_execute_rejects_file_entry_without_asset_payload_after_import(
 
     monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved(
-        verify_imported_asset_content=lambda package_path, project_path, asset_paths: verify_unitypackage_asset_content(
-            package_path, project_path, asset_paths,
-            lambda path, label: capture_regular_file(path, label=label),
-        )
+        verify_imported_asset_content=composition.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.verify_imported_asset_content,
     ).execute(prepared)
     assert result["ok"] is False
     assert result["committed"] is True
