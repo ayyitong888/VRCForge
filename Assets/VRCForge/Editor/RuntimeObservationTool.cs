@@ -24,12 +24,10 @@ namespace VRCForge.Editor
         {
             // The authenticated stop route has already matched the owning session and turn.
             // Signal only; the Editor thread owns restoration and resource disposal.
-            BuildTestJobs.Register("vrc_start_runtime_observation", id =>
+            BuildTestJobs.Register(RuntimeObservationStartTool.ToolName, id =>
             {
                 var job = active;
-                if (job?.Batch == null || job.Id != id) return false;
-                job.Batch.Cancelled = true;
-                return true;
+                return job?.Batch != null && job.Id == id && job.Batch.Stop.Request();
             }, _ => null);
         }
         private static void Reload() => Interrupt("assembly_reload");
@@ -174,6 +172,8 @@ namespace VRCForge.Editor
                 var count = args.Value<int>("frameCount");
                 var width = args.Value<int>("width"); var height = args.Value<int>("height");
                 var batch = args["stateBatch"] as JObject;
+                var stop = batch?.Annotation<BatchStop>();
+                if (stop?.Requested == true) return CancelledBeforeTrigger();
                 if (args["stateBatch"] != null && batch == null) throw new ArgumentException("stateBatch must be an object.");
                 ValidateLimits(duration, count, width, height, batch != null);
                 var path = args.Value<string>("avatarPath") ?? "";
@@ -226,7 +226,9 @@ namespace VRCForge.Editor
                 job = new Job { Id = id, Manager = manager, Avatar = avatar, Animator = animator, Controllers = controllers,
                     Parameter = parameter, ParameterName = name, Requested = requested, Before = before, Steps = steps, Probes = probes,
                     Duration = duration, Count = count, Width = width, Height = height, Output = output, Identity = CoreIdentity() };
-                if (batch != null) job.Batch = new StateBatch(job, batch, primary, initialType);
+                if (stop?.Requested == true) return CancelledBeforeTrigger();
+                if (batch != null) job.Batch = new StateBatch(job, batch, primary, initialType, stop);
+                job.Batch?.Begin();
                 job.CreateCamera(primary);
                 job.Capture(-1, 0); // Baseline before the first trigger.
                 if (Jobs.Count >= 8) { var old = Jobs.FirstOrDefault(pair => pair.Value != active); if (old.Key != null) Jobs.Remove(old.Key); }
@@ -237,7 +239,11 @@ namespace VRCForge.Editor
                 EditorApplication.update += Watch;
                 job.StartTime = EditorApplication.timeSinceStartup;
                 job.Deadline = job.StartTime + duration + 2;
-                job.Batch?.Begin();
+                if (job.Batch?.Cancelled == true)
+                {
+                    job.Finish("cancelled_by_user");
+                    return CancelledBeforeTrigger();
+                }
                 job.Started = true;
                 job.Batch?.Applying(name);
                 GestureManagerRuntimeBridge.SetParameter(manager, parameter, requested);
@@ -245,6 +251,11 @@ namespace VRCForge.Editor
                 if (read && job.Batch != null) job.Batch.TriggerReadback = triggerReadback;
                 if (!read || !ReferenceEquals(parameter, current) || triggerReadback != requested)
                     throw new InvalidOperationException("GM parameter trigger readback differs from the request.");
+                if (job.Batch?.Cancelled == true)
+                {
+                    job.Finish("cancelled_by_user");
+                    return VRCForgeToolResult.Completed("Runtime observation stopped.", job.Result());
+                }
                 job.Pump.Tick = job.Tick;
                 job.Pump.Lost = () => job.Finish("frame_pump_destroyed");
                 return VRCForgeToolResult.Completed("Runtime observation started; query the bound job until terminal.", job.Result());
@@ -256,6 +267,9 @@ namespace VRCForge.Editor
                 return VRCForgeToolResult.RejectedBeforeMutation("runtime_observation_rejected", exception.Message, "runtime_observation", "preflight", exception: exception);
             }
         }
+        private static VRCForgeToolResult CancelledBeforeTrigger() =>
+            VRCForgeToolResult.RejectedBeforeMutation("cancelled_by_user", "Runtime observation cancelled before the first parameter write.", "runtime_observation", "preflight");
+
         private static Vector3 Vector(JToken token)
         {
             if (!(token is JObject)) throw new ArgumentException("Camera vectors require x/y/z.");
@@ -464,6 +478,12 @@ namespace VRCForge.Editor
             return (position, Quaternion.LookRotation(direction, up), fov);
         }
 
+        internal sealed class BatchStop
+        {
+            internal volatile bool Requested;
+            internal bool Request() { Requested = true; return true; }
+        }
+
         internal sealed class StateBatch
         {
             internal readonly JObject Request;
@@ -474,17 +494,19 @@ namespace VRCForge.Editor
             private readonly Job job;
             private readonly JArray restoration = new JArray();
             private int progress = -1;
-            internal volatile bool Cancelled;
+            internal readonly BatchStop Stop;
+            internal bool Cancelled => Stop.Requested;
             internal readonly Dictionary<SkinnedMeshRenderer, string> Targets;
             internal readonly HashSet<(string path, string shape)> Shapes;
             private int mismatches;
             internal int AppliedFrame;
             private int MissingRegions;
             internal float? TriggerReadback;
-            internal StateBatch(Job owner, JObject request, (Vector3, Quaternion, float) primary, string initialType)
+            internal StateBatch(Job owner, JObject request, (Vector3, Quaternion, float) primary, string initialType, BatchStop stop)
             {
                 job = owner;
                 Request = request;
+                Stop = stop ?? new BatchStop();
                 if (request["regions"] != null && !(request["regions"] is JArray)
                     || request["additionalViews"] != null && !(request["additionalViews"] is JArray))
                     throw new ArgumentException("Batch regions and additionalViews must be arrays.");
@@ -507,7 +529,7 @@ namespace VRCForge.Editor
             internal void Begin()
             {
                 progress = Progress.Start("VRCForge runtime observation", job.Manager.AvatarPath);
-                Progress.RegisterCancelCallback(progress, () => { Cancelled = true; return true; });
+                Progress.RegisterCancelCallback(progress, Stop.Request);
             }
 
             internal void Applying(string name)
@@ -578,6 +600,7 @@ namespace VRCForge.Editor
                 var regions = new JArray();
                 foreach (var token in Request["regions"] as JArray ?? new JArray())
                 {
+                    if (Cancelled) break;
                     var row = new JObject { ["requestIndex"] = regions.Count };
                     regions.Add(row);
                     try
@@ -611,7 +634,7 @@ namespace VRCForge.Editor
             {
                 var extra = new JArray();
                 frame["additionalViews"] = extra;
-                for (int i = 0; i < views.Count; i++)
+                for (int i = 0; i < views.Count && !Cancelled; i++)
                 {
                     var view = views[i];
                     job.Camera.transform.SetPositionAndRotation(view.position, view.rotation);
@@ -806,8 +829,8 @@ namespace VRCForge.Editor
                                 Enumerable.Range(0, controller.GetLayerCount()).Any(controller.IsInTransition))) return;
                             Capture(Next, elapsed);
                             Next++;
-                            if (Next == Count) { Finish(""); return; }
                             if (Batch.Cancelled) { Finish("cancelled_by_user"); return; }
+                            if (Next == Count) { Finish(""); return; }
                             elapsed = EditorApplication.timeSinceStartup - StartTime;
                         }
                     }
@@ -820,6 +843,7 @@ namespace VRCForge.Editor
                             if (!GestureManagerRuntimeBridge.TryReadParameter(Manager, step.Name, out var currentParameter, out var before, out var type) || !ReferenceEquals(currentParameter, step.Parameter) || type != step.Type)
                                 throw new InvalidOperationException("Runtime observation step parameter identity changed: " + step.Name);
                             beforeValue = before; observedBefore = true; observedType = type;
+                            if (Batch?.Cancelled == true) { Finish("cancelled_by_user"); return; }
                             Batch?.Applying(step.Name);
                             GestureManagerRuntimeBridge.SetParameter(Manager, step.Parameter, step.Value);
                             var readbackAvailable = GestureManagerRuntimeBridge.TryReadParameter(Manager, step.Name, out var afterParameter, out var after, out var afterType);
@@ -958,9 +982,10 @@ namespace VRCForge.Editor
         }
         internal sealed class ParameterStep { internal double TimeSeconds; internal string Name, Type; internal float Value, Initial; internal object Parameter; }
     }
-    [VRCForgeCommand(toolId: "vrc_start_runtime_observation", Access = VRCForgeCommandAccess.RequiresApproval, Summary = "Start one finite GM parameter observation with real frame artifacts.", UsesContinuation = true, ContinuationAction = "vrc_get_runtime_observation", ContinuationTimeoutSeconds = 12)]
+    [VRCForgeCommand(toolId: RuntimeObservationStartTool.ToolName, Access = VRCForgeCommandAccess.RequiresApproval, Summary = "Start one finite GM parameter observation with real frame artifacts.", UsesContinuation = true, ContinuationAction = "vrc_get_runtime_observation", ContinuationTimeoutSeconds = 12)]
     public static class RuntimeObservationStartTool
     {
+        internal const string ToolName = "vrc_start_runtime_observation";
         internal static bool HasActiveWrite => RuntimeObservation.HasActiveWrite;
 
         public class Parameters

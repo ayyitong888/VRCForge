@@ -280,15 +280,28 @@ namespace VRCForge.Editor
 
         private static void ExecuteInvocation(PendingInvocation pending, bool writeLane)
         {
+            // Publish before claiming the queue entry. Once claimed, queued cancellation
+            // can no longer win, even during revalidation or before MarkRunning returns.
+            JObject owner = null;
+            if (writeLane && pending.ToolName == RuntimeObservationStartTool.ToolName
+                && pending.Arguments["stateBatch"] is JObject batch)
+            {
+                owner = InvocationWriteOwner(pending);
+                var stop = new RuntimeObservation.BatchStop();
+                // Annotations stay in-process and cannot be supplied in the wire JSON.
+                batch.AddAnnotation(stop);
+                owner.AddAnnotation(stop);
+                Volatile.Write(ref publishedWriteOwner, owner);
+            }
             if (Interlocked.CompareExchange(ref pending.State, 1, 0) != 0)
             {
+                if (owner != null) RefreshWriteOwner();
                 pending.Completion.Set();
                 return;
             }
             var handlerStarted = false;
             var consoleCursor = 0L;
             VRCForgeToolDescriptor descriptor = null;
-            JObject owner = null;
             executingWrite = writeLane;
             try
             {
@@ -307,8 +320,12 @@ namespace VRCForge.Editor
                 consoleCursor = InvocationConsoleCapture.Begin();
                 handlerStarted = true;
                 var compiling = !writeLane && IsEditorCompiling();
-                owner = writeLane ? InvocationWriteOwner(pending) : RefreshWriteOwner();
-                if (writeLane) Volatile.Write(ref publishedWriteOwner, owner);
+                if (!writeLane) owner = RefreshWriteOwner();
+                else if (owner == null)
+                {
+                    owner = InvocationWriteOwner(pending);
+                    Volatile.Write(ref publishedWriteOwner, owner);
+                }
                 var result = descriptor.Handler.Invoke(null, new object[] { pending.Arguments });
                 pending.Response = ToolResult(result, pending.Modern);
                 if (!writeLane && (compiling || owner != null || !WriteInvocations.IsEmpty))
@@ -334,7 +351,7 @@ namespace VRCForge.Editor
             finally
             {
                 if (handlerStarted) AttachInvocationConsole(pending.Response, consoleCursor);
-                if (writeLane && owner != null && descriptor.HasActiveWrite?.Invoke() == true)
+                if (writeLane && handlerStarted && descriptor.HasActiveWrite?.Invoke() == true)
                 {
                     var jobId = pending.Response?["structuredContent"]?["data"]?["jobId"];
                     if (jobId?.Type == JTokenType.String) owner = new JObject(owner) { ["jobId"] = jobId.DeepClone() };
@@ -371,10 +388,11 @@ namespace VRCForge.Editor
             var requested = IsSessionTokenAuthorized(session.SessionToken)
                 && ValidateManagedAppInstanceContext(context)
                 && (string)owner?["tool"] is string tool
-                && (string)owner?["jobId"] is string jobId
                 && new[] { "sessionId", "turnId", "clientTurnId" }.All(key =>
                     HasNonEmptyString(parameters, key) && JToken.DeepEquals(parameters[key], owner[key]))
-                && BuildTestJobs.RequestStop(tool, jobId);
+                && ((string)owner["jobId"] is string jobId
+                    ? BuildTestJobs.RequestStop(tool, jobId)
+                    : owner.Annotation<RuntimeObservation.BatchStop>()?.Request() == true);
             return new JObject { ["stopRequested"] = requested };
         }
 
