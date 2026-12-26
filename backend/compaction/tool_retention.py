@@ -24,6 +24,29 @@ def _not_executed(content):
         for row in ensure_list(result.get("observations")))
 
 
+def _just_loaded(snapshot, eligible):
+    # A settled load deserves one opportunity in the immediately following
+    # request. A handoff snapshot or an older batch is not a new load.
+    receipts = {}
+    for message in reversed(snapshot["messages"][snapshot["activeTurnStart"]:]):
+        if message["role"] == "tool":
+            receipts[message["tool_call_id"]] = message.get("content")
+        elif message["role"] == "assistant":
+            for call in message.get("tool_calls") or ():
+                if native_call_name(call["function"]) != "load_internal_tool_block":
+                    continue
+                try:
+                    payload = json.loads(receipts.get(call["id"]))
+                except (TypeError, ValueError, RecursionError):
+                    continue
+                for row in ensure_list(ensure_dict(payload).get("observations")):
+                    for definition in ensure_list(ensure_dict(row).get("loadedToolDefinitions")):
+                        name = ensure_dict(definition).get("name")
+                        if isinstance(name, str) and name in eligible:
+                            yield name
+            break
+
+
 def _reused_in_turn(snapshot, eligible):
     # Count separate settled assistant batches. Parallel calls in a single
     # batch do not imply that another request needs the schema.
@@ -60,18 +83,16 @@ def fit_tools(request, snapshot, candidates, remaining, added=()):
     # Use the actual projected descriptions and parameter schemas, including
     # any delta supplied by the latest cross-leaf load.
     definitions = retained_tool_definitions(request["messages"])
-    registry = request["_requestMetadata"]["toolMetadata"]
     groups = {}
     kept = []
     remaining -= estimate_runtime_context_tokens(_json(_observation([])) + ",")
-    for name in dict.fromkeys([*added, *_reused_in_turn(snapshot, candidates)]):
+    for name in dict.fromkeys([*added, *_just_loaded(snapshot, candidates), *_reused_in_turn(snapshot, candidates)]):
         if name not in definitions:
             continue
         block = candidates[name]
         # Observation and state fields are JSON strings inside the request.
         state_delta = "," + _json(name) + ("" if block in groups else "," + _json(block))
-        cost = estimate_runtime_context_tokens(_json(_json(definitions[name]) + "," + state_delta)
-                                               + _json({name: registry[name]}))
+        cost = estimate_runtime_context_tokens(_json(_json(definitions[name]) + "," + state_delta))
         if cost <= remaining:
             remaining -= cost
             groups.setdefault(block, []).append(name)
@@ -93,13 +114,21 @@ def project_inventory(request, state_message, state, dropped, groups):
         **metadata, "toolMetadata": {k: v for k, v in metadata["toolMetadata"].items() if k not in dropped}}})
 
 
+def inventory_snapshot(snapshot, excluded):
+    comparison = dict(snapshot)
+    comparison.pop("unloadedToolBlocks", None)
+    if excluded:
+        comparison["unloadedToolBlocks"] = list(excluded)
+    return comparison
+
+
 def fresh_inventory(request, tools, context, original, child):
     """Reconcile activated and newly selected definitions with the current scoped projection."""
     from backend.context.instructions import _merged_slot_context, _owned_runtime_context
 
     state = json.loads(request["messages"][-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
     loaded = set(state.get("loadedToolBlocks", ())) - {"core"}
-    selected = {tool.name: tool.block for tool in tools if tool.block in loaded}
+    selected = {tool.name: tool.block for tool in tools if tool.block in loaded and tool.name in state["availableToolNames"]}
     current = _merged_slot_context(request["messages"], "runtimeContextTurn")
     activated = [item for item in current.get("activatedToolDefinitions", ())
                  if not child or item["name"] not in selected]

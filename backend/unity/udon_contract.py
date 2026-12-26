@@ -11,6 +11,7 @@ WRITES = {
     "vrcforge_bind_udonsharp": "Bind one program to objectId. Specify create or rebind with an exact behaviourId.",
     "vrcforge_set_udonsharp_variable": "Set a declared public variable on behaviourId. Use {globalObjectId: ...} for references.",
 }
+PREVIEWS = {"vrcforge_preview_" + name.removeprefix("vrcforge_"): name for name in WRITES}
 CORE = {name: name.replace("vrcforge_", "vrc_", 1) for name in (*READS, *WRITES)}
 FIELDS = {
     "vrcforge_write_udonsharp_source": ("scriptPath", "operation", "source", "scriptGuid?"),

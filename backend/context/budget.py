@@ -46,6 +46,12 @@ def estimate_runtime_context_tokens(text: str) -> int:
     return (quarter_tokens + 3) // 4
 
 
+def native_request_projection(request):
+    # The dispatch registry never travels to the provider, even when every
+    # directory entry has a local permission and receipt attribution.
+    return _native_measurement_projection({k: v for k, v in request.items() if k != "_requestMetadata"})
+
+
 def _native_measurement_projection(value: object) -> object:
     """Keep native request shape while excluding inline image bytes from estimates."""
     if isinstance(value, str):
@@ -114,7 +120,7 @@ def native_context_guard(
             todo_items=ensure_dict(request.get("_diagnosticOrigin")).get("handoffTodoItems"))
         request = {**request, "messages": projected_messages}
     serialized = json.dumps(
-        _native_measurement_projection(dict(request)),
+        native_request_projection(request),
         ensure_ascii=False,
         separators=(",", ":"),
     )

@@ -324,6 +324,8 @@ class RuntimePlannerService:
 
                 def project_request(selections=None, messages=native_history_messages):
                     context = todo_gate_observe(observe, native_turn)
+                    if native_turn and (excluded := native_turn.unloaded_blocks()):
+                        context = {**context, "unloadedToolBlocks": excluded}
                     blocks = internal_tool_blocks
                     if selections is not None:
                         # Summary I/O ends the previous dispatch catalog's lifetime.
@@ -337,7 +339,7 @@ class RuntimePlannerService:
                         global_instructions=global_instructions, project_instructions=project_instructions,
                         current_message=message, current_message_index=active_turn_start, tool_block_ids=tool_block_ids,
                         binding_tool_definition=binding_tool_definition, dispatch_only=queued_receipt is not None,
-                        queued_names=queued_names,
+                        queued_names=queued_names, directory_cache=native_turn.directory_cache,
                     )
                     if queued_receipt is None and native_turn.output_truncation.max_output_tokens is not None:
                         projected["_maxOutputTokens"] = native_turn.output_truncation.max_output_tokens
@@ -483,7 +485,7 @@ class RuntimePlannerService:
                 # Count the complete request, including schemas and history. Never log it.
                 legacy_projection = {}
                 prompt = "" if queued_receipt is not None else json.dumps(
-                    context_budget._native_measurement_projection(dict(native_request)),
+                    context_budget.native_request_projection(native_request),
                     ensure_ascii=False, separators=(",", ":"),
                 ) if native else legacy_prompt.build_llm_plan_prompt(self.projection,
                     message, history, (prompt_loop_state if not native and prompt_loop_state is not None else loop_state or []),
@@ -648,6 +650,10 @@ class RuntimePlannerService:
                                     self._read_catalogs.set(native_turn.read_catalogs)
                                 native_call_ids = [receipt["tool_calls"][0]["id"]]
                         mark("plan.admit")
+                        current_catalog = self.catalog_view.read(
+                            exposure_layer, project_context_active=project_context_active, tools_only=True)
+                        if calls and queued_receipt is None:
+                            native_tools = tool_selection.current_authority(native_tools, current_catalog, native_turn.unloaded_blocks())
                         # Each new dispatch checks current authority. Settling already-started
                         # reads never expands the receipt's original advertised scope.
                         native_tools = [tool for tool in native_tools
@@ -655,9 +661,7 @@ class RuntimePlannerService:
                         if native_turn.has_queued_calls:
                             native_turn.classify_queued_calls(native_tools)
                         payload, rejection = planner_responses.native_action_payload(
-                            receipt, native_tools, catalog=self.catalog_view.read(
-                                exposure_layer, project_context_active=project_context_active, tools_only=True,
-                            ),
+                            receipt, native_tools, catalog=current_catalog,
                         )
                         mark("plan.decodeAction")
                         if (not rejection and native_call_ids and native_turn.receipt_has_multiple_calls
@@ -685,19 +689,25 @@ class RuntimePlannerService:
                     else:
                         payload = planner_responses.parse_llm_plan_response(response_text, diagnostics=parse_diagnostics)
                         native_function = parse_diagnostics.get("nativeFunction")
-                        if isinstance(payload, dict) and (native_function is not None or payload.get("action") == "call_tool"):
+                        if isinstance(payload, dict) and isinstance(payload.get("action"), str):
+                            payload["action"] = payload["action"].strip().lower()
+                        if isinstance(payload, dict) and (native_function is not None or payload.get("action") in ("call_tool", "write", "skill")):
                             _, selected_tools = native_context.build_native_plan_request(self.projection,
-                                [], observe=observe, exposure_layer=exposure_layer,
+                                [], observe={**observe, "legacyDispatch": True}, exposure_layer=exposure_layer,
                                 project_context_active=project_context_active, project_path=project_path,
                                 internal_tool_blocks=internal_tool_blocks, global_instructions="",
                                 project_instructions="", dispatch_only=True,
                             )
-                            arguments = payload["skill_params"] if isinstance(native_function, str) else {
-                                key: value for key, value in payload.items() if key != "action"
-                            }
-                            payload, rejection = tool_selection.model_tool_payload(
-                                native_function or "call_tool", arguments, selected_tools,
-                            )
+                            if native_function is None and payload.get("action") != "call_tool":
+                                payload, rejection = tool_selection.legacy_operation(payload, selected_tools,
+                                    self.catalog_view.read(exposure_layer, project_context_active=project_context_active, tools_only=True))
+                            else:
+                                arguments = payload["skill_params"] if native_function else {
+                                    key: value for key, value in payload.items() if key != "action"
+                                }
+                                payload, rejection = tool_selection.model_tool_payload(
+                                    native_function or "call_tool", arguments, selected_tools,
+                                )
                             if rejection:
                                 return planner_failures.planner_argument_error_plan(
                                     base={"planner": "llm", "skillNeeded": False, "writeNeeded": False, "shellNeeded": False},
@@ -778,17 +788,9 @@ class RuntimePlannerService:
             reply = reply_value if isinstance(reply_value, str) and reply_value.strip() else ""
             public_messages = public_assistant_messages(receipt) if native else []
             skill_tool = str(payload.get("skill_tool") or payload.get("skillTool") or "").strip()
-            skill_params, valid_skill_params = observations.model_object_field(
-                payload,
-                "skill_params",
-                "skillParams",
-            )
+            skill_params, valid_skill_params = observations.model_object_field(payload, "skill_params", "skillParams")
             write_tool = str(payload.get("write_tool") or payload.get("writeTool") or "").strip()
-            write_params, valid_write_params = observations.model_object_field(
-                payload,
-                "write_params",
-                "writeParams",
-            )
+            write_params, valid_write_params = observations.model_object_field(payload, "write_params", "writeParams")
             shell_command = str(payload.get("shell_command") or payload.get("shellCommand") or "").strip()
             shell_params, valid_shell_params = observations.model_object_field(
                 payload,
@@ -826,6 +828,7 @@ class RuntimePlannerService:
 
             base = {
                 **({"nativeCallIds": native_call_ids} if native_call_ids else {}),
+                **({"progressDelta": payload["progressDelta"]} if action in ("skill", "write") and payload.get("progressDelta") else {}),
                 **({"publicMessages": public_messages} if public_messages else {}),
                 **({"_modelReply": reply} if reply else {}),
                 **({"formatCorrection": dict(format_correction)} if format_correction else {}),
@@ -869,20 +872,6 @@ class RuntimePlannerService:
                     exposure_layer,
                     project_context_active=project_context_active, tools_only=True,
                 )
-                # Legacy JSON actions bypass native dispatch. Restrict them to the
-                # same selected client tools that were projected into the prompt.
-                target = skill_tool if action == "skill" else write_tool
-                if not native and target.startswith("mcp__"):
-                    _, selected = tool_selection.select_plan_tools(
-                        catalog, internal_tool_blocks, observe, preloaded=self.catalog_scope.allowed.get() is not None,
-                    )
-                    if not any(tool.name == target for tool in selected):
-                        return planner_failures.planner_argument_error_plan(
-                            base=base, action_kind=action, tool_name=target, phase=phase,
-                            arguments=skill_params if action == "skill" else write_params,
-                            validation={"summary": "Load the exact MCP tool before calling it.",
-                                        "issues": [{"path": "tool", "code": "tool_not_visible"}]},
-                        )
             if action == "skill":
                 visible_tool = tool_contracts.resolve_catalog_tool(catalog.visible_tools, skill_tool)
                 routable_tool = tool_contracts.resolve_catalog_tool(catalog.routable_tools, skill_tool)

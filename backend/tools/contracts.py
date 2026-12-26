@@ -162,6 +162,7 @@ class AgentTool:
     await_observation: Callable[[Callable, Callable], tuple[dict[str, Any], bool]] | None = None
     effect: ToolEffect | str | None = None
     capabilities: tuple[str, ...] = ()
+    preview_for: str = ""
     after_poll: Callable[[str, dict[str, Any], Any], None] | None = field(default=None, repr=False, compare=False)
 
     def invoke(self, arguments: dict[str, Any]) -> Any:
@@ -249,6 +250,8 @@ class PlannerTool:
     effect: ToolEffect | str | None = None
     server_id: str = ""
     original_name: str = ""
+    preview_for: str = ""
+    mode_targets: tuple[PlannerTool, ...] = ()
 
     def __post_init__(self) -> None:
         effect = declared_tool_effect(self.effect, self.write)
@@ -282,6 +285,9 @@ def resolve_catalog_tool(tools: tuple[PlannerTool, ...] | list[PlannerTool], nam
     if exact is not None:
         return exact
     aliases = {tool.name: tool for tool in tools if tool.runtime_name == name}
+    if not aliases:
+        aliases = {tool.name: tool for tool in tools for target in tool.mode_targets
+                   if name in (target.name, target.runtime_name)}
     # One implementation may have distinct capability projections (e.g. Shell).
     # An ambiguous runtime name must never pick one of those capabilities.
     return next(iter(aliases.values())) if len(aliases) == 1 else None

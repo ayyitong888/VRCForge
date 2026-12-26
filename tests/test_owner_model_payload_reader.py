@@ -107,3 +107,16 @@ def test_owner_model_serialized_text_preserves_escapes_and_trailing_whitespace()
             "jsonPointer": "/text", "offset": 0, "limit": 1,
         }, sanitize=_sanitize)
     assert page["items"][0]["value"] == source
+
+
+def test_brief_read_retains_the_exact_remainder_and_original_owner():
+    text = "complete observation " * 350
+    step = {"index": 1, "actionId": "a1", "tool": "vrcforge_get_gameobject", "result": {"ok": True}}
+    step.update(retain_model_information("s", "t", "p", step, {"text": text}, _sanitize, brief_read=True))
+    page = step["modelInformationRead"]["page"]
+    assert page["hasMore"] and page["items"][0]["truncated"] and page["textTotalChars"] == len(text)
+    with bind_tool_result_context("s", "t", "p", [step]):
+        following = read_tool_result(page["nextRequest"]["arguments"], sanitize=_sanitize)
+    assert not following["hasMore"]
+    assert page["items"][0]["value"] + following["items"][0]["value"] == text
+    assert step["modelInformation"]["payload"]["text"] == text

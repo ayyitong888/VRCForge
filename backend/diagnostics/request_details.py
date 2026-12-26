@@ -30,7 +30,7 @@ def _get(value, key, default=None):
     return value.get(key, default) if isinstance(value, dict) else getattr(value, key, default)
 
 
-def tool_call(item):
+def tool_call(item, metadata=None):
     """Project only the operation and call ID, including the inner dispatcher target."""
     function = _get(item, "function") or item
     name = _get(function, "name")
@@ -44,6 +44,12 @@ def tool_call(item):
         if isinstance(decoded, Mapping):
             action = str(decoded.get("action") or "").strip()[:80]
             name = decoded.get("write_tool") or decoded.get("skill_tool") or decoded.get("tool") or name
+            params = decoded.get("arguments", decoded)
+            entry = (metadata or {}).get(name) if isinstance(name, str) else None
+            if (isinstance(entry, Mapping) and entry.get("previewTarget")
+                    and isinstance(params, Mapping) and params.get("mode") == "preview"):
+                return {"id": _get(item, "call_id") or _get(item, "id"), "name": entry["previewTarget"],
+                        "action": action, "effect": "read", "permission": "ReadOnly"}
     return {"id": _get(item, "call_id") or _get(item, "id"), "name": name, "action": action}
 
 
@@ -171,7 +177,7 @@ class RequestDetails:
         if self.metrics:
             calls = []
             for call in (getattr(result, "assistant_message", None) or {}).get("tool_calls") or []:
-                calls.append(tool_call(call))
+                calls.append(tool_call(call, self.context.get("toolMetadata")))
             self.metrics.finish(self.usage, success=not error, error=error,
                                 provider_request_id=self.row.get("providerRequestId"), tool_calls=calls)
             self.metrics = None

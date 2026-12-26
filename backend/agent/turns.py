@@ -125,6 +125,7 @@ class TurnEngine:
     _runtime_continuation_condition: threading.Condition
     _desktop: DesktopComputerUseService
     progress: AgentProgressDomain
+    settle_progress_delta: Callable
     questions: AgentQuestionService
     approval_transactions: AgentApprovalTransactionService
     audit: AuditService

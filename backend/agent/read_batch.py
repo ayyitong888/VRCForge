@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import contextvars
+from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from agent_memory_tools import MEMORY_TOOL_NAMES
-from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, is_scan_tool
+from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool
 from backend.common.values import ensure_dict, utc_now_iso
 from backend.compaction.inspection_scope import inspection_request
 from backend.tools.contracts import AgentGatewayError
@@ -20,12 +21,24 @@ from tool_effect import ToolEffect
 from backend.agent.tool_actions import GENERAL_READ_TOOLS
 
 
+def result_context(session_id, turn_id, project_root, steps, tool_results, recovery, history, native_binding):
+    return bind_tool_result_context(
+        session_id, turn_id, project_root, steps,
+        snapshot_lookup=tool_results.scan_store.lookup if project_root else None,
+        handoff_lookup=partial(recovery.read_handoff_record, history),
+        recovery_lookup=recovery.current_recoveries,
+        archive_lookup=recovery.read_archive if native_binding else None,
+        receipt_lookup=recovery.current_history_receipts,
+    )
+
+
 @dataclass
 class NativeReadBatch:
     buffered: dict[str, tuple[str, dict[str, Any], dict[str, Any]]]
     bind_arguments: Callable[[str, dict[str, Any]], None]
     ordinary_read: Callable[[str, Any, dict[str, Any]], bool]
     run: Callable[[str, dict[str, Any], dict[str, Any]], tuple[dict[str, Any], dict[str, Any]] | None]
+    scan_state: Callable
     _samples: dict = field(default_factory=dict)
 
     def validation_scope(self, *, read: bool, queued: bool):
@@ -36,12 +49,21 @@ class NativeReadBatch:
 
 
 def prepare_read_batch(
-    *, planner, tool_for_name, has_write_handler, skills, native_turn, task_loop, finished_native_calls,
+    *, planner, tool_results, tool_for_name, has_write_handler, skills, native_turn, task_loop, finished_native_calls,
     append_timeline_event, bind_action_arguments, tool_call_trace, current_exposure,
     turn_id, client_turn_id, session_id, project_root, goal_delivery_id, project_context_active,
     general_allowed_roots, child_read_only, agent_name, restored_absent_paths,
 ) -> NativeReadBatch:
     buffered_reads: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {}
+
+    scans = {}
+
+    def scan_state(identity, name, arguments):
+        if identity in scans:
+            return scans.pop(identity)
+        generation = tool_results.scan_store.start(project_root, name, arguments) if project_root and is_scan_tool(name) else None
+        capture = {"tool": name, "payload": None} if name == "vrcforge_scan_materials" else None
+        return generation, capture
 
     def buffered_read_content(call_id: str) -> str | None:
         buffered = buffered_reads.pop(call_id, None)
@@ -62,8 +84,6 @@ def prepare_read_batch(
             "outcome": outcome, "actionId": action_id,
             **({"inspectionRequest": payload["inspectionRequest"]} if "inspectionRequest" in payload else {}),
         }, project_context_active=project_context_active)]}, ensure_ascii=False)
-
-
 
     def bind_read_arguments(tool_name: str, arguments: dict[str, Any]) -> None:
         # Both dispatch lanes must use the same host-bound scope.
@@ -101,13 +121,14 @@ def prepare_read_batch(
             and not tool.polling and not tool.await_observation
             and tool_name not in MEMORY_TOOL_NAMES and tool_name not in CONVERSATION_TOOL_NAMES
             and tool_name not in {
-                RESULT_READER_TOOL, "vrcforge_inspect_chat_attachment", "vrcforge_tool_registry",
+                "vrcforge_inspect_chat_attachment", "vrcforge_tool_registry",
                 "vrcforge_get_goal", "vrcforge_progress_list",
                 "vrcforge_vision_audit", "vrcforge_vision_audit_multi", "vrcforge_shell_process",
                 # These wrappers are visible in General but invoke Unity.
                 "vrcforge_list_user_unity_tools", "vrcforge_capture_status",
             }
-            and not is_scan_tool(tool_name)
+            # The child package reader binds a private file scope in the serial lane.
+            and not (child_read_only and tool_name == "vrcforge_inspect_outfit_package")
             and planner.catalog_view.allows(tool_name)
             and not task_loop.skill_policy_block_reason(tool_name)
         )
@@ -139,13 +160,16 @@ def prepare_read_batch(
             if buffered_tool != tool_name:
                 raise ValueError("Buffered native read owner changed.")
             return result, timing
-        if not call_id or child_read_only or not can_overlap_reads(tool_name):
+        if not call_id or not can_overlap_reads(tool_name):
             return None
         siblings = []
         for sibling_id, sibling_name, arguments in native_turn.parallel_read_prefix(
             project_bound=bool(project_context_active and project_root),
         ):
-            if not can_overlap_reads(sibling_name):
+            # A result page can only see the history bound by the owning
+            # reader. Never prefetch it across a possible producer.
+            if ((tool_name == RESULT_READER_TOOL) != (sibling_name == RESULT_READER_TOOL)
+                    or not can_overlap_reads(sibling_name)):
                 break
             try:
                 bound = bind_action_arguments("skill", sibling_name, arguments)
@@ -165,11 +189,20 @@ def prepare_read_batch(
         requests = [(call_id, tool_name, step_params), *siblings]
         # Each worker gets a separate Context, and only invokes a scoped read.
         # The owner drains every worker before changing session state or allowing a write.
+        jobs = []
+        for identity, name, arguments in requests:
+            context = contextvars.copy_context()
+            if identity != call_id:
+                state = scan_state(identity, name, arguments)
+                if is_scan_tool(name):
+                    scans[identity] = state
+                context.run(tool_results.material_capture.set, state[1])
+            jobs.append((context, name, arguments, tool_call_trace(
+                name, call_id=identity, ordinal=trace["modelReplyOrdinal"])))
         with ThreadPoolExecutor(max_workers=len(requests), thread_name_prefix="vrcforge-read") as pool:
             futures = [
-                pool.submit(contextvars.copy_context().run, run_buffered_read, name, arguments,
-                            tool_call_trace(name, call_id=identity, ordinal=trace["modelReplyOrdinal"]))
-                for identity, name, arguments in requests
+                pool.submit(context.run, run_buffered_read, name, arguments, timing)
+                for context, name, arguments, timing in jobs
             ]
             for (identity, name, arguments), future in zip(requests[1:], futures[1:]):
                 result, timing = future.result()
@@ -179,4 +212,4 @@ def prepare_read_batch(
             return futures[0].result()
 
     native_turn.buffered_read_content = buffered_read_content
-    return NativeReadBatch(buffered_reads, bind_read_arguments, ordinary_read, run_native_read_batch)
+    return NativeReadBatch(buffered_reads, bind_read_arguments, ordinary_read, run_native_read_batch, scan_state)

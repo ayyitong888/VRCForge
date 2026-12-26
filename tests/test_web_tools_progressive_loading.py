@@ -89,7 +89,8 @@ def test_web_tools_are_discovered_and_loaded_through_runtime_catalog(
 
     def selected_native_tools():
         _, tools = native_context.build_native_plan_request(planner.projection,
-            [], observe={"internalToolSelections": state.internal_tool_selections(session_id)},
+            [], observe={"internalToolSelections": state.internal_tool_selections(session_id),
+                         "unloadedToolBlocks": state.unloaded_tool_blocks(session_id)},
             exposure_layer=exposure_layer, project_context_active=project_context_active,
             project_path=None, internal_tool_blocks=state.internal_tool_blocks(session_id),
             global_instructions="", project_instructions="",
@@ -137,7 +138,8 @@ def test_web_tools_are_discovered_and_loaded_through_runtime_catalog(
         _, rejection = planner_responses.native_action_payload(call_tool_receipt("web_fetch", {"url": "https://example.invalid"}), native_tools)
         assert rejection is None
         _, rejection = planner_responses.native_action_payload(call_tool_receipt("web_search", {"query": "offline"}), native_tools)
-        assert rejection and rejection["issues"][0]["code"] == "tool_not_visible"
+        assert rejection is None  # The directory permits this exact call without a full definition.
+        assert "web_search" not in state.internal_tool_selections(session_id)["research/web_research"]
 
         whole = host.INTERNAL_TOOL_BLOCKS.load({**params, **leaf["expandArguments"], "tools": leaf["toolNames"]})
         assert whole["ok"] is True and whole["status"] == "loaded"

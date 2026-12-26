@@ -28,6 +28,15 @@ class Catalog:
         return PlannerCatalogSnapshot(visible_tools=tuple(tools))
 
 
+def test_unload_before_first_explicit_load_excludes_the_block_until_reload(tmp_path):
+    state, _, _, _ = fixture(Compactor(), prior=False, catalog=Catalog(), store=NativeHistoryStore(tmp_path))
+    assert state.internal_tool_blocks("s") == {"core"}
+    state.unload_internal_tool_block("s", "first")
+    assert state.unloaded_tool_blocks("s") == ("first",)
+    state.load_internal_tool_selections("s", {"first": ["inspect"]})
+    assert not state.unloaded_tool_blocks("s")
+
+
 def prepare(tmp_path, catalog=None):
     compactor = Compactor()
     state, planner, model, turn = fixture(compactor, catalog=catalog or Catalog(), store=NativeHistoryStore(tmp_path),
@@ -296,3 +305,22 @@ def test_failed_summary_reprojects_live_tools_before_sending_original_history(tm
     runtime = json.loads(request["messages"][-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
     assert set(runtime["availableToolNames"]) == {"measure", "base"}
     assert any(str(m.get("content")).startswith("old context ") for m in request["messages"])
+
+
+def test_new_load_is_retained_once_before_first_use(tmp_path):
+    state, planner, _, turn, _ = prepare(tmp_path)
+    definition = retained_tool_definitions(project(state, planner, turn)[0]["messages"])["unused"]
+    state.append_native_assistant("s", binding="b", message={
+        "role": "assistant", "content": None, "tool_calls": [{
+            "id": "latest", "type": "function", "function": {
+                "name": "load_internal_tool_block", "arguments": json.dumps({"tools": ["unused"]})}}]})
+    state.settle_native_call("s", binding="b", call_id="latest", content=json.dumps({
+        "observations": [{"loadedToolDefinitions": [definition]}]}))
+    response, tools, _ = compact(state, planner, turn)
+    assert turn.compaction["applied"]
+    assert retained_tool_definitions(response["messages"])["unused"] == definition
+    assert model_tool_payload("call_tool", {"tool": "unused", "arguments": {}}, tools)[0]
+    with planner.turn_scope.bind({}):
+        second, _ = planner.native_compaction.compact(response, turn, selected_tools=tools, force=True)
+    assert turn.compaction["applied"]
+    assert "unused" not in retained_tool_definitions(second["messages"])

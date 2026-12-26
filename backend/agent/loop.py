@@ -6,7 +6,7 @@ from backend.agent.action_policy import (
     TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason, waiting_for_deferred_review,
 )
 from backend.agent.compaction import retain_handoff_job_receipt
-from backend.agent.read_batch import prepare_read_batch
+from backend.agent.read_batch import prepare_read_batch, result_context
 from backend.agent.turn_input import workspace_roots
 from backend.agent.turn_progress import timed_preparation, timeline_publisher
 from backend.diagnostics.dispatch_timing import dispatch_clock
@@ -31,7 +31,6 @@ from agent_memory_tools import (
 from agent_subagent_runtime import child_report_model_payload
 from agent_tool_result_reader import (
     TOOL_NAME as RESULT_READER_TOOL,
-    bind_tool_result_context,
     is_scan_tool,
     result_continuation,
     result_reference,
@@ -1264,12 +1263,15 @@ def run_turn_body(
     native_turn.on_call_settled = record_untraced_call
 
     def action_approval_seed(**request: Any) -> dict[str, Any]:
-        return runtime_approval_seed(
+        seed = runtime_approval_seed(
             tool_calls_used=tool_calls_used, exposure_layer=runtime_exposure_layer,
             **request,
             provider_request_count=prior_provider_request_count + int(context_usage.get("requestCount") or 0),
             provider_usage=task_seed_provider_usage(), continue_after_approval=bool(plan.get("continueLoop")),
         )
+        if progress_delta:
+            seed["_progressDelta"] = progress_delta
+        return seed
 
     dispatch = tool_actions.TurnToolDispatch(
         session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id, chat_id=chat_id,
@@ -1284,6 +1286,7 @@ def run_turn_body(
                     and not task_loop.skill_policy_block_reason("vrcforge_shell_process"))
 
     read_batch = prepare_read_batch(
+        tool_results=self.tool_results,
         planner=self.runtime_planner, tool_for_name=self.tool_for_name, has_write_handler=self.has_write_handler,
         skills=self._runtime_skill_executor, native_turn=native_turn, task_loop=task_loop,
         finished_native_calls=finished_native_calls, append_timeline_event=append_timeline_event,
@@ -2161,6 +2164,7 @@ def run_turn_body(
             )
             loop_action_id = (canonical_action_id(action_kind, planned_tool, execution_arguments)
                               if execution_arguments != planned_arguments else planned_action_id)
+            progress_delta = todo_gate_hooks.bind_delta(self.progress, session_id, project_root, plan)
             planned_definition = self.tool_for_name(planned_tool)
             process_observation = is_shell_process_observation(planned_tool, execution_arguments)
             process_poll = process_observation and str(execution_arguments.get("action") or "").strip().lower() == "poll"
@@ -2393,7 +2397,8 @@ def run_turn_body(
                 )
             else:  # skill
                 step_tool = str(plan.get("skillTool") or "")
-                scan_generation = self.tool_results.scan_store.start(project_root, step_tool, execution_arguments) if is_scan_tool(step_tool) and project_root else None
+                scan_generation, material_capture_state = read_batch.scan_state(
+                    native_turn.active_call_id, step_tool, execution_arguments)
                 step_params, action_arguments = dispatch.bind_skill_arguments(
                     step_tool, execution_arguments, bind_read_arguments=read_batch.bind_arguments,
                     task_loop=task_loop, action_approval_seed=action_approval_seed, occurrence_id=occurrence_id,
@@ -2401,10 +2406,6 @@ def run_turn_body(
                     runtime_exposure_layer=runtime_exposure_layer, input_source=input_source,
                     native_question_answer=native_question_answer, planned_action_id=planned_action_id,
                     wake_chain=wake_chain,
-                )
-                material_capture_state = (
-                    {"tool": step_tool, "payload": None}
-                    if step_tool == "vrcforge_scan_materials" else None
                 )
                 material_capture_token = (
                     self.tool_results.material_capture.set(material_capture_state)
@@ -2428,13 +2429,8 @@ def run_turn_body(
                     ), todo_gate_hooks.bind_completion_receipts(self.progress, step_tool, todo_receipts, user_inputs), (
                         bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()
                     ), (
-                        bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],
-                                                 snapshot_lookup=self.tool_results.scan_store.lookup if project_root else None,
-                                                 handoff_lookup=partial(turn_recovery.read_handoff_record, history),
-                                                 recovery_lookup=turn_recovery.current_recoveries,
-                                                 archive_lookup=turn_recovery.read_archive if native_binding else None,
-                                                 receipt_lookup=turn_recovery.current_history_receipts,
-                                                 ) if step_tool == RESULT_READER_TOOL else nullcontext()
+                        result_context(session_id, turn_id, project_root, [*model_context_steps, *steps], self.tool_results,
+                                       turn_recovery, history, native_binding) if step_tool == RESULT_READER_TOOL else nullcontext()
                     ), (bind_attachment_inspection_chat(attachment_owners) if step_tool == "vrcforge_inspect_chat_attachment" else nullcontext()):
                         def refresh_visual_checkpoint():
                             nonlocal visual_feedback
@@ -2680,6 +2676,9 @@ def run_turn_body(
                 todo_receipts.append(todo_receipt)
                 if todo_tools.intersection(todo_receipt["completionTools"]):
                     self.progress.advance(session_id, project_root, [todo_receipt])
+                if progress_delta and not native_turn.cancelled():
+                    delta_result = self.settle_progress_delta(session_id, project_root, progress_delta, receipt)
+                    steps[-1]["progressDelta"] = loop_state[-1]["progressDelta"] = delta_result
             if (step_tool in {"vrcforge_progress_replace", "vrcforge_progress_create",
                               "vrcforge_progress_update", "vrcforge_progress_delete"}
                     and step_timeline_outcome.get("status") == "ok"):
@@ -2701,6 +2700,9 @@ def run_turn_body(
                         context_assembly.complete_model_information(self.runtime_planner.projection, loop_state[-1], native_contract=bool(native_binding)),
                      "sourceCompleteness": planner_observations.model_source_completeness(loop_state[-1])},
                     planner_observations.sanitize_planner_observation_text,
+                    brief_read=bool(retained_result) and ordinary_native_read and planned_definition.effective_effect is ToolEffect.READ
+                    and step_timeline_outcome.get("status") == "ok"
+                    and self.runtime_planner.catalog_view.allows(RESULT_READER_TOOL) and not task_loop.skill_policy_block_reason(RESULT_READER_TOOL),
                 )
                 steps[-1].update(model_information)
                 loop_state[-1].update(model_information)

@@ -15,6 +15,7 @@ from backend.context.native import retained_tool_definitions
 from backend.context.selection import native_call_name
 from backend.agent.completion_feedback import public_issues
 from backend.agent.responses import classify_queued_call
+from backend.agent.native_snapshot_ops import MAX_PARALLEL_READS
 from agent_native_handoff_blocks import handoff_block_messages
 from backend.sessions.history_format import native_input_measurement, recovery_identity
 from agent_task_loop import SUB_AGENT_TASK_TOOLS
@@ -205,6 +206,7 @@ class NativeRuntimeTurn:
         self.on_call_settled: Callable[[Mapping[str, Any], str, str], None] | None = None
         self.buffered_read_content: Callable[[str], str | None] | None = None
         self._read_proposals: dict[str, tuple[str, dict[str, Any]] | None] = {}
+        self.directory_cache = {}
         self.read_catalogs: dict | None = None
         self.receipt_call_id = ""
         self.receipt_has_multiple_calls = False
@@ -379,6 +381,9 @@ class NativeRuntimeTurn:
 
     def append_output_continuation(self) -> None:
         self._state.append_native_output_continuation(self._session_id, binding=self._binding)
+
+    def unloaded_blocks(self):
+        return self._state.unloaded_tool_blocks(self._session_id)
 
     def tool_selections(self):
         return self._state.internal_tool_selections(self._session_id)
@@ -660,7 +665,7 @@ class NativeRuntimeTurn:
             return
         if self._read_proposals.get(self.active_call_id) is None:
             return
-        for call in self._queued_calls[:3]:
+        for call in self._queued_calls[:MAX_PARALLEL_READS - 1]:
             if self._queued_failure_scopes.get(call["id"]) != scope:
                 break
             if (proposal := self._read_proposals.get(call["id"])) is None:

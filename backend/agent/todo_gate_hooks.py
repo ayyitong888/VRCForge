@@ -68,6 +68,15 @@ def _settle_trial(progress, session_id, project_root, step, receipt):
                                                             asset_trials.receipt_warning(facts)]}
 
 
+def bind_delta(progress, session_id, project_root, plan):
+    delta = plan.get("progressDelta")
+    if delta:
+        for item in progress.scoped_todos(session_id, project_root):
+            if item["progressId"] == delta["progressId"]:
+                return {**delta, "instanceId": item.get("instanceId")}
+    return None
+
+
 def after_resumed_write(progress, session_id, project_root, step, arguments):
     receipt = accepted_receipt(step["tool"], "write", step["actionId"], arguments,
                                step["result"], step["outcome"], status="applied")

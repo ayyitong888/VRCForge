@@ -1,0 +1,145 @@
+"""Short, authority-scoped input signatures for native calls."""
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+
+from agent_question_service import QUESTION_CONFIRMATION_INSTRUCTION, QUESTION_LANGUAGE_INSTRUCTION
+from backend.tools.modes import mode_schema
+from internal_tool_blocks import CANONICAL_TOOL_BLOCKS
+from tool_effect import ToolEffect
+from tool_usage_contract import CHECKPOINT_GUIDANCE, tool_usage_description
+from unity_tool_schema_projection import checkpoint_choice_schema
+
+
+def request_tool_metadata(tools):
+    metadata = {}
+    for tool in tools:
+        effect = tool.effective_effect
+        metadata[tool.name] = {
+            "effect": effect.value,
+            "permission": "Write" if tool.write else "ReadOnly" if effect is ToolEffect.READ else "Session",
+            **({"previewTarget": tool.mode_targets[0].name} if tool.mode_targets else {}),
+        }
+    return {"toolMetadata": metadata}
+
+
+def native_definition(tool):
+    """The native dispatcher already carries the shared, quoted checkpoint choice."""
+    parameters = deepcopy(dict(tool.input_schema))
+    fields = parameters.get("properties", {})
+    description = tool_usage_description(tool.name, tool.description, write=tool.write)
+    if tool.write and fields.get("checkpointChoice") == checkpoint_choice_schema():
+        del fields["checkpointChoice"]
+        description = description.removesuffix(CHECKPOINT_GUIDANCE)
+        if tool.mode_targets:
+            parameters = mode_schema(*tool.mode_targets, shared_checkpoint=True)
+    return {"name": tool.name, "description": description, "parameters": parameters}
+
+
+def _signature(tool, *, full=False):
+    schema = tool.input_schema
+    fields = schema.get("properties", {})
+    required = set(schema.get("required", ()))
+    parts = []
+    for name, spec in fields.items():
+        if name not in required and not full:
+            continue
+        if name == "mode" and tool.mode_targets:
+            kind = "|".join(spec["enum"])
+        else:
+            kind = spec.get("type", "any") if isinstance(spec, dict) else "any"
+            if isinstance(kind, list):
+                kind = "|".join(kind)
+        parts.append(name + ("" if name in required else "?") + ":" + kind)
+    if len(parts) < len(fields) or schema.get("additionalProperties") is True:
+        parts.append("...")
+    return "(" + ",".join(parts) + ")"
+
+
+def resident_definition(tool):
+    definition = {"name": tool.name, "description": tool_usage_description(tool.name, tool.description, write=tool.write)}
+    # Alternative required sets cannot be expressed by a flat signature.
+    if ("delegate" in tool.capabilities or not tool.input_schema.get("properties")
+            or any(key in tool.input_schema for key in ("oneOf", "anyOf", "allOf", "if"))):
+        definition["parameters"] = dict(tool.input_schema)
+    else:
+        definition["signature"] = _signature(tool, full=True)
+    return definition
+
+
+def share_resident_inputs(definitions):
+    """Reuse only exact shapes within this request's resident data array."""
+    seen = {}
+    shared = []
+    for instruction in (QUESTION_CONFIRMATION_INSTRUCTION, QUESTION_LANGUAGE_INSTRUCTION):
+        matching = [item for item in definitions if instruction in item["description"]]
+        if len(matching) > 1:
+            shared.append("For " + ", ".join(item["name"] for item in matching) + ": " + instruction)
+            for item in matching:
+                item["description"] = item["description"].replace(instruction, "")
+
+    def project(value, pointer):
+        if isinstance(value, list):
+            return [project(child, f"{pointer}/{i}") for i, child in enumerate(value)]
+        if not isinstance(value, dict):
+            return value
+        if isinstance(value.get("type"), (str, list)):
+            key = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            if len(key) > 120:
+                if key in seen:
+                    return {"$ref": seen[key]}
+                seen[key] = pointer
+        return {k: project(child, pointer + "/" + k.replace("~", "~0").replace("/", "~1"))
+                for k, child in value.items()}
+
+    for i, definition in enumerate(definitions):
+        if "parameters" in definition:
+            definition["parameters"] = project(definition["parameters"], f"#/{i}/parameters")
+    if seen:
+        shared.append("In resident data $ref is a JSON Pointer into this array (zero-based). Use the referenced fields inline.")
+    return "\n".join(shared)
+
+
+def _rows(tools):
+    rows = {}
+    for tool in tools:
+        effect = "RW" if len(tool.mode_targets) == 2 else (
+            "W" if tool.write else "R" if tool.effective_effect is ToolEffect.READ else "S")
+        rows[tool.name] = (tool.block, effect + " " + tool.name + _signature(tool))
+    return rows
+
+
+def directory_at_turn_start(cache, tools, base, observe, layer, project):
+    """Freeze display data per exposure scope. Only live tools grant authority."""
+    current = _rows(tools or ())
+    if cache is None:
+        initial = _rows(base) if base is not None else current
+    else:
+        scope = (layer, project, observe.get("agentMode"), bool(observe.get("planMode")), bool(observe.get("childReadOnly")))
+        initial = cache.setdefault(scope, current)
+    changes = {}
+    if initial != current:
+        removed = sorted(initial.keys() - current.keys())
+        if len(removed) > len(current):
+            changes["only"] = sorted(current)
+        elif removed:
+            changes["unavailable"] = removed
+        additions = [row for name, row in current.items() if initial.get(name) != row]
+        if additions:
+            changes["addedOrReplaced"] = sorted(additions)
+    if not initial:
+        return "", changes
+    rows = ["Call these exact names via call_tool without loading. R read, W supervised write, S session, "
+            "RW choose mode. Signatures show required inputs, ? optional, ... more fields. "
+            "Apply the latest directoryChanges relative to this list. Only current permissions allow calls. "
+            "Load a definition for full constraints. Never guess targets or approval."]
+    leaves = {}
+    for leaf, line in initial.values():
+        leaves.setdefault(leaf, []).append(line)
+    for root, spec in CANONICAL_TOOL_BLOCKS.items():
+        for child in spec["children"]:
+            leaf = root + "/" + child
+            if leaf in leaves:
+                rows.extend(("[" + leaf + "]", *sorted(leaves[leaf])))
+    return "\n" + "\n".join(rows), changes

@@ -53,9 +53,13 @@ class NativePlannerFixture:
         self._queued_calls = []
         self.receipt_has_multiple_calls = False
         self.admitted_tool_names = set()
+        self.directory_cache = {}
         self._tool_block_ids = None
         self._binding_tool_definition_frozen = False
         self._binding_tool_definition = None
+
+    def unloaded_blocks(self):
+        return ()
 
     def freeze_tool_block_ids(self, block_ids):
         if self._tool_block_ids is None:

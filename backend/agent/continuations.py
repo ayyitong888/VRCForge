@@ -649,6 +649,8 @@ class RuntimeContinuations:
                 self.progress.advance(
                     str(context.get("sessionId") or ""), str(context.get("projectRoot") or ""), [receipt],
                 )
+                if delta := context.get("_progressDelta"):
+                    self.turns.settle_progress_delta(context["sessionId"], context.get("projectRoot", ""), delta, receipt)
         if prepared is None:
             return None
         params = ensure_dict(prepared.get("params"))

@@ -23,6 +23,7 @@ from agent_native_handoff_blocks import (
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding
 from backend.agent.native_snapshot_ops import (
+    MAX_PARALLEL_READS, validate_inventory_snapshot, set_unloaded_blocks,
     apply_tool_block_selection_update, serialize_tool_selections,
     build_context_append_snapshot,
     build_native_assistant_snapshot,
@@ -1129,7 +1130,7 @@ class AgentRuntimeSessionState:
     ) -> dict[str, Any]:
         required = {"binding", "turnId", "messages", "activeTurnStart"}
         if not isinstance(snapshot, dict) or not required <= set(snapshot) or set(snapshot) - required - {
-            "toolOrder", "compactionRecovery", "compactionPressureLimit", "handoffMessageSources", "toolBlockIds", "bindingToolDefinition",
+            "toolOrder", "compactionRecovery", "compactionPressureLimit", "handoffMessageSources", "unloadedToolBlocks", "toolBlockIds", "bindingToolDefinition",
             "compactionRecoveryIndex", "compactionEpoch", "inputMeasurement",
             "humanUserMessageIndices", "activeDispatchCallId", "activeParallelReadIds", "adoptedSubAgentTaskIds", "relayInputIds",
             "handoffArchive", "handoffLastReplyId", "handoffLastReplyIndex",
@@ -1139,7 +1140,7 @@ class AgentRuntimeSessionState:
             raise ValueError("native dispatch marker must be a string")
         if "activeParallelReadIds" in snapshot:
             ids = snapshot["activeParallelReadIds"]
-            if (not isinstance(ids, list) or len(ids) > 3
+            if (not isinstance(ids, list) or len(ids) >= MAX_PARALLEL_READS
                     or any(not isinstance(item, str) or not item for item in ids)
                     or len(set(ids)) != len(ids)):
                 raise ValueError("native parallel dispatch markers are invalid")
@@ -1151,18 +1152,7 @@ class AgentRuntimeSessionState:
                     or not isinstance(definition["description"], str)
                     or not isinstance(definition["parameters"], dict)):
                 raise ValueError("native binding tool definition is invalid")
-        if "toolBlockIds" in snapshot:
-            ids = snapshot["toolBlockIds"]
-            if not isinstance(ids, list) or not ids or any(not isinstance(x, str) or not x for x in ids) or len(ids) != len(set(ids)):
-                raise ValueError("native tool block snapshot is invalid")
-        if "adoptedSubAgentTaskIds" in snapshot:
-            ids = snapshot["adoptedSubAgentTaskIds"]
-            if not isinstance(ids, list) or any(not isinstance(item, str) or not item for item in ids) or len(ids) != len(set(ids)):
-                raise ValueError("native adopted sub-agent task IDs are invalid")
-        if "toolOrder" in snapshot:
-            order = snapshot["toolOrder"]
-            if not isinstance(order, list) or any(not isinstance(name, str) or not name.strip() for name in order) or len(set(order)) != len(order):
-                raise ValueError("native tool order is invalid")
+        validate_inventory_snapshot(snapshot)
         if snapshot["binding"] != binding:
             raise ValueError("native snapshot binding mismatch")
         cls._native_required(snapshot["binding"], "binding")
@@ -1283,8 +1273,9 @@ class AgentRuntimeSessionState:
             normalized["bindingToolDefinition"] = copy.deepcopy(snapshot["bindingToolDefinition"])
         if "toolOrder" in snapshot:
             normalized["toolOrder"] = list(snapshot["toolOrder"])
-        if "toolBlockIds" in snapshot:
-            normalized["toolBlockIds"] = list(snapshot["toolBlockIds"])
+        for key in ("toolBlockIds", "unloadedToolBlocks"):
+            if key in snapshot:
+                normalized[key] = list(snapshot[key])
         if "adoptedSubAgentTaskIds" in snapshot:
             normalized["adoptedSubAgentTaskIds"] = list(snapshot["adoptedSubAgentTaskIds"])
         if "compactionRecovery" in snapshot:
@@ -1948,7 +1939,9 @@ class AgentRuntimeSessionState:
         expected = self._validate_native_snapshot(expected_snapshot, binding=binding)
         with self._session_lock(session_id):
             current = self._native_conversations.get(session_id)
-            if current is None or current["binding"] != binding or current != expected:
+            if current != expected:
+                if current and {**current, "unloadedToolBlocks": None} == {**expected, "unloadedToolBlocks": None}:
+                    raise NativeSelectionChanged("native tool exclusions changed")
                 raise NativeSnapshotChanged("native snapshot compare-and-replace mismatch")
             if expected_selections is not None and serialize_tool_selections(self._sessions.get(session_id) or {}) != expected_selections:
                 raise NativeSelectionChanged("native tool selection changed")
@@ -1990,7 +1983,7 @@ class AgentRuntimeSessionState:
                 if handoff_blocks["lastReplyId"]:
                     candidate["handoffLastReplyId"] = handoff_blocks["lastReplyId"]
                     candidate["handoffLastReplyIndex"] = handoff_blocks["lastReplyIndex"] + offset + 1
-            for key in ("toolOrder", "toolBlockIds", "bindingToolDefinition", "adoptedSubAgentTaskIds", "relayInputIds", "activeDispatchCallId", "activeParallelReadIds"):
+            for key in ("toolOrder", "toolBlockIds", "unloadedToolBlocks", "bindingToolDefinition", "adoptedSubAgentTaskIds", "relayInputIds", "activeDispatchCallId", "activeParallelReadIds"):
                 if key in current:
                     candidate[key] = copy.deepcopy(current[key])
             if compaction_pressure_limit is not None:
@@ -2216,7 +2209,7 @@ class AgentRuntimeSessionState:
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
-            if (snapshot.get("activeParallelReadIds") or not 1 <= len(call_ids) <= 3
+            if (snapshot.get("activeParallelReadIds") or not 1 <= len(call_ids) < MAX_PARALLEL_READS
                     or len(set(call_ids)) != len(call_ids) or not set(call_ids) <= self._native_pending(snapshot)
                     or snapshot.get("activeDispatchCallId") in call_ids):
                 raise ValueError("native parallel reads are not a pending batch")
@@ -2320,6 +2313,10 @@ class AgentRuntimeSessionState:
                 snapshot = candidate
             return copy.deepcopy(snapshot["bindingToolDefinition"])
 
+    def unloaded_tool_blocks(self, session_id: str) -> tuple[str, ...]:
+        with self._session_lock(session_id):
+            return tuple(self._native_conversations.get(session_id, {}).get("unloadedToolBlocks", ()))
+
     def internal_tool_blocks(self, session_id: str) -> frozenset[str]:
         with self._session_lock(str(session_id or "").strip()):
             self._load_native(str(session_id or "").strip())
@@ -2351,7 +2348,8 @@ class AgentRuntimeSessionState:
                 {"id": session_id, "createdAt": "", "updatedAt": "", "turns": []},
             )
             result, changed = apply_tool_block_selection_update(session, loads=groups)
-            if changed:
+            excluded = set(self.unloaded_tool_blocks(session_id)).difference(groups)
+            if set_unloaded_blocks(self._native_conversations, session_id, excluded) or changed:
                 self._save_native_selection(session_id)
             return result, changed
 
@@ -2368,11 +2366,12 @@ class AgentRuntimeSessionState:
             return frozenset({"core"})
         with self._session_lock(session_id):
             self._load_native(session_id)
+            # One-hop calls can precede the first explicit selection or saved chat turn.
             session = self._sessions.get(session_id)
-            if session is None:
-                return frozenset({"core"})
-            result, changed = apply_tool_block_selection_update(session, unload=block)
-            if changed:
+            result, changed = (apply_tool_block_selection_update(session, unload=block)
+                               if session is not None else (frozenset({"core"}), False))
+            excluded = set(self.unloaded_tool_blocks(session_id)) | ({block} - {"core"})
+            if set_unloaded_blocks(self._native_conversations, session_id, excluded) or changed:
                 self._save_native_selection(session_id)
             return result
 

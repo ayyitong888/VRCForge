@@ -9,7 +9,7 @@ from backend.common.values import extract_tool_result_payload
 from backend.tools.contracts import AgentGatewayError
 from backend.unity import asset_previews, checkpoint_io, editor
 from backend.unity.footprint import validate_asset_footprint
-from backend.unity.udon_contract import CORE, READS, SCHEMAS, WRITES
+from backend.unity.udon_contract import CORE, PREVIEWS, READS, SCHEMAS, WRITES
 from backend.workspace.connection import build_agent_connection_request
 from unity_mcp_core_client import UnityMcpCoreError, _RUNTIME_CORE_DISPATCH
 from vrchat_blendshape_agent import UnityMcpError, invoke_unity_mcp
@@ -59,6 +59,10 @@ def read(name, params):
     if name == "vrcforge_get_udonsharp_diagnostics" and result.get("compilation") in {"completed", "error"}:
         _compilation_feedback(result)
     return result
+
+
+def preview(name, params):
+    return prepare(name, params, None)[1]
 
 
 def prepare(name, params, _preview):

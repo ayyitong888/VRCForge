@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 
+from backend.unity.udon_contract import PREVIEWS as UDON_PREVIEWS
+
 EXTERNAL_MCP_DEFAULT_TOOL_BLOCK = "core"
 
 EXTERNAL_MCP_TOOL_BLOCK_BRANCHES: dict[str, tuple[str, ...]] = {
@@ -182,6 +184,7 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
     ),
     "behavior/interaction_generated_systems": frozenset({
         "vrcforge_get_runtime_observation",
+        *UDON_PREVIEWS,
         "vrcforge_inspect_udonsharp",
         "vrcforge_get_udonsharp_diagnostics",
     }),

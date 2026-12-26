@@ -287,10 +287,10 @@ RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION = (
 RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "Native tool protocol\n"
     'Use call_tool with {"tool":"<available name>","arguments":{...}} for ordinary tools. '
-    "Resident and loadedToolDefinitions schemas describe inputs. Only the latest availableToolNames and allowedRuntimeActions govern calls. "
+    "Use exact directory names directly or the latest availableToolNames. Only allowedRuntimeActions govern controls. "
     "When available, use load_internal_tool_block to discover or load missing tools. Omit block to combine exact "
     "public or model names across leaves. Use short English search keywords. "
-    "Newly loaded tools become callable on the next model response; reload missing retained schemas.\n"
+    "Loading returns full definitions on the next response. Directory calls need no prior load.\n"
     "For uncertain mechanisms, version differences or edge cases affecting decisions, start with read-only observations "
     "of the current project and actual tool receipts over assumptions. Use visible Skill pages. For a missing step read "
     "the exact installed file or use its archive reader if guidanceRecovery still applies. For external evidence follow "

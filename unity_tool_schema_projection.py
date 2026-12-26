@@ -137,6 +137,22 @@ def canonical_unity_read_tool_input_schema(tool_name: str) -> dict[str, Any]:
         "additionalProperties": True,
     }
 
+def checkpoint_choice_schema():
+    return {
+        "type": "object",
+        "description": (
+            "Session checkpoint switch: mode=skip disables checkpoints until the user explicitly re-enables them with mode=require. "
+            "Change only on explicit user instruction and copy it into quote. Omit to retain the current session setting; new sessions default to checkpoints enabled."
+        ),
+        "required": ["mode", "quote"],
+        "properties": {
+            "mode": {"type": "string", "enum": ["skip", "require"]},
+            "quote": {"type": "string", "minLength": 1},
+        },
+        "additionalProperties": False,
+    }
+
+
 def canonical_unity_write_tool_input_schema(tool_name: str) -> dict[str, Any]:
     """Return the one write schema shared by the internal loop and external MCP."""
 
@@ -159,19 +175,7 @@ def canonical_unity_write_tool_input_schema(tool_name: str) -> dict[str, Any]:
         return with_execution_target_scope_guidance(schema, name=name, write=True)
 
     properties = dict(schema.get("properties") or {})
-    properties["checkpointChoice"] = {
-        "type": "object",
-        "description": (
-            "Session checkpoint switch: mode=skip disables checkpoints until the user explicitly re-enables them with mode=require. "
-            "Change only on explicit user instruction and copy it into quote. Omit to retain the current session setting; new sessions default to checkpoints enabled."
-        ),
-        "required": ["mode", "quote"],
-        "properties": {
-            "mode": {"type": "string", "enum": ["skip", "require"]},
-            "quote": {"type": "string", "minLength": 1},
-        },
-        "additionalProperties": False,
-    }
+    properties["checkpointChoice"] = checkpoint_choice_schema()
     schema["properties"] = properties
 
     # This is part of the canonical write schema, not an external-MCP-only

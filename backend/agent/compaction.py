@@ -183,7 +183,7 @@ class NativeCompaction(native.NativeBudget):
 
         def project_request(selections):
             return native_context.build_native_plan_request(
-                projection, snapshot["messages"], observe={**observe, "internalToolSelections": selections},
+                projection, snapshot["messages"], observe={**observe, "internalToolSelections": selections, "unloadedToolBlocks": turn.unloaded_blocks()},
                 exposure_layer="planning", project_context_active=bool(project_root), project_path=project_root,
                 internal_tool_blocks={"core", *selections}, global_instructions=global_text,
                 project_instructions=project_text,

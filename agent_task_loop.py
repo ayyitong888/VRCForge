@@ -1178,6 +1178,8 @@ def approval_task_context(
         )
     if checkpoint_skip_authority is not None:
         context["checkpointSkipAuthority"] = checkpoint_skip_authority
+    if seed.get("_progressDelta"):
+        context["_progressDelta"] = dict(seed["_progressDelta"])
     if isinstance(seed.get("_outputTruncation"), Mapping):
         context["_outputTruncation"] = copy.deepcopy(seed["_outputTruncation"])
     native_conversation = seed.get("_nativeConversation")

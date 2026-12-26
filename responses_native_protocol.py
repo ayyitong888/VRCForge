@@ -587,7 +587,7 @@ def stream_response(
                 for item in output_items:
                     if str(_value(item, "type") or "") != "function_call":
                         continue
-                    tool_calls.append(tool_call(item))
+                    tool_calls.append(tool_call(item, metrics.context.get("toolMetadata")))
             metrics.finish(
                 _normalized_usage(terminal_response),
                 success=request_succeeded,

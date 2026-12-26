@@ -362,6 +362,8 @@ class RuntimePlannerCatalog:
                 if tool.name == "vrcforge_browser" and not available:
                     continue
                 entry = planner_tool(self.definitions, tool, projection, gateway_config=gateway_config, cache=self._descriptors)
+                if tool.preview_for and (writer := self.profiled_tools.registered(tool.preview_for)):
+                    entry = replace(entry, preview_for=writer.model_name)
                 routable_direct_tools.append(entry)
                 if (available and (not tool.requires_user_activation or computer_use_model_invocable)
                         and provider_capability_visible(tool, self.vision_capability)):

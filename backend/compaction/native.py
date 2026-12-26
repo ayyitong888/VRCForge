@@ -9,7 +9,7 @@ from backend.common import values
 from backend.common.values import ensure_dict
 from backend.compaction import handoff as compaction_handoff
 from backend.context import budget as context_budget
-from backend.compaction.tool_retention import fit_tools, fresh_inventory, project_inventory
+from backend.compaction.tool_retention import fit_tools, fresh_inventory, project_inventory, inventory_snapshot
 from backend.context.selection import project_definition_history
 from backend.context import instructions as context_instructions
 from backend.context import native as native_context
@@ -203,7 +203,7 @@ class NativeBudget:
             runtime_state = json.loads(runtime_state_text[len(NATIVE_RUNTIME_STATE_PREFIX):])
             project_root = runtime_state.get("projectPath", "")
             loaded = set(runtime_state.get("loadedToolBlocks", ())) - {"core"}
-            selected = {tool.name: tool.block for tool in selected_tools or () if tool.block in loaded}
+            selected = {tool.name: tool.block for tool in selected_tools or () if tool.block in loaded and tool.name in runtime_state["availableToolNames"]}
             origin = ensure_dict(request.get("_diagnosticOrigin"))
             next_epoch = snapshot.get("compactionEpoch", 0) + 1
             child_read_only = origin.get("childReadOnly") is True
@@ -478,6 +478,7 @@ class NativeBudget:
                     if native_turn.cancelled():
                         raise ValueError("native compaction cancelled")
                     expected = native_turn.tool_selections()
+                    comparison = inventory_snapshot(snapshot, native_turn.unloaded_blocks())
                     projected, dispatch = reproject(expected)
                     selected, added = fresh_inventory(projected, dispatch, current_context, original, child_read_only)
                     tail = [projected["messages"][-1], *runtime_messages[1:]]
@@ -532,7 +533,7 @@ class NativeBudget:
                         block = selected[name]
                         saved[block] = sorted([*saved.get(block, ()), name])
                 return NativeReplacement(
-                    snapshot=snapshot, summary=MODEL_HANDOFF_PREFIX + summary, recovery=recovery,
+                    snapshot=comparison if reproject else snapshot, summary=MODEL_HANDOFF_PREFIX + summary, recovery=recovery,
                     current_context=current_context, handoff_blocks=blocks, project_root=project_root,
                     expected_selections=expected, retained_selections=saved, refreshable=reproject is not None,
                     pressure_limit=sizing_budget if pressure else None, after_tokens=after_tokens, blocked=blocked,

@@ -59,6 +59,7 @@ def test_compaction_retains_runtime_state_without_budget_and_guard_counts_it(suc
         result, guard = planner.native_compaction.compact(request, turn)
         assert result['messages'][-1] == request['messages'][-1]
         measured = {**result, 'messages': context_instructions.project_provider_history(planner.turn_scope.metadata, result['messages'])}
+        measured.pop("_requestMetadata")
         tokens = estimate_runtime_context_tokens(json.dumps(measured, ensure_ascii=False, separators=(',', ':')))
         assert guard['beforeTokens'] == tokens
         without_budget = {**result, 'messages': result['messages'][:-1]}

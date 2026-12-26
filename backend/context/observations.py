@@ -14,6 +14,9 @@ from backend.common import redaction, values
 from backend.common.values import ensure_dict
 from backend.context.removed_checks import removal_control_text
 from backend.tools import contracts as tool_contracts
+from backend.tools.modes import model_operations
+from backend.context.directory import native_definition
+from backend.context.receipt_summary import native_metadata, progress_summary
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
 from external_tool_result_contract import OPERATION_PROGRESS_FIELDS
 from tool_usage_contract import tool_usage_description
@@ -869,12 +872,10 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
     observation = {**{key: sanitize_planner_observation_text(step[key], 180) for key in ("kind", "status", "actionId") if key in step},
             **({"runtimeTool": sanitize_planner_observation_text(step.get("tool"), 180)}
                if step.get("tool") != "native_batch" else {}),
-            **({"admissionError": sanitize_planner_observation_text(result.get("summary"), 600),
-                "code": "planner_invalid_response", "toolRoutingStarted": False}
-               if result.get("code") == "planner_invalid_response" else {}),
             **{key: redaction.copy_planner_value(outcome[key]) for key in ("what", "why", "next") if key in outcome},
             "outcome": {key: sanitize_planner_observation_text(outcome[key], 80)
                         for key in ("status", "persistenceState", "reason") if key in outcome},
+            **native_metadata(step, sanitize_planner_observation_text),
             "observation": message,
             **structured_fields}
     if receipt := tool_diagnostic_receipt(result):
@@ -946,18 +947,14 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             observation["reuseLoadedTools"] = {key: result[key] for key in ("block", "selectedBlocks") if key in result}
             observation["reuseLoadedTools"]["definitionSource"] = "existing_session_history"
         loaded_definitions = []
-        for tool in catalog.visible_tools:
+        for tool in model_operations(catalog.visible_tools):
             if tool.block not in owners:
                 continue
             if names is not None and (not isinstance(names, list) or tool.name not in names):
                 continue
             if tool.requires_user_activation and not catalog.computer_use_model_invocable:
                 continue
-            definition = {
-                "name": tool.name,
-                "description": planner_tool_usage_description(tool.name, tool.description, write=tool.write),
-                "parameters": deepcopy(dict(tool.input_schema)),
-            }
+            definition = native_definition(tool)
             # Only an exact retained definition is omitted;
             # a same-name schema/description change is re-projected.
             if not retained_tool_definitions or retained_tool_definitions.get(tool.name) != definition:
@@ -1019,6 +1016,8 @@ def llm_loop_step_observation(render_information, inputs, step: dict[str, object
                                native_fields: dict[str, object] | None = None) -> str:
     if inputs is not None:
         step = planner_result_read_step(inputs, step)
+    if native_contract and (summary := progress_summary(step)):
+        return summary
     from agent_tool_result_reader import (
         ndmf_merged_parameter_budget_summary,
         observation_result_continuation,

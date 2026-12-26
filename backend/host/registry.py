@@ -40,6 +40,7 @@ class GatewayRegistry:
         *,
         effect: ToolEffect | str | None = None,
         capabilities: Iterable[str] = (),
+        preview_for: str = "",
     ) -> None:
         tool = AgentTool(
             name=name,
@@ -56,6 +57,7 @@ class GatewayRegistry:
             await_observation=await_observation,
             effect=effect,
             capabilities=tuple(capabilities),
+            preview_for=preview_for,
         )
         with self._lock:
             self._tools[name] = tool

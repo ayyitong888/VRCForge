@@ -7,6 +7,12 @@ from backend.unity import build as unity_build, job_status as unity_job_status, 
 
 
 def register_world_reads(registry) -> None:
+    for preview, writer in udon.PREVIEWS.items():
+        registry.register_tool(
+            preview, f"When to use: inspect scope without writing. {udon.WRITES[writer]} "
+            "When NOT to use: do not mutate or infer compilation success. Negative example: inspecting a binding does not attach it.",
+            "plan/preview", partial(udon.preview, writer), write=False, preview_for=writer,
+        )
     for name in udon.READS:
         registry.register_tool(name, udon.description(name), "read/debug", partial(udon.read, name), write=False)
     registry.register_tool(

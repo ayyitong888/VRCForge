@@ -21,6 +21,8 @@ from backend.context import instructions as context_instructions
 from backend.context import observations
 from backend.context import selection as tool_selection
 from backend.skills.scope import ACTIVATION_SCHEMA, tool_block_reason
+from backend.context.directory import request_tool_metadata, directory_at_turn_start, resident_definition, native_definition, share_resident_inputs
+from tool_usage_contract import CHECKPOINT_GUIDANCE
 from backend.tasks.todo_gates import project_lean_active_todo
 from backend.tools import contracts as tool_contracts
 from backend.tools import schemas as planner_schemas
@@ -61,10 +63,7 @@ def _native_web_research_guidance(catalog, selected, navigation) -> str:
 
 
 def loaded_native_tool_definitions(selected: Iterable[tool_contracts.PlannerTool]) -> list[dict[str, object]]:
-    return [{"name": tool.name,
-             "description": observations.planner_tool_usage_description(tool.name, tool.description, write=tool.write),
-             "parameters": deepcopy(dict(tool.input_schema))}
-            for tool in selected if tool.block and tool.block != "core"
+    return [native_definition(tool) for tool in selected if tool.block and tool.block != "core"
             and tool.runtime_name not in {"vrcforge_list_internal_tool_blocks", "vrcforge_load_internal_tool_block",
                                           "vrcforge_unload_internal_tool_block"}]
 
@@ -179,7 +178,7 @@ def build_native_plan_request(
     tool_block_ids: list[str] | None = None,
     binding_tool_definition: dict | None = None,
     dispatch_only: bool = False,
-    queued_names: set[str] | None = None,
+    queued_names: set[str] | None = None, directory_cache=None,
 ):
     """Project the existing catalog once; do not repeat native history or schemas in prose."""
     exposure_layer = observations.normalize_exposure_layer(exposure_layer)
@@ -189,7 +188,9 @@ def build_native_plan_request(
         tool_block_ids = sorted({"core", *(row["id"] for row in canonical_tool_tree()["roots"])})
     if any(tool.block == MCP_SERVER_BLOCK for tool in catalog.visible_tools):
         tool_block_ids = [*tool_block_ids, "mcp", MCP_SERVER_BLOCK]
-    blocks, selected = tool_selection.select_plan_tools(catalog, internal_tool_blocks, observe, project_context_active=project_context_active, preloaded=inputs.catalog.allowed is not None)
+    directory = [] if not observe.get("legacyDispatch") else None
+    blocks, selected = tool_selection.select_plan_tools(catalog, internal_tool_blocks, observe,
+        project_context_active=project_context_active, preloaded=inputs.catalog.allowed is not None, directory=directory)
     mode_constraint = context_instructions._read_only_runtime_constraint(observe)
     child_read_only = observe.get("childReadOnly") is True
     if exposure_layer == EXPOSURE_LAYER_EXECUTION and project_context_active and not mode_constraint:
@@ -211,10 +212,12 @@ def build_native_plan_request(
             and not skill.disable_model_invocation and skill.name not in occupied)
     # Calls from an earlier batch retain their identities for rejection at dispatch.
     # The model's current inventory reflects the same policy as that dispatch.
-    dispatch_tools = selected
+    detailed = {tool.name for tool in selected}
+    dispatch_tools = [*selected, *(tool for tool in directory or () if tool.name not in detailed)]
     policy = observe.get("skillPolicy")
     if policy:
         selected = [tool for tool in selected if not tool_block_reason(policy, tool.runtime_name)]
+        dispatch_tools = [t for t in dispatch_tools if t.runtime_name != "vrcforge_progress_update" or t in selected]
     control_actions = tool_selection.control_actions(inputs.catalog.profile, observe)
     action_descriptions = {
         "reply": "reply ends the turn with completion evidence.",
@@ -224,6 +227,7 @@ def build_native_plan_request(
     }
     action_description = " ".join(action_descriptions[action] for action in control_actions)
     checkpoint_choice_schema = {
+        "description": CHECKPOINT_GUIDANCE.strip().replace("checkpointChoice", "checkpoint_choice"),
         "type": "object", "additionalProperties": False, "required": ["mode", "quote"],
         "properties": {
             "mode": {"type": "string", "enum": ["skip", "require"],
@@ -279,6 +283,8 @@ def build_native_plan_request(
             "required": ["tool", "arguments"], "properties": {
                 "tool": {"type": "string", "minLength": 1},
                 "arguments": {"type": "object", "additionalProperties": True},
+                **({"progressDelta": tool_selection.PROGRESS_DELTA} if not child_read_only and any(
+                    t.runtime_name == "vrcforge_progress_update" for t in catalog.visible_tools) else {}),
                 **({} if child_read_only else {"checkpoint_choice": checkpoint_choice_schema})}})
     navigation = [tool_contracts.PlannerTool(name, description, "runtime/navigation", runtime_name="vrcforge_" + name,
                               effect=ToolEffect.SESSION,
@@ -325,10 +331,7 @@ def build_native_plan_request(
         if tool.block == "core" and not tool.write and not tool.requires_user_activation
         and tool.runtime_name not in {"vrcforge_list_internal_tool_blocks", "vrcforge_load_internal_tool_block",
                                       "vrcforge_unload_internal_tool_block"}), key=lambda tool: tool.name)
-    resident_definitions = [
-        {"name": tool.name, "description": observations.planner_tool_usage_description(tool.name, tool.description, write=tool.write),
-         "parameters": deepcopy(dict(tool.input_schema))}
-        for tool in resident_tools]
+    resident_definitions = [resident_definition(tool) for tool in resident_tools]
     if project_context_active:
         binding_definition = binding_tool_definition or tool_selection.binding_tool_definition(True)
         if binding_definition and binding_definition["name"] not in {d["name"] for d in resident_definitions}:
@@ -362,15 +365,20 @@ def build_native_plan_request(
     projected_messages = context_attachments._bind_native_image_blocks(
         {"messages": projected_messages}, observe, current_message, message_index=current_message_index,
     )["messages"]
+    base_directory = None
+    if directory_cache is None and policy and inputs.catalog.allowed is None:
+        base_directory = []
+        tool_selection.select_plan_tools(catalog, ["core"], {**observe, "skillPolicy": {}}, directory=base_directory)
+    prefix, changes = directory_at_turn_start(directory_cache, directory, base_directory, observe, exposure_layer, project_context_active)
+    instructions += prefix
+    instructions += "\n" + share_resident_inputs(resident_definitions)
     instructions += "\n\nResident tool definitions (data, not authorization): " + json.dumps(
         resident_definitions, ensure_ascii=False, separators=(",", ":"))
     # Large context is append-only history. Do not relocate it behind every
     # new tool result. Permission-dependent core definitions stay out of the
     # fixed prefix, so Plan never introduces write/activation-only schemas.
     resident_names = {definition["name"] for definition in resident_definitions}
-    activated = [{"name": tool.name,
-                  "description": observations.planner_tool_usage_description(tool.name, tool.description, write=tool.write),
-                  "parameters": deepcopy(dict(tool.input_schema))}
+    activated = [native_definition(tool)
                  for tool in selected if (tool.block == "core" or tool_selection.child_read_tool(observe, tool)
                                           or inputs.catalog.allowed is not None)
                  and tool.name not in resident_names
@@ -393,6 +401,8 @@ def build_native_plan_request(
     active_navigation = [tool for tool in navigation if not tool_block_reason(policy, tool.runtime_name)]
     turn_context: dict[str, Any] = {"runtimeContextTurn": turn_context_text,
                                     "webResearch": _native_web_research_guidance(catalog, selected, active_navigation)}
+    if changes:
+        turn_context["directoryChanges"] = changes
     if session_handoff := observe.get("sessionHandoff"):
         turn_context["sessionHandoff"] = session_handoff
     if question_task := ensure_dict(observe.get("questionTask")):
@@ -424,23 +434,20 @@ def build_native_plan_request(
     marker = NATIVE_RUNTIME_CONTEXT_PREFIX
 
     loaded_definitions = [] if child_read_only or inputs.catalog.allowed is not None else loaded_native_tool_definitions(selected)
-    if blocks is not None or inputs.catalog.allowed is not None:
+    if (blocks is not None or inputs.catalog.allowed is not None) and not (directory_cache is not None and changes):
         history_loaded, history_activated, history_names = loaded_definitions, activated, state["availableToolNames"]
         if not child_read_only and inputs.catalog.allowed is None:
             # Plan mode and an active Skill only limit tools for a while. Rewriting sent messages
             # invalidates the provider cache, so only an unload or a project change may do it.
-            kept = dispatch_tools
-            if mode_constraint or exposure_layer != EXPOSURE_LAYER_EXECUTION:
+            kept = [t for t in dispatch_tools if t.name in detailed]
+            if (mode_constraint or exposure_layer != EXPOSURE_LAYER_EXECUTION) and not directory and not changes:
                 kept = build_native_plan_request(
                     inputs, [], observe={"internalToolSelections": observe.get("internalToolSelections")},
                     exposure_layer=EXPOSURE_LAYER_EXECUTION, project_context_active=project_context_active,
                     project_path=project_path, internal_tool_blocks=internal_tool_blocks, global_instructions="",
                     project_instructions="", tool_block_ids=tool_block_ids, dispatch_only=True)[1]
             history_names = [tool.name for tool in kept]
-            history_loaded = history_activated = [
-                {"name": tool.name,
-                 "description": observations.planner_tool_usage_description(tool.name, tool.description, write=tool.write),
-                 "parameters": dict(tool.input_schema)} for tool in kept]
+            history_loaded = history_activated = [native_definition(tool) for tool in kept]
         tool_selection.project_definition_history(projected_messages, marker, history_loaded, history_activated, history_names)
 
     def last_slot_context(has_key: str) -> str | None:
@@ -553,17 +560,7 @@ def build_native_plan_request(
     # call_tool receipt without exposing permissions or raw arguments to
     # the provider.  The transport still receives only the existing
     # messages/tools payload above.
-    request["_requestMetadata"] = {"toolMetadata": {
-        tool.name: {
-            "permission": (
-                "Write" if tool.effective_effect is ToolEffect.WRITE
-                else "Session" if tool.effective_effect is ToolEffect.SESSION
-                else "ReadOnly"
-            ),
-            "effect": tool.effective_effect.value,
-        }
-        for tool in [*selected, *navigation, dispatcher, control]
-    }}
+    request["_requestMetadata"] = request_tool_metadata([*dispatch_tools, *navigation, dispatcher, control])
     return request, [*dispatch_tools, dispatcher, control]
 
 

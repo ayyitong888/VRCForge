@@ -7,11 +7,21 @@ from agent_task_loop import CONVERSATION_HANDOFF_TOOLS, SUB_AGENT_TASK_TOOLS
 from backend.common.values import _unique_model_json_object, ensure_dict
 from backend.context import instructions as context_instructions
 from backend.tools import contracts as tool_contracts
+from backend.tools.modes import model_operations, operation_target
+from backend.skills.scope import tool_block_reason
 from backend.tools import schemas as planner_schemas
-from internal_tool_blocks import MCP_SERVER_BLOCK
+from internal_tool_blocks import CANONICAL_TOOL_LEAVES, MCP_SERVER_BLOCK
 from provider_runtime_adapters import shell_poll_arguments
 from responses_native_protocol import public_assistant_messages
 from tool_effect import ToolEffect
+
+
+PROGRESS_DELTA = {
+    "type": "object", "additionalProperties": False, "required": ["progressId", "status"],
+    "description": "Advance an existing TODO only on confirmed success. Use its exact ID. Pending approval or preview never completes it.",
+    "properties": {"progressId": {"type": "string", "minLength": 1},
+                   "status": {"type": "string", "enum": ["in_progress", "completed"]}},
+}
 
 
 def native_call_name(function):
@@ -33,7 +43,7 @@ def child_read_tool(observe, tool):
     return observe.get("childReadOnly") is True and tool.effective_effect is ToolEffect.READ
 
 
-def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context_active=False, preloaded=False):
+def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context_active=False, preloaded=False, directory=None):
     selected_blocks = None
     if (internal_tool_blocks is not None or observe.get("childReadOnly")) and not preloaded:
         raw_blocks = (
@@ -46,7 +56,10 @@ def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context
     selections = {} if preloaded else ensure_dict(observe.get("internalToolSelections"))
     selected = []
     read_only = bool(context_instructions._read_only_runtime_constraint(observe))
-    for tool in catalog.visible_tools:
+    policy = observe.get("skillPolicy") if directory is not None or observe.get("legacyDispatch") else None
+    visible = [t for t in catalog.visible_tools if not (read_only and t.write)
+               and not (policy and t.block != "core" and tool_block_reason(policy, t.runtime_name))]
+    for tool in model_operations(visible):
         if tool.runtime_name == "vrcforge_list_internal_tool_blocks" and any(
             candidate.runtime_name == "vrcforge_load_internal_tool_block" for candidate in catalog.visible_tools
         ):
@@ -55,6 +68,12 @@ def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context
             continue
         if observe.get("childReadOnly") is True and tool.runtime_name in SUB_AGENT_TASK_TOOLS:
             continue
+        if tool.requires_user_activation and not catalog.computer_use_model_invocable:
+            continue
+        if tool.block in observe.get("unloadedToolBlocks", ()):
+            continue
+        if directory is not None and tool.block in CANONICAL_TOOL_LEAVES and not tool.server_id and not preloaded:
+            directory.append(tool)
         if selected_blocks is not None and tool.block not in selected_blocks:
             continue
         selection = selections.get(tool.block)
@@ -62,9 +81,8 @@ def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context
         # servers implicitly, including in unrestricted child reads.
         if tool.block == MCP_SERVER_BLOCK and not preloaded and not isinstance(selection, list):
             continue
-        if tool.block != "core" and isinstance(selection, list) and tool.name not in selection:
-            continue
-        if tool.requires_user_activation and not catalog.computer_use_model_invocable:
+        if (tool.block != "core" and isinstance(selection, list) and tool.name not in selection
+                and not any(t.name in selection or t.runtime_name in selection for t in tool.mode_targets)):
             continue
         selected.append(tool)
     return selected_blocks, selected
@@ -75,20 +93,69 @@ def binding_tool_definition(project_context_active: bool) -> dict | None:
     return None
 
 
+def current_authority(admitted, catalog, excluded):
+    """Keep admitted identities only. A preview cannot grant its writer."""
+    live = {(t.name, t.runtime_name, t.block): t for t in catalog.visible_tools
+            if t.block not in excluded and (not t.requires_user_activation or catalog.computer_use_model_invocable)}
+    for operation in admitted:
+        if operation.category in ("runtime/control", "runtime/dispatch", "runtime/skill"):
+            yield operation
+            continue
+        endpoints = [live[key] for t in operation.mode_targets or (operation,)
+                     if (key := (t.name, t.runtime_name, t.block)) in live]
+        if operation.mode_targets:
+            if endpoints and endpoints[0].preview_for:
+                yield from model_operations(endpoints)
+        elif endpoints:
+            yield endpoints[0]
+
+
+def legacy_operation(payload, tools, catalog):
+    action = payload["action"]
+    name = payload.get(action + "_tool") or payload.get(action + "Tool")
+    arguments = payload.get(action + "_params", payload.get(action + "Params", {}))
+    # Leave malformed planner envelopes intact for parameter_object_validation.
+    if not isinstance(arguments, dict):
+        return payload, None
+    target = next((item for item in tools if item.name == name), None)
+    if action == "skill" and isinstance(name, str) and not (target and target.mode_targets):
+        original = target or tool_contracts.resolve_catalog_tool(catalog.routable_tools, name)
+        if original and original.write:
+            # Preserve the planner's wrong_action_kind correction. Never turn
+            # an ordinary legacy read into a supervised write.
+            return {k: v for k, v in payload.items() if k != "progressDelta"}, None
+    # Legacy instruction packages keep their own activation contract. All
+    # registered tools (including hidden or unloaded ones) use exact dispatch.
+    if (action == "skill" and isinstance(name, str) and not target and "progressDelta" not in payload
+            and not tool_contracts.resolve_catalog_tool((*catalog.visible_tools, *catalog.routable_tools), name)):
+        return payload, None
+    envelope = {"tool": name, "arguments": arguments}
+    if "progressDelta" in payload:
+        envelope["progressDelta"] = payload["progressDelta"]
+    decoded, error = model_tool_payload("call_tool", envelope, tools)
+    if error:
+        return None, error
+    supplied = {k: v for k, v in payload.items() if k not in {
+        "skill_tool", "skillTool", "skill_params", "skillParams", "write_tool", "writeTool", "write_params", "writeParams"}}
+    return {**supplied, **decoded, "reply": payload.get("reply", "")}, None
+
+
 def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
     receipt = receipt or {}
     exact_matches = [tool for tool in tools if tool.name == name]
     tool = exact_matches[0] if len(exact_matches) == 1 else None
     kind = "control" if name == "vrcforge_runtime_action" else "write" if tool and tool.write else "skill"
-    checkpoint_choice = None
+    checkpoint_choice = delta = None
+    wrapped = name == "call_tool"
     try:
         arguments = (raw.copy() if isinstance(raw, dict) and not receipt else
                      json.loads(raw, object_pairs_hook=_unique_model_json_object) if isinstance(raw, str) else None)
     except (ValueError, RecursionError):
         arguments = None
 
-    def reject(code, summary):
+    def reject(code, summary, *, schema=None):
         return None, {"kind": kind, "tool": name, "arguments": raw, "summary": summary,
+                      **({"inputSchema": dict(schema)} if schema is not None else {}),
                       "issues": [{"path": "arguments", "code": code}]}
 
     if name == "call_tool" and tool is not None:
@@ -101,7 +168,8 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
             envelope["arguments"] = envelope.pop("parameters")
         validation = planner_schemas.validate_planner_tool_arguments(tool.input_schema, envelope)
         if not validation.get("ok"):
-            return None, {**validation, "kind": "skill", "tool": name, "arguments": envelope}
+            return None, {**validation, "kind": "skill", "tool": name, "arguments": envelope, "inputSchema": dict(tool.input_schema)}
+        delta = envelope.get("progressDelta")
         raw_choice = envelope.get("checkpoint_choice")
         if (isinstance(raw_choice, dict) and raw_choice.get("mode") in {"skip", "require"}
                 and isinstance(raw_choice.get("quote"), str) and raw_choice["quote"].strip()):
@@ -147,9 +215,9 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
                 summary += suffix
         return reject("tool_not_visible", summary)
     if arguments is None:
-        return reject("invalid_json", "Tool arguments must be a valid JSON object; no tool was executed.")
+        return reject("invalid_json", "Tool arguments must be a valid JSON object; no tool was executed.", schema=tool.input_schema)
     if not isinstance(arguments, dict):
-        return reject("type", "Tool arguments must be an object.")
+        return reject("type", "Tool arguments must be an object.", schema=tool.input_schema)
     if name == "vrcforge_runtime_action":
         validation = planner_schemas.validate_planner_tool_arguments(tool.input_schema, arguments)
         if not validation.get("ok"):
@@ -168,13 +236,31 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
                        if item.name == arguments.get("tool") and item.name not in {name, "call_tool"}]
             if len(targets) != 1 or not arguments.get("correction_for_action_id"):
                 return reject("invalid_correction", "Correction requires a currently visible tool and the exact failed action ID.")
-            target = targets[0]
-            kind = "write" if target.write else "skill"
-            return {"action": kind, f"{kind}_tool": target.name,
-                    f"{kind}_params": arguments.get("arguments"),
-                    "correction_for_action_id": arguments["correction_for_action_id"],
+            values = arguments.get("arguments")
+            if not isinstance(values, dict):
+                return reject("type", "Correction arguments must be an object.")
+            decoded, error = model_tool_payload("call_tool", {"tool": targets[0].name, "arguments": values}, tools)
+            if error:
+                return None, error
+            return {**decoded, "correction_for_action_id": arguments["correction_for_action_id"],
                     **({"reply": arguments["reply"]} if arguments.get("reply") else {})}, None
         return arguments, None
+    if (not tool.server_id and "progressDelta" in arguments
+            and "progressDelta" not in tool.input_schema.get("properties", {})):
+        dispatcher = next((item for item in tools if item.name == "call_tool"), None)
+        if (wrapped or delta is not None or not dispatcher or "progressDelta" not in dispatcher.input_schema["properties"]
+                or not planner_schemas.validate_planner_tool_arguments(PROGRESS_DELTA, arguments["progressDelta"]).get("ok")):
+            return reject("progressDelta", "Use one authorized progressDelta with an existing TODO ID and status.")
+        delta = arguments.pop("progressDelta")
+    if delta and not any(t.runtime_name == "vrcforge_progress_update" for t in tools):
+        return reject("progressDelta", "Progress changes are unavailable in the current scope.")
+    advertised = tool
+    if tool.mode_targets:
+        tool, arguments = operation_target(tool, arguments)
+        if tool is None:
+            return reject("mode", "Choose an advertised operation mode.", schema=advertised.input_schema)
+        name = tool.name
+        kind = "write" if tool.write else "skill"
     validation = planner_schemas.validate_planner_tool_arguments(tool.input_schema, arguments, tool_name=tool.runtime_name)
     if not validation.get("ok"):
         if tool.runtime_name == "vrcforge_load_internal_tool_block" and any(
@@ -182,8 +268,14 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
         ):
             validation["legalBlocks"] = list(tool.input_schema["then"]["properties"]["block"]["enum"])
             validation["summary"] = "Unknown block. Use one of legalBlocks, or omit block with tools:[] to browse roots."
-        return None, {**validation, "kind": kind, "tool": name, "arguments": arguments}
+        schema = dict(tool.input_schema)
+        if advertised.mode_targets:
+            schema["properties"] = {"mode": {"const": "apply" if tool.write else "preview"}, **schema.get("properties", {})}
+            schema["required"] = ["mode", *schema.get("required", [])]
+        return None, {**validation, "kind": kind, "tool": advertised.name,
+                      "inputSchema": schema, "arguments": arguments}
     return {"action": kind, f"{kind}_tool": name, f"{kind}_params": arguments,
+            **({"progressDelta": delta} if delta else {}),
             **({"checkpointChoice": checkpoint_choice} if kind == "write" and checkpoint_choice else {}),
             "reply": "" if public_assistant_messages(receipt) else receipt.get("content") or ""}, None
 

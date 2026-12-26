@@ -123,7 +123,18 @@ def test_native_catalog_contains_complete_progress_schemas(layer, project):
     ) in instructions
     resident = json.loads(request["instructions"].split(
         "Resident tool definitions (data, not authorization): ", 1)[1])
-    definitions = {entry["name"]: entry for entry in resident}
+    def expand(value):
+        if isinstance(value, list):
+            return [expand(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        if set(value) == {"$ref"}:
+            node = resident
+            for segment in value["$ref"].removeprefix("#/").split("/"):
+                node = node[int(segment)] if isinstance(node, list) else node[segment.replace("~1", "/").replace("~0", "~")]
+            return expand(node)
+        return {k: expand(v) for k, v in value.items()}
+    definitions = {entry["name"]: expand(entry) for entry in resident}
     for operation in ("replace", "create", "update", "delete"):
         tool = next(tool for tool in tools if tool.runtime_name == "vrcforge_progress_" + operation)
         assert tool.name not in {entry["function"]["name"] for entry in request["tools"]}

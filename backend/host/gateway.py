@@ -687,7 +687,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
             _runtime_followup_queue=self._runtime_followup_queue,
             _runtime_continuation_condition=self._runtime_continuation_condition,
             _desktop=self._desktop,
-            progress=self.progress,
+            progress=self.progress, settle_progress_delta=self.progress_writes.settle_delta,
             questions=self.questions,
             approval_transactions=self.approval_transactions,
             audit=self.audit,

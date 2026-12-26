@@ -169,6 +169,8 @@ def safe_context(value: Mapping[str, Any] | None) -> dict[str, Any]:
                 candidate = _safe_metadata(raw_meta.get(key))
                 if candidate:
                     projected[key] = candidate
+            if target := safe_id(raw_meta.get("previewTarget"), 180):
+                projected["previewTarget"] = target
             if projected:
                 tool_metadata[name] = projected
         if tool_metadata:

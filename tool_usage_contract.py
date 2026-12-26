@@ -3,6 +3,14 @@
 from __future__ import annotations
 
 
+CHECKPOINT_GUIDANCE = (
+    " Checkpoint choice: use checkpointChoice with mode:'skip' and the exact user instruction "
+    "only when the user explicitly said not to use checkpoints; never decide this yourself. "
+    "Use mode:'require' only when the user explicitly asks to re-enable checkpoints. The choice persists across writes in this session. Omit checkpointChoice to keep the current session setting; new sessions default to enabled. For a "
+    "checkpointed write, skipping loses the retained restore point; atomic write behavior is unchanged."
+)
+
+
 def tool_usage_description(name: str, summary: str, *, write: bool) -> str:
     text = str(summary or name).strip()
     complete = all(section in text for section in ("When to use:", "When NOT to use:", "Negative example:"))
@@ -26,12 +34,7 @@ def tool_usage_description(name: str, summary: str, *, write: bool) -> str:
         )
         description = f"When to use: {text} When NOT to use: {when_not} Negative example: {negative}"
     if write and "Checkpoint choice:" not in description:
-        description += (
-            " Checkpoint choice: use checkpointChoice with mode:'skip' and the exact user instruction "
-            "only when the user explicitly said not to use checkpoints; never decide this yourself. "
-            "Use mode:'require' only when the user explicitly asks to re-enable checkpoints. The choice persists across writes in this session. Omit checkpointChoice to keep the current session setting; new sessions default to enabled. For a "
-            "checkpointed write, skipping loses the retained restore point; atomic write behavior is unchanged."
-        )
+        description += CHECKPOINT_GUIDANCE
     return description
 
 

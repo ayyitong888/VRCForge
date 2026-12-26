@@ -634,7 +634,7 @@ def test_registered_loaded_block_exposes_every_advertised_tool_schema():
             for name in leaf["toolNames"]:
                 tool = next(t for t in catalog.visible_tools if t.name == name)
                 if not tool.requires_user_activation:
-                    assert f"- {name}" in prompt, (leaf["name"], name, tool.block)
+                    assert f"- {tool.preview_for or name} " in prompt, (leaf["name"], name, tool.block)
     status = next(t for t in catalog.visible_tools if t.name == "unity_status")
     prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect only", [], exposure_layer="planning", project_context_active=True, internal_tool_blocks=[status.block])
     status_line = next(line for line in prompt.splitlines() if line.startswith("- unity_status "))

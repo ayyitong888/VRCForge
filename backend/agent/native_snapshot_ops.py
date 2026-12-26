@@ -7,6 +7,8 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 
+MAX_PARALLEL_READS = 8
+
 _EXCLUDED_SIZE_FIELDS = frozenset({"handoffAttachments", "handoffSourceText", "handoffReferences"})
 
 
@@ -269,6 +271,35 @@ def is_native_runtime_state_message(
     )
 
 
+
+
+def validate_inventory_snapshot(snapshot):
+    for key in ("toolBlockIds", "unloadedToolBlocks"):
+        if key in snapshot:
+            ids = snapshot[key]
+            if not isinstance(ids, list) or not ids or any(not isinstance(x, str) or not x for x in ids) or len(ids) != len(set(ids)):
+                raise ValueError("native tool block snapshot is invalid")
+    if "adoptedSubAgentTaskIds" in snapshot:
+        ids = snapshot["adoptedSubAgentTaskIds"]
+        if not isinstance(ids, list) or any(not isinstance(item, str) or not item for item in ids) or len(ids) != len(set(ids)):
+            raise ValueError("native adopted sub-agent task IDs are invalid")
+    if "toolOrder" in snapshot:
+        order = snapshot["toolOrder"]
+        if not isinstance(order, list) or any(not isinstance(name, str) or not name.strip() for name in order) or len(set(order)) != len(order):
+            raise ValueError("native tool order is invalid")
+
+
+def set_unloaded_blocks(conversations, session_id, blocks):
+    current = conversations.get(session_id)
+    if current is None or set(current.get("unloadedToolBlocks", ())) == blocks:
+        return False
+    candidate = dict(current)
+    if blocks:
+        candidate["unloadedToolBlocks"] = sorted(blocks)
+    else:
+        candidate.pop("unloadedToolBlocks", None)
+    conversations[session_id] = candidate
+    return True
 
 
 def serialize_tool_selections(session: Mapping[str, Any]) -> dict[str, list[str] | None]:

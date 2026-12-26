@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from agent_tool_result_reader import is_scan_tool
+
 import json
 import re
 from typing import Any, Mapping
@@ -73,7 +75,7 @@ def parse_native_planner_tool_call(
     if function_name == "call_tool":
         return {"action": "call_tool", **parameters} if "action" not in parameters else None
     if function_name == "skill_tool_selector":
-        allowed = {"skill_tool", "skill_params", "summary", "reply", "correction_for_action_id"}
+        allowed = {"skill_tool", "skill_params", "summary", "reply", "correction_for_action_id", "progressDelta"}
         if set(parameters) - allowed:
             return None
         skill_tool = parameters.get("skill_tool")
@@ -84,6 +86,7 @@ def parse_native_planner_tool_call(
             "action": "skill",
             "skill_tool": skill_tool.strip(),
             "skill_params": skill_params,
+            **({"progressDelta": parameters["progressDelta"]} if "progressDelta" in parameters else {}),
             "summary": str(parameters.get("summary") or "").strip(),
             "reply": parameters.get("reply") if isinstance(parameters.get("reply"), str) else "",
             "correction_for_action_id": str(
@@ -188,8 +191,9 @@ def classify_queued_call(call, tools) -> tuple[str, tuple[str, dict[str, Any]] |
         return scope, None
     arguments = payload["skill_params"]
     # Unity READ also includes scene-view changes and multi-query samples.
-    # Only independent object and scalar component reads may run ahead.
-    if scope == "project_read" and ("independent_read" not in tool.capabilities or "queries" in arguments):
+    # Side-effecting scans have already been excluded by the effect check.
+    if scope == "project_read" and (("independent_read" not in tool.capabilities
+                                     and not is_scan_tool(tool.runtime_name)) or "queries" in arguments):
         return scope, None
     return scope, (tool.runtime_name, arguments)
 

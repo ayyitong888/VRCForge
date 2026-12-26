@@ -152,6 +152,31 @@ class ProgressWrites:
         with self._transaction(params, progress_id) as evidence:
             return self.progress.update(progress_id, params, evidence)
 
+    def settle_delta(self, session_id, project_root, delta, receipt):
+        """Apply a monotonic change under the same lock and evidence rules as progress_update."""
+        outcome = receipt["outcome"]
+        result = receipt["result"]
+        if (outcome.get("status") not in {"ok", "done"} or result.get("ok") is False
+                or result.get("status") in {"partial", "cancelled", "queued", "pending", "error"}
+                or result.get("verified") is False):
+            return {"applied": False, "reason": "unconfirmed"}
+        identity = delta["progressId"]
+        params = {"sessionId": session_id, "projectRoot": project_root, "status": delta["status"]}
+        try:
+            with self._transaction(params, identity) as evidence:
+                current = next((item for item in self.progress.scoped_todos(session_id, project_root)
+                                if item["progressId"] == identity), None)
+                if not current or current.get("instanceId") != delta.get("instanceId"):
+                    return {"applied": False, "reason": "todo_changed"}
+                if current["status"] not in {"pending", "in_progress", "running", "blocked"} or (
+                        params["status"] == "in_progress" and current["status"] in {"in_progress", "running"}):
+                    return {"applied": False, "status": current["status"]}
+                update = self.progress.update(identity, params, evidence)
+            self.progress.publish(session_id, project_root)
+            return {"applied": True, "status": update["progress"]["status"]}
+        except AgentGatewayError as exc:
+            return {"applied": False, "reason": str(exc)}
+
     def delete(self, progress_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return self.update(progress_id, {**(params or {}), "status": "deleted"})
 

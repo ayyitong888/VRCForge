@@ -14,6 +14,7 @@ from backend.tools.contracts import (
     resolve_catalog_tool,
 )
 from backend.tools.scoped_catalog import CatalogScope
+from backend.tools.modes import model_operations
 from internal_tool_blocks import (
     CANONICAL_TOOL_BLOCKS,
     build_internal_tool_block_tree,
@@ -38,11 +39,9 @@ class InternalToolBlocks:
             project_context_active=params.get("projectContextActive") is True,
         )
         loop = self.skill_scope.get()
-        if loop is None:
-            return catalog
-        return replace(catalog, visible_tools=tuple(
-            tool for tool in catalog.visible_tools if not loop.skill_policy_block_reason(tool.runtime_name)
-        ))
+        visible = [tool for tool in catalog.visible_tools
+                   if loop is None or not loop.skill_policy_block_reason(tool.runtime_name)]
+        return replace(catalog, visible_tools=tuple(model_operations(visible)))
 
     def _available_names(self, catalog):
         loop = self.skill_scope.get()

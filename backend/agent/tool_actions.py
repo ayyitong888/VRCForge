@@ -142,6 +142,7 @@ def record_planner_argument_failure(
                 "why": outcome.get("why") or summary,
                 "next": outcome.get("next") or "修正该调用的参数，不影响批内其他独立调用。",
                 **{key: value for key, value in recovery.items() if key != "status"},
+                **({"inputSchema": validation["inputSchema"]} if "inputSchema" in validation else {}),
                 **({"legalBlocks": list(validation["legalBlocks"])} if "legalBlocks" in validation else {}),
             },
             "outcome": outcome,

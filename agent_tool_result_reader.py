@@ -584,7 +584,8 @@ def model_payload_continuation(session_id: str, turn_id: str, project_root: str,
 def retain_model_information(session_id: str, turn_id: str, project_root: str,
                              step: Mapping[str, Any], payload: object,
                              sanitize: Callable[[object, int], str], *,
-                             authority: str = "untrusted_tool_output", result_ref: str | None = None) -> dict[str, Any]:
+                             authority: str = "untrusted_tool_output", result_ref: str | None = None,
+                             brief_read: bool = False) -> dict[str, Any]:
     """Return the step attachments for an owner-approved model payload.
 
     The caller owns the authorization decision. This function only packages the
@@ -595,8 +596,6 @@ def retain_model_information(session_id: str, turn_id: str, project_root: str,
         return {}
     descriptor = model_payload_continuation(session_id, turn_id, project_root, step, payload, sanitize,
                                              authority=authority, result_ref=result_ref)
-    if not descriptor:
-        return {}
     model_information = {"authority": authority, "retainedBy": "agent_tool_result_reader", "payload": payload}
     if isinstance(payload, DeferredModelText):
         return {"modelInformation": model_information, "modelInformationRead": descriptor}
@@ -610,7 +609,7 @@ def retain_model_information(session_id: str, turn_id: str, project_root: str,
     request = {"resultRef": descriptor["resultRef"], "source": "owner_model",
                "jsonPointer": pointer, "offset": 0, "limit": 6}
     first_page = _retained_page(probe_step, request, RetainedResultPosition.from_request(request),
-                                sanitize, stale={}, host_verification=None)
+                                sanitize, stale={}, host_verification=None, brief_read=brief_read)
     return {"modelInformation": model_information,
             "modelInformationRead": {**descriptor, "page": first_page}}
 
@@ -1021,7 +1020,7 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
     return _retained_page(step, params, position, sanitize, stale=stale, host_verification=host_verification)
 
 
-def _retained_page(step, params, position, sanitize, *, stale, host_verification):
+def _retained_page(step, params, position, sanitize, *, stale, host_verification, brief_read=False):
     ref, source = position.result_ref, position.source
     if source == "owner_model":
         model = step.get("modelInformation")
@@ -1146,7 +1145,8 @@ def _retained_page(step, params, position, sanitize, *, stale, host_verification
                     "limit": limit, "textOffset": end}}
             return candidate
 
-        return _fit_text_page(start, len(text), text_page)
+        end = min(len(text), MAX_INLINE_SCAN_CHARS) if brief_read else len(text)
+        return _fit_text_page(start, end, text_page)
     cursor = offset
     for key, child in members[offset:]:
         if len(page["items"]) >= limit:

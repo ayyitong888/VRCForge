@@ -263,6 +263,7 @@ def planner_argument_error_plan(
             "issues": list(validation.get("issues") or []),
             **({"nextRequest": {**validation["nextRequest"], "tool": tool_name}}
                if isinstance(validation.get("nextRequest"), dict) else {}),
+            **({"inputSchema": validation["inputSchema"]} if "inputSchema" in validation else {}),
             **({"legalBlocks": list(validation["legalBlocks"])} if "legalBlocks" in validation else {}),
         },
         "plannerFailure": {

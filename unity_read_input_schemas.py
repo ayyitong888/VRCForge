@@ -10,6 +10,7 @@ from agent_investigation_context import ATTEMPT_FIELDS, CANDIDATE_FIELDS, INVEST
 from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONENT_PROPERTY_TARGET_SCHEMA
 
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
+from backend.unity.udon_contract import PREVIEWS as UDON_PREVIEWS, SCHEMAS as UDON_SCHEMAS
 from backend.external.catalog import CONTEXT_PROPERTY
 from backend.unity.scene_schemas import _SCENE_SCOPE_PATH_PROPERTY, SCENE_READ_SCHEMAS
 from backend.tasks.todo_progress_schema import COMPLETION_CHECKS, SCOPE_CHANGES
@@ -97,6 +98,7 @@ _BLENDSHAPE_DRIVER_INPUT_SCHEMA = {
 }
 
 UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    **{name: UDON_SCHEMAS[writer] for name, writer in UDON_PREVIEWS.items()},
     "vrcforge_inspect_udonsharp": {
         "type": "object", "additionalProperties": False,
         "properties": {key: {"type": "string"} for key in ("projectPath", "scriptPath", "behaviourId")},
@@ -1311,7 +1313,7 @@ _PROGRESS_ITEM_SCHEMA = {
     "type": "object", "additionalProperties": True, "properties": _PROGRESS_ITEM_PROPERTIES,
     "anyOf": [{"required": [name]} for name in _PROGRESS_TITLE_FIELDS],
 }
-UNITY_READ_TOOL_INPUT_SCHEMAS.update({
+PROGRESS_MUTATION_SCHEMAS = {
     "vrcforge_progress_replace": {
         "type": "object", "additionalProperties": True,
         "properties": {
@@ -1344,7 +1346,8 @@ UNITY_READ_TOOL_INPUT_SCHEMAS.update({
         },
         "anyOf": [{"required": ["progressId"]}, {"required": ["id"]}],
     },
-})
+}
+UNITY_READ_TOOL_INPUT_SCHEMAS.update(PROGRESS_MUTATION_SCHEMAS)
 
 from unity_editor_extension_tools import EDITOR_CAPABILITIES_SCHEMA, EDITOR_UI_INSPECT_SCHEMA, MATERIAL_PROPERTIES_SCHEMA
 UNITY_READ_TOOL_INPUT_SCHEMAS.update({
