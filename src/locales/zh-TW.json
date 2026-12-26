@@ -1,4 +1,15 @@
 {
+  "requestDetails": {
+    "title": "供應商請求",
+    "text": "已回傳明文",
+    "summary": "摘要",
+    "opaque": "僅加密內容",
+    "not_returned": "未回傳正文",
+    "not_recorded": "未記錄",
+    "unavailable": "請求記錄無法使用",
+    "loading": "正在讀取…",
+    "export": "匯出本次請求及已回傳的推理內容"
+  },
   "rendererRecovery": {
     "crash": "剛才介面當機，已自動重新載入。",
     "checking": "正在從背景執行記錄補回聊天。",

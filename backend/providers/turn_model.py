@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Mapping, Protocol
 
 from backend.diagnostics.dispatch_timing import DispatchClock
+from backend.diagnostics.request_details import RequestDetails, observe
 from backend.providers.configuration_service import ProviderApiConfig, ProviderConfigurationService
 from backend.providers.model_catalog_service import ProviderModelCatalogService
 from backend.providers.request_context import provider_request_context
@@ -272,6 +273,9 @@ class ProviderWorkers:
         ordinary_request = request_phase in {"native", "planner"}
         request_context = provider_request_context(context, config, request_index, request_phase, native_request)
 
+        details = RequestDetails(request_context, request_ledger if ordinary_request else None,
+                                 api_type=config.api_type, thinking_level=config.thinking_level)
+
         def publish_request_progress(*, starting: bool = False, activity: bool = False) -> None:
             if not context.get("clientTurnId"):
                 return
@@ -311,12 +315,13 @@ class ProviderWorkers:
             if _activity.get("kind") == "provider_request_metrics":
                 # Local run owner only. Payload contains hashes/counts, never
                 # prompts, reasoning text, account IDs or authorization data.
+                observe(RequestDetails.metric, _activity)
                 metrics = dict(_activity)
-                if native_request is not None and metrics.get("requestPhase") == "start":
+                if native_request is not None and metrics.get("requestPhase") == "start" and "payloadMetrics" in metrics:
                     composition = native_request.get("_diagnosticComposition")
                     if isinstance(composition, Mapping):
                         metrics["nativeComposition"] = dict(composition)
-                elif metrics.get("requestPhase") != "start":
+                else:
                     metrics.pop("nativeComposition", None)
                 append_metrics({
                     "event": "provider_request_metrics",
@@ -361,7 +366,7 @@ class ProviderWorkers:
                     "native_messages": [{"role": "system", "content": prompt}, *native_request["messages"]],
                     "native_tools": native_request["tools"],
                 }
-                with ledger_scope(request_ledger, request_context, request_index, preparation=preparation):
+                with ledger_scope(request_ledger, request_context, request_index, preparation=preparation), details.bind(stream_activity_callback):
                     # Format corrections can start another request in the
                     # same visible phase and gateway iteration.
                     preparation.mark("worker.options")
@@ -378,6 +383,7 @@ class ProviderWorkers:
                             "native_turn_state": native_request.get("_providerTurnState") if native_request is not None else None,
                         } if native_request is not None or config.provider == "chatgpt" else {}),
                     )
+                    observe(RequestDetails.finish, owner.response)
             except BaseException as exc:  # noqa: BLE001 - re-raised on the owning runtime thread.
                 owner.error = exc
             finally:
@@ -480,6 +486,10 @@ class ProviderWorkers:
                 truncation=truncation,
             )
         finally:
+            try:
+                details.save(owner.cancellation.is_set() or signals.cancelled())
+            except Exception:
+                pass  # Private diagnostics are optional, including on storage failure.
             if _usage_callback is not None:
                 # A completed receipt remains billable even when Stop wins the
                 # final admission check. Missing/late receipts are unknown, not zero.

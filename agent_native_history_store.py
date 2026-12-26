@@ -238,6 +238,9 @@ class NativeHistoryStore:
         value["native"] = recovery_storage.prepare_snapshot(self.directory, value["sessionId"], native, write_atomic=self._write_atomic, migrating_on_read=True)
         return value
 
+    def request_details_path(self, session_id: str, binding: str) -> Path:
+        return self._path(session_id, binding).with_suffix(".reasoning")
+
     def delete(self, session_id: str) -> None:
         def attachment_keys(saved: dict[str, Any] | None) -> set[str]:
             archive = (saved or {}).get("native", {}).get("handoffArchive", {})
@@ -254,6 +257,8 @@ class NativeHistoryStore:
                 files.update(attachment_keys(self._read(path, session_id)))
             except (OSError, UnicodeError, ValueError, AttributeError):
                 pass
+            path.unlink(missing_ok=True)
+        for path in self._paths(session_prefix, ".reasoning"):
             path.unlink(missing_ok=True)
         for path in self._paths(session_prefix, ".task"):
             path.unlink(missing_ok=True)

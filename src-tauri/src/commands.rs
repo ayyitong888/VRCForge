@@ -1202,6 +1202,16 @@ pub async fn cancel_chat_input_prediction(
 }
 
 #[tauri::command]
+pub async fn fetch_provider_request_details(
+    request: DesktopJsonBodyRequest,
+) -> Result<serde_json::Value, String> {
+    blocking_backend_json_request(move || {
+        post_json_body_command("/api/app/diagnostics/requests", request, 10_000)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn fetch_agent_resource_image(
     request: DesktopJsonBodyRequest,
 ) -> Result<serde_json::Value, String> {

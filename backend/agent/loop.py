@@ -442,7 +442,6 @@ def run_turn_body(
             turn_context = ensure_dict(observe.get("turn"))
             turn_context["directImageInput"] = True
             observe["turn"] = turn_context
-    reasoning_trace: dict[str, Any] = {}
     prior_provider_request_count = (
         task_loop.provider_request_count if continuation_context else 0
     )
@@ -1531,7 +1530,6 @@ def run_turn_body(
                     history,
                     loop_state=loop_state,
                     context_usage=context_usage,
-                    reasoning_trace=reasoning_trace,
                     **({"prompt_loop_state": loop_state[runtime_compacted_loop_steps:]}
                        if not native_binding else {}),
                     exposure_layer=runtime_exposure_layer,
@@ -3078,7 +3076,6 @@ def run_turn_body(
                 last_effect_receipt = (planned_action_id, result_value) if cache_effect else None
     if stop.reason:
         discard_runtime_compaction_for_cancel()
-    reasoning_trace = ensure_dict(reasoning_trace)
     context_usage, usage_reconciliation = settlement.settle_context_usage(
         context_usage, prior_provider_request_count=prior_provider_request_count,
         prior_provider_usage=prior_provider_usage, continuation_context=continuation_context,
@@ -3120,7 +3117,7 @@ def run_turn_body(
         project_root=project_root, goal_delivery_id=goal_delivery_id, identity=identity, now=now,
         message=message, observe=observe, top_plan=top_plan, memory_attribution=memory_attribution,
         actual_response_model=actual_response_model, attachments=attachments, vision_payload=vision_payload,
-        steps=steps, timeline=timeline, reasoning_trace=reasoning_trace, context_usage=context_usage,
+        steps=steps, timeline=timeline, context_usage=context_usage,
         runtime_compaction=runtime_compaction, shell_payload=shell_payload, skill_payload=skill_payload,
         write_payload=write_payload, approval_id=approval_id, runtime_exposure_layer=runtime_exposure_layer,
         mode=mode, continuation_source=continuation_source,

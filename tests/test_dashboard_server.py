@@ -8535,7 +8535,7 @@ class DashboardServerTests(unittest.TestCase):
 
     @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
     @patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config")
-    def test_agent_runtime_message_includes_provider_reasoning_trace(
+    def test_agent_runtime_message_excludes_private_provider_reasoning_trace(
         self,
         mock_current_api_config,
         mock_request_llm_plan,
@@ -8560,9 +8560,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertEqual(payload["plan"]["planner"], "llm")
-        self.assertEqual(payload["reasoning"]["provider"], "ollama")
-        self.assertTrue(payload["reasoning"]["collapsedDefault"])
-        self.assertEqual(payload["reasoning"]["items"][0]["text"], "visible model thinking")
+        self.assertNotIn("reasoning", payload)
+        self.assertNotIn("visible model thinking", response.text)
 
     @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
     @patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config")

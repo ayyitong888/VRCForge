@@ -1,4 +1,15 @@
 {
+  "requestDetails": {
+    "title": "供应商请求",
+    "text": "已返回明文",
+    "summary": "摘要",
+    "opaque": "仅加密内容",
+    "not_returned": "未返回正文",
+    "not_recorded": "未记录",
+    "unavailable": "请求记录不可用",
+    "loading": "正在读取…",
+    "export": "导出本次请求及已返回的推理内容"
+  },
   "rendererRecovery": {
     "crash": "刚才界面崩溃，已自动重新加载。",
     "checking": "正在从后台运行记录补回聊天。",

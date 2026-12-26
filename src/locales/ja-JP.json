@@ -1,4 +1,15 @@
 {
+  "requestDetails": {
+    "title": "プロバイダーへのリクエスト",
+    "text": "返されたテキスト",
+    "summary": "要約",
+    "opaque": "暗号化データのみ",
+    "not_returned": "本文なし",
+    "not_recorded": "記録なし",
+    "unavailable": "リクエスト記録を取得できません",
+    "loading": "読み込み中…",
+    "export": "このリクエストと返された推論をエクスポート"
+  },
   "rendererRecovery": {
     "crash": "画面がクラッシュしたため、自動で再読み込みしました。",
     "checking": "バックグラウンドの実行記録からチャットを復元しています。",

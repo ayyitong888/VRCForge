@@ -309,7 +309,7 @@ class RequestMetrics:
     def __init__(
         self,
         callback: Callable[[dict[str, Any]], None],
-        payload: Mapping[str, Any],
+        payload: Mapping[str, Any] | None,
     ):
         self.callback = callback
         scope = current_scope()
@@ -323,10 +323,10 @@ class RequestMetrics:
         preparation = take_request_timing()
         self.started = time.monotonic()
         self.provider_request_id = _safe_id(self.context.get("providerRequestId"), 180)
-        self._start_payload = payload_metrics(payload)
         self.finished = False
         try:
-            self._emit("start", payloadMetrics=self._start_payload,
+            # Diagnostic-only attempts need a physical ID, not a second serialization of the prompt.
+            self._emit("start", **({"payloadMetrics": payload_metrics(payload)} if payload is not None else {}),
                        **({"preRequestMs": preparation} if preparation else {}))
         except Exception:
             self._emit("start", telemetryMissing=True)

@@ -301,7 +301,10 @@ def test_editor_script_guidance_only_names_steps_every_unity_project_has():
     from backend.unity.core_inventory import required_tool_names
 
     for orchestrator in (False, True):
-        assert "Editor script with a MenuItem" in build_runtime_scope_instruction(True, orchestrator=orchestrator)
+        guidance = build_runtime_scope_instruction(True, orchestrator=orchestrator)
+        assert "MenuItem" not in guidance
+        assert "installed user tools" in guidance
+        assert "Write source when explicitly requested" in guidance
     assert "Editor script" not in build_runtime_scope_instruction(False)
     for modules in (["core"], ["core", "avatar"], ["core", "world"]):
         assert {"vrc_refresh_asset_database", "vrc_get_compile_errors", "vrc_inspect_editor_capabilities",

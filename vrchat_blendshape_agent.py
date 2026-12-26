@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.diagnostics.request_details import RequestDetails, observe
+
 from backend.providers.errors import raise_for_reported_error, reported_error
 from backend.providers.gateway import Gateway, anthropic_auth, google_gateway_client, google_stream_options, openai_client
 
@@ -2802,6 +2804,10 @@ def build_openai_compatible_request_payload(
             for internal_key in ("hidden", "provider_protocol", "gemini_parts", "anthropic_content", "truncation",
                                  "runtimeObservation", "runtimeTurnTrigger", "runtimeTurnMedia", "runtimeToolMedia"):
                 serialized.pop(internal_key, None)
+            # DeepSeek requires all previous reasoning_content on requests with tools,
+            # including turns without a call. No-tools requests ignore that field.
+            if provider == "deepseek" and "tools" not in payload:
+                serialized.pop("reasoning_content", None)
             # Chat Completions treats an empty assistant tool_calls array as an
             # invalid tool-call turn. Preserve real calls and provider-specific
             # reasoning fields, but omit the empty optional field.
@@ -3015,6 +3021,7 @@ def request_openai_compatible_plan_with_metadata(
                         usage_event = event
                     response_model = actual_response_model(event) or response_model
                     if not choices:
+                        observe(RequestDetails.chat_response, event)
                         continue
                     finish_reason = get_value(choices[0], "finish_reason")
                     if finish_reason is not None:
@@ -3050,6 +3057,7 @@ def request_openai_compatible_plan_with_metadata(
                                 reasoning_chunks.append({field: value})
                             if stream_activity_callback is not None:
                                 stream_activity_callback({"kind": "reasoning_activity"})
+                    observe(RequestDetails.chat_response, event)
                     text = str(get_value(delta, "content") or "")
                     if not text:
                         continue
@@ -3099,6 +3107,7 @@ def request_openai_compatible_plan_with_metadata(
                 )
 
             try:
+                observe(RequestDetails.start, "chat_completions")
                 stream = client.chat.completions.create(
                     **request_payload,
                     stream=True,
@@ -3112,6 +3121,7 @@ def request_openai_compatible_plan_with_metadata(
                 if stream_options_are_unsupported(exc):
                     usage_event = None
                     try:
+                        observe(RequestDetails.start, "chat_completions")
                         stream = client.chat.completions.create(**request_payload, stream=True)
                         consume_stream(stream)
                         return completed_stream_response()
@@ -3121,7 +3131,9 @@ def request_openai_compatible_plan_with_metadata(
                         exc = compatible_stream_exc
                 if native_mode or not should_retry_without_streaming(exc, settings):
                     raise
+        observe(RequestDetails.start, "chat_completions")
         response = client.chat.completions.create(**request_payload)
+        observe(RequestDetails.chat_response, response)
         response_choices = checked_choices(response)
         if native_mode:
             if cancel_event is not None and cancel_event.is_set():

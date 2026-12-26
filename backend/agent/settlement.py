@@ -540,7 +540,6 @@ class SettledTurn:
     vision_payload: dict[str, Any] | None
     steps: list[dict[str, Any]]
     timeline: list[dict[str, Any]]
-    reasoning_trace: dict[str, Any]
     context_usage: dict[str, Any]
     runtime_compaction: dict[str, Any] | None
     shell_payload: dict[str, Any] | None
@@ -704,8 +703,6 @@ class SettledTurn:
         if self.timeline:
             turn["timeline"] = self.timeline
         turn["modelReplyCount"] = task_loop.model_turns_used
-        if int(self.reasoning_trace.get("itemCount") or 0) > 0:
-            turn["reasoning"] = self.reasoning_trace
         if self.context_usage:
             turn["contextUsage"] = self.context_usage
         if self.runtime_compaction:
@@ -755,8 +752,6 @@ class SettledTurn:
             payload["vision"] = self.vision_payload
         if self.steps:
             payload["steps"] = self.steps
-        if int(self.reasoning_trace.get("itemCount") or 0) > 0:
-            payload["reasoning"] = self.reasoning_trace
         if self.context_usage:
             payload["contextUsage"] = self.context_usage
         payload["agentMode"] = self.mode

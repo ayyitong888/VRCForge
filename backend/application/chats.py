@@ -19,6 +19,31 @@ from session_handoff_chat_port import ChatPortConflict
 from session_store_integrity import SessionStoreTarget
 
 
+def read_request_details(query, diagnostics):
+    """Resolve the durable chat before looking up its private per-request records."""
+    from backend.sessions.request_details import request_details
+
+    if not diagnostics.settings.developer_options_enabled_for_diagnostics():
+        raise HTTPException(status_code=403, detail="Developer Options are required.")
+    try:
+        chat = handoff._load_packed_handoff_chat(query.chatId, query.projectPath)
+    except ChatPortConflict as exc:
+        raise HTTPException(status_code=409, detail="Chat history is not currently readable.") from exc
+    if (not chat or not query.sessionId or chat.get("sessionId") != query.sessionId
+            or chat.get("handoffScope") != project_index.normalize_chat_project_key(query.projectPath)
+            or (query.projectPath and not chat.get("handoffScope"))):
+        raise HTTPException(status_code=404, detail="Chat unavailable in this project.")
+    rows = request_details(diagnostics.runtime_run_path().parent / "native-history", query.sessionId,
+                           query.projectPath, query.chatId, query.clientTurnId, query.localDispatchId)
+    if query.localDispatchId and not rows:
+        raise HTTPException(status_code=404, detail="Request unavailable.")
+    if query.export:
+        if not query.localDispatchId:
+            raise HTTPException(status_code=422, detail="Select a request to export.")
+        rows = diagnostics.archive.redact_support_payload(rows)
+    return {"requests": rows}
+
+
 def read_resource_image(request, registry, read_timeline, child_turn_sessions) -> dict[str, Any]:
     if registry is None:
         raise HTTPException(status_code=503, detail="Chat image Resources are unavailable.")

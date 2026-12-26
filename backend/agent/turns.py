@@ -52,6 +52,7 @@ from backend.agent import loop, settlement, steering, visual_review
 from backend.agent.cancellation import TurnCancellation
 from backend.agent.steering import RuntimeSteering
 from backend.agent.turn_scope import TurnScope
+from backend.diagnostics.request_details import chat_scope
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
@@ -277,7 +278,7 @@ class TurnEngine:
             if execution_worker and task_continuation and worker:
                 role = self.runtime_planner.bind_role_instructions(worker["systemPrompt"], allowed_tools=worker["tools"])
                 child_read_roots = tuple(worker["readRoots"])
-            with bind_runtime_core_dispatch(admit_core_dispatch), profile, role:
+            with bind_runtime_core_dispatch(admit_core_dispatch), profile, role, chat_scope(owned_params):
                 response_payload = loop.run_turn_body(
                     self,
                     owned_params,

@@ -1,4 +1,15 @@
 {
+  "requestDetails": {
+    "title": "Provider requests",
+    "text": "Returned text",
+    "summary": "Summary",
+    "opaque": "Encrypted only",
+    "not_returned": "No content returned",
+    "not_recorded": "Not recorded",
+    "unavailable": "Request unavailable",
+    "loading": "Loading…",
+    "export": "Export this request with returned reasoning"
+  },
   "rendererRecovery": {
     "crash": "The interface crashed and reloaded automatically.",
     "checking": "Restoring chats from the background run history.",

@@ -1550,6 +1550,14 @@
       },
       {
         "kind": "APIRoute",
+        "name": "provider_requests",
+        "path": "/api/app/diagnostics/requests",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "read_app_diagnostics",
         "path": "/api/app/diagnostics",
         "methods": [
@@ -8138,6 +8146,42 @@
           }
         }
       },
+      "/api/app/diagnostics/requests": {
+        "post": {
+          "summary": "Provider Requests",
+          "operationId": "provider_requests_api_app_diagnostics_requests_post",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestDetailsQuery"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "description": "Successful Response",
+              "content": {
+                "application/json": {
+                  "schema": {}
+                }
+              }
+            },
+            "422": {
+              "description": "Validation Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "/api/app/diagnostics": {
         "get": {
           "summary": "Read App Diagnostics",
@@ -13068,6 +13112,44 @@
           },
           "type": "object",
           "title": "ShaderVisionReviewRequest"
+        },
+        "RequestDetailsQuery": {
+          "properties": {
+            "chatId": {
+              "type": "string",
+              "title": "Chatid"
+            },
+            "sessionId": {
+              "type": "string",
+              "title": "Sessionid"
+            },
+            "projectPath": {
+              "type": "string",
+              "title": "Projectpath"
+            },
+            "clientTurnId": {
+              "type": "string",
+              "title": "Clientturnid"
+            },
+            "localDispatchId": {
+              "type": "string",
+              "title": "Localdispatchid",
+              "default": ""
+            },
+            "export": {
+              "type": "boolean",
+              "title": "Export",
+              "default": false
+            }
+          },
+          "type": "object",
+          "required": [
+            "chatId",
+            "sessionId",
+            "projectPath",
+            "clientTurnId"
+          ],
+          "title": "RequestDetailsQuery"
         },
         "SidebarReceipt": {
           "properties": {

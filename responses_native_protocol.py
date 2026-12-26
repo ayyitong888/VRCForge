@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from backend.diagnostics.request_details import RequestDetails, observe, recording, tool_call
+
 import copy
 import json
 import threading
@@ -405,9 +407,9 @@ def stream_response(
     try:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError(f"{provider_label} request cancelled.")
-        if request_observer is not None:
+        if request_observer is not None or (recording() and activity_callback is not None):
             from provider_request_metrics import RequestMetrics
-            metrics = RequestMetrics(request_observer, payload)
+            metrics = RequestMetrics(request_observer or activity_callback, payload if request_observer else None)
         stream = client.responses.create(**dict(payload))
         if response_headers_callback is not None:
             response_headers_callback(getattr(getattr(stream, "response", None), "headers", {}))
@@ -423,6 +425,7 @@ def stream_response(
                     stream_output_seen = True
                 if activity_callback is not None:
                     activity_callback({"kind": activity})
+            observe(RequestDetails.event, event)
             if is_failed_stream_event(event):
                 raise stream_failure(event, provider_label)
             if event_type == "response.incomplete":
@@ -584,22 +587,7 @@ def stream_response(
                 for item in output_items:
                     if str(_value(item, "type") or "") != "function_call":
                         continue
-                    call_name = _value(item, "name")
-                    action = ""
-                    arguments = _value(item, "arguments")
-                    if isinstance(arguments, str):
-                        try:
-                            decoded = json.loads(arguments)
-                        except (TypeError, ValueError):
-                            decoded = None
-                        if isinstance(decoded, Mapping):
-                            action = str(decoded.get("action") or "").strip()[:80]
-                            call_name = decoded.get("write_tool") or decoded.get("skill_tool") or decoded.get("tool") or call_name
-                    tool_calls.append({
-                        "id": _value(item, "call_id") or _value(item, "id"),
-                        "name": call_name,
-                        "action": action,
-                    })
+                    tool_calls.append(tool_call(item))
             metrics.finish(
                 _normalized_usage(terminal_response),
                 success=request_succeeded,

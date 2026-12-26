@@ -7,6 +7,8 @@ credential, and never executes a returned tool call.
 
 from __future__ import annotations
 
+from backend.diagnostics.request_details import RequestDetails, observe
+
 from backend.providers.errors import reported_error
 from backend.providers.gateway import Gateway, openai_client
 
@@ -244,6 +246,7 @@ class _ResponsesRequestBase:
         try:
             if request.stream_callback is not None:
                 try:
+                    observe(RequestDetails.start, "responses")
                     stream = client.responses.create(**payload, stream=True)
                 except Exception as exc:
                     # The request failed before a stream existed, so replay is
@@ -256,7 +259,9 @@ class _ResponsesRequestBase:
             for attempt in range(2):
                 try:
                     try:
+                        observe(RequestDetails.start, "responses")
                         response = client.responses.create(**payload)
+                        observe(RequestDetails.response, response)
                     except Exception as exc:
                         setattr(exc, "stream_started", False)
                         raise
@@ -515,6 +520,7 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
                 stream_started = True
                 if activity_callback is not None:
                     activity_callback({"kind": activity})
+            observe(RequestDetails.event, event)
             if is_failed_stream_event(event):
                 failure = stream_failure(event, self._provider_label)
                 failure.stream_started = stream_started

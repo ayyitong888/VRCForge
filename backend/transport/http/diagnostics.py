@@ -7,6 +7,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from backend.application.chats import read_request_details
 from backend.application.diagnostics import Diagnostics, TraceLoggingRequiresDeveloperOptions
 from backend.transport.auth import DashboardAuth
 from backend.transport.errors import http_error_detail, runtime_http_error
@@ -16,6 +17,15 @@ from doctor_service import DoctorServiceError
 
 UnityStatus = Literal["ok", "warning", "error", "unknown"]
 UnityNotice = Literal["checking", "unavailable", "blocked", "none"]
+
+
+class RequestDetailsQuery(BaseModel):
+    chatId: str
+    sessionId: str
+    projectPath: str
+    clientTurnId: str
+    localDispatchId: str = ""
+    export: bool = False
 
 
 class SidebarReceipt(BaseModel):
@@ -88,6 +98,12 @@ def build_router(diagnostics: Diagnostics, auth: DashboardAuth) -> APIRouter:
             },
         )
         return result
+
+    @router.post("/api/app/diagnostics/requests")
+    def provider_requests(query: RequestDetailsQuery):
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(read_request_details(query, diagnostics), headers={"Cache-Control": "no-store"})
 
     @router.get("/api/app/diagnostics")
     def read_app_diagnostics() -> dict[str, Any]:

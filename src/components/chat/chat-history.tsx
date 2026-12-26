@@ -6,6 +6,7 @@ import type { AgentApproval, AgentRuntimeResponse } from "../../lib/api";
 import type { ConversationItem } from "../../lib/chat-types";
 import { questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { BackgroundGoalCatchUpCard } from "./background-goal-catch-up-card";
+import { ProviderRequestDetails } from "./provider-request-details";
 import { ChatPackageProgress } from "./chat-package-progress";
 import { groupChildContinuations } from "../../lib/subagent-ui";
 import { ConversationCard, MessageDateSeparator } from "./conversation-card";
@@ -442,6 +443,12 @@ export function ChatHistory({
           {decision ? <div className="mt-3 truncate rounded-lg bg-muted/30 px-2 py-1 text-xs text-muted-foreground" data-chat-approval-decision={approvalId}>
             {t("approval.requestTitle")} · {t(decision)}
           </div> : null}
+          {developerOptionsEnabled && !readOnlyHistory && resourceImageEndpoint && resourceChatId &&
+            turnSessionId && turnId && turnOrigins.get(turnId) === item && (
+              <ProviderRequestDetails key={JSON.stringify([resourceImageEndpoint, resourceChatId, resourceProjectPath, turnSessionId, turnId])}
+                endpoint={resourceImageEndpoint} chatId={resourceChatId} projectPath={resourceProjectPath || ""}
+                sessionId={turnSessionId} clientTurnId={turnId} />
+            )}
           {runtimeSessionId && turnId && packageTurns.has(turnId) && turnOrigins.get(turnId) === item && (
             <ChatPackageProgress key={JSON.stringify([conversationRenderScope, runtimeSessionId, turnId])}
               sessionId={runtimeSessionId} clientTurnId={turnId} soleTurn={packageTurns.size === 1} />
