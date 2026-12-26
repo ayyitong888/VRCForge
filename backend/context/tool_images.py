@@ -100,21 +100,22 @@ def _one_reply(steps, messages):
     return False
 
 
-def recent_images(observations, valid, missing, live_steps, messages):
-    """Keep complete pairs retired, even when a single tool produced several images."""
+def retire_extra(valid, live_steps, messages):
+    """Keep complete pairs retired, unless one reply needs the full window."""
+    return (valid - RECENT) % 2 == 0 and not _one_reply(live_steps, messages)
+
+
+def recent_images(observations, valid, missing):
     if not observations:
         return []
     images = [row for row in observations if len(row) == 2]
-    if len(images) > RECENT:
-        # The extra image must fit the previous four-image payload envelope.
-        if (valid - RECENT) % 2 == 0 and not _one_reply(live_steps, messages):
-            observations.remove(images.pop())
-        elif sum(len(row[1]["image_url"]["url"]) for row in images) > RECENT * MAX_BASE64_CHARS:
-            extra = images[-1]
-            source = json.loads(extra[0]["text"].partition(": ")[2])
-            extra[0]["text"] = _caption({**source, "status": "image unavailable",
-                                         "reason": "Omitted to fit the image byte budget."})
-            extra.pop()
+    # The extra image must fit the previous four-image payload envelope.
+    if len(images) > RECENT and sum(len(row[1]["image_url"]["url"]) for row in images) > RECENT * MAX_BASE64_CHARS:
+        extra = images[-1]
+        source = json.loads(extra[0]["text"].partition(": ")[2])
+        extra[0]["text"] = _caption({**source, "status": "image unavailable",
+                                     "reason": "Omitted to fit the image byte budget."})
+        extra.pop()
     if valid > len(images) or missing > MAX_LIVE:
         first = observations[-1][0]
         source = json.loads(first["text"].partition(": ")[2])

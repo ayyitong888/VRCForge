@@ -5,6 +5,7 @@ import json
 
 from PIL import Image
 
+import native_tool_images
 from native_request_composition import attach_native_request_composition
 from native_tool_images import bind_tool_images, collect_tool_images
 
@@ -45,6 +46,43 @@ def test_missing_and_revised_images_do_not_consume_valid_batch_slots():
         f["data"] for f in frames[1:]
     ]
     assert "image unavailable" in parts[-1]["text"] and invalid["uri"] in parts[-1]["text"]
+
+
+def test_retired_inline_images_count_without_repeated_decode_or_reusing_stale_results(monkeypatch):
+    frames = [_image_content(_png(color=(i, 80, 160, 255))) for i in range(8)]
+    frames[0]["windowCapture"] = {"windowHandle": 7, "title": "Popup"}
+    frames[0]["sha256"] = "unchanged"
+    frames[1].update(width=8, height=6)
+    steps = [{"tool": "capture", "toolCallId": str(i), "status": "failed" if i == 0 else "executed",
+              "result": {"content": [frame]}} for i, frame in enumerate(frames)]
+    decoded = []
+    decode = native_tool_images._decode_image_content
+
+    def track(item):
+        decoded.append(item)
+        return decode(item)
+
+    monkeypatch.setattr(native_tool_images, "_decode_image_content", track)
+    admitted = set()
+    cold = collect_tool_images(steps, None, "project", admitted=admitted)
+    assert [p["image_url"]["url"].split(",")[1] for p in cold[1::2]] == [f["data"] for f in frames[-4:]]
+    decoded.clear()
+    assert collect_tool_images(steps, None, "project", admitted=admitted) == cold
+    assert decoded == frames[-4:][::-1]
+    assert all(frame["data"] not in repr(admitted) for frame in frames)
+    group = [{"role": "assistant", "tool_calls": [{"id": step["toolCallId"]} for step in steps[-5:]]}]
+    parallel = collect_tool_images(steps, None, "project", admitted=admitted, messages=group)
+    assert [p["image_url"]["url"].split(",")[1] for p in parallel[1::2]] == [f["data"] for f in frames[-5:]]
+
+    # A reused handle or digest cannot make replacement bytes or metadata valid.
+    frames[0]["data"] = "!"
+    frames[1].update(width=8.0, height=6)
+    frames[2]["mimeType"] = "image/jpeg"
+    changed = collect_tool_images(steps, None, "project", admitted=admitted)
+    assert changed == collect_tool_images(steps, None, "project")
+    assert sum("image unavailable" in p.get("text", "") for p in changed) == 3
+    assert [p["image_url"]["url"].split(",")[1] for p in changed if p["type"] == "image_url"] == [
+        f["data"] for f in frames[-5:]]
 
 
 def test_parallel_reply_fills_window_without_losing_first_angle_to_older_batch_boundary():

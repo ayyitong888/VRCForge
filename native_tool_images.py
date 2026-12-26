@@ -21,7 +21,7 @@ from backend.common.media import MAX_PREVIEW_BYTES as _MAX_IMAGE_BYTES
 from backend.context.resources import native_mcp_attachments
 from backend.context.tool_images import (
     MAX_BASE64_CHARS as _MAX_BASE64_CHARS, MAX_LIVE, MESSAGE_MARKER as _MESSAGE_MARKER,
-    image_candidates, recent_images, source_uri as _source_uri,
+    RECENT, image_candidates, recent_images, retire_extra, source_uri as _source_uri,
 )
 from native_request_composition import copy_native_request
 
@@ -45,11 +45,32 @@ class _VerifiedNativeImage:
     uri: str
 
 
+def _inline_key(item, project_path):
+    encoded = item.get("data")
+    mime = item.get("mimeType", item.get("mime_type"))
+    width, height = item.get("width"), item.get("height")
+    if (type(encoded) is not str or len(encoded) > _MAX_BASE64_CHARS or type(mime) is not str
+            or (width is not None and type(width) is not int)
+            or (height is not None and type(height) is not int)):
+        return None
+    # image_candidates already hashed this immutable string for deduplication.
+    # Reuse CPython's cached hash to distinguish recycled IDs without retaining data.
+    return project_path, id(encoded), hash(encoded), mime, width, height
+
+
+def _inline_content(step, candidate, uri, frame, *, count_only=False):
+    try:
+        data, mime, _dimensions = _decode_image_content(candidate)
+        return [] if count_only else _provider_content(step, data, mime, uri, frame)
+    except ValueError as exc:
+        return _unavailable_content(step, f"MCP ImageContent rejected: {exc}", uri)
+
+
 def collect_tool_images(
     loop_state: Sequence[Mapping[str, Any]] | None,
     resource_reader: Callable[[Mapping[str, Any], str], Mapping[str, Any]] | None,
     project_path: str,
-    *, admitted: set[str] | None = None, messages: Sequence[Mapping[str, Any]] = (),
+    *, admitted: set[str | tuple] | None = None, messages: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Keep bounded recent image observations together across tool steps.
 
@@ -69,34 +90,46 @@ def collect_tool_images(
     observations = []
     valid = missing = 0
     live_steps = []
+    extra_index = None
+    deferred = None
     for step, kind, candidate, frame, uri in image_candidates(loop_state):
-        # A retired, previously delivered URI contributes only to the batch
-        # boundary. Never reuse a past authorization or bytes for a live slot.
-        if valid >= MAX_LIVE and uri and admitted is not None and uri in admitted:
+        # Admission is only a count for retired observations. Always validate
+        # current bytes and permissions for every potentially live slot.
+        key = uri
+        if admitted is not None and not uri and kind == "image":
+            key = _inline_key(candidate, project_path)
+        known = valid >= RECENT and key and admitted is not None and key in admitted
+        if known and valid >= MAX_LIVE:
             valid += 1
             continue
-        if kind == "image":
-            try:
-                data, mime, _dimensions = _decode_image_content(candidate)
-                content = _provider_content(step, data, mime, uri, frame)
-            except ValueError as exc:
-                content = _unavailable_content(step, f"MCP ImageContent rejected: {exc}", uri)
+        if known and not uri and valid == RECENT:
+            # Only the final count and current reply grouping decide this slot.
+            deferred = step, candidate, uri, frame
+            content = []
+        elif kind == "image":
+            content = _inline_content(step, candidate, uri, frame, count_only=valid >= MAX_LIVE)
         else:
             content = _collect_preview(step, candidate, resource_reader, project_path, kind, frame)
         if len(content) == 1:
             missing += 1
             if missing <= MAX_LIVE:
                 observations.append(content)
-            if admitted is not None:
-                admitted.discard(uri)
+            if key and admitted is not None:
+                admitted.discard(key)
         else:
             valid += 1
-            if uri and admitted is not None:
-                admitted.add(uri)
+            if key and admitted is not None:
+                admitted.add(key)
             if valid <= MAX_LIVE:
-                observations.append(content)
                 live_steps.append(step)
-    return media + recent_images(observations, valid, missing, live_steps, messages)
+                if valid == MAX_LIVE:
+                    extra_index = len(observations)
+                observations.append(content)
+    if extra_index is not None and retire_extra(valid, live_steps, messages):
+        observations.pop(extra_index)
+    elif deferred:
+        observations[extra_index] = _inline_content(*deferred)
+    return media + recent_images(observations, valid, missing)
 
 
 def bind_tool_images(

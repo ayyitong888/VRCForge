@@ -370,7 +370,7 @@ class RuntimePlannerService:
                     mark("plan.recovery")
                     from native_tool_images import bind_tool_images, collect_tool_images
                     tool_image_content = collect_tool_images(
-                        loop_state or [], self._tool_image_reader, project_path, admitted=native_turn.admitted_image_uris,
+                        loop_state or [], self._tool_image_reader, project_path, admitted=native_turn.admitted_images,
                         messages=native_request["messages"],
                     )
                     if tool_image_content:
