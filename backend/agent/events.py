@@ -6,6 +6,19 @@ from typing import Any, Mapping
 from chat_display_projection import display_events, run_owner
 
 
+def cancel_requested_event(
+    session_id: str, turn_id: str, client_turn_id: str, reason: str, *, write_admitted: bool | None = None,
+) -> dict[str, Any]:
+    event = {
+        "event": "runtime_turn_cancel_requested", "status": "cancel_requested",
+        "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
+        "reason": reason, "cancellationReason": reason,
+    }
+    if write_admitted is not None:
+        event.update(dispatchStopped=True, unityWriteMayHaveExecuted=write_admitted)
+    return event
+
+
 def publish_timeline(publisher, payload: dict[str, Any]) -> None:
     event = payload.get("timelineEvent")
     if event and (owner := run_owner(payload)):

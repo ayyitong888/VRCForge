@@ -247,7 +247,7 @@ namespace VRCForge.Editor
 
         internal static Result Measure(SkinnedMeshRenderer renderer, Animator animator, Vector3[] baked,
             SkinnedMeshRenderer reference, Animator referenceAvatar, Vector3[] referenceBaked,
-            string[] names, string[] exclusiveNames, bool shapeApplicable)
+            string[] names, string[] exclusiveNames, bool shapeApplicable, SkinnedMeshRegionInspection.SampleMeshes sample = null)
         {
             if (names.Any(string.IsNullOrWhiteSpace) || names.Distinct(StringComparer.Ordinal).Count() != names.Length)
                 throw new ArgumentException("chestBlendshapeNames must contain distinct exact BlendShape names.");
@@ -334,7 +334,7 @@ namespace VRCForge.Editor
             var headMesh = AvatarServices.VisemeMesh?.Invoke(renderer);
             if (headMesh != null && headMesh.sharedMesh != null)
             {
-                var head = headMesh == renderer ? points : frame.MeshPoints(headMesh, SkinnedMeshRegionInspection.BakeVertices(headMesh));
+                var head = headMesh == renderer ? points : frame.MeshPoints(headMesh, SkinnedMeshRegionInspection.BakeVertices(headMesh, sample: sample));
                 var headUsed = headMesh == renderer ? used : SkinnedMeshRegionInspection.TriangleVertexCoverage(headMesh.sharedMesh);
                 var bodyMin = points.Where((point, index) => used[index] && Finite(point))
                     .Select(point => point.y).DefaultIfEmpty(float.NaN).Min();

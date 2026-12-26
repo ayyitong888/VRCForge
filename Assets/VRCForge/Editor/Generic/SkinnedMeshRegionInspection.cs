@@ -86,9 +86,33 @@ namespace VRCForge.Editor
             internal VertexAlignmentException(VRCForgeToolResult failure) : base(failure.Message) => Failure = failure;
         }
 
+        // Created for one synchronous sample only. Never share evaluated vertices between Unity frames.
+        internal sealed class SampleMeshes
+        {
+            private readonly Dictionary<SkinnedMeshRenderer, (Vector3[] vertices, Vector3[] normals)> results =
+                new Dictionary<SkinnedMeshRenderer, (Vector3[], Vector3[])>();
+            private readonly Dictionary<Mesh, Vector3[]> rest = new Dictionary<Mesh, Vector3[]>();
+            internal int BakeCount { get; private set; }
+            internal Vector3[] Rest(Mesh source) =>
+                rest.TryGetValue(source, out var vertices) ? vertices : rest[source] = SourceVectors(source);
+
+            internal (Vector3[] vertices, Vector3[] normals) Read(SkinnedMeshRenderer renderer)
+            {
+                if (results.TryGetValue(renderer, out var geometry)) return geometry;
+                var mesh = new Mesh();
+                try
+                {
+                    BakeCount++;
+                    renderer.BakeMesh(mesh, false);
+                    return results[renderer] = (mesh.vertices, mesh.normals);
+                }
+                finally { UnityEngine.Object.DestroyImmediate(mesh); }
+            }
+        }
+
         internal static VRCForgeToolResult Measure(SkinnedMeshRenderer renderer, int componentIndex,
             InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters options, Vector3[] rest,
-            Vector3[] baked, Vector3[] bakedNormals)
+            Vector3[] baked, Vector3[] bakedNormals, SampleMeshes sample = null)
         {
             var weights = renderer.sharedMesh.boneWeights;
             var failure = AlignmentFailure(renderer.sharedMesh, rest, baked, weights.Length);
@@ -99,8 +123,9 @@ namespace VRCForge.Editor
             if (animator == null || !animator.isHuman)
                 return VRCForgeToolResult.Failed("boneRegion requires a Humanoid Animator above the SkinnedMeshRenderer.");
             var limbBones = options.clothingRendererPaths == null ? null : LimbSegmentBones(animator, axes[0].bone);
+            var excluded = sample != null && limbBones != null ? new JArray() : null;
             var limbCovers = options.clothingRendererPaths == null ? null
-                : FindLimbCoveringClothing(renderer, animator, limbBones, options.clothingRendererPaths);
+                : FindLimbCoveringClothing(renderer, animator, limbBones, options.clothingRendererPaths, excluded);
             var fitVertices = limbCovers?.Length > 0 ? new List<int>() : null;
             var restRadii = fitVertices != null ? new List<float>() : null;
             var shoePaths = options.footwearRendererPaths ?? Array.Empty<string>();
@@ -274,12 +299,12 @@ namespace VRCForge.Editor
             (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose = default;
             var reference = string.IsNullOrWhiteSpace(options.referenceGameObjectPath) ? null : CompareReference(
                 renderer, animator, axes, componentIndex, options.referenceGameObjectPath, rest, baked,
-                selected, regionMask, covered, out referencePose);
+                selected, regionMask, covered, out referencePose, sample);
             if (selected.Count == 0 && reference == null)
                 return VRCForgeToolResult.Failed($"No vertices have dominant weights in boneRegion '{region}'.");
 
             var chest = chestNames.Length == 0 ? null : SkinnedMeshChestMeasurement.Measure(renderer, animator, baked,
-                referencePose.renderer, referencePose.avatar, referencePose.baked, chestNames, exclusiveNames, options.measureChestShape);
+                referencePose.renderer, referencePose.avatar, referencePose.baked, chestNames, exclusiveNames, options.measureChestShape, sample);
             var findings = new List<object>(CoverageFindings(measured, reference?.comparisonStatus));
             var abnormalOrphans = reference?.newlyOrphanedVertexCount ?? orphans;
             if (abnormalOrphans > 0)
@@ -305,12 +330,12 @@ namespace VRCForge.Editor
             var fitSample = chest?.FitIndices.Length > 0 ? chest.FitIndices :
                 footRegion ? Enumerable.Range(0, regionMask.Length).Where(index => regionMask[index] && covered[index]).ToArray() :
                 selected.Where(index => covered[index]).ToArray();
-            var layerFit = InspectSkinnedMeshDeformationTool.MeasureLayerFit(renderer, options, baked, bakedNormals, fitSample);
+            var layerFit = InspectSkinnedMeshDeformationTool.MeasureLayerFit(renderer, options, baked, bakedNormals, fitSample, sample);
             if (fitVertices?.Count > 0)
             {
                 var fitScope = new HashSet<int>(fitVertices);
                 layerFit = SkinnedMeshLayerFit.Measure(renderer, limbCovers, fitScope.Contains, baked, bakedNormals,
-                    compareEachOuterToInner: true);
+                    compareEachOuterToInner: true, sample: sample);
             }
             var hasLocalAnomaly = collapsed > 0 || abnormalOrphans > 0 || reference?.removedTriangleCount > 0 || chest?.coActive == true;
             var suspectBlendshapes = SkinnedMeshBlendshapeSuspects.Measure(renderer,
@@ -338,14 +363,33 @@ namespace VRCForge.Editor
                 chestGeometry = chest,
                 layerFit,
                 footGeometry = options.referencePlane == null ? null : MeasureFoot(
-                    renderer, animator, baked, region == "foot_left", options.referencePlane, shoePaths, referencePose),
+                    renderer, animator, baked, region == "foot_left", options.referencePlane, shoePaths, referencePose, sample),
                 geometryFindings = findings.ToArray(),
                 outfitsUntouchedNote = "No clothing GameObject activeSelf or renderer visibility was changed.",
                 geometryScope = "Current evaluated mesh and pose; unevaluated build-time drivers are not applied by this inspection."
             };
+            if (sample != null)
+            {
+                var measuredRegion = JObject.FromObject(payload);
+                if (excluded != null) measuredRegion["excludedClothing"] = excluded;
+                var world = renderer.localToWorldMatrix;
+                double area = 0;
+                int triangles = 0, invalid = 0;
+                VisitTriangles(renderer.sharedMesh, (a, b, c) =>
+                {
+                    if (!regionMask[a] || !regionMask[b] || !regionMask[c]) return;
+                    var cross = Vector3.Cross(world.MultiplyVector(baked[b] - baked[a]), world.MultiplyVector(baked[c] - baked[a]));
+                    if (!Finite(cross)) { invalid++; return; }
+                    area += cross.magnitude * .5;
+                    triangles++;
+                });
+                measuredRegion["surface"] = JObject.FromObject(new { fullyInRegionTriangles = triangles, nonFiniteTriangles = invalid,
+                    worldAreaM2 = triangles > 0 ? (double?)area : null });
+                payload = measuredRegion;
+            }
             if (suspectBlendshapes.Length != 0)
             {
-                var enriched = JObject.FromObject(payload);
+                var enriched = payload as JObject ?? JObject.FromObject(payload);
                 enriched["suspectBlendshapes"] = JArray.FromObject(suspectBlendshapes);
                 enriched["suspectBlendshapeDisplacementScope"] =
                     "Per-shape vertex deltas at the current weight and reconstructed skin pose, in world meters. RMS includes unchanged vertices in the measured region. This ranks contributions for investigation.";
@@ -393,7 +437,7 @@ namespace VRCForge.Editor
         private static ReferenceGeometry CompareReference(SkinnedMeshRenderer current, Animator currentAvatar,
             (HumanBodyBones bone, HumanBodyBones end)[] axes, int componentIndex, string path, Vector3[] rest, Vector3[] baked, List<int> selected,
             bool[] currentMask, bool[] currentCovered,
-            out (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose)
+            out (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose, SampleMeshes sample)
         {
             referencePose = default;
             var target = ResolveExactObject(path);
@@ -438,7 +482,7 @@ namespace VRCForge.Editor
             result.newlyOrphanedVertexCount = newlyOrphaned.Count();
             result.newlyOrphanedLocations = SampleWorldVertices(current, baked, newlyOrphaned);
             result.removedTriangleLocations = ReferenceTriangleLocations(current, baked, referenceTriangles, currentTriangles);
-            var referenceBaked = BakeVertices(reference, referenceRest);
+            var referenceBaked = BakeVertices(reference, referenceRest, sample);
             referencePose = (reference, referenceAvatar, referenceBaked);
             result.displacement = MeasureDisplacement(current, currentAvatar.transform, baked,
                 reference, referenceAvatar.transform, referenceBaked, selected.Where(index => currentCovered[index] && referenceCovered[index]).ToList());
@@ -551,7 +595,7 @@ namespace VRCForge.Editor
         }
 
         private static SkinnedMeshRenderer[] FindLimbCoveringClothing(SkinnedMeshRenderer body, Animator avatar,
-            HashSet<Transform> limbBones, string[] clothingPaths)
+            HashSet<Transform> limbBones, string[] clothingPaths, JArray excluded)
         {
             var garments = new HashSet<SkinnedMeshRenderer>();
             var covering = new List<SkinnedMeshRenderer>();
@@ -563,13 +607,18 @@ namespace VRCForge.Editor
                     || !garments.Add(renderers[0]))
                     throw new ArgumentException($"Clothing path must identify one distinct skinned garment under the avatar: '{path}'.");
                 var garment = renderers[0];
-                if (!garment.enabled || !garment.gameObject.activeInHierarchy || garment.forceRenderingOff) continue;
+                if (!garment.enabled || !garment.gameObject.activeInHierarchy || garment.forceRenderingOff)
+                {
+                    excluded?.Add(new JObject { ["path"] = path, ["reason"] = "inactive_or_hidden" });
+                    continue;
+                }
                 if (garment.sharedMesh == null)
                     throw new ArgumentException($"Active clothing mesh is missing: '{path}'.");
                 var weighted = InfluencedVertices(garment, limbBones.Contains);
                 var surface = TriangleVertexCoverage(garment.sharedMesh);
                 if (Enumerable.Range(0, surface.Length).Any(index => surface[index] && weighted[index]))
                     covering.Add(garment);
+                else excluded?.Add(new JObject { ["path"] = path, ["reason"] = "no_influenced_surface" });
             }
             return covering.ToArray();
         }
@@ -603,23 +652,14 @@ namespace VRCForge.Editor
             return missing;
         }
 
-        internal static Vector3[] BakeVertices(SkinnedMeshRenderer renderer, Vector3[] rest = null)
+        internal static Vector3[] BakeVertices(SkinnedMeshRenderer renderer, Vector3[] rest = null, SampleMeshes sample = null)
         {
             var source = renderer.sharedMesh;
-            var baked = new Mesh();
-            try
-            {
-                renderer.BakeMesh(baked, false);
-                var vertices = baked.vertices;
-                // GetBonesPerVertex is a borrowed per-vertex view, not the variable-length influence list.
-                var failure = AlignmentFailure(source, rest ?? SourceVectors(source), vertices, source.GetBonesPerVertex().Length);
-                if (failure != null) throw new VertexAlignmentException(failure);
-                return vertices;
-            }
-            finally
-            {
-                UnityEngine.Object.DestroyImmediate(baked);
-            }
+            var vertices = (sample ?? new SampleMeshes()).Read(renderer).vertices;
+            // GetBonesPerVertex is a borrowed per-vertex view, not the variable-length influence list.
+            var failure = AlignmentFailure(source, rest ?? SourceVectors(source), vertices, source.GetBonesPerVertex().Length);
+            if (failure != null) throw new VertexAlignmentException(failure);
+            return vertices;
         }
 
         private static object MeasureDisplacement(SkinnedMeshRenderer current, Transform currentRoot, Vector3[] currentVertices,
@@ -682,7 +722,7 @@ namespace VRCForge.Editor
         }
 
         private static object MeasureFoot(SkinnedMeshRenderer body, Animator animator, Vector3[] baked, bool left,
-            JObject plane, string[] shoePaths, (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose)
+            JObject plane, string[] shoePaths, (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose, SampleMeshes meshes)
         {
             var origin = ReadPlaneVector(plane, "point");
             var normal = ReadPlaneVector(plane, "normal").normalized;
@@ -742,7 +782,7 @@ namespace VRCForge.Editor
                     var mesh = renderers[0] is SkinnedMeshRenderer skinned ? skinned.sharedMesh :
                         renderers[0] is MeshRenderer ? target.GetComponent<MeshFilter>()?.sharedMesh : null;
                     if (mesh == null) throw new ArgumentException($"Footwear needs a mesh: '{path}'.");
-                    var points = renderers[0] is SkinnedMeshRenderer shoe ? BakeVertices(shoe) : SourceVectors(mesh);
+                    var points = renderers[0] is SkinnedMeshRenderer shoe ? BakeVertices(shoe, sample: meshes) : SourceVectors(mesh);
                     foreach (var sample in SurfaceVertices(mesh, points, target.transform))
                     {
                         if (Vector3.Dot(sample.point - midpoint, sideDirection) > 0f) sole.Add(Height(sample.point));

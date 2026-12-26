@@ -5,10 +5,8 @@ from test_curve_fx_authoring_runtime_contract import method
 
 def test_actual_clip_evidence_and_read_path(tmp_path):
     source = Path("Assets/VRCForge/Editor/RuntimeObservationTool.cs").read_text(encoding="utf-8")
-    assert "ClipSnapshot(controller.GetCurrentAnimatorClipInfo(i))" in source
-    assert "ClipSnapshot(controller.GetNextAnimatorClipInfo(i))" in source
-    assert "controller.GetLayerName(i)" in source and "controller.GetLayerWeight(i)" in source
-    actual = method(source, "internal static JObject ClipSnapshot") + method(source, "internal static void PageDetails")
+    actual = "".join(method(source, signature) for signature in (
+        "internal static JObject ClipSnapshot", "internal static void PageDetails", "internal JArray ReadStates"))
     base=Path(os.environ["DOTNET_ROOT"]) if os.environ.get("DOTNET_ROOT") else Path.home() / "AppData" / "Local" / "Microsoft" / "dotnet"
     compiler=sorted((base/"sdk").glob("*/Roslyn/bincore/csc.dll"))[-1]
     refs=sorted((base/"packs/Microsoft.NETCore.App.Ref").glob("*/ref/net8.0"))[-1]
@@ -18,9 +16,36 @@ class AnimationClip {public string name,Path;public static implicit operator boo
 struct AnimatorClipInfo {public AnimationClip clip;public float weight;}
 static class AssetDatabase {public static string GetAssetPath(AnimationClip c)=>c.Path??"";public static string AssetPathToGUID(string p)=>"guid:"+p;}
 '''
-    runner=r'''static int Main(){
+    runner=r'''
+class Layer {
+ public AnimatorClipInfo[] current,next;
+ public bool IsValid()=>true;
+ public int GetLayerCount()=>1;
+ public string GetLayerName(int i)=>"sample";
+ public float GetLayerWeight(int i)=>.75f;
+ public bool IsInTransition(int i)=>true;
+ public (int fullPathHash,float normalizedTime) GetCurrentAnimatorStateInfo(int i)=>(12,.4f);
+ public (int fullPathHash,float normalizedTime) GetNextAnimatorStateInfo(int i)=>(14,.2f);
+ public AnimatorClipInfo[] GetCurrentAnimatorClipInfo(int i)=>current;
+ public AnimatorClipInfo[] GetNextAnimatorClipInfo(int i)=>next;
+}
+static class BlendshapeDriverScanner {
+ public static void AddPlayLayer(object animator,string path,int slot,string name,float weight,AnimatorClipInfo[] current,
+ AnimatorClipInfo[] next,object targets,object shapes,JArray rows,bool includeCurve){
+ if(!includeCurve||current.Length!=18||next.Length!=1)throw new Exception("binding samples lost");
+ rows.Add(name);}
+}
+object Animator=new object();
+(string AvatarPath,int id) Manager=("Actor",1);
+(object Targets,object Shapes) Batch=(null,null);
+System.Collections.Generic.List<Layer> Controllers=new System.Collections.Generic.List<Layer>();
+static int Main(){
 var clips=new AnimatorClipInfo[18];for(int i=0;i<clips.Length;i++)clips[i]=new AnimatorClipInfo{clip=new AnimationClip{name="actual"+i,Path="Assets/"+i+".anim"},weight=.25f};
-var captured=ClipSnapshot(clips);var page=new JObject{["frames"]=new JArray(captured.DeepClone())};PageDetails(page,0);var value=(JObject)page["frames"][0];var rows=(JArray)value["clips"];
+var job=new Probe();job.Controllers.Add(new Layer{current=clips,next=new[]{clips[2]}});
+var bindings=new JArray();var state=job.ReadStates(bindings)[0];
+if((string)state["layerName"]!="sample"||(float)state["layerWeight"]!=.75f||(string)bindings.Single()!="sample"
+    ||(string)state["nextClips"]["clips"][0]["name"]!="actual2")throw new Exception("active or next layer evidence lost");
+var captured=state["currentClips"];var page=new JObject{["frames"]=new JArray(captured.DeepClone())};PageDetails(page,0);var value=(JObject)page["frames"][0];var rows=(JArray)value["clips"];
 var next=new JObject{["frames"]=new JArray(captured.DeepClone())};PageDetails(next,(int)page["nextRequest"]["arguments"]["detailPage"]);if((bool)next["hasMore"]||(string)next["frames"][0]["clips"][1]["name"]!="actual17")throw new Exception("next clip page lost captured data");
 if(rows.Count!=16||(int)value["totalCount"]!=18||!(bool)value["truncated"]||(string)rows[0]["assetGuid"]!="guid:Assets/0.anim"||(float)rows[0]["weight"]!=.25f)throw new Exception("actual clip or bounded evidence wrong");
 var runtime=ClipSnapshot(new[]{new AnimatorClipInfo{clip=new AnimationClip{name="runtime"}},new AnimatorClipInfo()});

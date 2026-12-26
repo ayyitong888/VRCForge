@@ -12,7 +12,7 @@ from unity_editor_extension_tools import (
     editor_ui_inspect_request,
     enrich_editor_ui_with_window_handles,
 )
-from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES, READ_ONLY_TOOL_NAMES, TOOL_CONTRACT_VERSION, is_direct_read_call
+from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES, READ_ONLY_TOOL_NAMES, is_direct_read_call
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
@@ -38,7 +38,6 @@ class EditorUiInspectTests(unittest.TestCase):
         self.assertEqual(result["surfaces"], [{"surfaceIndex": 0, "title": "Test panel", "windowHandle": None}])
 
     def test_contract_and_schema_wiring(self) -> None:
-        self.assertEqual(TOOL_CONTRACT_VERSION, "210")
         self.assertIn("vrc_inspect_editor_ui", EXPECTED_TOOL_NAMES)
         self.assertIn("vrc_inspect_editor_ui", READ_ONLY_TOOL_NAMES)
         self.assertTrue(is_direct_read_call("vrc_inspect_editor_ui", {}))

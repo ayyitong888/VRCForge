@@ -18,13 +18,41 @@ namespace VRCForge.Editor
     {
         internal const int MaxFrames = 32;
         internal static readonly Dictionary<string, Job> Jobs = new Dictionary<string, Job>();
-        private static Job active;
+        private static volatile Job active;
         internal static bool HasActiveWrite => active != null;
         static RuntimeObservation()
         {
-            AssemblyReloadEvents.beforeAssemblyReload += () => active?.Finish("assembly_reload");
-            EditorApplication.playModeStateChanged += state => { if (state == PlayModeStateChange.ExitingPlayMode) active?.Finish("play_mode_ended"); };
-            EditorApplication.update += Watch;
+            // The authenticated stop route has already matched the owning session and turn.
+            // Signal only; the Editor thread owns restoration and resource disposal.
+            BuildTestJobs.Register("vrc_start_runtime_observation", id =>
+            {
+                var job = active;
+                if (job?.Batch == null || job.Id != id) return false;
+                job.Batch.Cancelled = true;
+                return true;
+            }, _ => null);
+        }
+        private static void Reload() => Interrupt("assembly_reload");
+        private static void Quit() => active?.Finish("editor_quitting");
+        private static void PlayChanged(PlayModeStateChange state)
+        {
+            if (state == PlayModeStateChange.ExitingPlayMode) Interrupt("play_mode_ended");
+        }
+        private static void ReleaseOwner()
+        {
+            EditorApplication.update -= Watch;
+            EditorApplication.playModeStateChanged -= PlayChanged;
+            EditorApplication.quitting -= Quit;
+            AssemblyReloadEvents.beforeAssemblyReload -= Reload;
+            active = null;
+        }
+        internal const string InterruptedKey = "VRCForge.RuntimeObservation.Interrupted";
+        private static void Interrupt(string reason)
+        {
+            var job = active;
+            if (job == null) return;
+            job.Finish(reason);
+            if (job.Batch != null) SessionState.SetString(InterruptedKey, job.Result(-1).ToString(Newtonsoft.Json.Formatting.None));
         }
         private static void Watch()
         {
@@ -40,9 +68,9 @@ namespace VRCForge.Editor
             return type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance)?.GetValue(value)
                 ?? type.GetField(name, BindingFlags.Public | BindingFlags.Instance)?.GetValue(value);
         }
-        internal static void ValidateLimits(double duration, int frames, int width, int height)
+        internal static void ValidateLimits(double duration, int frames, int width, int height, bool batch = false)
         {
-            if (double.IsNaN(duration) || double.IsInfinity(duration) || duration < .1 || duration > 10 || frames < 2 || frames > MaxFrames
+            if (double.IsNaN(duration) || double.IsInfinity(duration) || duration < .1 || duration > 10 || frames < (batch ? 1 : 2) || frames > MaxFrames
                 || width < 128 || height < 128 || width > 512 || height > 512 || (long)(frames + 1) * width * height * 3 > 24 * 1024 * 1024)
                 throw new ArgumentException("Observation requires 0.1–10 seconds, 2–32 frames, 128–512 pixels, at most 24 MiB raw pixels.");
         }
@@ -145,7 +173,9 @@ namespace VRCForge.Editor
                 var duration = args.Value<double>("durationSeconds");
                 var count = args.Value<int>("frameCount");
                 var width = args.Value<int>("width"); var height = args.Value<int>("height");
-                ValidateLimits(duration, count, width, height);
+                var batch = args["stateBatch"] as JObject;
+                if (args["stateBatch"] != null && batch == null) throw new ArgumentException("stateBatch must be an object.");
+                ValidateLimits(duration, count, width, height, batch != null);
                 var path = args.Value<string>("avatarPath") ?? "";
                 if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("An exact Avatar path is required.");
                 var facts = new GestureManagerRuntimeBridge.BindingFacts();
@@ -162,7 +192,7 @@ namespace VRCForge.Editor
                 var controllers = Controllers(animator);
                 var probes = PrepareRendererProbes(args["rendererProbes"], avatar, path);
                 var name = args.Value<string>("parameterName") ?? "";
-                if (!GestureManagerRuntimeBridge.TryReadParameter(manager, name, out var parameter, out var before, out _)) throw new ArgumentException("The exact existing GM parameter was not found.");
+                if (!GestureManagerRuntimeBridge.TryReadParameter(manager, name, out var parameter, out var before, out var initialType)) throw new ArgumentException("The exact existing GM parameter was not found.");
                 var requested = args.Value<float>("value");
                 if (float.IsNaN(requested) || float.IsInfinity(requested)) throw new ArgumentException("Parameter value must be finite.");
                 if (args["parameterSteps"] != null && !(args["parameterSteps"] is JArray)) throw new ArgumentException("parameterSteps must be an array.");
@@ -180,10 +210,10 @@ namespace VRCForge.Editor
                     var time = step.Value<double>("timeSeconds"); var stepName = step.Value<string>("parameterName") ?? ""; var stepValue = step.Value<float>("value");
                     if (double.IsNaN(time) || double.IsInfinity(time) || time < 0 || time > duration || time <= previousStepTime || string.IsNullOrWhiteSpace(stepName)
                         || float.IsNaN(stepValue) || float.IsInfinity(stepValue)) throw new ArgumentException("parameterSteps must be finite, in range, and strictly increasing.");
-                    if (!GestureManagerRuntimeBridge.TryReadParameter(manager, stepName, out var stepParameter, out _, out var stepType))
+                    if (!GestureManagerRuntimeBridge.TryReadParameter(manager, stepName, out var stepParameter, out var initial, out var stepType))
                         throw new ArgumentException("The exact existing GM parameter was not found: " + stepName);
                     if (!ValidStepValue(stepType, stepValue)) throw new ArgumentException("parameterSteps value does not match parameter type: " + stepName);
-                    steps.Add(new ParameterStep { TimeSeconds = time, Name = stepName, Value = stepValue, Parameter = stepParameter, Type = stepType });
+                    steps.Add(new ParameterStep { TimeSeconds = time, Name = stepName, Value = stepValue, Parameter = stepParameter, Type = stepType, Initial = initial });
                     previousStepTime = time;
                 }
                 var id = args.Value<string>("jobId") ?? "";
@@ -192,23 +222,28 @@ namespace VRCForge.Editor
                 var output = Path.GetFullPath(args.Value<string>("outputDirectory") ?? "");
                 if (!string.Equals(output, Path.Combine(root, id), StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Only the exact managed observation artifact directory is allowed.");
                 if (Directory.Exists(output) || File.Exists(output)) throw new IOException("Observation artifact destination already exists.");
-                var position = Vector(args["cameraPosition"]); var target = Vector(args["targetPosition"]); var up = Vector(args["upVector"]);
-                if ((target - position).sqrMagnitude < .000001f || Vector3.Cross(target - position, up).sqrMagnitude < .000001f) throw new ArgumentException("Camera basis is degenerate.");
-                var fov = args.Value<float>("fieldOfView");
-                if (float.IsNaN(fov) || fov < 1 || fov > 179) throw new ArgumentException("fieldOfView must be 1–179.");
+                var primary = View(args);
                 job = new Job { Id = id, Manager = manager, Avatar = avatar, Animator = animator, Controllers = controllers,
                     Parameter = parameter, ParameterName = name, Requested = requested, Before = before, Steps = steps, Probes = probes,
                     Duration = duration, Count = count, Width = width, Height = height, Output = output, Identity = CoreIdentity() };
-                job.CreateCamera(position, target, up, fov);
-                job.ReadStates(); // Reject invalid/empty graph evidence before mutation.
-                job.Capture(-1, 0); // Baseline before the one permitted trigger.
+                if (batch != null) job.Batch = new StateBatch(job, batch, primary, initialType);
+                job.CreateCamera(primary);
+                job.Capture(-1, 0); // Baseline before the first trigger.
                 if (Jobs.Count >= 8) { var old = Jobs.FirstOrDefault(pair => pair.Value != active); if (old.Key != null) Jobs.Remove(old.Key); }
                 Jobs.Add(id, job); active = job;
+                AssemblyReloadEvents.beforeAssemblyReload += Reload;
+                EditorApplication.quitting += Quit;
+                EditorApplication.playModeStateChanged += PlayChanged;
+                EditorApplication.update += Watch;
                 job.StartTime = EditorApplication.timeSinceStartup;
                 job.Deadline = job.StartTime + duration + 2;
+                job.Batch?.Begin();
                 job.Started = true;
+                job.Batch?.Applying(name);
                 GestureManagerRuntimeBridge.SetParameter(manager, parameter, requested);
-                if (!GestureManagerRuntimeBridge.TryReadParameter(manager, name, out _, out var triggerReadback, out _) || triggerReadback != requested)
+                var read = GestureManagerRuntimeBridge.TryReadParameter(manager, name, out var current, out var triggerReadback, out _);
+                if (read && job.Batch != null) job.Batch.TriggerReadback = triggerReadback;
+                if (!read || !ReferenceEquals(parameter, current) || triggerReadback != requested)
                     throw new InvalidOperationException("GM parameter trigger readback differs from the request.");
                 job.Pump.Tick = job.Tick;
                 job.Pump.Lost = () => job.Finish("frame_pump_destroyed");
@@ -216,7 +251,8 @@ namespace VRCForge.Editor
             }
             catch (Exception exception)
             {
-                if (job != null) { job.Finish(exception.Message); return VRCForgeToolResult.Completed("Runtime observation stopped.", job.Result()); }
+                job?.Finish(exception.Message);
+                if (job?.Started == true) return VRCForgeToolResult.Completed("Runtime observation stopped.", job.Result());
                 return VRCForgeToolResult.RejectedBeforeMutation("runtime_observation_rejected", exception.Message, "runtime_observation", "preflight", exception: exception);
             }
         }
@@ -417,8 +453,200 @@ namespace VRCForge.Editor
             if (string.Equals(type, "Int", StringComparison.OrdinalIgnoreCase) || string.Equals(type, "Integer", StringComparison.OrdinalIgnoreCase)) return value == Mathf.Round(value);
             return string.Equals(type, "Float", StringComparison.OrdinalIgnoreCase) || string.Equals(type, "Single", StringComparison.OrdinalIgnoreCase);
         }
+        private static (Vector3 position, Quaternion rotation, float fov) View(JToken view)
+        {
+            var position = Vector(view["cameraPosition"]);
+            var direction = Vector(view["targetPosition"]) - position;
+            var up = Vector(view["upVector"]);
+            var fov = view.Value<float>("fieldOfView");
+            if (!(fov >= 1 && fov <= 179) || Vector3.Cross(direction, up).sqrMagnitude < .000001f || direction.sqrMagnitude < .000001f)
+                throw new ArgumentException("Invalid observation view basis or field of view.");
+            return (position, Quaternion.LookRotation(direction, up), fov);
+        }
+
+        internal sealed class StateBatch
+        {
+            internal readonly JObject Request;
+            private readonly List<(Vector3 position, Quaternion rotation, float fov)> views =
+                new List<(Vector3, Quaternion, float)>();
+            private readonly Dictionary<string, ParameterStep> original = new Dictionary<string, ParameterStep>();
+            private readonly List<string> touched = new List<string>();
+            private readonly Job job;
+            private readonly JArray restoration = new JArray();
+            private int progress = -1;
+            internal volatile bool Cancelled;
+            internal readonly Dictionary<SkinnedMeshRenderer, string> Targets;
+            internal readonly HashSet<(string path, string shape)> Shapes;
+            private int mismatches;
+            internal int AppliedFrame;
+            private int MissingRegions;
+            internal float? TriggerReadback;
+            internal StateBatch(Job owner, JObject request, (Vector3, Quaternion, float) primary, string initialType)
+            {
+                job = owner;
+                Request = request;
+                if (request["regions"] != null && !(request["regions"] is JArray)
+                    || request["additionalViews"] != null && !(request["additionalViews"] is JArray))
+                    throw new ArgumentException("Batch regions and additionalViews must be arrays.");
+                views.Add(primary);
+                views.AddRange((request["additionalViews"] as JArray ?? new JArray()).Select(View));
+                Targets = job.Probes.Where(p => p.BlendShapeNames.Length > 0).GroupBy(p => (SkinnedMeshRenderer)p.Renderer)
+                    .ToDictionary(group => group.Key, group => group.First().Path);
+                Shapes = new HashSet<(string, string)>(job.Probes.SelectMany(p => p.BlendShapeNames.Select(name => (p.Path, name))));
+                if (job.Count != job.Steps.Count + 1 || (job.Count + 1L) * views.Count > MaxFrames + 1
+                    || (job.Count + 1L) * views.Count * job.Width * job.Height * 3 > 24 * 1024 * 1024)
+                    throw new ArgumentException("Use one frame per requested state and include every baseline view in the observation budget.");
+                if (!ValidStepValue(initialType, job.Requested)) throw new ArgumentException("Initial parameter type mismatch.");
+                original.Add(job.ParameterName, new ParameterStep { Name = job.ParameterName, Type = initialType,
+                    Parameter = job.Parameter, Value = (float)job.Before });
+                foreach (var step in job.Steps)
+                    if (!original.ContainsKey(step.Name)) original.Add(step.Name, new ParameterStep { Name = step.Name,
+                        Parameter = step.Parameter, Type = step.Type, Value = step.Initial });
+            }
+
+            internal void Begin()
+            {
+                progress = Progress.Start("VRCForge runtime observation", job.Manager.AvatarPath);
+                Progress.RegisterCancelCallback(progress, () => { Cancelled = true; return true; });
+            }
+
+            internal void Applying(string name)
+            {
+                AppliedFrame = Time.frameCount;
+                touched.Remove(name);
+                touched.Add(name);
+            }
+
+            internal void Restore()
+            {
+                if (progress >= 0) job.Cleanup(() => Progress.Remove(progress));
+                foreach (var name in touched.AsEnumerable().Reverse())
+                {
+                    var step = original[name];
+                    var row = new JObject { ["parameterName"] = name, ["initialValue"] = step.Value };
+                    restoration.Add(row);
+                    try
+                    {
+                        if (!EditorApplication.isPlaying || !job.Avatar || !job.Manager.Behaviour ||
+                            !ReferenceEquals(PublicMember(job.Manager.Behaviour, "Module"), job.Manager.Module)
+                            || PublicMember(job.Manager.Module, "Avatar") as GameObject != job.Avatar)
+                            throw new InvalidOperationException("Original Play binding unavailable.");
+                        var value = Read(step);
+                        if (value != step.Value)
+                        {
+                            GestureManagerRuntimeBridge.SetParameter(job.Manager, step.Parameter, step.Value);
+                            value = Read(step);
+                        }
+                        row["actualValue"] = value;
+                        if (value != step.Value) throw new InvalidOperationException("Restoration readback differs.");
+                        row["restored"] = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        row["restored"] = false;
+                        row["error"] = ex.Message;
+                        job.Error += " Restore " + name + ": " + ex.Message;
+                    }
+                }
+            }
+
+            private float Read(ParameterStep step)
+            {
+                if (!GestureManagerRuntimeBridge.TryReadParameter(job.Manager, step.Name, out var parameter, out var value, out var type)
+                    || !ReferenceEquals(parameter, step.Parameter) || type != step.Type)
+                    throw new InvalidOperationException("Observation parameter identity changed: " + step.Name);
+                return value;
+            }
+
+            internal void Observe(JObject frame, int index, JArray states)
+            {
+                var parameters = new JArray();
+                foreach (var pair in original)
+                {
+                    var expected = job.Steps.Take(index).LastOrDefault(step => step.Name == pair.Key)?.Value
+                        ?? (index >= 0 && pair.Key == job.ParameterName ? job.Requested : pair.Value.Value);
+                    var actual = pair.Key == job.ParameterName ? frame.Value<float>("parameterValue") : Read(pair.Value);
+                    parameters.Add(new JObject { ["parameterName"] = pair.Key, ["expected"] = expected,
+                        ["actual"] = actual, ["matches"] = actual == expected });
+                }
+                frame["parameters"] = parameters;
+                var mismatch = parameters.Any(p => !p.Value<bool>("matches"));
+                if (mismatch) mismatches++;
+                frame["stability"] = states.Any(layer => layer.Value<bool>("inTransition")) ? "in_transition" :
+                    mismatch ? "parameter_mismatch" : "no_transition_observed_stability_unconfirmed";
+                var sample = new SkinnedMeshRegionInspection.SampleMeshes();
+                var regions = new JArray();
+                foreach (var token in Request["regions"] as JArray ?? new JArray())
+                {
+                    var row = new JObject { ["requestIndex"] = regions.Count };
+                    regions.Add(row);
+                    try
+                    {
+                        var p = token.ToObject<InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters>();
+                        var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
+                        if (!go.transform.IsChildOf(job.Avatar.transform) || ComponentCrudCore.GetHierarchyPath(go.transform) != p.gameObjectPath)
+                            throw new ArgumentException("Region requires an exact path under the observed Avatar.");
+                        var componentIndex = p.componentIndex ?? 0;
+                        var renderer = (SkinnedMeshRenderer)ComponentCrudCore.ResolveComponent(go, typeof(SkinnedMeshRenderer), componentIndex);
+                        row["rendererInstanceId"] = renderer.GetInstanceID();
+                        row["activeInHierarchy"] = go.activeInHierarchy;
+                        row["rendererEnabled"] = renderer.enabled;
+                        if (!go.activeInHierarchy || !renderer.enabled || renderer.forceRenderingOff)
+                            throw new InvalidOperationException("Renderer inactive, disabled or forced off.");
+                        if (!renderer.sharedMesh || string.IsNullOrEmpty(p.boneRegion))
+                            throw new ArgumentException("Region requires a mesh and boneRegion.");
+                        var geometry = sample.Read(renderer);
+                        var result = SkinnedMeshRegionInspection.Measure(renderer, componentIndex, p,
+                            sample.Rest(renderer.sharedMesh), geometry.vertices, geometry.normals, sample);
+                        if (result.Payload != null) row["measurement"] = JToken.FromObject(result.Payload);
+                        if (!result.IsSuccessful) throw new InvalidOperationException(result.Message);
+                    }
+                    catch (Exception ex) { row["omitted"] = ex.Message; MissingRegions++; }
+                }
+                frame["regions"] = regions;
+                frame["bakeMeshCount"] = sample.BakeCount;
+            }
+
+            internal void Render(JObject frame)
+            {
+                var extra = new JArray();
+                frame["additionalViews"] = extra;
+                for (int i = 0; i < views.Count; i++)
+                {
+                    var view = views[i];
+                    job.Camera.transform.SetPositionAndRotation(view.position, view.rotation);
+                    job.Camera.fieldOfView = view.fov;
+                    var image = i == 0 ? frame : new JObject();
+                    if (i > 0) extra.Add(image);
+                    image["viewIndex"] = i;
+                    job.Render(image);
+                }
+            }
+
+            internal void Describe(JObject result)
+            {
+                result["stateBatch"] = Request.DeepClone();
+                result["initialPlayMode"] = true;
+                result["primaryView"] = JObject.FromObject(new { position = new { x = views[0].position.x, y = views[0].position.y, z = views[0].position.z },
+                    rotation = new { x = views[0].rotation.x, y = views[0].rotation.y, z = views[0].rotation.z, w = views[0].rotation.w }, fieldOfView = views[0].fov });
+                result["viewScope"] = "Private observation camera only; scene view, selection and visibility unchanged by capture.";
+                result["restoration"] = restoration.DeepClone();
+                result["omittedRegions"] = MissingRegions;
+                result["unobservedStates"] = job.Count - job.Next;
+                result["triggerReadback"] = TriggerReadback;
+                result["parameterMismatchFrames"] = mismatches;
+                result["coverageComplete"] = job.Done && job.Next == job.Count && MissingRegions == 0 && mismatches == 0 && string.IsNullOrEmpty(job.Error);
+                result["verificationScope"] = "Sampling and artifact readback only. Check coverage, stability and visual results separately.";
+                if (MissingRegions != 0) result["coverageStatus"] = "regions_omitted";
+                else if (mismatches != 0) result["coverageStatus"] = "parameter_mismatch";
+            }
+        }
+
+
         internal sealed class Job
         {
+            internal StateBatch Batch;
+            internal readonly List<JObject> Images = new List<JObject>();
             internal string Id, Output, Identity, ParameterName, Error = "";
             internal GestureManagerRuntimeBridge.ManagerBinding Manager;
             internal GameObject Avatar, CameraObject;
@@ -446,18 +674,19 @@ namespace VRCForge.Editor
             internal RuntimeObservationFramePump Pump;
             internal readonly List<Texture2D> Pixels = new List<Texture2D>();
             internal readonly JArray Frames = new JArray();
-            internal void CreateCamera(Vector3 position, Vector3 target, Vector3 up, float fov)
+            internal void CreateCamera((Vector3 position, Quaternion rotation, float fov) primary)
             {
                 CameraObject = new GameObject("VRCForge_RuntimeObservation") { hideFlags = HideFlags.HideAndDontSave };
                 Camera = CameraObject.AddComponent<Camera>(); Camera.enabled = false;
-                Camera.transform.SetPositionAndRotation(position, Quaternion.LookRotation(target - position, up));
-                Camera.fieldOfView = fov; Camera.aspect = Width / (float)Height; Camera.nearClipPlane = .01f; Camera.farClipPlane = 1000;
+                Camera.transform.SetPositionAndRotation(primary.position, primary.rotation);
+                Camera.fieldOfView = primary.fov; Camera.aspect = Width / (float)Height; Camera.nearClipPlane = .01f; Camera.farClipPlane = 1000;
                 Camera.cullingMask = ~0;
                 Target = new RenderTexture(Width, Height, 24) { hideFlags = HideFlags.HideAndDontSave };
-                Target.Create(); Camera.targetTexture = Target;
+                if (!Target.Create()) throw new InvalidOperationException("Observation render texture unavailable.");
+                Camera.targetTexture = Target;
                 Pump = CameraObject.AddComponent<RuntimeObservationFramePump>();
             }
-            internal JArray ReadStates()
+            internal JArray ReadStates(JArray bindings)
             {
                 var result = new JArray();
                 for (int c = 0; c < Controllers.Count; c++)
@@ -468,10 +697,17 @@ namespace VRCForge.Editor
                     {
                         var state = controller.GetCurrentAnimatorStateInfo(i);
                         var next = controller.GetNextAnimatorStateInfo(i);
+                        var clips = controller.GetCurrentAnimatorClipInfo(i);
+                        var nextClips = controller.GetNextAnimatorClipInfo(i);
+                        var name = controller.GetLayerName(i);
+                        var weight = controller.GetLayerWeight(i);
+                        if (bindings != null)
+                            BlendshapeDriverScanner.AddPlayLayer(Animator, Manager.AvatarPath, c, name, weight, clips, nextClips,
+                                Batch.Targets, Batch.Shapes, bindings, includeCurve: true);
                         result.Add(new JObject { ["controllerIndex"] = c, ["layerIndex"] = i,
-                            ["layerName"] = controller.GetLayerName(i), ["layerWeight"] = controller.GetLayerWeight(i),
-                            ["currentClips"] = ClipSnapshot(controller.GetCurrentAnimatorClipInfo(i)),
-                            ["nextClips"] = ClipSnapshot(controller.GetNextAnimatorClipInfo(i)), ["stateHash"] = state.fullPathHash,
+                            ["layerName"] = name, ["layerWeight"] = weight,
+                            ["currentClips"] = ClipSnapshot(clips),
+                            ["nextClips"] = ClipSnapshot(nextClips), ["stateHash"] = state.fullPathHash,
                             ["normalizedTime"] = state.normalizedTime, ["inTransition"] = controller.IsInTransition(i), ["nextStateHash"] = next.fullPathHash });
                     }
                 }
@@ -492,6 +728,7 @@ namespace VRCForge.Editor
             {
                 LastWatchTime = EditorApplication.timeSinceStartup;
                 LastWatchFrame = Time.frameCount;
+                if (Batch?.Cancelled == true) { Finish("cancelled_by_user"); return; }
                 if (EditorApplication.timeSinceStartup > Deadline)
                 {
                     DeadlineElapsed = EditorApplication.timeSinceStartup - StartTime;
@@ -501,14 +738,29 @@ namespace VRCForge.Editor
             internal void Capture(int index, double elapsed)
             {
                 LastCapturePhase = "identity";
-                AssertIdentity();
-                if (!GestureManagerRuntimeBridge.TryReadParameter(Manager, ParameterName, out _, out var value, out var type)) throw new InvalidOperationException("GM parameter disappeared.");
+                if (index < 0) AssertIdentity();
+                if (!GestureManagerRuntimeBridge.TryReadParameter(Manager, ParameterName, out var parameter, out var value, out var type)
+                    || !ReferenceEquals(parameter, Parameter)) throw new InvalidOperationException("GM parameter disappeared.");
                 LastCapturePhase = "states";
-                var states = ReadStates();
+                var bindings = Batch?.Shapes.Count > 0 ? new JArray() : null;
+                var states = ReadStates(bindings);
                 LastCapturePhase = "probes";
                 var probeStarted = EditorApplication.timeSinceStartup;
                 var probes = Probes.Count == 0 ? null : new JArray(Probes.Select(probe => ReadRendererProbe(probe, Avatar)));
                 LastProbeElapsedMs = (EditorApplication.timeSinceStartup - probeStarted) * 1000.0;
+                var frame = new JObject { ["sampleIndex"] = index,
+                    ["requestedElapsedSeconds"] = index < 0 ? -1 : Batch == null ? index * Duration / (Count - 1) : index == 0 ? 0 : Steps[index - 1].TimeSeconds,
+                    ["actualElapsedSeconds"] = elapsed, ["unityFrame"] = Time.frameCount, ["parameterValue"] = value,
+                    ["parameterType"] = type, ["states"] = states, ["probeElapsedMs"] = LastProbeElapsedMs };
+                if (bindings != null) frame["activeCurveBindings"] = bindings;
+                if (probes != null) frame["rendererProbes"] = probes;
+                Batch?.Observe(frame, index, states);
+                Frames.Add(frame);
+                if (Batch == null) Render(frame);
+                else Batch.Render(frame);
+            }
+            internal void Render(JObject image)
+            {
                 var previous = RenderTexture.active;
                 Texture2D texture = null;
                 try
@@ -523,12 +775,9 @@ namespace VRCForge.Editor
                     texture.ReadPixels(new Rect(0, 0, Width, Height), 0, 0); texture.Apply();
                     LastReadPixelsElapsedMs = (EditorApplication.timeSinceStartup - readStarted) * 1000.0;
                     Pixels.Add(texture); texture = null;
-                    Frames.Add(new JObject { ["sampleIndex"] = index, ["requestedElapsedSeconds"] = index < 0 ? -1 : index * Duration / (Count - 1),
-                        ["actualElapsedSeconds"] = elapsed, ["unityFrame"] = Time.frameCount, ["parameterValue"] = JToken.FromObject(value),
-                        ["parameterType"] = type, ["states"] = states,
-                        ["probeElapsedMs"] = LastProbeElapsedMs, ["renderElapsedMs"] = LastRenderElapsedMs,
-                        ["readPixelsElapsedMs"] = LastReadPixelsElapsedMs });
-                    if (probes != null) Frames.Last["rendererProbes"] = probes;
+                    Images.Add(image);
+                    image["renderElapsedMs"] = LastRenderElapsedMs;
+                    image["readPixelsElapsedMs"] = LastReadPixelsElapsedMs;
                 }
                 finally { RenderTexture.active = previous; if (texture) UnityEngine.Object.DestroyImmediate(texture); }
             }
@@ -540,8 +789,28 @@ namespace VRCForge.Editor
                     LastTickTime = EditorApplication.timeSinceStartup;
                     LastTickFrame = Time.frameCount;
                     LastPhase = "tick";
-                    AssertIdentity(); LastFrame = Time.frameCount;
+                    LastFrame = Time.frameCount;
                     var elapsed = EditorApplication.timeSinceStartup - StartTime;
+                    if (Batch != null && !Batch.Cancelled && Next > NextStep && NextStep < Steps.Count && elapsed < Steps[NextStep].TimeSeconds)
+                        return;
+                    AssertIdentity();
+                    // Next counts captured triggers; NextStep counts writes after the initial trigger.
+                    // A late tick may consume one due step only after the preceding state has been seen.
+                    if (Batch != null)
+                    {
+                        if (Batch.Cancelled) { Finish("cancelled_by_user"); return; }
+                        if (Next == NextStep)
+                        {
+                            if (Time.frameCount == Batch.AppliedFrame) return;
+                            if (elapsed < Duration && Controllers.Any(controller =>
+                                Enumerable.Range(0, controller.GetLayerCount()).Any(controller.IsInTransition))) return;
+                            Capture(Next, elapsed);
+                            Next++;
+                            if (Next == Count) { Finish(""); return; }
+                            if (Batch.Cancelled) { Finish("cancelled_by_user"); return; }
+                            elapsed = EditorApplication.timeSinceStartup - StartTime;
+                        }
+                    }
                     while (NextStep < Steps.Count && elapsed >= Steps[NextStep].TimeSeconds)
                     {
                         var step = Steps[NextStep];
@@ -551,6 +820,7 @@ namespace VRCForge.Editor
                             if (!GestureManagerRuntimeBridge.TryReadParameter(Manager, step.Name, out var currentParameter, out var before, out var type) || !ReferenceEquals(currentParameter, step.Parameter) || type != step.Type)
                                 throw new InvalidOperationException("Runtime observation step parameter identity changed: " + step.Name);
                             beforeValue = before; observedBefore = true; observedType = type;
+                            Batch?.Applying(step.Name);
                             GestureManagerRuntimeBridge.SetParameter(Manager, step.Parameter, step.Value);
                             var readbackAvailable = GestureManagerRuntimeBridge.TryReadParameter(Manager, step.Name, out var afterParameter, out var after, out var afterType);
                             if (readbackAvailable) { afterValue = after; observedAfter = true; observedType = afterType; }
@@ -560,6 +830,7 @@ namespace VRCForge.Editor
                                 ["requestedValue"] = step.Value, ["actualElapsedSeconds"] = elapsed, ["unityFrame"] = Time.frameCount,
                                 ["beforeValue"] = before, ["afterValue"] = after, ["parameterType"] = afterType, ["status"] = "applied" });
                             NextStep++;
+                            if (Batch != null) return;
                         }
                         catch (Exception stepException)
                         {
@@ -575,6 +846,7 @@ namespace VRCForge.Editor
                             throw;
                         }
                     }
+                    if (Batch != null) return;
                     var due = DueIndex(elapsed, Duration, Count);
                     if (due < Next) return;
                     LastCaptureStartTime = EditorApplication.timeSinceStartup;
@@ -616,6 +888,7 @@ namespace VRCForge.Editor
                 if (Pump) { Pump.Tick = null; Pump.Lost = null; }
                 try
                 {
+                    Batch?.Restore();
                     if (Started)
                     {
                         if (Directory.Exists(Output) || File.Exists(Output)) throw new IOException("Artifact directory was created by another operation.");
@@ -628,8 +901,8 @@ namespace VRCForge.Editor
                             var path = Path.Combine(Output, i.ToString("D3") + ".png");
                             using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { stream.Write(bytes, 0, bytes.Length); stream.Flush(true); }
                             var saved = File.ReadAllBytes(path);
-                            if (Digest(saved) != Digest(bytes)) throw new IOException("Artifact persisted readback mismatch.");
-                            Frames[i]["imagePath"] = path; Frames[i]["sha256"] = Digest(saved);
+                            if (!saved.SequenceEqual(bytes)) throw new IOException("Artifact persisted readback mismatch.");
+                            Images[i]["imagePath"] = path; Images[i]["sha256"] = Digest(saved);
                         }
                     }
                 }
@@ -637,11 +910,11 @@ namespace VRCForge.Editor
                 finally
                 {
                     foreach (var pixel in Pixels) if (pixel) Cleanup(() => UnityEngine.Object.DestroyImmediate(pixel));
-                    Pixels.Clear();
+                    Pixels.Clear(); Images.Clear();
                     if (Camera) Cleanup(() => Camera.targetTexture = null);
                     if (Target) { Cleanup(() => Target.Release()); Cleanup(() => UnityEngine.Object.DestroyImmediate(Target)); }
                     if (CameraObject) Cleanup(() => UnityEngine.Object.DestroyImmediate(CameraObject));
-                    if (active == this) active = null;
+                    if (active == this) ReleaseOwner();
                 }
             }
             internal JObject Result(int detailPage = 0)
@@ -678,11 +951,12 @@ namespace VRCForge.Editor
                     ["frameCount"] = Done ? DiagnosticFrame : Time.frameCount
                 };
                 if (Probes.Count > 0) result["rendererProbes"] = new JArray(Probes.Select(probe => probe.Request.DeepClone()));
-                PageDetails(result, detailPage);
+                Batch?.Describe(result);
+                if (detailPage >= 0) PageDetails(result, detailPage);
                 return result;
             }
         }
-        internal sealed class ParameterStep { internal double TimeSeconds; internal string Name, Type; internal float Value; internal object Parameter; }
+        internal sealed class ParameterStep { internal double TimeSeconds; internal string Name, Type; internal float Value, Initial; internal object Parameter; }
     }
     [VRCForgeCommand(toolId: "vrc_start_runtime_observation", Access = VRCForgeCommandAccess.RequiresApproval, Summary = "Start one finite GM parameter observation with real frame artifacts.", UsesContinuation = true, ContinuationAction = "vrc_get_runtime_observation", ContinuationTimeoutSeconds = 12)]
     public static class RuntimeObservationStartTool
@@ -695,7 +969,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact existing GM parameter.")] public string parameterName { get; set; }
             [VRCForgeInput("Finite requested value.")] public float value { get; set; }
             [VRCForgeInput("0.1–10 seconds.")] public double durationSeconds { get; set; }
-            [VRCForgeInput("2–32 requested frames.")] public int frameCount { get; set; }
+            [VRCForgeInput("2–32 timed frames or one per trigger with stateBatch.")] public int frameCount { get; set; }
             [VRCForgeInput("128–512 pixels.")] public int width { get; set; }
             [VRCForgeInput("128–512 pixels.")] public int height { get; set; }
             [VRCForgeInput("Explicit camera position.")] public JObject cameraPosition { get; set; }
@@ -704,6 +978,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Perspective FOV 1–179.")] public float fieldOfView { get; set; }
             [VRCForgeInput("Optional ordered parameter steps; each has timeSeconds, parameterName, and value.", IsRequired = false)] public JArray parameterSteps { get; set; }
             [VRCForgeInput("Optional exact Avatar rendererPath/materialIndex probes, each with one or more distinct propertyNames and optional rendererComponentIndex; captures shared material and effective property blocks without instantiation.", IsRequired = false)] public JArray rendererProbes { get; set; }
+            [VRCForgeInput("Optional stateBatch with additionalViews and regions. Observe each trigger in order and restore the original parameter values.", IsRequired = false)] public JObject stateBatch { get; set; }
             [VRCForgeInput("App-owned unique job ID.")] public string jobId { get; set; }
             [VRCForgeInput("App-owned create-new artifact directory.")] public string outputDirectory { get; set; }
         }
@@ -723,7 +998,20 @@ namespace VRCForge.Editor
             if (BlendshapeRepairTransaction.TryStatus(args, out var repair) ||
                 BlendshapeRepairObservation.TryStatus(args, out repair)) return repair;
             var id = args.Value<string>("jobId") ?? "";
-            if (!RuntimeObservation.Jobs.TryGetValue(id, out var job)) return VRCForgeToolResult.Failed("Observation job unavailable in this Editor lifetime.");
+            if (!RuntimeObservation.Jobs.TryGetValue(id, out var job))
+            {
+                var saved = SessionState.GetString(RuntimeObservation.InterruptedKey, "");
+                if (!string.IsNullOrEmpty(saved))
+                {
+                    var receipt = JObject.Parse(saved);
+                    if (receipt.Value<string>("jobId") == id && receipt.Value<string>("avatarPath") == args.Value<string>("avatarPath"))
+                    {
+                        RuntimeObservation.PageDetails(receipt, Math.Max(0, args.Value<int>("detailPage")));
+                        return VRCForgeToolResult.Completed("Interrupted observation.", receipt);
+                    }
+                }
+                return VRCForgeToolResult.Failed("Observation job unavailable in this Editor lifetime.");
+            }
             if (args.Value<string>("avatarPath") != job.Manager.AvatarPath) return VRCForgeToolResult.Failed("Observation Avatar identity mismatch.");
             return VRCForgeToolResult.Completed("Observation status read.", job.Result(Math.Max(0, args.Value<int>("detailPage"))));
         }

@@ -408,11 +408,11 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_start_runtime_observation",
-        "When to use: trigger one existing GM parameter once and observe actual parameter, playable state and frame artifacts over 0.1–10 seconds on the exact connected Avatar. Requires one active binding to avatarPath. The dedicated Gesture Manager Play Mode entry can establish it. Generic Play alone does not confirm a binding. When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
+        "When to use: observe GM parameters, playable states and PNGs on one Avatar. Use stateBatch for ordered switches, multi-angle screenshots, regional deformation and layer fit with automatic parameter restoration. Omit it for timed sampling without restoration. Requires one active binding to avatarPath. The dedicated Gesture Manager Play Mode entry can establish it. Generic Play alone does not confirm a binding. When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
         "medium", unity_observation.runtime_observation_start_sync,
         request_preparer=unity_observation.prepare_runtime_observation_request,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=lambda args: [("vrc_start_runtime_observation", {key: args[key] for key in ("avatarPath", "parameterName", "value", "durationSeconds", "frameCount", "width", "height", "cameraPosition", "targetPosition", "upVector", "fieldOfView", "parameterSteps", "rendererProbes", "jobId", "outputDirectory") if key in args})],
+        approved_execution_plan_builder=lambda args: [("vrc_start_runtime_observation", unity_observation.observation_core_arguments(args))],
         verification_finalize_handler=unity_observation.runtime_observation_finalize,
         pre_write_checkpoint_required=False,
     )

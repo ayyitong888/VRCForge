@@ -16,7 +16,8 @@ namespace VRCForge.Editor
 
         internal static object Measure(Renderer inner, IReadOnlyList<Renderer> orderedOuter,
             Func<int, bool> firstLayerScope = null, Vector3[] firstLayerBakedVertices = null,
-            Vector3[] firstLayerBakedNormals = null, bool compareEachOuterToInner = false, Vector3? upDirection = null)
+            Vector3[] firstLayerBakedNormals = null, bool compareEachOuterToInner = false, Vector3? upDirection = null,
+            SkinnedMeshRegionInspection.SampleMeshes sample = null)
         {
             var layers = new[] { inner }.Concat(orderedOuter).ToArray();
             var paths = layers.Select(renderer => ComponentCrudCore.GetHierarchyPath(renderer.transform)).ToArray();
@@ -32,7 +33,7 @@ namespace VRCForge.Editor
                     missing.Add(new { innerPath = paths[declaredInner], outerPath = paths[i], status = "not_tested" });
                 if (!active[i]) continue;
                 if (compareEachOuterToInner && i > 0 && !active[0]) continue;
-                var surface = Surface.Read(layers[i], i == 0 ? firstLayerBakedVertices : null, i == 0 ? firstLayerBakedNormals : null);
+                var surface = Surface.Read(layers[i], i == 0 ? firstLayerBakedVertices : null, i == 0 ? firstLayerBakedNormals : null, sample);
                 if (previous >= 0)
                     measured.Add(MeasurePair(paths[previous], previousSurface, paths[i], surface,
                         previous == 0 ? firstLayerScope : null, layers[previous].transform.rotation,
@@ -315,7 +316,8 @@ namespace VRCForge.Editor
             private Line[] boundary;
             private SpatialIndex boundaryIndex;
 
-            internal static Surface Read(Renderer renderer, Vector3[] bakedVertices = null, Vector3[] bakedNormals = null)
+            internal static Surface Read(Renderer renderer, Vector3[] bakedVertices = null, Vector3[] bakedNormals = null,
+                SkinnedMeshRegionInspection.SampleMeshes sample = null)
             {
                 Mesh temporary = null;
                 Mesh mesh = null;
@@ -323,6 +325,8 @@ namespace VRCForge.Editor
                 {
                     if (renderer is SkinnedMeshRenderer skin && skin.sharedMesh != null)
                     {
+                        if (sample != null && bakedVertices == null)
+                            (bakedVertices, bakedNormals) = sample.Read(skin);
                         if (bakedVertices != null && bakedVertices.Length == skin.sharedMesh.vertexCount)
                             mesh = skin.sharedMesh;
                         else

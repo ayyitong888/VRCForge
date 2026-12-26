@@ -271,7 +271,7 @@ def test_public_status_completed_passes_core_parameter_steps_to_validator(monkey
                  "status": "completed", "verified": True, "requestedFrameCount": 2,
                  "width": 128, "height": 128, "parameterSteps": [{"timeSeconds": .1, "parameterName": "A", "value": 1}],
                  "stepReceipts": []}
-    def validate(payload, request):
+    def validate(payload, request, *, read_png):
         seen.update(request)
         return payload
     monkeypatch.setattr(observation, "load_dashboard_settings", lambda _request: {})

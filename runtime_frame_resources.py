@@ -47,7 +47,20 @@ def _checked_bytes(data):
     return content
 
 
-def publish_verified_frames(registry, receipt, artifact_root, execution_target):
+def status_png_reader():
+    """Share one verified snapshot per image through one synchronous status publication."""
+    images = {}
+
+    def read(data):
+        key = tuple(data[k] for k in ("artifactRoot", "jobId", "fileIndex", "imagePath", "sha256", "width", "height", "mimeType"))
+        if key not in images:
+            images[key] = _checked_bytes(data)
+        return images[key]
+
+    return read
+
+
+def publish_verified_frames(registry, receipt, artifact_root, execution_target, *, read_png=_checked_bytes):
     if receipt.get("schema") != "vrcforge.runtime_observation.v1" or receipt.get("status") != "completed" or receipt.get("verified") is not True or not isinstance(receipt.get("readback"), dict):
         raise ValueError("Only independently verified observation receipts may publish frame resources.")
     frames = receipt.get("frames")
@@ -61,7 +74,7 @@ def publish_verified_frames(registry, receipt, artifact_root, execution_target):
             "sampleIndex": frame["sampleIndex"], "unityFrame": frame["unityFrame"], "actualElapsedSeconds": frame["actualElapsedSeconds"]}
         if "rendererProbes" in frame:
             data["rendererProbes"] = frame["rendererProbes"]
-        _checked_bytes(data)  # Preflight every referenced file before publishing any frame.
+        read_png(data)  # Preflight every referenced file before publishing any frame.
         sealed.append(data)
     entries = [dict(base_uri=f"vrcforge://runtime-observation/{receipt['jobId']}/frames/{data['fileIndex']}",
         name=f"Runtime observation {receipt['jobId']} frame {data['fileIndex']}", resource_type=RESOURCE_TYPE, data=data,

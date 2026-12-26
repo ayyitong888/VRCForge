@@ -43,9 +43,14 @@ def prepare_runtime_observation_request(arguments, _preview):
     return prepared, {"ok": True, "request": request, "persistent": False}
 
 
+def observation_core_arguments(arguments):
+    from runtime_observation import PUBLIC_KEYS, OPTIONAL_KEYS
+    return {key: arguments[key] for key in (*PUBLIC_KEYS, *OPTIONAL_KEYS, "jobId", "outputDirectory") if key in arguments}
+
+
 def runtime_observation_start_sync(arguments):
-    from runtime_observation import PUBLIC_KEYS, OPTIONAL_KEYS, validate_start_result
-    request = {key: arguments[key] for key in (*PUBLIC_KEYS, *OPTIONAL_KEYS, "jobId", "outputDirectory") if key in arguments}
+    from runtime_observation import validate_start_result
+    request = observation_core_arguments(arguments)
     settings = load_dashboard_settings(build_agent_connection_request(arguments))
     result = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_start_runtime_observation", request, preserve_tool_error=True)), "runtime observation")
     result = validate_start_result(result, request)
@@ -99,16 +104,26 @@ def runtime_observation_status_raw(arguments):
         return result
     if result.get("status") == "completed":
         from runtime_observation import validate_result
+        from runtime_frame_resources import status_png_reader
+        read_png = status_png_reader()
         result = validate_result(result, {"jobId": arguments["jobId"], "avatarPath": arguments["avatarPath"],
             "frameCount": result.get("requestedFrameCount"), "width": result.get("width"), "height": result.get("height"),
             "outputDirectory": str(core_artifact_root() / "runtime-observations" / arguments["jobId"]),
-            "parameterSteps": result.get("parameterSteps", []), "rendererProbes": result.get("rendererProbes", [])})
+            "parameterSteps": result.get("parameterSteps", []), "rendererProbes": result.get("rendererProbes", []),
+            "stateBatch": result.get("stateBatch")}, read_png=read_png)
     if result.get("ok") is True and result.get("verified") is True and result.get("status") == "completed":
         from runtime_frame_resources import publish_verified_frames
-        result["frames"] = publish_artifact_copies(result, core_artifact_root() / "runtime-observations",
-            unity_results.DASHBOARD_ARTIFACTS_DIR / "latest" / "runtime-observations")
-        result["frames"] = publish_verified_frames(resource_registry, result,
-            core_artifact_root() / "runtime-observations", arguments.get("executionTarget"))
+        from runtime_observation import frame_images
+        source = core_artifact_root() / "runtime-observations"
+        images = {**result, "frames": list(frame_images(result["frames"]))}
+        images["frames"] = publish_artifact_copies(images, source,
+            unity_results.DASHBOARD_ARTIFACTS_DIR / "latest" / "runtime-observations", read_png=read_png)
+        published = iter(publish_verified_frames(resource_registry, images, source,
+            arguments.get("executionTarget"), read_png=read_png))
+        for frame in result["frames"]:
+            frame.update(next(published))
+            if "additionalViews" in frame:
+                frame["additionalViews"] = [next(published) for _ in frame["additionalViews"]]
     elif str(result.get("status") or "").casefold() in {"partial", "failed"}:
         # A terminal Core failure/partial receipt is evidence of an incomplete
         # observation, never a successful read-only status response.
@@ -118,8 +133,10 @@ def runtime_observation_status_raw(arguments):
         result.setdefault("commitState", "partial" if result.get("status") == "partial" else "failed")
         result.setdefault("readbackState", "failed")
     for frame in result.get("frames", []):
-        if isinstance(frame, dict) and frame.get("imagePath"):
-            frame["imageUrl"] = to_artifact_url(frame.get("artifactImagePath") or frame["imagePath"], unity_results.DASHBOARD_ARTIFACTS_DIR)
+        if isinstance(frame, dict):
+            for image in (frame, *frame.get("additionalViews", [])):
+                if image.get("imagePath"):
+                    image["imageUrl"] = to_artifact_url(image.get("artifactImagePath") or image["imagePath"], unity_results.DASHBOARD_ARTIFACTS_DIR)
     result.setdefault("ok", True)
     return result
 

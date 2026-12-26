@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Callable, TYPE_CHECKING
 from agent_shell_service import AgentShellService
 from agent_task_loop import stopped_shell_receipt
+from backend.agent.events import cancel_requested_event
 from backend.desktop import shell as desktop_shell
 from agent_question_service import AgentQuestionService
 from desktop_computer_use_service import DesktopComputerUseService
@@ -289,12 +290,7 @@ class TurnCancellation:
         if stopped is None:
             return None
         turn_id, first, write_may_have_executed = stopped
-        event = {
-            "event": "runtime_turn_cancel_requested", "status": "cancel_requested",
-            "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
-            "reason": reason, "cancellationReason": reason, "dispatchStopped": True,
-            "unityWriteMayHaveExecuted": write_may_have_executed,
-        }
+        event = cancel_requested_event(session_id, turn_id, client_turn_id, reason, write_admitted=write_may_have_executed)
         if first:
             defer_cleanup(self._finish_owned_stop, event)
         return {
@@ -370,12 +366,9 @@ class TurnCancellation:
                     return {"ok": True, "status": "cancel_requested", "dispatchStopped": True,
                             "unityWriteMayHaveExecuted": unity_write_may_have_executed}
                 if exact_turn:
-                    event = self._runtime_run_ledger.append({
-                        "event": "runtime_turn_cancel_requested", "status": "cancel_requested",
-                        "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
-                        "reason": reason, "cancellationReason": reason, "dispatchStopped": True,
-                        "unityWriteMayHaveExecuted": unity_write_may_have_executed,
-                    })
+                    event = self._runtime_run_ledger.append(cancel_requested_event(
+                        session_id, turn_id, client_turn_id, reason, write_admitted=unity_write_may_have_executed,
+                    ))
             self._runtime_continuation_condition.notify_all()
         if interrupted is not None:
             continuation = ensure_dict(interrupted.get("continuationEvent"))
@@ -448,6 +441,15 @@ class TurnCancellation:
                     owner["sessionId"], owner["turnId"], owner["clientTurnId"],
                 )
         runtime_scope_known = session_wide or bool(resolved_session_id and resolved_turn_id and resolved_client_turn_id)
+        if (stop_event and stop_event.get("event") == "runtime_turn_cancel_requested"
+                and stop_event.get("unityWriteMayHaveExecuted") and all((session_id, turn_id, client_turn_id))):
+            # Stop was acknowledged before this deferred cleanup. The Core checks the active job owner.
+            starts = self._runtime_run_ledger.read_events(
+                session_id=session_id, client_turn_id=client_turn_id, limit=1, contains="runtime_turn_started",
+                predicate=lambda row: row.get("event") == "runtime_turn_started" and row.get("turnId") == turn_id,
+            )
+            if starts and starts[0].get("projectRoot"):
+                stop_build_test(starts[0]["projectRoot"], session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id)
         if runtime_scope_known:
             for continuation in self._runtime_run_ledger.shell_continuation_states(limit=0):
                 if continuation.get("shellContinuationState") != "pending":
@@ -463,17 +465,9 @@ class TurnCancellation:
             )
             for seed in cancelled_question_seeds:
                 NativeRuntimeTurn.cancel_question(self._runtime_session_state, seed)
-        event = {
-            "event": "runtime_turn_cancel_requested",
-            "status": "cancel_requested",
-            "sessionId": resolved_session_id,
-            "turnId": resolved_turn_id,
-            "clientTurnId": resolved_client_turn_id,
-            "reason": reason,
-            "cancellationReason": reason,
-            **{key: stop_event[key] for key in ("dispatchStopped", "unityWriteMayHaveExecuted")
-               if stop_event is not None and key in stop_event},
-        }
+        event = cancel_requested_event(resolved_session_id, resolved_turn_id, resolved_client_turn_id, reason)
+        if stop_event is not None:
+            event.update({key: stop_event[key] for key in ("dispatchStopped", "unityWriteMayHaveExecuted") if key in stop_event})
         cancelled_desktop_action_ids: list[str] = []
         cancelled_shell_session_ids: list[str] = []
         shell_owner_ids: set[str] = set()

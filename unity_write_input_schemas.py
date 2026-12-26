@@ -25,6 +25,7 @@ from unity_shared_input_schemas import (
     MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA,
     MATERIAL_SHADER_ASSIGNMENT_PUBLIC_INPUT_SCHEMA,
     RENDERER_MATERIAL_SLOT_PUBLIC_INPUT_SCHEMA,
+    SKINNED_DEFORMATION_INPUT_SCHEMA,
     SCENE_ASSET_DUPLICATE_PUBLIC_INPUT_SCHEMA,
     SCENE_OBJECT_DUPLICATE_PUBLIC_INPUT_SCHEMA,
     SHADER_CATEGORY_OVERRIDES_SCHEMA,
@@ -854,15 +855,33 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     },
 }
 
+_OBSERVATION_VIEW = {
+    "fieldOfView": {"type": "number", "minimum": 1, "maximum": 179},
+    **{key: {"type": "object", "properties": {axis: {"type": "number"} for axis in ("x", "y", "z")},
+             "required": ["x", "y", "z"], "additionalProperties": False}
+       for key in ("cameraPosition", "targetPosition", "upVector")},
+}
+
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_start_runtime_observation"] = {
     "type": "object", "properties": {
         "stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."},
         "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1},
         "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"},
         "durationSeconds": {"type": "number", "minimum": 0.1, "maximum": 10},
-        "frameCount": {"type": "integer", "minimum": 2, "maximum": 32},
+        "frameCount": {"type": "integer", "minimum": 1, "maximum": 32, "description": "Timed samples require at least 2. With stateBatch use exactly 1 + parameterSteps count."},
         "width": {"type": "integer", "minimum": 128, "maximum": 512}, "height": {"type": "integer", "minimum": 128, "maximum": 512},
-        "fieldOfView": {"type": "number", "minimum": 1, "maximum": 179},
+        **_OBSERVATION_VIEW,
+        "stateBatch": {
+            "type": "object", "additionalProperties": False,
+            "description": "Opt in to an initial baseline and one evaluated sample per trigger, including each parameterStep in order. Step times are earliest offsets, not a fixed cadence. Each sample includes the primary view and every additional view at the same resolution. Budget including baseline: 33 PNGs and 24 MiB raw. Restores touched GM parameters on finish or cancellation while still bound. Check stability, omissions, actual values and restoration separately.",
+            "properties": {
+                "additionalViews": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                    "required": list(_OBSERVATION_VIEW), "properties": _OBSERVATION_VIEW}},
+                "regions": {"type": "array", "description": "Per-state skinned deformation and layer fit on exact Avatar paths.",
+                    "items": {**SKINNED_DEFORMATION_INPUT_SCHEMA, "required": ["gameObjectPath", "componentIndex", "boneRegion"],
+                              "properties": {k: v for k, v in SKINNED_DEFORMATION_INPUT_SCHEMA["properties"].items() if k != "projectPath"}}},
+            },
+        },
         "parameterSteps": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["timeSeconds", "parameterName", "value"], "properties": {"timeSeconds": {"type": "number", "minimum": 0}, "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"}}}},
         "rendererProbes": {"type": "array", "description": "Optional exact Avatar descendant renderer/material probes captured with each frame; read-only shared material and effective property block values. A SkinnedMeshRenderer may also request exact blendShapeNames for per-frame weights. *_ST may refer to a declared texture's scale/offset.", "items": {
             "type": "object", "additionalProperties": False, "required": ["rendererPath", "materialIndex", "propertyNames"], "properties": {
@@ -872,7 +891,6 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_start_runtime_observation"] = {
                 "propertyNames": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"}},
                 "blendShapeNames": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 128}}
             }}},
-        **{key: {"type": "object", "properties": {axis: {"type": "number"} for axis in ("x", "y", "z")}, "required": ["x", "y", "z"], "additionalProperties": False} for key in ("cameraPosition", "targetPosition", "upVector")},
     },
     "required": ["projectPath", "avatarPath", "parameterName", "value", "durationSeconds", "frameCount", "width", "height", "cameraPosition", "targetPosition", "upVector", "fieldOfView"],
 }

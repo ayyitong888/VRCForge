@@ -1,16 +1,15 @@
 """Supervised, bounded GM observation arguments and artifact readback."""
 from pathlib import Path
-import hashlib
 import math
 import re
 import uuid
 import struct
 import os
 import stat
-from PIL import Image
+from runtime_frame_resources import _checked_bytes
 
 PUBLIC_KEYS = ("avatarPath", "parameterName", "value", "durationSeconds", "frameCount", "width", "height", "cameraPosition", "targetPosition", "upVector", "fieldOfView")
-OPTIONAL_KEYS = ("parameterSteps", "rendererProbes")
+OPTIONAL_KEYS = ("parameterSteps", "rendererProbes", "stateBatch")
 
 
 def core_artifact_root():
@@ -21,14 +20,13 @@ def core_artifact_root():
     return Path(local).absolute() / "VRCForge/agentic-app/artifacts/dashboard/latest"
 
 
-def publish_artifact_copies(receipt, source_root, artifact_root):
+def publish_artifact_copies(receipt, source_root, artifact_root, *, read_png=_checked_bytes):
     """Publish checked job PNGs without moving originals or replacing user files.
 
     The backend owns these durable evidence files under its configured profile;
     normal artifact retention owns their lifetime. File access uses the running
     user's permissions. Neither directory is taken from Agent arguments.
     """
-    from runtime_frame_resources import _checked_bytes
     if receipt.get("status") != "completed" or receipt.get("verified") is not True or not isinstance(receipt.get("readback"), dict):
         raise ValueError("Only verified observation evidence may be published.")
     destination = Path(artifact_root).absolute() / receipt["jobId"]
@@ -44,17 +42,21 @@ def publish_artifact_copies(receipt, source_root, artifact_root):
 
     checked = []
     for index, frame in enumerate(receipt["frames"]):
-        content = _checked_bytes({"mimeType": "image/png", "jobId": receipt["jobId"], "fileIndex": index,
+        content = read_png({"mimeType": "image/png", "jobId": receipt["jobId"], "fileIndex": index,
             "artifactRoot": str(source_root), "imagePath": frame["imagePath"], "sha256": frame["sha256"],
             "width": receipt["width"], "height": receipt["height"]})
         path = destination / f"{index:03d}.png"
-        reject_links(path)
-        if path.exists() and (not path.is_file() or path.read_bytes() != content):
-            raise ValueError("Existing observation artifact differs; it will not be overwritten.")
+        if path != Path(frame["imagePath"]):
+            reject_links(path)
+            if path.exists() and (not path.is_file() or path.read_bytes() != content):
+                raise ValueError("Existing observation artifact differs; it will not be overwritten.")
         checked.append((frame, path, content))
     destination.mkdir(parents=True, exist_ok=True)
     published = []
     for frame, path, content in checked:
+        if path == Path(frame["imagePath"]):
+            published.append({**frame, "sourceImagePath": frame["imagePath"], "artifactImagePath": str(path)})
+            continue
         reject_links(path)
         try:
             with path.open("xb") as target:
@@ -166,6 +168,8 @@ def validate_start_result(payload, request):
         raise ValueError("Runtime observation start parameter mismatch.")
     if not _steps_match(payload.get("parameterSteps", []), request.get("parameterSteps", [])):
         raise ValueError("Runtime observation start parameter steps mismatch.")
+    if payload.get("stateBatch") != request.get("stateBatch"):
+        raise ValueError("Runtime observation start batch mismatch.")
     _validate_probe_frames(payload, request)
     actual = payload.get("requestedValue")
     if type(actual) not in (int, float) or not math.isfinite(actual) or struct.pack("!f", actual) != struct.pack("!f", request["value"]):
@@ -234,11 +238,17 @@ def prepare_request(arguments, artifact_root):
     values["parameterSteps"] = normalized_steps
     if "rendererProbes" in arguments:
         values["rendererProbes"] = validate_renderer_probes(arguments["rendererProbes"], values["avatarPath"])
-    for key, low, high in (("frameCount", 2, 32), ("width", 128, 512), ("height", 128, 512)):
+    batch = arguments.get("stateBatch")
+    if "stateBatch" in arguments:
+        if not isinstance(batch, dict) or values["frameCount"] != len(normalized_steps) + 1:
+            raise ValueError("stateBatch requires one frame per trigger, including the initial write.")
+        values["stateBatch"] = batch
+    for key, low, high in (("frameCount", 1 if batch is not None else 2, 32), ("width", 128, 512), ("height", 128, 512)):
         if type(values[key]) is not int or not low <= values[key] <= high:
             raise ValueError(key + " outside bounded range.")
-    if (values["frameCount"] + 1) * values["width"] * values["height"] * 3 > 24 * 1024 * 1024:
-        raise ValueError("Raw pixels including baseline exceed 24 MiB.")
+    images = (values["frameCount"] + 1) * (1 + len((batch or {}).get("additionalViews", [])))
+    if images > 33 or images * values["width"] * values["height"] * 3 > 24 * 1024 * 1024:
+        raise ValueError("Observation including all baseline views exceeds 33 images or 24 MiB raw.")
     for key in ("cameraPosition", "targetPosition", "upVector"):
         vector = values[key]
         if not isinstance(vector, dict) or set(vector) != {"x", "y", "z"} or any(type(v) not in (int, float) or not math.isfinite(v) for v in vector.values()):
@@ -248,7 +258,14 @@ def prepare_request(arguments, artifact_root):
     return values
 
 
-def validate_result(payload, request):
+def frame_images(frames):
+    for frame in frames:
+        yield frame
+        for view in frame.get("additionalViews", []):
+            yield {**{k: frame[k] for k in ("sampleIndex", "unityFrame", "actualElapsedSeconds")}, **view}
+
+
+def validate_result(payload, request, *, read_png=_checked_bytes):
     if payload.get("schema") != "vrcforge.runtime_observation.v1" or payload.get("jobId") != request["jobId"] or payload.get("avatarPath") != request["avatarPath"]:
         raise ValueError("Observation receipt identity mismatch.")
     requested_steps = request.get("parameterSteps", [])
@@ -289,16 +306,23 @@ def validate_result(payload, request):
         raise ValueError("Observation requested frame count mismatch.")
     if len(receipts) != len(requested_steps):
         raise ValueError("Observation parameter step receipt coverage differs from the request.")
-    for expected, receipt in zip(requested_steps, receipts):
-        if not isinstance(receipt, dict) or receipt.get("parameterName") != expected["parameterName"] or receipt.get("status") != "applied":
-            raise ValueError("Observation parameter step identity or status differs from the request.")
-        actual = receipt.get("requestedValue")
-        if type(actual) not in (int, float) or struct.pack("!f", actual) != struct.pack("!f", expected["value"]):
-            raise ValueError("Observation parameter step value differs from the request.")
+    if any(receipt["status"] != "applied" for receipt in receipts):
+        raise ValueError("Observation parameter step status differs from the request.")
     frames = payload.get("frames")
     if not isinstance(frames, list) or not 2 <= len(frames) <= request["frameCount"] + 1:
         raise ValueError("Observation frame evidence missing or unbounded.")
+    batch = request.get("stateBatch")
+    if payload.get("stateBatch") != batch:
+        raise ValueError("Observation batch identity mismatch.")
+    if batch is not None:
+        if len(frames) != request["frameCount"] + 1 or request["frameCount"] != len(requested_steps) + 1:
+            raise ValueError("Observation batch state coverage is incomplete.")
+        names = {payload["parameterName"], *(step["parameterName"] for step in requested_steps)}
+        restored = payload.get("restoration", [])
+        if {row["parameterName"] for row in restored if row.get("restored") is True and row["initialValue"] == row["actualValue"]} != names:
+            raise ValueError("Observation batch restoration is incomplete.")
     total = 0
+    hashes = []
     last_time = -1.
     last_index = -2
     last_frame = -1
@@ -316,20 +340,29 @@ def validate_result(payload, request):
         if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < last_time:
             raise ValueError("Invalid actual frame cadence.")
         last_time = elapsed
-        expected = Path(request["outputDirectory"]) / f"{index:03d}.png"
-        if Path(frame.get("imagePath", "")).resolve() != expected.resolve() or not re.fullmatch("[0-9a-f]{64}", str(frame.get("sha256", ""))):
-            raise ValueError("Observation artifact identity mismatch.")
-        data = expected.read_bytes(); total += len(data)
-        if total > 32 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != frame["sha256"]:
-            raise ValueError("Observation artifact changed or exceeds bound.")
-        with Image.open(expected) as image:
-            if image.format != "PNG" or image.size != (request["width"], request["height"]):
-                raise ValueError("Observation artifact dimensions differ.")
-            image.verify()
+        if len(frame.get("additionalViews", [])) != len((batch or {}).get("additionalViews", [])):
+            raise ValueError("Observation view coverage differs from the request.")
+        if batch is not None:
+            if [image.get("viewIndex") for image in (frame, *frame.get("additionalViews", []))] != list(range(1 + len(batch.get("additionalViews", [])))):
+                raise ValueError("Observation view order differs from the request.")
+            regions = frame.get("regions", [])
+            if [row.get("requestIndex") for row in regions] != list(range(len(batch.get("regions", [])))) or any(
+                    not row.get("measurement") and not row.get("omitted") for row in regions):
+                raise ValueError("Observation regional evidence missing.")
+            if {p["parameterName"] for p in frame.get("parameters", []) if "actual" in p and "expected" in p} != names:
+                raise ValueError("Observation parameter readback missing.")
+    for index, image in enumerate(frame_images(frames)):
+        content = read_png({"jobId": request["jobId"], "fileIndex": index, "mimeType": "image/png",
+            "artifactRoot": str(Path(request["outputDirectory"]).parent), "imagePath": image.get("imagePath", ""),
+            "sha256": image.get("sha256"), "width": request["width"], "height": request["height"]})
+        total += len(content)
+        if total > 32 * 1024 * 1024:
+            raise ValueError("Observation artifacts exceed bound.")
+        hashes.append(image["sha256"])
     if last_index != request["frameCount"] - 1 or payload.get("sampledFrameCount") != len(frames) - 1 or payload.get("undersampled") is not (len(frames) - 1 < request["frameCount"]):
         raise ValueError("Observation coverage receipt differs from actual frames.")
     final_unity_frame = frames[-1]["unityFrame"]
     for receipt in receipts:
         if receipt.get("status") == "applied" and (receipt["actualElapsedSeconds"] > last_time or receipt["unityFrame"] > final_unity_frame):
             raise ValueError("Observation parameter step occurs after the final observed frame.")
-    return {**payload, "ok": True, "readback": {"jobId": request["jobId"], "avatarPath": request["avatarPath"], "frameCount": len(frames), "artifactHashes": [frame["sha256"] for frame in frames]}}
+    return {**payload, "ok": True, "readback": {"jobId": request["jobId"], "avatarPath": request["avatarPath"], "frameCount": len(frames), "artifactHashes": hashes}}

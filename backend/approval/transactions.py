@@ -5751,7 +5751,7 @@ class AgentApprovalTransactionService:
                     "Play transitions use their explicit inverse/readback path without saving or claiming an asset checkpoint. "
                     "Project Play callbacks may save or generate persistent assets; the inverse transition does not undo those writes. "
                     "Runtime observation additionally creates bounded managed artifacts with create-new semantics; "
-                    "the parameter is never automatically restored and partial artifacts are retained as evidence."
+                    "only stateBatch restores touched GM parameters automatically. Partial artifacts are retained as evidence."
                 ),
             }
         if handler.name == "vrcforge_cancel_lightmap_bake":

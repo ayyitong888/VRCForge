@@ -225,9 +225,9 @@ namespace VRCForge.Editor
             return result;
         }
 
-        private static void AddPlayLayer(Animator animator, string animatorPath, int? controllerIndex,
+        internal static void AddPlayLayer(Animator animator, string animatorPath, int? controllerIndex,
             string layerName, float layerWeight, AnimatorClipInfo[] current, AnimatorClipInfo[] next,
-            Dictionary<SkinnedMeshRenderer, string> targets, HashSet<(string path, string shape)> active, JArray result)
+            Dictionary<SkinnedMeshRenderer, string> targets, HashSet<(string path, string shape)> active, JArray result, bool includeCurve = false)
         {
             foreach (var sample in current.Select(value => (value, phase: "current"))
                 .Concat(next.Select(value => (value, phase: "transition"))))
@@ -243,6 +243,16 @@ namespace VRCForge.Editor
                     result.Add(JObject.FromObject(new { rendererPath = path, blendshapeName = shape, animatorPath,
                         controllerIndex, layerName, layerWeight, sample.phase, clipName = clip.name,
                         clipPath = AssetDatabase.GetAssetPath(clip), clipWeight = sample.value.weight }));
+                    if (includeCurve)
+                    {
+                        var curve = AnimationUtility.GetEditorCurve(clip, binding);
+                        if (curve != null && curve.length > 0)
+                        {
+                            var keys = curve.keys;
+                            result.Last["curveKeys"] = JObject.FromObject(new { count = keys.Length,
+                                minValue = keys.Min(key => key.value), maxValue = keys.Max(key => key.value) });
+                        }
+                    }
                 }
             }
         }

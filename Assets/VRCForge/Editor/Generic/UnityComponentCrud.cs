@@ -1878,7 +1878,7 @@ namespace VRCForge.Editor
         }
 
         internal static object MeasureLayerFit(SkinnedMeshRenderer body, InspectSkinnedMeshDeformationParameters p,
-            Vector3[] bakedVertices, Vector3[] bakedNormals, IEnumerable<int> sampleIndices)
+            Vector3[] bakedVertices, Vector3[] bakedNormals, IEnumerable<int> sampleIndices, SkinnedMeshRegionInspection.SampleMeshes sample = null)
         {
             var paths = p.orderedLayerRendererPaths ?? p.footwearRendererPaths;
             if (paths == null) return null;
@@ -1905,7 +1905,7 @@ namespace VRCForge.Editor
             if (p.footwearRendererPaths != null && p.referencePlane?["normal"] is JObject normal)
                 up = new Vector3(normal.Value<float>("x"), normal.Value<float>("y"), normal.Value<float>("z"));
             return SkinnedMeshLayerFit.Measure(body, layers, samples.Contains, bakedVertices, bakedNormals,
-                compareEachOuterToInner: p.footwearRendererPaths != null, upDirection: up);
+                compareEachOuterToInner: p.footwearRendererPaths != null, upDirection: up, sample: sample);
         }
 
         private static bool Finite(Vector3 value)
