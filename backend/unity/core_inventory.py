@@ -43,6 +43,7 @@ SCENE_AUTHORING_COMMANDS = frozenset({
     "vrc_cancel_lightmap_bake",
     "vrc_create_animator_controller",
     "vrc_create_material",
+    "vrc_execute_transaction",
     "vrc_get_lightmap_bake_settings",
     "vrc_get_lightmap_bake_status",
     "vrc_get_render_settings",

@@ -14,7 +14,7 @@ using static VRCForge.Editor.UdonSource;
 
 namespace VRCForge.Editor
 {
-    internal static class UdonScene
+    internal static partial class UdonScene
     {
         internal static string Id(Object obj) => obj ? GlobalObjectId.GetGlobalObjectIdSlow(obj).ToString() : null;
 
@@ -114,26 +114,10 @@ namespace VRCForge.Editor
                     && proxy.GetType() == type, "Rebind requires the exact same-class proxy on this object.");
             }
             var backing = proxy ? UdonSharpEditorUtility.GetBackingUdonBehaviour(proxy) : null;
-            FieldInfo field = null;
-            object next = null;
-            if (variable)
-            {
-                Require(proxy && proxy.GetType() == type && backing && backing.programSource == program, "Program mismatch.");
-                var name = (string)args["variable"];
-                field = Fields(type).FirstOrDefault(f => f.Name == name);
-                Require(field != null, $"Variable not found: {name}.");
-                Require(field.FieldType.FullName == (string)args["declaredType"], "Declared variable type mismatch.");
-                var old = field.GetValue(proxy);
-                result["before"] = Value(old);
-                if (args["index"] != null)
-                {
-                    var array = (Array)((Array)old).Clone();
-                    array.SetValue(ConvertInput(args["value"], field.FieldType.GetElementType()), (int)args["index"]);
-                    next = array;
-                }
-                else next = ConvertInput(args["value"], field.FieldType);
-                result["requested"] = Value(next);
-            }
+            if (variable) Require(proxy && proxy.GetType() == type && backing && backing.programSource == program, "Program mismatch.");
+            var edit = variable ? PrepareVariables(args, result, proxy, type) : null;
+            if (variable && !preview)
+                Require(JToken.DeepEquals(args["scope"]?["before"], result["before"]), "Approved variable values changed.");
             result["sceneSaved"] = false;
             result["objectId"] = Id(go);
             if (proxy) result["binding"] = Describe(proxy);
@@ -175,15 +159,8 @@ namespace VRCForge.Editor
                     serialized.FindProperty("serializedProgramAsset").objectReferenceValue = program.GetSerializedUdonProgramAsset();
                     serialized.ApplyModifiedProperties();
                 }
-                else field.SetValue(proxy, next);
-                UdonSharpEditorUtility.CopyProxyToUdon(proxy);
+                else edit(proxy);
                 Require(backing.programSource == program, "Program readback failed.");
-                if (variable)
-                {
-                    UdonSharpEditorUtility.CopyUdonToProxy(proxy);
-                    result["after"] = Value(field.GetValue(proxy));
-                    Require(JToken.DeepEquals(result["after"], result["requested"]), "Variable readback failed.");
-                }
                 PrefabUtility.RecordPrefabInstancePropertyModifications(proxy);
                 PrefabUtility.RecordPrefabInstancePropertyModifications(backing);
                 EditorSceneManager.MarkSceneDirty(scene);

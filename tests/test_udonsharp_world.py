@@ -326,8 +326,10 @@ def test_scene_approval_uses_unity_undo(tmp_path, monkeypatch, name, arguments):
     service._ports.state.write_handlers[name] = handler
     assert service._write_handler_rollback_policy(handler)["kind"] == "unity_undo"
     scope = {"scenePath": "Assets/Room.unity"}
+    if name == "vrcforge_set_udonsharp_variable":
+        scope["before"] = 1
     monkeypatch.setattr(udon.asset_previews, "_invoke_authoritative_unity_preview",
-                        lambda *_: {"ok": True, "scope": scope})
+                        lambda *_: {"ok": True, "scope": {"scenePath": "Assets/Room.unity"}, "before": 1})
     calls = []
 
     def invoke(tool, params, payload):

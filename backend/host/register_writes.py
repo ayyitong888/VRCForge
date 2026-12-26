@@ -126,7 +126,7 @@ def bind_write_handler(
     ) -> None:
         if name in core_write_targets:
             metadata["requires_approved_execution_context"] = True
-            metadata["checkpoint_prepare_handler"] = unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
+            metadata.setdefault("checkpoint_prepare_handler", unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync)
             # Screenshot capture only overwrites the dashboard's managed PNG
             # artifact. It never mutates Assets/Packages/ProjectSettings, so
             # binding the Unity-project checkpoint helper would be misleading

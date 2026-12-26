@@ -1,0 +1,38 @@
+"""Shared transaction schemas and supervised actions."""
+NAME = "vrcforge_execute_transaction"
+PREVIEW = "vrcforge_preview_execute_transaction"
+CORE = "vrc_execute_transaction"
+
+# Only operations with a matching Core planner and a supervised writer can be composed.
+OPERATIONS = {
+    "create": ("vrcforge_create_gameobject", "name, primitive?, parent?, position?, scale? -> object, transform"),
+    "instantiate": ("vrcforge_instantiate_prefab", "assetPath, name, parent? -> object, transform"),
+    "parent": ("vrcforge_reparent_gameobject", "target, parent"),
+    "active": ("vrcforge_set_gameobject_active", "target, active"),
+    "component": ("vrcforge_add_component", "target, type (Light, BoxCollider, SphereCollider or AudioSource), values? -> component"),
+    "properties": ("vrcforge_set_property", "edits:[{target:component ID, values:{serializedPath:value}}]"),
+    "material": ("vrcforge_create_material", "path (new .mat), shader, values? -> material"),
+    "surface": ("vrcforge_apply_shader_tuning", "path (existing .mat), values:{Color?,Vector?,Keyword?,Texture?,RenderQueue?} -> material"),
+    "slot": ("vrcforge_set_renderer_material_slot", "target, material, index?"),
+    "blend": ("vrcforge_apply_blendshapes", "target (renderer ID), name, weight"),
+    "wardrobe": ("vrcforge_manage_wardrobe", "target (avatar), parameter, value, name?, makeDefault?, clip? -> existing menu/FX option"),
+    "curve": ("vrcforge_write_animation_curve", "path (.anim), root, curves:[{path,type,property,keys:[{time,value}]}] -> clip"),
+    "prefab": ("vrcforge_save_scene_object_as_prefab", "target, path (new .prefab)"),
+    "bind": ("vrcforge_bind_udonsharp", "target, scriptPath, scriptGuid, programGuid -> behaviour"),
+    "variables": ("vrcforge_set_udonsharp_variable", "target (behaviour), variables:[{variable,declaredType,value,index?}]"),
+}
+DESCRIPTION = " ".join(f"{name}({spec});" for name, (_, spec) in OPERATIONS.items())
+SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["steps"],
+    "properties": {
+        "projectPath": {"type": "string"},
+        "steps": {"type": "array", "minItems": 1, "maxItems": 32,
+                  "description": 'Targets use exact GlobalObjectId or {"$ref":"priorId.output"}. '
+                                 'Apply requires each underlying writer in the current tool scope and one checkpoint. '
+                                 'Scene edits save the active clean scene. ' + DESCRIPTION,
+                  "items": {"type": "object", "additionalProperties": False, "required": ["id", "op", "args"],
+                            "properties": {"id": {"type": "string", "minLength": 1},
+                                           "op": {"enum": list(OPERATIONS), "type": "string"},
+                                           "args": {"type": "object"}}}},
+    },
+}

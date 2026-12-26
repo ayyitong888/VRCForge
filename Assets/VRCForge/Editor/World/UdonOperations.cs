@@ -18,6 +18,12 @@ namespace VRCForge.Editor
             .Select(g => AssetDatabase.LoadAssetAtPath<UdonSharpProgramAsset>(AssetDatabase.GUIDToAssetPath(g)))
             .Where(p => p).OrderBy(p => AssetDatabase.GetAssetPath(p), StringComparer.Ordinal).ToArray();
 
+        internal static void RequireSources(UdonSharpProgramAsset[] programs)
+        {
+            var orphans = programs.Where(p => !p.sourceCsScript).Select(p => AssetDatabase.GetAssetPath(p)).ToArray();
+            Require(orphans.Length == 0, "Programs missing source: " + string.Join(", ", orphans));
+        }
+
         internal static void SaveCompiledPrograms(JObject scope)
         {
             var files = new HashSet<string>(scope["existing"].Values<string>().Concat(scope["absent"].Values<string>()));
@@ -104,7 +110,7 @@ namespace VRCForge.Editor
                 ["programPath"] = programPath, ["sourceBefore"] = source && File.Exists(path) ? File.ReadAllText(path) : "" };
         }
 
-        private static UdonSharpProgramAsset CreateProgram(MonoScript script, string path, string guid)
+        internal static UdonSharpProgramAsset CreateProgram(MonoScript script, string path, string guid)
         {
             Require(!File.Exists(path) && !File.Exists(path + ".meta") && !AssetDatabase.LoadMainAssetAtPath(path),
                 "Program destination already exists.");
@@ -186,13 +192,14 @@ namespace VRCForge.Editor
                     "Editor must be idle.");
                 Require(Guid.TryParseExact(id, "N", out _), "Missing operation identity.");
                 result["operationId"] = id;
-                bool create = source && (string)args["operation"] == "create";
+                bool writeAndCompile = source && (string)args["operation"] == "write_and_compile";
+                bool create = source && ((string)args["operation"] == "create" || (writeAndCompile && args["scriptGuid"] == null));
                 if (create) Require(!File.Exists(path) && !File.Exists(path + ".meta") && !script, "Script destination exists.");
                 else if (!variable) Require(File.Exists(path) && !string.IsNullOrEmpty(guid)
                     && guid == (string)args["scriptGuid"], "Script identity changed.");
                 if (source)
                 {
-                    Require(create || (string)args["operation"] == "update", "Expected create or update.");
+                    Require(create || writeAndCompile || (string)args["operation"] == "update", "Expected create or update.");
                 }
                 else Require(script && script.GetClass() != null && typeof(UdonSharpBehaviour).IsAssignableFrom(script.GetClass()),
                     "A loaded UdonSharp script is required.");
@@ -206,7 +213,15 @@ namespace VRCForge.Editor
                     "Missing or mismatched binding target.");
                 if (compile) Require(program && !EditorUtility.scriptCompilationFailed, "Ensure a program and resolve C# errors first.");
                 var skipped = new JArray();
-                var scope = Scope(path, programPath, go, source, ensure, programs, ensure && !program ? id : null, skipped);
+                if (compile || writeAndCompile)
+                    RequireSources(programs);
+                var scope = Scope(path, programPath, go, source, ensure, programs, (ensure || writeAndCompile) && !program ? id : null, skipped);
+                if (writeAndCompile)
+                {
+                    Require(program || (!File.Exists(programPath) && !File.Exists(programPath + ".meta")), "Program destination exists.");
+                    scope["compilePath"] = path;
+                    scope["createProgram"] = !program;
+                }
                 result["scope"] = scope;
                 result["skippedPrograms"] = skipped;
                 if (preview && source) result["beforeSource"] = (string)scope["sourceBefore"] ?? "";
@@ -232,7 +247,10 @@ namespace VRCForge.Editor
                     {
                         AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
                         result["scriptGuid"] = AssetDatabase.AssetPathToGUID(path);
-                        result["imported"] = AssetDatabase.LoadAssetAtPath<MonoScript>(path) != null;
+                        var imported = AssetDatabase.LoadAssetAtPath<MonoScript>(path);
+                        result["imported"] = imported != null;
+                        if (writeAndCompile && !program && imported)
+                            CreateProgram(imported, programPath, id);
                     }
                     catch (Exception e) { result["importError"] = e.Message; }
                     result["writeOccurred"] = true;

@@ -1,3 +1,4 @@
+import { TransactionDiff } from "./transaction-diff";
 import { useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, ChevronDown, Pencil, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -94,6 +95,7 @@ export function ScopedPendingApprovalCard({ approvals, actions, disabled, expand
             <article key={approval.id} data-approval-id={approval.id} className="rounded-xl border border-border bg-background/70 p-3">
               <div className="text-sm font-medium">{presentation.title}</div>
               <p className="mt-1 text-xs text-muted-foreground">{presentation.summary}</p>
+          <TransactionDiff approval={approval} />
               <dl className="mt-3 grid gap-2 text-xs">
                 <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-3">
                   <dt className="text-muted-foreground">{t("approval.presentation.project")}</dt>

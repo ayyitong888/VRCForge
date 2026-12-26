@@ -33,7 +33,7 @@ namespace VRCForge.Editor
             new Dictionary<string, JournalEntry>(StringComparer.Ordinal);
         private static bool loadedFromSessionState;
 
-        private static readonly HashSet<string> SkippedRootSerializedProperties = new HashSet<string>(StringComparer.Ordinal)
+        internal static readonly HashSet<string> SkippedRootSerializedProperties = new HashSet<string>(StringComparer.Ordinal)
         {
             "m_ObjectHideFlags",
             "m_CorrespondingSourceObject",

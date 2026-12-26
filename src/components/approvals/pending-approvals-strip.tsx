@@ -1,3 +1,4 @@
+import { TransactionDiff } from "./transaction-diff";
 import { AlertTriangle, ChevronDown, Pencil, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -124,6 +125,7 @@ function ApprovalCard({
           {presentation.summary !== presentation.title ? (
             <p className="break-words text-sm text-muted-foreground">{presentation.summary}</p>
           ) : null}
+          <TransactionDiff approval={approval} />
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
             <dt className="text-muted-foreground">{t("approval.presentation.project")}</dt>
             <dd className="min-w-0 break-words font-medium">{presentation.project}</dd>

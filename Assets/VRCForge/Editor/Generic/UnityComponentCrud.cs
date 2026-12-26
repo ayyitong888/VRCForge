@@ -545,7 +545,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private static Type ResolveSerializedObjectReferenceType(SerializedProperty property)
+        internal static Type ResolveSerializedObjectReferenceType(SerializedProperty property)
         {
             var serializedType = property.type ?? string.Empty;
             var start = serializedType.IndexOf("<$", StringComparison.Ordinal);
@@ -1663,6 +1663,9 @@ namespace VRCForge.Editor
 
         public class GetPropertyParameters
         {
+            [VRCForgeInput("Filter serialized leaves by paths, types, fields, offset and limit.", IsRequired = false)]
+            public JObject scan { get; set; }
+
             [VRCForgeInput("Optional mutually exclusive batch: exact bound component identities and propertyNames; 1–128 rows, at most 512 simple properties. Scalar fields below are required only when queries is absent.", IsRequired = false)]
             public JArray queries { get; set; }
 
@@ -1699,6 +1702,9 @@ namespace VRCForge.Editor
 
         public static object HandleCommand(JObject @params)
         {
+            if (@params != null && @params.ContainsKey("scan"))
+                return @params.Count == 1 && @params["scan"] is JObject scan ? UnityEditPlan.Read(scan)
+                    : VRCForgeToolResult.Failed("Supply only scan for active scene fields.");
             if (@params != null && @params.ContainsKey("queries"))
             {
                 if (@params.Value<bool?>("includeCheckpointScope") == true)

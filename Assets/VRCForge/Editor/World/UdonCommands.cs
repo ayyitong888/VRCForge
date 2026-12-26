@@ -43,7 +43,7 @@ namespace VRCForge.Editor
         {
             [VRCForgeInput("scriptPath", IsRequired = false)] public string scriptPath { get; set; }
             [VRCForgeInput("scriptGuid", IsRequired = false)] public string scriptGuid { get; set; }
-            [VRCForgeInput("operation", IsRequired = false)] public string operation { get; set; }
+            [VRCForgeInput("create, update or write_and_compile (use scriptGuid to update).", IsRequired = false)] public string operation { get; set; }
             [VRCForgeInput("source", IsRequired = false)] public string source { get; set; }
             [VRCForgeInput("preview", IsRequired = false, DefaultLiteral = "true")] public bool? preview { get; set; } = true;
             [VRCForgeInput("operationId", IsRequired = false)] public string operationId { get; set; }
@@ -120,6 +120,7 @@ namespace VRCForge.Editor
         public sealed class Parameters
         {
             [VRCForgeInput("behaviourId", IsRequired = false)] public string behaviourId { get; set; }
+            [VRCForgeInput("Typed variable edits on this behaviour.", IsRequired = false)] public JArray variables { get; set; }
             [VRCForgeInput("variable", IsRequired = false)] public string variable { get; set; }
             [VRCForgeInput("declaredType", IsRequired = false)] public string declaredType { get; set; }
             [VRCForgeInput("value", IsRequired = false)] public object value { get; set; }

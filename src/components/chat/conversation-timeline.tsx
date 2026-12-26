@@ -1,3 +1,4 @@
+import { TransactionDiff } from "../approvals/transaction-diff";
 import { chatModelName } from "../../lib/chat-model-name";
 import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, CircleStop, Clock, Hand, Images, Pencil } from "lucide-react";
 import { createContext, Fragment, ReactNode, useContext, useEffect, useRef, useState } from "react";
@@ -922,6 +923,7 @@ function TimelineApprovalReceipt({invocation, detail, pendingApproval, activeApp
     >
       <div className="space-y-1 px-2 py-1.5" data-agent-approval-receipt={pendingApproval.id}>
         <p className="text-muted-foreground">{pending ? presentation.summary : invocationOperationTitle(invocation, i18n.t)}</p>
+        {pending && <TransactionDiff approval={pendingApproval} />}
         {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById} />
           : <ToolDiagnostics value={detail} />}
       </div>
@@ -1642,6 +1644,7 @@ export function InlineApprovalCard({
         <div className="min-w-0 flex-1 text-muted-foreground">
           <span className="font-medium text-foreground">{presentation.title}</span>
           {` · ${t("approval.awaitingInline")}`}
+          <TransactionDiff approval={approval} />
           {presentation.operationSkippedFiles?.length ? (
             <p className="mt-1">{t("checkpoint.afterStateSkippedFiles", { files: presentation.operationSkippedFiles.join(", ") })}</p>
           ) : null}

@@ -65,6 +65,7 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_get_gameobject",
             "vrcforge_physics_query",
             "vrcforge_get_property",
+            "vrcforge_preview_execute_transaction",
             "vrcforge_inspect_skinned_mesh_deformation",
             "vrcforge_call_user",
         }
@@ -339,6 +340,7 @@ EXTERNAL_MCP_WRITE_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_set_constraint_sources",
             "vrcforge_convert_unity_constraint",
             "vrcforge_set_property",
+            "vrcforge_execute_transaction",
             "vrcforge_toggle_scene_object",
             "vrcforge_remap_skinned_mesh_bone",
             "vrcforge_capture_multi_screenshot",

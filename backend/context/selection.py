@@ -274,6 +274,14 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
             schema["required"] = ["mode", *schema.get("required", [])]
         return None, {**validation, "kind": kind, "tool": advertised.name,
                       "inputSchema": schema, "arguments": arguments}
+    if tool.runtime_name == "vrcforge_execute_transaction":
+        from backend.unity.transaction_contract import OPERATIONS
+
+        writers = {target.runtime_name for item in tools for target in item.mode_targets or (item,) if target.write}
+        for step in arguments["steps"]:
+            writer = OPERATIONS[step["op"]][0]
+            if writer not in writers:
+                return reject("tool_not_visible", f"Transaction requires the currently unavailable writer {writer}.")
     return {"action": kind, f"{kind}_tool": name, f"{kind}_params": arguments,
             **({"progressDelta": delta} if delta else {}),
             **({"checkpointChoice": checkpoint_choice} if kind == "write" and checkpoint_choice else {}),

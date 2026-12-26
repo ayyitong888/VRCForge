@@ -50,6 +50,13 @@ def _invalid_property_read(reason: str, correction: str) -> dict[str, Any]:
 
 def read_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
+    if "scan" in params:
+        if set(params) - {"scan", "projectPath", "project_path"}:
+            return _invalid_property_read("scan cannot be combined with other property selectors.",
+                                          "Use only projectPath and scan for fields in the active scene.")
+        settings = load_dashboard_settings(build_agent_connection_request(params))
+        return ensure_dict_payload(backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(settings, "vrc_get_property", {"scan": params["scan"]})), "serialized fields")
     if "queries" in params:
         if "serialized_property_path" in params or "serializedPropertyPath" in params:
             return _invalid_property_read(

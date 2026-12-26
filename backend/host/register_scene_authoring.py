@@ -1,11 +1,17 @@
 """Register shared scene authoring commands on the existing supervised gateway."""
 from functools import partial
 
-from backend.unity import scene_authoring as scene
+from backend.unity import scene_authoring as scene, transaction
+from backend.unity.transaction_contract import NAME, PREVIEW
 from backend.unity.job_status import AsyncJobWriter
 
 
 def register_authoring_reads(registry):
+    registry.register_tool(
+        PREVIEW, "When to use: inspect a grouped Unity transaction diff without mutation. "
+        "When NOT to use: never execute arbitrary commands. Negative example: no shell or package import.",
+        "plan/preview", transaction.preview, write=False, preview_for=NAME,
+    )
     registry.register_tool(
         "vrcforge_get_render_settings",
         "When to use: read the active scene's skybox material, ambient lighting and fog, baked lightmaps and lighting data. "
@@ -28,6 +34,14 @@ def register_authoring_reads(registry):
 
 
 def register_authoring_writes(registry, register_write_handler):
+    register_write_handler(
+        NAME, "When to use: after explicit approval, apply 1–32 typed Unity edits together with one checkpoint. "
+        "When NOT to use: no arbitrary methods, deletion, source execution, packages or publication. "
+        "Negative example: never wrap an upload.", "high", partial(scene.execute, NAME),
+        request_preparer=transaction.prepare, approved_execution_plan_builder=partial(scene.plan, NAME),
+        checkpoint_prepare_handler=transaction.checkpoint,
+        pre_write_checkpoint_required=True, manual_approval_resolver=lambda *_: "Review the grouped Unity changes.",
+    )
     descriptions = {
         "vrcforge_create_animator_controller": (
             "create an empty Animator Controller at a new Assets/*.controller path",

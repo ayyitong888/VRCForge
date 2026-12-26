@@ -122,7 +122,7 @@ namespace VRCForge.Editor.Generic
             return rows.OrderBy(row => (string)row["name"], StringComparer.Ordinal).ToList();
         }
 
-        private static int ReadRawRenderQueue(Material material)
+        internal static int ReadRawRenderQueue(Material material)
         {
             // Unity 2022.3 exposes the effective queue publicly; this serialized
             // property retains -1 when the material has no override.

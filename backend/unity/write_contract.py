@@ -62,6 +62,7 @@ VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS = frozenset(UDON_WRITES) | frozenset(
         "vrcforge_start_runtime_observation",
         "vrcforge_create_animator_controller",
         "vrcforge_create_material",
+        "vrcforge_execute_transaction",
         "vrcforge_set_static_editor_flags",
         "vrcforge_set_render_settings",
         "vrcforge_set_lightmap_bake_settings",

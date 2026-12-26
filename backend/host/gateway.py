@@ -492,6 +492,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 complete_scan_mutation=self.tool_results.complete_scan_mutation,
                 freeze_native_history=self._runtime_session_state.freeze_native_conversation,
                 native_result_observation=lambda step: planner_observations.native_result_observation(context_assembly.complete_model_information, None, step),
+                transaction_step_allowed=self._transaction_step_allowed,
                 session_checkpoint_choice=self._runtime_session_state.checkpoint_choice,
             ),
             ApprovalGoalPorts(
@@ -826,6 +827,14 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
     @property
     def runtime_skills(self) -> AgentRuntimeSkillExecutor:
         return self._runtime_skill_executor
+
+    def _transaction_step_allowed(self, name, session_id):
+        from internal_tool_blocks import internal_tool_block_for_name
+
+        planner = self.turns._runtime_planner
+        if planner and not planner.catalog_view.allows(name):
+            return False
+        return not session_id or internal_tool_block_for_name(name, "unity") not in self.runtime_sessions.unloaded_tool_blocks(session_id)
 
     def bind_runtime_planner(self, planner: RuntimePlannerService) -> None:
         if not isinstance(planner, RuntimePlannerService):

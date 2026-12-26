@@ -9,6 +9,7 @@ namespace VRCForge.Editor
         [InitializeOnLoadMethod]
         private static void Register()
         {
+            UnityEditPlan.Wardrobe = WardrobeManagerWriter.PlanOption;
             AvatarServices.ResolveDescriptor = AvatarAuthoringCrudCore.ResolveAvatarDescriptor;
             AvatarServices.FxController = component => AvatarAuthoringCrudCore.GetFxController((VRCAvatarDescriptor)component);
             AvatarServices.Descriptors = () => Resources.FindObjectsOfTypeAll<VRCAvatarDescriptor>();

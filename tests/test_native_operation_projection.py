@@ -75,7 +75,7 @@ def test_world_modes_have_distinct_dispatch_and_real_read_only_previews(monkeypa
     calls = []
     def preview(params, command, args):
         calls.append((command, args))
-        return {"ok": True, "scope": {"scene": "test"}}
+        return {"ok": True, "scope": {"scene": "test"}, "before": 1}
     monkeypatch.setattr(udon.asset_previews, "_invoke_authoritative_unity_preview", preview)
     for layer in ("planning", "execution"):
         _, tools = projected(layer)

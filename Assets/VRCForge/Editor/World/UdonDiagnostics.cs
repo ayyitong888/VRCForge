@@ -44,7 +44,31 @@ namespace VRCForge.Editor
             try
             {
                 if (expired) throw new TimeoutException("SDK import not confirmed.");
-                if (!EditorUtility.scriptCompilationFailed) UdonOperations.SaveCompiledPrograms((JObject)job["scope"]);
+                var scope = (JObject)job["scope"];
+                if (!EditorUtility.scriptCompilationFailed && scope["compilePath"] != null && (bool?)job["dispatched"] != true)
+                {
+                    var script = AssetDatabase.LoadAssetAtPath<MonoScript>((string)scope["compilePath"]);
+                    UdonSource.Require(script && script.GetClass() != null && typeof(UdonSharpBehaviour).IsAssignableFrom(script.GetClass()),
+                        "The imported script has no UdonSharp class.");
+                    var programs = UdonOperations.Programs();
+                    UdonOperations.RequireSources(programs);
+                    var program = programs.SingleOrDefault(p => p.sourceCsScript == script);
+                    if (!program && (bool)scope["createProgram"])
+                        program = UdonOperations.CreateProgram(script, (string)scope["programPath"], id);
+                    UdonSource.Require(program, "Missing program after import.");
+                    if (!Current(program) && !Busy && !(bool)CacheType.GetMethod("HasUdonSharpCompileError",
+                        BindingFlags.NonPublic | BindingFlags.Instance).Invoke(Cache, null))
+                        UdonSharpProgramAsset.CompileAllCsPrograms(true);
+                    if (Busy)
+                    {
+                        job["dispatched"] = true;
+                        idleFrames = 0;
+                        SessionState.SetString(Prefix + "pending", job.ToString());
+                        EditorApplication.update += FinishImport;
+                        return;
+                    }
+                }
+                if (!EditorUtility.scriptCompilationFailed) UdonOperations.SaveCompiledPrograms(scope);
                 SessionState.SetString(Prefix + id + ".settled", "done");
             }
             catch (Exception ex) { SessionState.SetString(Prefix + id + ".settled", ex.Message); }
@@ -56,6 +80,7 @@ namespace VRCForge.Editor
             SessionState.SetString(Prefix + id, path);
             SessionState.SetString(Prefix + id + ".baseline", source ? CompileErrorMonitor.CapturedAt : "");
             SessionState.SetBool(Prefix + id + ".source", source);
+            SessionState.SetBool(Prefix + id + ".expectsProgram", scope?["compilePath"] != null);
             if (scope == null) return;
             idleFrames = 0;
             SessionState.SetString(Prefix + "pending", new JObject { ["id"] = id,
@@ -103,7 +128,8 @@ namespace VRCForge.Editor
             {
                 object Field(string name) => entry.GetType().GetField(name).GetValue(entry);
                 errors.Add(new JObject { ["file"] = (string)Field("file"), ["message"] = (string)Field("message"),
-                    ["line"] = (int)Field("line") + 1, ["column"] = (int)Field("character") + 1,
+                    ["line"] = string.IsNullOrEmpty((string)Field("file")) ? null : (int?)Field("line") + 1,
+                    ["column"] = string.IsNullOrEmpty((string)Field("file")) ? null : (int?)Field("character") + 1,
                     ["severity"] = Field("severity").ToString() });
             }
             var script = AssetDatabase.LoadAssetAtPath<MonoScript>(path);
@@ -114,7 +140,7 @@ namespace VRCForge.Editor
                 : fresh && EditorUtility.scriptCompilationFailed ? "error"
                 : source && !fresh ? "queued"
                 : Busy ? "compiling"
-                : fresh && programs.Length == 0 ? "completed"
+                : fresh && programs.Length == 0 && !SessionState.GetBool(Prefix + id + ".expectsProgram", false) ? "completed"
                 : programs.Length == 1 && Current(programs[0]) ? "completed"
                 : errors.Any(e => (string)e["severity"] == "Error" && ((string)e["file"] ?? string.Empty).Replace('\\','/').EndsWith(path, StringComparison.Ordinal))
                     ? "error" : "unknown";

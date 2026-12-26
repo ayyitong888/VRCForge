@@ -37,7 +37,6 @@ from backend.tools.contracts import (
     AgentGatewayError,
     AgentWriteHandler,
     PreparedWritePreview,
-    before_write_facts,
     ApprovedUnityExecutionPlanBuilder,
     CheckpointPrepareHandler,
     CompletionVerificationFinalizeHandler,
@@ -84,6 +83,7 @@ from backend.approval.checkpoints import (
     PROJECT_CHAT_CHECKPOINT_MEMBER, PROJECT_CHAT_CHECKPOINT_TARGET, ROLLBACK_COVERAGE_AUDIT_SCHEMA,
     UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_failure_result, import_progress_writer, is_unity_project_root,
 )
+from backend.approval.write_preparation import _write_policy, _write_preparation, _write_rejection
 from backend.approval.policy import (
     AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, _requires_pre_write_checkpoint,
     automatic_checkpoint, extract_approval_id, is_unity_undo_write, saves_scene, unity_undo_receipt,
@@ -209,42 +209,6 @@ def _checkpoint_archive_files_for_write(target_tool: str, arguments: Mapping[str
         return []
     valid = [path for path in paths if checkpoint_file_path(path)]
     return sorted(valid) if len(valid) == len(paths) else []
-
-
-def _write_rejection(tool: str, message: str, status_code: int = 400) -> AgentGatewayError:
-    return AgentGatewayError(
-        message, status_code=status_code, tool=tool, operation_kind="write",
-        tool_routing_started=False, mutation_started=False, committed=False, commit_state="not_started",
-    )
-
-
-@contextmanager
-def _write_preparation(tool: str, phase: str, message: str, status_code: int = 500, *, external: bool = False):
-    """Scope only to pre-dispatch validation, never to approval or execution."""
-    try:
-        yield
-    except Exception as exc:
-        error = exc if isinstance(exc, AgentGatewayError) else AgentGatewayError(
-            f"{type(exc).__name__}: {exc} ({message} for {tool}.)",
-            status_code=status_code, cause_code="agent_gateway_rejected" if external else "write_request_preparation_failed",
-        )
-        error.external_error = build_external_tool_error(
-            exception=exc, error=str(error), tool=tool, operation_kind="write",
-            failure_layer="write_preparation" if external else "write_request_preparation", failure_phase=phase,
-            **before_write_facts(exc),
-        )
-        if error is exc:
-            raise
-        raise error from exc
-
-
-def _write_policy(handler: AgentWriteHandler, arguments: dict[str, Any], preview: Any, *, external=False):
-    reason = ""
-    with _write_preparation(handler.name, "manual_approval_resolver", "Could not determine the manual approval policy", external=external):
-        if handler.manual_approval_resolver is not None:
-            reason = str(handler.manual_approval_resolver(dict(arguments), preview) or "").strip()
-    with _write_preparation(handler.name, "risk_level_resolver", "Could not determine write risk", external=external):
-        return reason, *resolve_write_risk(handler, arguments)
 
 
 def _prepare_write_arguments(handler: AgentWriteHandler, arguments: dict[str, Any], preview: Any, *, external=False):
@@ -1100,6 +1064,7 @@ class ApprovalTransactionPorts:
     complete_scan_mutation: Callable[[str, str, Any, Any], None] = _noop_scan_completion
     freeze_native_history: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None = None
     native_result_observation: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    transaction_step_allowed: Callable[[str, str], bool] | None = None
     session_checkpoint_choice: Callable[[str], dict[str, Any] | None] | None = None
     resource_context_for_approval: Callable[[Mapping[str, Any]], AbstractContextManager[object]] = lambda _approval: nullcontext()
     runtime_cancel_requested: Callable[..., bool] | None = None
@@ -1689,6 +1654,23 @@ class AgentApprovalTransactionService:
                 failure_phase=stage, tool_routing_started=False, mutation_started=False, committed=False,
             ) from exc
 
+    def _authorize_steps(self, arguments, config, *, external=False, context=None):
+        from backend.skills.scope import tool_block_reason
+        from backend.unity.transaction import policies
+
+        context = ensure_dict(context)
+        allowed = self._ports.transaction_step_allowed
+        for name, values in policies(arguments.get("steps")):
+            if not external and (tool_block_reason(context.get("skillPolicy"), name)
+                                 or (allowed and not allowed(name, context.get("sessionId")))):
+                raise _write_rejection(name, f"Transaction step outside active tool scope: {name}", status_code=403)
+            handler = self._ports.state.write_handlers.get(name)
+            if not handler or not self._ports.write_handler_visible(handler, config) or (
+                external and name in WRAPPER_ONLY_WRITE_TARGETS and not external_mcp_typed_wrapper_allowed(handler)
+            ):
+                raise _write_rejection(name, f"Transaction operation unavailable: {name}", status_code=403)
+            _write_policy(handler, {**values, "projectPath": arguments.get("projectPath")}, None, external=external)
+
     def registered_write_handler(self, name: str) -> AgentWriteHandler | None:
         return self._ports.state.write_handlers.get(name)
 
@@ -2150,6 +2132,8 @@ class AgentApprovalTransactionService:
                 target_tool=target_tool,
                 arguments=arguments,
             )
+        if target_tool == "vrcforge_execute_transaction":
+            self._authorize_steps(arguments, config, context=task_context)
         preview = params.get("preview")
         if write_handler.request_preparer is not None:
             arguments, preview = _prepare_write_arguments(write_handler, arguments, preview)
@@ -2893,6 +2877,8 @@ class AgentApprovalTransactionService:
             if not write_handler:
                 raise AgentGatewayError(f"Write target is no longer available: {target_tool}", status_code=404)
 
+            if target_tool == "vrcforge_execute_transaction":
+                self._authorize_steps(approval["arguments"], self._ports.ensure_config(), context=approval.get("taskContext"))
             project_root = self._approval_project_root(approval)
             project_lock_key, project_lock_acquired = reservation.key, reservation.acquired
             if (lane_root and not project_lock_key or target_tool != pre_target_tool
@@ -3010,6 +2996,8 @@ class AgentApprovalTransactionService:
                 tool=target_tool,
                 arguments=ensure_dict(approval.get("arguments")),
             )
+            if checkpoint_user_skip and target_tool == "vrcforge_execute_transaction":
+                raise _write_rejection(target_tool, "Transactions require one checkpoint.")
             if checkpoint_user_skip and self._ports.session_checkpoint_choice is not None:
                 current_choice = self._ports.session_checkpoint_choice(str(task_context.get("sessionId") or ""))
                 if current_choice and current_choice.get("mode") == "require":
@@ -3042,7 +3030,7 @@ class AgentApprovalTransactionService:
             ):
                 requires_checkpoint, skip_info = automatic_checkpoint(
                     write_handler, arguments, ensure_dict(approval.get("approvedUnityExecutionPlan")),
-                    self._ports.state.write_handlers, enabled=current_config.auto_checkpoints_enabled,
+                    self._ports.state.write_handlers, enabled=current_config.auto_checkpoints_enabled or target_tool == "vrcforge_execute_transaction",
                 )
             # Chat repair and skill mutations need their writer locks even when
             # the user turns backups off. Other writes release storage before Core I/O.
@@ -6256,6 +6244,8 @@ class AgentApprovalTransactionService:
                 target_tool=normalized_target,
                 arguments=arguments,
             )
+        if normalized_target == "vrcforge_execute_transaction":
+            self._authorize_steps(arguments, config, external=True)
         preview: Any = None
         if write_handler.request_preparer is not None:
             arguments, preview = _prepare_write_arguments(write_handler, arguments, None, external=True)
@@ -6331,6 +6321,8 @@ class AgentApprovalTransactionService:
             **({"settledRecoveries": settled_recoveries} if settled_recoveries else {}),
         }
         if checkpoint_choice is not None:
+            if normalized_target == "vrcforge_execute_transaction":
+                raise _write_rejection(normalized_target, "Transactions require one checkpoint.")
             try:
                 checkpoint_policy = bind_external_checkpoint_skip(
                     checkpoint_choice, session_id=external_session_id,
@@ -6561,6 +6553,8 @@ class AgentApprovalTransactionService:
             }
 
         write_handler = self._ports.state.write_handlers[target_tool]
+        if target_tool == "vrcforge_execute_transaction":
+            self._authorize_steps(arguments, self._ports.ensure_config(), external=True)
         frozen_execution_plan = ensure_dict(prepared.get("approvedUnityExecutionPlan"))
         operation_id = str(prepared.get("_externalOperationId") or "").strip() or (
             f"mcpwrite_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_"
@@ -6663,7 +6657,7 @@ class AgentApprovalTransactionService:
                     and project_root is not None and project_root.is_dir()):
                 requires_checkpoint, checkpoint_skip_receipt = automatic_checkpoint(
                     write_handler, arguments, frozen_execution_plan, self._ports.state.write_handlers,
-                    enabled=current_config.auto_checkpoints_enabled,
+                    enabled=current_config.auto_checkpoints_enabled or target_tool == "vrcforge_execute_transaction",
                 )
             if requires_checkpoint:
                 failure_layer = "checkpoint"

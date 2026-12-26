@@ -75,7 +75,10 @@ def prepare(name, params, _preview):
         before = card.pop("beforeSource", "")
         card["diff"] = "".join(difflib.unified_diff(
             before.splitlines(True), args["source"].splitlines(True), "before", args["scriptPath"]))
-    return {**params, "_udon": {**args, "scope": card["scope"], "preview": False}}, card
+    scope = dict(card["scope"])
+    if name == "vrcforge_set_udonsharp_variable":
+        scope["before"] = card["before"]
+    return {**params, "_udon": {**args, "scope": scope, "preview": False}}, card
 
 
 def plan(name, params):

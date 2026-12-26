@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, get_args
 
+from backend.unity.transaction_contract import NAME as TRANSACTION_TOOL, SCHEMA as TRANSACTION_SCHEMA
 from backend.unity.udon_contract import SCHEMAS as UDON_SCHEMAS
 from backend.unity.world_runtime_schemas import WORLD_RUNTIME_WRITE_SCHEMAS
 from backend.unity.model_import_schemas import MODEL_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA
@@ -52,6 +53,7 @@ MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA["properties"]["sourceStateName"] = {
 }
 
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    TRANSACTION_TOOL: TRANSACTION_SCHEMA,
     **UDON_SCHEMAS,
     "vrcforge_create_project_checkpoint": MANUAL_PROJECT_CHECKPOINT_INPUT_SCHEMA,
     # Preserve existing handler aliases while publishing canonical arguments.

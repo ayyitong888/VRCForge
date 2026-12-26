@@ -566,6 +566,76 @@ namespace VRCForge.Editor
             }
         }
 
+        internal static void PlanOption(UnityEditPlan plan, JObject args)
+        {
+            UnityEditPlan.Fields(args, "target", "parameter", "value", "name", "makeDefault", "clip");
+            var avatar = plan.Target<GameObject>(args["target"])();
+            var descriptor = avatar.GetComponent<VRCAvatarDescriptor>();
+            UnityEditPlan.Need(descriptor, "Expected an existing Avatar descriptor.");
+            var parameter = UnityEditPlan.Text(args, "parameter");
+            int value = (int)args["value"];
+            var toggle = descriptor.expressionParameters?.parameters?.SingleOrDefault(p => p.name == parameter
+                && p.valueType == VRCExpressionParameters.ValueType.Bool);
+            if (toggle != null)
+            {
+                var entries = new List<MenuControlRef>();
+                CollectMenuControls(descriptor.expressionsMenu, "", parameter, entries, new HashSet<int>(), 0);
+                var entry = entries.Single(c => c.value == value);
+                UnityEditPlan.Need(args["clip"] == null && (value == 0 || value == 1), "Edit toggle clips with curve steps.");
+                bool changeDefault = (bool?)args["makeDefault"] == true;
+                string title = args["name"] == null ? null : UnityEditPlan.Text(args, "name");
+                UnityEditPlan.Need(changeDefault || title != null, "No toggle change.");
+                plan.Before("menu", entry.control.name);
+                plan.Before("default", toggle.defaultValue);
+                if (title != null) plan.EditAsset(entry.menu);
+                if (changeDefault) plan.EditAsset(descriptor.expressionParameters);
+                plan.Apply(() =>
+                {
+                    if (title != null)
+                    {
+                        Undo.RegisterCompleteObjectUndo(entry.menu, UnityEditPlan.Label);
+                        entry.control.name = title;
+                    }
+                    if (changeDefault)
+                    {
+                        Undo.RegisterCompleteObjectUndo(descriptor.expressionParameters, UnityEditPlan.Label);
+                        toggle.defaultValue = value;
+                    }
+                });
+                plan.Verify(() => UnityEditPlan.Need((title == null || entry.control.name == title) &&
+                    (!changeDefault || toggle.defaultValue == value), "Toggle readback failed."));
+                return;
+            }
+            var context = BuildContext(descriptor, parameter);
+            var controls = context.menuControls.Where(c => c.value == value).ToList();
+            var states = context.transitions.Where(t => t.value == value && t.state).Select(t => t.state).Distinct().ToList();
+            UnityEditPlan.Need(controls.Count > 0 && states.Count > 0, "Missing wardrobe menu or FX option.");
+            var name = args["name"] == null ? null : UnityEditPlan.Text(args, "name");
+            var clip = args["clip"] == null ? null : plan.Target<AnimationClip>(args["clip"]);
+            bool setDefault = (bool?)args["makeDefault"] == true;
+            UnityEditPlan.Need(setDefault || name != null || clip != null, "No wardrobe change.");
+            plan.Before("menu", controls.Select(c => c.control.name).ToArray());
+            plan.Before("states", states.Select(s => new { s.name, motion = s.motion ? s.motion.name : null }).ToArray());
+            plan.Before("default", context.parameter.defaultValue);
+            if (setDefault) plan.EditAsset(context.parametersAsset);
+            if (name != null) foreach (var c in controls) plan.EditAsset(c.menu);
+            if (name != null || clip != null) plan.EditAsset(context.fxController);
+            plan.Apply(() =>
+            {
+                if (setDefault) SetDefaultValue(context, value);
+                if (name != null) RenameOutfit(context, new List<int> { value }, name);
+                if (clip != null) foreach (var state in states)
+                {
+                    Undo.RegisterCompleteObjectUndo(state, UnityEditPlan.Label);
+                    state.motion = clip();
+                    EditorUtility.SetDirty(state);
+                }
+            });
+            plan.Verify(() => UnityEditPlan.Need((!setDefault || context.parameter.defaultValue == value)
+                && (name == null || controls.All(c => c.control.name == name) && states.All(s => s.name == Sanitize(name, "Outfit")))
+                && (clip == null || states.All(s => s.motion == clip())), "Wardrobe readback failed."));
+        }
+
         private static void SetDefaultValue(WardrobeContext context, int targetValue)
         {
             if (context.parametersAsset == null || context.parameter == null)

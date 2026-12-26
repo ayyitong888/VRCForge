@@ -756,6 +756,30 @@
     {
       "path": "Assets/VRCForge/Editor/SceneRenderSettingsTool.cs",
       "guid": "e57a35d99e884bf79498b58404684660"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/ExecuteTransactionTool.cs",
+      "guid": "ef5344139c4b46f083eded6b078e2c28"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/UnityEditAssets.cs",
+      "guid": "d71b622f0df6419890dc03d64ff2d107"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/UnityEditFiles.cs",
+      "guid": "413a032a327441ecbdcd006257dd28e7"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/UnityEditObjects.cs",
+      "guid": "911a7e56a15240c6a2da8fed50b8cc32"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/UnityEditProperties.cs",
+      "guid": "11f20a313e6e4141a4a0e41ccb995212"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/UdonVariableEdits.cs",
+      "guid": "1d80acda9fe14ca9bf2f7848d0d741b8"
     }
   ]
 }

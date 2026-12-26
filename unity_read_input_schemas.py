@@ -7,9 +7,10 @@ from backend.unity.model_import_schemas import MODEL_IMPORT_SETTINGS_PUBLIC_INPU
 from typing import Any
 
 from agent_investigation_context import ATTEMPT_FIELDS, CANDIDATE_FIELDS, INVESTIGATION_LIST_FIELDS, INVESTIGATION_TEXT_FIELDS, USE_OUTCOME_FIELDS
-from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONENT_PROPERTY_TARGET_SCHEMA
+from backend.unity.component_read_schema import COMPONENT_READ_SCHEMA
 
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
+from backend.unity.transaction_contract import PREVIEW as TRANSACTION_TOOL, SCHEMA as TRANSACTION_SCHEMA
 from backend.unity.udon_contract import PREVIEWS as UDON_PREVIEWS, SCHEMAS as UDON_SCHEMAS
 from backend.external.catalog import CONTEXT_PROPERTY
 from backend.unity.scene_schemas import _SCENE_SCOPE_PATH_PROPERTY, SCENE_READ_SCHEMAS
@@ -98,6 +99,7 @@ _BLENDSHAPE_DRIVER_INPUT_SCHEMA = {
 }
 
 UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    TRANSACTION_TOOL: TRANSACTION_SCHEMA,
     **{name: UDON_SCHEMAS[writer] for name, writer in UDON_PREVIEWS.items()},
     "vrcforge_inspect_udonsharp": {
         "type": "object", "additionalProperties": False,
@@ -474,39 +476,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath"],
         "properties": {"projectPath": {"type": "string"}},
     },
-    "vrcforge_get_property": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": [],
-        "oneOf": [
-            {"required": ["componentType", "propertyPath"], "anyOf": [
-                {"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]},
-            ], "not": {"anyOf": [
-                {"required": ["queries"]}, {"required": ["serializedPropertyPath"]},
-            ]}},
-            {"required": ["componentType", "serializedPropertyPath"], "anyOf": [
-                {"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]},
-            ], "not": {"anyOf": [
-                {"required": ["queries"]}, {"required": ["propertyPath"]},
-            ]}},
-            {"required": ["queries", "executionTarget"], "not": {"anyOf": [
-                {"required": [field]} for field in ("gameObjectPath", "componentType", "propertyPath", "serializedPropertyPath", "componentIndex", "maxItems")
-            ]}},
-        ],
-        "properties": {
-            "projectPath": {**_PROJECT_PATH_PROPERTY, "description": "Optional when exactly one Unity project is connected."},
-            "queries": COMPONENT_PROPERTY_QUERIES_SCHEMA,
-            "executionTarget": {**COMPONENT_PROPERTY_TARGET_SCHEMA, "description": "Optional component identity. For queries this is a same-namespace anchor."},
-            "scenePath": {"type": "string", "description": "Optional Unity scene asset path (e.g. Assets/Scenes/Main.unity) used when multiple objects share a hierarchy path."},
-            "globalObjectId": {"type": "string", "description": "Optional Unity GlobalObjectId selector for unambiguous target resolution."},
-            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
-            "componentType": {"type": "string"},
-            "propertyPath": {"type": "string", "description": "Direct public field/property name. Provide exactly one of this and serializedPropertyPath."},
-            "serializedPropertyPath": {"type": "string", "minLength": 1, "description": "Serialized leaf path, including nested fields and Array.data[index] elements; mutually exclusive with propertyPath."},
-            "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
-            "maxItems": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 50},
-        },
-    },
+    "vrcforge_get_property": COMPONENT_READ_SCHEMA,
     "vrcforge_inspect_skinned_mesh_deformation": SKINNED_DEFORMATION_INPUT_SCHEMA,
     "vrcforge_preview_material_texture_assignment": MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA,
     "vrcforge_preview_renderer_material_slot": RENDERER_MATERIAL_SLOT_PUBLIC_INPUT_SCHEMA,
