@@ -329,8 +329,10 @@ def test_external_user_code_install_checkpoints_before_handler(tmp_path, monkeyp
         assert result["result"]["pendingCompile"] is True
 
 
-@pytest.mark.parametrize("outcome", ["clean", "compile_error", "core_unavailable"])
-def test_install_dispatches_frozen_pure_refresh_after_persisting_verified_files(tmp_path, monkeypatch, outcome):
+@pytest.mark.parametrize(("outcome", "expected_pending"), [
+    ("passed", False), ("failed", False), ("pending", True), ("unknown", None), ("core_unavailable", None),
+])
+def test_install_dispatches_frozen_pure_refresh_after_persisting_verified_files(tmp_path, monkeypatch, outcome, expected_pending):
     from tests.test_user_unity_tool_service import _installed
 
     service, project = _installed(tmp_path)
@@ -358,20 +360,28 @@ def test_install_dispatches_frozen_pure_refresh_after_persisting_verified_files(
             raise RuntimeError("Core unavailable")
         active = current_approved_unity_execution()
         active.claim("vrc_refresh_asset_database", {**request, "packageResolveTimeoutSeconds": 120}, project).complete()
-        return ({"ok": True, "status": "done"} if outcome == "clean" else
-                {"ok": False, "status": "failed", "verification": {"compile": {"errors": [{"message": "CS1002"}]}}})
+        if outcome == "failed":
+            return {"ok": False, "status": "failed", "error": {"code": "unity_compile_failed", "message": "Compilation failed."},
+                    "verification": {"state": outcome, "compile": {"errors": [{"message": "CS1002"}]}}}
+        if outcome == "pending":
+            return {"ok": False, "status": "pending", "verification": {"state": outcome},
+                    "nextAction": {"tool": "vrcforge_get_refresh_asset_database_status", "arguments": {"jobId": "refresh"}}}
+        return {"ok": True, "status": "done", "verification": {"state": outcome}}
 
     monkeypatch.setattr(import_jobs, "refresh_asset_database_sync", refresh)
     result = gateway.approval_transactions.create_apply_request({"targetTool": name,
         "arguments": {"packageId": "com.example.tool", "projectPath": str(project)}})
 
     assert len(calls) == 1 and source.exists()
-    assert result["status"] == ("partial" if outcome == "core_unavailable" else "done"), result
+    assert result["status"] == ("done" if outcome == "passed" else "partial"), result
     projection = result["result"]
     assert projection["fileProjectionStatus"] == "done"
     assert projection["readback"]["verified"] is True
-    if outcome == "compile_error":
+    assert projection["pendingCompile"] is expected_pending
+    assert projection["catalogVerified"] is False
+    assert projection["nextAction"]["tool"] == ("vrcforge_get_refresh_asset_database_status" if outcome == "pending" else "vrcforge_list_user_unity_tools")
+    if outcome == "failed":
         assert projection["compilation"]["verification"]["compile"]["errors"] == [{"message": "CS1002"}]
-        assert projection["pendingCompile"] is False
+        assert projection["error"]["code"] == "unity_compile_failed"
     if outcome == "core_unavailable":
         assert projection["compilation"]["error"]["message"] == "Core unavailable"

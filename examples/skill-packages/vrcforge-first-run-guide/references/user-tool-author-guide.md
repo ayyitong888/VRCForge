@@ -4,6 +4,8 @@ This guide describes the existing VRCForge user-tool contract. A user tool is an
 
 ## Package and descriptor
 
+First check `vrcforge_list_user_unity_tools` for an available tool in the selected project. Reuse it with new arguments when it fits. Create source only for an explicit tool development request.
+
 Create a normal `.vsk` package through the existing Skill package service. The package must be imported and enabled before a Unity-tool install can be prepared. Its manifest declares `entrypoints.unityTools` for the descriptor and a second C# entrypoint whose value is the descriptor's `source` (for example, `entrypoints.unitytoolsource: "AssetNoteCreateTool.cs"`). The descriptor at `unityTools` uses schema `vrcforge.user_unity_tools.v1`:
 
 ```json
@@ -134,12 +136,10 @@ Put `VRCForgeInput` attributes on the request object's public fields or properti
 
 ## Install and readback
 
-The existing path is:
-
-1. Export the source with the existing Skill package service, then import it into the application package store and enable the package. The installed, verified package store is the authority; do not read the original archive during install.
-2. Request the existing supervised install for the exact selected project. The install prepares a plan from the verified package, writes under `Assets/VRCForgeUserTools/<packageId>/Editor/`, and returns a `pending_compile` result with verified file readback. It always requires explicit approval and a Unity checkpoint.
-3. Refresh the selected Unity project's AssetDatabase through the existing approved refresh path and wait for compilation. A copied source or `pending_compile` response is not readiness.
-4. Use the public Gateway read tool `vrcforge_list_user_unity_tools` to inspect the compiled catalog, then use the public approved write tool `vrcforge_invoke_user_unity_tool` with the returned `packageId`, `packageDigest`, `toolId` and object `arguments`. The Core-facing `vrc_list_user_tools` / `vrc_invoke_user_tool` calls are internal implementation details of those Gateway wrappers.
+1. For an authorized authoring task, exit the first-run Skill with `vrcforge_exit_skill` before using tools outside its scope. Export the declared package with the Skill package service. The public `vrcforge_export_skill_package` takes an installed user Skill name and a new output path. Import the verified `.vsk` with `vrcforge_import_skill_package` and enable it with `vrcforge_set_skill_package_enabled`.
+2. Request `vrcforge_install_user_unity_tools` for the exact project and package. Installation requires approval and a Unity checkpoint. It writes verified package files under `Assets/VRCForgeUserTools/<packageId>/Editor/` and already requests an AssetDatabase refresh. For a source revision, import and enable the new version and use `operation=update` for the same tool and source path.
+3. Check `fileProjectionStatus` and `compilation.verification.state` separately. Files may be committed even if compilation fails. Follow the returned job action for a pending refresh. Do not repeat the refresh or infer success from `pendingCompile=false`. A passed compilation still leaves catalog availability unchecked.
+4. Read `vrcforge_list_user_unity_tools` for the project. Check both package and tool availability. Use the package's `packageId` and `packageDigest`, the tool's `toolId`, and an `arguments` object matching its `inputSchema` with `vrcforge_invoke_user_unity_tool` in that project. Obtain separate approval for each requested write and verify its result. For another input to the same available version, change only `arguments`. The Core-facing `vrc_list_user_tools` / `vrc_invoke_user_tool` calls are internal to the Gateway.
 
 The generated `tool-package.json` uses schema `vrcforge.user_unity_tool_install.v1`. Its tool record includes `source`, `sourceSha256`, `description` and `inputSchema`; its generated `stampType` binds the package digest. The installed source and record are checked again before invocation, so source edits, package digest changes, disabled packages and duplicate or missing loaded types make the tool unavailable.
 

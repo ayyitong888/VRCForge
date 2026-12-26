@@ -3,6 +3,14 @@ from __future__ import annotations
 from backend.host import composition
 
 from internal_tool_blocks import build_internal_tool_block_tree, canonical_tool_block_description
+from tool_discovery_search import search_tool_leaves
+
+
+def test_installed_user_tools_search_finds_the_catalog_in_execution() -> None:
+    catalog = composition.create_runtime_planner_catalog().read("execution")
+    result = search_tool_leaves("installed user tools", catalog.visible_tools, {})
+    listed = next(t for t in catalog.visible_tools if t.runtime_name == "vrcforge_list_user_unity_tools")
+    assert any(listed.name in match["toolNames"] for match in result["matches"])
 
 
 def _directory_with_user_unity_tools() -> dict[str, object]:

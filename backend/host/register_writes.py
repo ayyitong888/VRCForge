@@ -198,7 +198,7 @@ def register_user_unity_tools(
     )
     registry.register_tool(
         "vrcforge_list_user_unity_tools",
-        "when-to-use: discover compiled user Unity tools available for the current project and their effective execution readiness after VRCForge package checks. disabledBy=vrcforge_package_store identifies the App's package enablement switch; coreEnabled/coreReason retain the original Unity Core state. when-NOT-to-use: listing ordinary Skills or treating compilation as permission to invoke a disabled package.",
+        "when-to-use: list installed user Unity tools in the current project. Check package and tool availability, then use packageId, packageDigest, toolId and the inputSchema for a separately approved invocation. disabledBy=vrcforge_package_store identifies the App's package enablement switch; coreEnabled/coreReason retain the original Unity Core state. when-NOT-to-use: listing ordinary Skills or treating compilation as permission to invoke a disabled package.",
         "read/debug",
         lambda args: list_user_tools(args, user_tool_service(), lambda name, payload: backend_values.extract_tool_result_payload(invoke_user_core(args, name, payload))),
         write=False,

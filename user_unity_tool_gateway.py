@@ -101,12 +101,23 @@ def apply_install(arguments: dict[str, Any], service: UserUnityToolService,
     try:
         compilation = refresh(request)
     except Exception as exc:  # Files have already settled. Preserve their receipt even if Core is unavailable.
-        return {**result, "status": "partial", "fileProjectionStatus": "done",
-                "compilation": {"status": "unverified", "error": {"code": str(getattr(exc, "cause_code", "") or "user_tool_compile_unverified"),
-                                                                     "message": str(exc)[:800]}}}
-    return {**result, "fileProjectionStatus": "done", "compilation": compilation,
-            "pendingCompile": compilation.get("status") != "failed",
-            **({"nextAction": compilation["nextAction"]} if compilation.get("nextAction") else {})}
+        compilation = {"status": "unverified", "error": {
+            "code": str(getattr(exc, "cause_code", "") or "user_tool_compile_unverified"),
+            "message": str(exc)[:800],
+        }}
+    # A completed refresh can lack a fresh compilation capture. Only the
+    # subsequent catalog read establishes availability in the loaded Core.
+    state = compilation.get("verification", {}).get("state", "unknown")
+    passed = state == "passed"
+    pending = state == "pending" if state in {"passed", "pending", "failed"} else None
+    return {
+        **result, "ok": passed, "status": "done" if passed else "partial",
+        "fileProjectionStatus": "done", "compilation": compilation,
+        "pendingCompile": pending, "catalogVerified": False,
+        "summary": f"User-tool files written and verified. Compilation verification: {state}. Catalog availability not checked.",
+        "nextAction": compilation.get("nextAction") or result["nextAction"],
+        **({"error": compilation["error"]} if compilation.get("error") else {}),
+    }
 
 
 def list_user_tools(arguments: dict[str, Any], service: UserUnityToolService,
