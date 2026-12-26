@@ -937,6 +937,7 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
         observation["toolSearch"] = search_receipt(result)
     if (step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("ok") is True
             and result.get("status") in {"loaded", "reused"}
+            and result.get("block") != "core"
             and step.get("status") not in {"failed", "error", "rejected"}
             and ensure_dict(step.get("outcome")).get("status") not in {"failed", "error", "denied"}):
         catalog = inputs.catalog.read(normalize_exposure_layer(result.get("exposureLayer")),
@@ -948,7 +949,7 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             observation["reuseLoadedTools"]["definitionSource"] = "existing_session_history"
         loaded_definitions = []
         for tool in model_operations(catalog.visible_tools):
-            if tool.block not in owners:
+            if tool.block == "core" or tool.block not in owners:
                 continue
             if names is not None and (not isinstance(names, list) or tool.name not in names):
                 continue

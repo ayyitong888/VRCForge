@@ -246,6 +246,28 @@ def test_core_owner_guidance_respects_current_skill_and_unknown_turn():
     assert "call_tool" not in str(outside)
 
 
+def test_explicit_core_selection_confirms_visible_names_without_loading_resident_definitions():
+    loader = composition.INTERNAL_TOOL_BLOCKS
+    session = "resident-confirmation"
+    token = loader.scope.allowed.set(frozenset({"vrcforge_find_files", "vrcforge_scan_avatar_items"}))
+    try:
+        names = ["vrcforge_find_files", "list_directory", "find_files"]
+        for extra in ([], [ITEMS]):
+            result = _load(session, "core", names + extra)
+            assert result["ok"] and result["selectedTools"] == ["find_files", *extra]
+            assert result["unavailableTools"] == ["list_directory"]
+            assert "alreadyAvailableTools" not in result
+            assert loader.sessions.internal_tool_selections(session) == ({HIERARCHY: extra} if extra else {})
+            observation = composition.RUNTIME_PLANNER.projection.observe_result({
+                "tool": "vrcforge_load_internal_tool_block", "status": "executed", "result": result,
+            }, project_context_active=True)
+            assert [t["name"] for t in observation.get("loadedToolDefinitions", [])] == extra
+            assert "reuseLoadedTools" not in observation
+    finally:
+        loader.scope.allowed.reset(token)
+        loader.sessions.discard_session(session)
+
+
 def test_mixed_avatar_load_projects_available_definitions_and_unavailable_names():
     selection = [ITEMS, SHAPES, "unknown_tool"]
     for block in (HIERARCHY, MESH):

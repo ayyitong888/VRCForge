@@ -138,12 +138,18 @@ class InternalToolBlocks:
         details = {}
         if callable_names:
             details["alreadyAvailableTools"] = callable_names
-        if resident and available is None:
-            details["data"] = {"expectedBlock": "core", "requestedTools": resident}
-        else:
+        # Outside a turn, an explicit core selection confirms catalog membership only.
+        confirm_core = bool(resident) and block == "core" and not all_tools and self.skill_scope.get() is None
+        if available is not None:
             unavailable.extend(resident)
+        elif resident and not confirm_core:
+            details["data"] = {"expectedBlock": "core", "requestedTools": resident}
         if unavailable:
             details["unavailableTools"] = unavailable
+        if not selected and confirm_core:
+            return {"ok": True, "status": "reused", "block": "core", "selectedTools": resident,
+                    "exposureLayer": exposure_layer,
+                    "loadedBlocks": sorted(self.sessions.internal_tool_blocks(session_id)), **details}
         if not selected and callable_names:
             return {"ok": True, "status": "reused", "block": "", "selectedTools": [],
                     "exposureLayer": exposure_layer, "definitionSource": "existing_session_history",
@@ -184,8 +190,10 @@ class InternalToolBlocks:
                 "mutationStarted": False, "commitState": "not_started",
                 "expectedBlock": by_name.get(invalid_name, ""), **details,
             }
-        requested_tools = [name for name in pending if by_name.get(name) in selected]
         loaded, changed = self.sessions.load_internal_tool_selections(session_id, selected)
+        if confirm_core:
+            selected = {"core": resident, **selected}
+        requested_tools = [name for name in (canonical if confirm_core else pending) if by_name.get(name) in selected]
         reused = bool(session_id) and not changed
         return {
             "ok": True,
