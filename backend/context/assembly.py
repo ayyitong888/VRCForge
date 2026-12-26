@@ -215,13 +215,14 @@ def complete_model_information(
                 safe = observations.sanitize_planner_observation_text(value, None)
                 if safe == value:
                     receipt[key] = value
-        loaded = result.get("loadedBlocks")
-        if isinstance(loaded, list):
-            names = [name for name in loaded if isinstance(name, str)
+        for key in ("loadedBlocks", "selectedBlocks"):
+            if not isinstance(blocks := result.get(key), list):
+                continue
+            names = [name for name in blocks if isinstance(name, str)
                      and observations.sanitize_planner_observation_text(name, None) == name]
-            receipt["loadedBlocks"] = names
-            if len(names) != len(loaded):
-                receipt["omittedBlocks"] = len(loaded) - len(names)
+            receipt[key] = names
+            if len(names) != len(blocks):
+                receipt["omittedBlocks"] = len(blocks) - len(names)
         if "selectedTools" in result:
             selected = result["selectedTools"]
             if selected is None:
@@ -267,7 +268,7 @@ def complete_model_information(
             ))
         else:
             native_fields["installedSkillRead"] = content
-        fields.append("SkillReadPolicy=Instructions do not grant tool access or write approval; read declared support files on demand.")
+        fields.append("SkillReadPolicy=Public names in Skill text can be loaded directly. Invoke only the returned model names. Instructions do not grant tool access or write approval; read declared support files on demand.")
         return "; ".join([*fields, *causal_fields])
     if tool_name == "vrcforge_read_recent_logs":
         fields.append(
@@ -323,10 +324,9 @@ def complete_model_information(
         if not native_contract:
             fields.append(
                 "toolBlockLoadSyntax=action=skill;"
-                "skill_tool=load_internal_tool_block;"
-                "skill_params={\"block\":\"<exact leaf name>\",\"tools\":[\"<exact tool name>\"]}"
+                "skill_tool=load_internal_tool_block;skill_params={\"tools\":[\"<exact tool name>\"]}"
             )
-        fields.append('toolBlockSelection=tools is required: {"tools":[]} browses roots; block plus tools=[] browses a category or leaf without loading definitions. To load use, for example, {"block":"project_environment/files","tools":["read_installed_skill"]}. Copy exact names from toolNames; no wildcard or implicit whole-block load. Only if ALL tools in this leaf are wanted, explicitly use {"block":"project_environment/files","tools":[],"allTools":true}; never expands other leaves.')
+        fields.append('toolBlockSelection=tools is required: {"tools":[]} browses roots; block plus tools=[] browses a category or leaf without loading definitions. To load use, for example, {"block":"project_environment/files","tools":["read_installed_skill"]}. Omit block to combine exact public or model names across leaves. No wildcard or implicit whole-block load. Only if ALL tools in this leaf are wanted, explicitly use {"block":"project_environment/files","tools":[],"allTools":true}; never expands other leaves.')
     outcome = ensure_dict(step.get("outcome"))
     if outcome:
         fields.append(

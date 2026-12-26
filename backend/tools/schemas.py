@@ -231,7 +231,7 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
                 "tools": {
                     "type": "array", "items": {"type": "string", "minLength": 1},
                     "uniqueItems": True,
-                    "description": "Required. [] browses without loading unless allTools is explicitly true; a non-empty list loads only these exact names from the leaf. No wildcard or implicit whole-block load.",
+                    "description": "Required. [] browses without loading unless allTools is explicitly true; omit block to load exact public or model names across leaves together. An explicit block restricts selection to that leaf. No wildcard or implicit whole-block load.",
                 },
                 "allTools": {"type": "boolean", "default": False,
                              "description": "Explicitly request ALL tools in the current leaf. Use true only when all tools in that leaf are wanted, with tools:[]; never expands parent categories or other leaves."},

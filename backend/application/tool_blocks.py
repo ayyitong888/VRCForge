@@ -11,6 +11,7 @@ from backend.tools.contracts import (
     EXPOSURE_LAYER_EXECUTION as RUNTIME_PLANNER_EXECUTION_LAYER,
     PlannerCatalogPort,
     normalize_exposure_layer,
+    resolve_catalog_tool,
 )
 from backend.tools.scoped_catalog import CatalogScope
 from internal_tool_blocks import (
@@ -84,13 +85,13 @@ class InternalToolBlocks:
                 source=params.get("source", ""), cursor=params.get("cursor", 0),
                 available_tool_names=self._available_names(catalog) or set(),
             )
-        infer_leaf = bool(requested_tools) and "block" not in params and "index" not in params
-        if (not branch and not infer_leaf) or branch in (*CANONICAL_TOOL_BLOCKS, "mcp"):
+        infer_owners = bool(requested_tools) and "block" not in params and "index" not in params
+        if (not branch and not infer_owners) or branch in (*CANONICAL_TOOL_BLOCKS, "mcp"):
             if requested_tools or all_tools:
                 return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Select a leaf before specifying tools.", "mutationStarted": False}
             return project_internal_tool_block_level(self.inventory({**params, "block": branch}))
         block = resolve_internal_tool_block_selector(selector)
-        if not block and not infer_leaf:
+        if not block and not infer_owners:
             reason = f"Unknown internal tool block: {selector or 'missing'}"
             response = {
                 "ok": False,
@@ -118,109 +119,116 @@ class InternalToolBlocks:
         if not requested_tools:
             # Directory navigation must not silently enlarge the next model request.
             return project_internal_tool_block_level(self.inventory({**params, "block": block}))
-        if requested_tools is not None:
-            if not isinstance(requested_tools, list) or not requested_tools:
-                return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must be a non-empty array of exact tool names", "mutationStarted": False}
-            if any(not isinstance(name, str) or not name.strip() for name in requested_tools) or len(set(requested_tools)) != len(requested_tools):
-                return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must contain unique non-empty exact names", "mutationStarted": False}
-            exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
-            by_name = {str(item["name"]): str(item.get("block") or "") for item in leaves}
-            if infer_leaf:
-                # The same validation below rejects unknown or mixed owners before any selection is saved.
-                block = by_name.get(requested_tools[0], "")
-            invalid = [name for name in requested_tools if by_name.get(name) != block]
-            if invalid:
-                invalid_name = invalid[0]
-                expected_block = by_name.get(invalid_name, "")
-                response = {
-                    "ok": False,
-                    "status": "failed",
-                    "errorCode": "internal_tool_selection_invalid",
-                    "error": f"Unknown or cross-block tool: {invalid_name}",
-                    "mutationStarted": False,
-                    # Always report the authoritative owner block so a typo (empty
-                    # string) is distinguishable from a valid tool owned by
-                    # another leaf.
-                    "expectedBlock": expected_block,
-                    "commitState": "not_started",
-                }
-                if exposure_layer != RUNTIME_PLANNER_EXECUTION_LAYER and len(requested_tools) == 1:
-                    hidden_write = next(
-                        (
-                            tool for tool in routable_catalog.routable_tools
-                            if tool.name == invalid_name
-                            and tool.write
-                            and tool.block == block
-                        ),
-                        None,
-                    )
-                    if hidden_write is not None:
-                        return {
-                            "ok": False,
-                            "status": "failed",
-                            "errorCode": "execution_mode_required",
-                            "error": f"Tool {invalid_name} is a write tool and requires execution mode.",
-                            "tool": invalid_name,
-                            "expectedBlock": block,
-                            "requiredExposureLayer": RUNTIME_PLANNER_EXECUTION_LAYER,
-                            "requestedTools": list(requested_tools),
-                            "nextActions": [
-                                "Enter execution with action=enter_execution, then retry "
-                                f"load_internal_tool_block with block={block} and the exact requested tools.",
-                            ],
-                            "mutationStarted": False,
-                            "commitState": "not_started",
-                        }
-                available = self._available_names(routable_catalog)
-                callable_names = [name for name in requested_tools if available and name in available]
-                resident = [name for name in requested_tools if by_name.get(name) == "core" and name not in callable_names]
-                groups, unavailable = group_tool_selection(
-                    (name for name in requested_tools if name not in callable_names and name not in resident), by_name,
+        if any(not isinstance(name, str) or not name.strip() for name in requested_tools):
+            return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must contain unique non-empty exact names", "mutationStarted": False}
+        exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
+        by_name = {item["name"]: item["block"] for item in leaves}
+        # Resolve public names only here. Leaves enforce activation and current visibility.
+        selected: dict[str, list[str]] = {}
+        canonical = []
+        invalid = []
+        for name in requested_tools:
+            if name not in by_name:
+                tool = resolve_catalog_tool(routable_catalog.visible_tools, name)
+                if tool is not None and tool.name in by_name:
+                    name = tool.name
+            canonical.append(name)
+            owner = by_name.get(name)
+            if not owner or (not infer_owners and owner != block):
+                invalid.append(name)
+            else:
+                selected.setdefault(owner, []).append(name)
+        if len(set(canonical)) != len(canonical):
+            return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Each tool may be selected only once, including by public and model name.", "mutationStarted": False}
+        requested_tools = canonical
+        if invalid:
+            invalid_name = invalid[0]
+            expected_block = by_name.get(invalid_name, "")
+            response = {
+                "ok": False,
+                "status": "failed",
+                "errorCode": "internal_tool_selection_invalid",
+                "error": f"Unknown or cross-block tool: {invalid_name}",
+                "mutationStarted": False,
+                # Always report the authoritative owner block so a typo (empty
+                # string) is distinguishable from a valid tool owned by
+                # another leaf.
+                "expectedBlock": expected_block,
+                "commitState": "not_started",
+            }
+            if exposure_layer != RUNTIME_PLANNER_EXECUTION_LAYER and len(requested_tools) == 1:
+                hidden_write = next(
+                    (
+                        tool for tool in routable_catalog.routable_tools
+                        if tool.name == invalid_name
+                        and tool.write
+                        and tool.block == block
+                    ),
+                    None,
                 )
-                if callable_names:
-                    response["alreadyAvailableTools"] = callable_names
-                    response["nextActions"] = ["Use call_tool for the names in alreadyAvailableTools."]
-                if resident and available is None:
-                    response["data"] = {"expectedBlock": "core", "requestedTools": resident}
-                else:
-                    unavailable.extend(resident)
-                if unavailable:
-                    response["unavailableTools"] = unavailable
-                if groups:
-                    response["loadCalls"] = [
-                        {"name": "load_internal_tool_block", "arguments": {"block": owner, "tools": names}}
-                        for owner, names in groups.items()
-                    ]
-                if expected_block and len(groups) == 1 and not unavailable and not resident and not callable_names:
-                    response["data"] = {
-                        "expectedBlock": expected_block,
+                if hidden_write is not None:
+                    return {
+                        "ok": False,
+                        "status": "failed",
+                        "errorCode": "execution_mode_required",
+                        "error": f"Tool {invalid_name} is a write tool and requires execution mode.",
                         "tool": invalid_name,
+                        "expectedBlock": block,
+                        "requiredExposureLayer": RUNTIME_PLANNER_EXECUTION_LAYER,
                         "requestedTools": list(requested_tools),
+                        "nextActions": [
+                            "Enter execution with action=enter_execution, then retry "
+                            f"load_internal_tool_block with block={block} and the exact requested tools.",
+                        ],
+                        "mutationStarted": False,
+                        "commitState": "not_started",
                     }
-                    response["nextActions"] = [
-                        f"Retry load_internal_tool_block with block={expected_block} and the exact requested tools."
-                    ]
-                elif groups:
-                    response["expectedBlock"] = ""
-                    response["error"] = "The requested selection needs separate leaf calls or includes unavailable tools."
-                    response["nextActions"] = [
-                        "Submit each loadCalls entry separately with its exact block and tool names."
-                    ]
-                return response
-        existing = self.sessions.internal_tool_selections(session_id)
-        if block in existing and (existing[block] is None or set(requested_tools) <= set(existing[block])):
-            return {"ok": True, "status": "reused", "block": block,
-                    "exposureLayer": normalize_exposure_layer(params.get("exposureLayer")),
-                    "loadedBlocks": sorted(self.sessions.internal_tool_blocks(session_id)),
-                    "selectedTools": requested_tools, "definitionSource": "existing_session_history"}
-        loaded = self.sessions.load_internal_tool_block_selected(session_id, block, requested_tools)
+            available = self._available_names(routable_catalog)
+            callable_names = [name for name in requested_tools if available and name in available]
+            resident = [name for name in requested_tools if by_name.get(name) == "core" and name not in callable_names]
+            groups, unavailable = group_tool_selection(
+                (name for name in requested_tools if name not in callable_names and name not in resident), by_name,
+            )
+            if callable_names:
+                response["alreadyAvailableTools"] = callable_names
+                response["nextActions"] = ["Use call_tool for the names in alreadyAvailableTools."]
+            if resident and available is None:
+                response["data"] = {"expectedBlock": "core", "requestedTools": resident}
+            else:
+                unavailable.extend(resident)
+            if unavailable:
+                response["unavailableTools"] = unavailable
+            if groups:
+                response["loadCalls"] = [
+                    {"name": "load_internal_tool_block", "arguments": {"block": owner, "tools": names}}
+                    for owner, names in groups.items()
+                ]
+            if expected_block and len(groups) == 1 and not unavailable and not resident and not callable_names:
+                response["data"] = {
+                    "expectedBlock": expected_block,
+                    "tool": invalid_name,
+                    "requestedTools": list(requested_tools),
+                }
+                response["nextActions"] = [
+                    f"Retry load_internal_tool_block with block={expected_block} and the exact requested tools."
+                ]
+            elif groups:
+                response["expectedBlock"] = ""
+                response["error"] = "The selection includes unavailable tools or tools outside the specified leaf."
+                response["nextActions"] = [
+                    "Use the exact loadCalls entries or omit block to combine their available tool names."
+                ]
+            return response
+        loaded, changed = self.sessions.load_internal_tool_selections(session_id, selected)
+        reused = bool(session_id) and not changed
         return {
             "ok": True,
-            "status": "loaded",
-            "block": block,
-            "exposureLayer": normalize_exposure_layer(params.get("exposureLayer")),
+            "status": "reused" if reused else "loaded",
+            "block": next(iter(selected)) if len(selected) == 1 else "",
+            **({"selectedBlocks": list(selected)} if len(selected) > 1 else {}),
+            "exposureLayer": exposure_layer,
             "loadedBlocks": sorted(loaded),
-            "selectionMode": "subset",
+            **({"definitionSource": "existing_session_history"} if reused else {"selectionMode": "subset"}),
             "selectedTools": requested_tools,
         }
 

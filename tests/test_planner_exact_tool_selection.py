@@ -15,7 +15,7 @@ def test_load_schema_exposes_optional_unique_exact_tool_names():
     assert schema["properties"]["tools"] == {
         "type": "array", "items": {"type": "string", "minLength": 1},
         "uniqueItems": True,
-        "description": "Required. [] browses without loading unless allTools is explicitly true; a non-empty list loads only these exact names from the leaf. No wildcard or implicit whole-block load.",
+        "description": "Required. [] browses without loading unless allTools is explicitly true; omit block to load exact public or model names across leaves together. An explicit block restricts selection to that leaf. No wildcard or implicit whole-block load.",
     }
 
 

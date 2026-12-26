@@ -1,10 +1,12 @@
 """Cross-block loader rejections must report the authoritative owner block."""
 from agent_task_loop import AgentTaskLoop
 from backend.context.native import build_native_plan_request
+from backend.context.selection import model_tool_payload
 from backend.tools import scoped_catalog
 from backend.host import composition
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 
 
@@ -50,13 +52,99 @@ def test_omitted_leaf_never_loads_a_partial_or_unavailable_selection():
     loader = composition.INTERNAL_TOOL_BLOCKS
     session = "no-partial-selection"
     try:
-        for names in ([ITEMS, SHAPES], [SHAPES, "unknown_tool"], ["unity_apply_blendshapes"]):
+        # A mixed-owner request still fails if the role cannot see the second owner.
+        token = loader.scope.allowed.set(frozenset({"vrcforge_scan_avatar_items"}))
+        try:
+            result = loader.load({"sessionId": session, "tools": [ITEMS, SHAPES],
+                                  "exposureLayer": "planning", "projectContextActive": True})
+            assert result["ok"] is False and result["mutationStarted"] is False
+        finally:
+            loader.scope.allowed.reset(token)
+        for names in ([SHAPES, "unknown_tool"], ["unity_apply_blendshapes"]):
             result = loader.load({"sessionId": session, "tools": names,
                                   "exposureLayer": "planning", "projectContextActive": True})
             assert result["ok"] is False and result["mutationStarted"] is False
         assert loader.sessions.internal_tool_selections(session) == {}
     finally:
         loader.sessions.discard_session(session)
+
+
+def test_cross_leaf_load_commits_once_and_exposes_only_canonical_definitions(monkeypatch):
+    loader = composition.INTERNAL_TOOL_BLOCKS
+    sessions = loader.sessions
+    loop = AgentTaskLoop("Inspect avatar", session_id="cross-leaf", turn_id="turn")
+    params = {"sessionId": loop.session_id, "exposureLayer": "execution", "projectContextActive": True}
+    public = "vrcforge_scan_blendshapes"
+    saves = []
+    save = type(sessions)._save_native_selection
+
+    def record(state, sid):
+        saves.append(sid)
+        save(state, sid)
+
+    monkeypatch.setattr(type(sessions), "_save_native_selection", record)
+    with _model_turn(loop):
+        result = loader.load({**params, "tools": [ITEMS, public]})
+        assert result["status"] == "loaded" and result["block"] == ""
+        assert result["selectedBlocks"] == [HIERARCHY, MESH]
+        assert result["selectedTools"] == [ITEMS, SHAPES]
+        assert loader.load({**params, "tools": [ITEMS, SHAPES]})["status"] == "reused"
+        assert saves == [loop.session_id]
+        step = {"tool": "vrcforge_load_internal_tool_block", "status": "executed", "result": result}
+        observation = composition.RUNTIME_PLANNER.projection.observe_result(step, project_context_active=True)
+        definitions = observation["loadedToolDefinitions"]
+        assert sorted(t["name"] for t in definitions) == sorted([ITEMS, SHAPES])
+        assert all(t["description"] and t["parameters"]["properties"] for t in definitions)
+        selections = sessions.internal_tool_selections(loop.session_id)
+        assert selections == {HIERARCHY: [ITEMS], MESH: [SHAPES]}
+        request, tools = build_native_plan_request(
+            composition.RUNTIME_PLANNER.projection, [], observe={"internalToolSelections": selections},
+            exposure_layer="execution", project_context_active=True, project_path="",
+            internal_tool_blocks=sessions.internal_tool_blocks(loop.session_id),
+            global_instructions="", project_instructions="",
+        )
+        available = json.loads(request["messages"][-1]["content"].split(": ", 1)[1])["availableToolNames"]
+        assert {ITEMS, SHAPES} <= set(available) and public not in available
+        _, rejection = model_tool_payload("call_tool", {"tool": public, "arguments": {}}, tools)
+        assert rejection["issues"][0]["code"] == "tool_not_visible"
+        loader.unload({**params, "block": MESH})
+        assert sessions.internal_tool_selections(loop.session_id) == {HIERARCHY: [ITEMS]}
+        assert loader.load({**params, "block": MESH, "tools": [public]})["selectedTools"] == [SHAPES]
+
+
+def test_invalid_mixed_selection_preserves_preexisting_tools():
+    loader = composition.INTERNAL_TOOL_BLOCKS
+    session = "invalid-mixed"
+    params = {"sessionId": session, "exposureLayer": "planning", "projectContextActive": True}
+    try:
+        assert loader.load({**params, "tools": [ITEMS]})["ok"]
+        for extra in ("unknown_tool", "unity_apply_blendshapes", "vrcforge_apply_blendshapes",
+                      "vrcforge_scan_blendshapes"):
+            result = loader.load({**params, "tools": [ITEMS, SHAPES, extra]})
+            assert not result["ok"] and result["mutationStarted"] is False
+            assert loader.sessions.internal_tool_selections(session) == {HIERARCHY: [ITEMS]}
+        assert not loader.load({**params, "block": HIERARCHY, "tools": [ITEMS, SHAPES]})["ok"]
+        assert loader.sessions.internal_tool_selections(session) == {HIERARCHY: [ITEMS]}
+    finally:
+        loader.sessions.discard_session(session)
+
+
+def test_inactive_or_ambiguous_public_name_cannot_expand_selection(monkeypatch):
+    loader = composition.INTERNAL_TOOL_BLOCKS
+    params = {"sessionId": "inactive-selection", "exposureLayer": "execution", "projectContextActive": True}
+    catalog = loader._catalog(params)
+    shape = next(t for t in catalog.visible_tools if t.name == SHAPES)
+    extra = (replace(shape, name="second_projection"),
+             replace(shape, name="pending", runtime_name="needs_activation", requires_user_activation=True))
+    snapshot = replace(catalog, visible_tools=(*catalog.visible_tools, *extra), computer_use_model_invocable=False)
+    monkeypatch.setattr(loader, "_catalog", lambda _: snapshot)
+    try:
+        for name in ("pending", "needs_activation", shape.runtime_name):
+            result = loader.load({**params, "tools": [ITEMS, name]})
+            assert not result["ok"] and result["unavailableTools"] == [name]
+            assert loader.sessions.internal_tool_selections(params["sessionId"]) == {}
+    finally:
+        loader.sessions.discard_session(params["sessionId"])
 
 
 def test_exact_name_does_not_bypass_active_skill_policy():

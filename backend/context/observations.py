@@ -934,8 +934,6 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
                 observation[key] = deepcopy(result[key])
     if step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("schema") == "vrcforge.internal_tool_search.v1":
         observation["toolSearch"] = search_receipt(result)
-    if step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("status") == "reused":
-        observation["reuseLoadedTools"] = {"block": result.get("block"), "definitionSource": "existing_session_history"}
     if (step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("ok") is True
             and result.get("status") in {"loaded", "reused"}
             and step.get("status") not in {"failed", "error", "rejected"}
@@ -943,10 +941,13 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
         catalog = inputs.catalog.read(normalize_exposure_layer(result.get("exposureLayer")),
                                      project_context_active=project_context_active)
         names = result.get("selectedTools")
-        retained_definitions = retained_tool_definitions or {}
+        owners = result.get("selectedBlocks") or [result.get("block")]
+        if result["status"] == "reused":
+            observation["reuseLoadedTools"] = {key: result[key] for key in ("block", "selectedBlocks") if key in result}
+            observation["reuseLoadedTools"]["definitionSource"] = "existing_session_history"
         loaded_definitions = []
         for tool in catalog.visible_tools:
-            if tool.block != result.get("block"):
+            if tool.block not in owners:
                 continue
             if names is not None and (not isinstance(names, list) or tool.name not in names):
                 continue
@@ -959,7 +960,7 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             }
             # Only an exact retained definition is omitted;
             # a same-name schema/description change is re-projected.
-            if retained_definitions.get(tool.name) != definition:
+            if not retained_tool_definitions or retained_tool_definitions.get(tool.name) != definition:
                 loaded_definitions.append(definition)
         if loaded_definitions:
             observation["loadedToolDefinitions"] = loaded_definitions
@@ -977,9 +978,8 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
         if loads:
             observation["skillReadLoads"] = loads
             observation["skillReadLoadPolicy"] = (
-                "Select only task-relevant read tools, including foreseeable verification; "
-                "batch independent leaf loads before detailed inspection. These are optional "
-                "recipes, not executed loads or permission grants. Discover additional tools if evidence requires them."
+                "Select only task-relevant read tools. Omit block to combine names across leaves. "
+                "These optional recipes neither load tools nor grant permissions."
             )
     return observation
 

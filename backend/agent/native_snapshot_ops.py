@@ -193,29 +193,28 @@ def build_settled_native_snapshot(
 
 
 def apply_tool_block_selection_update(
-    session: dict[str, Any], block: str, *, load: bool, tools: list[str] | None = None,
+    session: dict[str, Any], *, loads: Mapping[str, list[str] | None] | None = None, unload: str = "",
 ) -> tuple[frozenset[str], bool]:
-    """Apply a load/unload tool block update and report whether selection state changed."""
+    """Merge the approved selection as a single session update."""
     blocks_before = session.get("internalToolBlocks")
-    selections_before = {
-        k: set(v) if v is not None else None
-        for k, v in (session.get("internalToolSelections") or {}).items()
-    }
+    selections_before = session.get("internalToolSelections") or {}
     blocks = {"core", *(str(item) for item in (blocks_before or []))}
-    selections = session.setdefault("internalToolSelections", {})
-    if load:
+    selections = selections_before.copy()
+    for block, tools in (loads or {}).items():
         blocks.add(block)
         if tools is None:
             selections[block] = None
         elif block not in selections:
             selections[block] = set(tools)
-        elif selections[block] is not None:
-            selections[block] = set(selections[block] or set()) | set(tools)
-    elif block != "core":
-        blocks.discard(block)
-        selections.pop(block, None)
-    session["internalToolBlocks"] = sorted(blocks)
-    changed = session["internalToolBlocks"] != blocks_before or selections != selections_before
+        elif selections[block] is not None and not set(tools).issubset(selections[block]):
+            selections[block] = set(selections[block]).union(tools)
+    if unload and unload != "core":
+        blocks.discard(unload)
+        selections.pop(unload, None)
+    ordered = sorted(blocks)
+    changed = ordered != blocks_before or selections != selections_before
+    if changed:
+        session.update(internalToolBlocks=ordered, internalToolSelections=selections)
     return frozenset(blocks), changed
 
 

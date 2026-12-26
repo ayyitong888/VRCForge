@@ -291,9 +291,9 @@ RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION = (
 RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "Native tool protocol\n"
     'Use call_tool with {"tool":"<available name>","arguments":{...}} for ordinary tools. '
-    "Resident definitions and loadedToolDefinitions supply schemas, and the latest availableToolNames and "
-    "allowedRuntimeActions govern calls. "
-    "When available, use load_internal_tool_block to discover or load missing tools from one exact owner leaf. "
+    "Resident and loadedToolDefinitions schemas describe inputs. Only the latest availableToolNames and allowedRuntimeActions govern calls. "
+    "When available, use load_internal_tool_block to discover or load missing tools. Omit block to combine exact "
+    "public or model names across leaves. An explicit block restricts selection to one exact owner leaf. "
     "Newly loaded tools become callable on the next model response; reload missing retained schemas.\n"
     "For uncertain mechanisms, version differences or edge cases affecting decisions, start with read-only observations "
     "of the current project and actual tool receipts over assumptions. Use visible Skill pages. For a missing step read "
@@ -459,7 +459,7 @@ def _runtime_skill_scope(observe: Mapping[str, object], *, catalog=None, selecte
                         tool.name not in loaded and tool_block_reason(policy, "vrcforge_load_internal_tool_block")):
                     reader["requiresSkillExit"] = True
     scope_use = ("Prior scopes are historical. Apply this Skill only to its active task scope and respect the current user's decisions. "
-                 "The scope does not authorize writes.")
+                 "Use public names from Skill text for loading only. Invoke the advertised model names. The scope does not authorize writes.")
     scope_use += (" Use an available source.read for a missing section or source.receipt for the original load. "
                   "If this scope excludes the tools or guide you need, call exit_skill with its name and a reason, then consult the relevant guide.")
     return {

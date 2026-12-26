@@ -2326,20 +2326,27 @@ class AgentRuntimeSessionState:
     def load_internal_tool_block_selected(
         self, session_id: str, block: str, tools: list[str] | None,
     ) -> frozenset[str]:
-        session_id = str(session_id or "").strip()
         block = str(block or "").strip()
-        if not session_id or not block:
+        if not block:
             return frozenset({"core"})
+        return self.load_internal_tool_selections(session_id, {block: tools})[0]
+
+    def load_internal_tool_selections(
+        self, session_id: str, groups: Mapping[str, list[str] | None],
+    ) -> tuple[frozenset[str], bool]:
+        session_id = str(session_id or "").strip()
+        if not session_id:
+            return frozenset({"core"}), False
         with self._session_lock(session_id):
             self._load_native(session_id)
             session = self._sessions.setdefault(
                 session_id,
                 {"id": session_id, "createdAt": "", "updatedAt": "", "turns": []},
             )
-            result, changed = apply_tool_block_selection_update(session, block, load=True, tools=tools)
+            result, changed = apply_tool_block_selection_update(session, loads=groups)
             if changed:
                 self._save_native_selection(session_id)
-            return result
+            return result, changed
 
     def internal_tool_selections(self, session_id: str) -> dict[str, list[str] | None]:
         with self._session_lock(str(session_id or "").strip()):
@@ -2357,7 +2364,7 @@ class AgentRuntimeSessionState:
             session = self._sessions.get(session_id)
             if session is None:
                 return frozenset({"core"})
-            result, changed = apply_tool_block_selection_update(session, block, load=False)
+            result, changed = apply_tool_block_selection_update(session, unload=block)
             if changed:
                 self._save_native_selection(session_id)
             return result
