@@ -12,9 +12,9 @@ from test_native_context_compaction import Compactor, fixture as compaction_fixt
 from test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 
 
-def _encoded_png():
+def _encoded_png(red=9):
     output = io.BytesIO()
-    Image.new("RGB", (16, 8), (9, 120, 240)).save(output, format="PNG")
+    Image.new("RGB", (16, 8), (red, 120, 240)).save(output, format="PNG")
     return base64.b64encode(output.getvalue()).decode()
 
 
@@ -42,6 +42,35 @@ def test_tool_pixels_reach_native_model_and_responses_without_entering_history()
     assert encoded not in json.dumps(native.messages())
     assert usage["nativeContextGuard"]["imageCount"] == 1
     assert step == original
+
+
+def test_small_batch_uses_actual_request_budget_and_marks_the_exact_omitted_frame():
+    frames = [{"type": "image", "mimeType": "image/png", "data": _encoded_png(i),
+               "uri": f"vrcforge://preview/{i}"} for i in range(5)]
+    steps = [{"tool": "capture", "status": "executed", "toolCallId": "multi", "result": {"content": frames}}]
+
+    def run(limit):
+        model = _NativeModel()
+        planner = RuntimePlannerService(catalog=_Catalog(), desktop=_Desktop(), model=model,
+                                        turn=_Turn(PlannerTurnMetadata(verified_context_limit=limit)))
+        native = make_native_planner_turn(planner, "Compare frames")
+        usage = {}
+        with planner.turn_scope.bind({}):
+            planner.plan_agent_turn("Compare frames", {}, {}, loop_state=steps, context_usage=usage, native_turn=native)
+        [request] = model.requests
+        assert "data:image" not in json.dumps(native.messages())
+        [media] = [m for m in request["messages"] if m.get("runtimeToolMedia")]
+        wire = build_responses_input([media])
+        images = [p["image_url"].split(",")[1] for p in wire[-1]["content"] if p["type"] == "input_image"]
+        assert usage["nativeContextGuard"]["imageCount"] == len(images)
+        return images, media["content"], usage["nativeContextGuard"]["beforeTokens"]
+
+    images, _, tokens = run(100_000)
+    assert images == [frame["data"] for frame in frames]
+    images, caption, _ = run(tokens * 100 // 85)
+    assert images == [frame["data"] for frame in frames[1:]]
+    first = json.loads(caption.split("\n")[0].split(": ", 1)[1])
+    assert first["sourceUri"] == frames[0]["uri"] and "input budget" in first["reason"]
 
 
 def test_screenshot_keeps_its_wire_position_after_parallel_and_later_tool_receipts():

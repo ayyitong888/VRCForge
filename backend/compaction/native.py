@@ -11,6 +11,7 @@ from backend.compaction import handoff as compaction_handoff
 from backend.context import budget as context_budget
 from backend.context import instructions as context_instructions
 from backend.context import native as native_context
+from backend.context.tool_images import guard_tool_request
 from backend.tools import contracts as tool_contracts
 from context_compaction import MODEL_HANDOFF_PREFIX
 from backend.tasks.todo_gates import mark_pointer_stale_on_compaction
@@ -112,7 +113,7 @@ class NativeBudget:
         session_id = native_turn.session_id
         prior_measurement = (native_input_measurement(expected_snapshot) if expected_snapshot is not None
                              else getattr(native_turn, "input_measurement", None))
-        guard = context_budget.native_context_guard(self.current_turn_metadata, self.work_context_budget, request, context_usage=context_usage, handoff_snapshot=view_snapshot,
+        guard = guard_tool_request(self.current_turn_metadata, self.work_context_budget, request, context_usage=context_usage, handoff_snapshot=view_snapshot,
                                          session_id=session_id, prior_measurement=None if force else prior_measurement,
                                          resume_read_projection=resume_read_projection, related_context=related_context)
         forced = force or rejected_input_tokens is not None

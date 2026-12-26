@@ -36,6 +36,37 @@ def _successful_step(tool, result, *, action_id="action-1"):
     }
 
 
+def test_missing_and_revised_images_do_not_consume_valid_batch_slots():
+    frames = [_image_content(_png(color=(i, 80, 160, 255)), uri=f"vrcforge://preview/{i}") for i in range(6)]
+    invalid = {**frames[0], "uri": frames[0]["uri"] + "?revision=2", "data": "!"}
+    steps = [_successful_step("capture", {"content": [*frames, invalid]})]
+    parts = collect_tool_images(steps, None, "")
+    assert [p["image_url"]["url"].split(",")[1] for p in parts if p["type"] == "image_url"] == [
+        f["data"] for f in frames[1:]
+    ]
+    assert "image unavailable" in parts[-1]["text"] and invalid["uri"] in parts[-1]["text"]
+
+
+def test_parallel_reply_fills_window_without_losing_first_angle_to_older_batch_boundary():
+    frames = [_image_content(_png(color=(i, 20, 80, 255))) for i in range(8)]
+    steps = [{**_successful_step("capture", {"content": items}), "toolCallId": cid} for cid, items in (
+        ("old", frames[:3]), ("pair", frames[3:5]), ("rest", frames[5:]),
+    )]
+    history = [{"role": "assistant", "tool_calls": [{"id": "pair"}, {"id": "rest"}]}]
+    parts = collect_tool_images(steps, None, "", messages=history)
+    assert [p["image_url"]["url"].split(",")[1] for p in parts[1::2]] == [f["data"] for f in frames[3:]]
+    assert json.loads(parts[0]["text"].split(": ", 1)[1])["earlierImagesOmitted"] == 3
+
+
+def test_full_size_batch_names_the_frame_omitted_for_payload_size():
+    output = io.BytesIO()
+    Image.new("RGB", (550, 550)).save(output, "PNG", compress_level=0)
+    frames = [_image_content(output.getvalue(), uri=f"vrcforge://preview/{i}") for i in range(5)]
+    parts = collect_tool_images([_successful_step("capture", {"content": frames})], None, "")
+    assert len([p for p in parts if p["type"] == "image_url"]) == 4
+    assert "image byte budget" in parts[0]["text"] and frames[0]["uri"] in parts[0]["text"]
+
+
 def test_retains_distinct_recent_mcp_images_as_typed_provider_content():
     older = _png(color=(0, 0, 0, 255))
     latest = _png(color=(255, 0, 0, 255))

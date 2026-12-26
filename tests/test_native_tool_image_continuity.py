@@ -246,12 +246,13 @@ def test_many_texture_repeats_do_not_crowd_out_distinct_scene_images(image_sourc
                for part in images)
 
 
-def test_collection_caps_at_four_distinct_resources(image_sources, tmp_path):
+def test_scene_batches_hold_fifth_then_retire_two_without_rereading_retired_pixels(image_sources, tmp_path):
     project, _texture_path, registry, _texture, scenes = image_sources
     capture_dir = tmp_path / "more-approved-captures"
     capture_dir.mkdir()
     previews = list(scenes)
-    for index, color in enumerate(((100, 110, 120, 255), (130, 140, 150, 255))):
+    for index in range(5):
+        color = (100 + 10 * index, 110, 120, 255)
         extra_path = capture_dir / f"extra-scene-{index}.png"
         Image.new("RGBA", (24, 16), color).save(extra_path, format="PNG")
         previews.append(publish_scene_capture_preview(
@@ -263,15 +264,27 @@ def test_collection_caps_at_four_distinct_resources(image_sources, tmp_path):
         ))
     steps = [_scene_step(preview, f"scene-{index}") for index, preview in enumerate(previews)]
 
-    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
+    reads = []
 
-    captions = _source_captions(content)
-    images = _image_parts(content)
-    assert len(captions) == len(images) == 4
-    assert all(any(preview["resourceUri"] in caption for caption in captions) for preview in previews[1:])
-    assert all(previews[0]["resourceUri"] not in caption for caption in captions)
-    assert all(len(base64.b64decode(part["image_url"]["url"].partition(",")[2], validate=True)) <= 1024 * 1024
-               for part in images)
+    def read(preview, path):
+        reads.append(preview["resourceUri"])
+        return server.RUNTIME_PLANNER._tool_image_reader(preview, path)
+
+    admitted = set()
+    previous = []
+    for end, start in ((4, 0), (5, 0), (6, 2), (7, 2), (8, 4)):
+        reads.clear()
+        content = collect_tool_images(steps[:end], read, str(project), admitted=admitted)
+        labels = [json.loads(text.split(": ", 1)[1]) for text in _source_captions(content)]
+        assert [d["sourceUri"] for d in labels] == [p["resourceUri"] for p in previews[start:end]]
+        assert len(_image_parts(content)) == end - start
+        assert all(len(base64.b64decode(part["image_url"]["url"].partition(",")[2], validate=True)) <= 1024 * 1024
+                   for part in _image_parts(content))
+        assert labels[0].get("earlierImagesOmitted", 0) == start
+        assert len(reads) <= 5
+        if end in (5, 7):
+            assert content[:-2] == previous
+        previous = content
 
 
 def test_latest_authentication_failure_is_unavailable_and_never_reuses_older_same_identity(image_sources):

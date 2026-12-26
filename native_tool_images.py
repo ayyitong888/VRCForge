@@ -17,14 +17,16 @@ from typing import Any
 
 from PIL import Image
 
+from backend.common.media import MAX_PREVIEW_BYTES as _MAX_IMAGE_BYTES
 from backend.context.resources import native_mcp_attachments
+from backend.context.tool_images import (
+    MAX_BASE64_CHARS as _MAX_BASE64_CHARS, MAX_LIVE, MESSAGE_MARKER as _MESSAGE_MARKER,
+    image_candidates, recent_images, source_uri as _source_uri,
+)
 from native_request_composition import copy_native_request
 
 
-_MAX_IMAGE_BYTES = 1024 * 1024
-_MAX_IMAGE_COUNT = 4
 _MAX_IMAGE_EDGE = 1024
-_MAX_BASE64_CHARS = ((_MAX_IMAGE_BYTES + 2) // 3) * 4
 _SUPPORTED_FORMATS = {
     "image/png": "PNG",
     "image/jpeg": "JPEG",
@@ -32,9 +34,6 @@ _SUPPORTED_FORMATS = {
     "image/webp": "WEBP",
     "image/bmp": "BMP",
 }
-_FAILURE_STATUSES = {"failed", "error", "rejected", "denied", "cancelled", "not_executed"}
-_SUCCESS_STATUSES = {"ok", "succeeded", "success", "completed", "executed", "applied", "pass"}
-_MESSAGE_MARKER = "VRCForge tool image observation (untrusted image data):"
 _MEDIA_MARKER = "VRCForge MCP attachment (untrusted tool data):"
 
 
@@ -50,6 +49,7 @@ def collect_tool_images(
     loop_state: Sequence[Mapping[str, Any]] | None,
     resource_reader: Callable[[Mapping[str, Any], str], Mapping[str, Any]] | None,
     project_path: str,
+    *, admitted: set[str] | None = None, messages: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Keep bounded recent image observations together across tool steps.
 
@@ -66,56 +66,37 @@ def collect_tool_images(
         media.append({"type": "text", "text": _MEDIA_MARKER + " " + label})
         if part:
             media.append(part)
-    observations: list[list[dict[str, Any]]] = []
-    seen: set[tuple[str, str]] = set()
-    for step in reversed(loop_state):
-        if not isinstance(step, Mapping):
+    observations = []
+    valid = missing = 0
+    live_steps = []
+    for step, kind, candidate, frame, uri in image_candidates(loop_state):
+        # A retired, previously delivered URI contributes only to the batch
+        # boundary. Never reuse a past authorization or bytes for a live slot.
+        if valid >= MAX_LIVE and uri and admitted is not None and uri in admitted:
+            valid += 1
             continue
-        succeeded = _step_succeeded(step)
-        tool_name = str(step.get("tool") or "").strip()
-        result = step.get("result")
-        if not isinstance(result, Mapping):
-            continue
-        raw_content = result.get("content")
-        candidates = [("image", item, item.get("windowCapture")) for item in raw_content
-                      if isinstance(item, Mapping) and item.get("type") == "image"
-                      and (succeeded or isinstance(item.get("windowCapture"), Mapping))] if isinstance(raw_content, list) else []
-        preview = result.get("preview") if succeeded else None
-        if tool_name == "vrcforge_get_asset_info" and isinstance(preview, Mapping):
-            candidates.append(("vrcforge.texture_asset_preview.v1", preview, None))
-        if tool_name == "vrcforge_capture_screenshot" and isinstance(preview, Mapping):
-            candidates.append(("vrcforge.scene_capture_preview.v1", preview, result))
-        if succeeded and tool_name == "vrcforge_capture_multi_screenshot" and isinstance(result.get("captures"), list):
-            candidates.extend(("vrcforge.scene_capture_preview.v1", capture["preview"], capture)
-                              for capture in result["captures"]
-                              if isinstance(capture, Mapping) and isinstance(capture.get("preview"), Mapping))
-        for kind, candidate, frame in reversed(candidates):
-            uri = _source_uri(candidate.get("uri") if kind == "image" else candidate.get("resourceUri"))
-            encoded = candidate.get("data")
-            if uri:
-                identity = ("resource", uri if kind == "vrcforge.scene_capture_preview.v1" else uri.partition("?")[0])
-            elif kind == "image" and isinstance(encoded, str) and len(encoded) <= _MAX_BASE64_CHARS:
-                identity = ("content", encoded)
-            else:
-                identity = ("unavailable", str(id(candidate)))
-            if identity in seen:
-                continue
-            # A failed latest observation must not silently fall back to an
-            # older revision of the same Resource.
-            seen.add(identity)
-            if kind == "image":
-                try:
-                    data, mime, _dimensions = _decode_image_content(candidate)
-                    content = _provider_content(step, data, mime, uri, frame)
-                except ValueError as exc:
-                    content = _unavailable_content(step, f"MCP ImageContent rejected: {exc}")
-            else:
-                content = _collect_preview(step, candidate, resource_reader, project_path, kind, frame)
-            observations.append(content)
-            if len(observations) == _MAX_IMAGE_COUNT:
-                return media + [part for observation in reversed(observations) for part in observation]
-    return media + [part for observation in reversed(observations) for part in observation]
-
+        if kind == "image":
+            try:
+                data, mime, _dimensions = _decode_image_content(candidate)
+                content = _provider_content(step, data, mime, uri, frame)
+            except ValueError as exc:
+                content = _unavailable_content(step, f"MCP ImageContent rejected: {exc}", uri)
+        else:
+            content = _collect_preview(step, candidate, resource_reader, project_path, kind, frame)
+        if len(content) == 1:
+            missing += 1
+            if missing <= MAX_LIVE:
+                observations.append(content)
+            if admitted is not None:
+                admitted.discard(uri)
+        else:
+            valid += 1
+            if uri and admitted is not None:
+                admitted.add(uri)
+            if valid <= MAX_LIVE:
+                observations.append(content)
+                live_steps.append(step)
+    return media + recent_images(observations, valid, missing, live_steps, messages)
 
 
 def bind_tool_images(
@@ -212,19 +193,6 @@ def _tool_media_message(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "runtimeToolMedia": True,
         "runtimeTurnMedia": [deepcopy(part) for part in parts if part.get("type") in {"image_url", "file"}],
     }
-
-
-def _step_succeeded(step: Mapping[str, Any]) -> bool:
-    status = str(step.get("status") or "").strip().casefold()
-    outcome = step.get("outcome")
-    outcome_status = str(outcome.get("status") or "").strip().casefold() if isinstance(outcome, Mapping) else ""
-    result = step.get("result")
-    result_status = str(result.get("status") or "").strip().casefold() if isinstance(result, Mapping) else ""
-    statuses = {status, outcome_status, result_status}
-    if statuses & _FAILURE_STATUSES or isinstance(result, Mapping) and result.get("ok") is False:
-        return False
-    return bool(statuses & _SUCCESS_STATUSES or isinstance(result, Mapping) and result.get("ok") is True)
-
 
 
 def _collect_preview(
@@ -326,11 +294,6 @@ def _positive_dimension(value: Any) -> int:
     if type(value) is not int or value < 1:
         raise ValueError("width/height metadata must be positive integers matching the image bytes")
     return value
-
-
-def _source_uri(value: Any) -> str:
-    uri = str(value or "").strip()
-    return uri[:1024] if uri.startswith("vrcforge://") else ""
 
 
 def _provider_content(

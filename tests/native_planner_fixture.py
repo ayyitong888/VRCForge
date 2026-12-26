@@ -47,6 +47,7 @@ class NativePlannerFixture:
         self.output_truncation = OutputTruncation()
         self.provider_route = ""
         self.provider_turn_state = {}
+        self.admitted_image_uris = set()
         self._tool_order = []
         self._queued_calls = []
         self.receipt_has_multiple_calls = False

@@ -30,6 +30,7 @@ from backend.context import observations
 from backend.context import native as native_context
 from backend.context import prompt as legacy_prompt
 from backend.context import selection as tool_selection
+from backend.context.tool_images import guard_tool_request
 from backend.providers.turn_model import PlannerTurnPort, PlannerTurnScope
 from backend.skills.scope import ACTIVATION_SCHEMA
 from backend.tools import contracts as tool_contracts
@@ -368,7 +369,10 @@ class RuntimePlannerService:
                     native_request = context_attachments._bind_steer_attachments(native_request, native_turn.steer_attachments)
                     mark("plan.recovery")
                     from native_tool_images import bind_tool_images, collect_tool_images
-                    tool_image_content = collect_tool_images(loop_state or [], self._tool_image_reader, project_path)
+                    tool_image_content = collect_tool_images(
+                        loop_state or [], self._tool_image_reader, project_path, admitted=native_turn.admitted_image_uris,
+                        messages=native_request["messages"],
+                    )
                     if tool_image_content:
                         native_request = bind_tool_images(native_request, tool_image_content, active_turn_start=active_turn_start)
                     original_projection = native_request
@@ -406,7 +410,7 @@ class RuntimePlannerService:
                         related_context=observe.get("relatedContext"), todo_items=observe.get("activeTodo"))
                     native_request = copy_native_request(native_request, {"messages": provider_messages})
                     mark("plan.projection")
-                    native_guard = context_budget.native_context_guard(self.turn_scope.metadata, self.work_context_budget,
+                    native_guard = guard_tool_request(self.turn_scope.metadata, self.work_context_budget,
                         native_request, context_usage=context_usage, messages_projected=True, shortened_tool_results=shortened,
                         prior_measurement=getattr(native_turn, "input_measurement", None),
                         session_id=native_turn.session_id,

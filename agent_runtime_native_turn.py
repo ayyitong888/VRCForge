@@ -183,6 +183,7 @@ class NativeRuntimeTurn:
         self._binding = binding
         # Transport-only state belongs to this turn, never durable conversation history.
         self.provider_turn_state: dict[str, str] = {}
+        self.admitted_image_uris: set[str] = set()
         self.provider_route = ""
         self.input_measurement = None
         self.response_guard = None
