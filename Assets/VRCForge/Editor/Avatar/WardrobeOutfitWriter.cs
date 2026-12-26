@@ -180,7 +180,7 @@ namespace VRCForge.Editor
                     existingValues.Add(mt.value);
                 }
 
-                var writeDefaultsConsistent = wdFlags.Count == 0 || wdFlags.All(f => f == wdFlags[0]);
+                bool? writeDefaultsConsistent = wdFlags.Count == 0 ? (bool?)null : wdFlags.All(f => f == wdFlags[0]);
                 var wardrobeWriteDefaults = AnimatorWriteDefaults.GetLayerConvention(wardrobeLayer);
                 var newWriteDefaults = AnimatorWriteDefaults.Resolve(fxController, wardrobeLayer, @params.Value<bool?>("writeDefaults"), avatar: descriptor);
 
@@ -291,7 +291,7 @@ namespace VRCForge.Editor
                     ? GeneratedAssetPaths.UniqueAssetPath($"{menuAssetDir}/{Sanitize(subMenuName, "Wardrobe")}_SubMenu.asset") : "";
 
                 var warnings = new List<string>();
-                if (!writeDefaultsConsistent)
+                if (writeDefaultsConsistent == false)
                 {
                     warnings.Add("Existing wardrobe states have inconsistent Write Defaults; new state uses " + newWriteDefaults + ". Verify exclusivity in-editor.");
                 }

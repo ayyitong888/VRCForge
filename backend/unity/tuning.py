@@ -1267,6 +1267,7 @@ def classify_face_blendshape_details(
                 "blendshapeName": blendshape.get("name", ""),
                 "currentWeight": float(blendshape.get("currentWeight", 0.0) or 0.0),
                 "normalizedWeight": float(blendshape.get("normalizedWeight", 0.0) or 0.0),
+                **({"frameWeights": blendshape["frameWeights"]} if "frameWeights" in blendshape else {}),
                 "index": int(blendshape.get("index", 0) or 0),
                 "authorSection": author_section or "",
                 **classification,
@@ -1329,6 +1330,7 @@ def serialize_blendshape_details(
                     "blendshapeName": blendshape.get("name", ""),
                     "currentWeight": float(blendshape.get("currentWeight", 0.0) or 0.0),
                     "normalizedWeight": float(blendshape.get("normalizedWeight", 0.0) or 0.0),
+                    **({"frameWeights": blendshape["frameWeights"]} if "frameWeights" in blendshape else {}),
                     "index": int(blendshape.get("index", 0) or 0),
                 }
             )

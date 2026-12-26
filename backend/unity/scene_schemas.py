@@ -45,6 +45,7 @@ SCENE_READ_SCHEMAS = {
             "scenePath": {"type": "string"},
             "globalObjectId": {"type": "string", "minLength": 1},
             "projectPath": _PROJECT_PATH_PROPERTY,
+            "includeComponentHelp": {"type": "boolean", "description": "Include Unity help kind and HTTP(S) URL per component without opening links."},
             "gameObjectPath": {"type": "string", "pattern": r"[^/\\\s]", "description": "Exact hierarchy path or unique scene GameObject name."},
         },
     },

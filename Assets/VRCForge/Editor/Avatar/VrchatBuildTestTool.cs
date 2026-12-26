@@ -982,7 +982,7 @@ namespace VRCForge.Editor
             internal readonly JArray AuthorTags = new JArray();
             internal string ThumbnailMode = string.Empty;
             internal string ThumbnailPath = string.Empty;
-            internal long ThumbnailSizeBytes;
+            internal long? ThumbnailSizeBytes;
             internal bool CanPublishAvatars;
             internal bool BuilderAvailable;
             internal string BuilderBuildState = string.Empty;

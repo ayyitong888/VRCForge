@@ -37,16 +37,18 @@ class Menu:UnityEngine.Object {public Control[] controls;}
 class Control { public string name,type="Toggle",parameterName="Clothes"; public float value; public object subMenu; }
 class ClipBindingItem {public string asset_path;public int binding_count=1,material_binding_count,object_toggle_binding_count,blendshape_binding_count;public List<WarningItem> warnings=new List<WarningItem>();}
 class WarningItem {public string clip_path,path,property_name,severity,message;}
-static List<AnimationClip> ResolveClips(string a,string b,List<string> paths,bool all)=>paths.Select(p=>new AnimationClip{path=p}).ToList();
-static ClipBindingItem ScanClip(AnimationClip c,int keys,bool details)=>new ClipBindingItem{asset_path=c.path};
+class BindingTargets { public object Report()=>null; }
+static List<AnimationClip> ResolveClips(string a,string b,List<string> paths,bool all,BindingTargets targets)=>paths.Select(p=>new AnimationClip{path=p}).ToList();
+static ClipBindingItem ScanClip(AnimationClip c,int keys,bool details,BindingTargets targets)=>new ClipBindingItem{asset_path=c.path};
 public static void Main(string[] args) {
  if(args[0]=="menu-limits") {
   var rows=new List<ControlItem>();var warnings=new List<string>();
   var root=new Menu();root.controls=new[]{new Control{name="Loop",subMenu=root}};
-  TraverseMenu(root,"",new Dictionary<string,ParameterInfo>(),rows,new HashSet<int>(),0,warnings);
+  var pages=new List<object>();
+  TraverseMenu(root,"",new Dictionary<string,ParameterInfo>(),rows,new HashSet<int>(),0,warnings,pages);
   var leaf=new Menu{controls=new[]{new Control{name="Hidden"}}};
   TraverseMenu(leaf,"TooDeep",new Dictionary<string,ParameterInfo>(),rows,new HashSet<int>(),9,warnings);
-  Console.WriteLine(JsonConvert.SerializeObject(new{rows,warnings}));
+  Console.WriteLine(JsonConvert.SerializeObject(new{rows,warnings,pages}));
  } else if(args[0]=="shared-menu") {
   var leaf=new Menu{controls=new[]{new Control{name="Leaf"}}};
   var root=new Menu{controls=new[]{new Control{name="Left",subMenu=leaf},new Control{name="Right",subMenu=leaf}}};
@@ -120,6 +122,8 @@ def test_shared_submenu_is_read_under_each_actual_menu_path(scanner_probe):
 def test_menu_cycles_and_depth_omissions_are_explicit(scanner_probe):
     result = run(scanner_probe, "menu-limits")
     assert [item["menuPath"] for item in result["rows"]] == ["Loop"]
+    assert result["pages"] == [{"menuPath": "", "controlCount": 1}]
+    assert result["rows"][0]["defaultValue"] is None and result["rows"][0]["networkSynced"] is None
     assert len(result["warnings"]) == 2
     assert "cycle" in result["warnings"][0]
     assert "TooDeep" in result["warnings"][1]

@@ -66,6 +66,31 @@ def test_fx_summary_reports_incomplete_coverage_without_inventing_a_convention()
     assert result["writeDefaultsOffCount"] == 0
 
 
+@pytest.mark.parametrize("gap", [
+    {"hasMore": True}, {"readbackState": "partial"}, {"paging": {"nextRequest": {"offset": 1}}},
+    {"summary": {"stateCount": 1, "layerCount": 2}},
+    {"summary": {"stateCount": 1, "unresolvedStateEntries": 1}},
+    {"layers": [{"name": "FX", "state_count": 2, "states": [{"name": "A", "write_default_values": True}]}]},
+    {"layers": [{"hasMore": True, "states": [{"name": "B", "write_default_values": False}]}]},
+    {"layers": [None]}, {"layers": [{"name": "FX", "states": [None]}]},
+])
+def test_fx_gaps_never_confirm_uniform_values(gap):
+    payload = {"summary": {"stateCount": 1}, "layers": [
+        {"name": "FX", "states": [{"name": "A", "write_default_values": True}]}], **gap}
+    result = inspection._summarize_fx_write_defaults(payload, only=True)
+    assert result["writeDefaultsStatus"] == "incomplete"
+    assert result["writeDefaultsExpectedCount"] == 1
+
+
+def test_partial_mixed_sample_keeps_both_observations():
+    result = inspection._summarize_fx_write_defaults({"summary": {"stateCount": 3}, "layers": [
+        {"name": "FX", "states": [{"name": "A", "write_default_values": True},
+                                   {"name": "B", "write_default_values": False}]}]}, only=True)
+    assert result["writeDefaultsStatus"] == "incomplete"
+    assert (result["writeDefaultsOnExample"], result["writeDefaultsOffExample"]) == ("FX / A", "FX / B")
+    assert result["writeDefaultsExpectedCount"] == 3
+
+
 def test_write_defaults_only_keeps_controller_and_evidence_without_bulk_rows(monkeypatch):
     payload = {
         "ok": True, "avatar_path": "Avatar", "controller_path": "Assets/FX.controller",

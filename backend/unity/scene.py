@@ -37,6 +37,8 @@ def build_gameobject_target(params: dict[str, Any]) -> str:
 def get_gameobject_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     request = build_scene_object_selector(params)
+    if params.get("includeComponentHelp") is True:
+        request["includeComponentHelp"] = True
     if not (request["gameObjectPath"] or request.get("globalObjectId")):
         return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     settings = load_dashboard_settings(build_agent_connection_request(params))

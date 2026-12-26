@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.common import values as backend_values
-from backend.common.values import ensure_dict_payload
+from backend.common.values import ensure_dict, ensure_dict_payload
 from backend.tools.argument_validation import tool_argument_issues, tool_argument_validator
 from backend.unity import results as unity_results
 from backend.workspace.connection import build_agent_connection_request
@@ -215,11 +215,32 @@ def _sanitize_animation_binding_continuations(payload: dict[str, Any], request: 
 def _summarize_fx_write_defaults(payload: dict[str, Any], *, only: bool = False) -> dict[str, Any]:
     if payload.get("ok") is False:
         return payload
-    on = off = unknown = 0
+    on = off = 0
     on_example = off_example = ""
-    for layer in payload.get("layers") or []:
-        for state in layer.get("states") or []:
-            label = f"{layer['name']} / {state.get('state_path') or state['name']}"
+    layers = payload.get("layers")
+    summary = ensure_dict(payload.get("summary"))
+    expected = summary.get("stateCount")
+
+    def partial(row):
+        paging = ensure_dict(row.get("paging"))
+        return (row.get("hasMore") or row.get("truncated") or row.get("nextRequest")
+                or row.get("operationStatus") == "partial" or row.get("readbackState") == "partial"
+                or paging.get("hasMore") or paging.get("nextRequest"))
+
+    complete = (isinstance(layers, list) and type(expected) is int
+                and summary.get("layerCount", len(layers)) == len(layers)
+                and not summary.get("unresolvedStateEntries") and not partial(payload))
+    for layer in layers if isinstance(layers, list) else []:
+        layer = ensure_dict(layer)
+        states = layer.get("states")
+        if not isinstance(states, list):
+            complete = False
+            continue
+        if partial(layer) or layer.get("state_count", len(states)) != len(states):
+            complete = False
+        for state in states:
+            state = ensure_dict(state)
+            label = f"{layer.get('name') or '?'} / {state.get('state_path') or state.get('name') or '?'}"
             value = state.get("write_default_values")
             if value is True:
                 on += 1
@@ -228,18 +249,18 @@ def _summarize_fx_write_defaults(payload: dict[str, Any], *, only: bool = False)
                 off += 1
                 off_example = off_example or label
             else:
-                unknown += 1
-    reported_count = (payload.get("summary") or {}).get("stateCount")
-    complete = type(reported_count) is int and reported_count == on + off and not unknown
-    if on and off:
-        status = "mixed"
-    elif not complete:
+                complete = False
+    if not complete or expected != on + off:
         status = "incomplete"
+    elif on and off:
+        status = "mixed"
     else:
         status = "all_on" if on else "all_off" if off else "no_states"
     return {
         **({key: payload[key] for key in ("ok", "avatar_path", "controller_path") if key in payload} if only else payload),
         "writeDefaultsStatus": status,
+        **({"writeDefaultsExpectedCount": expected} if status == "incomplete" and type(expected) is int else {}),
+        **({"unresolvedStateEntries": summary["unresolvedStateEntries"]} if summary.get("unresolvedStateEntries") else {}),
         "writeDefaultsOnCount": on,
         "writeDefaultsOffCount": off,
         **({"writeDefaultsOnExample": on_example} if on else {}),

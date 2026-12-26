@@ -57,7 +57,9 @@ namespace UnityEngine {
    public T GetComponent<T>() where T:class=>GetComponent(typeof(T)) as T;
    public T[] GetComponentsInChildren<T>(bool includeInactive=false) where T:Component=>Resources.Items.OfType<T>().Where(x=>x.transform!=null&&x.transform.root==this.root).ToArray(); }
  public class Animator : Component {}
- public class Mesh : Object { public int blendShapeCount=1; public string name="Mesh"; public string GetBlendShapeName(int i)=>"Shape"; }
+ public class Mesh : Object { public int blendShapeCount=1; public string name="Mesh"; public string GetBlendShapeName(int i)=>"Shape";
+   public int GetBlendShapeFrameCount(int i)=>2;
+   public float GetBlendShapeFrameWeight(int i,int frame)=>frame==0?-25:150; }
  public class Renderer : Component {}
  public class SkinnedMeshRenderer : Renderer { public Mesh sharedMesh=new Mesh(); public float GetBlendShapeWeight(int i)=>0; }
  public static class Resources { public static List<Object> Items=new List<Object>(); public static T[] FindObjectsOfTypeAll<T>()=>Items.OfType<T>().ToArray(); public static Object[] FindObjectsOfTypeAll(Type t)=>Items.Where(t.IsInstanceOfType).ToArray(); }
@@ -86,6 +88,8 @@ static class Probe {
   Resolver("descriptor",Descriptor.ResolveAvatarDescriptor);Resolver("controls",Controls.ResolveAvatarDescriptor);Resolver("performance",Performance.ResolveAvatarDescriptor);
   Resources.Items.Clear();Avatar("Shapeless");Check(Exporter.BuildPayload().summary.avatarCount==1,"shapeless avatar listed");
   Resources.Items.Clear();Avatar("A",true);Avatar("B");var p=Exporter.BuildPayload();Check(p.summary.avatarCount==2&&p.summary.blendshapeCount==1,"mixed avatars retain shape counts");
+  var shape=p.avatars.Single(x=>x.avatarName=="A").renderers.Single().blendshapes.Single();
+  Check(shape.currentWeight==0 && shape.frameWeights.SequenceEqual(new float[]{-25,150}),"authored frames distinct from current weight");
   Resources.Items.Clear();Avatar("Duplicate",true);Avatar("Duplicate",true);try {Exporter.BuildPayload();Check(false,"duplicate root rejected");}catch(InvalidOperationException){}
   Resources.Items.Clear();var first=Avatar("Items").transform;var second=Avatar("Items").transform;
   var roots=new Dictionary<string,Transform>(StringComparer.OrdinalIgnoreCase);ItemRoots.AddRootIfMatches(roots,first,"");ItemRoots.AddRootIfMatches(roots,first,"");Check(roots.Count==1,"same root enumeration allowed");

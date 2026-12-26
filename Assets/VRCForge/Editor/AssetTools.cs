@@ -27,7 +27,7 @@ namespace VRCForge.Editor
 
         public class ScanAnimationBindingsParameters
         {
-            [VRCForgeInput("Optional avatar root hierarchy path used to discover FX clips.", IsRequired = false)]
+            [VRCForgeInput("Avatar root for FX discovery and binding target lookup. Explicit clipPaths stay exact.", IsRequired = false)]
             public string avatarPath { get; set; } = "";
 
             [VRCForgeInput("Optional AnimatorController asset path used to discover clips.", IsRequired = false)]
@@ -94,9 +94,12 @@ namespace VRCForge.Editor
             {
                 if (AnimationBindingReadSelection.Requested(@params))
                 {
+                    var targets = new BindingTargets();
                     var selected = AnimationBindingReadSelection.Build(@params, () => ResolveClips(
                         parameters.avatarPath ?? "", parameters.controllerPath ?? "",
-                        parameters.clipPaths ?? new List<string>(), parameters.includeAllProjectClips ?? false));
+                        parameters.clipPaths ?? new List<string>(), parameters.includeAllProjectClips ?? false, targets),
+                        targets.Observe);
+                    selected["bindingTargets"] = JObject.FromObject(targets.Report());
                     return VRCForgeToolResult.Completed("Animation binding selection: " + selected["selection"]["matchStatus"], selected);
                 }
                 var maxClips = Mathf.Clamp(parameters.maxClips ?? 300, 1, 2000);
@@ -149,14 +152,15 @@ namespace VRCForge.Editor
             int maxKeysPerBinding,
             bool includeBindingDetails)
         {
-            var discoveredClips = ResolveClips(avatarPath, controllerPath, clipPaths, includeAllProjectClips)
+            var targets = new BindingTargets();
+            var discoveredClips = ResolveClips(avatarPath, controllerPath, clipPaths, includeAllProjectClips, targets)
                 .GroupBy(clip => AssetDatabase.GetAssetPath(clip), StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.First())
                 .Where(clip => clip != null)
                 .OrderBy(clip => AssetDatabase.GetAssetPath(clip), StringComparer.OrdinalIgnoreCase)
                 .ToList();
             var clips = discoveredClips.Take(maxClips).ToList();
-            var clipItems = clips.Select(clip => ScanClip(clip, maxKeysPerBinding, includeBindingDetails)).ToList();
+            var clipItems = clips.Select(clip => ScanClip(clip, maxKeysPerBinding, includeBindingDetails, targets)).ToList();
             var warnings = includeBindingDetails ? clipItems
                 .SelectMany(clip => clip.warnings.Select(warning => new WarningItem
                 {
@@ -182,6 +186,7 @@ namespace VRCForge.Editor
                 include_binding_details = includeBindingDetails,
                 readHints = "If summary.clipsTruncated is true, use bindingView=summary or index with the same clip selectors, then follow paging.nextRequest; use details for selected curve values.",
                 clips = clipItems,
+                bindingTargets = targets.Report(),
                 warnings = warnings,
                 summary = new AnimationBindingsSummary
                 {
@@ -197,11 +202,39 @@ namespace VRCForge.Editor
             };
         }
 
+        private sealed class BindingTargets
+        {
+            internal GameObject Root;
+            internal string MissingRoot = "not_supplied";
+            private int checkedCount;
+            private int unresolvedCount;
+            private readonly HashSet<string> paths = new HashSet<string>(StringComparer.Ordinal);
+
+            internal void Observe(EditorCurveBinding binding)
+            {
+                if (Root == null) return;
+                checkedCount++;
+                if (binding.type != null && AnimationUtility.GetAnimatedObject(Root, binding) != null) return;
+                unresolvedCount++;
+                paths.Add(binding.path);
+            }
+
+            internal object Report() => new
+            {
+                rootStatus = Root == null ? MissingRoot : "resolved",
+                rootPath = Root != null ? GetTransformPath(Root.transform) : null,
+                checkedCount,
+                unresolvedCount,
+                unresolvedPaths = paths.OrderBy(path => path, StringComparer.Ordinal).ToArray()
+            };
+        }
+
         private static List<AnimationClip> ResolveClips(
             string avatarPath,
             string controllerPath,
             List<string> clipPaths,
-            bool includeAllProjectClips)
+            bool includeAllProjectClips,
+            BindingTargets targets)
         {
             var result = new List<AnimationClip>();
 
@@ -220,6 +253,12 @@ namespace VRCForge.Editor
             // with controller/avatar discovery or the all-project fallback.
             if (result.Count > 0)
             {
+                if (!string.IsNullOrWhiteSpace(avatarPath))
+                {
+                    try { targets.Root = ComponentCrudCore.ResolveGameObject(avatarPath); }
+                    catch (ComponentCrudCore.GameObjectNotFoundException) { targets.MissingRoot = "not_found"; }
+                    catch (ComponentCrudCore.GameObjectAmbiguousException) { targets.MissingRoot = "ambiguous"; }
+                }
                 return result;
             }
 
@@ -237,6 +276,7 @@ namespace VRCForge.Editor
             if (!string.IsNullOrWhiteSpace(avatarPath) || (result.Count == 0 && !includeAllProjectClips))
             {
                 var descriptor = AvatarServices.ResolveDescriptor(avatarPath);
+                targets.Root = descriptor.gameObject;
                 result.AddRange(ReadControllerClips(AvatarServices.FxController(descriptor) ?? throw new InvalidOperationException("No FX AnimatorController found on the avatar.")));
             }
 
@@ -256,17 +296,19 @@ namespace VRCForge.Editor
             return result;
         }
 
-        private static ClipBindingItem ScanClip(AnimationClip clip, int maxKeysPerBinding, bool includeBindingDetails)
+        private static ClipBindingItem ScanClip(AnimationClip clip, int maxKeysPerBinding, bool includeBindingDetails, BindingTargets targets)
         {
             var bindings = new List<BindingItem>();
             var warnings = new List<BindingWarningItem>();
             foreach (var binding in AnimationUtility.GetCurveBindings(clip))
             {
+                targets.Observe(binding);
                 AddBinding(bindings, warnings, clip, binding, "float_curve", maxKeysPerBinding, includeBindingDetails);
             }
 
             foreach (var binding in AnimationUtility.GetObjectReferenceCurveBindings(clip))
             {
+                targets.Observe(binding);
                 AddBinding(bindings, warnings, clip, binding, "object_reference_curve", maxKeysPerBinding, includeBindingDetails);
             }
 
@@ -681,6 +723,7 @@ namespace VRCForge.Editor
             public List<ClipBindingItem> clips;
             public List<WarningItem> warnings;
             public AnimationBindingsSummary summary;
+            public object bindingTargets;
             public string outputPath;
             public string absoluteOutputPath;
             public object before;

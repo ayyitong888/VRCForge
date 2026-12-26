@@ -112,6 +112,7 @@ namespace VRCForge.Editor
             var controllerAssetPath = controller != null ? AssetDatabase.GetAssetPath(controller) : "";
             var layers = new List<LayerItem>();
             var allTransitions = new List<TransitionItem>();
+            var unresolvedEntries = 0;
             var clipMap = new Dictionary<string, ClipItem>(StringComparer.OrdinalIgnoreCase);
             var usedParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -124,7 +125,7 @@ namespace VRCForge.Editor
                 var layerMachineTransitions = new List<TransitionItem>();
                 var statePaths = new Dictionary<AnimatorState, string>();
                 var machinePaths = new Dictionary<AnimatorStateMachine, string>();
-                BuildStatePathIndex(layer.stateMachine, "", statePaths, machinePaths);
+                unresolvedEntries += BuildStatePathIndex(layer.stateMachine, "", statePaths, machinePaths);
                 ScanStateMachine(
                     layer.stateMachine,
                     layer.name,
@@ -193,6 +194,7 @@ namespace VRCForge.Editor
                 {
                     layerCount = layers.Count,
                     stateCount = layers.Sum(layer => layer.state_count),
+                    unresolvedStateEntries = unresolvedEntries,
                     transitionCount = layers.Sum(layer => layer.transition_count),
                     controllerParameterCount = controllerParameters.Count,
                     usedParameterCount = usedParameters.Count,
@@ -304,6 +306,7 @@ namespace VRCForge.Editor
 
             foreach (var childMachine in stateMachine.stateMachines)
             {
+                if (childMachine.stateMachine == null) continue;
                 var childPath = string.IsNullOrWhiteSpace(pathPrefix)
                     ? childMachine.stateMachine.name
                     : $"{pathPrefix}/{childMachine.stateMachine.name}";
@@ -335,22 +338,20 @@ namespace VRCForge.Editor
             }
         }
 
-        private static void BuildStatePathIndex(
+        private static int BuildStatePathIndex(
             AnimatorStateMachine stateMachine,
             string pathPrefix,
             Dictionary<AnimatorState, string> statePaths,
             Dictionary<AnimatorStateMachine, string> machinePaths)
         {
-            if (stateMachine == null)
-            {
-                return;
-            }
-
+            if (stateMachine == null) return 1;
+            var unresolved = 0;
             machinePaths[stateMachine] = pathPrefix;
             foreach (var childState in stateMachine.states)
             {
                 if (childState.state == null)
                 {
+                    unresolved++;
                     continue;
                 }
                 statePaths[childState.state] = string.IsNullOrWhiteSpace(pathPrefix)
@@ -359,11 +360,17 @@ namespace VRCForge.Editor
             }
             foreach (var childMachine in stateMachine.stateMachines)
             {
+                if (childMachine.stateMachine == null)
+                {
+                    unresolved++;
+                    continue;
+                }
                 var childPath = string.IsNullOrWhiteSpace(pathPrefix)
                     ? childMachine.stateMachine.name
                     : $"{pathPrefix}/{childMachine.stateMachine.name}";
-                BuildStatePathIndex(childMachine.stateMachine, childPath, statePaths, machinePaths);
+                unresolved += BuildStatePathIndex(childMachine.stateMachine, childPath, statePaths, machinePaths);
             }
+            return unresolved;
         }
 
         private static TransitionItem BuildTransitionItem(
@@ -624,6 +631,7 @@ namespace VRCForge.Editor
         {
             public int layerCount;
             public int stateCount;
+            public int unresolvedStateEntries;
             public int transitionCount;
             public int controllerParameterCount;
             public int usedParameterCount;

@@ -51,7 +51,8 @@ namespace VRCForge.Editor
                 };
                 var parameterMap = ReadExpressionParameters(descriptor);
                 var menuTraversalWarnings = new List<string>();
-                var menuItems = ReadExpressionMenuItems(descriptor, parameterMap, menuTraversalWarnings);
+                var menuPages = new List<object>();
+                var menuItems = ReadExpressionMenuItems(descriptor, parameterMap, menuTraversalWarnings, menuPages);
                 var parameterItems = ReadParameterOnlyItems(parameterMap, menuItems);
                 var sceneItems = ReadSceneObjectCandidates(descriptor.transform);
 
@@ -72,6 +73,8 @@ namespace VRCForge.Editor
                     expressionParameterNames = parameterMap.Keys.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
                     menuTraversalComplete = menuTraversalWarnings.Count == 0,
                     menuTraversalWarnings,
+                    menuCapacity = VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionsMenu.MAX_CONTROLS,
+                    menuPages,
                     itemCount = items.Count,
                     items
                 };
@@ -142,11 +145,11 @@ namespace VRCForge.Editor
             };
         }
 
-        private static List<ControlItem> ReadExpressionMenuItems(Component descriptor, Dictionary<string, ParameterInfo> parameterMap, List<string> warnings)
+        private static List<ControlItem> ReadExpressionMenuItems(Component descriptor, Dictionary<string, ParameterInfo> parameterMap, List<string> warnings, List<object> pages = null)
         {
             var allControls = new List<ControlItem>();
             var rootMenu = GetMemberValue(descriptor, "expressionsMenu");
-            TraverseMenu(rootMenu, "", parameterMap, allControls, new HashSet<int>(), 0, warnings);
+            TraverseMenu(rootMenu, "", parameterMap, allControls, new HashSet<int>(), 0, warnings, pages);
             return allControls;
         }
 
@@ -157,7 +160,7 @@ namespace VRCForge.Editor
             List<ControlItem> items,
             HashSet<int> visited,
             int depth,
-            List<string> warnings = null)
+            List<string> warnings = null, List<object> pages = null)
         {
             if (menu == null)
             {
@@ -183,6 +186,7 @@ namespace VRCForge.Editor
                 return;
             }
 
+            pages?.Add(new { menuPath = parentPath, controlCount = (controls as ICollection)?.Count });
             foreach (var control in controls)
             {
                 var name = Convert.ToString(GetMemberValue(control, "name"), CultureInfo.InvariantCulture) ?? "";
@@ -210,17 +214,17 @@ namespace VRCForge.Editor
                         subParameters = subParameters,
                         controlType = type,
                         value = controlValue,
-                        valueType = parameter?.valueType ?? "",
-                        defaultValue = parameter?.defaultValue ?? 0f,
-                        saved = parameter?.saved ?? false,
-                        networkSynced = parameter?.networkSynced ?? false
+                        valueType = parameter?.valueType,
+                        defaultValue = parameter?.defaultValue,
+                        saved = parameter?.saved,
+                        networkSynced = parameter?.networkSynced
                     });
                 }
 
                 var subMenu = GetMemberValue(control, "subMenu");
                 if (subMenu != null)
                 {
-                    TraverseMenu(subMenu, menuPath, parameterMap, items, visited, depth + 1, warnings);
+                    TraverseMenu(subMenu, menuPath, parameterMap, items, visited, depth + 1, warnings, pages);
                 }
             }
             if (unityObject != null) visited.Remove(unityObject.GetInstanceID());
@@ -488,9 +492,9 @@ namespace VRCForge.Editor
             public string controlType;
             public float value;
             public string valueType;
-            public float defaultValue;
-            public bool saved;
-            public bool networkSynced;
+            public float? defaultValue;
+            public bool? saved;
+            public bool? networkSynced;
         }
     }
 

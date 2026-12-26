@@ -571,6 +571,7 @@ namespace VRCForge.Editor
                 }
 
                 var outfits = new List<object>();
+                var missingDestinations = new List<int>();
                 foreach (var value in values)
                 {
                     var toggle = togglesForParam.FirstOrDefault(item => item.value == value);
@@ -596,6 +597,7 @@ namespace VRCForge.Editor
                     var hasUnresolvedDestination = equalsForValue.Any(item =>
                         string.IsNullOrWhiteSpace(item.destinationStatePath)
                         || !stateByPath.ContainsKey(item.destinationStatePath));
+                    if (hasUnresolvedDestination || equalsForValue.Count == 0) missingDestinations.Add(value);
                     var hasAmbiguousDestination = resolvedDestinationPaths.Count > 1 || hasUnresolvedDestination;
                     var equals = resolvedDestinationPaths.Count == 1 && !hasUnresolvedDestination
                         ? equalsForValue.FirstOrDefault(item => item.destinationStatePath == resolvedDestinationPaths[0])
@@ -618,6 +620,7 @@ namespace VRCForge.Editor
                             clipPath = candidateState?.clipPath ?? "",
                             inFx = true,
                             destinationResolved = candidateState != null,
+                            writeDefaults = candidateState?.writeDefaults,
                             conditionCount = item.conditionCount,
                             conditionParameters = item.conditionParameters ?? new List<string>()
                         };
@@ -640,7 +643,7 @@ namespace VRCForge.Editor
                         inFx = equalsForValue.Count > 0,
                         fxCandidates,
                         clipPath = state?.clipPath ?? "",
-                        writeDefaults = state?.writeDefaults ?? false,
+                        writeDefaults = state?.writeDefaults,
                         onObjects,
                         offObjects,
                         isStripOrDefaultCandidate = state != null && onObjects.Count == 0
@@ -650,8 +653,12 @@ namespace VRCForge.Editor
                 var wdStates = (layer?.states ?? new List<FxState>())
                     .Where(state => equalsForParam.Any(equals => equals.destinationStatePath == state.statePath))
                     .ToList();
-                var writeDefaultsAllOn = wdStates.Count > 0 && wdStates.All(state => state.writeDefaults);
-                var writeDefaultsConsistent = wdStates.Count == 0 || wdStates.All(state => state.writeDefaults == wdStates[0].writeDefaults);
+                var onCount = wdStates.Count(state => state.writeDefaults);
+                var complete = wdStates.Count > 0 && missingDestinations.Count == 0;
+                bool? writeDefaultsAllOn = complete ? onCount == wdStates.Count : (bool?)null;
+                bool? writeDefaultsConsistent = complete ? onCount == 0 || onCount == wdStates.Count : (bool?)null;
+                var writeDefaultsStatus = equalsForParam.Count == 0 ? "no_states" : !complete ? "incomplete"
+                    : onCount == 0 ? "all_off" : onCount == wdStates.Count ? "all_on" : "mixed";
                 var clipWithOnObjectCount = wdStates.Count(state => state.onObjects != null && state.onObjects.Count > 0);
                 var clipWithOffObjectCount = wdStates.Count(state => state.offObjects != null && state.offObjects.Count > 0);
                 var animatedObjects = wdStates
@@ -736,6 +743,9 @@ namespace VRCForge.Editor
                     analysisRequired = hasAdditionalConditions || hasAmbiguousDestinations,
                     ambiguousDestinationValues,
                     fxStateCount = wdStates.Count,
+                    writeDefaultsOnCount = onCount,
+                    writeDefaultsOffCount = wdStates.Count - onCount,
+                    missingDestinationValues = missingDestinations,
                     clipWithOnObjectCount,
                     clipWithOffObjectCount,
                     animatedObjectCount = animatedObjects.Count,
@@ -761,6 +771,7 @@ namespace VRCForge.Editor
                     fxLayerName = layer?.name ?? "",
                     fxDefaultStateName = layer?.defaultStateName ?? "",
                     outfitCount = outfits.Count,
+                    writeDefaultsStatus,
                     writeDefaultsAllOn,
                     writeDefaultsConsistent,
                     confidence,
@@ -823,6 +834,9 @@ namespace VRCForge.Editor
                     wardrobeCandidates.Add(new
                     {
                         classification = "candidate",
+                        writeDefaultsStatus,
+                        writeDefaultsAllOn,
+                        writeDefaultsConsistent,
                         parameterName = param.name,
                         parameterDefault = param.defaultValue,
                         parameterSaved = param.saved,
@@ -843,6 +857,9 @@ namespace VRCForge.Editor
                     looseControls.Add(new
                     {
                         classification = "loose_control",
+                        writeDefaultsStatus,
+                        writeDefaultsAllOn,
+                        writeDefaultsConsistent,
                         parameterName = param.name,
                         parameterDefault = param.defaultValue,
                         parameterSaved = param.saved,

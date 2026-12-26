@@ -79,13 +79,22 @@ namespace VRCForge.Editor
 
             var overall = ratings.TryGetValue("Overall", out var overallRating)
                 ? overallRating
-                : ratings.Values.FirstOrDefault() ?? "Unknown";
+                : "Unknown";
+            var sdk = UnityEditor.PackageManager.PackageInfo.FindForAssembly(perfType.Assembly);
 
             return new JObject
             {
                 ["avatarPath"] = GetTransformPath(descriptor.transform),
                 ["avatarName"] = descriptor.name,
                 ["isMobile"] = isMobile,
+                ["ratingBasis"] = new JObject
+                {
+                    ["platform"] = isMobile ? "mobile" : "pc",
+                    ["sample"] = "loaded_avatar",
+                    ["calculator"] = perfType.FullName,
+                    ["package"] = sdk?.name,
+                    ["version"] = sdk?.version
+                },
                 ["overallRating"] = overall,
                 ["ratings"] = JObject.FromObject(ratings),
                 ["stats"] = JObject.FromObject(rawStats),

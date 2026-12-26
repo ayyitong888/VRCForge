@@ -208,11 +208,14 @@ namespace VRCForge.Editor
                     var weight = renderer.GetBlendShapeWeight(index);
                     if (weight != 0f)
                         rendererExport.nonZeroCount++;
+                    var frames = renderer.sharedMesh.GetBlendShapeFrameCount(index);
                     rendererExport.blendshapes.Add(new BlendshapeExport
                     {
                         index = index,
                         name = renderer.sharedMesh.GetBlendShapeName(index),
                         currentWeight = weight,
+                        frameWeights = Enumerable.Range(0, frames)
+                            .Select(frame => renderer.sharedMesh.GetBlendShapeFrameWeight(index, frame)).ToArray(),
                         normalizedWeight = Mathf.Clamp01(weight / 100f)
                     });
                     blendshapeCount++;
@@ -464,6 +467,7 @@ namespace VRCForge.Editor
             public int index;
             public string name;
             public float currentWeight;
+            public float[] frameWeights;
             public float normalizedWeight;
         }
     }

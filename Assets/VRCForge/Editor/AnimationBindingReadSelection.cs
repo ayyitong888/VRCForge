@@ -74,7 +74,7 @@ namespace VRCForge.Editor
         {
             return AssetDatabase.TryGetGUIDAndLocalFileIdentifier(clip, out string _, out long id) ? id : 0;
         }
-        internal static JObject Build(JObject args, Func<List<AnimationClip>> resolve)
+        internal static JObject Build(JObject args, Func<List<AnimationClip>> resolve, Action<EditorCurveBinding> observeTarget)
         {
             var options = Parse(args);
             if (args["outputPath"] != null && args["outputPath"].ToString() != "") throw new ArgumentException("Selected animation reads do not write output files.");
@@ -101,6 +101,7 @@ namespace VRCForge.Editor
             {
                 if (options.View == "details" && keyCount >= options.TotalKeys) break;
                 var b = entry.Binding;
+                observeTarget(b);
                 var row = new JObject { ["clip_path"] = entry.ClipPath, ["clip_local_id"] = entry.ClipLocalId, ["path"] = b.path, ["type_name"] = b.type?.Name ?? "", ["property_name"] = b.propertyName, ["binding_kind"] = entry.Kind };
                 var limit = Math.Min(options.MaxKeys, options.TotalKeys-keyCount);
                 int total, returned = 0;

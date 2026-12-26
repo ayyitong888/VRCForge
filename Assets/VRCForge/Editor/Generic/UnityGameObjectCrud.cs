@@ -30,7 +30,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_get_gameobject",
-        Summary = "Describe a scene GameObject: path, stable object/component identities, active state, tag/layer, parent, children, and components (read-only).",
+        Summary = "When to use: read a GameObject, its hierarchy, component identities and optionally Unity help URLs. When NOT to use: do not modify objects or open links. Negative example: reading help does not verify the linked page.",
         Access = VRCForgeCommandAccess.ReadOnly
     )]
     public static class GetGameObjectTool
@@ -43,6 +43,38 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact GameObject ID.", IsRequired = false)] public string globalObjectId { get; set; }
             [VRCForgeInput("Full hierarchy path or unique name of the GameObject.", IsRequired = false)]
             public string gameObjectPath { get; set; } = "";
+
+            [VRCForgeInput("Include Unity documentation links for these component instances without opening them.", IsRequired = false)]
+            public bool includeComponentHelp { get; set; }
+        }
+
+        private static JObject ComponentHelp(Component component)
+        {
+            try
+            {
+                var url = Help.GetHelpURLForObject(component);
+                if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsWellFormedOriginalString()
+                    && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+                    && uri.UserInfo.Length == 0)
+                {
+                    // Unity can wrap a local help topic in a web redirect, e.g. /C:/... .
+                    var topic = Uri.UnescapeDataString(uri.AbsolutePath.Substring(1));
+                    if (System.IO.Path.IsPathRooted(topic) || Uri.TryCreate(topic, UriKind.Absolute, out _))
+                        return new JObject { ["kind"] = "none" };
+                    // Unity may return a named redirect even for scripts without an author URL.
+                    var generic = (uri.Host == "docs.unity3d.com" || uri.Host == "docs-redirects.unity.com")
+                        && uri.AbsolutePath.EndsWith("/ScriptReference/MonoBehaviour.html", StringComparison.OrdinalIgnoreCase);
+                    var kind = generic ? "generic" : component.GetType().IsDefined(typeof(HelpURLAttribute), true)
+                        ? "author" : "unity";
+                    return new JObject { ["kind"] = kind, ["url"] = url };
+                }
+            }
+            catch (Exception)
+            {
+                // Optional documentation must not suppress the object read or expose a local path.
+                return new JObject { ["kind"] = "unavailable" };
+            }
+            return new JObject { ["kind"] = "none" };
         }
 
         public static object HandleCommand(JObject @params)
@@ -73,13 +105,20 @@ namespace VRCForge.Editor
                     .Select(c => c.GetType().FullName ?? c.GetType().Name)
                     .ToArray();
                 var componentIdentities = componentInstances
-                    .Select(component => new
+                    .Select(component =>
                     {
-                        globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(component).ToString(),
-                        type = component.GetType().FullName ?? component.GetType().Name,
-                        componentIndex = Array.FindIndex(
-                            go.GetComponents(component.GetType()),
-                            candidate => ReferenceEquals(candidate, component))
+                        var identity = new
+                        {
+                            globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(component).ToString(),
+                            type = component.GetType().FullName ?? component.GetType().Name,
+                            componentIndex = Array.FindIndex(
+                                go.GetComponents(component.GetType()),
+                                candidate => ReferenceEquals(candidate, component))
+                        };
+                        if (!p.includeComponentHelp) return (object)identity;
+                        var row = JObject.FromObject(identity);
+                        row["help"] = ComponentHelp(component);
+                        return row;
                     })
                     .ToArray();
 

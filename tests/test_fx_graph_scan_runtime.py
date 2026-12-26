@@ -61,7 +61,9 @@ class Probe {
   root.entryTransitions=new[]{new AnimatorTransition{destinationStateMachine=a}};
   root.machineTransitionsByTarget[a]=new[]{new AnimatorTransition{destinationStateMachine=b}};
   var states=new List<StateItem>(); var transitions=new List<TransitionItem>(); var machines=new List<StateMachineItem>(); var entries=new List<TransitionItem>(); var machineEdges=new List<TransitionItem>();
-  var statePaths=new Dictionary<AnimatorState,string>(); var machinePaths=new Dictionary<AnimatorStateMachine,string>(); BuildStatePathIndex(root,"",statePaths,machinePaths);
+  var statePaths=new Dictionary<AnimatorState,string>(); var machinePaths=new Dictionary<AnimatorStateMachine,string>();
+  root.states=new[]{new ChildAnimatorState()};
+  Check(BuildStatePathIndex(root,"",statePaths,machinePaths)==1,"missing state slot is counted");
   ScanStateMachine(root,"FX","",states,transitions,machines,entries,machineEdges,statePaths,machinePaths,new Dictionary<string,ClipItem>(),new HashSet<string>());
   Check(states.Any(x=>x.state_path=="A/Dup")&&states.Any(x=>x.state_path=="B/Dup"),"same-name states retain complete paths");
   Check(machines.Any(x=>x.state_machine_path=="A"&&x.default_state_path=="A/Dup")&&machines.Any(x=>x.state_machine_path=="B"&&x.default_state_path=="B/Dup"),"default states retain machine paths");
@@ -85,7 +87,7 @@ def test_production_fx_graph_scan_runtime(tmp_path: Path) -> None:
         pytest.skip(".NET 8 SDK/reference pack required")
     source = (ROOT / "Assets/VRCForge/Editor/AnimatorControllerScanTool.cs").read_text(encoding="utf-8-sig")
     selected = "\n".join(_method(source, signature) for signature in (
-        "private static void ScanStateMachine", "private static void BuildStatePathIndex",
+        "private static void ScanStateMachine", "private static int BuildStatePathIndex",
         "private static TransitionItem BuildTransitionItem", "private static string FormatInterruptionSource",
         "private static List<AnimationClip> ReadMotionClips"))
     classes = r'''class StateItem { public string name,state_path,motion_name,motion_type; public float speed; public bool write_default_values; public List<string> clip_paths; }
@@ -104,7 +106,7 @@ class ClipItem { public string name,asset_path; public float length,frame_rate; 
     (tmp_path / "Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}), encoding="utf-8")
     result = subprocess.run([str(dotnet), str(dll)], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS ") == 7, result.stdout
+    assert result.stdout.count("PASS ") == 8, result.stdout
 
 
 def test_explicit_controller_scan_does_not_resolve_avatar() -> None:

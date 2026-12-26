@@ -8,6 +8,28 @@ from backend.host import composition
 from agent_tool_result_contract import normalize_agent_tool_result
 
 
+def test_readiness_reports_only_measured_thumbnail_bytes(tmp_path):
+    from pathlib import Path
+    from test_curve_fx_authoring_runtime_contract import method
+    from test_fx_authoritative_state_preview import compile_probe
+
+    source = (Path(__file__).parents[1] / "Assets/VRCForge/Editor/Avatar/VrchatBuildTestTool.cs").read_text("utf8")
+    program = """using System; using Newtonsoft.Json.Linq;
+class VRCAvatarDescriptor {}
+class Probe {
+""" + method(source, "internal sealed class Readiness") + """
+    static void Main() {
+        var kept = new Readiness { ThumbnailMode = "keep" }.ToPayload();
+        var replaced = new Readiness { ThumbnailMode = "replace", ThumbnailSizeBytes = 123 }.ToPayload();
+        if (kept["thumbnail"]["sizeBytes"].Type != JTokenType.Null ||
+            (long)replaced["thumbnail"]["sizeBytes"] != 123 || (bool)replaced["mutationStarted"])
+            throw new Exception("Incorrect thumbnail measurement");
+        Console.WriteLine("PASS thumbnail measurement");
+    }
+}"""
+    compile_probe(tmp_path, program, 1)
+
+
 def readiness_payload(
     *,
     ready: bool,

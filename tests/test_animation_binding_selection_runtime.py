@@ -39,7 +39,9 @@ public class Probe {
  if(argv.Length>1){Console.WriteLine(Gate.Check(args));return 0;}
  try {
  var clips=Enumerable.Range(0,32).Select(i=>new UnityEngine.AnimationClip{name="pair"+i,assetPath="Assets/Generated/Animation/"+i.ToString("D2")+new string('x',90)+".anim"}).ToList();
- var result=VRCForge.Editor.AnimationBindingReadSelection.Build(args,()=>clips);
+ var observed=new List<string>();
+ var result=VRCForge.Editor.AnimationBindingReadSelection.Build(args,()=>clips,b=>observed.Add(b.path));
+ if(!observed.SequenceEqual(result["bindings"].Select(row=>(string)row["path"]))) throw new Exception("Observed binding scope differs from returned page");
  Console.WriteLine(new JObject{["ok"]=true,["result"]=result,["curveReads"]=UnityEditor.AnimationUtility.CurveReads,["referenceReads"]=UnityEditor.AnimationUtility.ReferenceReads}.ToString(Newtonsoft.Json.Formatting.None));
  }catch(Exception e){var failure=VRCForge.Core.MCP.VRCForgeToolResult.FailedWithException(e.Message,e).ToStructuredContent();
  Console.WriteLine(new JObject{["ok"]=false,["error"]=e.Message,["code"]=failure["code"],["curveReads"]=UnityEditor.AnimationUtility.CurveReads}.ToString(Newtonsoft.Json.Formatting.None));}return 0;

@@ -51,6 +51,7 @@ namespace VRCForge.Editor
             public JObject defaultPose;
             public JObject playPose;
             public object[] fxClipDrivers;
+            public object[] unresolvedFxTargets;
             public bool fxClipDriversTruncated;
             public int fxClipOffset;
             public int? nextFxClipOffset;
@@ -99,7 +100,8 @@ namespace VRCForge.Editor
                 if (rendererFilter.Count > 0 && renderers.Length != rendererFilter.Count)
                     return VRCForgeToolResult.Failed("Every requested rendererPath must identify a SkinnedMeshRenderer with a shared mesh under the avatarPath.");
                 var unreadable = new List<object>();
-                var clipDrivers = ScanClips(root, renderers, shapeFilter, clipPaths, fxClipOffset, unreadable, out var clipsTruncated);
+                var unresolved = new HashSet<(string rendererPath, string blendshapeName)>();
+                var clipDrivers = ScanClips(root, renderers, rendererFilter, shapeFilter, clipPaths, fxClipOffset, unreadable, unresolved, out var clipsTruncated);
                 var isPlaying = EditorApplication.isPlaying;
                 var poseRows = ReadPoseWeights(renderers, shapeFilter);
                 var poseIdentity = new JObject
@@ -129,6 +131,9 @@ namespace VRCForge.Editor
                         ["animationBindings"] = ObservePlayBindings(root, renderers, poseRows, unreadable),
                     } : new JObject { ["observed"] = false },
                     fxClipDrivers = clipDrivers,
+                    unresolvedFxTargets = unresolved.OrderBy(item => item.rendererPath, StringComparer.Ordinal)
+                        .ThenBy(item => item.blendshapeName, StringComparer.Ordinal)
+                        .Select(item => new { item.rendererPath, item.blendshapeName }).ToArray(),
                     fxClipDriversTruncated = clipsTruncated,
                     fxClipOffset = fxClipOffset,
                     nextFxClipOffset = clipsTruncated ? (int?)(fxClipOffset + clipDrivers.Length) : null,
@@ -243,9 +248,10 @@ namespace VRCForge.Editor
         }
 
         private static object[] ScanClips(Transform root, IEnumerable<SelectedRenderer> selectedRenderers,
-            HashSet<string> shapeFilter, HashSet<string> clipPaths, int offset, List<object> unreadable, out bool truncated)
+            HashSet<string> rendererFilter, HashSet<string> shapeFilter, HashSet<string> clipPaths, int offset,
+            List<object> unreadable, HashSet<(string rendererPath, string blendshapeName)> unresolved, out bool truncated)
         {
-            var rendererPaths = new HashSet<string>(selectedRenderers.Select(item => item.Path), StringComparer.Ordinal);
+            var renderers = selectedRenderers.ToLookup(item => item.Path, StringComparer.Ordinal);
             var controllers = new List<ControllerSource>();
             var hasAvatarDescriptor = false;
             foreach (var descriptor in ComponentsByName(root, "VRCAvatarDescriptor"))
@@ -331,7 +337,12 @@ namespace VRCForge.Editor
                         if (binding.type != typeof(SkinnedMeshRenderer) || !binding.propertyName.StartsWith("blendShape.", StringComparison.OrdinalIgnoreCase)) continue;
                         var rendererPath = JoinPath(root, CombineRelativePath(source.BindingBasePath, binding.path));
                         var name = binding.propertyName.Substring("blendShape.".Length);
-                        if (!rendererPaths.Contains(rendererPath) || !Matches(shapeFilter, name)) continue;
+                        if (!Matches(rendererFilter, rendererPath) || !Matches(shapeFilter, name)) continue;
+                        if (!renderers[rendererPath].Any(item => item.Renderer.sharedMesh.GetBlendShapeIndex(name) >= 0))
+                        {
+                            unresolved.Add((rendererPath, name));
+                            continue;
+                        }
                         var curve = AnimationUtility.GetEditorCurve(effectiveClip, binding);
                         if (curve == null)
                         {

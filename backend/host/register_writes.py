@@ -628,7 +628,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_apply_blendshapes",
-        "When to use: apply one or more previewed Blendshape weights in one approved adjustments array. Each renderer_path and blendshape_name pair is read back after the batch. Inspect verifiedChanges, skippedAdjustments and, on Core failure, adjustmentResults (actualWeight before recovery, currentWeight after recovery). Use vrcforge_preview_blendshape_apply to read the current and proposed weight first. When NOT to use: do not change animation curves, guess the mesh, or treat a preview as a write. Negative example: a request to inspect weights does not authorize applying them.",
+        "When to use: apply one or more previewed Blendshape weights in one approved adjustments array. This operation accepts target_weight from 0 to 100, independently of authored frameWeights. Each renderer_path and blendshape_name pair is read back after the batch. Inspect verifiedChanges, skippedAdjustments and, on Core failure, adjustmentResults (actualWeight before recovery, currentWeight after recovery). Use vrcforge_preview_blendshape_apply to read the current and proposed weight first. When NOT to use: do not change animation curves, guess the mesh, or treat a preview as a write. Negative example: a request to inspect weights does not authorize applying them.",
         "medium",
         avatar_tuning_approved_writes.execute_manual_apply,
         unity_undo_tool="vrc_apply_blendshapes",
@@ -638,7 +638,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_run_face_tuning",
-        "Run and apply a generated face tuning plan through VRCForge.",
+        "When to use: apply an approved face tuning plan with 0 to 100 targets and check weight readback. When NOT to use: do not infer mesh limits from the plan. Negative example: authored frameWeights may exceed this tool range.",
         "high",
         avatar_tuning_approved_writes.execute_face_tuning,
         unity_undo_tool="vrc_apply_blendshapes",
@@ -795,7 +795,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_ensure_expression_parameter",
-        "Create or update an avatar expression parameter through VRCForge.",
+        "When to use: create or update an approved expression parameter after checking type, default, sync and menu or FX references. When NOT to use: do not infer runtime effects. Negative example: a declared parameter alone does not activate a toggle.",
         "medium",
         lambda params: unity_animation.ensure_expression_parameter_sync(params, preview=False),
         request_preparer=lambda values, caller_preview: unity_animation.prepare_ensure_primitive_request(
@@ -805,7 +805,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_ensure_expression_menu_control",
-        "Create or update an avatar expression menu control through VRCForge.",
+        "When to use: create or update an approved menu control and verify its binding and destination page. When NOT to use: do not infer live switching. Negative example: a saved control does not verify animation playback.",
         "medium",
         lambda params: unity_animation.ensure_expression_menu_control_sync(params, preview=False),
         request_preparer=lambda values, caller_preview: unity_animation.prepare_ensure_primitive_request(
