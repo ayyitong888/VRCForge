@@ -12,6 +12,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Callable
 from backend.context.native import retained_tool_definitions
+from backend.context.selection import native_call_name
 from backend.agent.completion_feedback import public_issues
 from backend.agent.responses import classify_queued_call
 from agent_native_handoff_blocks import handoff_block_messages
@@ -534,7 +535,9 @@ class NativeRuntimeTurn:
                                  current_context: list[dict[str, Any]] | None = None,
                                  tail_from: int | None = None,
                                  handoff_blocks: dict[str, Any] | None = None,
-                                 compaction_pressure_limit: int | None = None) -> None:
+                                 compaction_pressure_limit: int | None = None,
+                                 expected_selections: dict | None = None,
+                                 retained_selections: dict | None = None) -> None:
         # Check Stop and compare-and-replace under the same existing state lock.
         with self._state.shared_state_lock:
             if self.cancelled():
@@ -542,6 +545,7 @@ class NativeRuntimeTurn:
             compacted = self._state.replace_native_compacted_history(
                 self._session_id, binding=self._binding,
                 expected_snapshot=expected_snapshot, summary=summary, recovery=recovery, current_context=current_context,
+                expected_selections=expected_selections, retained_selections=retained_selections,
                 tail_from=tail_from, handoff_blocks=handoff_blocks, compaction_pressure_limit=compaction_pressure_limit,
             )
             self.input_measurement = None
@@ -593,21 +597,7 @@ class NativeRuntimeTurn:
     @property
     def queued_tool_names(self) -> set[str]:
         """Names needing fresh lookup for the remaining calls, within their admitted scope."""
-        names = set()
-        for call in self._queued_calls:
-            function = call["function"]
-            name = function.get("name")
-            if name in ("call_tool", "vrcforge_runtime_action"):
-                try:
-                    envelope = json.loads(function.get("arguments", ""))
-                except (TypeError, ValueError, RecursionError):
-                    continue
-                if not isinstance(envelope, dict):
-                    continue
-                if name == "call_tool" or envelope.get("action") == "correct":
-                    name = envelope.get("tool")
-            if isinstance(name, str):
-                names.add(name)
+        names = {native_call_name(call["function"]) for call in self._queued_calls}
         return names.intersection(self.admitted_tool_names or ())
 
     @property

@@ -9,6 +9,8 @@ from backend.common import values
 from backend.common.values import ensure_dict
 from backend.compaction import handoff as compaction_handoff
 from backend.context import budget as context_budget
+from backend.compaction.tool_retention import fit_tools, project_inventory
+from backend.context.selection import project_definition_history
 from backend.context import instructions as context_instructions
 from backend.context import native as native_context
 from backend.context.tool_images import guard_tool_request
@@ -28,6 +30,7 @@ from backend.sessions.history_format import recovery_identity
 from agent_runtime_session_state import (
     NATIVE_RUNTIME_CONTEXT_PREFIX,
     NATIVE_RUNTIME_STATE_PREFIX,
+    NativeSelectionChanged,
     model_handoff_payload,
     native_compaction_continuation,
     native_runtime_observation,
@@ -87,6 +90,8 @@ class NativeReplacement:
     handoff_blocks: dict
     pressure_limit: int | None
     project_root: str
+    expected_selections: dict
+    retained_selections: dict
 
 
 @dataclass(frozen=True)
@@ -189,7 +194,10 @@ class NativeBudget:
                 raise ValueError("native compaction cancelled")
             handoff_snapshot = native_turn.handoff_snapshot(snapshot)
             runtime_state_text = runtime_messages[0]["content"]
-            project_root = ensure_dict(json.loads(runtime_state_text[len(NATIVE_RUNTIME_STATE_PREFIX):])).get("projectPath", "")
+            runtime_state = json.loads(runtime_state_text[len(NATIVE_RUNTIME_STATE_PREFIX):])
+            project_root = runtime_state.get("projectPath", "")
+            loaded = set(runtime_state.get("loadedToolBlocks", ())) - {"core"}
+            selected = {tool.name: tool.block for tool in selected_tools or () if tool.block in loaded}
             origin = ensure_dict(request.get("_diagnosticOrigin"))
             next_epoch = snapshot.get("compactionEpoch", 0) + 1
             child_read_only = origin.get("childReadOnly") is True
@@ -206,6 +214,10 @@ class NativeBudget:
                     payload = json.loads(current["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
                     if "runtimeContextTurn" in payload:
                         payload = context_instructions._merged_slot_context(request["messages"], "runtimeContextTurn")
+                        if child_read_only and selected and payload.get("activatedToolDefinitions"):
+                            # Child reads use the activated slot, not the ordinary loader.
+                            payload["activatedToolDefinitions"] = [
+                                d for d in payload["activatedToolDefinitions"] if d["name"] not in selected]
                     if "activeTodo" in payload:
                         payload["activeTodo"] = mark_pointer_stale_on_compaction(live_todo, payload["activeTodo"], next_epoch)
                     if live_todo is None and "activeTodo" in payload:
@@ -399,17 +411,12 @@ class NativeBudget:
                 copy_native_request(request, {"messages": [dict(runtime_messages[0]), *runtime_messages[1:]]}), native_turn, recovery)["messages"]
             state_message = candidate_runtime_messages[0]
             state = json.loads(state_message["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
-            unloaded = set(state.get("loadedToolBlocks", ())) - {"core"}
-            dropped = {tool.name for tool in selected_tools or () if tool.block in unloaded}
-            candidate_base = request
-            if unloaded:
-                state["loadedToolBlocks"] = ["core"]
-                state["availableToolNames"] = [name for name in state.get("availableToolNames", ()) if name not in dropped]
-                state_message["content"] = NATIVE_RUNTIME_STATE_PREFIX + json.dumps(state, ensure_ascii=False, separators=(",", ":"))
-            if dropped and "_requestMetadata" in request:
-                registry = request["_requestMetadata"]["toolMetadata"]
-                candidate_base = copy_native_request(request, {"_requestMetadata": {
-                    **request["_requestMetadata"], "toolMetadata": {k: v for k, v in registry.items() if k not in dropped}}})
+            dropped = set(selected)
+            candidate_base = project_inventory(request, state_message, state, dropped, {})
+            if loaded:
+                # A retained last transaction may itself be a load receipt.
+                # Keep its evidence but reissue only current, budgeted definitions.
+                project_definition_history(blocks["messages"], NATIVE_RUNTIME_CONTEXT_PREFIX, [], [], state["availableToolNames"])
             package_archive = native_handoff_package_selector_archive(handoff_snapshot)
             narrative = result.get("handoffNarrative") is True
             if not narrative:
@@ -473,12 +480,23 @@ class NativeBudget:
             graph_valid = parse_handoff_graph(summary) is not None
             full_summary = summary
             summary, blocks, after_tokens = fit_handoff_post_context(summary, blocks, fit_limit, measured_tokens)
+            limit = min(fit_limit, (guard.get("workBudgetTokens") or trigger) - 1)
+            required_reduction = 0 if graph_valid or narrative or forced else max(1024, (sizing_budget + 9) // 10)
+            if required_reduction:
+                limit = min(limit, guard["beforeTokens"] - required_reduction)
+            eligible = {} if child_read_only else {n: selected[n] for n in state["availableToolNames"] if n in selected}
+            retained, observation = fit_tools(request, snapshot, eligible, limit - after_tokens)
+            if observation:
+                current_context.append(observation)
+                dropped.difference_update(name for names in retained.values() for name in names)
+                candidate_base = project_inventory(request, state_message, state, dropped, retained)
+                after_tokens = measured_tokens(summary, blocks)
             reduction = guard["beforeTokens"] - after_tokens
             # Unstructured adapters still use the normal reduction gate. A
             # verified graph is durable even when fixed context exhausts the window.
             if rejected_input_tokens is not None and after_tokens >= rejected_input_tokens:
                 raise ValueError("no_reduction")
-            if not (graph_valid or narrative) and not forced and reduction < max(1024, (sizing_budget + 9) // 10):
+            if required_reduction and reduction < required_reduction:
                 raise ValueError("insufficient_reduction")
             blocked = guard["hardLimitTokens"] is not None and after_tokens >= guard["hardLimitTokens"]
             if not (graph_valid or narrative) and blocked:
@@ -488,6 +506,7 @@ class NativeBudget:
                 snapshot=snapshot, summary=MODEL_HANDOFF_PREFIX + summary, recovery=recovery,
                 current_context=current_context, handoff_blocks=blocks,
                 pressure_limit=sizing_budget if pressure else None, project_root=project_root,
+                expected_selections=origin.get("internalToolSelections", {}), retained_selections=retained,
             )
             runtime_messages = candidate_runtime_messages
             request = candidate_base
@@ -515,6 +534,7 @@ class NativeBudget:
                 compaction_budget._reset_compacted_context_usage(context_usage, str(summary_digest or summary))
         except Exception as exc:  # noqa: BLE001 - keep the existing transcript on provider/CAS failure.
             metadata["failureClass"] = "cancelled" if native_turn.cancelled() else (
+                "selection_changed" if isinstance(exc, NativeSelectionChanged) else
                 metadata.get("failureClass") or compaction_budget.classify_runtime_compaction_failure(exc))
         if metadata.get("attempts") is None:
             metadata["attempts"] = 1

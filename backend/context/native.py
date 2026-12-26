@@ -515,6 +515,7 @@ def build_native_plan_request(
     projected_messages.append(state_message)
     origin = {
         "childReadOnly": child_read_only,
+        "internalToolSelections": observe.get("internalToolSelections") or {},
         # Handoff and its budget use the authoritative rows, separate from the provider slot.
         "handoffTodoItems": observe.get("activeTodo"),
         "currentRuntimeContextDigests": [generated_message_digest(native_runtime_observation(value))
@@ -567,8 +568,6 @@ def build_native_plan_request(
 
 
 def retained_tool_definitions(messages) -> dict[str, dict[str, Any]]:
-    from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
-
     definitions: dict[str, dict[str, Any]] = {}
     for message in messages:
         if not isinstance(message, Mapping):

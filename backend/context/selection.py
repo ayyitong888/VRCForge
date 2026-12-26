@@ -14,6 +14,21 @@ from responses_native_protocol import public_assistant_messages
 from tool_effect import ToolEffect
 
 
+def native_call_name(function):
+    """Resolve the actual dispatch target, including corrections, without guessing aliases."""
+    name = function.get("name")
+    if name in ("call_tool", "vrcforge_runtime_action"):
+        try:
+            envelope = json.loads(function.get("arguments", ""))
+        except (TypeError, ValueError, RecursionError):
+            return None
+        if not isinstance(envelope, dict):
+            return None
+        if name == "call_tool" or envelope.get("action") == "correct":
+            name = envelope.get("tool")
+    return name if isinstance(name, str) else None
+
+
 def child_read_tool(observe, tool):
     return observe.get("childReadOnly") is True and tool.effective_effect is ToolEffect.READ
 

@@ -432,6 +432,8 @@ class RuntimePlannerService:
                         if on_context_usage_changed is not None:
                             on_context_usage_changed()
                     last_compaction = native_turn.compaction or {}
+                    if last_compaction.get("failureClass") == "selection_changed":
+                        return planner_failures.blocked_compaction_plan(last_compaction, phase=phase, planner_label=planner_label)
                     if input_overflow and not native_turn.cancelled() and (
                         not last_compaction.get("applied") or
                         native_guard["requestTokens"] + native_guard["visualBlockTokens"] >= input_overflow.input_tokens

@@ -528,6 +528,10 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
     return project_native_runtime_state_history(projected, user_feedback=user_feedback)
 
 
+class NativeSelectionChanged(ValueError):
+    """The request was built before a concurrent tool selection update."""
+
+
 @dataclass(frozen=True)
 class AgentRuntimeSessionStatePorts:
     """Capabilities required by the in-memory runtime-session state owner.
@@ -711,15 +715,17 @@ class AgentRuntimeSessionState:
                 return candidate
             return None
 
-    def _save_native(self, session_id: str, candidate: dict[str, Any], *, reset_tools: bool = False) -> dict[str, Any]:
+    def _save_native(self, session_id: str, candidate: dict[str, Any], *, selections: dict | None = None) -> dict[str, Any]:
         store = self._ports.native_history_store
         if store:
-            selections = {} if reset_tools else serialize_tool_selections(self._sessions.get(session_id) or {})
+            saved = selections if selections is not None else serialize_tool_selections(self._sessions.get(session_id) or {})
             if "compactionRecovery" in candidate:
                 candidate = store.archive_recoveries(session_id, candidate)
-            store.save(session_id, candidate, selections)
-        if reset_tools and session_id in self._sessions:
-            self._sessions[session_id].update(internalToolSelections={}, internalToolBlocks=["core"])
+            store.save(session_id, candidate, saved)
+        if selections is not None and session_id in self._sessions:
+            replacement = {}
+            apply_tool_block_selection_update(replacement, loads=selections)
+            self._sessions[session_id].update(replacement)
         self._native_conversations[session_id] = candidate
         self._native_loaded.add(session_id)
         self._dirty_native_selections.discard(session_id)
@@ -1931,6 +1937,8 @@ class AgentRuntimeSessionState:
         binding: str,
         expected_snapshot: dict[str, Any],
         summary: str,
+        expected_selections: dict | None = None,
+        retained_selections: dict | None = None,
         recovery: dict[str, Any] | None = None,
         current_context: list[dict[str, Any]] | None = None,
         tail_from: int | None = None,
@@ -1943,6 +1951,8 @@ class AgentRuntimeSessionState:
         expected = self._validate_native_snapshot(expected_snapshot, binding=binding)
         with self._session_lock(session_id):
             current = self._native_conversations.get(session_id)
+            if expected_selections is not None and serialize_tool_selections(self._sessions.get(session_id) or {}) != expected_selections:
+                raise NativeSelectionChanged("native tool selection changed")
             if current is None or current["binding"] != binding or current != expected:
                 raise ValueError("native snapshot compare-and-replace mismatch")
             if handoff_blocks is None:
@@ -2010,7 +2020,7 @@ class AgentRuntimeSessionState:
             if recovery is not None or existing_recoveries:
                 normalized["compactionRecovery"] = merge_native_recoveries(
                     existing_recoveries, [recovery] if recovery is not None else [])
-            return copy.deepcopy(self._save_native(session_id, normalized, reset_tools=True))
+            return copy.deepcopy(self._save_native(session_id, normalized, selections=retained_selections or {}))
 
     def append_native_user(self, session_id: str, *, binding: str, message: str, human: bool = True,
                            hidden: bool = False, input_source: RuntimeInputSource | None = None,

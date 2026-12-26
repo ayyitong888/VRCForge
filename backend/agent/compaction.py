@@ -122,6 +122,7 @@ def _complete(proposal, compactor, native_turn=None):
                     replacement.snapshot, replacement.summary, recovery=replacement.recovery,
                     current_context=replacement.current_context, handoff_blocks=replacement.handoff_blocks,
                     compaction_pressure_limit=replacement.pressure_limit,
+                    expected_selections=replacement.expected_selections, retained_selections=replacement.retained_selections,
                 )
                 if result.get("memoryCandidates") and callable(admit := getattr(compactor, "admit_project_memory", None)):
                     admit(replacement.project_root, result)
