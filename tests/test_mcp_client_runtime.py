@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
 
@@ -18,10 +19,95 @@ from tests.fixtures.mcp_client_server import loopback, media_blocks, stdio_confi
 from tests.test_dashboard_server import _TestRuntimePlannerDesktop
 from tests.test_mcp_client_management import ready
 from tests.test_native_permission_modes import _set_mode
-from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish, run
+from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish, run, runtime_state
 
 
 ECHO = "mcp__music__echo"
+
+
+@asynccontextmanager
+async def refreshing_catalog(tmp_path, gateway, *, fail=False):
+    listing, release = asyncio.Event(), asyncio.Event()
+
+    async def last_page():
+        listing.set()
+        await release.wait()
+        if fail:
+            raise ValueError("Cannot list the remaining tools")
+
+    async with loopback(tmp_path, on_refresh=last_page) as (config, requests):
+        clients = gateway.mcp_clients
+        try:
+            await enable(gateway, config)
+            await clients.change({"action": "trust", "name": "music", "readOnlyTools": ["echo"]})
+            gateway.runtime_sessions.load_internal_tool_selections("native-session", {"mcp/servers": [ECHO]})
+            old = clients.lookup(ECHO)
+            await asyncio.to_thread(clients.call, old, {"text": "switch catalog"}, lambda: False)
+            await asyncio.wait_for(listing.wait(), 5)
+            yield old, requests, release
+        finally:
+            release.set()
+            await clients.close()
+
+
+def test_selected_tool_stays_advertised_while_refresh_revokes_dispatch(tmp_path):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+
+        def respond(request):
+            # Finish listing between composing the request and receiving the reply.
+            loop.call_soon_threadsafe(release.set)
+            asyncio.run_coroutine_threadsafe(ready(clients), loop).result(timeout=5)
+            return call("again", ECHO, {"text": "fresh reply"})
+
+        gateway, model = runtime(tmp_path, [respond, finish])
+        clients = gateway.mcp_clients
+        async with refreshing_catalog(tmp_path, gateway) as (old, requests, release):
+            count = len(requests)
+            assert clients.lookup(ECHO) is None
+            refused = await asyncio.to_thread(clients.call, old, {"text": "stale"}, lambda: False)
+            assert refused["status"] == "not_executed" and len(requests) == count
+            await asyncio.to_thread(run, gateway, tmp_path, projectRoot="")
+            advertised = runtime_state(model.requests[0])["availableToolNames"]
+            assert [name for name in advertised if name.startswith("mcp__")] == [ECHO]
+            assert clients.lookup(ECHO).connection != old.connection
+            assert {t.original_name for t in clients.planner_tools()} == {"echo", "wait_updated"}
+            assert len(requests) == count + 1
+            assert any(m.get("tool_call_id") == "again" and "fresh reply" in m["content"]
+                       for m in model.requests[-1]["messages"])
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("end", ["disable", "failure", "revoke"])
+def test_catalog_refresh_respects_live_permissions_and_loss_of_service(tmp_path, end):
+    async def exercise():
+        gateway, _ = runtime(tmp_path, [])
+        clients = gateway.mcp_clients
+        async with refreshing_catalog(tmp_path, gateway, fail=end == "failure") as (old, requests, release):
+            assert old.planner in clients.planner_tools()
+            if end == "disable":
+                await asyncio.wait_for(clients.change({"action": "disable", "name": "music"}), 5)
+                assert not clients.planner_tools()
+            elif end == "failure":
+                release.set()
+                assert (await ready(clients))["status"] == "error"
+                assert not clients.planner_tools()
+            else:
+                trust = {"action": "trust", "name": "music"}
+                await clients.change({**trust, "readOnlyTools": []})
+                assert next(t for t in clients.planner_tools() if t.name == ECHO).write
+                assert clients.lookup(ECHO) is None
+                with pytest.raises(ValueError, match="connected server"):
+                    await clients.change({**trust, "readOnlyTools": ["echo"]})
+                release.set()
+                assert (await ready(clients))["status"] == "connected"
+                assert clients.lookup(ECHO).planner.write
+            count = len(requests)
+            refused = await asyncio.to_thread(clients.call, old, {"text": "stale"}, lambda: False)
+            assert refused["status"] == "not_executed" and len(requests) == count
+
+    asyncio.run(exercise())
 
 
 def test_server_notification_replaces_catalog_and_disconnect_revokes_tools(tmp_path):

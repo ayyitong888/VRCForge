@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.common.atomic_io import atomic_write_json
+from backend.tools.contracts import PlannerTool
 from backend.tools.mcp_client import config, content, oauth, transport
 from backend.tools.mcp_client.tools import RemoteTool, project_tools
 
@@ -49,19 +50,25 @@ class McpClients:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._changes = asyncio.Lock()
         self._published: dict[str, RemoteTool] = {}
+        self._planner: tuple[PlannerTool, ...] = ()
 
     def _publish(self) -> None:
         # Planner threads read one complete snapshot. They never traverse active
         # clients or wait for process/network I/O while a turn lock is held.
         published = {}
+        planner = []
         for name, connection in self._connections.items():
             entry = self._servers[name]
-            connection.bindings = {key: tool.with_permissions(entry) for key, tool in connection.bindings.items()}
-            published.update(connection.bindings)
+            for key, tool in connection.bindings.items():
+                binding = connection.bindings[key] = tool.with_permissions(entry)
+                planner.append(binding.planner)
+                if connection.status == "connected":
+                    published[key] = binding
         self._published = published
+        self._planner = tuple(planner)
 
     def planner_tools(self):
-        return tuple(tool.planner for tool in self._published.values())
+        return self._planner
 
     def lookup(self, name: str) -> RemoteTool | None:
         return self._published.get(name)
@@ -85,7 +92,7 @@ class McpClients:
 
     async def _call(self, tool: RemoteTool, arguments: dict) -> dict:
         connection = self._connections.get(tool.server)
-        if not connection or self.lookup(tool.name) != tool:
+        if not connection or self.lookup(tool.name) != tool or connection.client.update_pending:
             return _not_sent("The MCP connection or tool permissions changed.")
         task = asyncio.current_task()
         connection.calls.add(task)
@@ -156,6 +163,10 @@ class McpClients:
                     connection.client = client
                     while True:
                         tools = await client.list_tools()
+                        if client.update_pending:
+                            # A newer notification invalidated this page set.
+                            await client.wait_for_update()
+                            continue
                         generation = secrets.token_hex(12)
                         reads = content.definitions(client.capabilities)
                         connection.bindings = {
@@ -168,7 +179,8 @@ class McpClients:
                         self._publish()
                         await client.wait_for_update()
                         setup.reschedule(asyncio.get_running_loop().time() + startup)
-                        connection.bindings = {}
+                        # Keep the last complete descriptions for planning only.
+                        # Neither dispatch nor new grants may use them during refresh.
                         connection.tools = {}
                         connection.status = "connecting"
                         self._publish()

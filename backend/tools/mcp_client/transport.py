@@ -51,11 +51,15 @@ class _Client:
         self.capabilities = frozenset(name for name in ("tools", "resources", "prompts")
                                       if getattr(capabilities, name) is not None)
 
+    @property
+    def update_pending(self) -> bool:
+        return self._writer.changed.is_set()
+
     async def wait_for_update(self) -> None:
         await self._writer.changed.wait()
-        self._writer.changed.clear()
         if self._writer.closed:
             raise ConnectionError("MCP transport closed.")
+        self._writer.changed.clear()
 
     async def list_tools(self) -> list[dict]:
         from mcp.types import PaginatedRequestParams

@@ -32,7 +32,7 @@ def media_blocks():
     ]
 
 
-def make_server(directory: Path) -> Server:
+def make_server(directory: Path, on_refresh=None) -> Server:
     server = Server("local-fixture")
     wait_name = "wait"
 
@@ -49,6 +49,8 @@ def make_server(directory: Path) -> Server:
             ], nextCursor="next/page")
         if cursor != "next/page":
             raise ValueError("Unexpected cursor")
+        if on_refresh and wait_name == "wait_updated":
+            await on_refresh()
         return types.ListToolsResult(tools=[
             types.Tool(name=wait_name, description="Wait until cancelled", inputSchema={"type": "object"}),
         ])
@@ -144,14 +146,14 @@ async def run_stdio(directory: Path):
 
 
 @asynccontextmanager
-async def loopback(directory: Path):
+async def loopback(directory: Path, *, on_refresh=None):
     from unittest.mock import patch
     import uvicorn
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
     from sse_starlette.sse import AppStatus
     from starlette.responses import RedirectResponse, Response
 
-    sessions = StreamableHTTPSessionManager(make_server(directory))
+    sessions = StreamableHTTPSessionManager(make_server(directory, on_refresh))
     requests = []
 
     async def app(scope, receive, send):
