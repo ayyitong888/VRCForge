@@ -107,7 +107,7 @@ def test_search_load_provider_dispatch_and_unload(blocks, tool, kind, project, t
     if transport == "native":
         request, = model.requests
         functions = {item["name"]: item for item in flat_function_tools(request["tools"])}
-        assert BLOCK in functions["load_internal_tool_block"]["parameters"]["properties"]["block"]["enum"]
+        assert BLOCK in functions["load_internal_tool_block"]["parameters"]["then"]["properties"]["block"]["enum"]
         assert "call_tool" in functions
         assert tool.name in native_runtime_state(request)["availableToolNames"]
         definitions = native.retained_tool_definitions(request["messages"])

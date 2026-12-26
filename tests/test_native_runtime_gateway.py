@@ -108,6 +108,13 @@ def run(gateway, tmp_path, *, desktop_foreground=False, **params):
     return gateway.turns.run_turn(request, desktop_foreground=desktop_foreground)
 
 
+@pytest.mark.parametrize("bound", [False, True])
+def test_turn_without_explicit_scope_passes_resolved_root_to_planner(tmp_path, bound):
+    gateway, model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": "Done."}])
+    run(gateway, tmp_path, projectRoot=str(tmp_path) if bound else "")
+    assert runtime_state(model.requests[0])["projectContextActive"] is bound
+
+
 def run_planning_continuation(gateway, tmp_path):
     """Exercise a saved planning layer without changing ordinary turn defaults."""
     params = {"message": "Read this file", "sessionId": "native-session",

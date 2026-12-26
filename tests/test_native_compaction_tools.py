@@ -105,15 +105,15 @@ def test_compact_never_promotes_hidden_writes(tmp_path, child):
     assert "change" not in {t.name for t in project(state, planner, turn)[1]}
 
 
-@pytest.mark.parametrize("failure", ["summary", "cancel", "unload", "history", "save"])
+@pytest.mark.parametrize("failure", ["summary", "cancel", "history", "both", "save"])
 def test_compact_preserves_live_selection_on_failure(tmp_path, failure, monkeypatch):
     state, planner, _, turn, compactor = prepare(tmp_path)
     original = state.internal_tool_selections("s")
     def race():
-        if failure == "unload":
+        if failure == "both":
             state.unload_internal_tool_block("s", "second")
             original.pop("second")
-        elif failure == "history":
+        if failure in {"history", "both"}:
             state.append_native_user("s", binding="b", message="new instruction")
         elif failure == "cancel":
             monkeypatch.setattr(turn, "cancelled", lambda: True)
@@ -126,6 +126,9 @@ def test_compact_preserves_live_selection_on_failure(tmp_path, failure, monkeypa
         compactor.summary = ""
     compact(state, planner, turn)
     assert not turn.compaction["applied"]
+    if failure in {"history", "both"}:
+        assert turn.messages()[-1]["content"] == "new instruction"
+        assert turn.compaction["failureClass"] == "snapshot_changed"
     assert state.internal_tool_selections("s") == original
     assert NativeHistoryStore(tmp_path).load("s", "b")["selections"] == original
 
@@ -140,28 +143,156 @@ def test_oversized_definition_does_not_displace_other_tools_or_the_summary(tmp_p
     assert "change" not in {t.name for t in tools}
 
 
-@pytest.mark.parametrize("race", [False, True])
+@pytest.mark.parametrize("race", ["none", "load", "unload", "swap", "late", "revoke", "oversized"])
 def test_planner_first_response_can_call_without_reload_or_stale_selection(tmp_path, monkeypatch, race):
-    state, planner, model, turn, compactor = prepare(tmp_path)
-    if race:
-        compactor.hook = lambda: state.unload_internal_tool_block("s", "first")
+    class LiveCatalog(Catalog):
+        revoked = False
+
+        def read(self, layer, **kwargs):
+            view = super().read("planning" if self.revoked else layer, **kwargs)
+            fresh = PlannerTool("fresh", "Read " * (60000 if race == "oversized" else 1),
+                                "read", "fresh", block="third", write=False, input_schema={"type": "object"})
+            return PlannerCatalogSnapshot(visible_tools=(*view.visible_tools, fresh))
+
+    catalog = LiveCatalog()
+    state, planner, model, turn, compactor = prepare(tmp_path, catalog)
+    added = race in {"load", "swap", "oversized"}
+    removed = race in {"unload", "swap", "late"}
+
+    def change_selection():
+        if added:
+            state.load_internal_tool_selections("s", {"third": ["fresh"]})
+        if removed:
+            state.unload_internal_tool_block("s", "first")
+        if race == "revoke":
+            catalog.revoked = True
+
+    if race == "late":
+        commit = turn.replace_compacted_history
+
+        def interleave(*args, **kwargs):
+            if "first" in state.internal_tool_selections("s"):
+                change_selection()
+            else:
+                monkeypatch.setattr(turn, "replace_compacted_history", commit)
+                state.load_internal_tool_selections("s", {"third": ["fresh"]})
+            commit(*args, **kwargs)
+
+        monkeypatch.setattr(turn, "replace_compacted_history", interleave)
+    else:
+        compactor.hook = change_selection
+    target = "fresh" if race in {"load", "swap", "late"} else "measure" if removed else "inspect"
 
     def respond(request):
         model.requests.append(request)
         return PlannerModelResult("", finish_reason="tool_calls", assistant_message={
             "role": "assistant", "content": None, "tool_calls": [{
                 "id": "after", "type": "function", "function": {"name": "call_tool",
-                "arguments": json.dumps({"tool": "inspect", "arguments": {"path": "asset"}})}}]})
+                "arguments": json.dumps({"tool": target, "arguments": {"path": "asset"}})}}]})
 
     monkeypatch.setattr(model, "plan_native", respond)
     with planner.turn_scope.bind({}):
+        planner.begin_catalog_dispatch("execution", True, queued=False)
         result = planner.plan_agent_turn("Continue checking", {
             "_internalToolBlocks": sorted(state.internal_tool_blocks("s")),
             "_internalToolSelections": state.internal_tool_selections("s"),
         }, {}, native_turn=turn, exposure_layer="execution")
-    if race:
-        assert not model.requests and result["contextCompaction"]["failureClass"] == "selection_changed"
-    else:
-        assert turn.compaction["applied"] and len(model.requests) == 1
-        assert "inspect" in retained_tool_definitions(model.requests[0]["messages"])
-        assert result["skillTool"] == "inspect" and result["skillParams"] == {"path": "asset"}
+    assert turn.compaction["applied"] and len(compactor.calls) == len(model.requests) == 1
+    assert turn.compaction["afterTokens"] < turn.compaction["triggerTokens"]
+    expected = {"measure", "change", "inspect"}
+    if removed:
+        expected.remove("inspect")
+    if catalog.revoked:
+        expected.remove("change")
+    if race in {"load", "swap", "late"}:
+        expected.add("fresh")
+    request = model.requests[0]
+    assert set(retained_tool_definitions(request["messages"])) == expected
+    runtime = json.loads(request["messages"][-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
+    names = {"measure", "change", "inspect", "fresh", "unused"}
+    assert set(runtime["availableToolNames"]) & names == expected
+    assert set(request["_requestMetadata"]["toolMetadata"]) & names == expected
+    assert result["skillTool"] == target and result["skillParams"] == {"path": "asset"}
+    saved = NativeHistoryStore(tmp_path).load("s", "b")["selections"]
+    assert saved == state.internal_tool_selections("s")
+    assert {name for group in saved.values() for name in group} == expected | ({"fresh"} if added else set())
+
+
+def test_manual_compaction_uses_new_selection_and_current_planning_catalog(tmp_path):
+    from types import SimpleNamespace
+
+    state, planner, _, _, compactor = prepare(tmp_path)
+    state.unload_internal_tool_block("s", "first")
+    compactor.hook = lambda: state.load_internal_tool_selections("s", {"first": ["unused"]})
+    with planner.turn_scope.bind({}):
+        result = planner.native_compaction.compact_session(
+            "s", "", binding="b", state=state, projection=planner.projection,
+            progress=SimpleNamespace(model_context=lambda *_: {"activeTodo": []}),
+            global_instructions=None, trigger="manual", phase="pre_turn", record_provider_usage=None,
+        )
+    assert result["ok"] and len(compactor.calls) == 1
+    assert state.internal_tool_selections("s") == {"first": ["unused"], "second": ["measure"]}
+    saved = NativeHistoryStore(tmp_path).load("s", "b")
+    assert set(retained_tool_definitions(saved["native"]["messages"])) == {"unused", "measure"}
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_selection_churn_respects_stop_and_compaction_deadline(tmp_path, monkeypatch, stop):
+    from backend.compaction.summary import RuntimePlannerCompactor
+
+    state, planner, model, turn, compactor = prepare(tmp_path)
+    commit = turn.replace_compacted_history
+    if not stop:
+        monkeypatch.setattr(RuntimePlannerCompactor, "_TOTAL_TIMEOUT_SECONDS", 0)
+
+    def interleave(*args, **kwargs):
+        state.unload_internal_tool_block("s", "first")
+        if stop:
+            monkeypatch.setattr(turn, "cancelled", lambda: True)
+        commit(*args, **kwargs)
+
+    monkeypatch.setattr(turn, "replace_compacted_history", interleave)
+    with planner.turn_scope.bind({}):
+        planner.plan_agent_turn("Continue checking", {
+            "_internalToolBlocks": sorted(state.internal_tool_blocks("s")),
+            "_internalToolSelections": state.internal_tool_selections("s"),
+        }, {}, native_turn=turn, exposure_layer="execution")
+    assert not turn.compaction["applied"] and not model.requests and len(compactor.calls) == 1
+    assert turn.compaction["failureClass"] == ("cancelled" if stop else "selection_changed")
+    assert state.internal_tool_selections("s") == {"second": ["change", "measure"]}
+
+
+@pytest.mark.parametrize("failure", ["timeout", "empty"])
+def test_failed_summary_reprojects_live_tools_before_sending_original_history(tmp_path, monkeypatch, failure):
+    monkeypatch.setenv("VRCFORGE_RUNTIME_WORK_BUDGET_TOKENS", "25000")
+    catalog, compactor = Catalog(), Compactor()
+    state, planner, model, turn = fixture(compactor, catalog=catalog, store=NativeHistoryStore(tmp_path),
+                                          limit=90000, old_context_repeats=20000)
+    state.load_internal_tool_selections("s", {"first": ["inspect"], "second": ["change", "measure"]})
+    for index, name in enumerate(("inspect", "change", "measure")):
+        state.append_native_assistant("s", binding="b", message={
+            "role": "assistant", "content": None, "tool_calls": [{
+                "id": str(index), "type": "function", "function": {"name": name, "arguments": "{}"}}]})
+        state.settle_native_call("s", binding="b", call_id=str(index), content='{"status":"ok"}')
+
+    def revoke():
+        state.unload_internal_tool_block("s", "first")
+        monkeypatch.setattr(catalog, "read", lambda layer, **kw: Catalog().read("planning", **kw))
+        if failure == "timeout":
+            raise TimeoutError("summary timed out")
+        compactor.summary = ""
+
+    compactor.hook = revoke
+    with planner.turn_scope.bind({}):
+        planner.begin_catalog_dispatch("execution", True, queued=False)
+        planner.plan_agent_turn("Continue checking", {
+            "_internalToolBlocks": sorted(state.internal_tool_blocks("s")),
+            "_internalToolSelections": state.internal_tool_selections("s"),
+        }, {}, native_turn=turn, exposure_layer="execution")
+    assert not turn.compaction["applied"] and len(compactor.calls) == len(model.requests) == 1
+    request = model.requests[0]
+    assert set(retained_tool_definitions(request["messages"])) == {"measure"}
+    assert not {"inspect", "change"} & set(request["_requestMetadata"]["toolMetadata"])
+    runtime = json.loads(request["messages"][-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
+    assert set(runtime["availableToolNames"]) == {"measure", "base"}
+    assert any(str(m.get("content")).startswith("old context ") for m in request["messages"])

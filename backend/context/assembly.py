@@ -215,26 +215,22 @@ def complete_model_information(
                 safe = observations.sanitize_planner_observation_text(value, None)
                 if safe == value:
                     receipt[key] = value
-        for key in ("loadedBlocks", "selectedBlocks"):
-            if not isinstance(blocks := result.get(key), list):
+        groups = ["loadedBlocks", "selectedBlocks"]
+        if not native_contract:
+            groups.extend(("selectedTools", "alreadyAvailableTools", "unavailableTools"))
+        for key in groups:
+            if not isinstance(items := result.get(key), list):
                 continue
-            names = [name for name in blocks if isinstance(name, str)
+            names = [name for name in items if isinstance(name, str)
                      and observations.sanitize_planner_observation_text(name, None) == name]
             receipt[key] = names
-            if len(names) != len(blocks):
-                receipt["omittedBlocks"] = len(blocks) - len(names)
-        if "selectedTools" in result:
-            selected = result["selectedTools"]
-            if selected is None:
-                receipt["selectedTools"] = None
-            elif isinstance(selected, list) and native_contract:
-                receipt["toolCount"] = len(selected)
-            elif isinstance(selected, list):
-                names = [name for name in selected if isinstance(name, str)
-                         and observations.sanitize_planner_observation_text(name, None) == name]
-                receipt["selectedTools"] = names
-                if len(names) != len(selected):
-                    receipt["omittedTools"] = len(selected) - len(names)
+            if len(names) != len(items):
+                omitted = "omittedBlocks" if key.endswith("Blocks") else "omittedTools"
+                receipt[omitted] = receipt.get(omitted, 0) + len(items) - len(names)
+        if "selectedTools" in result and result["selectedTools"] is None:
+            receipt["selectedTools"] = None
+        elif native_contract and isinstance(result.get("selectedTools"), list):
+            receipt["toolCount"] = len(result["selectedTools"])
         if type(result.get("toolCount")) is int:
             receipt["toolCount"] = result["toolCount"]
         fields.append("toolBlockReceipt=" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":")))

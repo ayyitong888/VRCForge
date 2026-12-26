@@ -1,4 +1,4 @@
-"""Cross-block loader rejections must report the authoritative owner block."""
+"""Exact names load from their visible owners in a single selection."""
 from agent_task_loop import AgentTaskLoop
 from backend.context.native import build_native_plan_request
 from backend.context.selection import model_tool_payload
@@ -48,23 +48,24 @@ def test_exact_names_load_one_visible_leaf_without_a_search():
         loader.sessions.discard_session(params["sessionId"])
 
 
-def test_omitted_leaf_never_loads_a_partial_or_unavailable_selection():
+def test_omitted_leaf_selects_only_visible_names():
     loader = composition.INTERNAL_TOOL_BLOCKS
     session = "no-partial-selection"
     try:
-        # A mixed-owner request still fails if the role cannot see the second owner.
         token = loader.scope.allowed.set(frozenset({"vrcforge_scan_avatar_items"}))
         try:
             result = loader.load({"sessionId": session, "tools": [ITEMS, SHAPES],
                                   "exposureLayer": "planning", "projectContextActive": True})
-            assert result["ok"] is False and result["mutationStarted"] is False
+            assert result["selectedTools"] == [ITEMS] and result["unavailableTools"] == [SHAPES]
+            assert loader.sessions.internal_tool_selections(session) == {HIERARCHY: [ITEMS]}
         finally:
             loader.scope.allowed.reset(token)
-        for names in ([SHAPES, "unknown_tool"], ["unity_apply_blendshapes"]):
-            result = loader.load({"sessionId": session, "tools": names,
-                                  "exposureLayer": "planning", "projectContextActive": True})
-            assert result["ok"] is False and result["mutationStarted"] is False
-        assert loader.sessions.internal_tool_selections(session) == {}
+        params = {"sessionId": session, "exposureLayer": "planning", "projectContextActive": True}
+        result = loader.load({**params, "tools": [SHAPES, "unknown_tool"]})
+        assert result["selectedTools"] == [SHAPES] and result["unavailableTools"] == ["unknown_tool"]
+        result = loader.load({**params, "tools": ["unity_apply_blendshapes"]})
+        assert result["ok"] is False and result["mutationStarted"] is False
+        assert loader.sessions.internal_tool_selections(session) == {HIERARCHY: [ITEMS], MESH: [SHAPES]}
     finally:
         loader.sessions.discard_session(session)
 
@@ -84,7 +85,8 @@ def test_cross_leaf_load_commits_once_and_exposes_only_canonical_definitions(mon
 
     monkeypatch.setattr(type(sessions), "_save_native_selection", record)
     with _model_turn(loop):
-        result = loader.load({**params, "tools": [ITEMS, public]})
+        result = loader.load({**params, "block": "missing", "tools": [ITEMS, public, SHAPES, ITEMS, "unknown"]})
+        assert result["unavailableTools"] == ["unknown"]
         assert result["status"] == "loaded" and result["block"] == ""
         assert result["selectedBlocks"] == [HIERARCHY, MESH]
         assert result["selectedTools"] == [ITEMS, SHAPES]
@@ -121,10 +123,10 @@ def test_invalid_mixed_selection_preserves_preexisting_tools():
         for extra in ("unknown_tool", "unity_apply_blendshapes", "vrcforge_apply_blendshapes",
                       "vrcforge_scan_blendshapes"):
             result = loader.load({**params, "tools": [ITEMS, SHAPES, extra]})
-            assert not result["ok"] and result["mutationStarted"] is False
-            assert loader.sessions.internal_tool_selections(session) == {HIERARCHY: [ITEMS]}
-        assert not loader.load({**params, "block": HIERARCHY, "tools": [ITEMS, SHAPES]})["ok"]
-        assert loader.sessions.internal_tool_selections(session) == {HIERARCHY: [ITEMS]}
+            assert result["selectedTools"] == [ITEMS, SHAPES]
+            assert result.get("unavailableTools", []) == ([] if extra == "vrcforge_scan_blendshapes" else [extra])
+        assert loader.load({**params, "block": HIERARCHY, "tools": [ITEMS, SHAPES]})["ok"]
+        assert loader.sessions.internal_tool_selections(session) == {HIERARCHY: [ITEMS], MESH: [SHAPES]}
     finally:
         loader.sessions.discard_session(session)
 
@@ -141,8 +143,8 @@ def test_inactive_or_ambiguous_public_name_cannot_expand_selection(monkeypatch):
     try:
         for name in ("pending", "needs_activation", shape.runtime_name):
             result = loader.load({**params, "tools": [ITEMS, name]})
-            assert not result["ok"] and result["unavailableTools"] == [name]
-            assert loader.sessions.internal_tool_selections(params["sessionId"]) == {}
+            assert result["selectedTools"] == [ITEMS] and result["unavailableTools"] == [name]
+            assert loader.sessions.internal_tool_selections(params["sessionId"]) == {HIERARCHY: [ITEMS]}
     finally:
         loader.sessions.discard_session(params["sessionId"])
 
@@ -177,7 +179,7 @@ def _model_turn(loop, blocks=("core",)):
         sessions.discard_session(loop.session_id)
 
 
-def test_cross_block_request_reports_authoritative_owner_block_and_retry_hint():
+def test_cross_block_request_loads_from_authoritative_owner():
     requested_block = "project_environment/files"
     victim = next(
         item for item in _execution_leaves()
@@ -190,14 +192,8 @@ def test_cross_block_request_reports_authoritative_owner_block_and_retry_hint():
 
     result = _load("loader-cross-block-guidance-regression", requested_block, [victim_name])
 
-    assert result["ok"] is False
-    assert result["status"] == "failed"
-    assert result["errorCode"] == "internal_tool_selection_invalid"
-    assert result["mutationStarted"] is False
-    assert result["expectedBlock"] == owner_block
-    assert result["nextActions"] == [
-        f"Retry load_internal_tool_block with block={owner_block} and the exact requested tools."
-    ]
+    assert result["ok"] and result["block"] == owner_block
+    assert result["selectedTools"] == [victim_name]
 
 
 def test_unknown_tool_reports_empty_expected_block_and_no_next_actions():
@@ -223,7 +219,7 @@ def test_core_members_in_wrong_leaf_remain_callable_without_loading():
         loop = AgentTaskLoop("Find files", session_id="role-core", turn_id="turn")
         with _model_turn(loop):
             result = _load(loop.session_id, "project_environment/files", names)
-        assert result["ok"] is False
+        assert result["ok"] and result["status"] == "reused"
         assert result["alreadyAvailableTools"] == ["find_files"]
         assert result["unavailableTools"] == ["list_directory"]
         assert not result.get("loadCalls")
@@ -250,24 +246,18 @@ def test_core_owner_guidance_respects_current_skill_and_unknown_turn():
     assert "call_tool" not in str(outside)
 
 
-def test_mixed_avatar_load_returns_independently_executable_leaf_calls():
+def test_mixed_avatar_load_projects_available_definitions_and_unavailable_names():
     selection = [ITEMS, SHAPES, "unknown_tool"]
     for block in (HIERARCHY, MESH):
         result = _load("", block, selection)
-        assert result["ok"] is False
-        assert result["expectedBlock"] == ""
-        assert result["unavailableTools"] == ["unknown_tool"]
-        assert result["loadCalls"] == [
-            {"name": "load_internal_tool_block", "arguments": {"block": HIERARCHY, "tools": [ITEMS]}},
-            {"name": "load_internal_tool_block", "arguments": {"block": MESH, "tools": [SHAPES]}},
-        ]
-        assert "exact requested tools" not in str(result.get("nextActions"))
-        for call in result["loadCalls"]:
-            assert _load("", **call["arguments"])["selectedTools"] == call["arguments"]["tools"]
+        assert result["ok"] and result["selectedTools"] == [ITEMS, SHAPES]
+        assert result["selectedBlocks"] == [HIERARCHY, MESH]
+        assert "loadCalls" not in result
         observation = composition.RUNTIME_PLANNER.projection.observe_result({
-            "tool": "vrcforge_load_internal_tool_block", "status": "failed", "result": result,
+            "tool": "vrcforge_load_internal_tool_block", "status": "executed", "result": result,
         }, project_context_active=True)
-        assert observation["loadCalls"] == result["loadCalls"]
+        assert observation["unavailableTools"] == ["unknown_tool"]
+        assert {d["name"] for d in observation["loadedToolDefinitions"]} == {ITEMS, SHAPES}
 
 
 def test_planning_does_not_suggest_loading_unavailable_write():
@@ -275,9 +265,8 @@ def test_planning_does_not_suggest_loading_unavailable_write():
         "block": HIERARCHY, "tools": [ITEMS, SHAPES, "unity_apply_blendshapes"],
         "exposureLayer": "planning", "projectContextActive": True,
     })
-    assert result["ok"] is False
+    assert result["ok"] and result["selectedTools"] == [ITEMS, SHAPES]
     assert result["unavailableTools"] == ["unity_apply_blendshapes"]
-    assert [call["arguments"]["tools"] for call in result["loadCalls"]] == [[ITEMS], [SHAPES]]
 
 
 def test_overlapping_loads_report_only_their_own_selection(monkeypatch):

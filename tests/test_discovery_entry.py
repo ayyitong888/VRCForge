@@ -15,8 +15,11 @@ def test_loader_enum_comes_from_tree_and_root_example_omits_block():
         global_instructions="", project_instructions="",
     )
     loader = next(t["function"] for t in request["tools"] if t["function"]["name"] == "load_internal_tool_block")
-    schema = loader["parameters"]
-    assert set(schema["properties"]["block"]["enum"]) == {"core", *(r["id"] for r in canonical_tool_tree()["roots"])}
+    from chatgpt_integration.adapter import _namespace_tools
+    wire = _namespace_tools(request["tools"])[0]["tools"]
+    schema = next(t["parameters"] for t in wire if t["name"] == loader["name"])
+    assert validate_planner_tool_arguments(schema, {"block": "wrong", "tools": ["read", "read"]})["ok"]
+    assert set(schema["then"]["properties"]["block"]["enum"]) == {"core", *(r["id"] for r in canonical_tool_tree()["roots"])}
     assert 'omit block' in loader['description']
     assert '{"tools":[]}' in loader['description']
     assert validate_planner_tool_arguments(schema, {"tools": []})["ok"]

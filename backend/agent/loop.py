@@ -267,6 +267,7 @@ def run_turn_body(
         if "_projectContextActive" in params
         else bool(project_root)
     )
+    params["_projectContextActive"] = project_context_active
     user_source = ensure_dict(params.get("_humanUserMessageSource"))
     authenticated_app_input = user_source.get("source") == "app_user_message" and (
         str(user_source.get("sessionId") or "") == str(params.get("session_id") or params.get("sessionId") or "")

@@ -180,7 +180,7 @@ def model_tool_payload(name, raw, tools, *, catalog=None, receipt=None):
         if tool.runtime_name == "vrcforge_load_internal_tool_block" and any(
             issue.get("path") == "block" and issue.get("code") == "enum" for issue in validation.get("issues", [])
         ):
-            validation["legalBlocks"] = list(tool.input_schema["properties"]["block"]["enum"])
+            validation["legalBlocks"] = list(tool.input_schema["then"]["properties"]["block"]["enum"])
             validation["summary"] = "Unknown block. Use one of legalBlocks, or omit block with tools:[] to browse roots."
         return None, {**validation, "kind": kind, "tool": name, "arguments": arguments}
     return {"action": kind, f"{kind}_tool": name, f"{kind}_params": arguments,

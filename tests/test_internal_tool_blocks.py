@@ -641,7 +641,7 @@ def test_registered_loaded_block_exposes_every_advertised_tool_schema():
     assert "schema=" in status_line
 
 
-def test_cross_block_selection_reports_authoritative_owner_for_retry() -> None:
+def test_cross_block_selection_loads_authoritative_owner() -> None:
     result = composition.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": "cross-block-owner-regression",
         "block": "behavior/parameters_menus_layers",
@@ -650,12 +650,8 @@ def test_cross_block_selection_reports_authoritative_owner_for_retry() -> None:
         "projectContextActive": True,
     })
 
-    assert result["ok"] is False
-    assert result["status"] == "failed"
-    assert result["errorCode"] == "internal_tool_selection_invalid"
-    assert result["mutationStarted"] is False
-    assert result["expectedBlock"] == "avatar_structure/hierarchy_components"
-    assert "block=avatar_structure/hierarchy_components" in result["nextActions"][0]
+    assert result["ok"] and result["block"] == "avatar_structure/hierarchy_components"
+    assert result["selectedTools"] == ["unity_scan_avatar_items"]
 
 
 def test_planning_selection_of_hidden_write_requires_execution_mode() -> None:

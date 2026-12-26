@@ -1,7 +1,8 @@
 """Coordinate summary requests and conditional commits under the existing turn owner."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any, Callable, Mapping
 
@@ -10,6 +11,7 @@ from backend.compaction import legacy, native
 from backend.compaction.summary import RuntimePlannerCompactor
 from backend.context import instructions as context_instructions
 from backend.context import native as native_context
+from backend.sessions.history_format import NativeSelectionChanged
 from backend.tools import contracts as tool_contracts
 from backend.unity.job_status import write_job_status
 from agent_runtime_session_state import model_handoff_payload
@@ -111,25 +113,35 @@ def _complete(proposal, compactor, native_turn=None):
     """Run the requested summary, then commit a fitted native replacement if supplied."""
     try:
         history, metadata = next(proposal)
+        deadline = time.monotonic() + RuntimePlannerCompactor._TOTAL_TIMEOUT_SECONDS
         try:
             result = dict(compactor.compact(history, metadata))
         except Exception as exc:
             proposal.throw(exc)
         else:
-            replacement = proposal.send(result)
+            fit = proposal.send(result)
             try:
-                native_turn.replace_compacted_history(
-                    replacement.snapshot, replacement.summary, recovery=replacement.recovery,
-                    current_context=replacement.current_context, handoff_blocks=replacement.handoff_blocks,
-                    compaction_pressure_limit=replacement.pressure_limit,
-                    expected_selections=replacement.expected_selections, retained_selections=replacement.retained_selections,
-                )
+                while True:
+                    replacement = fit()
+                    try:
+                        native_turn.replace_compacted_history(
+                            replacement.snapshot, replacement.summary, recovery=replacement.recovery,
+                            current_context=replacement.current_context, handoff_blocks=replacement.handoff_blocks,
+                            compaction_pressure_limit=replacement.pressure_limit,
+                            expected_selections=replacement.expected_selections,
+                            retained_selections=replacement.retained_selections,
+                        )
+                        break
+                    except NativeSelectionChanged:
+                        # Refit locally against the latest scope within the same compaction budget.
+                        if not replacement.refreshable or native_turn.cancelled() or time.monotonic() >= deadline:
+                            raise
                 if result.get("memoryCandidates") and callable(admit := getattr(compactor, "admit_project_memory", None)):
                     admit(replacement.project_root, result)
             except Exception as exc:
                 proposal.throw(exc)
             else:
-                next(proposal)
+                proposal.send(replacement)
     except StopIteration as done:
         return done.value
     finally:
@@ -164,17 +176,24 @@ class NativeCompaction(native.NativeBudget):
             state, projection.observe_result, session_id, snapshot["turnId"], binding, "", [], None, None, None,
             project_context_active=bool(project_root), compaction_only=True,
         )
-        request, tools = native_context.build_native_plan_request(projection,
-            snapshot["messages"], observe=observe, exposure_layer="planning",
-            project_context_active=bool(project_root), project_path=project_root,
-            internal_tool_blocks=state.internal_tool_blocks(session_id),
-            global_instructions=context_instructions.read_global_instructions(global_instructions),
-            project_instructions=load_project_instructions(project_root).content,
-        )
+        # Manual and pre-turn projections must not reuse dispatch snapshots across summary I/O.
+        projection = replace(projection, catalog=replace(projection.catalog, snapshots=None))
+        global_text = context_instructions.read_global_instructions(global_instructions)
+        project_text = load_project_instructions(project_root).content
+
+        def project_request(selections):
+            return native_context.build_native_plan_request(
+                projection, snapshot["messages"], observe={**observe, "internalToolSelections": selections},
+                exposure_layer="planning", project_context_active=bool(project_root), project_path=project_root,
+                internal_tool_blocks={"core", *selections}, global_instructions=global_text,
+                project_instructions=project_text,
+            )
+
+        request, tools = project_request(observe["internalToolSelections"])
         replacement, _ = self.compact(
             request, turn, force=trigger == "manual", preserve_pending=trigger == "manual", has_todo=bool(observe["activeTodo"]),
             phase=phase, provider_receipt=record_provider_usage, expected_snapshot=snapshot,
-            selected_tools=tools,
+            selected_tools=tools, reproject=project_request,
             resume_read_projection=partial(
                 project_native_resume_reads,
                 read_catalog=partial(projection.catalog.read, "planning", project_context_active=bool(project_root)),

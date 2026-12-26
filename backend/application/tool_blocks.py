@@ -85,13 +85,12 @@ class InternalToolBlocks:
                 source=params.get("source", ""), cursor=params.get("cursor", 0),
                 available_tool_names=self._available_names(catalog) or set(),
             )
-        infer_owners = bool(requested_tools) and "block" not in params and "index" not in params
-        if (not branch and not infer_owners) or branch in (*CANONICAL_TOOL_BLOCKS, "mcp"):
-            if requested_tools or all_tools:
+        if not requested_tools and (not branch or branch in (*CANONICAL_TOOL_BLOCKS, "mcp")):
+            if all_tools:
                 return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Select a leaf before specifying tools.", "mutationStarted": False}
             return project_internal_tool_block_level(self.inventory({**params, "block": branch}))
         block = resolve_internal_tool_block_selector(selector)
-        if not block and not infer_owners:
+        if not block and not requested_tools:
             reason = f"Unknown internal tool block: {selector or 'missing'}"
             response = {
                 "ok": False,
@@ -120,42 +119,39 @@ class InternalToolBlocks:
             # Directory navigation must not silently enlarge the next model request.
             return project_internal_tool_block_level(self.inventory({**params, "block": block}))
         if any(not isinstance(name, str) or not name.strip() for name in requested_tools):
-            return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must contain unique non-empty exact names", "mutationStarted": False}
+            return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must contain non-empty exact names", "mutationStarted": False}
         exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
         by_name = {item["name"]: item["block"] for item in leaves}
         # Resolve public names only here. Leaves enforce activation and current visibility.
-        selected: dict[str, list[str]] = {}
-        canonical = []
-        invalid = []
+        canonical = {}
         for name in requested_tools:
             if name not in by_name:
                 tool = resolve_catalog_tool(routable_catalog.visible_tools, name)
                 if tool is not None and tool.name in by_name:
                     name = tool.name
-            canonical.append(name)
-            owner = by_name.get(name)
-            if not owner or (not infer_owners and owner != block):
-                invalid.append(name)
-            else:
-                selected.setdefault(owner, []).append(name)
-        if len(set(canonical)) != len(canonical):
-            return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Each tool may be selected only once, including by public and model name.", "mutationStarted": False}
-        requested_tools = canonical
-        if invalid:
-            invalid_name = invalid[0]
-            expected_block = by_name.get(invalid_name, "")
-            response = {
-                "ok": False,
-                "status": "failed",
-                "errorCode": "internal_tool_selection_invalid",
-                "error": f"Unknown or cross-block tool: {invalid_name}",
-                "mutationStarted": False,
-                # Always report the authoritative owner block so a typo (empty
-                # string) is distinguishable from a valid tool owned by
-                # another leaf.
-                "expectedBlock": expected_block,
-                "commitState": "not_started",
-            }
+            canonical[name] = None
+        available = self._available_names(routable_catalog)
+        callable_names = [name for name in canonical if available and name in available and name in by_name]
+        resident = [name for name in canonical if by_name.get(name) == "core" and name not in callable_names]
+        pending = [name for name in canonical if by_name.get(name) != "core"
+                   and (all_tools or name not in callable_names)]
+        selected, unavailable = group_tool_selection(pending, by_name)
+        details = {}
+        if callable_names:
+            details["alreadyAvailableTools"] = callable_names
+        if resident and available is None:
+            details["data"] = {"expectedBlock": "core", "requestedTools": resident}
+        else:
+            unavailable.extend(resident)
+        if unavailable:
+            details["unavailableTools"] = unavailable
+        if not selected and callable_names:
+            return {"ok": True, "status": "reused", "block": "", "selectedTools": [],
+                    "exposureLayer": exposure_layer, "definitionSource": "existing_session_history",
+                    "loadedBlocks": sorted(self.sessions.internal_tool_blocks(session_id)), **details}
+        if not selected:
+            requested_tools = list(canonical)
+            invalid_name = (unavailable or resident)[0]
             if exposure_layer != RUNTIME_PLANNER_EXECUTION_LAYER and len(requested_tools) == 1:
                 hidden_write = next(
                     (
@@ -183,42 +179,13 @@ class InternalToolBlocks:
                         "mutationStarted": False,
                         "commitState": "not_started",
                     }
-            available = self._available_names(routable_catalog)
-            callable_names = [name for name in requested_tools if available and name in available]
-            resident = [name for name in requested_tools if by_name.get(name) == "core" and name not in callable_names]
-            groups, unavailable = group_tool_selection(
-                (name for name in requested_tools if name not in callable_names and name not in resident), by_name,
-            )
-            if callable_names:
-                response["alreadyAvailableTools"] = callable_names
-                response["nextActions"] = ["Use call_tool for the names in alreadyAvailableTools."]
-            if resident and available is None:
-                response["data"] = {"expectedBlock": "core", "requestedTools": resident}
-            else:
-                unavailable.extend(resident)
-            if unavailable:
-                response["unavailableTools"] = unavailable
-            if groups:
-                response["loadCalls"] = [
-                    {"name": "load_internal_tool_block", "arguments": {"block": owner, "tools": names}}
-                    for owner, names in groups.items()
-                ]
-            if expected_block and len(groups) == 1 and not unavailable and not resident and not callable_names:
-                response["data"] = {
-                    "expectedBlock": expected_block,
-                    "tool": invalid_name,
-                    "requestedTools": list(requested_tools),
-                }
-                response["nextActions"] = [
-                    f"Retry load_internal_tool_block with block={expected_block} and the exact requested tools."
-                ]
-            elif groups:
-                response["expectedBlock"] = ""
-                response["error"] = "The selection includes unavailable tools or tools outside the specified leaf."
-                response["nextActions"] = [
-                    "Use the exact loadCalls entries or omit block to combine their available tool names."
-                ]
-            return response
+            return {
+                "ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid",
+                "error": f"No requested tool can be loaded: {invalid_name}",
+                "mutationStarted": False, "commitState": "not_started",
+                "expectedBlock": by_name.get(invalid_name, ""), **details,
+            }
+        requested_tools = [name for name in pending if by_name.get(name) in selected]
         loaded, changed = self.sessions.load_internal_tool_selections(session_id, selected)
         reused = bool(session_id) and not changed
         return {
@@ -230,6 +197,7 @@ class InternalToolBlocks:
             "loadedBlocks": sorted(loaded),
             **({"definitionSource": "existing_session_history"} if reused else {"selectionMode": "subset"}),
             "selectedTools": requested_tools,
+            **details,
         }
 
     def unload(self, params: dict[str, Any]) -> dict[str, Any]:

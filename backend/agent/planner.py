@@ -321,21 +321,30 @@ class RuntimePlannerService:
                     tool_block_ids = native_turn.freeze_tool_block_ids(tool_block_ids)
                     if project_context_active:
                         binding_tool_definition = native_turn.freeze_binding_tool_definition(binding_tool_definition)
-                native_request, native_tools = native_context.build_native_plan_request(self.projection,
-                    native_history_messages, observe=todo_gate_observe(observe, native_turn), exposure_layer=exposure_layer,
-                    project_context_active=project_context_active, project_path=project_path,
-                    internal_tool_blocks=internal_tool_blocks,
-                    global_instructions=global_instructions, project_instructions=project_instructions,
-                    current_message=message,
-                    current_message_index=active_turn_start,
-                    tool_block_ids=tool_block_ids,
-                    binding_tool_definition=binding_tool_definition,
-                    dispatch_only=queued_receipt is not None,
-                    queued_names=queued_names,
-                ) if native else ({}, [])
+
+                def project_request(selections=None, messages=native_history_messages):
+                    context = todo_gate_observe(observe, native_turn)
+                    blocks = internal_tool_blocks
+                    if selections is not None:
+                        # Summary I/O ends the previous dispatch catalog's lifetime.
+                        self.begin_catalog_dispatch(exposure_layer, project_context_active, queued=False)
+                        context = {**context, "internalToolSelections": selections}
+                        if blocks is not None or selections or observe.get("internalToolSelections"):
+                            blocks = {"core", *selections}
+                    projected, tools = native_context.build_native_plan_request(
+                        self.projection, messages, observe=context, exposure_layer=exposure_layer,
+                        project_context_active=project_context_active, project_path=project_path, internal_tool_blocks=blocks,
+                        global_instructions=global_instructions, project_instructions=project_instructions,
+                        current_message=message, current_message_index=active_turn_start, tool_block_ids=tool_block_ids,
+                        binding_tool_definition=binding_tool_definition, dispatch_only=queued_receipt is not None,
+                        queued_names=queued_names,
+                    )
+                    if queued_receipt is None and native_turn.output_truncation.max_output_tokens is not None:
+                        projected["_maxOutputTokens"] = native_turn.output_truncation.max_output_tokens
+                    return projected, tools
+
+                native_request, native_tools = project_request() if native else ({}, [])
                 mark("plan.catalog")
-                if native and queued_receipt is None and native_turn.output_truncation.max_output_tokens is not None:
-                    native_request["_maxOutputTokens"] = native_turn.output_truncation.max_output_tokens
                 if native and queued_receipt is None and ensure_dict(observe.get("turn")).get("directImageInput") is True:
                     image_bound = any(
                         isinstance(item.get("content"), list)
@@ -379,14 +388,14 @@ class RuntimePlannerService:
                     mark("plan.images")
                     project_resume_reads = partial(
                         native_context.project_native_resume_reads,
-                        read_catalog=partial(self.catalog_view.read, exposure_layer, project_context_active=project_context_active),
+                        read_catalog=lambda: self.catalog_view.read(exposure_layer, project_context_active=project_context_active),
                         selected=native_tools,
                         task_context={key: observe[key] for key in ("pendingQuestions", "outstandingGoalChecks") if observe.get(key)},
                     )
 
                     native_request, native_guard = self.native_compaction.compact(
                         native_request, native_turn, context_usage=context_usage, has_todo=bool(values.ensure_list(observe.get("activeTodo"))),
-                        resume_read_projection=project_resume_reads, selected_tools=native_tools,
+                        resume_read_projection=project_resume_reads, selected_tools=native_tools, reproject=project_request,
                         related_context=observe.get("relatedContext"),
                         rejected_input_tokens=input_overflow.input_tokens if input_overflow else None,
                         on_context_compaction=on_context_compaction,

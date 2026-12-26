@@ -190,7 +190,7 @@ def build_llm_plan_prompt(
             + observations.sanitize_planner_observation_text(json.dumps(sorted(selected_blocks), ensure_ascii=False, separators=(",", ":")), 8_000)
             + "\nEarlier list/load/unload receipts are historical snapshots; this current state and the visible tool catalog govern the next call."
             + "\nLoad only the exact tools needed next. Omit block to combine exact public or model names across leaves in tools. "
-            "Invoke the visible model names. An explicit block restricts selection to that leaf. "
+            "Invoke the visible model names. Search with short English keywords. "
             "Use tools=[] to browse without loading; omitting tools is invalid."
         )
         if tool_selections:

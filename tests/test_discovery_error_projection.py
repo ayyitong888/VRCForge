@@ -17,7 +17,7 @@ def test_invalid_native_block_projects_frozen_legal_blocks_without_dispatch(tmp_
             for item in request["tools"]
             if item["function"]["name"] == "load_internal_tool_block"
         )
-        frozen_enum = loader["parameters"]["properties"]["block"]["enum"]
+        frozen_enum = loader["parameters"]["then"]["properties"]["block"]["enum"]
         expected_enum = sorted({"core", *(row["id"] for row in canonical_tool_tree()["roots"])})
         assert frozen_enum == expected_enum
 

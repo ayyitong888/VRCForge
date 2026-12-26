@@ -219,19 +219,19 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
     if name == "vrcforge_load_internal_tool_block":
         return {
             "type": "object", "required": ["tools"], "additionalProperties": False,
+            **({"if": {"properties": {"tools": {"maxItems": 0}}},
+                "then": {"properties": {"block": {"enum": list(tool_block_ids)}}}} if tool_block_ids is not None else {}),
             "properties": {
                 "block": {"type": "string", "minLength": 1,
-                          **({"enum": list(tool_block_ids)} if tool_block_ids is not None else {}),
                           "description": 'Omit block to browse root categories: {"tools":[]}. Copy a returned exact root or leaf ID.'},
                 "source": {"type": "string", "minLength": 1,
                            "description": "Optional search scope: native or mcp:<exact server id>. Omit to search all sources."},
                 "cursor": {"type": "integer", "minimum": 0, "description": "Continue the same search using nextCursor."},
                 "query": {"type": "string", "minLength": 1,
-                          "description": 'Search with short task keywords, e.g. {"query":"change Animator state speed","tools":[]}; omit block. Effective search limit: 160 characters. Longer queries use the leading whole keywords within that limit and return queryTruncated=true. Returns full leaf paths, exact names and same-leaf preview/write bundles for edits, or read tools for inspection.'},
+                          "description": 'Search with short English task keywords, e.g. {"query":"change Animator state speed","tools":[]}; omit block. Effective search limit: 160 characters. Longer queries use the leading whole keywords within that limit and return queryTruncated=true. Returns full leaf paths, exact names and same-leaf preview/write bundles for edits, or read tools for inspection.'},
                 "tools": {
                     "type": "array", "items": {"type": "string", "minLength": 1},
-                    "uniqueItems": True,
-                    "description": "Required. [] browses without loading unless allTools is explicitly true; omit block to load exact public or model names across leaves together. An explicit block restricts selection to that leaf. No wildcard or implicit whole-block load.",
+                    "description": "Required. [] browses unless allTools is true. Exact public or model names load once across leaves, regardless of block. Check unavailableTools for misses. No wildcards.",
                 },
                 "allTools": {"type": "boolean", "default": False,
                              "description": "Explicitly request ALL tools in the current leaf. Use true only when all tools in that leaf are wanted, with tools:[]; never expands parent categories or other leaves."},

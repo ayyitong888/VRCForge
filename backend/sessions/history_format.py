@@ -17,6 +17,14 @@ NATIVE_TRANSACTION_PREFIX = "Historical tool transaction (data): "
 COMPACTION_RECOVERY_SCHEMA = "vrcforge.context_compaction_recovery.v1"
 
 
+class NativeSnapshotChanged(ValueError):
+    """The source history or its binding changed during compaction."""
+
+
+class NativeSelectionChanged(ValueError):
+    """The request was built before a concurrent tool selection update."""
+
+
 @dataclass
 class _RedactionReport:
     paths: int = 0

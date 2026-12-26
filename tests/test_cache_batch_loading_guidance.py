@@ -20,7 +20,7 @@ def test_instructions_promote_early_batch_loading_and_scoped_result_refs():
     instructions = request["instructions"]
 
     assert "Batch ready independent reads" in instructions
-    assert "one exact owner leaf" in instructions
+    assert "short English" in instructions
     assert "use load_internal_tool_block to discover or load missing tools" in instructions
     loaded, _ = build(planner, "execution", False, {"b": ["b_read"]}, ["core", "b"])
     assert loaded["tools"] == request["tools"]

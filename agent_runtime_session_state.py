@@ -32,6 +32,7 @@ from backend.agent.native_snapshot_ops import (
     is_native_runtime_state_message,
     native_messages_size_ok,
 )
+from backend.sessions.history_format import NativeSelectionChanged, NativeSnapshotChanged
 from backend.sessions.history_format import merge_native_recoveries, native_window_fields, record_native_input, recovery_identity
 from backend.sessions.turn_signals import ProviderRequestScope, RuntimeTurnControl, RuntimeTurnSignals
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
@@ -526,10 +527,6 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
         projected = inject_native_handoff_context(projected, [{"role": "system", "content":
             NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(inventory_context, ensure_ascii=False, separators=(",", ":"))}])
     return project_native_runtime_state_history(projected, user_feedback=user_feedback)
-
-
-class NativeSelectionChanged(ValueError):
-    """The request was built before a concurrent tool selection update."""
 
 
 @dataclass(frozen=True)
@@ -1951,10 +1948,10 @@ class AgentRuntimeSessionState:
         expected = self._validate_native_snapshot(expected_snapshot, binding=binding)
         with self._session_lock(session_id):
             current = self._native_conversations.get(session_id)
+            if current is None or current["binding"] != binding or current != expected:
+                raise NativeSnapshotChanged("native snapshot compare-and-replace mismatch")
             if expected_selections is not None and serialize_tool_selections(self._sessions.get(session_id) or {}) != expected_selections:
                 raise NativeSelectionChanged("native tool selection changed")
-            if current is None or current["binding"] != binding or current != expected:
-                raise ValueError("native snapshot compare-and-replace mismatch")
             if handoff_blocks is None:
                 _source, retained_messages = self.native_compaction_projection(current, tail_from=tail_from)
             else:

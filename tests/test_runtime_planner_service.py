@@ -1588,7 +1588,11 @@ def test_internal_tool_block_observation_keeps_compact_indices_without_schemas()
     ]
     assert directory["blocks"][0]["toolNames"] == ["vrcforge_get_compile_errors", "vrcforge_unity_status"]
     assert "skill_tool=load_internal_tool_block" in observation
-    assert 'skill_params={"block":"<exact leaf name>","tools":["<exact tool name>"]}' in observation
+    from backend.tools.schemas import planner_tool_input_schema, validate_planner_tool_arguments
+    example, _ = json.JSONDecoder().raw_decode(observation.split("skill_params=", 1)[1])
+    assert len(example["tools"]) == 1
+    example["tools"] = directory["blocks"][0]["toolNames"]
+    assert validate_planner_tool_arguments(planner_tool_input_schema("vrcforge_load_internal_tool_block"), example)["ok"]
     assert "privateSchema" not in observation
     assert len(observation) <= 8_000
 

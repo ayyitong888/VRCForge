@@ -411,14 +411,14 @@ def test_repeated_loader_call_reuses_session_without_second_state_mutation(monke
 
     monkeypatch.setattr(composition.INTERNAL_TOOL_BLOCKS, "catalog", Catalog())
     state = composition.AGENT_GATEWAY.runtime_sessions
-    original = type(state).load_internal_tool_block_selected
-    mutations = []
+    saves = []
+    save = type(state)._save_native_selection
 
-    def tracked(owner, session_id, block, selected):
-        mutations.append((session_id, block, list(selected)))
-        return original(owner, session_id, block, selected)
+    def track(owner, session):
+        saves.append(session)
+        return save(owner, session)
 
-    monkeypatch.setattr(type(state), "load_internal_tool_block_selected", tracked)
+    monkeypatch.setattr(type(state), "_save_native_selection", track)
     params = {
         "sessionId": "discovery-reuse-session",
         "block": BLOCK,
@@ -432,7 +432,8 @@ def test_repeated_loader_call_reuses_session_without_second_state_mutation(monke
 
     assert first["status"] == "loaded"
     assert second["status"] == "reused"
-    assert len(mutations) == 1
+    assert saves == [params["sessionId"]]
+    assert state.internal_tool_selections(params["sessionId"]) == {BLOCK: ["scan_fx_animator"]}
     assert second["selectedTools"] == ["scan_fx_animator"]
 
 

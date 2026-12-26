@@ -144,7 +144,8 @@ def test_native_loop_rejects_omission_then_loads_only_corrected_names(tmp_path, 
     model.replies = iter([
         call('missing', 'load_internal_tool_block', {'block': leaf}),
         call('browse', 'load_internal_tool_block', {'block': leaf, 'tools': []}),
-        call('selected', 'load_internal_tool_block', {'block': leaf, 'tools': ['read_text_file']}),
+        call('selected', 'load_internal_tool_block', {'block': 'wrong', 'tools': [
+            'read_text_file', 'vrcforge_read_text_file', 'read_text_file', 'missing_read']}),
         call('read', 'read_text_file', {'path': 'fixture.txt'}), finish,
     ])
     result = run(gateway, tmp_path, maxAgenticTurns=8)
@@ -161,7 +162,9 @@ def test_native_loop_rejects_omission_then_loads_only_corrected_names(tmp_path, 
             assert 'call_tool' in definitions
     selected = next(m for m in model.requests[3]['messages']
                     if m.get('tool_call_id') == 'selected')
-    loaded = json.loads(selected['content'])['observations'][0]['loadedToolDefinitions']
+    observation = json.loads(selected['content'])['observations'][0]
+    assert observation['unavailableTools'] == ['missing_read']
+    loaded = observation['loadedToolDefinitions']
     assert [tool['name'] for tool in loaded] == ['read_text_file']
     assert loaded[0]['parameters'] == next(tool.input_schema for tool in tools
                                             if tool.name == 'read_text_file')

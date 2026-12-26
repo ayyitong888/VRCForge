@@ -380,6 +380,9 @@ class NativeRuntimeTurn:
     def append_output_continuation(self) -> None:
         self._state.append_native_output_continuation(self._session_id, binding=self._binding)
 
+    def tool_selections(self):
+        return self._state.internal_tool_selections(self._session_id)
+
     def snapshot(self) -> dict[str, Any]:
         return self._state.native_conversation(self._session_id, binding=self._binding) or {}
 

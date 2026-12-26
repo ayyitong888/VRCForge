@@ -348,11 +348,11 @@ class AgentLoopP0Tests(unittest.TestCase):
         guard.set_current_root(project)
         return project
 
-    def test_repeated_cross_block_selection_keeps_each_error_until_model_stops(self) -> None:
+    def test_repeated_unknown_selection_keeps_each_error_until_model_stops(self) -> None:
         project = self._unity_project()
         wrong = {
             "action": "skill", "skill_tool": "load_internal_tool_block",
-            "skill_params": {"block": "behavior/parameters_menus_layers", "tools": ["unity_scan_avatar_items"]},
+            "skill_params": {"block": "behavior/parameters_menus_layers", "tools": ["unknown_tool"]},
         }
         incomplete = {
             "action": "reply", "reply": "I could not select the right tool to inspect the outfit.",
@@ -384,7 +384,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(completed[-1]["status"], "failed")
 
     def test_cross_block_tool_selection_recovers_to_read_success(self) -> None:
-        """A model-selected wrong leaf must recover only through owner evidence."""
+        """A wrong leaf with an exact name needs no second load."""
 
         project = self._unity_project()
         session_id = "cross-block-selection-e2e"
@@ -400,14 +400,6 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "skill_tool": "load_internal_tool_block",
                     "skill_params": {
                         "block": "behavior/parameters_menus_layers",
-                        "tools": ["unity_scan_avatar_items"],
-                    },
-                },
-                {
-                    "action": "skill",
-                    "skill_tool": "load_internal_tool_block",
-                    "skill_params": {
-                        "block": "avatar_structure/hierarchy_components",
                         "tools": ["unity_scan_avatar_items"],
                     },
                 },
@@ -469,14 +461,13 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(
             [(step["tool"], step["outcome"]["status"]) for step in result["steps"]],
             [
-                ("vrcforge_load_internal_tool_block", "failed"),
                 ("vrcforge_load_internal_tool_block", "ok"),
                 ("vrcforge_scan_avatar_items", "ok"),
             ],
         )
-        self.assertEqual(result["steps"][0]["result"]["expectedBlock"], "avatar_structure/hierarchy_components")
+        self.assertEqual(result["steps"][0]["result"]["block"], "avatar_structure/hierarchy_components")
         self.assertGreaterEqual(len(planner_prompts), 2)
-        self.assertIn("Retry load_internal_tool_block with block=avatar_structure/hierarchy_components", planner_prompts[1])
+        self.assertIn("unity_scan_avatar_items", planner_prompts[1])
         self.assertNotEqual(result["plan"].get("nextStep"), "tool_failed")
 
     def test_failed_loader_then_correct_subset_then_question_keeps_question_pending(self) -> None:
@@ -489,7 +480,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "skill_tool": "load_internal_tool_block",
                     "skill_params": {
                         "block": "behavior/parameters_menus_layers",
-                        "tools": ["unity_scan_avatar_items"],
+                        "tools": ["unknown_tool"],
                     },
                 },
                 {
@@ -536,7 +527,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(result["plan"]["businessStatus"]["message"], "Continue after the loader correction?")
         self.assertEqual(result["steps"][0]["outcome"]["status"], "failed")
 
-    def test_rejected_loader_then_different_valid_subset_can_finish(self) -> None:
+    def test_mixed_core_then_valid_subset_can_finish(self) -> None:
         project = self._unity_project()
         good = {"block": "diagnostics_build/compile_logs", "tools": ["health"]}
         action_id = canonical_action_id("skill", "vrcforge_load_internal_tool_block", good)
@@ -554,7 +545,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "projectPath": str(project), "projectRoot": str(project),
                 "session_id": "loader-subset-completion", "client_turn_id": "loader-subset-turn",
             })
-        self.assertEqual([s["outcome"]["status"] for s in result["steps"]], ["failed", "ok"])
+        self.assertEqual([s["outcome"]["status"] for s in result["steps"]], ["ok", "ok"])
         self.assertEqual(result["plan"]["nextStep"], "done", result["plan"])
         self.assertEqual(result["plan"]["reply"], "Discovery corrected; no write performed.")
 
@@ -585,7 +576,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         }
         self.assertIs(find_current_pending_question([historical_question, current_question]), current_question)
 
-    def test_four_core_loader_failure_three_diagnostics_subset_then_question_waits(self) -> None:
+    def test_four_core_names_three_diagnostics_subset_then_question_waits(self) -> None:
         project = self._unity_project()
         plans = iter([
             {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {
@@ -616,15 +607,14 @@ class AgentLoopP0Tests(unittest.TestCase):
             })
         self.assertEqual(
             [(step["outcome"]["status"], step["tool"]) for step in result["steps"]],
-            [("failed", "vrcforge_load_internal_tool_block"),
+            [("ok", "vrcforge_load_internal_tool_block"),
              ("ok", "vrcforge_load_internal_tool_block"),
              ("awaiting_approval", "vrcforge_ask_user")],
         )
         self.assertEqual(result["plan"]["nextStep"], "needs_user_action", result)
         self.assertEqual(result["plan"]["reply"], "")
         self.assertEqual(result["plan"]["businessStatus"]["message"], "Continue after diagnostics?")
-        self.assertTrue(any(item["status"] == "superseded" and item["outcome"]["status"] == "failed"
-                            for item in result["plan"]["task"]["actions"]))
+        self.assertEqual(result["steps"][1]["result"]["status"], "reused")
 
     def test_cross_block_selection_still_stops_without_unity_context(self) -> None:
         """The recovery evidence must not expose Unity tools in a general turn."""

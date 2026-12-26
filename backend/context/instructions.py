@@ -289,7 +289,7 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     'Use call_tool with {"tool":"<available name>","arguments":{...}} for ordinary tools. '
     "Resident and loadedToolDefinitions schemas describe inputs. Only the latest availableToolNames and allowedRuntimeActions govern calls. "
     "When available, use load_internal_tool_block to discover or load missing tools. Omit block to combine exact "
-    "public or model names across leaves. An explicit block restricts selection to one exact owner leaf. "
+    "public or model names across leaves. Use short English search keywords. "
     "Newly loaded tools become callable on the next model response; reload missing retained schemas.\n"
     "For uncertain mechanisms, version differences or edge cases affecting decisions, start with read-only observations "
     "of the current project and actual tool receipts over assumptions. Use visible Skill pages. For a missing step read "

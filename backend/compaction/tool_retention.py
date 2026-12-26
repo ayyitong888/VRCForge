@@ -54,7 +54,7 @@ def _observation(definitions):
     return native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + _json({"loadedToolDefinitions": definitions}))
 
 
-def fit_tools(request, snapshot, candidates, remaining):
+def fit_tools(request, snapshot, candidates, remaining, added=()):
     if not candidates or remaining <= 0:
         return {}, None
     # Use the actual projected descriptions and parameter schemas, including
@@ -64,7 +64,7 @@ def fit_tools(request, snapshot, candidates, remaining):
     groups = {}
     kept = []
     remaining -= estimate_runtime_context_tokens(_json(_observation([])) + ",")
-    for name in _reused_in_turn(snapshot, candidates):
+    for name in dict.fromkeys([*added, *_reused_in_turn(snapshot, candidates)]):
         if name not in definitions:
             continue
         block = candidates[name]
@@ -91,3 +91,31 @@ def project_inventory(request, state_message, state, dropped, groups):
     metadata = request["_requestMetadata"]
     return copy_native_request(request, {"_requestMetadata": {
         **metadata, "toolMetadata": {k: v for k, v in metadata["toolMetadata"].items() if k not in dropped}}})
+
+
+def fresh_inventory(request, tools, context, original, child):
+    """Reconcile activated and newly selected definitions with the current scoped projection."""
+    from backend.context.instructions import _merged_slot_context, _owned_runtime_context
+
+    state = json.loads(request["messages"][-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
+    loaded = set(state.get("loadedToolBlocks", ())) - {"core"}
+    selected = {tool.name: tool.block for tool in tools if tool.block in loaded}
+    current = _merged_slot_context(request["messages"], "runtimeContextTurn")
+    activated = [item for item in current.get("activatedToolDefinitions", ())
+                 if not child or item["name"] not in selected]
+    for index, message in enumerate(context):
+        payload = _owned_runtime_context(message)
+        if "runtimeContextTurn" in payload:
+            payload.pop("activatedToolDefinitions", None)
+            if activated:
+                payload["activatedToolDefinitions"] = activated
+            context[index] = native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + _json(payload))
+            break
+    else:
+        if activated:
+            context.append(native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + _json(
+                {"runtimeContextTurn": "", "activatedToolDefinitions": activated})))
+    added = [name for name in state["availableToolNames"] if name in selected and not child
+             and (selected[name] not in original or
+                  original[selected[name]] is not None and name not in original[selected[name]])]
+    return selected, added

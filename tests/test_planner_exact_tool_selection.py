@@ -9,14 +9,13 @@ from backend.tools.schemas import planner_tool_input_schema
 from test_runtime_planner_service import FakeCatalog, FakeModel, service
 
 
-def test_load_schema_exposes_optional_unique_exact_tool_names():
-    schema = planner_tool_input_schema("vrcforge_load_internal_tool_block")
-    assert schema["required"] == ["tools"]  # tools=[] browses; omission is invalid.
-    assert schema["properties"]["tools"] == {
-        "type": "array", "items": {"type": "string", "minLength": 1},
-        "uniqueItems": True,
-        "description": "Required. [] browses without loading unless allTools is explicitly true; omit block to load exact public or model names across leaves together. An explicit block restricts selection to that leaf. No wildcard or implicit whole-block load.",
-    }
+def test_load_schema_accepts_repeated_names_and_limits_navigation_to_exact_blocks():
+    from backend.tools.schemas import validate_planner_tool_arguments
+    schema = planner_tool_input_schema("vrcforge_load_internal_tool_block", tool_block_ids=["core"])
+    for args in ({"tools": []}, {"tools": ["inspect", "inspect"], "block": "wrong"}):
+        assert validate_planner_tool_arguments(schema, args)["ok"]
+    for args in ({}, {"tools": [""]}, {"tools": [], "block": "wrong", "allTools": True}):
+        assert not validate_planner_tool_arguments(schema, args)["ok"]
 
 
 def fixture():
@@ -50,9 +49,12 @@ def test_load_receipt_retains_selected_names_and_whole_mode():
     for selected in (["wanted_inspect"], None):
         observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, fixture().projection, {"tool": "vrcforge_load_internal_tool_block", "status": "executed",
             "result": {"ok": True, "status": "loaded", "block": "domain/read", "loadedBlocks": ["core", "domain/read"],
-                       "selectionMode": "whole" if selected is None else "subset", "selectedTools": selected}})
+                       "selectionMode": "whole" if selected is None else "subset", "selectedTools": selected,
+                       "alreadyAvailableTools": ["core_probe"], "unavailableTools": ["missing"]}})
         receipt = json.loads(observation.split("toolBlockReceipt=", 1)[1])
         assert receipt["selectedTools"] == selected
+        assert receipt["alreadyAvailableTools"] == ["core_probe"]
+        assert receipt["unavailableTools"] == ["missing"]
         assert receipt["selectionMode"] == ("whole" if selected is None else "subset")
 
 
