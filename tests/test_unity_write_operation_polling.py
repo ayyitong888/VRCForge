@@ -391,3 +391,46 @@ def test_blendshape_repair_gets_timeout_from_managed_transport(
     finally:
         close_cached_core_connections(project)
         fake.close()
+
+@pytest.mark.parametrize(("hint", "expected"), [
+    (100, .1), (1, None), (5000, 2), (None, .5), ("bad", .5), (-1, .5),
+    (float("nan"), .5), (float("inf"), .5), (True, .5),
+])
+def test_write_poll_delay_tracks_receipt(monkeypatch, hint, expected):
+    import unity_mcp_core_client as core
+    if expected is None:
+        expected = core._QUEUED_STOP_INTERVAL
+    client = object.__new__(UnityMcpCoreClient)
+    client._connection = SimpleNamespace()
+    client._timeout_seconds = 8
+    clock = [0.]
+    monkeypatch.setattr(core, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=lambda delay: clock.__setitem__(0, clock[0] + delay),
+    ))
+    polls = []
+    def poll(execution_id, job_id):
+        polls.append((execution_id, job_id, clock[0]))
+        return _snapshot("running") if len(polls) == 1 else _snapshot("done", toolName=TOOL, result=_tool_result())
+    monkeypatch.setattr(client, "_query_write_operation", poll)
+    assert client._await_write_operation(
+        _snapshot("queued", retryAfterMs=hint), TOOL, {"executionId": EXECUTION_ID},
+    ) == _tool_result()
+    assert polls == [(EXECUTION_ID, JOB_ID, expected), (EXECUTION_ID, JOB_ID, expected + .5)]
+
+
+def test_deadline_during_poll_wait_keeps_submitted_write_unknown(monkeypatch):
+    import unity_mcp_core_client as core
+    client = object.__new__(UnityMcpCoreClient)
+    client._connection = SimpleNamespace()
+    client._timeout_seconds = .02
+    clock = [0.]
+    monkeypatch.setattr(core, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=lambda delay: clock.__setitem__(0, clock[0] + delay),
+    ))
+    monkeypatch.setattr(client, "_query_write_operation",
+                        lambda execution_id, job_id: pytest.fail("polled past the deadline"))
+    with pytest.raises(UnityMcpCoreConnectionError) as caught:
+        client._await_write_operation(_snapshot("queued", retryAfterMs=100), TOOL, {"executionId": EXECUTION_ID})
+    assert clock[0] == client._timeout_seconds
+    assert caught.value.request_sent and caught.value.commit_state == "unknown"
+    assert caught.value.details["safeToRetry"] is False

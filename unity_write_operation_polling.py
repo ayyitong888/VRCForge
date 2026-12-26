@@ -1,6 +1,7 @@
 """Interpret a receipt for one submitted write; never submit or infer a mutation."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from unity_mcp_core_auth import UnityMcpCoreError
@@ -12,6 +13,17 @@ SCHEMA = "vrcforge.write-operation.v1"
 # on terminal receipts; an argument digest cannot be re-derived across the
 # language boundary, so submission uniqueness rests on the one-time executionId.
 IN_FLIGHT_STATUSES = {"queued", "running", "unknown", "not_found", "expired"}
+
+
+def write_poll_delay(hint_ms: Any) -> float:
+    """Keep the ordinary half-second wait for missing or malformed hints."""
+    if isinstance(hint_ms, bool):
+        return 0.5
+    try:
+        delay = float(hint_ms) / 1000
+    except (ValueError, TypeError, OverflowError):
+        return 0.5
+    return min(delay, 2.0) if math.isfinite(delay) and delay > 0 else 0.5
 
 
 def write_operation_result(

@@ -286,7 +286,7 @@ def test_unity_business_read_aborts_quickly_on_stop_without_polling_diagnostics(
         started = time.monotonic()
         with bind_runtime_core_dispatch(lambda **_kw: admitted):
             try:
-                client._receive_business_read(left, expected_id=1)
+                client._receive_business_read(unity_mcp_core_client._CoreStream(left), expected_id=1)
                 raise AssertionError("Expected stop interruption")
             except UnityMcpCoreError as exc:
                 elapsed = time.monotonic() - started

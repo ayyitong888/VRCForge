@@ -1,7 +1,6 @@
 """Read-only tool exposure for the internal runtime planner."""
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 from collections.abc import Callable, Mapping
@@ -37,6 +36,7 @@ from model_provider_adapters import normalize_provider_api_type
 from profiled_tool_registry import CapabilityProfile, ProfiledToolRegistry, ToolProjection, ToolSet
 from skill_packages import SkillPackageError
 from tool_effect import ToolEffect
+from unity_tool_schema_projection import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS, UNITY_READ_TOOL_INPUT_SCHEMAS
 
 if TYPE_CHECKING:
     from backend.external.config import AgentGatewayConfig
@@ -69,23 +69,51 @@ def mcp_trigger_selection_config_binding(config: ProviderApiConfig) -> tuple[str
     return config.provider, config.model, config_digest, resolved_api_type
 
 
+# Only registry-backed inputs are stable. Generated schemas (including role
+# choices) and client tools stay with their producers on every catalog read.
+_DescriptorCache = dict[tuple[str, bool], tuple[tuple, dict[str, Any]]]
+
+
+def _planner_descriptor(
+    definitions: ExternalMcpGatewayCatalog, definition: AgentTool | AgentWriteHandler,
+    config: AgentGatewayConfig | None, block: str, cache: _DescriptorCache | None,
+) -> dict[str, Any]:
+    write = isinstance(definition, AgentWriteHandler)
+    name = definition.name
+    if write:
+        source = EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS.get(name)
+    else:
+        # A direct write can route to a separate handler's descriptor.
+        source = None if definition.write else UNITY_READ_TOOL_INPUT_SCHEMAS.get(name)
+    if cache is not None and source is not None:
+        # Compare values, including nested in-place changes and JSON scalar types.
+        inputs = (definition.description, definition.effect_declared if write else None,
+                  json.dumps(source, ensure_ascii=False))
+        cached = cache.get((name, write))
+        if cached is not None and cached[0] == inputs:
+            return cached[1]
+    descriptor = definitions.shared_agent_tool_descriptor(
+        name, write=write, config=config, exposure_layer=RUNTIME_PLANNER_EXECUTION_LAYER, block=block,
+    )
+    if cache is not None and source is not None:
+        # Keep just the presentation fields. PlannerTool projects an independent
+        # schema tree, and the internal preview override works on its own copy.
+        cache[name, write] = inputs, {k: descriptor[k] for k in ("description", "inputSchema")}
+    return descriptor
+
+
 def planner_tool(
     definitions: ExternalMcpGatewayCatalog,
     tool: AgentTool,
     projection: ToolProjection,
     *,
     gateway_config: AgentGatewayConfig | None = None,
+    cache: _DescriptorCache | None = None,
 ) -> PlannerTool:
     shared_unity_block = definitions.external_mcp_tool_block_for_name(
         str(tool.name), write=False, config=gateway_config
     ) if str(projection.tool_set.value) == "unity" else ""
-    shared_descriptor = definitions.shared_agent_tool_descriptor(
-        str(tool.name),
-        write=False,
-        config=gateway_config,
-        exposure_layer=RUNTIME_PLANNER_EXECUTION_LAYER,
-        block=shared_unity_block,
-    )
+    shared_descriptor = _planner_descriptor(definitions, tool, gateway_config, shared_unity_block, cache)
     return PlannerTool(
         name=str(projection.model_name),
         runtime_name=str(projection.internal_name),
@@ -110,22 +138,19 @@ def planner_write_tool(
     projection: ToolProjection,
     *,
     gateway_config: AgentGatewayConfig | None = None,
+    cache: _DescriptorCache | None = None,
 ) -> PlannerTool:
     shared_unity_block = definitions.external_mcp_tool_block_for_name(
         str(handler.name), write=True, config=gateway_config
     ) if str(projection.tool_set.value) == "unity" else ""
-    shared_descriptor = definitions.shared_agent_tool_descriptor(
-        str(handler.name),
-        write=True,
-        config=gateway_config,
-        exposure_layer=RUNTIME_PLANNER_EXECUTION_LAYER,
-        block=shared_unity_block,
-    )
-    input_schema = copy.deepcopy(shared_descriptor["inputSchema"])
-    preview_schema = input_schema.get("properties", {}).get("preview")
+    shared_descriptor = _planner_descriptor(definitions, handler, gateway_config, shared_unity_block, cache)
+    input_schema = shared_descriptor["inputSchema"]
+    properties = input_schema.get("properties", {})
+    preview_schema = properties.get("preview")
     if handler.requires_approved_execution_context and isinstance(preview_schema, dict):
         # Internal approved writes apply changes; external MCP owns its preview lane.
-        preview_schema.update({"const": False, "default": False})
+        preview = {**preview_schema, "const": False, "default": False}
+        input_schema = {**input_schema, "properties": {**properties, "preview": preview}}
     return PlannerTool(
         name=str(projection.model_name),
         runtime_name=str(projection.internal_name),
@@ -296,6 +321,7 @@ class RuntimePlannerCatalog:
     vision_capability: Callable[[], dict[str, Any]]
     project_selection_available: Callable[[], bool]
     mcp_tools: Callable[[], tuple[PlannerTool, ...]] = tuple
+    _descriptors: _DescriptorCache = field(default_factory=dict, init=False, compare=False, repr=False)
 
     def read_tools(self, exposure_layer: str, *, project_context_active: bool = True) -> PlannerCatalogSnapshot:
         return self.read(exposure_layer, project_context_active=project_context_active, include_skills=False)
@@ -335,7 +361,7 @@ class RuntimePlannerCatalog:
                 available = self.definitions.tool_available(tool, gateway_config, layer, external=False)
                 if tool.name == "vrcforge_browser" and not available:
                     continue
-                entry = planner_tool(self.definitions, tool, projection, gateway_config=gateway_config)
+                entry = planner_tool(self.definitions, tool, projection, gateway_config=gateway_config, cache=self._descriptors)
                 routable_direct_tools.append(entry)
                 if (available and (not tool.requires_user_activation or computer_use_model_invocable)
                         and provider_capability_visible(tool, self.vision_capability)):
@@ -343,7 +369,7 @@ class RuntimePlannerCatalog:
                 continue
             handler = self.definitions.write_handler_by_name(projection.internal_name)
             if handler is not None:
-                entry = planner_write_tool(self.definitions, handler, projection, gateway_config=gateway_config)
+                entry = planner_write_tool(self.definitions, handler, projection, gateway_config=gateway_config, cache=self._descriptors)
                 routable_write_tools.append(entry)
                 if self.definitions.write_handler_available(handler, gateway_config, layer):
                     visible_write_tools.append(entry)

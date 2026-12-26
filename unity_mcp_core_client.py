@@ -126,6 +126,43 @@ class UnityMcpCoreUpgradeRequired(UnityMcpCoreError):
         }
 
 
+class _CoreStream:
+    """One reader per checked-out or pooled socket, including discovery."""
+
+    def __init__(self, sock: socket.socket):
+        self.socket = sock
+        self.pending = bytearray()
+
+    def read_frame(self, *, after_idle: Callable[[], None] | None = None,
+                   diagnostics: bool = False) -> bytearray:
+        # Keep partial data across idle timeouts. A timed-out socket.makefile()
+        # cannot reliably resume reads from its buffered stream.
+        data = self.pending
+        start = 0
+        while True:
+            end = data.find(b"\n", start)
+            if (end if end >= 0 else len(data)) > MAX_RESPONSE_FRAME_BYTES:
+                if diagnostics:
+                    raise UnityMcpCoreError("Unity MCP Core diagnostics response is too large.")
+                raise UnityMcpCoreError("Unity MCP Core response is invalid.")
+            if end >= 0:
+                self.pending = data[end + 1:]
+                del data[end:]
+                return data
+            start = len(data)
+            try:
+                chunk = self.socket.recv(64 * 1024)
+            except TimeoutError:
+                if after_idle is None:
+                    raise
+                after_idle()
+                continue
+            if not chunk:
+                label = "diagnostics " if diagnostics else ""
+                raise UnityMcpCoreConnectionError(f"Unity MCP Core {label}connection closed unexpectedly.")
+            data.extend(chunk)
+
+
 class _ProjectCoreRWLock:
     """FIFO admission for writes; read scheduling belongs to the Editor."""
 
@@ -138,7 +175,7 @@ class _ProjectCoreRWLock:
 _PROJECT_RW_LOCKS_GUARD = threading.Lock()
 _PROJECT_RW_LOCKS: dict[str, _ProjectCoreRWLock] = {}
 _PROJECT_POOL_LOCK = threading.Lock()
-_PROJECT_CONNECTION_POOLS: dict[tuple[str, str, int, str, str], list[socket.socket]] = {}
+_PROJECT_CONNECTION_POOLS: dict[tuple[str, str, int, str, str], list[_CoreStream]] = {}
 _PROJECT_TOOL_CATALOG_LOCK = threading.Lock()
 _PROJECT_TOOL_CATALOGS: dict[tuple[str, str, int, str, str], dict[str, Any]] = {}
 _PROJECT_SESSION_LOCK = threading.Lock()
@@ -195,11 +232,11 @@ def _queue_timeout_error(
     return err
 
 
-def _safe_close_socket(sock: socket.socket | None) -> None:
+def _safe_close_socket(sock: _CoreStream | None) -> None:
     if sock is None:
         return
     try:
-        sock.close()
+        sock.socket.close()
     except OSError:
         pass
 
@@ -224,7 +261,7 @@ def _socket_is_closed(sock: socket.socket) -> bool:
 
 def close_cached_core_connections(project_root: str | Path | None = None) -> None:
     target_key = _session_cache_key(project_root) if project_root is not None else None
-    to_close: list[socket.socket] = []
+    to_close: list[_CoreStream] = []
     with _PROJECT_POOL_LOCK:
         for binding in list(_PROJECT_CONNECTION_POOLS):
             if target_key is None or binding[0] == target_key:
@@ -449,8 +486,8 @@ def probe_unity_mcp_core_diagnostics(
     }
     try:
         with _project_core_rw_lock(root, write=False, timeout_seconds=timeout_seconds):
-            with socket.create_connection(("127.0.0.1", port), timeout_seconds) as connection:
-                connection.settimeout(timeout_seconds)
+            with socket.create_connection(("127.0.0.1", port), timeout_seconds) as sock:
+                connection = _CoreStream(sock)
                 core_info_response = _probe_core_request(connection, token, 0, "server/core-info", {})
                 result["coreInfo"] = _probe_result_or_core_info(core_info_response)
                 if isinstance(result["coreInfo"], dict) and isinstance(result["coreInfo"].get("compileSnapshot"), dict):
@@ -518,7 +555,7 @@ def probe_unity_mcp_core_diagnostics(
 
 
 def _probe_core_request(
-    connection: socket.socket,
+    connection: _CoreStream,
     token: str,
     request_id: int,
     method: str,
@@ -528,19 +565,12 @@ def _probe_core_request(
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="strict")
     if len(encoded) + 1 > MAX_FRAME_BYTES:
         raise UnityMcpCoreError("Unity MCP Core diagnostics request is too large.")
-    connection.sendall(encoded + b"\n")
-    data = bytearray()
-    while len(data) <= MAX_RESPONSE_FRAME_BYTES:
-        value = connection.recv(1)
-        if not value:
-            raise UnityMcpCoreConnectionError("Unity MCP Core diagnostics connection closed unexpectedly.")
-        if value == b"\n":
-            decoded = json.loads(bytes(data).decode("utf-8", errors="strict"))
-            if not isinstance(decoded, dict):
-                raise UnityMcpCoreError("Unity MCP Core diagnostics response is invalid.")
-            return decoded
-        data.extend(value)
-    raise UnityMcpCoreError("Unity MCP Core diagnostics response is too large.")
+    connection.socket.sendall(encoded + b"\n")
+    data = connection.read_frame(diagnostics=True)
+    decoded = json.loads(data.decode("utf-8", errors="strict"))
+    if not isinstance(decoded, dict):
+        raise UnityMcpCoreError("Unity MCP Core diagnostics response is invalid.")
+    return decoded
 
 
 def _probe_result_or_core_info(response: dict[str, Any]) -> dict[str, Any] | None:
@@ -948,7 +978,7 @@ class UnityMcpCoreClient:
         return error
 
     def _await_write_operation(self, snapshot, tool_name, execution_context):
-        from unity_write_operation_polling import write_operation_result
+        from unity_write_operation_polling import write_operation_result, write_poll_delay
         execution_id = str(execution_context.get("executionId") or "")
         deadline = time.monotonic() + self._timeout_seconds
         job_id = snapshot.get("jobId")
@@ -965,7 +995,8 @@ class UnityMcpCoreClient:
             timed_out = time.monotonic() >= deadline
             if snapshot.get("status") in {"unknown", "not_found", "expired", "failed", "done"} or timed_out:
                 raise self._unresolved_write_operation(execution_context, snapshot, timed_out=timed_out)
-            delay = max(0.25, min(float(snapshot.get("retryAfterMs", 500)) / 1000, 2.0))
+            # Do not poll more frequently than we check the queued stop signal.
+            delay = max(_QUEUED_STOP_INTERVAL, write_poll_delay(snapshot.get("retryAfterMs")))
             poll_at = min(deadline, time.monotonic() + delay)
             cancelled = None
             while (remaining := poll_at - time.monotonic()) > 0:
@@ -982,6 +1013,8 @@ class UnityMcpCoreClient:
             if cancelled is not None:
                 snapshot = cancelled
                 continue
+            if time.monotonic() >= deadline:
+                raise self._unresolved_write_operation(execution_context, snapshot, timed_out=True)
             try:
                 snapshot = self._query_write_operation(execution_id, job_id)
             except UnityMcpCoreConnectionError as exc:
@@ -1005,7 +1038,7 @@ class UnityMcpCoreClient:
         if not project_root:
             return
         project_key = _session_cache_key(project_root)
-        to_close: list[socket.socket] = []
+        to_close: list[_CoreStream] = []
         with _PROJECT_POOL_LOCK:
             for existing in list(_PROJECT_CONNECTION_POOLS):
                 if existing[0] == project_key and existing != keep_binding:
@@ -1017,11 +1050,11 @@ class UnityMcpCoreClient:
                 if existing[0] == project_key and existing != keep_binding:
                     _PROJECT_TOOL_CATALOGS.pop(existing, None)
 
-    def _checkout_connection(self) -> tuple[socket.socket, bool]:
+    def _checkout_connection(self) -> tuple[_CoreStream, bool]:
         binding = self._binding_key()
         self._evict_project_bindings(keep_binding=binding)
         while True:
-            sock: socket.socket | None = None
+            sock: _CoreStream | None = None
             with _PROJECT_POOL_LOCK:
                 bucket = _PROJECT_CONNECTION_POOLS.get(binding)
                 if bucket:
@@ -1030,9 +1063,9 @@ class UnityMcpCoreClient:
                         _PROJECT_CONNECTION_POOLS.pop(binding, None)
             if sock is None:
                 break
-            if not _socket_is_closed(sock):
+            if not _socket_is_closed(sock.socket):
                 try:
-                    sock.settimeout(self._timeout_seconds)
+                    sock.socket.settimeout(self._timeout_seconds)
                     return sock, True
                 except OSError:
                     _safe_close_socket(sock)
@@ -1040,8 +1073,8 @@ class UnityMcpCoreClient:
             _safe_close_socket(sock)
         return self._open_and_discover(), False
 
-    def _checkin_connection(self, sock: socket.socket) -> None:
-        if _socket_is_closed(sock):
+    def _checkin_connection(self, sock: _CoreStream) -> None:
+        if _socket_is_closed(sock.socket):
             _safe_close_socket(sock)
             return
         binding = self._binding_key()
@@ -1074,7 +1107,7 @@ class UnityMcpCoreClient:
         if isinstance(discovered_token, str) and discovered_token.strip():
             set_cached_session_token(self._connection.project_root, discovered_token.strip())
 
-    def _open_and_discover(self) -> socket.socket:
+    def _open_and_discover(self) -> _CoreStream:
         cached_token = get_cached_session_token(self._connection.project_root)
         deadline = (
             time.monotonic() + self._timeout_seconds
@@ -1082,7 +1115,7 @@ class UnityMcpCoreClient:
             else None
         )
         while True:
-            connection: socket.socket | None = None
+            connection: _CoreStream | None = None
             try:
                 remaining = (
                     self._timeout_seconds
@@ -1146,7 +1179,7 @@ class UnityMcpCoreClient:
         is_write: bool,
         is_business_read: bool,
     ) -> Any:
-        def receive(connection: socket.socket, call_id: int) -> Any:
+        def receive(connection: _CoreStream, call_id: int) -> Any:
             if is_business_read or method == "server/wait-build-test":
                 return self._receive_business_read(connection, call_id)
             return self._receive_modern_response(connection, call_id)
@@ -1222,13 +1255,12 @@ class UnityMcpCoreClient:
                 failure, request_sent=sent_state["sent"], timed_out=timed_out,
             ) from exc
 
-    def _open_connection(self, *, timeout: float | None = None) -> socket.socket:
+    def _open_connection(self, *, timeout: float | None = None) -> _CoreStream:
         effective_timeout = self._timeout_seconds if timeout is None else max(0.05, float(timeout))
         connection = socket.create_connection((self._connection.host, self._connection.port), effective_timeout)
-        connection.settimeout(effective_timeout)
-        return connection
+        return _CoreStream(connection)
 
-    def _send_modern(self, connection: socket.socket, request_id: int, method: str, params: dict[str, Any],
+    def _send_modern(self, connection: _CoreStream, request_id: int, method: str, params: dict[str, Any],
                      *, execution_context: dict[str, Any] | None = None,
                      mark_sent: Callable[[], None] | None = None) -> None:
         if method in {"tools/call", "tools/list"}:
@@ -1301,21 +1333,21 @@ class UnityMcpCoreClient:
                     raise UnityMcpRuntimeStopped("The runtime turn stopped before sending this Unity tool call.")
                 if settlement is not None and write:
                     settlement.write_admitted = True
-        self._write_line(connection, frame)
+        self._write_line(connection.socket, frame)
         if mark_sent is not None:
             mark_sent()
 
-    def _receive_modern_response(self, connection: socket.socket, expected_id: int) -> Any:
+    def _receive_modern_response(self, connection: _CoreStream, expected_id: int) -> Any:
         return self._validate_response(self._read_line(connection), expected_id, require_complete=True)
 
-    def _receive_business_read(self, connection: socket.socket, expected_id: int) -> Any:
+    def _receive_business_read(self, connection: _CoreStream, expected_id: int) -> Any:
         from unity_editor_wait_diagnostics import diagnose_unity_editor_wait
 
         deadline = time.monotonic() + self._timeout_seconds
         admit = _RUNTIME_CORE_DISPATCH.get()
         poll_interval = _READ_STOP_POLL_INTERVAL if admit is not None else _EDITOR_WAIT_PROBE_INTERVAL
         next_editor_probe = time.monotonic() + _EDITOR_WAIT_PROBE_INTERVAL
-        connection.settimeout(min(poll_interval, _EDITOR_WAIT_PROBE_INTERVAL, self._timeout_seconds))
+        connection.socket.settimeout(min(poll_interval, _EDITOR_WAIT_PROBE_INTERVAL, self._timeout_seconds))
 
         def after_idle() -> None:
             nonlocal next_editor_probe
@@ -1331,7 +1363,7 @@ class UnityMcpCoreClient:
             now = time.monotonic()
             timed_out = now >= deadline
             if not timed_out and now < next_editor_probe:
-                connection.settimeout(max(0.001, min(poll_interval, next_editor_probe - now, deadline - now)))
+                connection.socket.settimeout(max(0.001, min(poll_interval, next_editor_probe - now, deadline - now)))
                 return
             next_editor_probe = now + _EDITOR_WAIT_PROBE_INTERVAL
             editor = diagnose_unity_editor_wait(
@@ -1340,7 +1372,7 @@ class UnityMcpCoreClient:
             )
             if editor is None:
                 after = time.monotonic()
-                connection.settimeout(max(0.001, min(poll_interval, next_editor_probe - after, deadline - after)))
+                connection.socket.settimeout(max(0.001, min(poll_interval, next_editor_probe - after, deadline - after)))
                 return
             failure = UnityMcpCoreError(editor["reason"])
             failure.cause_code = (
@@ -1421,26 +1453,11 @@ class UnityMcpCoreClient:
         connection.sendall(encoded + b"\n")
 
     @staticmethod
-    def _read_line(connection: socket.socket, *, after_idle: Callable[[], None] | None = None) -> dict[str, Any]:
-        data = bytearray()
-        while len(data) <= MAX_RESPONSE_FRAME_BYTES:
-            try:
-                byte = connection.recv(1)
-            except TimeoutError:
-                if after_idle is None:
-                    raise
-                after_idle()
-                continue
-            if not byte:
-                raise UnityMcpCoreConnectionError("Unity MCP Core connection closed unexpectedly.")
-            if byte == b"\n":
-                if not data:
-                    raise UnityMcpCoreError("Unity MCP Core response is invalid.")
-                return _decode_payload(bytes(data), "response")
-            data.extend(byte)
-        raise UnityMcpCoreError("Unity MCP Core response is invalid.")
-
-
+    def _read_line(connection: _CoreStream, *, after_idle: Callable[[], None] | None = None) -> dict[str, Any]:
+        data = connection.read_frame(after_idle=after_idle)
+        if not data:
+            raise UnityMcpCoreError("Unity MCP Core response is invalid.")
+        return _decode_payload(data, "response")
 
 
 def _validate_tool_result(result: dict[str, Any]) -> None:
@@ -1513,10 +1530,10 @@ def _new_request_id() -> int:
     return 2 + int.from_bytes(os.urandom(8), "big") % (2**63 - 3)
 
 
-def _decode_payload(data: bytes, direction: str) -> dict[str, Any]:
+def _decode_payload(data: bytearray, direction: str) -> dict[str, Any]:
     try:
         value = json.loads(data.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError):
+    except (UnicodeError, json.JSONDecodeError) as exc:
         failure = UnityMcpCoreError("Unity MCP Core " + direction + " is invalid.")
         failure.cause_code = "unity_core_deserialization_failed"
         failure.details = _bounded_cause(failure.cause_code, exc)

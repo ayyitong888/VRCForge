@@ -45,3 +45,70 @@ def test_managed_write_schema_rejects_preview_without_changing_external_contract
         block=host.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name("vrcforge_create_gameobject", write=True),
     )
     assert "const" not in descriptor["inputSchema"]["properties"]["preview"]
+
+def test_registered_projection_reused_until_definition_changes(monkeypatch):
+    from dataclasses import replace
+    from unity_tool_schema_projection import UNITY_READ_TOOL_INPUT_SCHEMAS
+
+    catalog = host.create_runtime_planner_catalog()
+    definitions = catalog.definitions
+    name = "vrcforge_list_avatars"
+    calls = []
+    original = definitions.shared_agent_tool_descriptor
+
+    def counted(key, **kwargs):
+        if key == name:
+            calls.append(key)
+        return original(key, **kwargs)
+
+    monkeypatch.setattr(definitions, "shared_agent_tool_descriptor", counted)
+    def read():
+        return next(t for t in catalog.read_tools("execution").routable_tools if t.runtime_name == name)
+
+    first = read()
+    assert first == read()
+    assert calls == [name]
+    field = UNITY_READ_TOOL_INPUT_SCHEMAS[name]["properties"]["projectPath"]
+    monkeypatch.setitem(field, "description", "Changed schema")
+    assert read().input_schema["properties"]["projectPath"]["description"] == "Changed schema"
+    tool = definitions.tool_by_name(name)
+    monkeypatch.setattr(tool, "description", "Changed description")
+    assert "Changed description" in read().description
+    monkeypatch.setitem(definitions._tools, name, replace(tool, description="Replacement"))
+    assert "Replacement" in read().description
+
+
+def test_warm_catalog_keeps_dynamic_roles_visibility_permissions_and_schema_ownership(monkeypatch):
+    from dataclasses import replace
+    from unity_tool_schema_projection import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
+
+    catalog = host.create_runtime_planner_catalog()
+    definitions = catalog.definitions
+    read_name, write_name = "vrcforge_list_avatars", "vrcforge_rename_gameobject"
+
+    def read(layer="execution", active=True):
+        snapshot = catalog.read_tools(layer, project_context_active=active)
+        assert snapshot == host.create_runtime_planner_catalog().read_tools(layer, project_context_active=active)
+        return {t.runtime_name: t for t in snapshot.visible_tools}
+
+    initial = read()
+    initial[read_name].input_schema["properties"].clear()
+    initial[write_name].input_schema["properties"].clear()
+    assert read()[write_name].input_schema["properties"]
+    source = EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS[write_name]["properties"]
+    monkeypatch.setitem(source, "extra", {"type": "string"})
+    assert "extra" in read()[write_name].input_schema["properties"]
+    assert write_name not in read("planning")
+    assert read_name not in read(active=False)
+    roles = definitions.roles
+    monkeypatch.setattr(definitions, "roles", [replace(roles[0], id="changed_role")])
+    delegate = read()["vrcforge_delegate_subagent"]
+    assert delegate.input_schema["properties"]["role"]["enum"] == ["changed_role"]
+    monkeypatch.setattr(definitions, "unity_status", lambda: {
+        "connected": True, "enabledModules": ["core"], "tools": {"vrcForgeToolNames": []},
+    })
+    assert read_name not in read()
+    monkeypatch.setattr(definitions, "unity_status", dict)
+    assert read_name in read()
+    scoped = scoped_catalog.ScopedCatalog(catalog, "worker", frozenset({read_name, write_name}))
+    assert [t.runtime_name for t in scoped.read("execution", tools_only=True).visible_tools] == [read_name]

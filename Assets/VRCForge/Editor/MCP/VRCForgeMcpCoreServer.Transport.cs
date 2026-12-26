@@ -541,11 +541,14 @@ namespace VRCForge.Editor
                 client.SendTimeout = SocketTimeoutMilliseconds;
                 using (client)
                 using (var stream = client.GetStream())
+                // Read-ahead belongs to this connection. Write directly to the network
+                // so a reply never needs to rewind unread bytes on a non-seekable stream.
+                using (var reader = new BufferedStream(stream))
                 {
                     var session = new VRCForgeMcpConnectionSession();
                     while (!stopping)
                     {
-                        var envelope = ReadEnvelope(stream);
+                        var envelope = ReadEnvelope(reader);
                         var message = envelope["message"] as JObject;
                         AuthenticateEnvelope(envelope, true);
                         JObject response;
@@ -637,7 +640,7 @@ namespace VRCForge.Editor
                 });
         }
 
-        private static JObject ReadEnvelope(NetworkStream stream)
+        private static JObject ReadEnvelope(Stream stream)
         {
             var first = stream.ReadByte();
             if (first < 0)
@@ -651,7 +654,7 @@ namespace VRCForge.Editor
             return ParseEnvelope(ReadNewlineFrame(stream, (byte)first));
         }
 
-        private static byte[] ReadNewlineFrame(NetworkStream stream, byte? first)
+        private static byte[] ReadNewlineFrame(Stream stream, byte? first)
         {
             using (var buffer = new MemoryStream())
             {
