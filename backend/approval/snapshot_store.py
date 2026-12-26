@@ -13,6 +13,7 @@ import stat
 import tempfile
 import time
 import zipfile
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -25,6 +26,7 @@ _MARKER = b"vrcforge.snapshot.v1"
 _TREE = "snapshot.json"
 BLOB_MARKER = b"vrcforge.blob.v1"
 _STORED = {".gz", ".jpeg", ".jpg", ".mp3", ".mp4", ".ogg", ".png", ".unitypackage", ".webm", ".zip"}
+_MAX_FLUSHES = 4
 _cancel = ContextVar("snapshot_cancel", default=None)
 _ntfs_volume_cache: ContextVar[dict[int, bool] | None] = ContextVar("snapshot_ntfs_volume_cache", default=None)
 
@@ -159,6 +161,8 @@ class SnapshotArchive(zipfile.ZipFile):
         self.full = full
         self._directories: list[str] | None = directories if mode == "w" else None
         self._created = []
+        self._publisher = None
+        self._pending: dict[str, Future[int]] = {}
         self.directory = Path(path).parent
         self._files = {}
         self._index = {}
@@ -242,8 +246,7 @@ class SnapshotArchive(zipfile.ZipFile):
 
     def add_file(self, path, name):
         check_cancelled()
-        key = stable_key(path)
-        row = self._index.get(key)
+        row = self._index.get(stable_key(path)) if self._index else None
         blob_size = None
         if row:
             try:
@@ -264,34 +267,36 @@ class SnapshotArchive(zipfile.ZipFile):
         info = zipfile.ZipInfo.from_file(path, "data", strict_timestamps=False)
         info.compress_type = zipfile.ZIP_STORED if path.suffix.lower() in _STORED else zipfile.ZIP_DEFLATED
         info._compresslevel = 1
-        with tempfile.NamedTemporaryFile(delete=False, dir=self.directory, suffix=".part") as handle:
-            temp = Path(handle.name)
+        temp = None
         try:
-            started = time.perf_counter()
-            with zipfile.ZipFile(temp, "w") as blob, blob.open(info, "w", force_zip64=True) as out:
-                blob.comment = BLOB_MARKER
-                digest, size, key, walk, read, hashed, _ = read_and_hash_file_timed(
-                    path, _capture_key, out, cancel_check=check_cancelled,
-                )
+            with tempfile.NamedTemporaryFile(delete=False, dir=self.directory, suffix=".part") as handle:
+                temp = Path(handle.name)
+                started = time.perf_counter()
+                with zipfile.ZipFile(handle, "w") as blob, blob.open(info, "w", force_zip64=True) as out:
+                    blob.comment = BLOB_MARKER
+                    digest, size, key, walk, read, hashed, _ = read_and_hash_file_timed(
+                        path, _capture_key, out, cancel_check=check_cancelled,
+                    )
             self.metrics["readBytes"] += size
             self.metrics["readMs"] += ms(read)
             self.metrics["hashMs"] += ms(hashed)
             self.metrics["compressMs"] += ms(time.perf_counter() - started - walk - read - hashed)
             dest = object_path(self.directory, digest)
+            if digest in self._pending:
+                self._finish_object(digest)
             if not dest.exists():
-                dest.parent.parent.mkdir(exist_ok=True)
-                if _path_is_link_like(dest.parent.parent):
-                    raise ValueError("Invalid checkpoint object root.")
-                dest.parent.mkdir(exist_ok=True)
-                if _path_is_link_like(dest.parent):
-                    raise ValueError("Invalid checkpoint object directory.")
-                fsync_file_path(temp)
-                temp.replace(dest)
-                self._created.append(dest)
-                fsync_directory_best_effort(dest.parent)
-                blob_size = dest.stat().st_size
-                self.metrics["storedBytes"] += blob_size
-                self._object_sizes[digest] = blob_size
+                if self.full:
+                    if self._publisher is None:
+                        self._publisher = ThreadPoolExecutor(max_workers=_MAX_FLUSHES, thread_name_prefix="checkpoint")
+                    if len(self._pending) == _MAX_FLUSHES:
+                        self._finish_object(next(iter(self._pending)))
+                    self._pending[digest] = self._publisher.submit(self._publish_object, temp, dest)
+                    temp = None  # The worker now owns the closed, private file.
+                else:
+                    blob_size = self._publish_object(temp, dest)
+                    temp = None
+                    self.metrics["storedBytes"] += blob_size
+                    self._object_sizes[digest] = blob_size
             else:
                 with zipfile.ZipFile(dest) as previous:
                     stored = previous.getinfo("data")
@@ -300,11 +305,40 @@ class SnapshotArchive(zipfile.ZipFile):
             return [digest, key if len(key) == 5 else None, size, info.compress_size,
                     info.CRC, info.compress_type, info.date_time]
         finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+
+    def _publish_object(self, temp, dest):
+        try:
+            dest.parent.parent.mkdir(exist_ok=True)
+            if _path_is_link_like(dest.parent.parent):
+                raise ValueError("Invalid checkpoint object root.")
+            dest.parent.mkdir(exist_ok=True)
+            if _path_is_link_like(dest.parent):
+                raise ValueError("Invalid checkpoint object directory.")
+            fsync_file_path(temp)
+            temp.replace(dest)
+        except BaseException:
             temp.unlink(missing_ok=True)
+            raise
+        self._created.append(dest)
+        fsync_directory_best_effort(dest.parent)
+        return dest.stat().st_size
+
+    def _finish_object(self, digest):
+        size = self._pending.pop(digest).result()
+        self.metrics["storedBytes"] += size
+        self._object_sizes[digest] = size
 
     def __exit__(self, exc_type, exc, tb):
         complete = False
         try:
+            # Join even on cancellation: no worker may publish after cleanup.
+            if self._publisher is not None:
+                self._publisher.shutdown(wait=True)
+                if exc_type is None:
+                    for digest in tuple(self._pending):
+                        self._finish_object(digest)
             if self.mode == "w" and exc_type is None:
                 check_cancelled()
                 manifest_data = {"parent": self.parent_id, "full": self.full, "files": self._files}

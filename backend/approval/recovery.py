@@ -3363,10 +3363,15 @@ class AgentCheckpointRecoveryService:
         if requested_files and not archive_files and not footprint:
             record.pop("archiveFiles", None)
             record["archiveScopeFallbackReason"] = "target_or_metadata_unavailable"
-        pathspecs = footprint_scope["pathspecs"] if footprint else [name for name in UNITY_PROJECT_CHECKPOINT_SCOPE if (project_root / name).is_dir()]
         if restore_files is not None:
             pathspecs = (list(UNITY_PROJECT_CHECKPOINT_SCOPE) if record.get("shellOperation") else
                          sorted({name.partition("/")[0] for name in restore_files}))
+        elif footprint:
+            pathspecs = footprint_scope["pathspecs"]
+        elif archive_files:
+            pathspecs = [name for name in UNITY_PROJECT_CHECKPOINT_SCOPE if (project_root / name).is_dir()]
+        else:
+            pathspecs = []  # Filled by the same traversal that captures the full snapshot.
         checkpoint_scope = footprint_scope or {
             "kind": "unity_project_files" if archive_files else "unity_project_top_level",
             "pathspecs": pathspecs,
@@ -3391,7 +3396,9 @@ class AgentCheckpointRecoveryService:
                     sources = (
                         [(project_base / Path(*PurePosixPath(name).parts), name) for name in archive_files]
                         if archive_files or footprint else
-                        self._iter_archive_project_files(project_base, pathspecs, directories)
+                        self._iter_archive_project_files(
+                            project_base, UNITY_PROJECT_CHECKPOINT_SCOPE, directories, present_roots=pathspecs,
+                        )
                     )
                     for source, relative in sources:
                         _, size = archive.add_file(source, relative)
@@ -3966,13 +3973,10 @@ class AgentCheckpointRecoveryService:
                 [(project_root / Path(*PurePosixPath(name).parts), name)
                  for name in ([*scope["archiveFiles"], *scope["archiveAbsentFiles"]] if footprint else archive_files)]
                 if archive_files or footprint else
-                [(source, source.relative_to(project_root).as_posix())
-                 for name in pathspecs
-                 for source in sorted((project_root / name).rglob("*"))
-                 if source.is_file()]
+                self._iter_archive_project_files(project_root, pathspecs)
             )
             for source, relative in sources:
-                if not source.is_file():
+                if (archive_files or footprint) and not source.is_file():
                     continue
                 crc = 0
                 with source.open("rb") as handle:
@@ -4058,23 +4062,32 @@ class AgentCheckpointRecoveryService:
                     "error": f"Cannot verify checkpoint scene availability before restore: {exc}"}
 
     @staticmethod
-    def _iter_archive_project_files(project_root: Path, pathspecs: list[str], directories: list[str] | None = None) -> list[tuple[Path, str]]:
+    def _iter_archive_project_files(
+        project_root: Path, pathspecs: Iterable[str], directories: list[str] | None = None,
+        *, present_roots: list[str] | None = None,
+    ) -> list[tuple[Path, str]]:
         from backend.approval.win_dir_scan import (
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, WIN_BATCH_SCAN, iter_dir_entries,
         )
+
+        def read_error(exc: OSError):
+            raise exc
 
         root = Path(os.path.abspath(project_root))
         collected: list[tuple[Path, str]] = []
         visited_dirs: set[tuple[int, int]] = set()
         for name in pathspecs:
             base = root / name
-            if not base.is_dir():
-                continue
             try:
                 base_stat = base.stat()
-                visited_dirs.add((int(base_stat.st_dev), int(base_stat.st_ino)))
-            except OSError:
+            except FileNotFoundError:
+                # Optional roots can be absent. Never infer absence from a failed enumeration.
                 continue
+            if not stat.S_ISDIR(base_stat.st_mode):
+                continue
+            if present_roots is not None:
+                present_roots.append(name)
+            visited_dirs.add((int(base_stat.st_dev), int(base_stat.st_ino)))
             if WIN_BATCH_SCAN:
                 stack: list[tuple[Path, str, int]] = [(base, name, int(base_stat.st_dev))]
                 while stack:
@@ -4082,20 +4095,14 @@ class AgentCheckpointRecoveryService:
                     check_cancelled()
                     if directories is not None and cur_dir != base:
                         directories.append(cur_rel)
-                    try:
-                        entries = iter_dir_entries(cur_dir)
-                    except OSError:
-                        continue
+                    entries = iter_dir_entries(cur_dir)
                     entries.sort(key=lambda item: item[0])
                     child_dirs: list[tuple[Path, str, int]] = []
                     for entry_name, attrs, file_id in entries:
                         child_path = cur_dir / entry_name
                         child_rel = f"{cur_rel}/{entry_name}"
                         if attrs & FILE_ATTRIBUTE_REPARSE_POINT:
-                            try:
-                                target_stat = child_path.stat()
-                            except OSError:
-                                continue
+                            target_stat = child_path.stat()
                             if stat.S_ISDIR(target_stat.st_mode):
                                 key = (int(target_stat.st_dev), int(target_stat.st_ino))
                                 if key not in visited_dirs:
@@ -4107,10 +4114,7 @@ class AgentCheckpointRecoveryService:
                             if file_id:
                                 key = (cur_dev, file_id)
                             else:
-                                try:
-                                    dstat = child_path.stat()
-                                except OSError:
-                                    continue
+                                dstat = child_path.stat()
                                 key = (int(dstat.st_dev), int(dstat.st_ino))
                             if key not in visited_dirs:
                                 visited_dirs.add(key)
@@ -4119,7 +4123,7 @@ class AgentCheckpointRecoveryService:
                             collected.append((child_path, child_rel))
                     stack.extend(reversed(child_dirs))
                 continue
-            for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=True):
+            for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=True, onerror=read_error):
                 check_cancelled()
                 if directories is not None and Path(dirpath) != base:
                     directories.append(Path(dirpath).relative_to(root).as_posix())
@@ -4128,10 +4132,7 @@ class AgentCheckpointRecoveryService:
                 kept_dirs: list[str] = []
                 for dname in dirnames:
                     dpath = Path(dirpath) / dname
-                    try:
-                        dstat = dpath.stat()
-                    except OSError:
-                        continue
+                    dstat = dpath.stat()
                     if not stat.S_ISDIR(dstat.st_mode):
                         continue
                     key = (int(dstat.st_dev), int(dstat.st_ino))
@@ -4141,7 +4142,7 @@ class AgentCheckpointRecoveryService:
                 dirnames[:] = kept_dirs
                 for fname in filenames:
                     fpath = Path(dirpath) / fname
-                    if fpath.is_file():
+                    if stat.S_ISREG(fpath.stat().st_mode):
                         collected.append((fpath, fpath.relative_to(root).as_posix()))
         collected.sort(key=lambda item: item[1])
         return collected

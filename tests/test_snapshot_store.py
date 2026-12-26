@@ -1,4 +1,5 @@
 import os
+import threading
 import zipfile
 from pathlib import Path
 
@@ -23,6 +24,59 @@ def capture(root, service, index, **kwargs):
         "id": f"ckpt_{index}", "projectRoot": str(root), "createdAt": "2026-12-23T12:00:00Z",
         "targetTool": "fixture", "operationId": f"op_{index}", **kwargs,
     })
+
+
+@pytest.mark.parametrize("batch_scan", [False, pytest.param(True, marks=pytest.mark.skipif(
+    os.name != "nt", reason="Windows directory enumeration"))])
+def test_directory_read_failure_cannot_publish_or_settle_a_partial_snapshot(project, monkeypatch, batch_scan):
+    from backend.approval import win_dir_scan
+
+    root, service = project
+    held = root / "Assets" / "Existing"
+    held.mkdir()
+    (root / "Assets" / "seen.txt").write_bytes(b"seen")
+    (held / "prior.txt").write_bytes(b"prior")
+    (held / "prior.txt.meta").write_bytes(b"meta")
+    original = capture(root, service, 0, restoreMode="operation")
+    assert original["fileCount"] == 3 and original["pathspecs"] == ["Assets"]
+    monkeypatch.setattr(win_dir_scan, "WIN_BATCH_SCAN", batch_scan)
+    owner, attr = (win_dir_scan, "iter_dir_entries") if batch_scan else (os, "scandir")
+    scan = getattr(owner, attr)
+
+    def busy(path):
+        if path == held or path == str(held):
+            raise PermissionError("directory busy")
+        return scan(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, attr, busy)
+        failed = capture(root, service, 1, restoreMode="operation")
+        assert not failed["ok"] and failed["blocking"] and "directory busy" in failed["error"]
+        assert not Path(failed["archivePath"]).exists()
+        settled = service.settle_archive_checkpoint(original)
+        assert "directory busy" in settled["afterStateError"] and "fileChanges" not in settled
+        history = service.preview_restore_checkpoint({"checkpointId": original["id"], "restoreMode": "history"})
+        assert not history["ok"] and "directory busy" in history["error"]
+    for record in (failed, original):
+        preview = service.preview_restore_checkpoint({"checkpointId": record["id"]})
+        assert not preview["ok"] and not preview.get("changedFiles")
+
+
+def test_unreadable_project_root_is_not_an_absent_optional_directory(project, monkeypatch):
+    root, service = project
+    packages = root / "Packages"
+    packages.mkdir()
+    original_stat = Path.stat
+
+    def unreadable(path, *args, **kwargs):
+        if path == packages:
+            raise PermissionError("cannot inspect Packages")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", unreadable)
+    failed = capture(root, service, 0, restoreMode="operation")
+    assert not failed["ok"] and "cannot inspect Packages" in failed["error"]
+    assert not Path(failed["archivePath"]).exists()
 
 
 def test_incremental_keys_survive_restart_and_interleaved_exact_capture(project, tmp_path):
@@ -143,6 +197,36 @@ def test_cancel_mid_stream_has_no_published_tree(project):
         record = capture(root, service, 0)
     assert record["status"] == "failed" and "cancelled" in record["error"]
     assert not any(path.is_file() for path in service.checkpoint_store_dir.rglob("*"))
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_full_snapshot_overlaps_flushes_and_joins_before_publication(project, monkeypatch, fail):
+    from backend.approval import snapshot_store
+
+    root, service = project
+    for name, data in (("a", b"one"), ("b", b"two"), ("c", b"one")):
+        (root / "Assets" / name).write_bytes(data)
+    both = threading.Barrier(2, timeout=5)
+    flush = snapshot_store.fsync_file_path
+
+    def concurrent_flush(path):
+        index = both.wait()
+        if fail and index == 1:
+            raise OSError("object flush failed")
+        flush(path)
+
+    monkeypatch.setattr(snapshot_store, "fsync_file_path", concurrent_flush)
+    result = capture(root, service, 0)
+    if fail:
+        assert result["status"] == "failed" and "object flush failed" in result["error"]
+        assert not any(path.is_file() for path in service.checkpoint_store_dir.rglob("*"))
+    else:
+        assert result["ok"], result
+        with SnapshotArchive(result["archivePath"]) as archive:
+            assert archive.read("Assets/a") == b"one"
+            assert archive.read("Assets/b") == b"two"
+            assert archive.read("Assets/c") == b"one"
+        assert result["storedBytes"] == sum(p.stat().st_size for p in service.checkpoint_store_dir.rglob("*.blob"))
 
 
 def test_real_legacy_project_zips_rotate_oldest_first_and_keep_one_full_baseline(tmp_path, monkeypatch):
