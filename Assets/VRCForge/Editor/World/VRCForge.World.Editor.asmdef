@@ -22,6 +22,8 @@
     "VRCForge.Editor.Json.dll",
     "Microsoft.CodeAnalysis.dll",
     "Microsoft.CodeAnalysis.CSharp.dll",
+    "VRC.Udon.Common.dll",
+    "System.Collections.Immutable.dll",
     "VRCSDK3.dll",
     "VRCSDKBase.dll",
     "VRCSDKBase-Editor.dll",

@@ -190,6 +190,7 @@ for _runtime_name, _owner in {
     "vrcforge_avatar_encryption_liltoon_apply_request": "behavior/interaction_generated_systems",
     "vrcforge_avatar_encryption_poiyomi_apply_request": "behavior/interaction_generated_systems",
     "vrcforge_avatar_encryption_remove_request": "behavior/interaction_generated_systems",
+    "vrcforge_query_engram": "diagnostics_build/validation_performance",
     "vrcforge_scan_avatar_performance": "diagnostics_build/validation_performance",
     "vrcforge_scan_thry_avatar_performance": "diagnostics_build/validation_performance",
     "vrcforge_apply_clothing_fx": "behavior/parameters_menus_layers",

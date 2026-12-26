@@ -250,6 +250,7 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
     ),
     "diagnostics": frozenset(
         {
+            "vrcforge_query_engram",
             "vrcforge_get_ndmf_errors",
             "vrcforge_doctor_report",
             "vrcforge_get_clientsim_state",

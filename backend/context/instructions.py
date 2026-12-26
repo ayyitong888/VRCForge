@@ -266,7 +266,8 @@ RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION = (
     "Checkpoint protocol: checkpointChoice is the session setting, initially require. "
     "Only an explicit switch in the current real user message permits checkpoint_choice="
     '{"mode":"skip","quote":"<exact substring of that message>"} or mode=require to restore checkpoints. '
-    "Omit it otherwise. The choice persists for this session. "
+    "Omit it otherwise. The choice persists for this session. Never skip on your own. "
+    "Skipping removes the retained restore point but preserves atomic writes. "
     "A switch-only request can use action=reply with checkpoint_choice.\n"
 )
 RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION = (

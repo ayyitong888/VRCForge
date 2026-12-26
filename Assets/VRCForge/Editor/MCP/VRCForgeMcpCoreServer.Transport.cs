@@ -566,6 +566,7 @@ namespace VRCForge.Editor
                         }
                         if (response != null)
                         {
+                            response["_engramSync"] = EngramJournal.Since(message?["params"]?["_meta"]?["io.vrcforge/engram"] as JObject);
                             WriteEnvelope(stream, response);
                         }
                     }

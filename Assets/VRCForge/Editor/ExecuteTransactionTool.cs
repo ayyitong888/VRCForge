@@ -126,6 +126,21 @@ namespace VRCForge.Editor
             return () => (T)get();
         }
 
+        readonly JArray observations = new();
+        void FieldReadback(Object owner, string operation, string type, string field, object actual, bool matched)
+        {
+            var key = EngramFacts.Persistent(owner);
+            if (key == null) return;
+            var evidence = new JObject { ["objectId"] = key, ["operation"] = operation, ["type"] = type,
+                ["property"] = field, ["readback"] = new JObject { [field] = WireValue(actual) } };
+            if (matched) observations.Add(evidence);
+            else
+            {
+                result["errorCode"] = "property_mismatch";
+                result["fieldObservations"] = new JArray(evidence);
+            }
+        }
+
         internal JObject Failure(Exception ex)
         {
             result["error"] = ex.GetBaseException().Message;
@@ -237,6 +252,7 @@ namespace VRCForge.Editor
             {
                 foreach (var check in checks) { Stopped(); check(); }
                 Persist();
+                observations.Clear();
                 foreach (var check in checks) { Stopped(); check(); }
                 var values = new JObject();
                 foreach (var pair in outputs)
@@ -247,6 +263,7 @@ namespace VRCForge.Editor
                 }
                 Stopped();
                 Undo.CollapseUndoOperations(group);
+                if (observations.Count > 0) result["fieldObservations"] = observations;
                 result["outputs"] = values;
                 result["sceneSaved"] = sceneChanged;
                 result["stepsCompleted"] = ids.Count;

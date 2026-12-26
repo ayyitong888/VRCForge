@@ -21,7 +21,7 @@ namespace VRCForge.Editor
     internal static class ScanScopeJournal
     {
         private const string StateKey = "VRCForge.ScanScopeJournal.v1";
-        private const int MaxScopes = 64;
+        private static int scopeBytes;
         private const int MaxObjects = 2048;
         private const int MaxStateBytes = 4 * 1024 * 1024;
         private static Journal state;
@@ -32,7 +32,7 @@ namespace VRCForge.Editor
             public string session = Guid.NewGuid().ToString("D");
             public long epoch;
             public long sceneEpoch;
-            public bool sealedForReload;
+
             public Dictionary<string, Watch> watches = new Dictionary<string, Watch>();
             public Dictionary<string, long> paths = new Dictionary<string, long>();
             public Dictionary<string, Scope> scopes = new Dictionary<string, Scope>();
@@ -59,33 +59,22 @@ namespace VRCForge.Editor
             public JObject repairFootprint;
             public JArray repairBefore;
             public long repairSceneRevision;
+            public int bytes;
         }
 
         static ScanScopeJournal()
         {
-            try
-            {
-                var saved = SessionState.GetString(StateKey, "");
-                state = string.IsNullOrEmpty(saved) ? new Journal() : JsonConvert.DeserializeObject<Journal>(saved);
-                if (state == null || state.watches == null || state.paths == null || state.scopes == null)
-                    throw new InvalidDataException();
-                if (!string.IsNullOrEmpty(saved))
-                {
-                    // SessionState retains the record, not evidence of events during
-                    // the detached-observer interval. Real reloads therefore expire it.
-                    state.epoch++;
-                    state.sealedForReload = false;
-                }
-            }
-            catch { state = new Journal(); }
-            AssemblyReloadEvents.beforeAssemblyReload += BeforeReload;
+            state = new Journal { epoch = SessionState.GetInt(StateKey + ".epoch", 0) + 1 };
+            SessionState.SetInt(StateKey + ".epoch", (int)state.epoch);
+            EngramJournal.Initialize(state.session, state.epoch);
+            AssemblyReloadEvents.beforeAssemblyReload += EngramJournal.Detach;
             ObjectChangeEvents.changesPublished += ChangesPublished;
             Undo.postprocessModifications += Postprocess;
-            Undo.undoRedoPerformed += Observe;
-            EditorApplication.playModeStateChanged += PlayChanged;
+            EditorApplication.playModeStateChanged += _ => SceneBoundary();
             EditorSceneManager.sceneDirtied += NoteRepairSceneChange;
-            EditorSceneManager.sceneClosed += scene => repairSceneRevisions.Remove(scene.handle);
-            Persist();
+            EditorSceneManager.sceneSaved += EngramJournal.Saved;
+            EditorSceneManager.sceneClosed += scene => { repairSceneRevisions.Remove(scene.handle); SceneBoundary(); };
+            EditorSceneManager.sceneOpened += (_, __) => SceneBoundary();
         }
 
         internal static JObject Capabilities()
@@ -99,34 +88,42 @@ namespace VRCForge.Editor
             };
         }
 
-        private static void Persist()
+        // Keep proofs in this domain only. Never persist a live object across a blind interval.
+        private static string Register(Scope scope)
         {
-            var text = JsonConvert.SerializeObject(state);
-            if (Encoding.UTF8.GetByteCount(text) > MaxStateBytes)
+            scope.bytes = Encoding.UTF8.GetByteCount(JsonConvert.SerializeObject(scope));
+            if (scope.bytes > MaxStateBytes) throw new InvalidDataException("scope_too_large");
+            if (scopeBytes + scope.bytes > MaxStateBytes)
             {
-                state.epoch++;
-                state.scopes.Clear();
-                state.watches.Clear();
-                state.paths.Clear();
-                text = JsonConvert.SerializeObject(state);
+                foreach (var pair in state.scopes.Where(x => x.Value.repairFootprint == null)
+                    .OrderBy(x => x.Value.capturedAt).ToArray())
+                {
+                    state.scopes.Remove(pair.Key);
+                    scopeBytes -= pair.Value.bytes;
+                    if (scopeBytes + scope.bytes <= MaxStateBytes * 3 / 4) break;
+                }
+                Prune(scope);
+                if (scopeBytes + scope.bytes > MaxStateBytes) throw new InvalidDataException("scope_journal_full");
             }
-            // Editor-session-owned, bounded state; no files, socket or asset writes.
-            SessionState.SetString(StateKey, text);
+            var token = "scope_" + Guid.NewGuid().ToString("N");
+            state.scopes.Add(token, scope);
+            scopeBytes += scope.bytes;
+            return token;
         }
 
-        private static void BeforeReload()
+        private static void Prune(Scope current)
         {
-            Observe();
-            state.sealedForReload = true;
-            Persist();
+            var scopes = state.scopes.Values.Append(current).ToArray();
+            var objects = new HashSet<string>(scopes.SelectMany(s => s.objects.Keys));
+            var files = new HashSet<string>(scopes.SelectMany(s => s.files.Keys));
+            foreach (var key in state.watches.Keys.Where(id => !objects.Contains(id)).ToArray()) state.watches.Remove(key);
+            foreach (var path in state.paths.Keys.Where(id => !files.Contains(id)).ToArray()) state.paths.Remove(path);
         }
 
-        private static void PlayChanged(PlayModeStateChange change)
+        private static void SceneBoundary()
         {
-            Observe();
-            if (change == PlayModeStateChange.ExitingEditMode || change == PlayModeStateChange.ExitingPlayMode)
-                state.sceneEpoch++;
-            Persist();
+            state.sceneEpoch++;
+            EngramJournal.SceneBoundary(state.sceneEpoch);
         }
 
         private static UndoPropertyModification[] Postprocess(UndoPropertyModification[] modifications)
@@ -140,11 +137,11 @@ namespace VRCForge.Editor
                 if (gameObject != null)
                     NoteRepairSceneChange(gameObject.scene);
             }
-            Observe();
+            EngramJournal.Modified(modifications);
             return modifications;
         }
 
-        private static void ChangesPublished(ref ObjectChangeEventStream stream) { Observe(); }
+        private static void ChangesPublished(ref ObjectChangeEventStream stream) { EngramJournal.Changes(ref stream); }
 
         private static void NoteRepairSceneChange(Scene scene)
         {
@@ -152,32 +149,11 @@ namespace VRCForge.Editor
                 repairSceneRevisions[scene.handle] = revision + 1;
         }
 
-        private static void Observe()
-        {
-            foreach (var pair in state.watches)
-            {
-                try
-                {
-                    var target = Resolve(pair.Key);
-                    var hash = target == null ? "missing" : MemoryHash(target);
-                    var dirty = target == null ? -1 : EditorUtility.GetDirtyCount(target);
-                    if (hash != pair.Value.hash || dirty != pair.Value.dirty)
-                    {
-                        pair.Value.revision++;
-                        pair.Value.hash = hash;
-                        pair.Value.dirty = dirty;
-                    }
-                }
-                catch { state.epoch++; }
-            }
-            Persist();
-        }
-
         internal static void Imported(string[] imported, string[] deleted, string[] moved, string[] movedFrom)
         {
             foreach (var path in imported.Concat(deleted).Concat(moved).Concat(movedFrom).Distinct())
                 if (state.paths.ContainsKey(path)) state.paths[path]++;
-            Observe();
+            EngramJournal.Imported(imported, deleted, moved, movedFrom);
         }
 
         private static string Identity(Object target)
@@ -634,13 +610,10 @@ namespace VRCForge.Editor
         {
             try
             {
-                Observe();
                 var scope = Measure(Roots(parameters ?? new JObject()), parameters);
                 scope.selector = (JObject)(parameters ?? new JObject()).DeepClone();
-                if (state.scopes.Count >= MaxScopes) throw new InvalidDataException("scope_journal_full");
-                var token = "scope_" + Guid.NewGuid().ToString("N");
-                state.scopes.Add(token, scope);
-                Persist();
+                var token = Register(scope);
+                EngramJournal.ObserveRoots(scope.roots.Select(Resolve));
                 var result = Receipt(true, "");
                 result["token"] = token;
                 result["capturedAt"] = scope.capturedAt;
@@ -678,7 +651,7 @@ namespace VRCForge.Editor
             if (write != null)
             {
                 state.scopes.Remove(token);
-                Persist();
+                scopeBytes -= saved.bytes;
             }
             if (saved.epoch != state.epoch) return Receipt(false, "domain_reload_observation_gap");
             if (saved.sceneEpoch != state.sceneEpoch) return Receipt(false, "play_mode_scene_scope_changed");
@@ -720,10 +693,7 @@ namespace VRCForge.Editor
 
         private static JObject RegisterRepairScope(Scope scope)
         {
-            if (state.scopes.Count >= MaxScopes) throw new InvalidDataException("scope_journal_full");
-            var token = "scope_" + Guid.NewGuid().ToString("N");
-            state.scopes.Add(token, scope);
-            Persist();
+            var token = Register(scope);
             var result = Receipt(true, "");
             result["token"] = token;
             result["capturedAt"] = scope.capturedAt;
@@ -837,11 +807,15 @@ namespace VRCForge.Editor
             internal RepairTargetException(string message) : base(message) { }
         }
 
+        internal static void ConfirmAssets(string token)
+        {
+            if (state.scopes.TryGetValue(token, out var scope)) EngramJournal.ConfirmAssets(scope.roots.Select(Resolve));
+        }
+
         internal static JObject Validate(JObject parameters)
         {
             try
             {
-                Observe();
                 var token = (string)parameters?["token"];
                 if (token == null || !state.scopes.TryGetValue(token, out var saved)) return Receipt(false, "scope_token_unavailable");
                 if (saved.epoch != state.epoch) return Receipt(false, "domain_reload_observation_gap");
@@ -873,8 +847,9 @@ namespace VRCForge.Editor
 
     internal sealed class ScanScopeAssetChanges : AssetPostprocessor
     {
-        private static void OnPostprocessAllAssets(string[] imported, string[] deleted, string[] moved, string[] movedFrom)
+        private static void OnPostprocessAllAssets(string[] imported, string[] deleted, string[] moved, string[] movedFrom, bool didDomainReload)
         {
+            if (didDomainReload) EngramJournal.Detach();
             ScanScopeJournal.Imported(imported, deleted, moved, movedFrom);
         }
     }
@@ -915,7 +890,9 @@ namespace VRCForge.Editor
             if (ScanScopeJournal.IsBlendshapeRepairToken(token))
                 return VRCForgeToolResult.Completed("Validated guarded Blendshape repair scope.",
                     ScanScopeJournal.CheckBlendshapeRepair(token, null, false));
-            return VRCForgeToolResult.Completed("Validated read-only scan scope.", ScanScopeJournal.Validate(parameters));
+            var validation = ScanScopeJournal.Validate(parameters);
+            if ((bool?)validation["valid"] == true) ScanScopeJournal.ConfirmAssets(token);
+            return VRCForgeToolResult.Completed("Validated read-only scan scope.", validation);
         }
     }
 }

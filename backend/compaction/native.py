@@ -11,7 +11,7 @@ from backend.compaction import handoff as compaction_handoff
 from backend.context import budget as context_budget
 from backend.compaction.tool_retention import fit_tools, fresh_inventory, project_inventory, inventory_snapshot
 from backend.context.selection import project_definition_history
-from backend.context import instructions as context_instructions
+from backend.context import engram, instructions as context_instructions
 from backend.context import native as native_context
 from backend.context.tool_images import guard_tool_request
 from backend.tools import contracts as tool_contracts
@@ -208,7 +208,7 @@ class NativeBudget:
             next_epoch = snapshot.get("compactionEpoch", 0) + 1
             child_read_only = origin.get("childReadOnly") is True
             current_digests = values.ensure_list(origin.get("currentRuntimeContextDigests"))
-            current_context = []
+            current_context = engram.opening(project_root)
             live_todo = origin.get("handoffTodoItems")
             todo_items = values.ensure_list(live_todo)
             for digest in current_digests:

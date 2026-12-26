@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.context import engram
 import json
 from copy import deepcopy
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -22,7 +23,6 @@ from backend.context import observations
 from backend.context import selection as tool_selection
 from backend.skills.scope import ACTIVATION_SCHEMA, tool_block_reason
 from backend.context.directory import request_tool_metadata, directory_at_turn_start, resident_definition, native_definition, share_resident_inputs
-from tool_usage_contract import CHECKPOINT_GUIDANCE
 from backend.tasks.todo_gates import project_lean_active_todo
 from backend.tools import contracts as tool_contracts
 from backend.tools import schemas as planner_schemas
@@ -227,7 +227,6 @@ def build_native_plan_request(
     }
     action_description = " ".join(action_descriptions[action] for action in control_actions)
     checkpoint_choice_schema = {
-        "description": CHECKPOINT_GUIDANCE.strip().replace("checkpointChoice", "checkpoint_choice"),
         "type": "object", "additionalProperties": False, "required": ["mode", "quote"],
         "properties": {
             "mode": {"type": "string", "enum": ["skip", "require"],
@@ -503,6 +502,8 @@ def build_native_plan_request(
                 turn_position = len(projected_messages) - 1
             else:
                 turn_context_message = last_slot_context("runtimeContextTurn") or ""
+    if project_context_active and project_path and not last_slot_context("engram"):
+        projected_messages.extend(engram.opening(project_path))
     if view := persistent_knowledge_view(observe.get("relatedContext"), projected_messages):
         knowledge_message = marker + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))
         projected_messages.append(native_runtime_observation(knowledge_message))

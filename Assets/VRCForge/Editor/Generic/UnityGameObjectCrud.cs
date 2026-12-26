@@ -83,6 +83,7 @@ namespace VRCForge.Editor
             try
             {
                 var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId, allowComponentId: false);
+                EngramJournal.ObserveRoots(new[] { go });
                 var t = go.transform;
 
                 var children = new List<object>();

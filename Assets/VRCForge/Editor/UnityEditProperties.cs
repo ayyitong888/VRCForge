@@ -71,6 +71,7 @@ namespace VRCForge.Editor
                 {
                     var path = ComponentCrudCore.GetHierarchyPath(tr);
                     if (paths.Length > 0 && !paths.Any(p => path == p || path.StartsWith(p + "/", StringComparison.Ordinal))) continue;
+                    if (paths.Contains(path)) EngramJournal.ObserveRoots(new[] { tr.gameObject });
                     foreach (var component in tr.GetComponents<Component>())
                     {
                         if (!component) { missing++; continue; }

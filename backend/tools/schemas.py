@@ -60,6 +60,7 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
         "userRequestedIrreversible?:boolean",
         "userRequestBasis?:string",
     ),
+    "vrcforge_query_engram": ("projectPath?:string", "mode?:string", "target?:string", "property?:string", "previousResultId?:object"),
     "vrcforge_inspect_udonsharp": ("projectPath?:string", "scriptPath?:string", "behaviourId?:string"),
     "vrcforge_get_udonsharp_diagnostics": ("projectPath?:string", "scriptPath:string", "operationId?:string"),
     "vrcforge_get_compile_errors": ("projectPath?:string", "maxErrors?:integer"),

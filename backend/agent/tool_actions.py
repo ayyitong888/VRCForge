@@ -5,7 +5,9 @@ from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.tools.contracts import AgentTool, resolve_catalog_tool
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from backend import engram
 from pathlib import Path
 from typing import Any, Mapping
 from backend.common.redaction import redact_sensitive, summarize_params
@@ -252,6 +254,7 @@ class TurnToolDispatch:
     project_context_active: bool
     agent_name: str
     goal_delivery_id: str
+    engram_seen: set[str] = field(default_factory=set, compare=False)
 
     def execute_shell(
         self, shell, *, step_tool, command, shell_cwd, shell_workspace_root, shell_step_params,
@@ -518,6 +521,10 @@ class TurnToolDispatch:
                 step_payload = execute_scoped_skill()
                 dispatched_trace = {**call_trace, "startedAt": started_at, "endedAt": utc_now_iso(),
                                     "dispatchStarted": step_payload.get("status") != "blocked"}
+        if engram.active is not None and self.project_root and isinstance(step_payload.get("result"), dict):
+            warnings = engram.active.warnings(self.project_root, step_payload["result"], self.engram_seen)
+            if warnings:
+                step_payload["result"] = {**step_payload["result"], "engramFacts": warnings}
         return SkillDispatch(step_payload, tool_wait_timed_out, tool_wait_target, dispatched_trace)
 
     def reconcile_question_result(self, step_tool, step_payload, planned_definition, *, questions, requested_selection):

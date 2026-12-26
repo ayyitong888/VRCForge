@@ -139,7 +139,14 @@ namespace VRCForge.Editor
                      "Unsupported creation field: " + field.Name);
                 var value = ComponentCrudCore.ConvertValue(field.Value, property.PropertyType);
                 setters.Add(c => property.SetValue(c, value));
-                verify.Add(c => Equals(property.GetValue(c), value));
+                verify.Add(c =>
+                {
+                    var actual = property.GetValue(c);
+                    var equal = Equals(actual, value);
+                    if (actual is float || actual is bool)
+                        FieldReadback(c.gameObject, "component", type.FullName, property.Name, actual, equal);
+                    return equal;
+                });
             }
             Component component = null;
             Apply(() =>

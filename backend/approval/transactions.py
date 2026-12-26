@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend import engram
+
 from backend.unity.results import confirmed_atomic_rollback_failure
 
 import copy
@@ -2248,6 +2250,7 @@ class AgentApprovalTransactionService:
             or auto_policy_reason
             or "This write request requires explicit user approval."
         ).strip()
+        facts = engram.active.warnings(extract_project_root(arguments), arguments, tool=target_tool) if engram.active else []
         approval = self._new_approval(
             agent_name=str(params.get("agent_name") or params.get("agentName") or "external-agent"),
             target_tool=target_tool,
@@ -2273,6 +2276,8 @@ class AgentApprovalTransactionService:
             review_before_publish=review_before_publish,
             saved_rule_scope=saved_rule_scope,
         )
+        if facts:
+            approval["engramFacts"] = facts
         if include_arguments_digest:
             approval["argumentsDigest"] = stable_hash(
                 json.dumps(
@@ -3090,6 +3095,7 @@ class AgentApprovalTransactionService:
                     )
                     shell_owns_lane = True
                     return result
+                signatures = engram.active.signatures(project_root, arguments) if engram.active else {}
                 with bind_runtime_core_write_settlement(), capture_unity_mcp_core_call_audits() as core_call_audits:
                     result = self._call_write_handler(
                         write_handler,
@@ -3110,7 +3116,7 @@ class AgentApprovalTransactionService:
                     capture_pending = False
                     checkpoint = self._record_write_return(
                         checkpoint, result, recovery, approval,
-                        undo_ctx={"skip_receipt": skip_info, "call_trace": call_trace, "target_tool": target_tool,
+                        undo_ctx={"signatures": signatures, "skip_receipt": skip_info, "call_trace": call_trace, "target_tool": target_tool,
                                   "arguments": arguments, "execution_id": execution_id,
                                   "operation_id": str(approval.get("operationId") or approval_id),
                                   "approval_id": approval_id, "project_root": project_root, "plan_progress": plan_progress},
@@ -4138,6 +4144,11 @@ class AgentApprovalTransactionService:
         if ensure_dict((recovery or {}).get("checkpoint")).get("partialImportOwnership"):
             checkpoint = recovery["checkpoint"]
         ctx = undo_ctx or {}
+        if engram.active is not None:
+            record = approval or {}
+            arguments = record.get("arguments") or ctx.get("arguments") or {}
+            engram.active.outcome(extract_project_root(arguments), record.get("targetTool") or ctx.get("target_tool"),
+                                  arguments, result, ctx.get("signatures"))
         plan_progress = ctx.get("plan_progress")
         extra_sources = (
             plan_progress.get("receipts")
@@ -6304,8 +6315,10 @@ class AgentApprovalTransactionService:
                     self._external_mcp_planned_calls(write_handler, arguments)
                 )
 
+        facts = engram.active.warnings(extract_project_root(arguments), arguments, tool=normalized_target) if engram.active else []
         operation_id = f"mcpwrite_{secrets.token_hex(16)}"
         prepared = {
+            **({"engramFacts": facts} if facts else {}),
             "_externalOperationId": operation_id,
             "targetTool": normalized_target,
             "arguments": arguments,
@@ -6719,6 +6732,7 @@ class AgentApprovalTransactionService:
 
             failure_layer = "external_mcp_write_execution"
             handler_started = True
+            signatures = engram.active.signatures(project_root, arguments) if engram.active else {}
             with capture_unity_mcp_core_call_audits() as core_call_audits:
                 result = self._call_external_mcp_write_handler(
                     write_handler,
@@ -6732,7 +6746,7 @@ class AgentApprovalTransactionService:
             capture_started = True
             checkpoint = self._record_write_return(
                 checkpoint, result, recovery,
-                undo_ctx={"skip_receipt": checkpoint_skip_receipt, "target_tool": target_tool,
+                undo_ctx={"signatures": signatures, "skip_receipt": checkpoint_skip_receipt, "target_tool": target_tool,
                           "arguments": arguments, "execution_id": execution_id,
                           "operation_id": operation_id, "approval_id": operation_id, "project_root": project_root},
             )

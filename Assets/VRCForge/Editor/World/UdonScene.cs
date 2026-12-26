@@ -58,6 +58,7 @@ namespace VRCForge.Editor
         internal static JObject Describe(UdonSharpBehaviour proxy)
         {
             var backing = UdonSharpEditorUtility.GetBackingUdonBehaviour(proxy);
+            EngramJournal.ObserveRoots(new[] { proxy.gameObject });
             var fields = Fields(proxy.GetType());
             return new JObject { ["objectId"] = Id(proxy.gameObject), ["behaviourId"] = Id(proxy),
                 ["backingId"] = Id(backing), ["scenePath"] = proxy.gameObject.scene.path,

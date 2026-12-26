@@ -5,6 +5,8 @@ from agent_question_service import (
     ASK_USER_USAGE_INSTRUCTION, CALL_USER_USAGE_INSTRUCTION,
     QUESTION_CONFIRMATION_INSTRUCTION, QUESTION_LANGUAGE_INSTRUCTION,
 )
+from backend import engram
+from backend.engram.structural_graph import StructuralGraph
 from backend.common.values import ensure_dict
 from backend.tools.contracts import normalize_exposure_layer
 from backend.tools.general import general_web_fetch_tool, general_web_search_tool
@@ -21,7 +23,15 @@ _CHILD_EFFORT = (
 )
 
 
-def register_observation_tools(register_tool, *, turns, goals) -> None:
+def register_observation_tools(register_tool, *, turns, goals, audit_dir) -> None:
+    engram.active = StructuralGraph(audit_dir / "engram")
+    register_tool(
+        "vrcforge_query_engram",
+        "When to use: query observed project structure locally by exact object ID. Modes: summary, drivers_of, "
+        "dependents_of, wd_audit, diff_since (previousResultId = prior asOf). "
+        "When NOT to use: authorize edits or assert current state. Negative example: an unobserved target is not missing.",
+        "read/debug", engram.active.query, write=False,
+    )
     register_tool(
         "vrcforge_web_fetch",
         str(GENERAL_AGENT_WEB_TOOL_METADATA["web_fetch"]["description"]),

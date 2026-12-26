@@ -1,6 +1,8 @@
 """Start and drain the dashboard runtime in process-owner order."""
 from __future__ import annotations
 
+from backend import engram
+
 import asyncio
 import threading
 from collections.abc import Awaitable, Callable
@@ -512,3 +514,5 @@ async def on_shutdown() -> None:
         await asyncio.gather(*wake_drains, return_exceptions=True)
     BACKGROUND_GOAL_WAKE_DRAIN_TASKS.clear()
     runtime.clear_mcp_mount()
+    if engram.active is not None:
+        engram.active.close()

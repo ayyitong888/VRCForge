@@ -8,6 +8,7 @@ namespace VRCForge.Editor
         private static void Register()
         {
             UnityEditPlan.WorldStep = UdonScene.Plan;
+            EngramJournal.World = WorldEngram.Read;
             UnityEditPlan.WorldOwned = (component, root) => component is UdonSharp.UdonSharpBehaviour ||
                 (component is VRC.Udon.UdonBehaviour && (root == nameof(VRC.Udon.UdonBehaviour.programSource)
                     || component.GetType().GetField(root) == null));

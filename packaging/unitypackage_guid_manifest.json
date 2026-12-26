@@ -780,6 +780,18 @@
     {
       "path": "Assets/VRCForge/Editor/World/UdonVariableEdits.cs",
       "guid": "1d80acda9fe14ca9bf2f7848d0d741b8"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/MCP/EngramFacts.cs",
+      "guid": "36f6dfc7eff448d587d5d8acdbc4c2f8"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/MCP/EngramJournal.cs",
+      "guid": "cbf8ea9e6eb04c619572863fbd711345"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/World/WorldEngram.cs",
+      "guid": "9395864fcc204eefa255cf16383e6937"
     }
   ]
 }

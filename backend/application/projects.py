@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import HTTPException
 
 import vrcforge_runtime_paths as runtime_paths
+from backend import engram
 from backend.common import atomic_io
 from backend.common.values import normalize_path_string
 from backend.sessions import attachments, project_index, transcripts
@@ -213,6 +214,8 @@ def recycle_unity_project_sync(
               "sourceRevisions": source_revisions}
     if removal.cleanup_warning:
         result["cleanupWarning"] = removal.cleanup_warning
+    if engram.active is not None and not engram.active.clear(project):
+        result["cleanupWarning"] = (result.get("cleanupWarning", "") + " Project structure cache could not be cleared.").strip()
     return result, sessions
 
 

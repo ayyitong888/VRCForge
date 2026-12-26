@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from backend import engram
+
 import json
 import logging
 import os
@@ -25,7 +27,7 @@ from unity_mcp_core_auth import (
 )
 from operation_context import current_operation_context
 
-from backend.unity import core_inventory
+from backend.unity import core_inventory, core_response
 from unity_mcp_tool_contract import (
     CORE_IDENTITY,
     CORE_UPDATE_REQUIRED_CAUSE,
@@ -268,6 +270,8 @@ def close_cached_core_connections(project_root: str | Path | None = None) -> Non
                 to_close.extend(_PROJECT_CONNECTION_POOLS.pop(binding, ()))
     for sock in to_close:
         _safe_close_socket(sock)
+    if engram.active is not None:
+        engram.active.gap(project_root)
     with _PROJECT_TOOL_CATALOG_LOCK:
         if target_key is None:
             _PROJECT_TOOL_CATALOGS.clear()
@@ -882,6 +886,8 @@ class UnityMcpCoreClient:
                     is_write=is_write, is_business_read=is_business_read,
                 )
             except UnityMcpCoreConnectionError as exc:
+                if engram.active is not None:
+                    engram.active.gap(self._connection.project_root)
                 if not is_write or getattr(exc, "request_sent", None) is False:
                     raise
                 # The submission response can be lost after acceptance. Recover only
@@ -1315,6 +1321,8 @@ class UnityMcpCoreClient:
         operation_context = current_operation_context()
         if operation_context is not None:
             metadata["io.vrcforge/operationId"] = operation_context.get("operationId")
+        if engram.active is not None:
+            metadata["io.vrcforge/engram"] = engram.active.cursor(self._connection.project_root)
         request_params["_meta"] = metadata
         frame = authenticated_core_request(
             self._connection.discovery_token, request_id, method, request_params,
@@ -1338,7 +1346,17 @@ class UnityMcpCoreClient:
             mark_sent()
 
     def _receive_modern_response(self, connection: _CoreStream, expected_id: int) -> Any:
-        return self._validate_response(self._read_line(connection), expected_id, require_complete=True)
+        return self._consume_response(self._read_line(connection), expected_id)
+
+    def _consume_response(self, frame, expected_id):
+        message = frame.get("message") if isinstance(frame, dict) else None
+        if (engram.active is not None and isinstance(frame, dict) and frame.get("schema") == TRANSPORT_SCHEMA and isinstance(message, dict)
+                and message.get("jsonrpc") == "2.0" and message.get("id") == expected_id):
+            sync = message.get("_engramSync")
+            if isinstance(sync, dict):
+                sync = {**sync, "instance": self._connection.instance_id}
+            engram.active.receive(self._connection.project_root, sync)
+        return self._validate_response(frame, expected_id, require_complete=True)
 
     def _receive_business_read(self, connection: _CoreStream, expected_id: int) -> Any:
         from unity_editor_wait_diagnostics import diagnose_unity_editor_wait
@@ -1389,61 +1407,9 @@ class UnityMcpCoreClient:
             raise failure
 
         frame = self._read_line(connection, after_idle=after_idle)
-        return self._validate_response(frame, expected_id, require_complete=True)
+        return self._consume_response(frame, expected_id)
 
-    @staticmethod
-    def _validate_response(envelope: Any, expected_id: int, *, require_complete: bool) -> Any:
-        if not isinstance(envelope, dict) or envelope.get("schema") != TRANSPORT_SCHEMA:
-            raise UnityMcpCoreError("Unity MCP Core returned an invalid transport response.")
-        message = envelope.get("message")
-        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or message.get("id") != expected_id:
-            raise UnityMcpCoreError("Unity MCP Core returned an invalid JSON-RPC response.")
-        if "error" in message:
-            error = message.get("error")
-            code = error.get("code") if isinstance(error, dict) else None
-            error_message = error.get("message") if isinstance(error, dict) else None
-            data = error.get("data") if isinstance(error, dict) else None
-            core_info = data.get("coreInfo") if isinstance(data, dict) else None
-            summary = ""
-            if isinstance(core_info, dict):
-                summary = (
-                    f" core={str(core_info.get('coreIdentity', ''))[:100]}"
-                    f" version={str(core_info.get('coreVersion', ''))[:80]}"
-                    f" protocol={str(core_info.get('protocolRange', ''))[:120]}"
-                    f" instance={str(core_info.get('instanceId', ''))[:100]}"
-                )
-            failure = UnityMcpCoreError(
-                f"Unity MCP Core rejected the request (code={code}): "
-                f"{str(error_message or 'request rejected')[:240]}.{summary}"
-            )
-            failure.cause_code = "unity_core_jsonrpc_error"
-            failure.details = {
-                "kind": "json_rpc_error",
-                "code": code,
-                "message": str(error_message or "")[:240],
-                "data": _bounded_json_value(data),
-            }
-            raise failure
-        if "result" not in message:
-            failure = UnityMcpCoreError("Unity MCP Core returned an invalid JSON-RPC response.")
-            failure.cause_code = "unity_core_jsonrpc_missing_result"
-            failure.details = {"kind": "invalid_json_rpc", "missing": "result"}
-            raise failure
-        result = message["result"]
-        # Write-operation receipts are a distinct modern shape (submit-once,
-        # poll-by-executionId), not tool results; recognize them explicitly.
-        if require_complete and not (isinstance(result, dict) and (
-                result.get("resultType") == "complete"
-                or result.get("schema") == "vrcforge.write-operation.v1")):
-            failure = UnityMcpCoreError("Unity MCP Core returned an incomplete modern result.")
-            failure.cause_code = "unity_core_invalid_result_shape"
-            failure.details = {
-                "kind": "invalid_result_shape",
-                "resultType": str(result.get("resultType") or "")[:80] if isinstance(result, dict) else None,
-                "actualType": type(result).__name__[:80],
-            }
-            raise failure
-        return result
+    _validate_response = staticmethod(core_response.validate_response)
 
     @staticmethod
     def _write_line(connection: socket.socket, payload: dict[str, Any]) -> None:
@@ -1554,18 +1520,6 @@ def _bounded_cause(kind: str, error: BaseException) -> dict[str, str]:
         "exceptionType": type(error).__name__[:80],
         "message": str(error).replace("\r", " ").replace("\n", " ").strip()[:240],
     }
-
-
-def _bounded_json_value(value: Any) -> Any:
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    if isinstance(value, str):
-        return value[:500]
-    if isinstance(value, list):
-        return [_bounded_json_value(item) for item in value[:20]]
-    if isinstance(value, dict):
-        return {str(key)[:80]: _bounded_json_value(item) for key, item in list(value.items())[:30]}
-    return type(value).__name__[:80]
 
 
 def _json_object_copy(value: dict[str, Any]) -> dict[str, Any]:
