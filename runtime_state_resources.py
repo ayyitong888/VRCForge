@@ -45,6 +45,10 @@ def read_state_page(envelope):
     base = scoped_base_uri(_uri(data["jobId"], data["frameIndex"], data["offset"]), envelope.get("contextId"))
     query = parse_qs(urlsplit(envelope["uri"]).query, keep_blank_values=True)
     stores = query.get("store", [])
+    # The registry appends the project partition after the session scope.
+    partition = parse_qs(urlsplit(envelope["canonicalUri"]).query).get("projectStore")
+    if partition:
+        base += "&projectStore=" + partition[0]
     if (resource_base_uri(envelope["uri"]) != base or query.get("revision") != ["1"]
             or len(stores) != 1 or not re.fullmatch(r"[0-9a-f]{32}", stores[0])
             or envelope["identity"].get("jobId") != data["jobId"]):

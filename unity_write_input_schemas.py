@@ -868,7 +868,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_start_runtime_observation"] = {
         "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1},
         "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"},
         "durationSeconds": {"type": "number", "minimum": 0.1, "maximum": 10},
-        "frameCount": {"type": "integer", "minimum": 1, "maximum": 32, "description": "Timed samples require at least 2. With stateBatch use exactly 1 + parameterSteps count."},
+        "frameCount": {"type": "integer", "description": "Required for timed sampling (2–32). Omit with stateBatch. The initial write and each parameter step are sampled once regardless of this value."},
         "width": {"type": "integer", "minimum": 128, "maximum": 512}, "height": {"type": "integer", "minimum": 128, "maximum": 512},
         **_OBSERVATION_VIEW,
         "stateBatch": {
@@ -892,7 +892,9 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_start_runtime_observation"] = {
                 "blendShapeNames": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 128}}
             }}},
     },
-    "required": ["projectPath", "avatarPath", "parameterName", "value", "durationSeconds", "frameCount", "width", "height", "cameraPosition", "targetPosition", "upVector", "fieldOfView"],
+    "required": ["projectPath", "avatarPath", "parameterName", "value", "durationSeconds", "width", "height", "cameraPosition", "targetPosition", "upVector", "fieldOfView"],
+    "if": {"required": ["stateBatch"]},
+    "else": {"required": ["frameCount"], "properties": {"frameCount": {"minimum": 2, "maximum": 32}}},
 }
 
 _SAFE_BACKUP_WHEN_TO_USE = "when-to-use: create or restore a project-owned safe backup for an explicit approved file protection or recovery operation."

@@ -48,6 +48,7 @@ class NativePlannerFixture:
         self.provider_route = ""
         self.provider_turn_state = {}
         self.admitted_images = set()
+        self.observation_sheets = {}
         self._tool_order = []
         self._queued_calls = []
         self.receipt_has_multiple_calls = False

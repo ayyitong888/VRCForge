@@ -556,6 +556,7 @@ class McpResourceRegistry:
         expected_type: str | None = None,
         expected_identity: Mapping[str, Any] | None = None,
         context_id: str | None = None,
+        project_root: str | Path | None = None,
         allow_stale: bool = False,
     ) -> dict[str, Any]:
         """Validate an exact, immutable Resource reference for a Prompt context."""
@@ -569,6 +570,8 @@ class McpResourceRegistry:
         if len(revisions) != 1 or not revisions[0].isdigit() or int(revisions[0]) < 1:
             raise McpResourceError("Resource reference must include one positive revision")
         store = _uri_store_key(uri)
+        if project_root is not None and (not store or store != self._project_store_key(project_root)):
+            raise McpResourceError("Resource reference does not belong to the requested project")
         if not self._index_path(store).exists():
             raise McpResourceError("Resource reference is unknown or stale; legacy or retired handles require explicit recapture")
         with self._transaction(store=store) as connection:

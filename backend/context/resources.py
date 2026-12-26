@@ -56,6 +56,16 @@ def read_native_tool_image_resource(
     if not context_id or registry is None or not project_path or not Path(project_path).is_absolute():
         raise ValueError("Tool image requires the current authenticated project session.")
     uri = preview.get("resourceUri")
+    if preview.get("schema") == "vrcforge.runtime_observation_frame.v1":
+        from runtime_frame_resources import RESOURCE_TYPE, _checked_bytes
+        record = registry.validate_reference(
+            uri, expected_type=RESOURCE_TYPE, context_id=context_id, project_root=project_path,
+            expected_identity={"jobId": preview["jobId"], "avatarPath": preview["avatarPath"]},
+        )
+        data = record["data"]
+        if any(data[key] != preview[key] for key in ("fileIndex", "sampleIndex", "width", "height")):
+            raise ValueError("Observation frame differs from the recorded sample.")
+        return {"png": _checked_bytes(data), "sha256": data["sha256"], "contextId": context_id}
     is_capture = preview.get("schema") == "vrcforge.scene_capture_preview.v1"
     identity_keys = ("captureId",) if is_capture else ("assetPath", "assetGuid")
     envelope = registry.validate_reference(

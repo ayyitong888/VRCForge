@@ -371,7 +371,7 @@ class RuntimePlannerService:
                     from native_tool_images import bind_tool_images, collect_tool_images
                     tool_image_content = collect_tool_images(
                         loop_state or [], self._tool_image_reader, project_path, admitted=native_turn.admitted_images,
-                        messages=native_request["messages"],
+                        messages=native_request["messages"], sheet_cache=native_turn.observation_sheets,
                     )
                     if tool_image_content:
                         native_request = bind_tool_images(native_request, tool_image_content, active_turn_start=active_turn_start)

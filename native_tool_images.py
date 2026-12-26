@@ -18,6 +18,7 @@ from typing import Any
 from PIL import Image
 
 from backend.common.media import MAX_PREVIEW_BYTES as _MAX_IMAGE_BYTES
+from backend.context import observation_sheets
 from backend.context.resources import native_mcp_attachments
 from backend.context.tool_images import (
     MAX_BASE64_CHARS as _MAX_BASE64_CHARS, MAX_LIVE, MESSAGE_MARKER as _MESSAGE_MARKER,
@@ -71,6 +72,7 @@ def collect_tool_images(
     resource_reader: Callable[[Mapping[str, Any], str], Mapping[str, Any]] | None,
     project_path: str,
     *, admitted: set[str | tuple] | None = None, messages: Sequence[Mapping[str, Any]] = (),
+    sheet_cache: dict | None = None,
 ) -> list[dict[str, Any]]:
     """Keep bounded recent image observations together across tool steps.
 
@@ -96,18 +98,28 @@ def collect_tool_images(
         # Admission is only a count for retired observations. Always validate
         # current bytes and permissions for every potentially live slot.
         key = uri
+        if kind == observation_sheets.SHEET and "cells" in candidate:
+            key = (kind, project_path, tuple((_source_uri(c["resourceUri"]), c["sampleIndex"], c["viewIndex"])
+                                             for c in candidate["cells"]))
         if admitted is not None and not uri and kind == "image":
             key = _inline_key(candidate, project_path)
         known = valid >= RECENT and key and admitted is not None and key in admitted
         if known and valid >= MAX_LIVE:
             valid += 1
             continue
-        if known and not uri and valid == RECENT:
+        if known and kind == "image" and not uri and valid == RECENT:
             # Only the final count and current reply grouping decide this slot.
             deferred = step, candidate, uri, frame
             content = []
         elif kind == "image":
             content = _inline_content(step, candidate, uri, frame, count_only=valid >= MAX_LIVE)
+        elif kind == observation_sheets.SHEET:
+            try:
+                cache = sheet_cache if valid < RECENT else None
+                data, mime = observation_sheets.render(candidate, resource_reader, project_path, cache, RECENT)
+                content = _provider_content(step, data, mime, "", cells=candidate["cells"])
+            except (ValueError, OSError) as exc:
+                content = _unavailable_content(step, str(exc))
         else:
             content = _collect_preview(step, candidate, resource_reader, project_path, kind, frame)
         if len(content) == 1:
@@ -335,10 +347,13 @@ def _provider_content(
     mime: str,
     uri: str,
     frame: Mapping[str, Any] | None = None,
+    *, cells: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     provenance = _image_provenance(step)
     if uri:
         provenance["sourceUri"] = uri
+    if cells:
+        provenance["views"] = [{"sampleIndex": c["sampleIndex"], "viewIndex": c["viewIndex"]} for c in cells]
     if frame is not None:
         camera = frame.get("cameraEvidence")
         for key, value, limit in (

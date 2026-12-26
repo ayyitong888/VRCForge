@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from backend.common.media import MAX_PREVIEW_BYTES
-from backend.context import budget
+from backend.context import budget, observation_sheets
 
 # Keep the existing four observations. Retiring a pair adds at most one
 # temporary image and leaves the prefix intact between batch boundaries.
@@ -63,6 +63,14 @@ def image_candidates(loop_state):
             candidates.extend(("vrcforge.scene_capture_preview.v1", capture["preview"], capture)
                               for capture in result["captures"]
                               if isinstance(capture, Mapping) and isinstance(capture.get("preview"), Mapping))
+        if (succeeded and tool_name == "vrcforge_get_runtime_observation"
+                and result.get("schema") == "vrcforge.runtime_observation.v1"
+                and result.get("status") == "completed" and result.get("verified") is True):
+            identity = ("observation", str(result.get("jobId")))
+            if identity not in seen:
+                seen.add(identity)
+                for group in reversed(list(observation_sheets.groups(result, RECENT))):
+                    yield step, observation_sheets.SHEET, group, None, ""
         for kind, candidate, frame in reversed(candidates):
             uri = source_uri(candidate.get("uri") if kind == "image" else candidate.get("resourceUri"))
             encoded = candidate.get("data")

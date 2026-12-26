@@ -401,14 +401,14 @@ def register_writes(
     )
     registry.register_tool(
         "vrcforge_get_runtime_observation",
-        "When to use: query one existing finite observation job on its exact Avatar and Editor, including partial status and actual frame cadence. When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
+        "When to use: query one existing finite observation job on its exact Avatar and Editor, including partial status and actual frame cadence. The native planner receives verified frames in capture order on up to four sheets labelled by sampleIndex and viewIndex. Check omission notices before drawing visual conclusions. When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
         "runtime/observation", unity_observation.runtime_observation_status_sync,
         polling=True,
         write=False,
     )
     register_write_handler(
         "vrcforge_start_runtime_observation",
-        "When to use: observe GM parameters, playable states and PNGs on one Avatar. Use stateBatch for ordered switches, multi-angle screenshots, regional deformation and layer fit with automatic parameter restoration. Omit it for timed sampling without restoration. Requires one active binding to avatarPath. The dedicated Gesture Manager Play Mode entry can establish it. Generic Play alone does not confirm a binding. When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
+        "When to use: observe GM parameters, playable states and PNGs on one Avatar. Use stateBatch for ordered switches, multi-angle screenshots, regional deformation and layer fit with automatic parameter restoration. Omit frameCount with stateBatch. The initial write and each parameter step trigger one sample. Timed sampling requires frameCount and leaves parameters changed. Requires one active binding to avatarPath. The dedicated Gesture Manager Play Mode entry can establish it. Generic Play alone does not confirm a binding. When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
         "medium", unity_observation.runtime_observation_start_sync,
         request_preparer=unity_observation.prepare_runtime_observation_request,
         requires_approved_execution_context=True,

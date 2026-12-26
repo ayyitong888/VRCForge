@@ -57,12 +57,14 @@ def receipt(states=None):
             "states":states or [{"controllerIndex":0,"layerIndex":i,"stateHash":1} for i in range(20)]}]}
 
 
-def test_context_bound_state_page_links_survive_history_read(tmp_path):
+@pytest.mark.parametrize("partition", [False, True])
+def test_context_bound_state_page_links_survive_history_read(tmp_path, partition):
     from runtime_state_resources import project_receipt
 
     registry = McpResourceRegistry(tmp_path / "store")
     raw = receipt()
     token = registry.context.set("runtime-session")
+    project = registry.project.set(str(tmp_path) if partition else None)
     try:
         projected = project_receipt(registry, raw, {})
         uri = projected["frames"][0]["statesResourceUri"]
@@ -81,6 +83,7 @@ def test_context_bound_state_page_links_survive_history_read(tmp_path):
         assert registry.generation == generation
     finally:
         registry.context.reset(token)
+        registry.project.reset(project)
     reopened = McpResourceRegistry(tmp_path / "store")
     first_uri = projected["frames"][0]["statesResourceUri"]
     first = json.loads(reopened.read(first_uri)["contents"][0]["text"])

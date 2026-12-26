@@ -207,7 +207,7 @@ def prepare_request(arguments, artifact_root):
     values = {key: arguments[key] for key in PUBLIC_KEYS if key in arguments}
     values["parameterSteps"] = arguments.get("parameterSteps", [])
     for key in PUBLIC_KEYS:
-        if key not in values:
+        if key not in values and not (key == "frameCount" and "stateBatch" in arguments):
             raise ValueError(key + " is required.")
     if not all(isinstance(values[key], str) and values[key].strip() for key in ("avatarPath", "parameterName")):
         raise ValueError("Exact Avatar and parameter names are required.")
@@ -240,9 +240,9 @@ def prepare_request(arguments, artifact_root):
         values["rendererProbes"] = validate_renderer_probes(arguments["rendererProbes"], values["avatarPath"])
     batch = arguments.get("stateBatch")
     if "stateBatch" in arguments:
-        if not isinstance(batch, dict) or values["frameCount"] != len(normalized_steps) + 1:
-            raise ValueError("stateBatch requires one frame per trigger, including the initial write.")
-        values["stateBatch"] = batch
+        if not isinstance(batch, dict):
+            raise ValueError("stateBatch must be an object.")
+        values.update(stateBatch=batch, frameCount=len(normalized_steps) + 1)
     for key, low, high in (("frameCount", 1 if batch is not None else 2, 32), ("width", 128, 512), ("height", 128, 512)):
         if type(values[key]) is not int or not low <= values[key] <= high:
             raise ValueError(key + " outside bounded range.")

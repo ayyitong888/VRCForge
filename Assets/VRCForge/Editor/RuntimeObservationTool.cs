@@ -169,12 +169,14 @@ namespace VRCForge.Editor
                 if (active != null) throw new InvalidOperationException("An observation job is already running; query its status.");
                 if (!EditorApplication.isPlaying) throw new InvalidOperationException("Play Mode is required.");
                 var duration = args.Value<double>("durationSeconds");
-                var count = args.Value<int>("frameCount");
                 var width = args.Value<int>("width"); var height = args.Value<int>("height");
                 var batch = args["stateBatch"] as JObject;
                 var stop = batch?.Annotation<BatchStop>();
                 if (stop?.Requested == true) return CancelledBeforeTrigger();
                 if (args["stateBatch"] != null && batch == null) throw new ArgumentException("stateBatch must be an object.");
+                if (args["parameterSteps"] != null && !(args["parameterSteps"] is JArray)) throw new ArgumentException("parameterSteps must be an array.");
+                var stepTokens = args["parameterSteps"] as JArray ?? new JArray();
+                var count = batch == null ? args.Value<int>("frameCount") : stepTokens.Count + 1;
                 ValidateLimits(duration, count, width, height, batch != null);
                 var path = args.Value<string>("avatarPath") ?? "";
                 if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("An exact Avatar path is required.");
@@ -195,8 +197,6 @@ namespace VRCForge.Editor
                 if (!GestureManagerRuntimeBridge.TryReadParameter(manager, name, out var parameter, out var before, out var initialType)) throw new ArgumentException("The exact existing GM parameter was not found.");
                 var requested = args.Value<float>("value");
                 if (float.IsNaN(requested) || float.IsInfinity(requested)) throw new ArgumentException("Parameter value must be finite.");
-                if (args["parameterSteps"] != null && !(args["parameterSteps"] is JArray)) throw new ArgumentException("parameterSteps must be an array.");
-                var stepTokens = args["parameterSteps"] as JArray ?? new JArray();
                 var steps = new List<ParameterStep>(); double previousStepTime = -1;
                 foreach (var token in stepTokens)
                 {
@@ -515,9 +515,9 @@ namespace VRCForge.Editor
                 Targets = job.Probes.Where(p => p.BlendShapeNames.Length > 0).GroupBy(p => (SkinnedMeshRenderer)p.Renderer)
                     .ToDictionary(group => group.Key, group => group.First().Path);
                 Shapes = new HashSet<(string, string)>(job.Probes.SelectMany(p => p.BlendShapeNames.Select(name => (p.Path, name))));
-                if (job.Count != job.Steps.Count + 1 || (job.Count + 1L) * views.Count > MaxFrames + 1
+                if ((job.Count + 1L) * views.Count > MaxFrames + 1
                     || (job.Count + 1L) * views.Count * job.Width * job.Height * 3 > 24 * 1024 * 1024)
-                    throw new ArgumentException("Use one frame per requested state and include every baseline view in the observation budget.");
+                    throw new ArgumentException("All states and baseline views must fit the observation budget.");
                 if (!ValidStepValue(initialType, job.Requested)) throw new ArgumentException("Initial parameter type mismatch.");
                 original.Add(job.ParameterName, new ParameterStep { Name = job.ParameterName, Type = initialType,
                     Parameter = job.Parameter, Value = (float)job.Before });
@@ -982,7 +982,7 @@ namespace VRCForge.Editor
         }
         internal sealed class ParameterStep { internal double TimeSeconds; internal string Name, Type; internal float Value, Initial; internal object Parameter; }
     }
-    [VRCForgeCommand(toolId: RuntimeObservationStartTool.ToolName, Access = VRCForgeCommandAccess.RequiresApproval, Summary = "Start one finite GM parameter observation with real frame artifacts.", UsesContinuation = true, ContinuationAction = "vrc_get_runtime_observation", ContinuationTimeoutSeconds = 12)]
+    [VRCForgeCommand(toolId: "vrc_start_runtime_observation", Access = VRCForgeCommandAccess.RequiresApproval, Summary = "Start one finite GM parameter observation with real frame artifacts.", UsesContinuation = true, ContinuationAction = "vrc_get_runtime_observation", ContinuationTimeoutSeconds = 12)]
     public static class RuntimeObservationStartTool
     {
         internal const string ToolName = "vrc_start_runtime_observation";
@@ -994,7 +994,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact existing GM parameter.")] public string parameterName { get; set; }
             [VRCForgeInput("Finite requested value.")] public float value { get; set; }
             [VRCForgeInput("0.1–10 seconds.")] public double durationSeconds { get; set; }
-            [VRCForgeInput("2–32 timed frames or one per trigger with stateBatch.")] public int frameCount { get; set; }
+            [VRCForgeInput("Required for timed sampling (2–32). Ignored with stateBatch, which captures once per trigger.", IsRequired = false)] public int frameCount { get; set; }
             [VRCForgeInput("128–512 pixels.")] public int width { get; set; }
             [VRCForgeInput("128–512 pixels.")] public int height { get; set; }
             [VRCForgeInput("Explicit camera position.")] public JObject cameraPosition { get; set; }

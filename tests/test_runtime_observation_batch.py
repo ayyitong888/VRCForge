@@ -16,7 +16,8 @@ def batch_args():
                 {"gameObjectPath": "Root/Avatar/Mesh", "componentIndex": 0, "boneRegion": "hand_left"}]}}
 
 
-def test_batch_is_exposed_prepared_and_claimed_in_one_write(tmp_path):
+@pytest.mark.parametrize("count", [None, 9])
+def test_batch_is_exposed_prepared_and_claimed_in_one_write(tmp_path, count):
     from backend.host import composition
     from jsonschema import Draft202012Validator
 
@@ -25,12 +26,22 @@ def test_batch_is_exposed_prepared_and_claimed_in_one_write(tmp_path):
     schema = next(tool["inputSchema"] for tool in gateway.build_external_mcp_tools("execution", ["*"])
                   if tool["name"] == name)
     values = batch_args()
-    Draft202012Validator(schema["properties"]["stateBatch"]).validate(values["stateBatch"])
+    values["projectPath"] = str(tmp_path)
+    values.pop("frameCount")
+    if count is not None:
+        values["frameCount"] = count
+    Draft202012Validator(schema).validate(values)
     prepared = observation.prepare_request(values, tmp_path)
     assert prepared["stateBatch"] == values["stateBatch"]
     [(command, claimed)] = gateway._write_handlers[name].approved_execution_plan_builder(prepared)
     assert command == "vrc_start_runtime_observation"
     assert claimed["stateBatch"] == values["stateBatch"]
+    assert claimed["frameCount"] == prepared["frameCount"] == 2
+    values.pop("stateBatch")
+    values.pop("frameCount", None)
+    assert not Draft202012Validator(schema).is_valid(values)
+    with pytest.raises(ValueError, match="frameCount"):
+        observation.prepare_request(values, tmp_path)
 
 
 def test_batch_budget_counts_all_views_including_baseline(tmp_path):
