@@ -1377,6 +1377,7 @@
       "rollbackAvailable": "执行前会创建检查点；恢复仍需另行确认。",
       "rollbackSkippedByUser": "本次无还原点（用户声明引用）：{{sourceQuote}}",
       "restoreEffect": "将恢复此前保存的状态；不会自动重复回滚。",
+      "restoreSceneInMemoryEffect": "仅在 Unity 内存中撤销这一步改动，不触碰磁盘文件，也不会生成磁盘安全备份；一次性回滚点消费后不可重复使用。",
       "rollbackDepends": "允许前请查看详情；是否能撤销取决于本次操作。"
     }
   },
@@ -2227,6 +2228,7 @@
     "technicalDetails": "技术详情",
     "previewGuide": "选择检查点，查看所属工程、受影响的文件及是否可恢复。",
     "failed": "失败",
+    "consumed": "已使用",
     "operation": {
       "set_material_texture": "更换材质贴图",
       "scene_save": "保存场景",
@@ -2274,6 +2276,9 @@
     "undoOperation": "仅撤销这一步操作",
     "undoOperationNotification": "只撤销这一步项目操作，不恢复整个项目。",
     "undoCompleted": "已撤销这一步操作。",
+    "sceneUndoCompleted": "已撤销场景中的内存改动，场景仍未保存。",
+    "sceneUndoWithSkips": "已撤销 {{reverted}} 项场景改动，保留了 {{skipped}} 项后续改动（{{reasons}}），场景仍未保存。",
+    "sceneUndoChangedNothing": "未能撤回任何场景改动（已跳过 {{skipped}} 项：{{reasons}}），该一次性回滚点已消费。",
     "undoCanBeUndone": "如果撤错了，可以从检查点列表里的「恢复前自动备份」撤回来。",
     "restorePending": "恢复审批正在等待确认。",
     "restorePartial": "检查点已部分恢复。",

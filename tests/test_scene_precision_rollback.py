@@ -574,3 +574,342 @@ def test_partial_core_restore_retains_actual_commit_state(tmp_path):
     assert receipt["partialRestore"] and receipt["commitState"] == "partial"
     assert receipt["what"] == "Component restored" and receipt["why"] == "Original order unavailable"
     assert receipt["next"]["instruction"] == "Inspect component order"
+
+
+def test_generic_payload_structured_content_and_component_feature_bind_existing_scene_precision(tmp_path):
+    root = _make_project(tmp_path)
+    gw = _gateway(tmp_path / "app")
+    svc = gw.approval_transactions
+    target = _scene_target(root, scope="object")
+
+    def prepare_scene(_root, _args):
+        return {
+            "ok": True,
+            "checkpointStrategy": "scene_precision",
+            "scenePath": "Assets/Main.unity",
+            "sceneGuid": "a" * 32,
+            "coreInstanceId": "core-live-1",
+        }
+
+    # Exact shape emitted by unity_mcp_write_sync when strict_result is False (including vrcforge_create_component_feature)
+    svc.register_write_handler(
+        "vrcforge_create_component_feature",
+        "Create VRCFury feature",
+        "medium",
+        lambda _args: {
+            "ok": True,
+            "toolName": "vrc_create_component_feature",
+            "readbackVerified": True,
+            "inMemoryReadback": True,
+            "committed": True,
+            "readback": {"featureKind": "toggle"},
+            "result": {
+                "exitCode": 0,
+                "stdout": "",
+                "stderr": "",
+                "payload": {
+                    "structuredContent": {
+                        "success": True,
+                        "data": {
+                            "sceneMutationJournalId": "smj_feature_payload_1",
+                            "coreInstanceId": "core-live-1",
+                            "scenePath": "Assets/Main.unity",
+                            "changed": True,
+                            "committed": True,
+                            "verified": True,
+                            "readbackVerified": True,
+                            "inMemoryReadback": True,
+                            "readback": {"featureKind": "toggle"},
+                        },
+                    }
+                },
+            },
+        },
+        checkpoint_prepare_handler=prepare_scene,
+    )
+    req = svc.create_apply_request({
+        "target_tool": "vrcforge_create_component_feature",
+        "arguments": {"projectPath": str(root), "executionTarget": target},
+    })
+    aid = req["approval"]["id"]
+    svc.approve(aid)
+    applied = svc.apply_approved({"approval_id": aid})
+    assert applied["status"] == "done", applied
+    ckpt = applied["checkpoint"]
+    assert ckpt["strategy"] == "scene_precision"
+    assert ckpt["status"] == "ready"
+    assert ckpt["journalBound"] is True
+    assert ckpt["sceneMutationJournalId"] == "smj_feature_payload_1"
+    assert ckpt["sceneMutationJournalIds"] == ["smj_feature_payload_1"]
+    # Existing scene_precision must be updated in place (same ID, never a second checkpoint ID).
+    unique_ids = {row["id"] for row in gw.checkpoint_recovery._read_checkpoint_entries(limit=None)}
+    assert unique_ids == {ckpt["id"]}
+
+
+@pytest.mark.parametrize("lane", ["internal", "external"])
+@pytest.mark.parametrize("auto_disk_enabled", [True, False])
+def test_unity_undo_typed_and_wrapper_record_ready_scene_precision_checkpoint(tmp_path, lane, auto_disk_enabled):
+    from approved_unity_execution import current_approved_unity_execution
+
+    root = _make_project(tmp_path)
+    gw = _gateway(tmp_path / "app")
+    cfg = gw.external_config.ensure_config()
+    cfg.enabled = True
+    cfg.auto_checkpoints_enabled = auto_disk_enabled
+    gw.external_config.save_config(cfg)
+    svc = gw.approval_transactions
+    rec = gw.checkpoint_recovery
+
+    # Register typed blendshape tool (also in ADJUSTMENT_CHECKPOINT_TARGETS!) + generic wrapper.
+    def blend_write(arguments):
+        plan = current_approved_unity_execution()
+        if plan is not None:
+            core_args = arguments.get("arguments") if isinstance(arguments.get("arguments"), dict) else arguments
+            plan.claim("vrc_apply_blendshapes", core_args, root).complete()
+        return {
+            "ok": True,
+            "toolName": "vrc_apply_blendshapes",
+            "result": {
+                "exitCode": 0,
+                "stdout": "",
+                "stderr": "",
+                "payload": {
+                    "structuredContent": {
+                        "success": True,
+                        "data": {
+                            "sceneMutationJournalId": "smj_blend_undo_1",
+                            "coreInstanceId": "core-undo-1",
+                            "scenePath": "Assets/Main.unity",
+                            "changed": True,
+                            "committed": True,
+                            "verified": True,
+                            "sceneSaved": False,
+                            "readbackVerified": True,
+                            "inMemoryReadback": True,
+                            "readback": {"applied": 1},
+                        },
+                    }
+                },
+            },
+        }
+
+    svc.register_write_handler(
+        "vrcforge_apply_blendshapes",
+        "Apply blendshapes",
+        "medium",
+        blend_write,
+        unity_undo_tool="vrc_apply_blendshapes",
+        requires_approved_execution_context=True,
+        approved_execution_plan_builder=lambda args: [("vrc_apply_blendshapes", args)],
+        external_mcp_capability="blendshapes",
+    )
+    svc.register_write_handler(
+        "vrcforge_unity_mcp_write",
+        "Generic wrapper",
+        "medium",
+        blend_write,
+        requires_approved_execution_context=True,
+        approved_execution_plan_builder=lambda args: [(args["toolName"], args.get("arguments") or {})],
+        external_mcp_capability="unity_write",
+    )
+
+    for tool, args in (
+        ("vrcforge_apply_blendshapes", {"projectPath": str(root), "avatarPath": "Avatar"}),
+        ("vrcforge_unity_mcp_write", {"projectPath": str(root), "toolName": "vrc_apply_blendshapes", "arguments": {}}),
+    ):
+        if lane == "internal":
+            created = svc.create_apply_request({"target_tool": tool, "arguments": args})
+            aid = created["approval"]["id"]
+            svc.approve(aid)
+            applied = svc.apply_approved({"approval_id": aid})
+            assert applied["status"] == "done", applied
+            ckpt = applied["checkpoint"]
+            assert applied["approval"].get("checkpointSkipped") is None
+            assert applied["approval"]["preWriteCheckpointSkipped"] is True
+            assert applied["approval"]["rollbackAvailable"] is True
+            assert applied["approval"]["rollbackScope"] == "scene_in_memory"
+            assert applied["outcome"]["checkpointId"] == ckpt["id"]
+        else:
+            prepared = svc.prepare_external_mcp_write(tool, args)
+            applied = svc.execute_prepared_external_mcp_write(prepared)
+            assert applied["status"] == "done", applied
+            ckpt = applied["checkpoint"]
+            assert applied.get("checkpointSkipped") is None
+            assert applied["preWriteCheckpointSkipped"] is True
+            assert applied["rollbackAvailable"] is True
+            assert applied["rollbackScope"] == "scene_in_memory"
+            assert applied["outcome"]["checkpointId"] == ckpt["id"]
+
+        assert ckpt["strategy"] == "scene_precision"
+        assert ckpt["rollbackScope"] == "scene_in_memory"
+        assert ckpt["touchesDiskFiles"] is False
+        assert ckpt["journalBound"] is True
+        assert ckpt["status"] == "ready"
+        assert ckpt["sceneMutationJournalId"] == "smj_blend_undo_1"
+        assert ckpt["sceneMutationJournalIds"] == ["smj_blend_undo_1"]
+        assert ckpt["sessionToken"] == "core-undo-1"
+        assert ckpt["scenePath"] == "Assets/Main.unity"
+        assert "restoreMode" not in ckpt
+        assert "archivePath" not in ckpt
+        assert "noOp" not in ckpt
+        assert ckpt["targetTool"] == tool
+
+    # No ZIPs, no apply-recovery rows, and NO adjustment checkpoint items created for scene_precision.
+    assert list(rec._ports.checkpoint_store_dir().rglob("*.zip")) == []
+    assert not rec.apply_recovery_log_path.exists()
+    assert rec.list_adjustment_checkpoints()["count"] == 0
+
+
+def test_unity_undo_skips_point_on_preview_noop_pending_user_skip_and_handles_partial_and_record_failure(tmp_path, monkeypatch):
+    root = _make_project(tmp_path)
+    gw = _gateway(tmp_path / "app")
+    cfg = gw.external_config.ensure_config()
+    cfg.enabled = True
+    gw.external_config.save_config(cfg)
+    svc = gw.approval_transactions
+    rec = gw.checkpoint_recovery
+
+    mode = {"case": "no_id"}
+
+    def write_handler(_args):
+        if mode["case"] == "no_id":
+            return {"ok": True, "changed": False, "mutationStarted": False, "committed": False, "readbackVerified": True}
+        if mode["case"] == "pending":
+            return {"ok": True, "status": "pending", "pending": True, "jobId": "job-1", "sceneMutationJournalId": "smj_pending"}
+        if mode["case"] == "partial_fail":
+            return {
+                "ok": False,
+                "status": "partial",
+                "error": "step 2 failed",
+                "steps": [
+                    {"ok": True, "sceneMutationJournalId": "smj_exec_1", "coreInstanceId": "core-1"},
+                    {"ok": False, "status": "not_executed", "mutationStarted": False, "sceneMutationJournalId": "smj_never"},
+                ],
+            }
+        return {"ok": True, "sceneMutationJournalId": "smj_ok_1", "coreInstanceId": "core-1", "committed": True, "readbackVerified": True}
+
+    svc.register_write_handler(
+        "vrcforge_rename_gameobject",
+        "Rename object",
+        "medium",
+        write_handler,
+        unity_undo_tool="vrc_rename_gameobject",
+        external_mcp_capability="scene_rename",
+    )
+
+    # 1. No journal ID / no-op -> must NOT create a checkpoint or noOp placeholder
+    for case in ("no_id", "pending"):
+        mode["case"] = case
+        req = svc.create_apply_request({"target_tool": "vrcforge_rename_gameobject", "arguments": {"projectPath": str(root)}})
+        svc.approve(req["approval"]["id"])
+        res = svc.apply_approved({"approval_id": req["approval"]["id"]})
+        assert "checkpoint" not in res
+    assert rec._read_checkpoint_entries(limit=None) == []
+
+    # 2. User explicit skip on external MCP -> must NOT create a checkpoint
+    mode["case"] = "ok"
+    prepared = svc.prepare_external_mcp_write(
+        "vrcforge_rename_gameobject",
+        {"projectPath": str(root), "checkpointChoice": {"mode": "skip", "quote": "这次不用检查点"}},
+        external_session_id="ext-1",
+    )
+    skipped = svc.execute_prepared_external_mcp_write(prepared, external_session_id="ext-1")
+    assert skipped["status"] == "done"
+    assert "checkpoint" not in skipped
+    assert skipped["rollbackAvailable"] is False
+    assert rec._read_checkpoint_entries(limit=None) == []
+
+    # 3. Partial completion binds only executed step without turning failure into success
+    mode["case"] = "partial_fail"
+    req = svc.create_apply_request({"target_tool": "vrcforge_rename_gameobject", "arguments": {"projectPath": str(root)}})
+    svc.approve(req["approval"]["id"])
+    failed = svc.apply_approved({"approval_id": req["approval"]["id"]})
+    assert failed["status"] != "done"
+    assert failed["checkpoint"]["sceneMutationJournalIds"] == ["smj_exec_1"]
+
+    # 4. Checkpoint persistence failure preserves real write result, emits audit & warning, never retries write
+    mode["case"] = "ok"
+    write_calls = []
+    orig_write = svc._ports.state.write_handlers["vrcforge_rename_gameobject"].handler
+
+    def counted_write(a):
+        write_calls.append(a)
+        return orig_write(a)
+
+    svc._ports.state.write_handlers["vrcforge_rename_gameobject"] = replace(
+        svc._ports.state.write_handlers["vrcforge_rename_gameobject"], handler=counted_write,
+    )
+    monkeypatch.setattr(type(rec), "_append_checkpoint", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")))
+    req = svc.create_apply_request({"target_tool": "vrcforge_rename_gameobject", "arguments": {"projectPath": str(root)}})
+    svc.approve(req["approval"]["id"])
+    res = svc.apply_approved({"approval_id": req["approval"]["id"]})
+    assert res["status"] == "done"
+    assert len(write_calls) == 1
+    assert res["checkpointRecordFailed"] is True
+    assert res["rollbackAvailable"] is False
+    assert "disk full" in res["checkpointRecordError"]
+    audit_events = [json.loads(line) for line in gw.audit.path.read_text(encoding="utf-8").splitlines()]
+    assert any(row.get("event") == "scene_precision_checkpoint_record_failed" for row in audit_events)
+
+
+def test_scene_undo_zero_reverted_with_skips_consumes_once_and_fails_closed_without_restored_true(tmp_path):
+    root = _make_project(tmp_path)
+    gw = _gateway(tmp_path / "app")
+    rec = gw.checkpoint_recovery
+    ckpt = rec._create_scene_precision_checkpoint(root, {
+        "schema": "vrcforge.checkpoint.v1",
+        "id": "ckpt_all_skipped",
+        "createdAt": "2026-12-26T00:00:00Z",
+        "targetTool": "vrcforge_rename_gameobject",
+        "status": "ready",
+        "journalBound": True,
+        "scenePath": "Assets/Main.unity",
+        "sceneGuid": "a" * 32,
+        "coreInstanceId": "core-1",
+        "sessionToken": "sess-1",
+        "sceneMutationJournalId": "smj_skip_all",
+        "sceneMutationJournalIds": ["smj_skip_all"],
+    })
+    assert ckpt["status"] == "ready"
+    log_lines_before = len(rec.checkpoint_log_path.read_text(encoding="utf-8").splitlines())
+    assert log_lines_before == 1
+
+    # Simulate Core's exact SceneMutationJournal.cs:1105-1145 return when all items were skipped (ok=true, consumed in Unity)
+    rec.scene_precision_rollback_handler = lambda _r, _c: {
+        "ok": True,
+        "phase": "rollback_scene",
+        "status": "rolled_back_with_skips",
+        "revertedItems": [],
+        "revertedCount": 0,
+        "skippedUserEdits": [{"kind": "object_name", "target": "Avatar/Hat", "reason": "field_modified_by_user"}],
+        "skippedCount": 1,
+        "partialRestore": False,
+        "snapshotLost": False,
+        "mutationStarted": False,
+        "sceneSaved": False,
+        "saved": False,
+        "persistenceState": "in_memory",
+        "sceneSaveNotice": "改动在内存里，场景还没保存",
+    }
+    first = rec.restore_checkpoint({"checkpointId": ckpt["id"], "preview": False})
+    assert first["ok"] is False
+    assert first["restored"] is False
+    assert first["mutationStarted"] is False
+    assert first["errorCode"] == "scene_undo_changed_nothing"
+    assert first["snapshotLost"] is False
+    assert first["retryable"] is False
+    assert first["consumed"] is True
+    assert first["revertedCount"] == 0
+    assert first["skippedCount"] == 1
+    assert "field_modified_by_user" in first["why"]
+    # Consumed persisted exactly once in checkpoints.jsonl
+    log_lines_after = len(rec.checkpoint_log_path.read_text(encoding="utf-8").splitlines())
+    assert log_lines_after == 2
+    assert rec._load_checkpoint(ckpt["id"])["status"] == "consumed"
+
+    # Second restore fails closed as already consumed without re-invoking Unity
+    rec.scene_precision_rollback_handler = lambda *_a: pytest.fail("consumed checkpoint must not call Unity again")
+    second = rec.restore_checkpoint({"checkpointId": ckpt["id"], "preview": False})
+    assert second["ok"] is False
+    assert second["errorCode"] == "scene_rollback_already_consumed"
+

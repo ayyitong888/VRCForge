@@ -13,6 +13,9 @@ const bundle = await build({
       import { useState } from "react";
       import { createRoot } from "react-dom/client";
       import { initializeI18n } from "./src/i18n";
+      import i18n from "./src/i18n";
+      import { presentApproval } from "./src/lib/approval-presentation";
+      import { useApprovalExecution } from "./src/features/approvals/use-approval-execution";
       import { previewAdjustmentCheckpoint } from "./src/lib/api/checkpoints";
       import { useCheckpointViews } from "./src/features/checkpoints/use-checkpoint-views";
       import { useCheckpointWorkspaceController } from "./src/hooks/use-checkpoint-workspace-controller";
@@ -109,6 +112,90 @@ const bundle = await build({
         </section>;
       }
       window.mountPreviewRace = changeEndpoint => createRoot(document.getElementById("root")).render(<PreviewRace changeEndpoint={changeEndpoint} />);
+      function ScenePrecisionFixture() {
+        const [notice, setNotice] = useState("");
+        const controller = useCheckpointWorkspaceController({
+          endpoint: "http://scene-undo.test", runtimeConnected: true, activeView: "checkpoints",
+          activeProjectPath: projectRoot, setActiveView: noop, startRuntime: async () => null,
+          refresh: async () => {}, setError: noop,
+        });
+        const pendingApproval = {
+          id: "apr-scene-1",
+          status: "pending",
+          targetTool: "vrcforge_restore_checkpoint",
+          arguments: { checkpointId: "ckpt-scene-ready", preview: false },
+          preview: {
+            ok: true,
+            strategy: "scene_precision",
+            rollbackScope: "scene_in_memory",
+            touchesDiskFiles: false,
+            scenePath: "Assets/Main.unity",
+            checkpoint: { id: "ckpt-scene-ready", strategy: "scene_precision", rollbackScope: "scene_in_memory", touchesDiskFiles: false, scenePath: "Assets/Main.unity" },
+          },
+        };
+        const approvalExec = useApprovalExecution({
+          endpoint: "http://scene-undo.test",
+          activeRuntimeProjectPath: projectRoot,
+          checkpointsVisible: true,
+          pendingApprovalItems: [pendingApproval],
+          externalApprovalItems: [],
+          setRuntimeNotice: setNotice,
+          setError: noop,
+          appendToChat: noop,
+          chatIdForSessionId: () => "",
+          refresh: async () => {},
+          refreshRuntimeRuns: async () => {},
+          loadCheckpoints: async () => {},
+          reloadChatStorageState: async () => true,
+        });
+        window.sceneApprovalPresentation = {
+          scene: presentApproval(pendingApproval, i18n.t.bind(i18n)),
+          nonSceneTouchesFalse: presentApproval({
+            id: "apr-other-1",
+            status: "pending",
+            targetTool: "vrcforge_restore_checkpoint",
+            arguments: { checkpointId: "ckpt-other" },
+            preview: { touchesDiskFiles: false, checkpoint: { id: "ckpt-other", strategy: "local_state_archive" } },
+          }, i18n.t.bind(i18n)),
+        };
+        return <section id="scene-precision-ui">
+          <output id="scene-ckpt-msg">{controller.checkpointMessage}</output>
+          <output id="scene-approval-notice">{notice}</output>
+          <button type="button" onClick={() => void approvalExec.approveShell("apr-scene-1")}>Approve scene restore</button>
+          <CheckpointWorkspace
+            checkpoints={controller.checkpoints}
+            selectedProjectPath={projectRoot}
+            canCreateAdjustment={false}
+            interruptedRecoveries={[]}
+            adjustmentCheckpoints={[]}
+            preview={controller.checkpointPreview}
+            recoveryPreview={null}
+            adjustmentPreview={null}
+            loading={controller.loadingCheckpoints}
+            restoringId={controller.restoringCheckpointId}
+            recoveryBusyId=""
+            adjustmentBusyId=""
+            message={controller.checkpointMessage}
+            recoveryMessage=""
+            adjustmentMessage=""
+            onRefresh={() => void controller.loadCheckpoints()}
+            onPreview={controller.previewCheckpoint}
+            onRestore={controller.restoreCheckpoint}
+            onPreviewRecovery={noop}
+            onRestoreRecovery={noop}
+            onExportRecoveryBundle={noop}
+            onResolveRecovery={noop}
+            onCreateAdjustment={noop}
+            onPreviewAdjustment={noop}
+            onSelectAdjustment={noop}
+            onApplyAdjustment={noop}
+            onOverwriteAdjustment={noop}
+            onRenameAdjustment={noop}
+            onDeleteAdjustment={noop}
+          />
+        </section>;
+      }
+      window.mountScenePrecision = () => createRoot(document.getElementById("root")).render(<ScenePrecisionFixture />);
       function Fixture() {
         const [preview, setPreview] = useState(null);
         const controller = useCheckpointWorkspaceController({endpoint: "http://checkpoint.test", runtimeConnected: false,
@@ -480,6 +567,160 @@ try {
   await checkPreviewRace(false);
   await checkPreviewRace(true);
   console.log("PASS project and endpoint: delayed A preview stays out of B, preview only, B reminder survives in chat");
+
+  // Verify scene_precision workspace preview, consumed badge, restore results, approval card, and execution notices.
+  let sceneRestoreReply = {
+    ok: true,
+    status: "done",
+    result: {
+      ok: true,
+      restored: true,
+      strategy: "scene_precision",
+      rollbackScope: "scene_in_memory",
+      touchesDiskFiles: false,
+      status: "rolled_back",
+      revertedCount: 2,
+      skippedCount: 0,
+      skippedUserEdits: [],
+      sceneSaveNotice: "改动在内存里，场景还没保存",
+    },
+  };
+  let approvalExecReply = {
+    ok: true,
+    execution: {
+      status: "done",
+      result: {
+        ok: true,
+        restored: true,
+        strategy: "scene_precision",
+        rollbackScope: "scene_in_memory",
+        status: "rolled_back_with_skips",
+        revertedCount: 1,
+        skippedCount: 1,
+        skippedUserEdits: [{ target: "Avatar/Hat", reason: "field_modified_by_user" }],
+      },
+    },
+  };
+  await page.route("http://scene-undo.test/**", route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/app/checkpoints") {
+      return route.fulfill({
+        json: {
+          ok: true,
+          checkpoints: [
+            { id: "ckpt-scene-ready", targetTool: "vrcforge_rename_gameobject", strategy: "scene_precision", rollbackScope: "scene_in_memory", touchesDiskFiles: false, scenePath: "Assets/Main.unity", ok: true, status: "ready", createdAt: "2026-12-26T00:00:00Z" },
+            { id: "ckpt-scene-used", targetTool: "vrcforge_apply_blendshapes", strategy: "scene_precision", rollbackScope: "scene_in_memory", touchesDiskFiles: false, scenePath: "Assets/Main.unity", ok: true, status: "consumed", consumedAt: "2026-12-26T00:01:00Z", createdAt: "2026-12-26T00:00:00Z" },
+          ],
+        },
+      });
+    }
+    if (url.pathname === "/api/app/checkpoints/ckpt-scene-ready/preview") {
+      return route.fulfill({
+        json: {
+          ok: true,
+          strategy: "scene_precision",
+          rollbackScope: "scene_in_memory",
+          touchesDiskFiles: false,
+          scenePath: "Assets/Main.unity",
+          changedFiles: [],
+          workingTreeStatus: [],
+          note: "In-memory scene rollback only.",
+          checkpoint: { id: "ckpt-scene-ready", targetTool: "vrcforge_rename_gameobject", strategy: "scene_precision", rollbackScope: "scene_in_memory", touchesDiskFiles: false, scenePath: "Assets/Main.unity", ok: true, status: "ready" },
+        },
+      });
+    }
+    if (url.pathname === "/api/app/checkpoints/ckpt-scene-ready/restore") {
+      return route.fulfill({ json: sceneRestoreReply });
+    }
+    if (url.pathname === "/api/app/agent/approvals/apr-scene-1/approve") {
+      return route.fulfill({ json: approvalExecReply });
+    }
+    return route.fulfill({ json: { ok: true, checkpoints: [], recoveries: [] } });
+  });
+  await page.setContent('<div id="root"></div>');
+  await page.evaluate(() => window.mountScenePrecision());
+  const sceneSection = page.locator("#scene-precision-ui");
+  await sceneSection.getByText("Used", { exact: true }).waitFor({ timeout: 3000 });
+  await sceneSection.locator("[data-vrcforge-checkpoint-list] section button").first().click();
+  const sceneDetail = sceneSection.locator("[data-vrcforge-checkpoint-detail]");
+  await sceneDetail.getByText(/Restore the scene in memory without changing files on disk/).waitFor({ timeout: 3000 });
+  assert.equal(await sceneDetail.getByText(/Changed files/).count(), 0);
+  const pres = await page.evaluate(() => window.sceneApprovalPresentation);
+  assert.match(pres.scene.rollback, /without changing disk files or creating a disk safety backup/);
+  assert.doesNotMatch(pres.nonSceneTouchesFalse.rollback, /without changing disk files/);
+
+  // 1. Reverted > 0, skipped == 0 -> sceneUndoCompleted, never promises disk safety backup
+  await sceneDetail.getByRole("button", { name: "Undo only this step" }).click();
+  await page.waitForFunction(() => document.querySelector("#scene-ckpt-msg")?.textContent?.includes("unsaved"));
+  assert.doesNotMatch(await sceneSection.locator("#scene-ckpt-msg").innerText(), /Automatic pre-restore backup/);
+
+  // 2. Reverted > 0, skipped > 0 -> shows both counts & skip reasons
+  sceneRestoreReply = {
+    ok: true,
+    status: "done",
+    result: {
+      ok: true,
+      restored: true,
+      strategy: "scene_precision",
+      rollbackScope: "scene_in_memory",
+      status: "rolled_back_with_skips",
+      revertedCount: 1,
+      skippedCount: 2,
+      skippedUserEdits: [{ target: "Avatar/Hat", reason: "field_modified_by_user" }],
+    },
+  };
+  await sceneDetail.getByRole("button", { name: "Undo only this step" }).click();
+  await page.waitForFunction(() => document.querySelector("#scene-ckpt-msg")?.textContent?.includes("field_modified_by_user"));
+  const withSkipsText = await sceneSection.locator("#scene-ckpt-msg").innerText();
+  assert.match(withSkipsText, /1.*2/);
+
+  // 3. Reverted == 0, skipped > 0 -> scene_undo_changed_nothing (never restored, never snapshot lost)
+  sceneRestoreReply = {
+    ok: false,
+    status: "failed",
+    error: "No scene changes were undone (1 skipped: Avatar/Hat (field_modified_by_user)).",
+    result: {
+      ok: false,
+      restored: false,
+      strategy: "scene_precision",
+      rollbackScope: "scene_in_memory",
+      errorCode: "scene_undo_changed_nothing",
+      revertedCount: 0,
+      skippedCount: 1,
+      skippedUserEdits: [{ target: "Avatar/Hat", reason: "field_modified_by_user" }],
+      consumed: true,
+    },
+  };
+  await sceneDetail.getByRole("button", { name: "Undo only this step" }).click();
+  await page.waitForFunction(() => document.querySelector("#scene-ckpt-msg")?.textContent?.includes("No scene changes were undone"));
+  const nothingText = await sceneSection.locator("#scene-ckpt-msg").innerText();
+  assert.doesNotMatch(nothingText, /snapshot lost|Checkpoint restored/i);
+
+  // 4. Approval execution notice for scene_precision rolled_back_with_skips & scene_undo_changed_nothing
+  await sceneSection.getByRole("button", { name: "Approve scene restore" }).click();
+  await page.waitForFunction(() => document.querySelector("#scene-approval-notice")?.textContent?.includes("field_modified_by_user"));
+  assert.doesNotMatch(await sceneSection.locator("#scene-approval-notice").innerText(), /Automatic pre-restore backup/);
+  approvalExecReply = {
+    ok: true,
+    execution: {
+      status: "failed",
+      error: "Unchanged and consumed.",
+      result: {
+        ok: false,
+        restored: false,
+        strategy: "scene_precision",
+        rollbackScope: "scene_in_memory",
+        errorCode: "scene_undo_changed_nothing",
+        revertedCount: 0,
+        skippedCount: 1,
+        skippedUserEdits: [{ target: "Avatar/Hat", reason: "target_missing" }],
+      },
+    },
+  };
+  await sceneSection.getByRole("button", { name: "Approve scene restore" }).click();
+  await page.waitForFunction(() => document.querySelector("#scene-approval-notice")?.textContent?.includes("Unchanged and consumed."));
+  await page.unroute("http://scene-undo.test/**");
+  console.log("PASS scene_precision workspace preview, consumed badge, restore outcomes, and approval execution notices");
 } finally {
   await browser.close();
 }

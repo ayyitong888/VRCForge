@@ -3,7 +3,7 @@ import { AlertTriangle, Archive, Check, ChevronDown, Download, Eye, History, Loa
 import i18n from "../../i18n";
 import { useEffect, useRef, useState } from "react";
 import { ActionDialog, type DialogAction } from "../ui/action-dialog";
-import { restorableRecoveryCheckpoint, type AdjustmentCheckpoint, type AgentCheckpoint, type AgentCheckpointPreview, type InterruptedApplyRecovery, type InterruptedApplyRecoveryPreview } from "../../lib/api";
+import { isSceneInMemoryCheckpoint, restorableRecoveryCheckpoint, type AdjustmentCheckpoint, type AgentCheckpoint, type AgentCheckpointPreview, type InterruptedApplyRecovery, type InterruptedApplyRecoveryPreview } from "../../lib/api";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -247,7 +247,7 @@ export function CheckpointWorkspace({
                     <span className="min-w-0 flex-1 break-words text-sm font-medium">
                       {checkpointTitle(checkpoint)}
                     </span>
-                    <Badge tone={checkpoint.ok ? "ok" : "warn"} className="h-6 shrink-0">
+                    <Badge tone={checkpoint.status === "consumed" ? "muted" : checkpoint.ok ? "ok" : "warn"} className="h-6 shrink-0">
                       {checkpointStatus(checkpoint)}
                     </Badge>
                   </div>
@@ -566,8 +566,13 @@ export function CheckpointWorkspace({
                     onClick={() => preview.checkpoint?.id && onRestore(preview.checkpoint.id, preview.checkpoint.restoreMode === "history")}
                   >
                     {restoringId ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
-                    {i18n.t(preview.checkpoint?.restoreMode === "operation" ? "checkpoint.undoOperation"
-                      : preview.checkpoint?.restoreMode === "history" ? "checkpoint.restoreHistory" : "checkpoint.restore")}
+                    {i18n.t(
+                      isSceneInMemoryCheckpoint(preview.checkpoint, preview) || preview.checkpoint?.restoreMode === "operation"
+                        ? "checkpoint.undoOperation"
+                        : preview.checkpoint?.restoreMode === "history"
+                          ? "checkpoint.restoreHistory"
+                          : "checkpoint.restore",
+                    )}
                   </Button>
                 </div>
               </div>
@@ -638,6 +643,17 @@ export function CheckpointWorkspace({
 
 
 function CheckpointScope({ preview }: { preview: AgentCheckpointPreview }) {
+  if (isSceneInMemoryCheckpoint(preview.checkpoint, preview)) {
+    const scene = preview.scenePath || preview.checkpoint?.scenePath || "";
+    return (
+      <div className="grid gap-3">
+        <InlineAlert tone="info">
+          {i18n.t("checkpoint.recoveryInMemory", { scene })}
+        </InlineAlert>
+        {preview.note ? <div className="text-sm text-muted-foreground">{preview.note}</div> : null}
+      </div>
+    );
+  }
   const changed = preview.changedFiles;
   const working = preview.workingTreeStatus;
   const skippedFiles = preview.checkpoint?.restoreMode === "operation"
@@ -663,9 +679,9 @@ function CheckpointScope({ preview }: { preview: AgentCheckpointPreview }) {
 
 function RecoveryRestoreImpact({ preview }: { preview: AgentCheckpointPreview }) {
   const checkpoint = preview.checkpoint;
-  if (preview.touchesDiskFiles === false) {
+  if (isSceneInMemoryCheckpoint(checkpoint, preview)) {
     return <InlineAlert tone="info">
-      {i18n.t("checkpoint.recoveryInMemory", { scene: preview.scenePath || "" })}
+      {i18n.t("checkpoint.recoveryInMemory", { scene: preview.scenePath || checkpoint?.scenePath || "" })}
     </InlineAlert>;
   }
   const roots = checkpoint?.pathspecs || checkpoint?.checkpointScope?.pathspecs || [];
@@ -716,6 +732,7 @@ function checkpointTitle(checkpoint: AgentCheckpoint) {
 
 function checkpointStatus(checkpoint: AgentCheckpoint) {
   if (checkpoint.status === "ready") return i18n.t("doctor.ready");
+  if (checkpoint.status === "consumed") return i18n.t("checkpoint.consumed");
   if (checkpoint.status === "failed") return i18n.t("checkpoint.failed");
   if (checkpoint.status === "unavailable") return i18n.t("common.unavailable");
   return checkpoint.status || i18n.t(checkpoint.ok ? "doctor.ready" : "common.unavailable");

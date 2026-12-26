@@ -472,3 +472,163 @@ def test_exact_archive_restores_package_and_settings_without_metadata(tmp_path):
     assert restored["status"] == "restored", restored
     assert all((project / name).read_bytes() == content for name, content in original.items())
     assert (project / "Assets/Main.unity").read_bytes() == b"unrelated"
+
+
+def test_save_callback_mutating_clean_file_outside_preview_restores_all_and_keeps_later_unrelated_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Section 3.5 counter-example: OnWillSaveAssets callback writes an originally clean file outside preview."""
+    project = _make_unity_project(tmp_path)
+    clean_asset = project / "Assets" / "CleanPluginTarget.asset"
+    clean_meta = project / "Assets" / "CleanPluginTarget.asset.meta"
+    clean_asset.write_text("clean-before-callback\n", encoding="utf-8")
+    clean_meta.write_text("fileFormatVersion: 2\nguid: " + "7" * 32 + "\n", encoding="utf-8")
+    original_scene = (project / "Assets" / "Main.unity").read_bytes()
+    original_scene_meta = (project / "Assets" / "Main.unity.meta").read_bytes()
+    original_clean = clean_asset.read_bytes()
+    original_clean_meta = clean_meta.read_bytes()
+
+    gw = AgentGateway(tmp_path / "app" / "config.json", tmp_path / "app" / "audit")
+    _register_scene_save_handler(gw, monkeypatch)
+    # Preview only lists Shirt.mat as dirty, while saveCallbacksMayAffectOtherAssets is True.
+    dirty_rows = [{"path": "Assets/Materials/Shirt.mat", "guid": MAT_GUID, "assetType": "Material", "isDirty": True}]
+    monkeypatch.setattr(
+        asset_previews,
+        "_invoke_authoritative_unity_preview",
+        lambda *_a, **_k: _scene_save_preview(
+            project,
+            action="save",
+            dirty_assets=dirty_rows,
+            save_callbacks_may_affect_other_assets=True,
+        ),
+    )
+
+    def _fake_apply_with_callback(_settings, _tool, _arguments, **_kwargs):
+        # Scene + metadata saved AND a plugin OnWillSaveAssets callback mutates CleanPluginTarget + its .meta!
+        (project / "Assets" / "Main.unity").write_text("saved-scene-yaml\n", encoding="utf-8")
+        (project / "Assets" / "Main.unity.meta").write_text(f"fileFormatVersion: 2\nguid: {SCENE_GUID}\n# touched\n", encoding="utf-8")
+        clean_asset.write_text("mutated-by-plugin-callback\n", encoding="utf-8")
+        clean_meta.write_text("fileFormatVersion: 2\nguid: " + "7" * 32 + "\n# plugin-meta\n", encoding="utf-8")
+        payload = {
+            "schema": "vrcforge.scene_save.v1",
+            "operation": "scene_save_save",
+            "ok": True,
+            "preview": False,
+            "verified": True,
+            "changed": True,
+            "saved": True,
+            "mutationCount": 1,
+            "mutationStarted": True,
+            "commitState": "committed",
+            "checkpointRestoreRequired": False,
+            "manualRecoveryRequired": False,
+            "action": "save",
+            "scenePath": "Assets/Main.unity",
+            "sceneGuid": SCENE_GUID,
+            "sceneIsDirty": False,
+            "readback": {
+                "path": "Assets/Main.unity",
+                "guid": SCENE_GUID,
+                "scene": {"isDirty": False, "isLoaded": True},
+            },
+            "savedAssets": [],
+            "remainingDirtyAssets": [],
+        }
+        return McpResult(exit_code=0, stdout="", stderr="", payload=payload)
+
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", _fake_apply_with_callback)
+
+    svc = gw.approval_transactions
+    created = svc.create_apply_request({
+        "target_tool": "vrcforge_scene_save",
+        "arguments": {
+            "projectPath": str(project),
+            "action": "save",
+            "scenePath": "Assets/Main.unity",
+            "targetAssetGuids": [],
+        },
+    })
+    aid = created["approval"]["id"]
+    svc.approve(aid)
+    applied = svc.apply_approved({"approval_id": aid})
+    assert applied["status"] == "done", applied
+
+    ckpt = applied["checkpoint"]
+    assert ckpt["unityPrepare"]["archiveScopeReason"] == "full_project_scene_save_fallback:uncertain_save_callbacks"
+    assert ckpt["checkpointScope"]["kind"] == "unity_project_top_level"
+    assert ckpt["restoreMode"] == "operation"
+    assert "Assets/CleanPluginTarget.asset" in ckpt["fileChanges"]
+    assert "Assets/CleanPluginTarget.asset.meta" in ckpt["fileChanges"]
+    assert "Assets/Main.unity" in ckpt["fileChanges"]
+    assert "directoryBaseline" not in ckpt
+
+    # Later unrelated edit to BigModel.fbx must survive rollback!
+    (project / "Assets" / "BigModel.fbx").write_bytes(b"LATER-UNRELATED-EDIT")
+    gw.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda *_a, **_k: {"ok": True}
+    gw.checkpoint_recovery.checkpoint_restore_handler = lambda *_a, **_k: {"ok": True}
+    restored = gw.checkpoint_recovery.restore_checkpoint({"checkpointId": ckpt["id"], "projectRoot": str(project)})
+    assert restored["status"] == "restored", restored
+    assert (project / "Assets" / "Main.unity").read_bytes() == original_scene
+    assert (project / "Assets" / "Main.unity.meta").read_bytes() == original_scene_meta
+    assert clean_asset.read_bytes() == original_clean
+    assert clean_meta.read_bytes() == original_clean_meta
+    assert (project / "Assets" / "BigModel.fbx").read_bytes() == b"LATER-UNRELATED-EDIT"
+
+
+def test_capture_operation_single_handle_preserves_missing_unreadable_directory_and_non_ntfs_semantics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.approval import operation_undo
+    from backend.approval.operation_undo import capture_operation
+
+    project = _make_unity_project(tmp_path)
+    gw = AgentGateway(tmp_path / "app" / "config.json", tmp_path / "app" / "audit")
+    rec = gw.checkpoint_recovery
+    ckpt = rec._create_archive_checkpoint(  # noqa: SLF001
+        project,
+        {
+            "schema": "vrcforge.checkpoint.v1",
+            "id": "ckpt-single-handle",
+            "createdAt": "2026-12-26T00:00:00Z",
+            "targetTool": "vrcforge_scene_save",
+            "restoreMode": "operation",
+            "projectRoot": str(project),
+        },
+    )
+    archive_path = Path(ckpt["archivePath"])
+
+    # 1. Missing file must be recorded as deletion (after=None), NOT swallowed into skipped.
+    (project / "Assets" / "Texture.png").unlink()
+    settled_missing = capture_operation(ckpt, archive_path, rec._iter_archive_project_files)  # noqa: SLF001
+    assert settled_missing["fileChanges"]["Assets/Texture.png"]["after"] is None
+    assert "Assets/Texture.png" not in settled_missing.get("afterStateSkippedFiles", [])
+
+    # 2. Sharing conflict / unreadable file must go into afterStateSkippedFiles, NOT deletion.
+    real_stable_key = operation_undo.stable_key
+
+    def sharing_violation(path: Path):
+        if path.name == "BigModel.fbx":
+            raise PermissionError(13, "sharing violation")
+        return real_stable_key(path)
+
+    monkeypatch.setattr(operation_undo, "stable_key", sharing_violation)
+    settled_locked = capture_operation(ckpt, archive_path, rec._iter_archive_project_files)  # noqa: SLF001
+    assert "Assets/BigModel.fbx" in settled_locked.get("afterStateSkippedFiles", [])
+    assert "Assets/BigModel.fbx" not in settled_locked["fileChanges"]
+
+    # 3. Non-NTFS (stable_key returns None) must still hash via shell_current_file and detect content edits.
+    monkeypatch.setattr(operation_undo, "stable_key", lambda _path: None)
+    (project / "Assets" / "Main.unity").write_text("edited-on-non-ntfs\n", encoding="utf-8")
+    settled_non_ntfs = capture_operation(ckpt, archive_path, rec._iter_archive_project_files)  # noqa: SLF001
+    assert "Assets/Main.unity" in settled_non_ntfs["fileChanges"]
+    assert settled_non_ntfs["fileChanges"]["Assets/Main.unity"]["after"] is not None
+
+    # 4. File replaced by directory must land in afterStateSkippedFiles (not treated as deletion).
+    monkeypatch.setattr(operation_undo, "stable_key", real_stable_key)
+    mat_path = project / "Assets" / "Materials" / "Shirt.mat"
+    mat_path.unlink()
+    mat_path.mkdir()
+    settled_dir = capture_operation(ckpt, archive_path, rec._iter_archive_project_files)  # noqa: SLF001
+    assert "Assets/Materials/Shirt.mat" in settled_dir.get("afterStateSkippedFiles", [])
+    assert "Assets/Materials/Shirt.mat" not in settled_dir["fileChanges"]
+

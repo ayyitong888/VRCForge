@@ -35,19 +35,26 @@ def unity_undo_receipt() -> dict[str, Any]:
     return {"checkpointSkipped": True, "checkpointSkipReason": "unity_undo"}
 
 
+def is_unity_undo_write(
+    handler: AgentWriteHandler,
+    plan: Mapping[str, Any] | None,
+    handlers: Mapping[str, AgentWriteHandler],
+) -> bool:
+    if handler.unity_undo_tool:
+        return True
+    if handler.name == "vrcforge_unity_mcp_write":
+        calls = (plan or {}).get("calls") or ()
+        core = calls[0].get("toolName") if len(calls) == 1 else None
+        return bool(core and any(h.unity_undo_tool == core for h in handlers.values()))
+    return False
+
+
 def automatic_checkpoint(
     handler: AgentWriteHandler, arguments: Mapping[str, Any], plan: Mapping[str, Any],
     handlers: Mapping[str, AgentWriteHandler], *, enabled: bool,
 ) -> tuple[bool, dict[str, Any]]:
     """Use the registered operation and the host's setting, never a tool argument."""
-    undo = handler.unity_undo_tool
-    if handler.name == "vrcforge_unity_mcp_write":
-        # The generic wrapper dispatches one sealed Core call. Reuse the typed
-        # handler's declaration even when the caller used the generic wrapper.
-        calls = plan.get("calls") or ()
-        core = calls[0].get("toolName") if len(calls) == 1 else None
-        undo = core and any(h.unity_undo_tool == core for h in handlers.values())
-    if undo:
+    if is_unity_undo_write(handler, plan, handlers):
         return False, unity_undo_receipt()
     if not _requires_pre_write_checkpoint(handler, arguments):
         return False, {}

@@ -15,6 +15,7 @@ def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> di
     project = Path(checkpoint["projectRoot"])
     scope = checkpoint_restore_file_scope(checkpoint)
     with snapshot_volume_cache(), SnapshotArchive(archive_path) as archive:
+        archive_directories = archive.directories
         before = {name: archive.digest(name) for name in archive.namelist()}
         if not all(before.values()):
             raise ValueError("Missing operation baseline.")
@@ -29,7 +30,13 @@ def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> di
                 raise ValueError("Invalid operation path.")
             key = archive.key(name)
             try:
-                if key and (project / name).is_file() and stable_key(project / name) == key:
+                matched = False
+                if key:
+                    try:
+                        matched = stable_key(project / name) == key
+                    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+                        matched = False
+                if matched:
                     after[name] = before[name]
                 else:
                     after[name] = shell_current_file(project, name)[1]
@@ -49,12 +56,22 @@ def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> di
                     skipped.add(name)
                     del changes[name]
         result["afterStateSkippedFiles"] = sorted(skipped)
-    directories = set(result.pop("directoryBaseline", []))
+    has_log_baseline = "directoryBaseline" in result and isinstance(result.get("directoryBaseline"), list)
+    raw_baseline = result.pop("directoryBaseline", None)
+    if has_log_baseline:
+        baseline_dirs: set[str] | None = {d for d in raw_baseline if isinstance(d, str)}
+    elif archive_directories is not None:
+        baseline_dirs = set(archive_directories)
+    else:
+        baseline_dirs = None
     if scope is None:
-        result["createdDirectories"] = sorted({
-            parent.as_posix() for name, row in changes.items() if row["before"] is None
-            for parent in Path(name).parents if len(parent.parts) > 1 and parent.as_posix() not in directories
-        })
+        if baseline_dirs is not None:
+            result["createdDirectories"] = sorted({
+                parent.as_posix() for name, row in changes.items() if row["before"] is None
+                for parent in Path(name).parents if len(parent.parts) > 1 and parent.as_posix() not in baseline_dirs
+            })
+        else:
+            result["createdDirectories"] = []
     return result
 
 

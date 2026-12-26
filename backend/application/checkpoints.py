@@ -25,11 +25,19 @@ async def request_restore_checkpoint(
     arguments = {**selection, "preview": False}
     if checkpoint.get("projectRoot"):
         arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
+    in_memory_scene = (
+        checkpoint.get("strategy") == "scene_precision"
+        or checkpoint.get("rollbackScope") == "scene_in_memory"
+        or preview.get("strategy") == "scene_precision"
+        or preview.get("rollbackScope") == "scene_in_memory"
+    )
     payload = create_apply_request(
         {
             "target_tool": "vrcforge_restore_checkpoint",
             "arguments": arguments,
             "reason": ("Replace the selected snapshot scope, including later edits." if history else
+                       "Undo in-memory Unity scene changes from a VRCForge checkpoint without modifying disk files."
+                       if in_memory_scene else
                        "Restore Unity project files from a VRCForge checkpoint."),
             "preview": preview,
             "agent_name": "desktop-agent",

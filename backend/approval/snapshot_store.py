@@ -74,8 +74,10 @@ def stable_key(path: Path) -> tuple[int, ...] | None:
     """Never treat a DOS modification time or Windows creation time as change time."""
     if os.name == "nt":
         with open(path, "rb", buffering=0) as source:
-            handle = msvcrt.get_osfhandle(source.fileno())
             info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            handle = msvcrt.get_osfhandle(source.fileno())
             vol_cache = _ntfs_volume_cache.get()
             dev = int(info.st_dev)
             is_ntfs = vol_cache.get(dev) if (vol_cache is not None and dev) else None
@@ -92,6 +94,8 @@ def stable_key(path: Path) -> tuple[int, ...] | None:
             change = basic[3]
     else:
         info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            return None
         change = info.st_ctime_ns
     if info.st_ino and change:
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, change
@@ -151,8 +155,9 @@ class _VerifiedSource:
 class SnapshotArchive(zipfile.ZipFile):
     """ZIP metadata and tree, with virtual members backed by shared blobs."""
 
-    def __init__(self, path, mode="r", *, full=True, **kwargs):
+    def __init__(self, path, mode="r", *, full=True, directories: list[str] | None = None, **kwargs):
         self.full = full
+        self._directories: list[str] | None = directories if mode == "w" else None
         self._created = []
         self.directory = Path(path).parent
         self._files = {}
@@ -198,6 +203,9 @@ class SnapshotArchive(zipfile.ZipFile):
     def _load(self, tree):
         self.filelist.remove(self.NameToInfo.pop(_TREE))
         self.parent_id = tree.get("parent")
+        raw_dirs = tree.get("directories")
+        if isinstance(raw_dirs, list) and all(isinstance(item, str) for item in raw_dirs):
+            self._directories = list(raw_dirs)
         self._files = tree["files"]
         for name, row in self._files.items():
             digest, key, size, packed, crc, method, date = row
@@ -208,6 +216,10 @@ class SnapshotArchive(zipfile.ZipFile):
             info.file_size, info.compress_size, info.CRC, info.compress_type = size, packed, crc, method
             self.filelist.append(info)
             self.NameToInfo[name] = info
+
+    @property
+    def directories(self) -> list[str] | None:
+        return list(self._directories) if self._directories is not None else None
 
     def digest(self, name):
         return self._files[name][0] if name in self._files else None
@@ -295,8 +307,10 @@ class SnapshotArchive(zipfile.ZipFile):
         try:
             if self.mode == "w" and exc_type is None:
                 check_cancelled()
-                manifest = json.dumps({"parent": self.parent_id, "full": self.full, "files": self._files},
-                                      ensure_ascii=False, separators=(",", ":"))
+                manifest_data = {"parent": self.parent_id, "full": self.full, "files": self._files}
+                if self._directories is not None:
+                    manifest_data["directories"] = self._directories
+                manifest = json.dumps(manifest_data, ensure_ascii=False, separators=(",", ":"))
                 self.writestr(_TREE, manifest, compress_type=zipfile.ZIP_DEFLATED, compresslevel=1)
                 complete = True
         finally:

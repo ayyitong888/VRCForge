@@ -1377,6 +1377,7 @@
       "rollbackAvailable": "先にチェックポイントを作成します。復元には別の承認が必要です。",
       "rollbackSkippedByUser": "今回の復元ポイントなし（ユーザー申告）：{{sourceQuote}}",
       "restoreEffect": "保存済みの状態へ戻します。この復元を自動では繰り返しません。",
+      "restoreSceneInMemoryEffect": "ディスク上のファイルを変更せず、Unity のメモリ上だけでこの操作を元に戻します。ディスクの安全バックアップは作成されず、1回限り使用できます。",
       "rollbackDepends": "許可する前に詳細を確認してください。元に戻せるかは操作によって異なります。"
     }
   },
@@ -2227,6 +2228,7 @@
     "technicalDetails": "技術情報",
     "previewGuide": "チェックポイントを選ぶと、対象のプロジェクト、影響するファイル、復元の可否を確認できます。",
     "failed": "失敗",
+    "consumed": "使用済み",
     "operation": {
       "set_material_texture": "マテリアルのテクスチャを変更",
       "scene_save": "シーンを保存",
@@ -2274,6 +2276,9 @@
     "undoOperation": "この操作だけを元に戻す",
     "undoOperationNotification": "プロジェクト全体ではなく、この操作だけを元に戻します。",
     "undoCompleted": "この操作を元に戻しました。",
+    "sceneUndoCompleted": "シーンのメモリ上の変更を元に戻しました。シーンはまだ保存されていません。",
+    "sceneUndoWithSkips": "シーンの変更を {{reverted}} 件元に戻し、後の変更 {{skipped}} 件を保持しました（{{reasons}}）。シーンはまだ保存されていません。",
+    "sceneUndoChangedNothing": "シーンの変更は元に戻せませんでした（{{skipped}} 件スキップ: {{reasons}}）。この1回限りのロールバックポイントは消費済みです。",
     "undoCanBeUndone": "元に戻す操作が間違っていた場合は、チェックポイント一覧の「復元前の自動バックアップ」から戻せます。",
     "restorePending": "復元の承認待ちです。",
     "restorePartial": "チェックポイントを一部だけ復元しました。",

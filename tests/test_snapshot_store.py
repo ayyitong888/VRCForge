@@ -259,3 +259,73 @@ def test_corrupt_blob_cannot_replace_live_project_file(project):
     assert not service._restore_archive_checkpoint(version)["ok"]
     assert scene.read_text() == "live data"
     assert Path(version["archivePath"]).exists()
+
+
+def test_operation_directory_baseline_stored_in_snapshot_manifest_not_ledger_and_safe_when_missing(project):
+    import json
+    from backend.approval.operation_undo import capture_operation, remove_created_directories
+
+    root, service = project
+    existing_empty = root / "Assets" / "ExistingEmpty"
+    existing_empty.mkdir(parents=True)
+    (root / "Assets" / "base.txt").write_text("base", encoding="utf-8")
+    (root / "Assets" / "base.txt.meta").write_text("guid: " + "a" * 32 + "\n", encoding="utf-8")
+
+    # 1. Full-scope operation checkpoint records directories in snapshot.json, NOT in checkpoints.jsonl.
+    ckpt = capture(root, service, 10, restoreMode="operation")
+    assert "directoryBaseline" not in ckpt
+    raw_lines = [json.loads(line) for line in service.checkpoint_log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert all("directoryBaseline" not in row for row in raw_lines)
+    with SnapshotArchive(ckpt["archivePath"]) as archive:
+        assert archive.directories == ["Assets/ExistingEmpty"]
+
+    # Manual / narrow checkpoints must NOT store directories in snapshot.json.
+    manual = capture(root, service, 11, manual=True)
+    with SnapshotArchive(manual["archivePath"]) as archive:
+        assert archive.directories is None
+    narrow = capture(root, service, 12, restoreMode="operation", archiveFiles=["Assets/base.txt"])
+    with SnapshotArchive(narrow["archivePath"]) as archive:
+        assert archive.directories is None
+
+    # 2. Simulate write creating two new dirs and writing into existing empty dir.
+    (existing_empty / "inside_existing.txt").write_text("new", encoding="utf-8")
+    new_empty_after_undo = root / "Assets" / "CreatedByOp"
+    new_empty_after_undo.mkdir()
+    (new_empty_after_undo / "generated.txt").write_text("gen", encoding="utf-8")
+    new_with_later_user = root / "Assets" / "CreatedWithUser"
+    new_with_later_user.mkdir()
+    (new_with_later_user / "generated.txt").write_text("gen2", encoding="utf-8")
+
+    settled = service.settle_archive_checkpoint(ckpt)
+    assert settled["createdDirectories"] == ["Assets/CreatedByOp", "Assets/CreatedWithUser"]
+    # Later user file added before undo must preserve its parent directory!
+    (new_with_later_user / "user_keep.txt").write_text("keep", encoding="utf-8")
+    restored = service.restore_checkpoint({"checkpointId": ckpt["id"]})
+    assert restored["ok"], restored
+    assert existing_empty.is_dir()
+    assert not (existing_empty / "inside_existing.txt").exists()
+    assert not new_empty_after_undo.exists()
+    assert (new_with_later_user / "user_keep.txt").read_text(encoding="utf-8") == "keep"
+
+    # 3. Old log with explicit empty directoryBaseline=[] takes precedence over ZIP directories.
+    (root / "Assets" / "ExistingEmpty" / "from_old.txt").write_text("old", encoding="utf-8")
+    old_log_settled = capture_operation(
+        {**ckpt, "directoryBaseline": []},
+        Path(ckpt["archivePath"]),
+        service._iter_archive_project_files,
+    )
+    assert "Assets/ExistingEmpty" in old_log_settled["createdDirectories"]
+
+    # 4. Missing baseline (legacy ZIP without directories AND log without directoryBaseline) must NOT delete dirs.
+    legacy_ckpt = capture(root, service, 13)  # no restoreMode="operation" -> no directories in snapshot.json
+    (root / "Assets" / "LegacyAdded").mkdir()
+    (root / "Assets" / "LegacyAdded" / "x.txt").write_text("x", encoding="utf-8")
+    missing_settled = capture_operation(
+        {**legacy_ckpt, "restoreMode": "operation"},
+        Path(legacy_ckpt["archivePath"]),
+        service._iter_archive_project_files,
+    )
+    assert missing_settled["createdDirectories"] == []
+    remove_created_directories(missing_settled, ["Assets/LegacyAdded/x.txt"])
+    assert (root / "Assets" / "LegacyAdded").is_dir()
+

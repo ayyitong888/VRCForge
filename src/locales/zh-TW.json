@@ -1377,6 +1377,7 @@
       "rollbackAvailable": "執行前會建立檢查點；還原仍需另行確認。",
       "rollbackSkippedByUser": "本次無還原點（使用者聲明引用）：{{sourceQuote}}",
       "restoreEffect": "將還原先前儲存的狀態；不會自動重複復原。",
+      "restoreSceneInMemoryEffect": "僅在 Unity 記憶體中復原這一步變更，不觸碰磁碟檔案，也不會建立磁碟安全備份；一次性還原點使用後無法重複使用。",
       "rollbackDepends": "允許前請查看詳細資料；能否復原取決於這次操作。"
     }
   },
@@ -2227,6 +2228,7 @@
     "technicalDetails": "技術詳細資料",
     "previewGuide": "選擇檢查點，查看所屬專案、受影響的檔案及是否可還原。",
     "failed": "失敗",
+    "consumed": "已使用",
     "operation": {
       "set_material_texture": "更換材質貼圖",
       "scene_save": "儲存場景",
@@ -2274,6 +2276,9 @@
     "undoOperation": "僅復原這一步操作",
     "undoOperationNotification": "只復原這一步專案操作，不還原整個專案。",
     "undoCompleted": "已復原這一步操作。",
+    "sceneUndoCompleted": "已復原場景中的記憶體變更，場景仍未儲存。",
+    "sceneUndoWithSkips": "已復原 {{reverted}} 項場景變更，保留了 {{skipped}} 項後續變更（{{reasons}}），場景仍未儲存。",
+    "sceneUndoChangedNothing": "未能撤回任何場景變更（已略過 {{skipped}} 項：{{reasons}}），此一次性還原點已使用。",
     "undoCanBeUndone": "如果復原錯了，可以從檢查點清單中的「復原前自動備份」還原。",
     "restorePending": "還原審批正在等待確認。",
     "restorePartial": "檢查點已部分還原。",

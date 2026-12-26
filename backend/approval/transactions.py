@@ -86,7 +86,14 @@ from backend.approval.checkpoints import (
 )
 from backend.approval.policy import (
     AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, _requires_pre_write_checkpoint,
-    automatic_checkpoint, extract_approval_id, saves_scene, unity_undo_receipt, write_handler_allows_future_category,
+    automatic_checkpoint, extract_approval_id, is_unity_undo_write, saves_scene, unity_undo_receipt,
+    write_handler_allows_future_category,
+)
+from backend.approval.scene_precision import (
+    attach_scene_undo_receipt_fields,
+    collect_scene_journal_evidence,
+    record_unity_undo_scene_precision,
+    should_record_write_return_on_error,
 )
 from backend.approval.recovery_values import APPLY_RECOVERY_ACTIVE_STATUSES, APPLY_RECOVERY_EXEMPT_WRITE_TARGETS, APPLY_RECOVERY_SCHEMA, ROLLBACK_POLICY_SCHEMA
 from approved_unity_execution import (
@@ -3111,7 +3118,13 @@ class AgentApprovalTransactionService:
                         plan_progress=plan_progress,
                     )
                     capture_started = True
-                    checkpoint = self._record_write_return(checkpoint, result, recovery, approval)
+                    checkpoint = self._record_write_return(
+                        checkpoint, result, recovery, approval,
+                        undo_ctx={"skip_receipt": skip_info, "call_trace": call_trace, "target_tool": target_tool,
+                                  "arguments": arguments, "execution_id": execution_id,
+                                  "operation_id": str(approval.get("operationId") or approval_id),
+                                  "approval_id": approval_id, "project_root": project_root, "plan_progress": plan_progress},
+                    )
                     # The approved Unity handler verifies the Play Mode connection in its finalizer.
                     deferred_entry = (not write_handler.requires_approved_execution_context
                                       and is_gesture_manager_entry_pending(target_tool, result))
@@ -3371,6 +3384,7 @@ class AgentApprovalTransactionService:
                 payload["requestTrace"] = request_trace
             if checkpoint:
                 payload["checkpoint"] = checkpoint
+            attach_scene_undo_receipt_fields(payload, skip_info)
             payload = _unify_write_payload(
                 payload,
                 completion_outcome,
@@ -3386,9 +3400,14 @@ class AgentApprovalTransactionService:
                 self._ports.state.approvals[approval_id] = stored
             return final_payload
         except Exception as exc:  # noqa: BLE001
-            if not capture_started and checkpoint and (checkpoint.get("status") == "pending_operation"
-                                                        or checkpoint.get("assetFootprint") and checkpoint.get("ok")):
-                checkpoint = self._record_write_return(checkpoint, getattr(exc, "raw_result", None), recovery, approval)
+            if not capture_started and should_record_write_return_on_error(checkpoint, skip_info):
+                checkpoint = self._record_write_return(
+                    checkpoint, getattr(exc, "raw_result", None), recovery, approval,
+                    undo_ctx={"skip_receipt": skip_info, "call_trace": call_trace, "target_tool": target_tool,
+                              "arguments": arguments, "execution_id": execution_id,
+                              "operation_id": str(approval.get("operationId") or approval_id),
+                              "approval_id": approval_id, "project_root": project_root, "plan_progress": plan_progress},
+                )
             elif (checkpoint or {}).get("status") == "pending_shell":
                 if approval.get("shellSessionId"):
                     # The exact process callback owns the after-state once bound.
@@ -3530,6 +3549,7 @@ class AgentApprovalTransactionService:
                 payload["requestTrace"] = request_trace
             if checkpoint:
                 payload["checkpoint"] = checkpoint
+            attach_scene_undo_receipt_fields(payload, skip_info)
             payload = _unify_write_payload(payload, completion_outcome)
             return self._goal.attach_terminal_resolution(payload, approval)
         finally:
@@ -4124,13 +4144,40 @@ class AgentApprovalTransactionService:
             return checkpoint
         return self.write_jobs.capture(checkpoint, {"verified": True})
 
-    def _record_write_return(self, checkpoint, result, recovery, approval=None):
+    def _record_write_return(self, checkpoint, result, recovery, approval=None, *, undo_ctx: Mapping[str, Any] | None = None):
         if ensure_dict((recovery or {}).get("checkpoint")).get("partialImportOwnership"):
             checkpoint = recovery["checkpoint"]
+        ctx = undo_ctx or {}
+        plan_progress = ctx.get("plan_progress")
+        extra_sources = (
+            plan_progress.get("receipts")
+            if isinstance(plan_progress, Mapping) and isinstance(plan_progress.get("receipts"), list)
+            else ()
+        )
         if not checkpoint:
-            return checkpoint
+            skip_receipt = ctx.get("skip_receipt")
+            if not isinstance(skip_receipt, dict) or skip_receipt.get("checkpointSkipReason") != "unity_undo":
+                return checkpoint
+            return record_unity_undo_scene_precision(
+                result=result,
+                domain_receipt=_domain_write_receipt(result),
+                pending_receipt=pending_execution_receipt(result),
+                skip_receipt=skip_receipt,
+                approval=approval,
+                call_trace=ctx.get("call_trace"),
+                target_tool=str(ctx.get("target_tool") or ""),
+                arguments=ctx.get("arguments"),
+                execution_id=str(ctx.get("execution_id") or ""),
+                operation_id=str(ctx.get("operation_id") or ""),
+                approval_id=str(ctx.get("approval_id") or ""),
+                project_root=ctx.get("project_root"),
+                extra_sources=extra_sources,
+                resolve_project_root=self._ports.checkpoint.resolve_checkpoint_project_root,
+                create_checkpoint=self._ports.checkpoint.create_scene_precision_checkpoint,
+                append_audit=self._ports.append_audit,
+            )
         try:
-            checkpoint = self._finish_operation_checkpoint(checkpoint, result)
+            checkpoint = self._finish_operation_checkpoint(checkpoint, result, extra_sources=extra_sources)
         except Exception as exc:
             # Observation cannot change the writer's receipt or justify retrying the write.
             if checkpoint.get("status") == "pending_operation" and not self.write_jobs.is_pending(checkpoint):
@@ -4143,7 +4190,7 @@ class AgentApprovalTransactionService:
                 approval["checkpoint"] = checkpoint
         return checkpoint
 
-    def _finish_operation_checkpoint(self, checkpoint: Any, result: Any) -> Any:
+    def _finish_operation_checkpoint(self, checkpoint: Any, result: Any, *, extra_sources: Any = ()) -> Any:
         if isinstance(checkpoint, dict) and (checkpoint.get("restoreMode") == "operation" or checkpoint.get("assetFootprint")):
             receipt = ensure_dict(_domain_write_receipt(result))
             if checkpoint.get("postStatePending") or (receipt.get("schema") == "vrcforge.udonsharp.v1"
@@ -4158,76 +4205,33 @@ class AgentApprovalTransactionService:
             return checkpoint
         from unity_mcp_core_client import get_cached_session_token
 
-        journal_ids: list[str] = []
-        session_token = str(
+        fallback_token = str(
             checkpoint.get("sessionToken")
             or checkpoint.get("coreInstanceId")
             or get_cached_session_token(str(checkpoint.get("projectRoot") or ""))
             or ""
         ).strip()
-        scene_path = str(checkpoint.get("scenePath") or "").strip()
-        visited: set[int] = set()
-
-        def collect(node: Any, depth: int) -> None:
-            nonlocal session_token, scene_path
-            if depth > 5 or node is None:
-                return
-            if isinstance(node, (dict, list)):
-                node_id = id(node)
-                if node_id in visited:
-                    return
-                visited.add(node_id)
-            if isinstance(node, Mapping):
-                raw_single = node.get("sceneMutationJournalId")
-                if isinstance(raw_single, str) and raw_single.strip():
-                    jid = raw_single.strip()
-                    if jid not in journal_ids:
-                        journal_ids.append(jid)
-                raw_list = node.get("sceneMutationJournalIds")
-                if isinstance(raw_list, list):
-                    for item in raw_list:
-                        if isinstance(item, str) and item.strip():
-                            jid = item.strip()
-                            if jid not in journal_ids:
-                                journal_ids.append(jid)
-                raw_token = node.get("sessionToken") or node.get("coreInstanceId")
-                if isinstance(raw_token, str) and raw_token.strip():
-                    session_token = raw_token.strip()
-                raw_scene = node.get("scenePath")
-                if isinstance(raw_scene, str) and raw_scene.strip() and not scene_path:
-                    scene_path = raw_scene.strip()
-                for key in (
-                    "structuredContent",
-                    "result",
-                    "data",
-                    "instantiate",
-                    "unpack",
-                    "setup",
-                    "setupOutfit",
-                    "steps",
-                    "receipt",
-                    "stepResults",
-                    "results",
-                ):
-                    if key in node:
-                        collect(node[key], depth + 1)
-            elif isinstance(node, list):
-                for item in node[:16]:
-                    collect(item, depth + 1)
-
-        collect(result, 0)
-        if journal_ids:
+        evidence = collect_scene_journal_evidence(
+            result,
+            fallback_session_token=fallback_token,
+            fallback_scene_path=str(checkpoint.get("scenePath") or ""),
+            fallback_scene_guid=str(checkpoint.get("sceneGuid") or ""),
+            extra_sources=extra_sources,
+        )
+        if evidence["journalIds"]:
             updated = {
                 **checkpoint,
                 "status": "ready",
                 "journalBound": True,
-                "sceneMutationJournalId": journal_ids[-1],
-                "sceneMutationJournalIds": journal_ids,
-                "sessionToken": session_token,
-                "coreInstanceId": session_token,
-                "scenePath": "" if scene_path.startswith("untitled:") else scene_path,
+                "sceneMutationJournalId": evidence["journalIds"][-1],
+                "sceneMutationJournalIds": evidence["journalIds"],
+                "sessionToken": evidence["sessionToken"],
+                "coreInstanceId": evidence["sessionToken"],
+                "scenePath": evidence["scenePath"],
                 "boundAt": utc_now_iso(),
             }
+            if evidence["sceneGuid"] and not updated.get("sceneGuid"):
+                updated["sceneGuid"] = evidence["sceneGuid"]
             updated.pop("expiresAt", None)
             self._ports.checkpoint.append_checkpoint(updated)
             return updated
@@ -6333,7 +6337,10 @@ class AgentApprovalTransactionService:
                 )
             except ValueError as exc:
                 raise _write_rejection(normalized_target, str(exc)) from exc
-            if _requires_pre_write_checkpoint(write_handler, arguments) and not observation_only:
+            if (
+                _requires_pre_write_checkpoint(write_handler, arguments)
+                or is_unity_undo_write(write_handler, prepared.get("approvedUnityExecutionPlan"), self._ports.state.write_handlers)
+            ) and not observation_only:
                 prepared["checkpointUserPolicy"] = checkpoint_policy
         if execution_mode == "auto" and not confirmation_reason and not observation_only:
             review = self._review_write_approval({
@@ -6727,7 +6734,12 @@ class AgentApprovalTransactionService:
                 )
             source_tool_result = result
             capture_started = True
-            checkpoint = self._record_write_return(checkpoint, result, recovery)
+            checkpoint = self._record_write_return(
+                checkpoint, result, recovery,
+                undo_ctx={"skip_receipt": checkpoint_skip_receipt, "target_tool": target_tool,
+                          "arguments": arguments, "execution_id": execution_id,
+                          "operation_id": operation_id, "approval_id": operation_id, "project_root": project_root},
+            )
             # Runtime observation owns a finite Unity sampling job.  Its start
             # call has already verified the target and trigger readback; keep
             # the explicit project lock only for this short start transaction
@@ -6907,6 +6919,8 @@ class AgentApprovalTransactionService:
                 payload["requestTrace"] = request_trace
             if checkpoint is not None:
                 payload["checkpoint"] = checkpoint
+                if checkpoint.get("id"):
+                    completion_outcome["checkpointId"] = checkpoint["id"]
             if recovery is not None:
                 payload["recovery"] = recovery
             if settled_recoveries:
@@ -6952,9 +6966,13 @@ class AgentApprovalTransactionService:
             exception_text = str(exc)
             legacy_exception_details = external_exception_details(exc)
             exception_raw_result = external_exception_raw_result(legacy_exception_details)
-            if not capture_started and checkpoint and (checkpoint.get("status") == "pending_operation"
-                                                        or checkpoint.get("assetFootprint") and checkpoint.get("ok")):
-                checkpoint = self._record_write_return(checkpoint, exception_raw_result, recovery)
+            if not capture_started and should_record_write_return_on_error(checkpoint, checkpoint_skip_receipt, started=handler_started):
+                checkpoint = self._record_write_return(
+                    checkpoint, exception_raw_result, recovery,
+                    undo_ctx={"skip_receipt": checkpoint_skip_receipt, "target_tool": target_tool,
+                              "arguments": arguments, "execution_id": execution_id,
+                              "operation_id": operation_id, "approval_id": operation_id, "project_root": project_root},
+                )
             if not handler_started and isinstance(checkpoint, Mapping) and checkpoint.get("ok") is False:
                 source_failure_result = checkpoint_failure_result(checkpoint)
                 failure_result = dict(source_failure_result)
@@ -7099,6 +7117,8 @@ class AgentApprovalTransactionService:
                 payload["requestTrace"] = request_trace
             if checkpoint is not None:
                 payload["checkpoint"] = checkpoint
+                if checkpoint.get("id"):
+                    completion_outcome["checkpointId"] = checkpoint["id"]
             if recovery is not None:
                 payload["recovery"] = recovery
             if settled_recoveries:

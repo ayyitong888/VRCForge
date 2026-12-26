@@ -6,6 +6,8 @@ import { useTranslation } from "react-i18next";
 import type { AgentApproval, AgentDesktopAction, AgentRuntimeResponse } from "../../lib/api";
 import {
   approveAgentApproval,
+  formatSceneSkipReasons,
+  isSceneInMemoryCheckpoint,
   rejectAgentApproval,
   requestApprovalRevision,
 } from "../../lib/api";
@@ -190,22 +192,57 @@ export function useApprovalExecution({
       const executionResult = payload.execution?.result;
       const shellResult = isAgentShellResult(executionResult) ? executionResult : undefined;
       const checkpointResult = asRecord(executionResult);
-      if (stillVisible() && !payload.continuationError && !payload.execution?.error
-        && pendingTargetTool === "vrcforge_restore_checkpoint" && checkpointResult?.restored === true) {
+      if (stillVisible() && !payload.continuationError && pendingTargetTool === "vrcforge_restore_checkpoint") {
         const restoredCheckpoint = pendingApproval?.preview?.checkpoint || pendingApproval?.preview?.checkpointPreview?.checkpoint;
-        const restoreMode = pendingApproval?.arguments?.restoreMode ?? restoredCheckpoint?.restoreMode;
-        const operationUndo = restoreMode === "operation";
-        const skippedFiles = operationUndo && Array.isArray(checkpointResult.afterStateSkippedFiles)
-          ? checkpointResult.afterStateSkippedFiles.filter((path): path is string => typeof path === "string")
-          : [];
-        const safetyBackup = asRecord(checkpointResult.safetyBackup);
-        const hasSafetyBackup = (typeof checkpointResult.restoreSafetyCheckpointId === "string" && Boolean(checkpointResult.restoreSafetyCheckpointId.trim()))
-          || (typeof safetyBackup?.id === "string" && Boolean(safetyBackup.id.trim()));
-        setRuntimeNotice([
-          t(operationUndo ? "checkpoint.undoCompleted" : "checkpoint.restoreCompleted"),
-          operationUndo && hasSafetyBackup ? t("checkpoint.undoCanBeUndone") : undefined,
-          skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
-        ].filter(Boolean).join(" "));
+        const sceneInMemory = isSceneInMemoryCheckpoint(restoredCheckpoint, checkpointResult)
+          || isSceneInMemoryCheckpoint(restoredCheckpoint, pendingApproval?.preview);
+        if (sceneInMemory) {
+          if (checkpointResult?.partialRestore === true || checkpointResult?.status === "partial") {
+            const rawNext = checkpointResult.next;
+            const next = typeof rawNext === "string" ? rawNext : asRecord(rawNext)?.instruction;
+            setRuntimeNotice([
+              t("checkpoint.restorePartial"),
+              typeof checkpointResult.what === "string" ? checkpointResult.what : undefined,
+              typeof checkpointResult.why === "string" ? checkpointResult.why : undefined,
+              typeof next === "string" ? next : undefined,
+            ].filter(Boolean).join(" "));
+          } else if (checkpointResult?.errorCode === "scene_undo_changed_nothing" || checkpointResult?.restored === false || payload.execution?.error) {
+            const skipped = typeof checkpointResult?.skippedCount === "number"
+              ? checkpointResult.skippedCount
+              : Array.isArray(checkpointResult?.skippedUserEdits) ? checkpointResult.skippedUserEdits.length : 0;
+            const reasons = formatSceneSkipReasons(checkpointResult?.skippedUserEdits)
+              || (typeof checkpointResult?.reason === "string" ? checkpointResult.reason : "");
+            const errorText = (typeof checkpointResult?.error === "string" && checkpointResult.error)
+              || payload.execution?.error
+              || t("checkpoint.sceneUndoChangedNothing", { skipped, reasons });
+            setRuntimeNotice(errorText);
+          } else if (checkpointResult?.restored === true) {
+            const reverted = typeof checkpointResult.revertedCount === "number" ? checkpointResult.revertedCount : 0;
+            const skipped = typeof checkpointResult.skippedCount === "number"
+              ? checkpointResult.skippedCount
+              : Array.isArray(checkpointResult.skippedUserEdits) ? checkpointResult.skippedUserEdits.length : 0;
+            const reasons = formatSceneSkipReasons(checkpointResult.skippedUserEdits);
+            setRuntimeNotice(
+              skipped > 0 || checkpointResult.status === "rolled_back_with_skips"
+                ? t("checkpoint.sceneUndoWithSkips", { reverted, skipped, reasons })
+                : t("checkpoint.sceneUndoCompleted"),
+            );
+          }
+        } else if (!payload.execution?.error && checkpointResult?.restored === true) {
+          const restoreMode = pendingApproval?.arguments?.restoreMode ?? restoredCheckpoint?.restoreMode;
+          const operationUndo = restoreMode === "operation";
+          const skippedFiles = operationUndo && Array.isArray(checkpointResult.afterStateSkippedFiles)
+            ? checkpointResult.afterStateSkippedFiles.filter((path): path is string => typeof path === "string")
+            : [];
+          const safetyBackup = asRecord(checkpointResult.safetyBackup);
+          const hasSafetyBackup = (typeof checkpointResult.restoreSafetyCheckpointId === "string" && Boolean(checkpointResult.restoreSafetyCheckpointId.trim()))
+            || (typeof safetyBackup?.id === "string" && Boolean(safetyBackup.id.trim()));
+          setRuntimeNotice([
+            t(operationUndo ? "checkpoint.undoCompleted" : "checkpoint.restoreCompleted"),
+            operationUndo && hasSafetyBackup ? t("checkpoint.undoCanBeUndone") : undefined,
+            skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
+          ].filter(Boolean).join(" "));
+        }
       }
       const completionNotice =
         ["needs_user_action", "awaiting_approval"].includes(payload.execution?.status ?? "")

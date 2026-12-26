@@ -22,14 +22,16 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from agent_command_safety import is_path_within, looks_like_absolute_path, normalize_filesystem_path
 from atomic_file_replace import replace_with_retry
-from backend.approval import restore_safety, snapshot_lifecycle
+from backend.approval import ledger_compaction, restore_safety, snapshot_lifecycle
 from backend.approval.audit import AuditService
+from backend.approval.scene_precision import map_scene_precision_restore_result
 from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, snapshot_volume_cache
 from backend.approval.operation_undo import capture_operation, operation_plan, publish_new, select_restore_mode
 from backend.approval.checkpoint_timing import (
     ShellSettleTimer,
     StatCachedApplyRecoveryReader,
     finalize_archive_timing,
+    merge_apply_recovery_entry,
     ms,
     read_incremental_checkpoint_entries,
 )
@@ -906,15 +908,16 @@ class AgentCheckpointRecoveryService:
         limit = max(1, min(int(params.get("limit") or 50), 500))
         project_filter = str(params.get("project_root") or params.get("projectRoot") or "").strip()
         raw_entries = (
-            self._read_checkpoint_entries(limit=1000, project_root=project_filter)
-            if project_filter else self._read_checkpoint_entries(limit=1000)
+            self._read_checkpoint_entries(limit=None, project_root=project_filter)
+            if project_filter else self._read_checkpoint_entries(limit=None)
         )
         boundary_cache: dict[str, dict[str, Any]] = {}
-        latest = {entry["id"]: entry for entry in reversed(raw_entries)}
-        entries = [
-            entry for entry in reversed(latest.values())
-            if self._record_belongs_to_current_project(entry, boundary_cache=boundary_cache)[0]
-        ][:limit]
+        entries: list[dict[str, Any]] = []
+        for entry in raw_entries:
+            if self._record_belongs_to_current_project(entry, boundary_cache=boundary_cache)[0]:
+                entries.append(entry)
+                if len(entries) >= limit:
+                    break
         projected: list[dict[str, Any]] = []
         for entry in entries:
             metadata = self._checkpoint_archive_metadata_available(entry)
@@ -1051,7 +1054,7 @@ class AgentCheckpointRecoveryService:
     def _checkpoint_archive_labels(self) -> dict[str, str]:
         """checkpointId -> 简短标签，便于前端列表辨认存档来源。"""
         labels: dict[str, str] = {}
-        for entry in self._read_checkpoint_entries(limit=1000):
+        for entry in self._read_checkpoint_entries(limit=None):
             cid = str(entry.get("id") or "").strip()
             if not cid or cid in labels:
                 continue
@@ -1801,7 +1804,10 @@ class AgentCheckpointRecoveryService:
         checkpoint = self._load_checkpoint(str(params.get("checkpoint_id") or params.get("checkpointId") or "").strip())
         if not checkpoint or self._checkpoint_requested_project_error(checkpoint, params):
             return params, preview
-        fields = ("id", "manual", "restoreMode", "afterStateSkippedFiles")
+        fields = (
+            "id", "manual", "restoreMode", "afterStateSkippedFiles",
+            "strategy", "rollbackScope", "touchesDiskFiles", "scenePath",
+        )
         return params, {**details, "checkpoint": {key: checkpoint[key] for key in fields if key in checkpoint}}
 
     def read_recheck_archive_scope(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -2452,10 +2458,12 @@ class AgentCheckpointRecoveryService:
         if not result.get("ok"):
             if scene_precision_restore:
                 if recovery:
-                    preserved_status = str(result.get("status") or "rollback_failed")
-                    preserved_code = str(result.get("errorCode") or "scene_snapshot_lost")
-                    preserved_snapshot_lost = bool(result.get("snapshotLost", True))
-                    preserved_partial = bool(result.get("partialRestore", False))
+                    preserved = {
+                        key: result[key]
+                        for key in ("status", "errorCode", "snapshotLost", "partialRestore",
+                                    "restored", "mutationStarted", "consumed", "retryable")
+                        if key in result
+                    }
                     result = self._record_restore_failure_policy(
                         checkpoint=checkpoint,
                         recovery=recovery,
@@ -2465,10 +2473,7 @@ class AgentCheckpointRecoveryService:
                         request_id=request_id,
                         phase="rollback_scene",
                     )
-                    result["status"] = preserved_status
-                    result["errorCode"] = preserved_code
-                    result["snapshotLost"] = preserved_snapshot_lost
-                    result["partialRestore"] = preserved_partial
+                    result.update(preserved)
                 return result
             failure_phase = "reload" if str(result.get("status") or "").endswith("reload_failed") else "archive"
             post_restore_probe = self._invoke_restore_prepare(
@@ -3372,18 +3377,21 @@ class AgentCheckpointRecoveryService:
         file_count = total_bytes = 0
         walk_s = read_s = compress_s = flush_s = 0.0
         is_full_snapshot = not (archive_files or footprint or restore_files)
+        directories = [] if (is_full_snapshot and record.get("restoreMode") == "operation") else None
         try:
             archive_dir.mkdir(parents=True, exist_ok=True)
             if temp_path.exists():
                 temp_path.unlink()
-            with snapshot_volume_cache(), SnapshotArchive(temp_path, "w", full=is_full_snapshot) as archive:
+            with snapshot_volume_cache(), SnapshotArchive(
+                temp_path, "w", full=is_full_snapshot, directories=directories,
+            ) as archive:
                 if restore_files is not None:
                     file_count, total_bytes = restore_safety.save_current_files(archive, project_base, record, restore_files)
                 else:
                     sources = (
                         [(project_base / Path(*PurePosixPath(name).parts), name) for name in archive_files]
                         if archive_files or footprint else
-                        self._iter_archive_project_files(project_base, pathspecs, record.setdefault("directoryBaseline", []) if record.get("restoreMode") == "operation" else None)
+                        self._iter_archive_project_files(project_base, pathspecs, directories)
                     )
                     for source, relative in sources:
                         _, size = archive.add_file(source, relative)
@@ -3466,10 +3474,15 @@ class AgentCheckpointRecoveryService:
         resolved_root = Path(project_root).resolve()
         scene_path = str(record.get("scenePath") or "")
         session_token = str(record.get("sessionToken") or record.get("coreInstanceId") or "")
+        resolved_status = (
+            "ready"
+            if record.get("status") == "ready" and record.get("journalBound") is True
+            else "pending_journal"
+        )
         record.update(
             {
                 "ok": True,
-                "status": "pending_journal",
+                "status": resolved_status,
                 "strategy": "scene_precision",
                 "projectRoot": str(resolved_root),
                 "rollbackScope": "scene_in_memory",
@@ -3567,36 +3580,7 @@ class AgentCheckpointRecoveryService:
             consumed_at = utc_now_iso()
             consumed_record = {**checkpoint, "consumedAt": consumed_at, "status": "consumed"}
             self._append_checkpoint(consumed_record)
-            reverted_items = ensure_list(rollback_result.get("revertedItems"))
-            skipped_edits = ensure_list(rollback_result.get("skippedUserEdits"))
-            status = str(
-                rollback_result.get("status")
-                or ("rolled_back_with_skips" if skipped_edits else "rolled_back")
-            )
-            save_notice = str(rollback_result.get("sceneSaveNotice") or notice)
-            return {
-                "ok": True,
-                "restored": True,
-                "checkpointId": str(checkpoint.get("id") or ""),
-                "checkpoint": consumed_record,
-                "strategy": "scene_precision",
-                "rollbackScope": "scene_in_memory",
-                "touchesDiskFiles": False,
-                "status": status,
-                "revertedItems": reverted_items,
-                "revertedCount": int(rollback_result.get("revertedCount") if isinstance(rollback_result.get("revertedCount"), int) else len(reverted_items)),
-                "skippedUserEdits": skipped_edits,
-                "skippedCount": int(rollback_result.get("skippedCount") if isinstance(rollback_result.get("skippedCount"), int) else len(skipped_edits)),
-                "partialRestore": bool(rollback_result.get("partialRestore") or status == "partial"),
-                **{key: rollback_result[key] for key in ("what", "why", "next") if key in rollback_result},
-                "snapshotLost": False,
-                "sceneSaved": False,
-                "saved": False,
-                "persistenceState": "in_memory",
-                "sceneSaveNotice": save_notice,
-                "note": save_notice,
-                "unitySceneRollback": rollback_result,
-            }
+            return map_scene_precision_restore_result(checkpoint, consumed_record, rollback_result, notice)
         error_code = str(rollback_result.get("errorCode") or rollback_result.get("code") or "scene_snapshot_lost")
         partial_restore = bool(rollback_result.get("partialRestore", False))
         mutation_started = bool(rollback_result.get("mutationStarted", False))
@@ -5726,6 +5710,29 @@ class AgentCheckpointRecoveryService:
                 break
             current = current.parent
 
+    def compact_checkpoint_ledger(
+        self, *, force: bool = False, now: datetime | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        with self._ports.state.checkpoint_storage_lock:
+            return ledger_compaction.compact_checkpoint_jsonl(
+                self._ports.checkpoint_log_path(),
+                on_replaced=self._invalidate_checkpoint_log_cache,
+                now=now, force=force, cancel_check=cancel_check,
+            )
+
+    def compact_apply_recovery_ledger(
+        self, *, force: bool = False, now: datetime | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        with self._ports.state.apply_recovery_ledger_lock:
+            return ledger_compaction.compact_apply_recovery_jsonl(
+                self._ports.apply_recovery_log_path(),
+                schema=APPLY_RECOVERY_SCHEMA,
+                on_replaced=self._apply_recovery_reader.invalidate,
+                now=now, force=force, cancel_check=cancel_check,
+            )
+
     def _invalidate_checkpoint_log_cache(self) -> None:
         with self._checkpoint_cache_lock:
             self._checkpoint_entry_cache.clear()
@@ -5764,7 +5771,7 @@ class AgentCheckpointRecoveryService:
     def _load_checkpoint(self, checkpoint_id: str) -> dict[str, Any] | None:
         if not checkpoint_id:
             return None
-        for entry in self._read_checkpoint_entries(limit=1000):
+        for entry in self._read_checkpoint_entries(limit=None):
             if entry.get("id") == checkpoint_id:
                 return entry
         return None
@@ -5827,20 +5834,7 @@ class AgentCheckpointRecoveryService:
             recovery_id = str(entry.get("id") or "").strip()
             if not recovery_id:
                 continue
-            previous = states.get(recovery_id, {})
-            merged = {**previous, **entry}
-            if previous.get("createdAt"):
-                merged["createdAt"] = previous["createdAt"]
-            if (
-                previous.get("status") in {"done", "partial"}
-                and entry.get("status") == "unknown"
-                and entry.get("autoReconcileStatus") == "undetermined"
-            ):
-                # Older builds wrote inconclusive readbacks over a proven receipt.
-                for key in ("status", "resolution", "resultSummary", "writeFailure", "error"):
-                    if key in previous:
-                        merged[key] = previous[key]
-            states[recovery_id] = merged
+            states[recovery_id] = merge_apply_recovery_entry(states.get(recovery_id), entry)
         recoveries = list(states.values())
         for recovery in recoveries:
             if import_readback_job_unavailable(recovery):
@@ -6166,6 +6160,8 @@ class AgentCheckpointRecoveryService:
         return f"{prefix} checkpoint"
 
     def _maybe_record_adjustment_checkpoint(self, record: dict[str, Any]) -> None:
+        if record.get("strategy") == "scene_precision":
+            return
         target_tool = str(record.get("targetTool") or "")
         kind = ADJUSTMENT_CHECKPOINT_TARGETS.get(target_tool)
         if not kind or not record.get("ok") or not record.get("id"):

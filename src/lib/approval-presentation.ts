@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import type { AgentApproval } from "./api";
+import { isSceneInMemoryCheckpoint, type AgentApproval } from "./api";
 
 export type ApprovalPresentation = {
   title: string;
@@ -94,23 +94,31 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
       target?.id ||
       approval.checkpoint?.id ||
       t("approval.presentation.savedCheckpoint");
+    const sceneInMemory = isSceneInMemoryCheckpoint(target, approval.preview)
+      || isSceneInMemoryCheckpoint(target, approval.preview?.checkpointPreview);
     const restoreMode = argumentsValue.restoreMode ?? target?.restoreMode;
-    const skippedFiles = (restoreMode === "operation"
+    const skippedFiles = (!sceneInMemory && restoreMode === "operation"
       ? approval.preview?.afterStateSkippedFiles || approval.preview?.checkpointPreview?.afterStateSkippedFiles || target?.afterStateSkippedFiles || []
       : [])
       .filter((path): path is string => typeof path === "string" && Boolean(path.trim()));
-    if (restoreMode === "history" || (target?.manual === true && restoreMode !== "operation")) {
+    if (!sceneInMemory && (restoreMode === "history" || (target?.manual === true && restoreMode !== "operation"))) {
       historyWarning = t("checkpoint.historyWarning");
     }
-    title = t(restoreMode === "operation" ? "checkpoint.undoOperation"
+    title = t(sceneInMemory || restoreMode === "operation" ? "checkpoint.undoOperation"
       : historyWarning ? "checkpoint.restoreHistory" : "approval.presentation.restoreTitle");
-    summary = [
-      t(restoreMode === "operation" ? "approval.presentation.restoreOperationSummary" : "approval.presentation.restoreSummary", { checkpoint }),
-      skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
-    ].filter(Boolean).join(" ");
-    if (restoreMode === "operation" && skippedFiles.length) operationSkippedFiles = skippedFiles;
-    notificationSummary = t(restoreMode === "operation" ? "checkpoint.undoOperationNotification" : "approval.presentation.restoreNotificationSummary");
-    rollback = t("approval.presentation.restoreEffect");
+    const scene = approval.preview?.scenePath || approval.preview?.checkpointPreview?.scenePath || target?.scenePath || "";
+    summary = sceneInMemory
+      ? [
+          t("approval.presentation.restoreOperationSummary", { checkpoint }),
+          t("checkpoint.recoveryInMemory", { scene }),
+        ].filter(Boolean).join(" ")
+      : [
+          t(restoreMode === "operation" ? "approval.presentation.restoreOperationSummary" : "approval.presentation.restoreSummary", { checkpoint }),
+          skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
+        ].filter(Boolean).join(" ");
+    if (!sceneInMemory && restoreMode === "operation" && skippedFiles.length) operationSkippedFiles = skippedFiles;
+    notificationSummary = t(sceneInMemory || restoreMode === "operation" ? "checkpoint.undoOperationNotification" : "approval.presentation.restoreNotificationSummary");
+    rollback = t(sceneInMemory ? "approval.presentation.restoreSceneInMemoryEffect" : "approval.presentation.restoreEffect");
   } else if (
     approval.targetTool === "vrcforge_edit_file" ||
     approval.targetTool === "vrcforge_write_file" ||

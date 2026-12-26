@@ -344,6 +344,11 @@ export type AgentApproval = {
     cwd?: string;
     workspaceRoot?: string;
     afterStateSkippedFiles?: string[];
+    strategy?: string;
+    rollbackScope?: string;
+    touchesDiskFiles?: boolean;
+    scenePath?: string;
+    note?: string;
     checkpoint?: Partial<AgentCheckpoint>;
     checkpointPreview?: AgentCheckpointPreview;
     riskReasons?: string[];
@@ -368,6 +373,11 @@ export type AgentCheckpoint = {
   manual?: boolean;
   id: string;
   strategy?: string;
+  rollbackScope?: string;
+  touchesDiskFiles?: boolean;
+  scenePath?: string;
+  consumedAt?: string;
+  journalBound?: boolean;
   checkpointScope?: { kind?: string; pathspecs?: string[] };
   createdAt?: string;
   approvalId?: string;
@@ -387,8 +397,34 @@ export type AgentCheckpoint = {
   afterStateSkippedFiles?: string[];
 };
 
+export type SceneSkippedUserEdit = {
+  target?: string;
+  path?: string;
+  kind?: string;
+  reason?: string;
+  detail?: string;
+  message?: string;
+};
+
 export type AgentCheckpointRestoreResult = {
+  ok?: boolean;
   restored?: boolean;
+  status?: string;
+  strategy?: string;
+  rollbackScope?: string;
+  touchesDiskFiles?: boolean;
+  revertedCount?: number;
+  skippedCount?: number;
+  skippedUserEdits?: SceneSkippedUserEdit[];
+  sceneSaveNotice?: string;
+  errorCode?: string;
+  reason?: string;
+  consumed?: boolean;
+  partialRestore?: boolean;
+  what?: string;
+  why?: string;
+  next?: string | { instruction?: string };
+  error?: string;
   afterStateSkippedFiles?: string[];
   restoreSafetyCheckpointId?: string;
   safetyBackup?: { id?: string };
@@ -399,6 +435,9 @@ export type AgentCheckpointPreview = {
   conflicts?: {path: string; reason: string}[];
   ok: boolean;
   checkpoint?: AgentCheckpoint;
+  strategy?: string;
+  rollbackScope?: string;
+  journalEntryIds?: string[];
   afterStateSkippedFiles?: string[];
   changedFiles?: string[];
   workingTreeStatus?: string[];

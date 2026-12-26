@@ -237,16 +237,36 @@ def _capture_boundary(handle: BinaryIO, offset: int, prev_offset: int, prev_head
     return head, handle.read(length)
 
 
-def _read_jsonl_incremental(
+def merge_apply_recovery_entry(
+    previous: Mapping[str, Any] | None,
+    entry: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Fold one apply-recovery record onto its prior state while preserving proven fields."""
+    prev = previous if isinstance(previous, Mapping) else {}
+    merged = {**prev, **entry}
+    if prev.get("createdAt"):
+        merged["createdAt"] = prev["createdAt"]
+    if (
+        prev.get("status") in {"done", "partial"}
+        and entry.get("status") == "unknown"
+        and entry.get("autoReconcileStatus") == "undetermined"
+    ):
+        # Older builds wrote inconclusive readbacks over a proven receipt.
+        for key in ("status", "resolution", "resultSummary", "writeFailure", "error"):
+            if key in prev:
+                merged[key] = prev[key]
+    return merged
+
+
+def _iter_jsonl_incremental(
     handle: BinaryIO,
     *,
     start_offset: int,
-) -> tuple[list[tuple[bytes, bool, bool]], int]:
-    """Read raw LF-delimited records from start_offset without advancing past partial tails."""
+) -> Iterator[tuple[bytes, bool, bool, int]]:
+    """Stream LF-delimited records from start_offset without buffering the whole file."""
     handle.seek(start_offset)
     pos = start_offset
     committed_offset = start_offset
-    rows: list[tuple[bytes, bool, bool]] = []
     while True:
         raw = handle.readline()
         if not raw:
@@ -256,8 +276,7 @@ def _read_jsonl_incremental(
         pos += len(raw)
         if is_complete:
             committed_offset = pos
-        rows.append((raw, is_complete, at_start))
-    return rows, committed_offset
+        yield raw, is_complete, at_start, committed_offset
 
 
 def read_incremental_checkpoint_entries(
@@ -266,7 +285,7 @@ def read_incremental_checkpoint_entries(
     log_path: Path,
     parse_line: Callable[[bytes, bool], dict[str, Any] | None],
 ) -> list[dict[str, Any]]:
-    """Incrementally parse append-only checkpoint JSONL records keeping complete history."""
+    """Incrementally fold append-only checkpoint JSONL records to latest valid state per ID."""
     try:
         cache_key = os.path.normcase(str(log_path.resolve()))
         st = log_path.stat()
@@ -284,8 +303,9 @@ def read_incremental_checkpoint_entries(
             and state[2] == st.st_size
             and state[3] == st.st_mtime_ns
             and state[4] == st.st_size
+            and isinstance(state[7], dict)
         ):
-            return list(state[7])
+            return [dict(entry) for entry in state[7].values()]
 
     try:
         handle = log_path.open("rb")
@@ -296,29 +316,35 @@ def read_incremental_checkpoint_entries(
         resumable = (
             isinstance(state, tuple)
             and len(state) == 8
+            and isinstance(state[7], dict)
             and state[0] == open_st.st_dev
             and state[1] == open_st.st_ino
             and open_st.st_size >= state[4]
             and _boundary_matches(handle, state[4], state[5], state[6])
         )
         if resumable:
-            committed_entries = list(state[7])
+            committed_by_id: dict[str, dict[str, Any]] = dict(state[7])
             prev_offset, prev_head = state[4], state[5]
         else:
-            committed_entries = []
+            committed_by_id = {}
             prev_offset, prev_head = 0, b""
-        raw_rows, committed_offset = _read_jsonl_incremental(handle, start_offset=prev_offset)
-        tail_entries: list[dict[str, Any]] = []
-        for raw, is_complete, at_start in raw_rows:
+        committed_offset = prev_offset
+        tail_entries: list[tuple[str, dict[str, Any]]] = []
+        for raw, is_complete, at_start, next_committed in _iter_jsonl_incremental(handle, start_offset=prev_offset):
+            committed_offset = next_committed
             candidate = raw.rstrip(b"\r\n")
             if not candidate.strip():
                 continue
             payload = parse_line(candidate, at_start)
-            if payload is not None:
-                if is_complete:
-                    committed_entries.append(payload)
-                else:
-                    tail_entries.append(payload)
+            if payload is None:
+                continue
+            cid = str(payload.get("id") or "").strip()
+            if not cid:
+                continue
+            if is_complete:
+                committed_by_id[cid] = payload
+            else:
+                tail_entries.append((cid, payload))
         head, boundary = _capture_boundary(handle, committed_offset, prev_offset, prev_head)
 
     try:
@@ -342,15 +368,20 @@ def read_incremental_checkpoint_entries(
                     committed_offset,
                     head,
                     boundary,
-                    tuple(committed_entries),
+                    committed_by_id,
                 )
                 while len(cache) > 4:
                     cache.pop(next(iter(cache)))
-    return committed_entries + tail_entries
+    if not tail_entries:
+        return [dict(entry) for entry in committed_by_id.values()]
+    visible = dict(committed_by_id)
+    for cid, payload in tail_entries:
+        visible[cid] = payload
+    return [dict(entry) for entry in visible.values()]
 
 
 class StatCachedApplyRecoveryReader:
-    """Byte-offset incremental cache for reading apply-recoveries.jsonl without full reparses."""
+    """Byte-offset incremental cache folding apply-recoveries.jsonl to latest state per ID."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -363,7 +394,7 @@ class StatCachedApplyRecoveryReader:
         self._cached_offset: int = 0
         self._cached_head: bytes = b""
         self._cached_boundary: bytes = b""
-        self._cached_entries: tuple[dict[str, Any], ...] = ()
+        self._cached_entries: dict[str, dict[str, Any]] = {}
         self._cached_bad_lines: int = 0
 
     def invalidate(self) -> None:
@@ -377,7 +408,7 @@ class StatCachedApplyRecoveryReader:
             self._cached_offset = 0
             self._cached_head = b""
             self._cached_boundary = b""
-            self._cached_entries = ()
+            self._cached_entries = {}
             self._cached_bad_lines = 0
 
     def iter_entries(
@@ -398,7 +429,7 @@ class StatCachedApplyRecoveryReader:
                     self._cached_offset = 0
                     self._cached_head = b""
                     self._cached_boundary = b""
-                    self._cached_entries = ()
+                    self._cached_entries = {}
                     self._cached_bad_lines = 0
             return
         with self._lock:
@@ -424,7 +455,7 @@ class StatCachedApplyRecoveryReader:
             if on_bad_line is not None:
                 for _ in range(snap_bad):
                     on_bad_line()
-            for entry in snap_entries:
+            for entry in snap_entries.values():
                 yield dict(entry)
             return
 
@@ -443,17 +474,18 @@ class StatCachedApplyRecoveryReader:
                 and _boundary_matches(handle, snap_offset, snap_head, snap_boundary)
             )
             if resumable:
-                committed_entries = list(snap_entries)
+                committed_by_id: dict[str, dict[str, Any]] = dict(snap_entries)
                 committed_bad = snap_bad
                 prev_offset, prev_head = snap_offset, snap_head
             else:
-                committed_entries = []
+                committed_by_id = {}
                 committed_bad = 0
                 prev_offset, prev_head = 0, b""
-            raw_rows, committed_offset = _read_jsonl_incremental(handle, start_offset=prev_offset)
-            tail_entries: list[dict[str, Any]] = []
+            committed_offset = prev_offset
+            tail_entries: list[tuple[str, dict[str, Any]]] = []
             tail_bad = 0
-            for raw, is_complete, at_start in raw_rows:
+            for raw, is_complete, at_start, next_committed in _iter_jsonl_incremental(handle, start_offset=prev_offset):
+                committed_offset = next_committed
                 if not raw.strip():
                     continue
                 try:
@@ -468,10 +500,15 @@ class StatCachedApplyRecoveryReader:
                     else:
                         tail_bad += 1
                     continue
+                recovery_id = str(payload.get("id") or "").strip()
+                if not recovery_id:
+                    continue
                 if is_complete:
-                    committed_entries.append(payload)
+                    committed_by_id[recovery_id] = merge_apply_recovery_entry(
+                        committed_by_id.get(recovery_id), payload,
+                    )
                 else:
-                    tail_entries.append(payload)
+                    tail_entries.append((recovery_id, payload))
             head, boundary = _capture_boundary(handle, committed_offset, prev_offset, prev_head)
 
         try:
@@ -496,12 +533,17 @@ class StatCachedApplyRecoveryReader:
                     self._cached_offset = committed_offset
                     self._cached_head = head
                     self._cached_boundary = boundary
-                    self._cached_entries = tuple(committed_entries)
+                    self._cached_entries = committed_by_id
                     self._cached_bad_lines = committed_bad
         if on_bad_line is not None:
             for _ in range(committed_bad + tail_bad):
                 on_bad_line()
-        for entry in committed_entries:
-            yield dict(entry)
-        for entry in tail_entries:
+        if not tail_entries:
+            for entry in committed_by_id.values():
+                yield dict(entry)
+            return
+        visible = dict(committed_by_id)
+        for recovery_id, payload in tail_entries:
+            visible[recovery_id] = merge_apply_recovery_entry(visible.get(recovery_id), payload)
+        for entry in visible.values():
             yield dict(entry)

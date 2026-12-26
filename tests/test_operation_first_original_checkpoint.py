@@ -162,8 +162,10 @@ def test_narrow_and_shell_original_refs_outlive_ui_ledger_window(tmp_path):
         for index in range(1000):
             ledger.write(json.dumps({**first, "id": f"ckpt_other_{index}",
                                      "projectRoot": str(tmp_path / "OtherProject")}) + "\n")
-    assert service._load_checkpoint(first["id"]) is None
-    assert service._load_checkpoint(narrow["id"]) is None
+    loaded_first = service._load_checkpoint(first["id"])
+    loaded_narrow = service._load_checkpoint(narrow["id"])
+    assert loaded_first is not None and loaded_first["id"] == first["id"] and loaded_first["status"] == "ready"
+    assert loaded_narrow is not None and loaded_narrow["id"] == narrow["id"] and loaded_narrow["status"] == "pending_operation"
     assert service.delete_checkpoint_archives([first["id"]])["deletedCount"] == 1
     current = _capture(gateway, project, "third", "logical-operation")
     assert "originalArchiveRefs" not in current

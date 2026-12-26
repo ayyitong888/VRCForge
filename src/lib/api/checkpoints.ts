@@ -1,5 +1,34 @@
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
-import type { AdjustmentCheckpoint, AgentApproval, AgentCheckpoint, AgentCheckpointPreview, AgentCheckpointRestoreResult, InterruptedApplyRecovery, InterruptedApplyRecoveryPreview, InterruptedApplyRecoveryRecheck } from "./types";
+import type { AdjustmentCheckpoint, AgentApproval, AgentCheckpoint, AgentCheckpointPreview, AgentCheckpointRestoreResult, InterruptedApplyRecovery, InterruptedApplyRecoveryPreview, InterruptedApplyRecoveryRecheck, SceneSkippedUserEdit } from "./types";
+
+export function isSceneInMemoryCheckpoint(
+  checkpoint?: Partial<AgentCheckpoint> | null,
+  source?: { strategy?: unknown; rollbackScope?: unknown } | null,
+): boolean {
+  return (
+    checkpoint?.strategy === "scene_precision"
+    || checkpoint?.rollbackScope === "scene_in_memory"
+    || source?.strategy === "scene_precision"
+    || source?.rollbackScope === "scene_in_memory"
+  );
+}
+
+export function formatSceneSkipReasons(skipped?: readonly (SceneSkippedUserEdit | string)[] | unknown): string {
+  if (!Array.isArray(skipped)) return "";
+  const parts: string[] = [];
+  for (const item of skipped) {
+    if (typeof item === "string" && item.trim()) {
+      parts.push(item.trim());
+    } else if (item && typeof item === "object") {
+      const row = item as SceneSkippedUserEdit;
+      const target = String(row.target || row.path || row.kind || "").trim();
+      const reason = String(row.reason || row.detail || row.message || "").trim();
+      if (target && reason) parts.push(`${target} (${reason})`);
+      else if (reason || target) parts.push(reason || target);
+    }
+  }
+  return parts.slice(0, 8).join("; ");
+}
 
 export async function fetchCheckpoints(
   endpoint: string,
@@ -33,7 +62,10 @@ export async function requestRestoreCheckpoint(
   endpoint: string,
   checkpointId: string,
   history = false,
-): Promise<{ ok: boolean; status?: string; partialRestore?: boolean; what?: string; why?: string;
+): Promise<{ ok: boolean; restored?: boolean; status?: string; strategy?: string; rollbackScope?: string;
+  touchesDiskFiles?: boolean; revertedCount?: number; skippedCount?: number;
+  skippedUserEdits?: SceneSkippedUserEdit[]; sceneSaveNotice?: string; errorCode?: string;
+  reason?: string; consumed?: boolean; partialRestore?: boolean; what?: string; why?: string;
   next?: string | { instruction?: string }; approval?: AgentApproval; afterStateSkippedFiles?: string[];
   restoreSafetyCheckpointId?: string; safetyBackup?: { id?: string };
   result?: AgentCheckpointRestoreResult; error?: string }> {
@@ -102,7 +134,7 @@ export function restorableRecoveryCheckpoint(preview: InterruptedApplyRecoveryPr
   const checkpoint = preview?.checkpointPreview;
   if (!preview?.ok || !preview.recovery?.id || !checkpoint?.ok
     || !checkpoint.checkpoint?.id || checkpoint.checkpoint.id !== preview.recovery.checkpointId) return undefined;
-  if (checkpoint.touchesDiskFiles === false) return checkpoint.note ? checkpoint : undefined;
+  if (isSceneInMemoryCheckpoint(checkpoint.checkpoint, checkpoint)) return checkpoint.note ? checkpoint : undefined;
   if (!Array.isArray(checkpoint.changedFiles)) return undefined;
   if (checkpoint.checkpoint.strategy === "archive" &&
     (!checkpoint.changedFiles.every(change => /^[AMD]\t.+$/.test(change))

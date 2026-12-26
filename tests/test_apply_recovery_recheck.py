@@ -1,4 +1,5 @@
 from functools import partial
+import json
 from types import SimpleNamespace
 from hashlib import sha256
 
@@ -157,7 +158,12 @@ def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tm
     assert row["unverifiedTargets"] == recovery["unverifiedTargets"]
     assert row["lastRecheck"] == second["recheck"] and row["needsUserAttention"] is False
     assert blocker() == ""
-    assert len([entry for entry in owner._iter_apply_recovery_entries() if "lastRecheck" in entry]) == 2
+    log_entries = [
+        json.loads(line)
+        for line in owner.apply_recovery_log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len([entry for entry in log_entries if "lastRecheck" in entry]) == 2
 
     owner.dismiss_apply_recovery_reminder(recovery["id"])
     asset_dirty = True

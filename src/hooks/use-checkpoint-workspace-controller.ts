@@ -10,6 +10,8 @@ import {
   fetchAdjustmentCheckpoints,
   fetchCheckpoints,
   fetchInterruptedApplyRecoveries,
+  formatSceneSkipReasons,
+  isSceneInMemoryCheckpoint,
   overwriteAdjustmentCheckpoint,
   previewAdjustmentCheckpoint,
   previewInterruptedApplyRecovery,
@@ -211,14 +213,38 @@ export function useCheckpointWorkspaceController({
     try {
       const payload = await requestRestoreCheckpoint(endpoint, checkpointId, history);
       requestScope.previews.delete(checkpointId);
+      const details = payload.result || payload;
+      const previewCheckpoint = checkpointPreview?.checkpoint?.id === checkpointId ? checkpointPreview.checkpoint : undefined;
+      const sceneInMemory = !history && (
+        isSceneInMemoryCheckpoint(previewCheckpoint, details)
+        || isSceneInMemoryCheckpoint(previewCheckpoint, payload)
+        || isSceneInMemoryCheckpoint(previewCheckpoint, checkpointPreview)
+      );
       if (payload.status === "pending" || payload.status === "pending_approval") {
         setCheckpointMessage(t("checkpoint.restorePending"));
-      } else if (payload.partialRestore || payload.status === "partial") {
-        const next = typeof payload.next === "string" ? payload.next : payload.next?.instruction;
-        setCheckpointMessage([t("checkpoint.restorePartial"), payload.what, payload.why, next].filter(Boolean).join(" "));
+      } else if (details.partialRestore || payload.partialRestore || details.status === "partial" || payload.status === "partial") {
+        const rawNext = details.next ?? payload.next;
+        const next = typeof rawNext === "string" ? rawNext : rawNext?.instruction;
+        setCheckpointMessage([t("checkpoint.restorePartial"), details.what || payload.what, details.why || payload.why, next].filter(Boolean).join(" "));
+      } else if (sceneInMemory && (!payload.ok || details.restored === false || details.errorCode === "scene_undo_changed_nothing")) {
+        if (details.errorCode === "scene_undo_changed_nothing" || payload.errorCode === "scene_undo_changed_nothing") {
+          const skipped = details.skippedCount ?? details.skippedUserEdits?.length ?? payload.skippedCount ?? payload.skippedUserEdits?.length ?? 0;
+          const reasons = formatSceneSkipReasons(details.skippedUserEdits ?? payload.skippedUserEdits) || details.reason || payload.reason || "";
+          setCheckpointMessage(details.error || payload.error || t("checkpoint.sceneUndoChangedNothing", { skipped, reasons }));
+        } else {
+          setCheckpointMessage(payload.error || details.error || t("checkpoint.restoreFailed"));
+        }
+      } else if (payload.ok && sceneInMemory) {
+        const reverted = details.revertedCount ?? payload.revertedCount ?? 0;
+        const skipped = details.skippedCount ?? details.skippedUserEdits?.length ?? payload.skippedCount ?? payload.skippedUserEdits?.length ?? 0;
+        const reasons = formatSceneSkipReasons(details.skippedUserEdits ?? payload.skippedUserEdits);
+        if (skipped > 0 || details.status === "rolled_back_with_skips" || payload.status === "rolled_back_with_skips") {
+          setCheckpointMessage(t("checkpoint.sceneUndoWithSkips", { reverted, skipped, reasons }));
+        } else {
+          setCheckpointMessage(t("checkpoint.sceneUndoCompleted"));
+        }
       } else if (payload.ok) {
-        const operationUndo = !history && checkpointPreview?.checkpoint?.id === checkpointId
-          && checkpointPreview.checkpoint.restoreMode === "operation";
+        const operationUndo = !history && previewCheckpoint?.restoreMode === "operation";
         const skippedFiles = operationUndo ? (payload.afterStateSkippedFiles || payload.result?.afterStateSkippedFiles || []) : [];
         const hasSafetyBackup = Boolean(payload.restoreSafetyCheckpointId?.trim() || payload.safetyBackup?.id?.trim()
           || payload.result?.restoreSafetyCheckpointId?.trim() || payload.result?.safetyBackup?.id?.trim());
@@ -228,7 +254,7 @@ export function useCheckpointWorkspaceController({
           skippedFiles.length ? t("checkpoint.afterStateSkippedFiles", { files: skippedFiles.join(", ") }) : undefined,
         ].filter(Boolean).join(" "));
       } else {
-        setCheckpointMessage(payload.error || t("checkpoint.restoreFailed"));
+        setCheckpointMessage(payload.error || details.error || t("checkpoint.restoreFailed"));
       }
       await refresh();
       await loadCheckpoints();

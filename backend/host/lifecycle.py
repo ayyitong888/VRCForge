@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -81,6 +82,7 @@ AGENT_MCP_INIT_TASK: asyncio.Task[None] | None = None
 SUB_AGENT_CONTINUATION_REPLAY_TASK: asyncio.Task[int] | None = None
 STARTUP_DEFERRED_MAINTENANCE_TASK: asyncio.Task[None] | None = None
 DASHBOARD_RUNTIME_STARTUP_TASK: asyncio.Task[bool] | None = None
+_MAINTENANCE_CANCEL_EVENT = threading.Event()
 
 
 def _deliver_bundled_skills_on_startup() -> None:
@@ -122,8 +124,16 @@ def _run_periodic_ledger_archiving() -> None:
         ("runtime-runs", runtime.runtime_runs.archive_old_records),
         ("agent-questions", runtime.questions.archive_old_records),
         ("sub-agent-events", runtime.sub_agents.archive_old_records),
+        ("checkpoints", lambda: runtime.checkpoint_recovery.compact_checkpoint_ledger(
+            cancel_check=_MAINTENANCE_CANCEL_EVENT.is_set,
+        )),
+        ("apply-recoveries", lambda: runtime.checkpoint_recovery.compact_apply_recovery_ledger(
+            cancel_check=_MAINTENANCE_CANCEL_EVENT.is_set,
+        )),
     )
     for ledger_name, archiver in targets:
+        if _MAINTENANCE_CANCEL_EVENT.is_set():
+            break
         try:
             receipt = archiver()
             if receipt.get("archived"):
@@ -136,6 +146,13 @@ def _run_periodic_ledger_archiving() -> None:
                         "archivedCount": receipt.get("archivedCount", 0),
                         "keptCount": receipt.get("keptCount", 0),
                     },
+                )
+            elif receipt.get("ok") is False:
+                runtime.logs.emit_log(
+                    "warn",
+                    "dashboard",
+                    "Periodic ledger archiving had a bounded warning.",
+                    {"ledger": ledger_name, "reason": str(receipt.get("reason") or "failed")},
                 )
         except Exception as exc:  # noqa: BLE001 - periodic archiving must never break runtime.
             runtime.logs.emit_log(
@@ -195,6 +212,7 @@ async def on_startup() -> None:
     global AGENT_MCP_INIT_TASK
     global STARTUP_DEFERRED_MAINTENANCE_TASK
 
+    _MAINTENANCE_CANCEL_EVENT.clear()
     runtime.event_bus.set_loop(asyncio.get_running_loop())
     runtime.start_planner()
     runtime.start_continuations()
@@ -293,6 +311,7 @@ async def on_shutdown() -> None:
     global STARTUP_DEFERRED_MAINTENANCE_TASK
     global DASHBOARD_RUNTIME_STARTUP_TASK
 
+    _MAINTENANCE_CANCEL_EVENT.set()
     # Recovery may own worker threads that still write to the leased store.
     if DASHBOARD_RUNTIME_STARTUP_TASK is not None:
         await asyncio.shield(DASHBOARD_RUNTIME_STARTUP_TASK)

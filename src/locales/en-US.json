@@ -1389,6 +1389,7 @@
       "rollbackAvailable": "A checkpoint is created first. Restoring it requires separate approval.",
       "rollbackSkippedByUser": "No checkpoint for this operation (user statement): {{sourceQuote}}",
       "restoreEffect": "Restores the previously saved state. It cannot repeat this rollback automatically.",
+      "restoreSceneInMemoryEffect": "Undoes this step in Unity memory without changing disk files or creating a disk safety backup. One-time rollback point.",
       "rollbackDepends": "Review the details before allowing. Undo support depends on this operation."
     }
   },
@@ -2239,6 +2240,7 @@
     "technicalDetails": "Technical details",
     "previewGuide": "Select a checkpoint to see the project, affected files, and whether it can be restored.",
     "failed": "Failed",
+    "consumed": "Used",
     "operation": {
       "set_material_texture": "Change material texture",
       "scene_save": "Save scene",
@@ -2286,6 +2288,9 @@
     "undoOperation": "Undo only this step",
     "undoOperationNotification": "Undo one project operation, not the whole project.",
     "undoCompleted": "This operation was undone.",
+    "sceneUndoCompleted": "Scene changes were undone in memory. The scene is still unsaved.",
+    "sceneUndoWithSkips": "Undid {{reverted}} scene change(s) and kept {{skipped}} later edit(s) ({{reasons}}). The scene is still unsaved.",
+    "sceneUndoChangedNothing": "No scene changes were undone ({{skipped}} skipped: {{reasons}}). This one-time rollback point has been consumed.",
     "undoCanBeUndone": "If you undid the wrong step, restore “Automatic pre-restore backup” from the checkpoint list.",
     "restorePending": "Restore approval is pending.",
     "restorePartial": "The checkpoint was partially restored.",

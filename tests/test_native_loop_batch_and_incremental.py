@@ -331,3 +331,147 @@ def test_stat_cached_apply_recovery_reader_skips_unchanged_and_refreshes_on_appe
     fourth = list(reader.iter_entries(log_path, schema=APPLY_RECOVERY_SCHEMA))
     assert fourth == [entry1, entry2]
     assert open_calls == [log_path]
+
+
+def test_apply_recovery_reader_folds_full_status_full_protects_proven_and_isolates_partial_tail(
+    tmp_path: Path,
+) -> None:
+    log_path = tmp_path / "apply-recoveries.jsonl"
+    row_a = {
+        "schema": APPLY_RECOVERY_SCHEMA,
+        "id": "rec-chain",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:01:00Z",
+        "status": "done",
+        "resolution": "verified_write",
+        "resultSummary": {"saved": True},
+        "targetTool": "vrcforge_scene_save",
+        "checkpoint": {"id": "ckpt-a", "strategy": "archive"},
+    }
+    row_status_only = {
+        "schema": APPLY_RECOVERY_SCHEMA,
+        "id": "rec-chain",
+        "createdAt": "2026-01-02T00:00:00Z",
+        "updatedAt": "2026-01-02T00:00:00Z",
+        "status": "unknown",
+        "autoReconcileStatus": "undetermined",
+        "lastRecheck": {"status": "unverified"},
+    }
+    row_b = {
+        "schema": APPLY_RECOVERY_SCHEMA,
+        "id": "rec-chain",
+        "createdAt": "2026-01-03T00:00:00Z",
+        "updatedAt": "2026-01-03T00:00:00Z",
+        "status": "done",
+        "reminderDismissed": True,
+    }
+    # Write A -> status-only (unknown+undetermined) -> partial unterminated tail B
+    with log_path.open("wb") as handle:
+        handle.write((json.dumps(row_a) + "\n").encode("utf-8"))
+        handle.write((json.dumps(row_status_only) + "\n").encode("utf-8"))
+        handle.write(json.dumps(row_b).encode("utf-8"))  # no trailing newline
+
+    reader = StatCachedApplyRecoveryReader()
+    visible_with_tail = list(reader.iter_entries(log_path, schema=APPLY_RECOVERY_SCHEMA))
+    assert len(visible_with_tail) == 1
+    entry = visible_with_tail[0]
+    assert entry["createdAt"] == "2026-01-01T00:00:00Z"
+    assert entry["status"] == "done"
+    assert entry["resolution"] == "verified_write"
+    assert entry["resultSummary"] == {"saved": True}
+    assert entry["targetTool"] == "vrcforge_scene_save"
+    assert entry["checkpoint"] == {"id": "ckpt-a", "strategy": "archive"}
+    assert entry["lastRecheck"] == {"status": "unverified"}
+    assert entry["reminderDismissed"] is True
+    # Partial tail must NOT have polluted committed cache or advanced offset past second newline.
+    assert reader._cached_entries["rec-chain"].get("reminderDismissed") is None  # noqa: SLF001
+
+    # Complete the newline -> committed cache now absorbs B cleanly.
+    with log_path.open("ab") as handle:
+        handle.write(b"\n")
+    committed = list(reader.iter_entries(log_path, schema=APPLY_RECOVERY_SCHEMA))
+    assert len(committed) == 1
+    assert committed[0]["reminderDismissed"] is True
+    assert committed[0]["createdAt"] == "2026-01-01T00:00:00Z"
+    assert committed[0]["targetTool"] == "vrcforge_scene_save"
+
+
+def test_checkpoint_reader_folds_in_first_appearance_order_handles_partial_tail_and_same_size_replace(
+    tmp_path: Path,
+) -> None:
+    from backend.approval.checkpoint_timing import read_incremental_checkpoint_entries
+    from backend.approval.checkpoints import checkpoint_record_state
+    from backend.common.records import _load_strict_json
+
+    log_path = tmp_path / "checkpoints.jsonl"
+    cache: dict[str, Any] = {}
+    lock = threading.Lock()
+
+    def parse_line(raw: bytes, at_start: bool) -> dict[str, Any] | None:
+        try:
+            payload = _load_strict_json(raw.decode("utf-8-sig" if at_start else "utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            return None
+        return payload if checkpoint_record_state(payload) == "valid" else None
+
+    # Oldest ckpt-1 (legacy versionless), then ckpt-2, then update to ckpt-1, then unknown schema, then unterminated ckpt-3.
+    r1_v1 = {"id": "ckpt-1", "createdAt": "2026-01-01T00:00:00Z", "targetTool": "t1", "status": "pending_operation"}
+    r2 = {"schema": "vrcforge.checkpoint.v1", "id": "ckpt-2", "createdAt": "2026-01-02T00:00:00Z", "targetTool": "t2", "status": "ready"}
+    r1_v2 = {"schema": "vrcforge.checkpoint.v1", "id": "ckpt-1", "createdAt": "2026-01-01T00:00:00Z", "targetTool": "t1", "status": "ready"}
+    r_unknown = {"schema": "vrcforge.checkpoint.v99", "id": "ckpt-1", "createdAt": "2026-01-09T00:00:00Z", "targetTool": "t1", "status": "corrupt"}
+    r3_tail = {"schema": "vrcforge.checkpoint.v1", "id": "ckpt-3", "createdAt": "2026-01-03T00:00:00Z", "targetTool": "t3", "status": "ready"}
+
+    with log_path.open("wb") as handle:
+        for row in (r1_v1, r2, r1_v2, r_unknown):
+            handle.write((json.dumps(row) + "\n").encode("utf-8"))
+        handle.write(json.dumps(r3_tail).encode("utf-8"))  # unterminated tail
+
+    rows = read_incremental_checkpoint_entries(cache, lock, log_path, parse_line)
+    # Order follows FIRST valid appearance: ckpt-1 (updated in place), ckpt-2, then tail ckpt-3.
+    assert [row["id"] for row in rows] == ["ckpt-1", "ckpt-2", "ckpt-3"]
+    assert rows[0]["status"] == "ready"
+    # Mutating caller copy cannot pollute cache.
+    rows[0]["status"] = "mutated"
+    # Committed cache does NOT contain unterminated tail ckpt-3.
+    cached_state = next(iter(cache.values()))
+    assert list(cached_state[7].keys()) == ["ckpt-1", "ckpt-2"]
+    assert cached_state[7]["ckpt-1"]["status"] == "ready"
+
+    # Complete tail newline and verify incremental catch-up.
+    with log_path.open("ab") as handle:
+        handle.write(b"\n")
+    rows2 = read_incremental_checkpoint_entries(cache, lock, log_path, parse_line)
+    assert [row["id"] for row in rows2] == ["ckpt-1", "ckpt-2", "ckpt-3"]
+
+    # Same-size replacement with different content must invalidate via boundary bytes.
+    orig_size = log_path.stat().st_size
+    replacement = json.dumps({
+        "schema": "vrcforge.checkpoint.v1",
+        "id": "ckpt-9",
+        "createdAt": "2026-01-09T00:00:00Z",
+        "targetTool": "t9",
+        "status": "ready",
+        "pad": "x",
+    }) + "\n"
+    raw_rep = replacement.encode("utf-8")
+    if len(raw_rep) < orig_size:
+        raw_rep = raw_rep[:-1] + (b" " * (orig_size - len(raw_rep))) + b"\n"
+        # Put spaces inside JSON string pad so strict JSON stays exact same size.
+        delta = orig_size - len(replacement.encode("utf-8"))
+        replacement = json.dumps({
+            "schema": "vrcforge.checkpoint.v1",
+            "id": "ckpt-9",
+            "createdAt": "2026-01-09T00:00:00Z",
+            "targetTool": "t9",
+            "status": "ready",
+            "pad": "x" * (1 + delta),
+        }) + "\n"
+        raw_rep = replacement.encode("utf-8")
+    assert len(raw_rep) == orig_size
+    orig_mtime = log_path.stat().st_mtime_ns
+    log_path.write_bytes(raw_rep)
+    import os
+    os.utime(log_path, ns=(orig_mtime + 1_000_000, orig_mtime + 1_000_000))
+    rows3 = read_incremental_checkpoint_entries(cache, lock, log_path, parse_line)
+    assert [row["id"] for row in rows3] == ["ckpt-9"]
+
