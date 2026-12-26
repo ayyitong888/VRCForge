@@ -2960,6 +2960,7 @@ class AgentApprovalTransactionService:
                 raise AgentGatewayError(f"Could not start approved write: {exc}", status_code=500) from exc
 
         checkpoint: dict[str, Any] | None = existing_checkpoint
+        skip_info: dict[str, Any] = {}
         recovery: dict[str, Any] | None = None
         plan_progress: dict[str, Any] = {}
         no_write_conflict = False
@@ -2971,7 +2972,7 @@ class AgentApprovalTransactionService:
         verification_baseline: dict[str, Any] = {}
         failure_layer = "approval_transaction"
         shell_owns_lane = False
-        capture_started = False
+        capture_pending = False
         try:
             user_constraints = self._ports.read_user_constraints()
             arguments = self._inject_user_constraints_for_apply(
@@ -3034,7 +3035,6 @@ class AgentApprovalTransactionService:
                 })
             # A chat's project may differ from the actual command's protection scope.
             host_shell = target_tool == "vrcforge_shell_execute" and classification.get("projectRoot") == ""
-            skip_info = {}
             requires_checkpoint = checkpoint is not None
             if checkpoint is None and target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS and not checkpoint_user_skip and not (
                 target_tool == "vrcforge_shell_execute"
@@ -3062,6 +3062,8 @@ class AgentApprovalTransactionService:
                     writers.enter_context(self._ports.state.skill_package_write_lock)
                     writers.enter_context(self._ports.skills.write_lock)
 
+                # Preparation failures must not recapture a previous attempt's checkpoint.
+                capture_pending = True
                 if requires_checkpoint:
                     storage = (nullcontext() if target_tool == PROJECT_CHAT_CHECKPOINT_TARGET
                                or target_tool in LOCAL_STATE_CHECKPOINT_TARGETS
@@ -3117,7 +3119,7 @@ class AgentApprovalTransactionService:
                         plan_start_index=plan_start_index,
                         plan_progress=plan_progress,
                     )
-                    capture_started = True
+                    capture_pending = False
                     checkpoint = self._record_write_return(
                         checkpoint, result, recovery, approval,
                         undo_ctx={"skip_receipt": skip_info, "call_trace": call_trace, "target_tool": target_tool,
@@ -3400,7 +3402,7 @@ class AgentApprovalTransactionService:
                 self._ports.state.approvals[approval_id] = stored
             return final_payload
         except Exception as exc:  # noqa: BLE001
-            if not capture_started and should_record_write_return_on_error(checkpoint, skip_info):
+            if capture_pending and should_record_write_return_on_error(checkpoint, skip_info):
                 checkpoint = self._record_write_return(
                     checkpoint, getattr(exc, "raw_result", None), recovery, approval,
                     undo_ctx={"skip_receipt": skip_info, "call_trace": call_trace, "target_tool": target_tool,

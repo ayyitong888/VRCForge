@@ -3,6 +3,7 @@ import ast
 import builtins
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -29,6 +30,7 @@ def execute_startup_prefix(import_hook=None):
         raise FirstWorkerReached()
 
     namespace = {
+        "_MAINTENANCE_CANCEL_EVENT": Event(),
         "asyncio": SimpleNamespace(get_running_loop=lambda: "offline-loop"),
         "runtime": SimpleNamespace(
             event_bus=SimpleNamespace(set_loop=lambda loop: events.append("event_loop")),

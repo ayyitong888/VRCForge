@@ -130,7 +130,10 @@ def test_unreadable_destination_keeps_both_sides_of_an_asset_move(project_gatewa
 def test_failed_observer_preserves_success_and_does_not_invent_an_after_state(project_gateway, monkeypatch, lane, exact):
     project, gateway = project_gateway
 
-    def unavailable(*_):
+    def unavailable(_project_root, _record):
+        raise RuntimeError("Post-state unavailable")
+
+    def unavailable_operation(_self, _checkpoint, _result, *, extra_sources):
         raise RuntimeError("Post-state unavailable")
 
     def write(path):
@@ -140,7 +143,7 @@ def test_failed_observer_preserves_success_and_does_not_invent_an_after_state(pr
     if exact:
         monkeypatch.setattr("backend.approval.write_jobs.capture_created_asset_post_state", unavailable)
     else:
-        monkeypatch.setattr(type(gateway.approval_transactions), "_finish_operation_checkpoint", unavailable)
+        monkeypatch.setattr(type(gateway.approval_transactions), "_finish_operation_checkpoint", unavailable_operation)
     options = {"checkpoint_prepare_handler": _exact_footprint} if exact else {}
     receipt, checkpoint = _write(project, gateway, write, lane, **options)
     assert receipt["status"] == "done" and receipt["result"]["readback"]["saved"]

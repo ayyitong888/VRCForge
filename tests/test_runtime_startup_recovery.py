@@ -2,6 +2,7 @@
 import ast
 import asyncio
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +27,7 @@ def test_only_backend_owner_recovers_before_shell_start(owned):
         calls.append("mcp_clients")
 
     namespace = {
+        "_MAINTENANCE_CANCEL_EVENT": Event(),
         "asyncio": asyncio,
         "BACKEND_OWNER_LEASE": SimpleNamespace(owned=owned),
         "runtime": SimpleNamespace(

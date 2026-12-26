@@ -214,8 +214,42 @@ def test_failed_verification_baseline_never_starts_handler_or_recovery(tmp_path:
 
     assert execution["status"] == "not_executed"
     assert execution["outcome"]["status"] == "not_executed"
+    assert execution["error"] == "Unity diagnostics are still compiling"
+    assert execution["approval"]["status"] == "failed"
+    assert "checkpoint" not in execution and "rollbackScope" not in execution
     assert calls == ["prepare"]
     assert gateway.checkpoint_recovery._active_apply_recoveries() == []
+
+
+def test_resume_preparation_failure_preserves_the_existing_checkpoint(tmp_path: Path, monkeypatch) -> None:
+    project = create_project(tmp_path)
+    gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
+    service = gateway.approval_transactions
+    service.register_write_handler(
+        "vrcforge_test_resume", "Resume write", "high", lambda _args: pytest.fail("writer started"),
+    )
+    request = service.create_apply_request(
+        {"target_tool": "vrcforge_test_resume", "arguments": {"projectRoot": str(project)}}
+    )
+    approval_id = request["approval"]["id"]
+    checkpoint = {
+        "id": "existing", "ok": True, "strategy": "scene_precision", "status": "ready", "projectRoot": str(project),
+    }
+    service._ports.state.approvals[approval_id].update(status="partial", checkpoint=checkpoint)
+
+    def fail_preparation(_self, _params, _snapshot):
+        raise RuntimeError("Cannot prepare constraints")
+
+    def unexpected_capture(_self, _checkpoint, _result, *, extra_sources):
+        pytest.fail("previous checkpoint recaptured")
+
+    monkeypatch.setattr(type(service), "_inject_user_constraints_for_apply", fail_preparation)
+    monkeypatch.setattr(type(service), "_finish_operation_checkpoint", unexpected_capture)
+    execution = service.apply_approved({"approval_id": approval_id})
+
+    assert execution["error"] == "Cannot prepare constraints"
+    assert execution["approval"]["status"] == "failed"
+    assert execution["checkpoint"] == checkpoint
 
 
 def test_confirmed_no_write_failure_is_retryable_and_carries_console_evidence(
