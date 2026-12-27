@@ -40,6 +40,7 @@ const appRequestOrigin = "http://tauri.localhost";
 const privateMappingName = `${["diagnostic", "identities"].join("-")}.json`;
 const privateKeyName = `${["diagnostic", "alias"].join("-")}.key`;
 const canonicalLogName = /^vrcforge_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_\d+\.log$/;
+const notificationLogName = "desktop-notifications.jsonl";
 const physicalLogLine = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}) \[(ERROR|WARN|INFO|DEBUG|TRACE)\] \[((?:\\.|[^\]])*)\] (.*) \| data=(\{.*\})$/;
 const diagnosticsRoute = "/api/app/diagnostics";
 const transportLogContracts = Object.freeze({
@@ -826,7 +827,7 @@ async function logDirectoryStats() {
   const files = [];
   let totalBytes = 0;
   for (const entry of entries) {
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() || entry.name === notificationLogName) continue;
     const target = resolve(logRoot, entry.name);
     const details = await stat(target);
     files.push({ name: entry.name, path: target, bytes: details.size });
@@ -1134,33 +1135,51 @@ async function verifyRuntimeBinding(binding) {
   };
 }
 
-async function openGeneralSettings(cdp) {
-  await evalValue(cdp, `(() => {
-    if (document.querySelector("[data-vrcforge-diagnostics-settings]")) return true;
-    const aside = document.querySelector("aside");
-    if (!aside) return false;
-    const navs = aside.querySelectorAll("nav");
-    if (navs.length >= 2) {
-      navs[1].querySelector("button")?.click();
-      return true;
-    }
-    const buttons = aside.querySelectorAll("button");
-    buttons[buttons.length - 1]?.click();
-    return true;
-  })()`);
+const localeDir = resolve(repoRoot, "src", "locales");
+const localeFiles = (await readdir(localeDir)).filter((file) => file.endsWith(".json"));
+const navigationLabels = await Promise.all(localeFiles.map(async (file) => {
+  const { sidebar, settings } = JSON.parse(await readFile(resolve(localeDir, file), "utf8"));
+  return { settings: sidebar.settings, navAbout: settings.navAbout, navDeveloper: settings.navDeveloper };
+}));
+const settingsNavButtons = "aside nav[aria-label] button[aria-label]";
+
+// Runs in the WebView. Settings sections span multiple labelled navigation groups.
+function activateSection(root, selector, sectionLabels, settingsLabels) {
+  const find = (query, labels) => [...root.querySelectorAll(query)]
+    .find((button) => labels.includes(button.getAttribute("aria-label")));
+  const section = find(selector, sectionLabels);
+  if (!section) {
+    find("aside button[aria-label]", settingsLabels)?.click();
+    return false;
+  }
+  if (section.getAttribute("aria-current") !== "page") section.click();
+  return true;
+}
+
+function navigationArgs(key) {
+  return [settingsNavButtons, navigationLabels.map((labels) => labels[key]), navigationLabels.map((labels) => labels.settings)];
+}
+
+async function openSettingsSection(cdp, key) {
+  const args = navigationArgs(key);
+  await waitForEval(cdp, `(${activateSection})(document, ...${JSON.stringify(args)})`);
+}
+
+async function openAboutSettings(cdp) {
+  await openSettingsSection(cdp, "navAbout");
   await waitForEval(cdp, `(() => ({
     ok: Boolean(
+      document.querySelector("[data-vrcforge-about]") &&
       document.querySelector("[data-vrcforge-diagnostics-settings]") &&
       document.querySelector("[data-vrcforge-developer-toggle]")
     ),
   }))()`);
 }
 
-async function inspectGeneralDiagnosticsUi(cdp) {
+async function inspectDiagnosticsUi(cdp) {
   return evalValue(cdp, `(() => {
     const panel = document.querySelector("[data-vrcforge-diagnostics-settings]");
     const range = panel?.querySelector('input[type="range"]');
-    const navs = document.querySelectorAll("aside nav");
     return {
       panelPresent: Boolean(panel),
       rangePresent: Boolean(range),
@@ -1173,7 +1192,7 @@ async function inspectGeneralDiagnosticsUi(cdp) {
       openButtonPresent: Boolean(panel?.querySelector("[data-vrcforge-open-logs]")),
       exportButtonPresent: Boolean(panel?.querySelector("[data-vrcforge-export-support]")),
       developerTogglePresent: Boolean(document.querySelector("[data-vrcforge-developer-toggle]")),
-      settingsNavCount: navs.length >= 2 ? navs[1].querySelectorAll("button").length : 0,
+      settingsNavCount: document.querySelectorAll(${JSON.stringify(settingsNavButtons)}).length,
     };
   })()`);
 }
@@ -1279,27 +1298,49 @@ async function rapidlySetLogSlider(cdp, indices) {
   if (!result?.ok) throw new Error("Rapid diagnostics slider sequence failed.");
 }
 
+function diagnosticLogText(name, buffer) {
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  if (privacyFindings(text).length > 0 || text.includes("\uFFFD")) {
+    throw new Error("Log privacy scan failed.");
+  }
+  if (name !== notificationLogName) return text;
+  // Desktop notification records are private local JSONL, never diagnostic evidence.
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      throw new Error("Invalid desktop notification JSONL.");
+    }
+    if (!Number.isSafeInteger(record?.timestampMs) || typeof record.stage !== "string"
+      || !(record.error === null || typeof record.error === "string")) {
+      throw new Error("Invalid desktop notification JSONL record.");
+    }
+    // Escaped characters can conceal a private fragment from the raw scan.
+    if (line.includes("\\") && privacyFindings(JSON.stringify(record)).length) {
+      throw new Error("Notification privacy scan failed.");
+    }
+  }
+  return null;
+}
+
 async function scanLogDirectory() {
   const directoryEntries = await readdir(logRoot, { withFileTypes: true });
   const parsed = [];
   const aliases = new Set();
+  let fileCount = 0;
   let totalBytes = 0;
   let nonblankLines = 0;
   for (const entry of directoryEntries) {
-    if (!entry.isFile() || !canonicalLogName.test(entry.name)) {
+    if (!entry.isFile() || (entry.name !== notificationLogName && !canonicalLogName.test(entry.name))) {
       throw new Error("Log directory contained a non-canonical entry.");
     }
     const buffer = await readFile(resolve(logRoot, entry.name));
+    const text = diagnosticLogText(entry.name, buffer);
+    if (text === null) continue;
+    fileCount += 1;
     totalBytes += buffer.length;
-    let text;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
-    } catch {
-      throw new Error("Canonical log was not valid UTF-8.");
-    }
-    if (privacyFindings(text).length > 0 || text.includes("\uFFFD")) {
-      throw new Error("Canonical log privacy scan failed.");
-    }
     for (const match of text.matchAll(/\b(?:usr|prj|avt|net)_[0-9a-f]{16}\b/g)) aliases.add(match[0]);
     for (const line of text.split(/\r?\n/)) {
       if (!line.trim()) continue;
@@ -1310,7 +1351,7 @@ async function scanLogDirectory() {
     }
   }
   return {
-    fileCount: directoryEntries.length,
+    fileCount,
     totalBytes,
     nonblankLines,
     parsed,
@@ -1873,30 +1914,20 @@ async function confirmDeveloperModalOnce(cdp) {
 }
 
 async function settingsNavCount(cdp) {
-  return evalValue(cdp, `(() => {
-    const navs = document.querySelectorAll("aside nav");
-    return navs.length >= 2 ? navs[1].querySelectorAll("button").length : 0;
-  })()`);
+  return evalValue(cdp, `document.querySelectorAll(${JSON.stringify(settingsNavButtons)}).length`);
 }
 
 async function openDeveloperSettingsSection(cdp) {
-  const result = await evalValue(cdp, `(() => {
-    const navs = document.querySelectorAll("aside nav");
-    if (navs.length < 2) return { ok: false };
-    const buttons = navs[1].querySelectorAll("button");
-    if (!buttons.length) return { ok: false };
-    buttons[buttons.length - 1].click();
-    return { ok: true };
-  })()`);
-  if (!result?.ok) throw new Error("Developer settings navigation was unavailable.");
+  await openSettingsSection(cdp, "navDeveloper");
   return waitForEval(cdp, `(() => ({
-    ok: !document.querySelector("[data-vrcforge-diagnostics-settings]") &&
+    ok: Boolean(document.querySelector('[data-settings-panel="identity"]')) &&
+      !document.querySelector("[data-vrcforge-diagnostics-settings]") &&
       !document.querySelector("[data-vrcforge-developer-toggle]"),
   }))()`);
 }
 
 async function disableDeveloperThroughUi(cdp, { expectedLevel = "debug", expectedIndex = 3 } = {}) {
-  await openGeneralSettings(cdp);
+  await openAboutSettings(cdp);
   await waitForDeveloperUi(cdp, true);
   await clickDeveloperToggle(cdp);
   await Promise.all([
@@ -1906,7 +1937,7 @@ async function disableDeveloperThroughUi(cdp, { expectedLevel = "debug", expecte
   const modalAbsent = await evalValue(cdp, `!document.querySelector('[data-vrcforge-developer-warning="true"]')`);
   if (!modalAbsent) throw new Error("Developer Options disable unexpectedly opened a warning.");
   const diagnostics = await waitForDiagnosticsLevel(cdp, expectedLevel, expectedIndex);
-  const ui = await inspectGeneralDiagnosticsUi(cdp);
+  const ui = await inspectDiagnosticsUi(cdp);
   const fourLevelRange = ui.rangePresent
     && ui.rangeMin === "0"
     && ui.rangeMax === "3"
@@ -1981,7 +2012,7 @@ async function exerciseErrorLevelGate(cdp) {
 }
 
 async function exerciseDeveloperOptions(cdp, baselineNavCount, onEnabled) {
-  await openGeneralSettings(cdp);
+  await openAboutSettings(cdp);
   const initialState = await waitForDeveloperBackend(false);
   await waitForDeveloperUi(cdp, false);
 
@@ -2031,7 +2062,7 @@ async function exerciseDeveloperOptions(cdp, baselineNavCount, onEnabled) {
     throw new Error("Developer-only settings navigation visibility failed.");
   }
   await openDeveloperSettingsSection(cdp);
-  await openGeneralSettings(cdp);
+  await openAboutSettings(cdp);
   const enabledEvidence = typeof onEnabled === "function" ? await onEnabled() : {};
   const errorLevelGate = await exerciseErrorLevelGate(cdp);
 
@@ -2394,6 +2425,16 @@ function runSelfTest() {
   const selfRaw = ["SELF", "TEST", "PRIVATE", randomBytes(5).toString("hex")].join("_");
   const selfPath = [["Q", ":"].join(""), "probe", "private", "item"].join("\\");
   const selfForbidden = new Set([selfRaw, privateMappingName, privateKeyName]);
+  const notification = Buffer.from('{"timestampMs":1,"stage":"runs_requested","error":null}\n');
+  const selectsSection = (labels, key) => {
+    let clicked;
+    const buttons = [labels.navDeveloper, labels.navAbout, labels.settings].map((label) => ({
+      getAttribute: (name) => name === "aria-label" ? label : null,
+      click: () => { clicked = label; },
+    }));
+    return activateSection({ querySelectorAll: () => buttons }, ...navigationArgs(key))
+      && clicked === labels[key];
+  };
   const scopedRoot = [["D", ":"].join(""), "probe", "package"].join("\\");
   const scopedExe = [scopedRoot, "backend", "worker.exe"].join("\\");
   const siblingExe = [`${scopedRoot}-other`, "worker.exe"].join("\\");
@@ -2463,6 +2504,18 @@ function runSelfTest() {
     logParserRejectsLowercaseLevel: parseLogLine(validLine.replace("[DEBUG]", "[debug]")) === null,
     logParserRejectsMalformedJson: parseLogLine(validLine.replace(/\{.*\}$/, "{bad}")) === null,
     logParserRejectsNonObjectData: parseLogLine(validLine.replace(/\{.*\}$/, "[1,2]")) === null,
+    localizedSettingsNavigation: navigationLabels.every((labels) =>
+      selectsSection(labels, "navAbout") && selectsSection(labels, "navDeveloper")),
+    notificationsExcludedFromDiagnostics: diagnosticLogText(notificationLogName, notification) === null,
+    notificationPrivacyEnforced: (() => {
+      const encoded = privateMappingName.replace("-", "\\u002d");
+      try {
+        diagnosticLogText(notificationLogName, Buffer.from(notification.toString().replace("null", `"${encoded}"`)));
+        return false;
+      } catch (error) {
+        return error.message === "Notification privacy scan failed.";
+      }
+    })(),
     tauriIpcTransportContractAccepted: transportInteractionRows(transportAfter, {
       kind: "tauri_ipc_bridge",
       method: "POST",
@@ -2653,7 +2706,7 @@ async function main() {
       sameBackendImmediateReadback: false,
     };
     stage = "first-launch-open-settings";
-    await openGeneralSettings(app.cdp);
+    await openAboutSettings(app.cdp);
     stage = "first-launch-instrumentation";
     const firstInstrumentationInstall = await installWebViewInstrumentation(app.cdp);
     if (!firstInstrumentationInstall?.ok) {
@@ -2661,7 +2714,7 @@ async function main() {
       throw new Error("Packaged WebView event instrumentation could not be installed.");
     }
     stage = "first-launch-ui-inspection";
-    const initialUi = await inspectGeneralDiagnosticsUi(app.cdp);
+    const initialUi = await inspectDiagnosticsUi(app.cdp);
     stage = "first-launch-default-readback";
     const [initialTauriDiagnostics, initialRestDiagnostics, initialAdvanced] = await Promise.all([
       tauriInvoke(app.cdp, "fetch_diagnostics", { request: { timeoutMs: 30_000 } }),
@@ -2700,7 +2753,7 @@ async function main() {
     };
     if (!report.diagnosticsUi.panelPresent || !fourLevelRange
       || !report.diagnosticsUi.openButtonPresent || !report.diagnosticsUi.exportButtonPresent) {
-      throw new Error("Settings General diagnostics DOM contract failed.");
+      throw new Error("About & Support diagnostics DOM contract failed.");
     }
 
     stage = "retention-cleanup";
@@ -2828,8 +2881,8 @@ async function main() {
 
     stage = "first-launch-trace-gate";
     const firstTraceBootstrap = await enableDeveloperThroughDirectChallenge(app.cdp);
-    await openGeneralSettings(app.cdp);
-    const firstDeveloperUi = await inspectGeneralDiagnosticsUi(app.cdp);
+    await openAboutSettings(app.cdp);
+    const firstDeveloperUi = await inspectDiagnosticsUi(app.cdp);
     const fiveLevelRangeWithDeveloper = firstDeveloperUi.rangePresent
       && firstDeveloperUi.rangeMin === "0"
       && firstDeveloperUi.rangeMax === "4"
@@ -2960,7 +3013,7 @@ async function main() {
     stage = "second-launch";
     app = await launchPackagedApp();
     const secondRuntime = await verifyRuntimeBinding(binding);
-    await openGeneralSettings(app.cdp);
+    await openAboutSettings(app.cdp);
     const secondInstrumentationInstall = await installWebViewInstrumentation(app.cdp);
     if (!secondInstrumentationInstall?.ok) {
       stage = `second-launch-instrumentation-${secondInstrumentationInstall?.reason || "unknown"}`;
@@ -2982,8 +3035,8 @@ async function main() {
       app.cdp,
       Number(initialUi.settingsNavCount || 0),
       async () => {
-        await openGeneralSettings(app.cdp);
-        const enabledUi = await inspectGeneralDiagnosticsUi(app.cdp);
+        await openAboutSettings(app.cdp);
+        const enabledUi = await inspectDiagnosticsUi(app.cdp);
         const fiveLevelRange = enabledUi.rangePresent
           && enabledUi.rangeMin === "0"
           && enabledUi.rangeMax === "4"
@@ -3055,7 +3108,7 @@ async function main() {
     };
 
     stage = "open-logs-folder";
-    await openGeneralSettings(app.cdp);
+    await openAboutSettings(app.cdp);
     report.openLogsFolder = await invokeOpenLogsFolderOnce(app.cdp);
 
     stage = "final-log-event-scan";
