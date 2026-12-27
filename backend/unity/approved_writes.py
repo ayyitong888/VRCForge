@@ -309,17 +309,25 @@ def _scene_save_receipt(params, payload):
                     remainingDirtyAssetCount=len(assets), remainingDirtyAssets=assets)
     partial = payload.get("status") == "partial"
     changed = payload["changed"]
-    summary = "场景已保存并核实。" if scene_saved and scene_verified else (
-        "场景状态已核实。" if scene_verified else "场景保存未能核实。"
-    )
+    # The native success receipt keeps only the first sentence. Include the
+    # separate asset outcomes there, even when the scene itself is clean.
+    if scene_saved:
+        summary = "场景已保存并核实" if scene_verified else "场景已写入但未能核实"
+    else:
+        summary = "场景状态已核实" if scene_verified else "场景保存未能核实"
+        if scene_saved is False:
+            summary += "，本次未写入场景"
     if saved:
-        summary += f"已核实保存 {len(saved)} 个资产。"
+        summary += f"，已核实保存 {len(saved)} 个资产"
+    if assets:
+        summary += f"，内存中仍有 {len(assets)} 个脏资产"
     if protected:
-        summary += f"已跳过 {len(protected)} 个受保护资产。"
+        summary += f"，已跳过 {len(protected)} 个受保护资产"
     if errors:
-        summary += f"已尝试保存 {len(errors)} 个资产，但未能核实。"
+        summary += f"，已尝试保存 {len(errors)} 个资产但未能核实"
     if unattempted:
-        summary += f"{len(unattempted)} 个获批资产未尝试保存。"
+        summary += f"，{len(unattempted)} 个获批资产未尝试保存"
+    summary += "。"
     if partial and payload.get("why"):
         summary += str(payload["why"])
     may_have_written = payload.get("requestMayHaveCommitted") is True

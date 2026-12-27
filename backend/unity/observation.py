@@ -274,9 +274,16 @@ def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any],
             last_status = {}
         if last_status.get("ok") is not False and last_status.get("isPlayMode") is requested:
             facts = {"isPlayMode": last_status["isPlayMode"], "requested": requested}
+            # Play and Edit may have different active scenes. Preserve both
+            # observations without attributing an edit to the transition.
+            if isinstance(initial.get("sceneDirtyBefore"), bool):
+                facts["sceneDirtyBefore"] = initial["sceneDirtyBefore"]
             if isinstance(last_status.get("sceneDirty"), bool):
                 facts["sceneDirty"] = last_status["sceneDirty"]
-            return verified_editor_receipt(facts, initial, identity_verification)
+            receipt = verified_editor_receipt(facts, initial, identity_verification)
+            if not requested and facts.get("sceneDirty") is True:
+                receipt["summary"] = "当前处于编辑模式，活动场景有未保存的修改。"
+            return receipt
         time.sleep(GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS)
     return dict(ok=False, **build_external_tool_error(
         error="The requested Editor state was not independently observed before the bounded wait expired.",
