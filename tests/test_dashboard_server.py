@@ -11143,11 +11143,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("wardrobeCandidates", source)
         self.assertIn("looseControlCount", source)
         self.assertIn("looseControls", source)
-        self.assertIn("LooksLikeDisableOnlyControl", source)
         self.assertIn("animatorEvidence", source)
         self.assertIn("fxTransitionCount", source)
         self.assertIn("clipWithOnObjectCount", source)
-        self.assertIn("menu controls look like disable/off toggles", source)
+        self.assertIn("menuDistinctValueCount", source)
+        self.assertNotIn("WardrobeKeywords", source)
+        self.assertNotIn("LooksLikeDisableOnlyControl", source)
         # Recurses into SubMenus when toggles overflow the 8-control cap.
         self.assertIn("ControlType.SubMenu", source)
         # Read-only: must NOT mutate the avatar (no FX/menu/param writes, no Undo).
@@ -18498,14 +18499,20 @@ namespace VRCForge.Editor
             exit_code=0,
             stdout="ok",
             stderr="",
-            payload={"data": {"boolCount": 2, "intCount": 1, "floatCount": 3, "suggestions": []}},
+            payload={"data": {
+                "sourceDescriptorUsage": {"boolCount": 2, "intCount": 1, "floatCount": 3},
+                "referenceValueDomains": [{"name": "A", "valueType": "Int", "menuValues": [0, 2]}],
+            }},
         )
 
         with TestClient(composition.app) as client:
             response = client.post("/api/parameters/scan", json={"avatar_path": "Scene/HeroAvatar"})
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["stats"]["boolCount"], 2)
+        stats = response.json()["stats"]
+        self.assertEqual(stats["sourceDescriptorUsage"]["boolCount"], 2)
+        self.assertEqual(stats["referenceValueDomains"][0]["menuValues"], [0, 2])
+        mock_invoke_unity_mcp.assert_called_once()
         _settings, tool_name, params = mock_invoke_unity_mcp.call_args.args
         self.assertEqual(tool_name, "vrc_scan_avatar_parameters")
         self.assertEqual(params["outputPath"], "")
@@ -19238,73 +19245,9 @@ namespace VRCForge.Editor
     # ------------------------------------------------------------------
     # /api/parameters/apply-optimization (dry_run=True)
     # ------------------------------------------------------------------
-    def test_parameter_suggestion_reconciliation_rejects_multi_state_menu_int(self) -> None:
-        parameter_payload = {
-            "suggestionCount": 1,
-            "suggestions": [
-                {
-                    "name": "MANUKA_costume",
-                    "currentType": "Int",
-                    "suggestedType": "Bool",
-                    "reason": "heuristic",
-                }
-            ],
-        }
-        controls = {
-            "items": [
-                {
-                    "source": "menu_control",
-                    "parameterName": "MANUKA_costume",
-                    "menuPath": "衣服/Underwear",
-                },
-                {
-                    "source": "menu_control",
-                    "parameterName": "MANUKA_costume",
-                    "menuPath": "衣服/Shirt set",
-                },
-            ]
-        }
-
-        result = parameters.reconcile_parameter_optimization_suggestions_with_controls(
-            parameter_payload,
-            controls,
-        )
-
-        self.assertEqual(result["suggestionCount"], 0)
-        self.assertEqual(result["suggestions"], [])
-        self.assertEqual(result["skippedSuggestions"][0]["skipReason"], "multi_state_menu_parameter")
-        self.assertEqual(result["skippedSuggestions"][0]["menuControlCount"], 2)
-
-    def test_parameter_suggestion_reconciliation_keeps_single_menu_control_int(self) -> None:
-        suggestion = {
-            "name": "BinaryInt",
-            "currentType": "Int",
-            "suggestedType": "Bool",
-            "reason": "heuristic",
-        }
-        parameter_payload = {"suggestionCount": 1, "suggestions": [suggestion]}
-        controls = {
-            "items": [
-                {
-                    "source": "menu_control",
-                    "parameterName": "BinaryInt",
-                    "menuPath": "Options/Binary",
-                }
-            ]
-        }
-
-        result = parameters.reconcile_parameter_optimization_suggestions_with_controls(
-            parameter_payload,
-            controls,
-        )
-
-        self.assertEqual(result["suggestionCount"], 1)
-        self.assertEqual(result["suggestions"], [suggestion])
-        self.assertNotIn("skippedSuggestions", result)
-
     def test_apply_parameter_optimization_dry_run_returns_diff_and_apply_payload(self) -> None:
         suggestions = [
-            {"name": "IsWearing", "currentType": "Int", "suggestedType": "Bool", "reason": "heuristic"},
+            {"name": "IsWearing", "currentType": "Int", "suggestedType": "Bool", "observedValueDomain": [0, 1], "reason": "observed"},
         ]
         with TestClient(composition.app) as client:
             response = client.post(

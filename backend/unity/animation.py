@@ -448,8 +448,6 @@ def scan_avatar_parameters_gateway_sync(params: dict[str, Any]) -> dict[str, Any
     params = params or {}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
-    payload = outfits.scan_avatar_parameters_direct(
-        settings, avatar_path, reconcile_suggestions=parameters.reconcile_parameter_optimization_suggestions_with_controls,
-    )
+    payload = outfits.scan_avatar_parameters_direct(settings, avatar_path)
     payload.setdefault("ok", True)
     return payload

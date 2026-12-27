@@ -100,8 +100,6 @@ def toggle_scene_objects_batch_direct(
 def scan_avatar_parameters_direct(
     settings: Settings,
     avatar_path: str | None,
-    *,
-    reconcile_suggestions: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]:
     output_path = unity_results.build_dashboard_artifact_path("avatar_parameters", avatar_path, "json")
     output_path.unlink(missing_ok=True)
@@ -117,17 +115,10 @@ def scan_avatar_parameters_direct(
         payload = json.loads(output_path.read_text(encoding="utf-8-sig"))
         payload.setdefault("jsonPath", str(output_path))
         payload = ensure_dict_payload(payload, "parameter scan")
-        if payload.get("suggestions"):
-            controls_payload = scan_avatar_controls_direct(settings, avatar_path)
-            reconcile_suggestions(payload, controls_payload)
-            unity_results.write_dashboard_json_artifact(output_path, payload)
         return payload
 
     payload = backend_values.extract_tool_result_payload(result)
     payload = ensure_dict_payload(payload, "parameter scan")
-    if payload.get("suggestions"):
-        controls_payload = scan_avatar_controls_direct(settings, avatar_path)
-        reconcile_suggestions(payload, controls_payload)
     unity_results.write_dashboard_json_artifact(output_path, payload)
     return payload
 

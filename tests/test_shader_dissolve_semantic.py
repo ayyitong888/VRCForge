@@ -79,13 +79,3 @@ def test_dashboard_validation_does_not_trust_dissolve_properties_on_non_liltoon(
         _validation_inventory("Poiyomi"),
     )
     assert len(result["skippedChanges"]) == 1
-
-
-def test_material_scanner_projects_visual_readiness_separately_from_has_property() -> None:
-    source = Path("Assets/VRCForge/Editor/ShaderMaterialScanner.cs").read_text(encoding="utf-8-sig")
-    assert "dissolve_properties_present" in source
-    assert '"needs_preparation"' in source
-    assert '"needs_feature_verification"' in source
-    assert '"Opaque"' in source
-    assert '"GemOrFur"' in source
-    assert "LIL_FEATURE_DISSOLVE" in Path("shader_adapter_registry.py").read_text(encoding="utf-8")

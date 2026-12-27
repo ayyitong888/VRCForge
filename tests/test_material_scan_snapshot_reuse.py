@@ -24,6 +24,7 @@ def _material_rows(count: int) -> list[dict]:
             "material_id": f"material-{index:03d}",
             "material_name": f"Material {index:03d}",
             "renderer_path": f"Avatar/Renderer{index:03d}",
+            "mesh_name": f"Mesh {index:03d}",
             "shader_name": "Standard",
             "material_id_ambiguous": False,
             "renderer_id_ambiguous": False,
@@ -135,6 +136,7 @@ def test_material_index_pages_from_one_private_result_reference(tmp_path, monkey
         assert page["totalItems"] == 76
         observed.extend(item["value"] for item in page["items"])
     assert [row["material_id"] for row in observed] == [row["material_id"] for row in rows]
+    assert [row["mesh_name"] for row in observed] == [row["mesh_name"] for row in rows]
     assert [row["render_mode"] for row in observed] == [row["render_mode"] for row in rows]
     assert len({row["material_id"] for row in observed}) == 76
 

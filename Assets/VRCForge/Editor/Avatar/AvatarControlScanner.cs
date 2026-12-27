@@ -18,7 +18,7 @@ namespace VRCForge.Editor
         toolId: "vrc_scan_avatar_controls",
         ReadMode = VRCForgeReadMode.ReportOnly,
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "Scan a VRChat avatar expression menu, expression parameters, and scene clothing-like objects via a predefined VRCForge tool."
+        Summary = "Scan a VRChat avatar expression menu, expression parameters, and scene object, Renderer, and component structure via a predefined VRCForge tool."
     )]
     public static class AvatarControlScanner
     {
@@ -27,14 +27,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional avatar root hierarchy path.", IsRequired = false)] public string avatarPath { get; set; } = "";
             [VRCForgeInput("Optional JSON output path; leave empty for read-only payload.", IsRequired = false)] public string outputPath { get; set; } = "";
         }
-
-        private static readonly string[] WardrobeKeywords =
-        {
-            "cloth", "clothes", "clothing", "outfit", "wear", "wardrobe", "dress", "shirt", "skirt",
-            "pants", "jacket", "coat", "hood", "hat", "shoe", "socks", "accessory", "acc", "top", "bottom",
-            "costume", "toggle", "衣装", "服", "洋服", "着替", "靴", "帽子", "上着", "スカート", "パンツ",
-            "コート", "ジャケット", "アクセ", "饰品", "衣服", "衣柜", "换装", "外套", "裙", "鞋", "帽"
-        };
 
         public static object HandleCommand(JObject @params)
         {
@@ -240,7 +232,6 @@ namespace VRCForge.Editor
 
             return parameterMap.Values
                 .Where(parameter => !menuParameterNames.Contains(parameter.name))
-                .Where(parameter => IsWardrobeCandidate(parameter.name, parameter.name, ""))
                 .Select(parameter => new ControlItem
                 {
                     name = parameter.name,
@@ -266,7 +257,6 @@ namespace VRCForge.Editor
                 .GetComponentsInChildren<Transform>(true)
                 .Where(item => item != null && item != avatarRoot)
                 .Where(item => item.GetComponent<Renderer>() != null || item.GetComponentInChildren<Renderer>(true) != null)
-                .Where(item => IsWardrobeCandidate(item.name, "", GetTransformPath(item)))
                 .Select(item => new ControlItem
                 {
                     name = item.name,
@@ -281,7 +271,23 @@ namespace VRCForge.Editor
                     valueType = "",
                     defaultValue = item.gameObject.activeSelf ? 1f : 0f,
                     saved = false,
-                    networkSynced = false
+                    networkSynced = false,
+                    componentTypes = item.GetComponents<Component>()
+                        .Where(component => component != null)
+                        .Select(component => component.GetType().FullName ?? component.GetType().Name)
+                        .Distinct(StringComparer.Ordinal)
+                        .OrderBy(value => value, StringComparer.Ordinal)
+                        .ToArray(),
+                    renderers = item.GetComponents<Renderer>()
+                        .Where(renderer => renderer != null)
+                        .Select(renderer => new RendererFact
+                        {
+                            rendererPath = GetTransformPath(renderer.transform),
+                            rendererType = renderer.GetType().FullName ?? renderer.GetType().Name,
+                            enabled = renderer.enabled,
+                            materialCount = renderer.sharedMaterials?.Length ?? 0
+                        })
+                        .ToArray()
                 })
                 .ToList();
         }
@@ -311,27 +317,6 @@ namespace VRCForge.Editor
                 .Where(name => !string.IsNullOrWhiteSpace(name))
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
-        }
-
-        private static bool IsWardrobeCandidate(params string[] values)
-        {
-            foreach (var value in values)
-            {
-                if (string.IsNullOrWhiteSpace(value))
-                {
-                    continue;
-                }
-
-                foreach (var keyword in WardrobeKeywords)
-                {
-                    if (value.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            return false;
         }
 
         private static int SourceRank(string source)
@@ -495,6 +480,16 @@ namespace VRCForge.Editor
             public float? defaultValue;
             public bool? saved;
             public bool? networkSynced;
+            public string[] componentTypes = Array.Empty<string>();
+            public RendererFact[] renderers = Array.Empty<RendererFact>();
+        }
+
+        private class RendererFact
+        {
+            public string rendererPath;
+            public string rendererType;
+            public bool enabled;
+            public int materialCount;
         }
     }
 

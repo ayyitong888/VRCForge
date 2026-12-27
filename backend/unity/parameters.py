@@ -36,9 +36,7 @@ def scan_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> dict[
     try:
         settings = load_dashboard_settings(request)
         avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
-        payload = outfits.scan_avatar_parameters_direct(
-            settings, avatar_path, reconcile_suggestions=reconcile_parameter_optimization_suggestions_with_controls,
-        )
+        payload = outfits.scan_avatar_parameters_direct(settings, avatar_path)
         emit_log("info", "parameter", "Avatar parameter scan completed.", {"avatarPath": avatar_path})
         return {"ok": True, "avatarPath": avatar_path, "stats": payload}
     except (RuntimeError, UnityMcpError) as exc:
@@ -46,18 +44,43 @@ def scan_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> dict[
         raise to_http_exception(exc) from exc
 
 
+def build_parameter_optimization_suggestions(stats: dict[str, Any]) -> list[dict[str, Any]]:
+    """Derive explicit Int-to-Bool candidates from one factual Unity scan."""
+    suggestions = []
+    for row in stats.get("referenceValueDomains") or []:
+        if not isinstance(row, dict) or row.get("valueType") != "Int":
+            continue
+        references = row.get("menuReferences") or []
+        if any(ref.get("referenceKind") != "parameter" for ref in references):
+            continue
+        modes = row.get("animatorConditionModes") or []
+        if any(mode != "Equals" for mode in modes):
+            continue
+        menu_values = row.get("menuValues") or []
+        animator_values = row.get("animatorValues") or []
+        observed = [*menu_values, *animator_values]
+        if not observed or any(type(value) not in (int, float) or value not in (0, 1)
+                               for value in [row.get("defaultValue"), *observed]):
+            continue
+        suggestions.append({
+            "name": row["name"], "currentType": row["valueType"], "suggestedType": "Bool",
+            "observedValueDomain": sorted(set(observed)), "defaultValue": row["defaultValue"],
+            "menuValues": menu_values, "animatorValues": animator_values, "animatorConditionModes": modes,
+            "reason": "Observed default, menu values and Animator equality references use only 0 or 1. Other drivers may exist.",
+        })
+    return suggestions
+
+
 def optimize_avatar_parameters_sync(request: AvatarScopedConnectionRequest) -> dict[str, Any]:
     try:
         settings = load_dashboard_settings(request)
         avatar_path = request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path
-        stats = outfits.scan_avatar_parameters_direct(
-            settings, avatar_path, reconcile_suggestions=reconcile_parameter_optimization_suggestions_with_controls,
-        )
-        suggestions = stats.get("suggestions") or []
+        stats = outfits.scan_avatar_parameters_direct(settings, avatar_path)
+        suggestions = build_parameter_optimization_suggestions(stats)
         payload = {
             "suggestionCount": len(suggestions),
             "suggestions": suggestions,
-            "note": stats.get("note") or "Suggestions are heuristic only. Review animator conditions and menu bindings before changing parameter types.",
+            "note": "Candidates reflect the observed Int references. Check other drivers and Animator parameter types before applying.",
         }
         emit_log("success", "parameter", "Avatar parameter optimization suggestions generated.", {"avatarPath": avatar_path})
         return {"ok": True, "avatarPath": avatar_path, "optimization": payload}
@@ -96,9 +119,7 @@ def apply_parameter_optimization_sync(request: ParameterApplyOptimizationRequest
             return preview
 
         proposal = parameter_optimization_proposal(avatar_path, suggestions)
-        snapshot_payload = outfits.scan_avatar_parameters_direct(
-            settings, avatar_path, reconcile_suggestions=reconcile_parameter_optimization_suggestions_with_controls,
-        )
+        snapshot_payload = outfits.scan_avatar_parameters_direct(settings, avatar_path)
         snapshot_info = save_parameter_snapshot_payload(snapshot_payload, avatar_path)
         try:
             snapshot_digest = hashlib.sha256(Path(snapshot_info["snapshotPath"]).read_bytes()).hexdigest()
@@ -345,70 +366,6 @@ def _parameter_rollback_target_matches(
         return read_meta_guid(Path(root_text) / (asset + ".meta")) == asset_guid
     except (OSError, RuntimeError, UnityMcpError, ValueError):
         return False
-
-
-def reconcile_parameter_optimization_suggestions_with_controls(
-    parameter_payload: dict[str, Any],
-    controls_payload: dict[str, Any],
-) -> dict[str, Any]:
-    """Remove Int-to-Bool suggestions contradicted by the avatar menu.
-
-    The Core scanner intentionally reports heuristic candidates.  Before those
-    candidates reach either agent lane, the Python validation layer must reject
-    a candidate when one Int parameter selects more than one named menu state.
-    """
-
-    raw_suggestions = parameter_payload.get("suggestions")
-    if not isinstance(raw_suggestions, list) or not raw_suggestions:
-        return parameter_payload
-
-    raw_items = controls_payload.get("items")
-    control_items = raw_items if isinstance(raw_items, list) else []
-    retained: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-
-    for raw_suggestion in raw_suggestions:
-        if not isinstance(raw_suggestion, dict):
-            retained.append(raw_suggestion)
-            continue
-        name = str(raw_suggestion.get("name") or "").strip()
-        current_type = str(raw_suggestion.get("currentType") or "").strip().lower()
-        suggested_type = str(raw_suggestion.get("suggestedType") or "").strip().lower()
-        menu_references = [
-            item
-            for item in control_items
-            if isinstance(item, dict)
-            and str(item.get("source") or "") == "menu_control"
-            and str(item.get("parameterName") or "").strip() == name
-        ]
-        distinct_menu_paths = sorted(
-            {
-                str(item.get("menuPath") or item.get("displayName") or item.get("name") or "").strip()
-                for item in menu_references
-                if str(item.get("menuPath") or item.get("displayName") or item.get("name") or "").strip()
-            }
-        )
-        if current_type == "int" and suggested_type == "bool" and len(distinct_menu_paths) > 1:
-            skipped.append(
-                {
-                    **raw_suggestion,
-                    "skipReason": "multi_state_menu_parameter",
-                    "menuControlCount": len(distinct_menu_paths),
-                    "menuPaths": distinct_menu_paths,
-                }
-            )
-            continue
-        retained.append(raw_suggestion)
-
-    parameter_payload["suggestions"] = retained
-    parameter_payload["suggestionCount"] = len(retained)
-    if skipped:
-        existing_skipped = parameter_payload.get("skippedSuggestions")
-        parameter_payload["skippedSuggestions"] = [
-            *(existing_skipped if isinstance(existing_skipped, list) else []),
-            *skipped,
-        ]
-    return parameter_payload
 
 
 def apply_parameter_optimization_direct(

@@ -1955,14 +1955,14 @@ async function scanClothes() {
 function renderClothes() {
   refs["clothes-count-chip"].textContent = `${state.clothes.length} 件`;
   if (!state.clothes.length) {
-    refs["clothes-list"].innerHTML = "没有扫描到衣服对象";
+    refs["clothes-list"].innerHTML = "没有扫描到菜单/参数或带 Renderer 的场景对象";
     refs["clothes-list"].classList.add("empty-state");
     return;
   }
 
   refs["clothes-list"].classList.remove("empty-state");
   refs["clothes-list"].innerHTML = state.clothes.map((item, index) => `
-    <label class="switch-row ${item.canToggleSceneObject ? "" : "disabled"}">
+    <div class="switch-row ${item.canToggleSceneObject ? "" : "disabled"}">
       <div>
         <strong>${escapeHtml(item.displayName || item.name || item.parameterName || "Unnamed")}</strong>
         <span>${escapeHtml(item.menuPath || item.objectPath || item.parameterName || "")}</span>
@@ -1972,11 +1972,19 @@ function renderClothes() {
           ${item.valueType ? `<span class="meta-chip">${escapeHtml(item.valueType)}</span>` : ""}
         </div>
       </div>
-      <input data-clothing-index="${index}" type="checkbox" ${item.active ? "checked" : ""} ${item.canToggleSceneObject ? "" : "disabled"}>
-    </label>
+      <input data-clothing-index="${index}" type="checkbox" aria-label="场景对象启用状态" ${item.active ? "checked" : ""} ${item.canToggleSceneObject ? "" : "disabled"}>
+      ${item.objectPath ? `<label class="change-meta"><input data-clothing-fx-index="${index}" type="checkbox" ${item.fxSelected ? "checked" : ""}>用于 FX 写入</label>` : ""}
+    </div>
   `).join("");
 
   refs["clothes-list"].querySelectorAll("input[type='checkbox']").forEach((checkbox) => {
+    if (checkbox.dataset.clothingFxIndex !== undefined) {
+      checkbox.addEventListener("change", () => {
+        const index = Number(checkbox.dataset.clothingFxIndex);
+        if (state.clothes[index]) state.clothes[index].fxSelected = checkbox.checked;
+      });
+      return;
+    }
     checkbox.addEventListener("change", async () => {
       const index = Number(checkbox.dataset.clothingIndex);
       const item = state.clothes[index];
@@ -2029,8 +2037,11 @@ async function generateFxBlueprint() {
 }
 
 async function applyClothesFx() {
-  if (!state.clothes.length) {
-    refs["fx-output"].textContent = "没有可写入的衣物对象";
+  const selectedItems = state.clothes
+    .filter((item) => item.fxSelected && item.objectPath)
+    .map(({ fxSelected, ...item }) => item);
+  if (!selectedItems.length) {
+    refs["fx-output"].textContent = "请先勾选实际要写入 FX 的场景对象";
     return;
   }
   
@@ -2038,7 +2049,7 @@ async function applyClothesFx() {
   const payload = await postJson("/api/clothes/apply-fx", {
     ...buildConnectionPayload(),
     avatar_path: state.selectedAvatarPath || null,
-    items: state.clothes,
+    items: selectedItems,
     dry_run: isDryRun,
   });
   if (isPendingUnityApproval(payload)) {
@@ -2047,7 +2058,7 @@ async function applyClothesFx() {
   }
   
   refs["fx-apply-panel"].classList.remove("hidden");
-  refs["fx-apply-count"].textContent = `${payload.result?.createdCount ?? payload.createdCount ?? state.clothes.length} 件`;
+  refs["fx-apply-count"].textContent = `${payload.result?.createdCount ?? payload.createdCount ?? selectedItems.length} 件`;
   refs["fx-payload-preview"].textContent = payload.applyPayload || "";
   
   if (isDryRun) {
@@ -2063,9 +2074,10 @@ async function scanParameters() {
     avatar_path: state.selectedAvatarPath || null,
   });
   const stats = payload.stats || {};
-  refs["bool-count"].textContent = stats.boolCount ?? 0;
-  refs["int-count"].textContent = stats.intCount ?? 0;
-  refs["float-count"].textContent = stats.floatCount ?? 0;
+  const source = stats.sourceDescriptorUsage;
+  refs["bool-count"].textContent = source?.boolCount ?? "—";
+  refs["int-count"].textContent = source?.intCount ?? "—";
+  refs["float-count"].textContent = source?.floatCount ?? "—";
   refs["param-output"].textContent = prettyJson(stats);
 }
 

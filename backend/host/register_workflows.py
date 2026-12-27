@@ -132,7 +132,7 @@ def register_avatar_workflows(
         "vrcforge_scan_parameters",
         (
             "When to use: Inspect an avatar's VRChat Expression Parameters asset, including "
-            "types, defaults, sync and cost. Check existing references in vrcforge_scan_avatar_controls and vrcforge_scan_fx_animator.\n"
+            "types, defaults, sync, cost, observed menu values, sub-parameter references and Animator conditions.\n"
             "When NOT to use: Do not use to inspect FX Animator layers/states or expression "
             "menu controls; use their dedicated read tools instead.\n"
             "Negative example: Read the FX Animator state machine."

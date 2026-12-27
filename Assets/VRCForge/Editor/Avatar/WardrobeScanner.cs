@@ -79,7 +79,7 @@ namespace VRCForge.Editor
                     avatarName = descriptor.name,
                     fxControllerPath,
                     intParameterCount = intParameters.Count,
-                    menuToggleCount = menuToggles.Count,
+                    menuToggleCount = menuToggles.Count(toggle => toggle.controlType == "Toggle"),
                     fxLayerCount = fxLayers.Count,
                     wardrobeCount = wardrobes.Count,
                     wardrobeCandidateCount = wardrobeCandidates.Count,
@@ -534,7 +534,7 @@ namespace VRCForge.Editor
 
             foreach (var param in intParameters)
             {
-                var togglesForParam = menuToggles
+                var bindingsForParam = menuToggles
                     .Where(toggle => string.Equals(toggle.parameterName, param.name, StringComparison.Ordinal))
                     .ToList();
 
@@ -542,9 +542,15 @@ namespace VRCForge.Editor
                     item.anyStateEquals.Concat(item.stateEquals)
                         .Any(equals => string.Equals(equals.parameter, param.name, StringComparison.Ordinal)));
 
+                var togglesForParam = bindingsForParam.Where(item => item.controlType == "Toggle").ToList();
                 var hasToggles = togglesForParam.Count > 0;
+                var menuValues = togglesForParam
+                    .Select(toggle => toggle.value)
+                    .Distinct()
+                    .OrderBy(value => value)
+                    .ToList();
                 var hasFxLayer = layer != null;
-                if (!hasToggles && !hasFxLayer)
+                if (bindingsForParam.Count == 0 && !hasFxLayer)
                 {
                     continue; // this int param is not a wardrobe.
                 }
@@ -553,6 +559,12 @@ namespace VRCForge.Editor
                     ? layer.anyStateEquals.Concat(layer.stateEquals)
                         .Where(equals => string.Equals(equals.parameter, param.name, StringComparison.Ordinal)).ToList()
                     : new List<AnyStateEquals>();
+                var fxValues = equalsForParam
+                    .Select(equals => equals.value)
+                    .Distinct()
+                    .OrderBy(value => value)
+                    .ToList();
+                var menuAndFxValuesMatch = menuValues.SequenceEqual(fxValues);
 
                 var stateByPath = layer != null
                     ? layer.states
@@ -561,7 +573,7 @@ namespace VRCForge.Editor
                     : new Dictionary<string, FxState>();
 
                 var values = new SortedSet<int>();
-                foreach (var toggle in togglesForParam)
+                foreach (var toggle in bindingsForParam)
                 {
                     values.Add(toggle.value);
                 }
@@ -571,11 +583,13 @@ namespace VRCForge.Editor
                 }
 
                 var outfits = new List<object>();
+                var valuesWithActivationCurves = new List<int>();
+                var hasSelectableOutfitObject = false;
                 var missingDestinations = new List<int>();
                 foreach (var value in values)
                 {
-                    var toggle = togglesForParam.FirstOrDefault(item => item.value == value);
-                    var menuEntries = togglesForParam
+                    var toggle = bindingsForParam.FirstOrDefault(item => item.value == value);
+                    var menuEntries = bindingsForParam
                         .Where(item => item.value == value)
                         .Select(item => new
                         {
@@ -629,6 +643,11 @@ namespace VRCForge.Editor
                     var onObjects = state != null ? state.onObjects : new List<string>();
                     var offObjects = state != null ? state.offObjects : new List<string>();
 
+                    if (menuValues.Contains(value) && (onObjects.Count > 0 || offObjects.Count > 0))
+                    {
+                        valuesWithActivationCurves.Add(value);
+                        hasSelectableOutfitObject |= onObjects.Count > 0;
+                    }
                     outfits.Add(new
                     {
                         value,
@@ -667,24 +686,13 @@ namespace VRCForge.Editor
                     .Distinct(StringComparer.Ordinal)
                     .OrderBy(path => path, StringComparer.Ordinal)
                     .ToList();
-                var hasSelectableOutfitObject = clipWithOnObjectCount > 0;
-                var namedToggles = togglesForParam
-                    .Where(toggle => !string.IsNullOrWhiteSpace(toggle.menuName))
-                    .ToList();
-                var allNamedTogglesLookDisableOnly = namedToggles.Count > 0
-                    && namedToggles.All(toggle => LooksLikeDisableOnlyControl(toggle.menuName));
-
-                var strongNameHasKeyword = HasWardrobeKeyword(param.name)
-                    || (layer != null && HasWardrobeKeyword(layer.name));
-                var menuHasKeyword = togglesForParam.Any(toggle => HasWardrobeKeyword(toggle.menuName) || HasWardrobeKeyword(toggle.menuPath));
-                var nameHasKeyword = strongNameHasKeyword || menuHasKeyword;
-
+                var everyMenuValueHasActivationCurve = hasToggles && menuValues.Count == valuesWithActivationCurves.Count;
                 var signals = new List<string>();
-                var confidence = 0f;
-                if (values.Count >= 2 && togglesForParam.Count >= 2)
+                // Report coverage of the actual menu values, independent of naming and order.
+                var confidence = hasToggles ? (float)valuesWithActivationCurves.Count / menuValues.Count : 0f;
+                if (menuValues.Count >= 2)
                 {
-                    confidence += 0.4f;
-                    signals.Add("multiple menu toggles share this int with distinct values");
+                    signals.Add("menu toggles bind this int parameter to multiple discrete values");
                 }
                 var anyStateEqualsForParam = equalsForParam
                     .Where(equals => equals.transitionType == "any_state")
@@ -705,7 +713,6 @@ namespace VRCForge.Editor
                 var hasAmbiguousDestinations = ambiguousDestinationValues.Count > 0;
                 if (equalsForParam.Count >= 2)
                 {
-                    confidence += 0.4f;
                     signals.Add(anyStateEqualsForParam.Count > 0
                         ? "FX layer has multiple Equals transitions on this int"
                         : "FX layer has multiple ordinary-state Equals transitions on this int");
@@ -724,15 +731,16 @@ namespace VRCForge.Editor
                 }
                 if (hasToggles && hasFxLayer)
                 {
-                    confidence += 0.1f;
-                    signals.Add("menu and FX agree on the same int parameter");
+                    signals.Add("menu and FX reference the same int parameter");
                 }
-                if (nameHasKeyword)
+                if (menuAndFxValuesMatch && menuValues.Count > 0)
                 {
-                    confidence += 0.1f;
-                    signals.Add("name/path contains a wardrobe keyword");
+                    signals.Add("menu discrete values exactly match FX Equals values");
                 }
-                confidence = Mathf.Clamp01(confidence);
+                else if (hasToggles && hasFxLayer)
+                {
+                    signals.Add("menu discrete values do not exactly match FX Equals values");
+                }
                 var animatorEvidence = new
                 {
                     fxTransitionCount = equalsForParam.Count,
@@ -750,15 +758,19 @@ namespace VRCForge.Editor
                     clipWithOffObjectCount,
                     animatedObjectCount = animatedObjects.Count,
                     animatedObjects,
-                    hasSelectableOutfitObject
+                    hasSelectableOutfitObject,
+                    valuesWithActivationCurves,
+                    everyMenuValueHasActivationCurve
                 };
                 var menuEvidence = new
                 {
                     menuToggleCount = togglesForParam.Count,
+                    menuDistinctValueCount = menuValues.Count,
+                    menuValues,
                     distinctValueCount = values.Count,
-                    allNamedTogglesLookDisableOnly,
-                    strongNameHasKeyword,
-                    menuHasKeyword
+                    fxEqualsValueCount = fxValues.Count,
+                    fxEqualsValues = fxValues,
+                    menuAndFxValuesMatch
                 };
 
                 var scanItem = new
@@ -788,7 +800,7 @@ namespace VRCForge.Editor
                 }
                 if (equalsForParam.Count == 0)
                 {
-                    rejectionReasons.Add("missing FX Any-State Equals binding for this int parameter");
+                    rejectionReasons.Add("missing FX Equals binding for this int parameter");
                 }
                 if (hasAdditionalConditions)
                 {
@@ -798,33 +810,29 @@ namespace VRCForge.Editor
                 {
                     rejectionReasons.Add("same value has multiple or unresolved FX destinations; strict wardrobe closure is unsafe");
                 }
-                if (values.Count < 2)
+                if (menuValues.Count < 2)
                 {
-                    rejectionReasons.Add("fewer than two int values were found");
+                    rejectionReasons.Add("fewer than two distinct menu values were found");
+                }
+                if (missingDestinations.Count > 0)
+                {
+                    rejectionReasons.Add("one or more menu/FX values have no resolved FX destination state");
                 }
                 if (!hasSelectableOutfitObject)
                 {
-                    rejectionReasons.Add("no FX clip turns an outfit object on; off-only toggles are not wardrobes");
+                    rejectionReasons.Add("no resolved menu value has an FX clip that activates a scene object");
                 }
-                if (allNamedTogglesLookDisableOnly)
+                if (!everyMenuValueHasActivationCurve)
                 {
-                    rejectionReasons.Add("menu controls look like disable/off toggles, not outfit choices");
+                    rejectionReasons.Add("one or more menu values have no resolved FX clip activation curve");
                 }
-
-                var isStrictWardrobe = hasToggles
-                    && hasFxLayer
-                    && values.Count >= 2
+                var isStrictWardrobe = menuValues.Count >= 2
                     && hasSelectableOutfitObject
+                    && everyMenuValueHasActivationCurve
                     && !hasAdditionalConditions
-                    && !hasAmbiguousDestinations
-                    && !allNamedTogglesLookDisableOnly;
-                var isPossibleWardrobeCandidate = hasFxLayer
-                    && values.Count >= 2
-                    && (
-                        hasSelectableOutfitObject
-                        || strongNameHasKeyword
-                        || (hasToggles && !allNamedTogglesLookDisableOnly)
-                    );
+                    && !hasAmbiguousDestinations;
+                var isPossibleWardrobeCandidate = hasFxLayer && values.Count >= 2
+                    && (clipWithOnObjectCount > 0 || hasToggles);
                 if (isStrictWardrobe)
                 {
                     ranked.Add(new KeyValuePair<float, object>(confidence, scanItem));
@@ -881,45 +889,6 @@ namespace VRCForge.Editor
                 .OrderByDescending(item => item.Key)
                 .Select(item => item.Value)
                 .ToList();
-        }
-
-        private static readonly string[] WardrobeKeywords =
-        {
-            "wardrobe", "outfit", "cloth", "clothes", "clothing", "dress", "costume", "wear",
-            "衣柜", "衣装", "衣服", "服装", "服", "换装", "外套", "全脱", "脱"
-        };
-
-        private static bool HasWardrobeKeyword(string value)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                return false;
-            }
-            foreach (var keyword in WardrobeKeywords)
-            {
-                if (value.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static bool LooksLikeDisableOnlyControl(string value)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                return false;
-            }
-            var text = value.Trim().ToLowerInvariant();
-            return text == "off"
-                || text.EndsWith(" off", StringComparison.Ordinal)
-                || text.Contains("_off")
-                || text.Contains("-off")
-                || text.Contains(" off ")
-                || text.Contains("hide")
-                || text.Contains("disable")
-                || text.Contains("remove");
         }
 
         // --- Shared helpers ----------------------------------------------------------

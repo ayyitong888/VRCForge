@@ -50,7 +50,7 @@ def test_avatar_control_scan_emits_radial_subparameters_once() -> None:
     sub_parameter_reader = _method_source(
         source,
         "private static string[] ReadControlSubParameterNames",
-        "private static bool IsWardrobeCandidate",
+        "private static int SourceRank",
     )
 
     # This is the payload field needed for the concrete

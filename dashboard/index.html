@@ -353,22 +353,22 @@
           <div class="panel-head">
             <div>
               <p class="panel-kicker">衣柜 FX 模块</p>
-              <h2>衣服扫描与开关</h2>
+              <h2>菜单、参数与场景对象</h2>
             </div>
             <span id="clothes-count-chip" class="panel-chip">0 件</span>
           </div>
 
           <div class="button-row">
-            <button id="scan-clothes-btn" class="button">读取菜单/参数</button>
+            <button id="scan-clothes-btn" class="button">读取菜单/参数/Renderer</button>
             <button id="generate-fx-btn" class="button button-ghost">生成 FX Blueprint</button>
             <button id="apply-fx-btn" class="button button-accent">写入 FX 资产</button>
           </div>
 
-          <div id="clothes-list" class="stack-list empty-state">还没有扫描到衣服对象</div>
+          <div id="clothes-list" class="stack-list empty-state">还没有扫描到菜单/参数或带 Renderer 的场景对象</div>
 
           <div id="fx-apply-panel" class="hidden">
             <div class="inline-status spread">
-              <span class="inline-label">待写入衣物</span>
+              <span class="inline-label">已选 FX 对象</span>
               <strong id="fx-apply-count">0 件</strong>
             </div>
             <label class="toggle">

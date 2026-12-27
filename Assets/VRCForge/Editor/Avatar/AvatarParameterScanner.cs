@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -9,7 +8,10 @@ using VRCForge.Core.MCP;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
+using UnityEditor.Animations;
 using UnityEngine;
+using VRC.SDK3.Avatars.Components;
+using VRC.SDK3.Avatars.ScriptableObjects;
 
 namespace VRCForge.Editor
 {
@@ -34,7 +36,7 @@ namespace VRCForge.Editor
                 var avatarPath = (@params?["avatarPath"]?.ToString() ?? string.Empty).Trim();
                 var descriptor = ResolveAvatarDescriptor(avatarPath);
                 var parameters = ReadParameters(descriptor);
-                var suggestions = BuildSuggestions(parameters);
+                var referenceFacts = BuildReferenceFacts(descriptor, parameters);
                 var boolCount = parameters.Count(item => string.Equals(item.valueType, "Bool", StringComparison.OrdinalIgnoreCase));
                 var intCount = parameters.Count(item => string.Equals(item.valueType, "Int", StringComparison.OrdinalIgnoreCase));
                 var floatCount = parameters.Count(item => string.Equals(item.valueType, "Float", StringComparison.OrdinalIgnoreCase));
@@ -56,12 +58,11 @@ namespace VRCForge.Editor
                         totalBitUsage = totalCost,
                         parameterNames = parameters
                     },
+                    referenceValueDomains = referenceFacts,
                     mergedParameterUsage,
-                    suggestionCount = suggestions.Count,
-                    suggestions,
                     note = mergedParameterUsage.available
-                        ? "Merged usage uses the same NDMF ParameterInfo.ForUI calculation as MA Information. Final build verification remains a separate check."
-                        : "Merged parameter usage is unavailable; source Descriptor values must not be presented as the final merged total."
+                        ? "Menu and Animator references are observed declarations. Merged usage reflects NDMF introspection before build."
+                        : "Merged usage is unavailable. Source declarations do not establish the final merged total."
                 };
                 var jsonPath = WriteJsonIfRequested(outputPath, payload);
                 var response = JObject.FromObject(payload);
@@ -82,19 +83,18 @@ namespace VRCForge.Editor
             }
         }
 
-        private static List<ParameterItem> ReadParameters(Component descriptor)
+        private static List<ParameterItem> ReadParameters(VRCAvatarDescriptor descriptor)
         {
-            var asset = GetMemberValue(descriptor, "expressionParameters");
-            var parameters = GetMemberValue(asset, "parameters") as IEnumerable;
             var result = new List<ParameterItem>();
-            if (parameters == null)
+            var parametersAsset = descriptor.expressionParameters;
+            if (parametersAsset == null || parametersAsset.parameters == null)
             {
                 return result;
             }
 
-            foreach (var parameter in parameters)
+            foreach (var parameter in parametersAsset.parameters)
             {
-                var name = Convert.ToString(GetMemberValue(parameter, "name"), CultureInfo.InvariantCulture) ?? string.Empty;
+                var name = parameter?.name ?? string.Empty;
                 if (string.IsNullOrWhiteSpace(name))
                 {
                     continue;
@@ -103,45 +103,181 @@ namespace VRCForge.Editor
                 result.Add(new ParameterItem
                 {
                     name = name,
-                    valueType = Convert.ToString(GetMemberValue(parameter, "valueType"), CultureInfo.InvariantCulture) ?? "",
-                    saved = ToBool(GetMemberValue(parameter, "saved")),
-                    networkSynced = ToBool(GetMemberValue(parameter, "networkSynced")),
-                    defaultValue = ToFloat(GetMemberValue(parameter, "defaultValue"))
+                    valueType = parameter.valueType.ToString(),
+                    saved = parameter.saved,
+                    networkSynced = parameter.networkSynced,
+                    defaultValue = parameter.defaultValue
                 });
             }
 
             return result;
         }
 
-        private static List<SuggestionItem> BuildSuggestions(List<ParameterItem> parameters)
+        private static List<ReferenceFact> BuildReferenceFacts(
+            VRCAvatarDescriptor descriptor,
+            List<ParameterItem> parameters)
         {
-            return parameters
-                .Where(parameter => string.Equals(parameter.valueType, "Int", StringComparison.OrdinalIgnoreCase))
-                .Where(parameter =>
-                    Math.Abs(parameter.defaultValue) <= 1.0f
-                    || ContainsAny(parameter.name, "toggle", "enable", "show", "hide", "onoff", "switch")
-                    || parameter.name.StartsWith("is", StringComparison.OrdinalIgnoreCase))
-                .Select(parameter => new SuggestionItem
+            var menuReferences = ReadMenuReferences(descriptor.expressionsMenu).ToLookup(item => item.parameterName, StringComparer.Ordinal);
+            var animatorConditions = ReadAnimatorConditions(descriptor).ToLookup(item => item.parameter, StringComparer.Ordinal);
+            return parameters.Select(parameter =>
+            {
+                var parameterMenuReferences = menuReferences[parameter.name].ToList();
+                var parameterAnimatorConditions = animatorConditions[parameter.name].ToList();
+                return new ReferenceFact
                 {
                     name = parameter.name,
-                    currentType = parameter.valueType,
-                    suggestedType = "Bool",
-                    reason = "Heuristic match: this Int parameter looks binary and may be reducible to Bool."
-                })
-                .ToList();
+                    valueType = parameter.valueType,
+                    defaultValue = parameter.defaultValue,
+                    menuValues = parameterMenuReferences
+                        .Where(reference => string.Equals(reference.referenceKind, "parameter", StringComparison.Ordinal))
+                        .Where(reference => reference.value.HasValue)
+                        .Select(reference => reference.value.Value)
+                        .Distinct()
+                        .OrderBy(value => value)
+                        .ToArray(),
+                    animatorValues = parameterAnimatorConditions
+                        .Where(condition => string.Equals(condition.mode, "Equals", StringComparison.OrdinalIgnoreCase))
+                        .Select(condition => condition.threshold)
+                        .Distinct()
+                        .OrderBy(value => value)
+                        .ToArray(),
+                    animatorConditionModes = parameterAnimatorConditions
+                        .Select(condition => condition.mode)
+                        .Where(mode => !string.IsNullOrWhiteSpace(mode))
+                        .Distinct(StringComparer.Ordinal)
+                        .OrderBy(mode => mode, StringComparer.Ordinal)
+                        .ToArray(),
+                    menuReferences = parameterMenuReferences,
+                    animatorConditions = parameterAnimatorConditions
+                };
+            }).ToList();
         }
 
-        private static bool ContainsAny(string value, params string[] keywords)
+        private static List<MenuReferenceFact> ReadMenuReferences(VRCExpressionsMenu root)
         {
-            return keywords.Any(keyword => value.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0);
+            var result = new List<MenuReferenceFact>();
+            var active = new HashSet<VRCExpressionsMenu>();
+            WalkMenuReferences(root, "menu", active, result);
+            return result;
         }
 
-        private static Component ResolveAvatarDescriptor(string avatarPath)
+        private static void WalkMenuReferences(
+            VRCExpressionsMenu menu,
+            string menuPath,
+            ISet<VRCExpressionsMenu> active,
+            ICollection<MenuReferenceFact> result)
         {
-            var descriptorType = FindType("VRC.SDK3.Avatars.Components.VRCAvatarDescriptor")
-                ?? throw new InvalidOperationException("VRC SDK avatar descriptor type was not found.");
-            var descriptors = Resources.FindObjectsOfTypeAll(descriptorType)
-                .OfType<Component>()
+            if (menu == null || !active.Add(menu))
+            {
+                return;
+            }
+
+            var controls = menu.controls ?? new List<VRCExpressionsMenu.Control>();
+            for (var index = 0; index < controls.Count; index++)
+            {
+                var control = controls[index];
+                if (control == null)
+                {
+                    continue;
+                }
+
+                var controlPath = menuPath + "/" + index.ToString(CultureInfo.InvariantCulture);
+                if (control.parameter != null && !string.IsNullOrWhiteSpace(control.parameter.name))
+                {
+                    result.Add(new MenuReferenceFact
+                    {
+                        parameterName = control.parameter.name,
+                        referenceKind = "parameter",
+                        controlType = control.type.ToString(),
+                        menuPath = controlPath,
+                        value = control.value
+                    });
+                }
+
+                foreach (var subParameter in control.subParameters ?? Array.Empty<VRCExpressionsMenu.Control.Parameter>())
+                {
+                    if (subParameter == null || string.IsNullOrWhiteSpace(subParameter.name))
+                    {
+                        continue;
+                    }
+
+                    result.Add(new MenuReferenceFact
+                    {
+                        parameterName = subParameter.name,
+                        referenceKind = "subParameter",
+                        controlType = control.type.ToString(),
+                        menuPath = controlPath,
+                        value = null
+                    });
+                }
+
+                if (control.type == VRCExpressionsMenu.Control.ControlType.SubMenu)
+                    WalkMenuReferences(control.subMenu, controlPath, active, result);
+            }
+
+            active.Remove(menu);
+        }
+
+        private static List<AnimatorConditionFact> ReadAnimatorConditions(VRCAvatarDescriptor descriptor)
+        {
+            var result = new List<AnimatorConditionFact>();
+            ReadControllerLayers(descriptor.baseAnimationLayers, "base", result);
+            ReadControllerLayers(descriptor.specialAnimationLayers, "special", result);
+            return result;
+        }
+
+        private static void ReadControllerLayers(
+            VRCAvatarDescriptor.CustomAnimLayer[] customLayers, string group, List<AnimatorConditionFact> result)
+        {
+            foreach (var customLayer in customLayers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>())
+            {
+                var runtime = customLayer.animatorController;
+                if (runtime is AnimatorOverrideController overrides) runtime = overrides.runtimeAnimatorController;
+                if (!(runtime is AnimatorController controller)) continue;
+                foreach (var layer in controller.layers)
+                {
+                    var visited = new HashSet<AnimatorStateMachine>();
+                    void Read(IEnumerable<AnimatorTransitionBase> transitions, string kind, string path)
+                    {
+                        foreach (var transition in transitions)
+                        {
+                            if (!transition) continue;
+                            foreach (var condition in transition.conditions)
+                            {
+                                if (string.IsNullOrWhiteSpace(condition.parameter)) continue;
+                                result.Add(new AnimatorConditionFact
+                                {
+                                    group = group, controllerName = controller.name, layerName = layer.name,
+                                    sourceKind = kind, sourcePath = path, parameter = condition.parameter,
+                                    mode = condition.mode.ToString(), threshold = condition.threshold
+                                });
+                            }
+                        }
+                    }
+
+                    void Visit(AnimatorStateMachine machine, string path)
+                    {
+                        if (!machine || !visited.Add(machine)) return;
+                        Read(machine.anyStateTransitions, "any_state", path);
+                        Read(machine.entryTransitions, "entry", path);
+                        foreach (var child in machine.states)
+                            if (child.state) Read(child.state.transitions, "state", path + "/" + child.state.name);
+                        foreach (var child in machine.stateMachines)
+                        {
+                            if (!child.stateMachine) continue;
+                            var childPath = path + "/" + child.stateMachine.name;
+                            Read(machine.GetStateMachineTransitions(child.stateMachine), "state_machine", childPath);
+                            Visit(child.stateMachine, childPath);
+                        }
+                    }
+                    Visit(layer.stateMachine, layer.name);
+                }
+            }
+        }
+
+        private static VRCAvatarDescriptor ResolveAvatarDescriptor(string avatarPath)
+        {
+            var descriptors = Resources.FindObjectsOfTypeAll<VRCAvatarDescriptor>()
                 .Where(IsSceneComponent)
                 .OrderBy(item => item.name)
                 .ToList();
@@ -167,48 +303,6 @@ namespace VRCForge.Editor
                 && component.gameObject.scene.IsValid()
                 && component.gameObject.scene.isLoaded
                 && !EditorUtility.IsPersistent(component);
-        }
-
-        private static object GetMemberValue(object source, string name)
-        {
-            if (source == null)
-            {
-                return null;
-            }
-
-            var flags = System.Reflection.BindingFlags.Instance
-                | System.Reflection.BindingFlags.Public
-                | System.Reflection.BindingFlags.NonPublic;
-            var type = source.GetType();
-            var field = type.GetField(name, flags);
-            if (field != null)
-            {
-                return field.GetValue(source);
-            }
-
-            var property = type.GetProperty(name, flags);
-            return property != null ? property.GetValue(source) : null;
-        }
-
-        private static Type FindType(string fullName)
-        {
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                try
-                {
-                    var type = assembly.GetType(fullName, false);
-                    if (type != null)
-                    {
-                        return type;
-                    }
-                }
-                catch
-                {
-                    // Ignore transient reflection failures from editor reloads.
-                }
-            }
-
-            return null;
         }
 
         private static string GetTransformPath(Transform transform)
@@ -256,33 +350,6 @@ namespace VRCForge.Editor
             return VRCForgeOutputPathGuard.ResolveManagedProjectOutputPath(requestedPath, "Avatar parameter scan");
         }
 
-        private static float ToFloat(object value)
-        {
-            if (value == null)
-            {
-                return 0f;
-            }
-
-            try
-            {
-                return Convert.ToSingle(value, CultureInfo.InvariantCulture);
-            }
-            catch
-            {
-                return 0f;
-            }
-        }
-
-        private static bool ToBool(object value)
-        {
-            if (value is bool boolValue)
-            {
-                return boolValue;
-            }
-
-            return string.Equals(Convert.ToString(value, CultureInfo.InvariantCulture), "true", StringComparison.OrdinalIgnoreCase);
-        }
-
         private class ParameterItem
         {
             public string name;
@@ -292,12 +359,37 @@ namespace VRCForge.Editor
             public float defaultValue;
         }
 
-        private class SuggestionItem
+        private class ReferenceFact
         {
             public string name;
-            public string currentType;
-            public string suggestedType;
-            public string reason;
+            public string valueType;
+            public float defaultValue;
+            public float[] menuValues;
+            public float[] animatorValues;
+            public string[] animatorConditionModes;
+            public List<MenuReferenceFact> menuReferences;
+            public List<AnimatorConditionFact> animatorConditions;
+        }
+
+        private class MenuReferenceFact
+        {
+            public string parameterName;
+            public string referenceKind;
+            public string controlType;
+            public string menuPath;
+            public float? value;
+        }
+
+        private class AnimatorConditionFact
+        {
+            public string group;
+            public string controllerName;
+            public string layerName;
+            public string sourceKind;
+            public string sourcePath;
+            public string parameter;
+            public string mode;
+            public float threshold;
         }
     }
 }
