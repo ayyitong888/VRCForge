@@ -9,83 +9,72 @@
 
 [简体中文](README.md) · **English** · [日本語](README.ja.md)
 
-
 **[Website](https://ayyitong888.github.io/VRCForge/en/)**
 
 </div>
 
-# AI-assisted editing for Unity scenes, VRChat avatars and worlds
+# Edit a VRChat avatar with a simple request
 
-VRCForge lets you inspect and edit Unity projects in natural language. Build scenes, script world interactions, or adjust an avatar’s face, clothing, materials and animations.
+If your avatar has a smile slider, just ask the AI to “turn up the smile a little.”<br>
+After the edit, VRCForge reads the slider value back from Unity and checks it against the requested value.<br>
+If you don’t like the result, choose **Edit → Undo** in the same Unity session to undo the adjustment.
 
-**[The v2.0.0-next.1 preview](docs/RELEASE_NOTES_2.0.0-next.1.md) has not been formally released.** One plugin provides general Unity tools without a VRChat SDK. Install the relevant SDK to enable avatar or world tools. Use the App and plugin from the same build. The stable downloads below are for 1.12.2.
+## Which version should I download?
 
-> Back up your Unity project before using any asset-writing feature.
+Choose **stable** for everyday avatar edits. Choose the **preview** to edit regular Unity scenes or set up spawn points, seats and interaction scripts in a VRChat world. The v2.0.0-next.1 preview is available now. The stable version of 2.0.0 has not been formally released.
 
-[Download stable v1.12.2](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [Stable release notes](docs/RELEASE_NOTES_1.12.2.md)
+**On Windows x64, download one installer and the Unity plugin from the same row.** Both plugins have the same filename. Update the app and plugin together.
 
-**When upgrading from v1.12.1 or earlier, update both the App and the Unity plugin.** Import this release’s `VRCForge.unitypackage` into each project you want to connect. The paired plugin uses tool contract 206.
+| Version | Desktop app (pick one) | Unity plugin (required) |
+| --- | --- | --- |
+| [Stable v1.12.2](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [Release notes](docs/RELEASE_NOTES_1.12.2.md) | [Offline installer](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Offline_Installer_x64.exe) · [Web installer](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge.unitypackage) |
+| [Preview v2.0.0-next.1](https://github.com/ayyitong888/VRCForge/releases/tag/v2.0.0-next.1) · [Release notes](docs/RELEASE_NOTES_2.0.0-next.1.md) | [Offline installer](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.1/VRCForge_Offline_Installer_x64.exe) · [Web installer](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.1/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.1/VRCForge.unitypackage) |
 
-## Download: install both the App and the Unity plugin
-
-**Download both items below from the same Release.**
-
-| Required download | Where to install |
-| --- | --- |
-| **[App offline installer (.exe)](https://github.com/ayyitong888/VRCForge/releases/latest/download/VRCForge_Offline_Installer_x64.exe)** | Run on Windows. You may use the [web installer](https://github.com/ayyitong888/VRCForge/releases/latest/download/VRCForge_Web_Installer_x64.exe) instead; choose one installer. |
-| **[Unity Core plugin (VRCForge.unitypackage)](https://github.com/ayyitong888/VRCForge/releases/latest/download/VRCForge.unitypackage)** | **Import All** into each Unity project you want to connect. Installing the App alone does not connect Unity. |
-
-Update both the App and the Unity plugin when upgrading.
+The preview works with regular Unity 2022.3 and 6.0 projects without the VRChat SDK. For avatars and worlds, use [VRChat’s required Unity version](https://creators.vrchat.com/sdk/upgrade/current-unity-version/) and install the corresponding SDK in your project.
 
 ## First run
 
-1. **Back up your project and run the App installer.** Follow the installation prompts.
-2. **Open your Unity project and import the plugin.** In Unity, choose `Assets > Import Package > Custom Package…`, open the downloaded `VRCForge.unitypackage`, and click **Import All**. Wait for Unity to finish compiling.
-3. **Open VRCForge and select the project.** Select an avatar for avatar editing. Keep Unity open and check that the App shows it as connected. If the project is missing, use **New Project** to add its folder—the one containing `Assets` and `ProjectSettings`.
-4. **Set up one AI option below.** Try “List the objects in this scene and the available tools without changing anything.”
+1. **Back up your project and install the desktop app.** Run the downloaded `.exe` and follow the prompts.
+2. **Import the plugin into Unity.** Open your project, choose `Assets → Import Package → Custom Package…`, open `VRCForge.unitypackage` and select **Import All**. Wait for Unity to finish compiling. Repeat this step for each project you want to connect.
+3. **Select the same project in VRCForge.** If it’s missing, click **New Project** and select the folder containing `Assets`, `Packages` and `ProjectSettings`. Keep both apps open, check that Unity is connected and select the avatar you want to edit.
 
-Need a VRChat project? Create one with [Creator Companion (VCC)](https://vcc.docs.vrchat.com/guides/getting-started/) or ALCOM. If the connection fails, check that Unity is open, the plugin is imported, and the Console has no red compilation errors.
+### Choose where to chat
 
-## Choose your AI
+- **Already use an AI client that supports MCP?** Go to **Settings → MCP → Server**, turn on **Connect external Agents**, select your client and click **Install MCP config**. Reload the client. You don’t need to enter another model key in VRCForge. [Connection guide](USER_MANUAL.md#external-agent-connectors)
+- **Prefer to chat in VRCForge?** Go to **Settings → Models**, sign in or enter an API key as required by your provider, select a model and test the connection. **The built-in agent is still in testing** while we work on making it faster.
 
-**The built-in agent is still in testing.** External MCP connections and common project operations are generally stable. For day-to-day avatar editing, use an external MCP client.
-If you run into problems with the built-in agent, please report them on [GitHub Issues](https://github.com/ayyitong888/VRCForge/issues).
+Try asking this first:
 
-- **Chat in VRCForge:** Open **Settings → Models**, choose your model service, enter your API key and save. Select a model and test the connection.
-- **Use an existing MCP agent:** Open **Settings → Connectors**, turn on **Connect external Agents**, select your client and click **Install MCP config**. You can also copy the general connection instructions to your agent. Keep VRCForge and Unity open, restart or reconnect the client, then ask the agent to inspect the avatar. Turn on **Allow project changes** when you want it to edit. [Detailed connection steps](USER_MANUAL.md#external-agent-connectors)
+> Which sliders control the shape of this avatar’s mouth? List their names and current values without changing anything.
 
-## Edit, restore and reuse
+Unity calls these sliders blend shapes. Once you find the right one, tell the AI how to adjust it. Check the expression in Unity to see whether you like the result, even if the value matches.
 
-Review the target and plan before editing, then inspect the appearance and result. Choose per-action confirmation, automatic or full permissions. Automatic mode retains confirmation for high-risk operations; **restoring a checkpoint always requires separate confirmation**. Checkpoints do not replace project backups.
+## How do I undo an edit?
 
-Save common workflows as **Skills**, or import and export **.vsk Skill packs**. [Skill guide](USER_MANUAL.md#skill-packages-and-path-to-skill)
+- **For scene edits Unity can fully undo**, such as adjusting a blend shape or hiding an object, use **Edit → Undo**. These edits don’t create a separate backup on disk.
+- **For other writes**, such as saving a scene, VRCForge creates a checkpoint first by default. Restoring a checkpoint requires separate confirmation. If you’ve turned off **Settings → Storage → Automatic checkpoints**, create one manually before editing if you want to restore it later. [Undo and checkpoints](docs/RELEASE_NOTES_1.12.1.md)
 
-Version 2.0.0 targets Windows x64 with Unity 2022.3 and 6.0 for general projects. For VRChat projects, use the [officially supported editor](https://creators.vrchat.com/sdk/upgrade/current-unity-version/). Available edits depend on your avatar's controls and installed plugins. Head swaps and part transplants may still need manual mesh, weight or UV work. See the [User Manual](USER_MANUAL.md) and [compatibility matrix](docs/COMPATIBILITY_MATRIX.md) for support and limitations.
+## For external agents
 
-## Documentation
+Use VRCForge’s MCP tools to inspect the scene, read blend shape values and edit the avatar at the user’s request. Route writes through the desktop app so it can check the target project, apply the current permissions and handle backups for the operation. If blocked, read the tool’s status and reason before retrying. If confirmation is required, explain the proposed change to the user and wait for approval before following the tool’s instructions. If the project is wrong, select the correct one. Stop if the user declines. Don’t bypass the app by editing project files directly.
 
-- [User Manual / 使用手册](USER_MANUAL.md)
-- [Compatibility matrix](docs/COMPATIBILITY_MATRIX.md)
-- [Product regression contract](docs/PRODUCT_REGRESSION_CONTRACT.md)
-- [Optimization strategy](docs/OPTIMIZATION_STRATEGY.md)
-- [Unity Package guide](packaging/README.md)
-- [Dependencies and licenses](DEPENDENCIES.md) · [NOTICE](NOTICE) · [SECURITY](SECURITY.md)
+## Guides and development
 
-## Develop from source
+Save recurring tasks as skills, or import and export `.vsk` skill packages. [Skills guide](USER_MANUAL.md#skill-packages-and-path-to-skill)
 
-Normal users should prefer the Release installer. For source development, run
-these commands from the repository root:
+[User manual](USER_MANUAL.md) · [Compatibility](docs/COMPATIBILITY_MATRIX.md) · [Regression tests](docs/PRODUCT_REGRESSION_CONTRACT.md) · [Performance](docs/OPTIMIZATION_STRATEGY.md) · [Unity packaging](packaging/README.md)
+
+To start the backend from source, use these commands in the repository root.
 
 ```powershell
 python -m pip install -r requirements.txt
-start_dashboard.cmd
+python dashboard_server.py
 ```
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-before contributing.
+[Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md)
 
 ## Privacy and license
 
-Project indexes, chats, memory and checkpoints are stored locally by default. Content sent to external model services depends on your model and operation. Keep keys, paid assets and private files out of public material, and review diagnostic bundles before sharing. [Privacy details](USER_MANUAL.md#privacy-boundary)
+When you use a cloud model, your messages and relevant project data may be sent to the provider. Keep secrets and private assets out of chats and public reports.
 
-VRCForge is licensed under [GPL-3.0-only](LICENSE). Its Unity MCP Core and tool contracts are project-owned implementations; the public package does not bundle third-party Unity MCP runtime code. See [DEPENDENCIES](DEPENDENCIES.md) and [NOTICE](NOTICE) for third-party dependencies and notices.
+[Privacy](USER_MANUAL.md#privacy-boundary) · [GPL-3.0-only](LICENSE) · [Dependencies](DEPENDENCIES.md) · [NOTICE](NOTICE) · [Security](SECURITY.md)
