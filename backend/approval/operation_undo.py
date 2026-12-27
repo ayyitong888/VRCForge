@@ -21,7 +21,7 @@ def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> di
             raise ValueError("Missing operation baseline.")
         # Probe baseline paths even when an inaccessible entry disappeared from the walk.
         files = scope if scope is not None else before.keys() | {
-            name for _, name in project_files(project, checkpoint["pathspecs"])
+            name for _, name in project_files(project, checkpoint["pathspecs"], links=archive.links, baseline=before)
         }
         after = {}
         skipped = set()
@@ -65,14 +65,13 @@ def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> di
     else:
         baseline_dirs = None
     if scope is None:
-        if baseline_dirs is not None:
-            result["createdDirectories"] = sorted({
-                parent.as_posix() for name, row in changes.items() if row["before"] is None
-                for parent in Path(name).parents if len(parent.parts) > 1 and parent.as_posix() not in baseline_dirs
-            })
-        else:
-            result["createdDirectories"] = []
+        added = (name for name, row in changes.items() if row["before"] is None)
+        result["createdDirectories"] = sorted(_file_parents(added) - baseline_dirs) if baseline_dirs is not None else []
     return result
+
+
+def _file_parents(files):
+    return {parent.as_posix() for name in files for parent in Path(name).parents if len(parent.parts) > 1}
 
 
 def operation_plan(checkpoint: dict[str, Any], archive: SnapshotArchive):
@@ -141,17 +140,23 @@ def unowned(checkpoint):
             "errorCode": "checkpoint_ownership_unknown",
             "error": "No verified file after-state. Review the snapshot and explicitly select history to replace its scope."}
 
-def remove_created_directories(checkpoint, deleted):
+
+def remove_created_directories(checkpoint, deleted, *, baseline=None):
     from shell_operation_checkpoint import shell_directory_path
 
-    for name in reversed(checkpoint.get("createdDirectories", [])):
-        if any(path.startswith(name + "/") for path in deleted):
-            try:
-                folder, exists = shell_directory_path(Path(checkpoint["projectRoot"]), name, "")
-                if exists:
-                    folder.rmdir()
-            except (ValueError, OSError):
-                pass  # Later user files keep their directory.
+    # History can include later additions outside the operation's settled file list.
+    parents = _file_parents(deleted)
+    if baseline is not None:
+        parents.difference_update(baseline)
+    else:
+        parents.intersection_update(checkpoint.get("createdDirectories", ()))
+    for name in sorted(parents, reverse=True):
+        try:
+            folder, exists = shell_directory_path(Path(checkpoint["projectRoot"]), name, "")
+            if exists:
+                folder.rmdir()
+        except (ValueError, OSError):
+            pass  # Later user files keep their directory.
 
 
 def publish_new(source: Path, target: Path):

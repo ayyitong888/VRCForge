@@ -26,8 +26,10 @@ from atomic_file_replace import replace_with_retry
 from backend.approval import ledger_compaction, restore_safety, snapshot_lifecycle
 from backend.approval.audit import AuditService
 from backend.approval.scene_precision import map_scene_precision_restore_result
-from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, snapshot_volume_cache
-from backend.approval.operation_undo import capture_operation, operation_plan, publish_new, select_restore_mode
+from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, snapshot_entry_stat, snapshot_volume_cache
+from backend.approval.operation_undo import (
+    capture_operation, operation_plan, publish_new, remove_created_directories, select_restore_mode,
+)
 from backend.approval.checkpoint_timing import (
     ShellSettleTimer,
     StatCachedApplyRecoveryReader,
@@ -3402,7 +3404,7 @@ class AgentCheckpointRecoveryService:
                         if archive_files or footprint else
                         self._iter_archive_project_files(
                             project_base, UNITY_PROJECT_CHECKPOINT_SCOPE, directories, present_roots=pathspecs,
-                            skipped_links=skipped_links,
+                            skipped_links=skipped_links, links=archive.links,
                         )
                     )
                     for source, relative in sources:
@@ -3957,7 +3959,10 @@ class AgentCheckpointRecoveryService:
                 [(project_root / Path(*PurePosixPath(name).parts), name)
                  for name in ([*scope["archiveFiles"], *scope["archiveAbsentFiles"]] if footprint else archive_files)]
                 if archive_files or footprint else
-                self._iter_archive_project_files(project_root, pathspecs, excluded=checkpoint.get("skippedBrokenLinks", ()))
+                self._iter_archive_project_files(
+                    project_root, pathspecs, excluded=checkpoint.get("skippedBrokenLinks", ()),
+                    links=archive.links, baseline=archived,
+                )
             )
             for source, relative in sources:
                 if (archive_files or footprint) and not source.is_file():
@@ -4048,7 +4053,8 @@ class AgentCheckpointRecoveryService:
     @staticmethod
     def _iter_archive_project_files(
         project_root: Path, pathspecs: Iterable[str], directories: list[str] | None = None,
-        *, present_roots: list[str] | None = None, skipped_links: list[str] | None = None, excluded: Iterable[str] = (),
+        *, links: dict, baseline: Iterable[str] = (), present_roots: list[str] | None = None,
+        skipped_links: list[str] | None = None, excluded: Iterable[str] = (),
     ) -> list[tuple[Path, str]]:
         from backend.approval.win_dir_scan import (
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, WIN_BATCH_SCAN, iter_dir_entries,
@@ -4060,16 +4066,7 @@ class AgentCheckpointRecoveryService:
         root = Path(os.path.abspath(project_root))
         omitted = {root / name for name in excluded}
 
-        def scan_stat(path: Path, *, optional=False):
-            try:
-                return path.stat()
-            except FileNotFoundError:
-                if skipped_links is not None and (path.is_symlink() or path.is_junction()):
-                    skipped_links.append(path.relative_to(root).as_posix())
-                elif not optional:
-                    raise
-                return None
-
+        scan_stat = partial(snapshot_entry_stat, root=root, links=links, skipped_links=skipped_links, baseline=baseline)
         collected: list[tuple[Path, str]] = []
         visited_dirs: set[tuple[int, int]] = set()
         for name in pathspecs:
@@ -4191,7 +4188,6 @@ class AgentCheckpointRecoveryService:
                         archive, selected, current, project_root, expected_current=expected,
                         source_checkpoint=checkpoint, safety=safety,
                     )
-                    from backend.approval.operation_undo import remove_created_directories
                     remove_created_directories(checkpoint, deleted)
                     return {"ok": True, "checkpoint": checkpoint, "restoredArchive": str(archive_path),
                             "restoredFiles": restored, "deletedFiles": deleted, "cleaned": deleted,
@@ -4237,8 +4233,10 @@ class AgentCheckpointRecoveryService:
                         if target.parent != project_root or target.name not in allowed:
                             raise ValueError(f"Unsafe restore target: {target}")
                         target.mkdir(parents=True, exist_ok=True)
-                    skipped = checkpoint.get("skippedBrokenLinks", ())
-                    for source, rel in self._iter_archive_project_files(project_root, pathspecs, excluded=skipped):
+                    for source, rel in self._iter_archive_project_files(
+                        project_root, pathspecs, excluded=checkpoint.get("skippedBrokenLinks", ()),
+                        links=archive.links, baseline=archived,
+                    ):
                         current[rel] = source
 
                 restored, deleted = self._publish_project_archive_restore(
@@ -4248,22 +4246,8 @@ class AgentCheckpointRecoveryService:
 
                 if footprint:
                     cleanup_absent_directories(footprint_root, checkpoint)
-                elif not archive_files:
-                    omitted = {project_root / name for name in skipped}
-                    for name in pathspecs:
-                        root = project_root / name
-                        if omitted:
-                            folders = []
-                            for parent, children, _ in os.walk(root):
-                                children[:] = [d for d in children if Path(parent) / d not in omitted]
-                                folders.extend(Path(parent) / d for d in children)
-                        else:
-                            folders = (path for path in root.rglob("*") if path.is_dir())
-                        for directory in sorted(folders, reverse=True):
-                            try:
-                                directory.rmdir()
-                            except OSError:
-                                pass
+                elif not archive_files and deleted:
+                    remove_created_directories(checkpoint, deleted, baseline=archive.directories)
             return {
                 "ok": True,
                 "checkpoint": checkpoint,

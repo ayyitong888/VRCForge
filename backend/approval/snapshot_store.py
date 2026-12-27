@@ -154,11 +154,47 @@ class _VerifiedSource:
         self.close()
 
 
+def snapshot_entry_stat(path: Path, *, root: Path, links: dict, skipped_links: list[str] | None,
+                        baseline, optional=False):
+    """Only follow links present at capture, before they can claim a directory's cycle ID."""
+    try:
+        entry = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise
+    junction = os.name == "nt" and entry.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    if not junction and not stat.S_ISLNK(entry.st_mode):
+        return entry
+    name = path.relative_to(root).as_posix()
+    if skipped_links is None and name not in links:
+        # Baseline members are also probed directly by settlement and publication.
+        # Never let those paths pass through a newly introduced parent link.
+        prefix = Path(name)
+        if any(Path(member).is_relative_to(prefix) for member in baseline):
+            raise ValueError(f"Checkpoint member path now crosses an unrecorded link: {name}")
+        return None
+    try:
+        target = path.stat()
+    except FileNotFoundError:
+        if skipped_links is None:
+            raise
+        skipped_links.append(name)
+        return None
+    identity = [target.st_dev, target.st_ino]
+    if skipped_links is not None:
+        links[name] = identity
+    elif links[name] != identity:
+        raise ValueError(f"Checkpoint link target changed: {name}")
+    return target
+
+
 class SnapshotArchive(zipfile.ZipFile):
     """ZIP metadata and tree, with virtual members backed by shared blobs."""
 
     def __init__(self, path, mode="r", *, full=True, directories: list[str] | None = None, **kwargs):
         self.full = full
+        self.links: dict[str, list[int]] = {}
         self._directories: list[str] | None = directories if mode == "w" else None
         self._created = []
         self._publisher = None
@@ -207,6 +243,7 @@ class SnapshotArchive(zipfile.ZipFile):
     def _load(self, tree):
         self.filelist.remove(self.NameToInfo.pop(_TREE))
         self.parent_id = tree.get("parent")
+        self.links = tree.get("links", {})
         raw_dirs = tree.get("directories")
         if isinstance(raw_dirs, list) and all(isinstance(item, str) for item in raw_dirs):
             self._directories = list(raw_dirs)
@@ -342,6 +379,8 @@ class SnapshotArchive(zipfile.ZipFile):
             if self.mode == "w" and exc_type is None:
                 check_cancelled()
                 manifest_data = {"parent": self.parent_id, "full": self.full, "files": self._files}
+                if self.links:
+                    manifest_data["links"] = self.links
                 if self._directories is not None:
                     manifest_data["directories"] = self._directories
                 manifest = json.dumps(manifest_data, ensure_ascii=False, separators=(",", ":"))

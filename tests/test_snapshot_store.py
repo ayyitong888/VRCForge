@@ -1,6 +1,7 @@
 import os
 import threading
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -65,8 +66,6 @@ def test_directory_read_failure_cannot_publish_or_settle_a_partial_snapshot(proj
 @pytest.mark.parametrize("batch_scan", [False, pytest.param(True, marks=pytest.mark.skipif(
     os.name != "nt", reason="Windows directory enumeration"))])
 def test_broken_links_stay_outside_the_recorded_snapshot_when_targets_return(project, monkeypatch, batch_scan):
-    from contextlib import ExitStack
-
     from backend.approval import win_dir_scan
     from tests.test_junction_and_link_support import _ntfs_junction
 
@@ -97,6 +96,109 @@ def test_broken_links_stay_outside_the_recorded_snapshot_when_targets_return(pro
         assert service.restore_checkpoint(params)["ok"]
         assert kept.read_bytes() == b"before"
         assert (link / "empty").is_dir() and (link / "user.txt").read_bytes() == b"user"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS directory junctions")
+@pytest.mark.parametrize("batch_scan", [True, False])
+def test_history_restore_preserves_unlisted_directories_and_links(project, monkeypatch, batch_scan):
+    from backend.approval import win_dir_scan
+    from tests.test_junction_and_link_support import _ntfs_junction
+
+    root, service = project
+    monkeypatch.setattr(win_dir_scan, "WIN_BATCH_SCAN", batch_scan)
+    assets = root / "Assets"
+    original = assets / "Zed"
+    (original / "empty").mkdir(parents=True)
+    kept = original / "kept.txt"
+    kept.write_bytes(b"before")
+    external = root.parent / "external"
+    (external / "empty").mkdir(parents=True)
+    old = root.parent / "linked"
+    (old / "empty").mkdir(parents=True)
+    (old / "asset.txt").write_bytes(b"linked")
+    with _ntfs_junction(assets / "Existing", old) as existing:
+        record = capture(root, service, 0, restoreMode="operation")
+        with SnapshotArchive(record["archivePath"]) as archive:
+            assert archive.read("Assets/Existing/asset.txt") == b"linked"
+        params = {"checkpointId": record["id"], "restoreMode": "history"}
+        with _ntfs_junction(assets / "New", external) as new, _ntfs_junction(assets / "Alias", original) as alias:
+            assert service.preview_restore_checkpoint(params)["changedFiles"] == []
+            (external / "user.txt").write_bytes(b"user")
+            kept.write_bytes(b"edited")
+            extra = assets / "Added" / "extra.txt"
+            extra.parent.mkdir()
+            extra.write_bytes(b"extra")
+            settled = service.settle_archive_checkpoint(record)
+            assert set(settled["fileChanges"]) == {"Assets/Zed/kept.txt", "Assets/Added/extra.txt"}
+            assert not settled.get("afterStateSkippedFiles")
+            assert service.preview_restore_checkpoint(params)["changedFiles"] == [
+                "M\tAssets/Zed/kept.txt", "A\tAssets/Added/extra.txt",
+            ]
+            result = service.restore_checkpoint(params)
+            assert result["ok"] and result["deletedFiles"] == ["Assets/Added/extra.txt"]
+            assert kept.read_bytes() == b"before" and not extra.parent.exists()
+            assert all(link.is_junction() and (link / "empty").is_dir() for link in (existing, new, alias))
+            assert (external / "user.txt").read_bytes() == b"user"
+            assert service.restore_checkpoint({"checkpointId": result["restoreSafetyCheckpointId"]})["ok"]
+            assert kept.read_bytes() == b"edited" and extra.read_bytes() == b"extra"
+
+
+@pytest.mark.parametrize("batch_scan", [False, pytest.param(True, marks=pytest.mark.skipif(
+    os.name != "nt", reason="Windows directory enumeration"))])
+def test_zero_diff_history_does_not_remove_directories_or_visit_new_link(project, monkeypatch, batch_scan):
+    from backend.approval import win_dir_scan
+    from tests.test_junction_and_link_support import _ntfs_junction
+
+    root, service = project
+    monkeypatch.setattr(win_dir_scan, "WIN_BATCH_SCAN", batch_scan)
+    assets = root / "Assets"
+    (assets / "kept.txt").write_bytes(b"stable")
+    (assets / "empty").mkdir()
+    record = capture(root, service, 0, restoreMode="history")
+    target = root.parent / "target"
+    (target / "empty").mkdir(parents=True)
+    link = assets / "New"
+    owner, attr = (win_dir_scan, "iter_dir_entries") if batch_scan else (os, "scandir")
+    scan = getattr(owner, attr)
+
+    def check_path(path):
+        assert Path(path) != link
+        return scan(path)
+
+    monkeypatch.setattr(owner, attr, check_path)
+    with ExitStack() as stack:
+        if os.name == "nt":
+            stack.enter_context(_ntfs_junction(link, target))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+        params = {"checkpointId": record["id"], "restoreMode": "history"}
+        assert service.preview_restore_checkpoint(params)["changedFiles"] == []
+        assert service._restore_archive_checkpoint(record)["ok"]
+        assert link.is_dir() and (target / "empty").is_dir() and (assets / "empty").is_dir()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS directory junctions")
+@pytest.mark.parametrize("batch_scan", [True, False])
+def test_new_junction_cannot_redirect_archived_members(project, monkeypatch, batch_scan):
+    from backend.approval import win_dir_scan
+    from tests.test_junction_and_link_support import _ntfs_junction
+
+    root, service = project
+    monkeypatch.setattr(win_dir_scan, "WIN_BATCH_SCAN", batch_scan)
+    original = root / "Assets" / "Folder"
+    original.mkdir()
+    (original / "asset.txt").write_bytes(b"before")
+    record = capture(root, service, 0, restoreMode="operation")
+    original.rename(root.parent / "moved")
+    external = root.parent / "external"
+    external.mkdir()
+    (external / "asset.txt").write_bytes(b"external")
+    with _ntfs_junction(original, external):
+        assert "afterStateError" in service.settle_archive_checkpoint(record)
+        params = {"checkpointId": record["id"], "restoreMode": "history"}
+        assert not service.preview_restore_checkpoint(params)["ok"]
+        assert not service._restore_archive_checkpoint({**record, "restoreMode": "history"})["ok"]
+        assert (external / "asset.txt").read_bytes() == b"external"
 
 
 def test_unreadable_project_root_is_not_an_absent_optional_directory(project, monkeypatch):
