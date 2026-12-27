@@ -4,6 +4,7 @@ import type { AgentRelayAttribution } from "../../../lib/chat-relay-presentation
 
 export type QueuedTurn = {
   agentMode?: AgentMode;
+  thinkingLevel?: string;
   subAgentRoute?: SubAgentRoute;
   planMode?: boolean;
   unityCaptureRequested?: boolean;
@@ -56,7 +57,7 @@ export type SubmitTurnOptions = {
 };
 
 export type QueuedTurnEdit = Partial<Pick<QueuedTurn,
-  "text" | "attachments" | "agentMode" | "subAgentRoute" | "planMode" | "provider" | "providerLabel" | "model" | "contextLimit"
+  "text" | "attachments" | "agentMode" | "subAgentRoute" | "planMode" | "provider" | "providerLabel" | "model" | "thinkingLevel" | "contextLimit"
   | "projectPath" | "projectType" | "computerUseVisualTheme" | "computerUseVisualAccent"
 >>;
 

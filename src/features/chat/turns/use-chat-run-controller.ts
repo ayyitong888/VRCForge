@@ -224,7 +224,7 @@ export function useChatRunController({
         planMode: agentMode === "plan", unityCaptureRequested: item.unityCaptureRequested,
         id: item.clientTurnId, text: item.text, relayAttribution: relayAttribution(item), attachments: item.attachments || [],
         provider: env.provider || "", providerLabel: env.providerLabel || env.provider || "",
-        model: env.model || "", contextLimit: env.contextLimit, chatId: chat.id, sessionId: env.sessionId || chat.sessionId,
+        model: env.model || "", thinkingLevel: env.thinkingLevel, contextLimit: env.contextLimit, chatId: chat.id, sessionId: env.sessionId || chat.sessionId,
         projectPath: env.projectPath || chat.projectPath, projectType: env.projectType || chat.projectType,
         computerUseVisualTheme: env.computerUseVisualTheme,
         computerUseVisualAccent: env.computerUseVisualAccent, queuedFrom: true, queueId: env.queueId,
@@ -287,6 +287,7 @@ export function useChatRunController({
           provider: turn.provider,
           providerLabel: turn.providerLabel,
           model: turn.model,
+          thinkingLevel: turn.thinkingLevel,
           projectPath: turn.projectPath,
           projectType: turn.projectType,
           sessionId: turn.sessionId,
@@ -503,6 +504,7 @@ export function useChatRunController({
           provider: head.provider,
           providerLabel: head.providerLabel,
           model: head.model,
+          thinkingLevel: head.thinkingLevel,
           projectPath: head.projectPath,
           projectRoot: head.projectPath,
           projectType: head.projectType,
@@ -765,7 +767,7 @@ export function useChatRunController({
               queuedFrom: true,
               queueStatus: "steering",
               clientTurnId: turn.id,
-               queueEnvelope: { agentMode: resolveAgentMode(turn.agentMode, turn.planMode), subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute), planMode: turn.planMode === true, provider: turn.provider, providerLabel: turn.providerLabel, model: turn.model, contextLimit: turn.contextLimit, projectPath: queuedTurn.projectPath, projectType: queuedTurn.projectType, sessionId: queuedTurn.sessionId, laneId: queuedTurn.queueLaneId, computerUseVisualTheme: turn.computerUseVisualTheme, computerUseVisualAccent: turn.computerUseVisualAccent },
+               queueEnvelope: { agentMode: resolveAgentMode(turn.agentMode, turn.planMode), subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute), planMode: turn.planMode === true, provider: turn.provider, providerLabel: turn.providerLabel, model: turn.model, thinkingLevel: turn.thinkingLevel, contextLimit: turn.contextLimit, projectPath: queuedTurn.projectPath, projectType: queuedTurn.projectType, sessionId: queuedTurn.sessionId, laneId: queuedTurn.queueLaneId, computerUseVisualTheme: turn.computerUseVisualTheme, computerUseVisualAccent: turn.computerUseVisualAccent },
               createdAt: new Date().toISOString(),
             }],
           };
@@ -826,6 +828,7 @@ export function useChatRunController({
               provider: turn.provider,
               providerLabel: turn.providerLabel,
               model: turn.model,
+              thinkingLevel: turn.thinkingLevel,
               projectPath: queuedTurn.projectPath,
               projectRoot: queuedTurn.projectPath,
               projectType: queuedTurn.projectType,
@@ -1048,6 +1051,7 @@ export function useChatRunController({
           provider: turn.provider,
           providerLabel: turn.providerLabel,
           model: turn.model,
+          thinkingLevel: turn.thinkingLevel,
           contextLimit: turn.contextLimit,
           projectPath: queuedTurn.projectPath,
           projectType: queuedTurn.projectType,
@@ -1082,6 +1086,7 @@ export function useChatRunController({
       provider: queuedTurn.provider,
       providerLabel: queuedTurn.providerLabel,
       model: queuedTurn.model,
+      thinkingLevel: queuedTurn.thinkingLevel,
       projectPath: queuedTurn.projectPath,
       projectRoot: queuedTurn.projectPath,
       projectType: queuedTurn.projectType,
@@ -1434,9 +1439,8 @@ export function useChatRunController({
         throw new AgentTurnDeliveryUnconfirmedError("The chat changed before the Agent turn could start.");
       }
       runtimeRequestStarted = true;
-      // A queued follow-up stores the composer defaults for its local history.
-      // Let the host resolve the active selection when the queued message is actually sent.
-      const useCurrentModel = !background && Boolean(turn.queuedFrom || turn.queueId);
+      // Only orchestrated work keeps the original planner through queue replay.
+      const useCurrentModel = !background && turn.agentMode !== "orchestrator" && Boolean(turn.queuedFrom || turn.queueId);
       const confirmProviderConnection = useCurrentModel ? undefined
         : bindRuntimeProviderConnection?.(targetEndpoint, turn.provider, turn.model);
       const owner: DispatchedTurn = { chatId, clientTurnId: turn.id, sessionId: chatSessionId,
@@ -1457,6 +1461,7 @@ export function useChatRunController({
         signal: abortController.signal,
         agentMode: resolvedMode,
         subAgentRoute: effectiveSubAgentRoute,
+        thinkingLevel: turn.thinkingLevel,
         planMode: resolvedMode === "plan",
         attachments: serializeChatAttachments(requestAttachments),
         chatId,

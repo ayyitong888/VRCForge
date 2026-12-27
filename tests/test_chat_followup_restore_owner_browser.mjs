@@ -9,7 +9,7 @@ const entry={queueId:'queued-answer',sequence:1,sessionId:'runtime-owner',runtim
 const scenarios=[
  {name:'orchestrator-route',chats:[owner,other],entries:[{...entry,agentMode:'orchestrator',subAgentRoute:{model:'worker',thinkingLevel:'high'}}],expectedOwner:'opaque-owner'},
  {name:'execute-dispatch',chats:[owner,other],entries:[{...entry,status:'pending',agentMode:'execute',subAgentRoute:{model:'worker'}}],expectedOwner:'opaque-owner'},
- {name:'orchestrator-dispatch',chats:[owner,other],entries:[{...entry,status:'pending',agentMode:'orchestrator',subAgentRoute:{model:'worker'}}],expectedOwner:'opaque-owner'},
+ {name:'orchestrator-dispatch',chats:[owner,other],entries:[{...entry,status:'pending',agentMode:'orchestrator',provider:'custom',model:'planner',thinkingLevel:'low',subAgentRoute:{model:'worker'}}],expectedOwner:'opaque-owner'},
  {name:'legacy-plan-route',chats:[owner,other],entries:[{...entry,planMode:true}],expectedOwner:'opaque-owner'},
  {name:'runtime-owner',chats:[owner,other],entries:[entry],expectedOwner:'opaque-owner'},
  {name:'unique-runtime',chats:[owner,other],entries:[{...entry,targetClientTurnId:undefined}],expectedOwner:'opaque-owner'},
@@ -38,7 +38,7 @@ scenarios.push({
  ],
  staleBranch:true, unchangedSession:'new-runtime', independentLane:true,
 });
-const api=`export const listAgentRunFollowups=async()=>({ok:true,items:window.fixture.entries});export const fetchAgentQuestions=async()=>({ok:true,questions:window.fixture.questions||[]});export const cancelAgentRunFollowup=async(_endpoint,queueId,{sessionId})=>{window.cancels.push({queueId,sessionId});window.fixture.entries=window.fixture.entries.filter(row=>row.queueId!==queueId||row.sessionId!==sessionId);return {ok:true,status:'cancelled'};};export const requestAgentRunCancel=async()=>({ok:true});export const requestChatTitle=async()=>({title:'Existing owner'});export const recordAgentRunQueued=async()=>({ok:true,accepted:true,mode:'followup'});export const sendAgentMessage=(_e,_m,sessionId,_h,_a,options)=>{window.sentRouting={agentMode:options.agentMode,subAgentRoute:options.subAgentRoute};window.sends.push({sessionId,clientTurnId:options.clientTurnId,queueId:options.followupQueueId});return new Promise(resolve=>window.resolveSend=()=>{window.fixture.entries=window.fixture.entries.filter(row=>row.queueId!==options.followupQueueId);resolve({ok:true,sessionId,clientTurnId:options.clientTurnId,turnId:'backend-'+options.clientTurnId,startedAt:new Date().toISOString(),plan:{nextStep:'done'}});});};`;
+const api=`export const listAgentRunFollowups=async()=>({ok:true,items:window.fixture.entries});export const fetchAgentQuestions=async()=>({ok:true,questions:window.fixture.questions||[]});export const cancelAgentRunFollowup=async(_endpoint,queueId,{sessionId})=>{window.cancels.push({queueId,sessionId});window.fixture.entries=window.fixture.entries.filter(row=>row.queueId!==queueId||row.sessionId!==sessionId);return {ok:true,status:'cancelled'};};export const requestAgentRunCancel=async()=>({ok:true});export const requestChatTitle=async()=>({title:'Existing owner'});export const recordAgentRunQueued=async()=>({ok:true,accepted:true,mode:'followup'});export const sendAgentMessage=(_e,_m,sessionId,_h,_a,options)=>{window.sentRouting={agentMode:options.agentMode,subAgentRoute:options.subAgentRoute,model:options.model,thinkingLevel:options.thinkingLevel};window.sends.push({sessionId,clientTurnId:options.clientTurnId,queueId:options.followupQueueId});return new Promise(resolve=>window.resolveSend=()=>{window.fixture.entries=window.fixture.entries.filter(row=>row.queueId!==options.followupQueueId);resolve({ok:true,sessionId,clientTurnId:options.clientTurnId,turnId:'backend-'+options.clientTurnId,startedAt:new Date().toISOString(),plan:{nextStep:'done'}});});};`;
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React,{useRef,useState,useCallback}from'react';import{createRoot}from'react-dom/client';import{useChatRunController}from'./src/features/chat/turns/use-chat-run-controller';
 const cases=${JSON.stringify(scenarios)};window.fixture=structuredClone(cases.find(c=>c.name===new URL(location.href).searchParams.get('case')));window.ensureCalls=0;window.sends=[];window.cancels=[];window.errors=[];
@@ -73,7 +73,7 @@ try{await new Promise(r=>server.listen(0,'127.0.0.1',r));browser=await chromium.
 }
 if (['orchestrator-dispatch', 'execute-dispatch'].includes(s.name)) {
  await page.waitForFunction(() => window.sends.length === 1);
- assert.deepEqual(await page.evaluate(() => window.sentRouting), {agentMode:s.entries[0].agentMode, subAgentRoute:{model:'worker'}});
+ assert.deepEqual(await page.evaluate(() => window.sentRouting), {agentMode:s.entries[0].agentMode, subAgentRoute:{model:'worker'}, model:s.entries[0].model, thinkingLevel:s.entries[0].thinkingLevel});
  console.log('PASS '+s.name);
  continue;
 }

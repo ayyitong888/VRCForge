@@ -11427,6 +11427,7 @@
         },
         "AgentRuntimeMessageRequest": {
           "properties": {
+            "thinkingLevel": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Thinkinglevel"},
             "agentMode": {
               "anyOf": [{"type": "string", "enum": ["execute", "plan", "orchestrator"]}, {"type": "null"}],
               "title": "Agentmode"
@@ -11515,6 +11516,7 @@
         },
         "AgentRuntimeQueueRequest": {
           "properties": {
+            "thinkingLevel": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Thinkinglevel"},
             "agentMode": {
               "anyOf": [{"type": "string", "enum": ["execute", "plan", "orchestrator"]}, {"type": "null"}],
               "title": "Agentmode"

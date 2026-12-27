@@ -581,6 +581,7 @@ class SubAgentRouteRequest(BaseModel):
 
 
 class AgentRuntimeRoutingRequest(BaseModel):
+    thinking_level: str | None = Field(default=None, alias="thinkingLevel")
     agent_mode: Literal["execute", "plan", "orchestrator"] | None = Field(default=None, alias="agentMode")
     sub_agent_route: SubAgentRouteRequest | None = Field(default=None, alias="subAgentRoute")
     plan_mode: bool = Field(default=False, alias="planMode", strict=True)

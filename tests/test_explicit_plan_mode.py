@@ -148,7 +148,7 @@ def test_queue_admission_reload_and_dispatch_retain_child_route(tmp_path, monkey
     monkeypatch.setattr(host.RUNTIME_QUEUE_PORT, "_callbacks", gateway.turns.steering)
     result = asyncio.run(queue_routes["POST"](AgentRuntimeQueueRequest(
         sessionId="session", laneId="chat", targetClientTurnId="finished", clientTurnId="next",
-        message="Continue", agentMode=mode, subAgentRoute=route,
+        message="Continue", agentMode=mode, subAgentRoute=route, provider="custom", model="planner", thinkingLevel="low",
     )))
     restarted, _, _ = setup_gateway(tmp_path, [])
     monkeypatch.setattr(host, "AGENT_GATEWAY", restarted)
@@ -163,6 +163,10 @@ def test_queue_admission_reload_and_dispatch_retain_child_route(tmp_path, monkey
     )))
     dispatched = restarted.turns.run_turn.call_args.args[0]
     assert (dispatched["agentMode"], dispatched.get("subAgentRoute"), dispatched["planMode"]) == (mode, route, False)
+    if mode == "orchestrator":
+        assert (dispatched["provider"], dispatched["model"], dispatched["thinkingLevel"]) == ("custom", "planner", "low")
+    else:
+        assert dispatched["model"] is None and "thinkingLevel" not in dispatched
 
 
 @pytest.mark.parametrize("mode", ["execute", "orchestrator"])
@@ -181,7 +185,7 @@ def test_queue_steers_only_matching_active_child_route(tmp_path, monkeypatch, qu
     monkeypatch.setattr(host.RUNTIME_QUEUE_PORT, "_callbacks", gateway.turns.steering)
     with_route = {"provider": "custom", "model": "worker", "thinkingLevel": "high"}
     worker = threading.Thread(target=run, args=(gateway, tmp_path),
-                              kwargs={"agentMode": mode, "subAgentRoute": with_route})
+                              kwargs={"agentMode": mode, "subAgentRoute": with_route, "model": "planner", "thinkingLevel": "high"})
     worker.start()
     try:
         assert entered.wait(5)
@@ -194,6 +198,12 @@ def test_queue_steers_only_matching_active_child_route(tmp_path, monkeypatch, qu
             assert (receipt.get("mode") == "steer") == (input_id == "same")
         queued = gateway.turns.steering.list_runtime_followups(session_id="native-session")
         assert [item["clientTurnId"] for item in queued] == ["changed", "follow-main"]
+        if mode == "orchestrator":
+            receipt = asyncio.run(queue_routes["POST"](AgentRuntimeQueueRequest(
+                sessionId="native-session", clientTurnId="new-planner", targetClientTurnId="native-turn",
+                message="Continue", agentMode=mode, subAgentRoute=with_route, model="other", thinkingLevel="low",
+            )))
+            assert receipt["accepted"] and receipt["mode"] == "followup"
     finally:
         release.set()
         worker.join(6)

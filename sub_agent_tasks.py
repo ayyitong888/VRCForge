@@ -590,12 +590,15 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         task_params.pop("_generalReadRoots", None)
         parent = task_params.get("_taskSeed") or {}
         defaults = parent.get("subAgentRoute") or {}
-        provider = task_params.get("provider") or defaults.get("provider") or parent.get("provider") or ""
-        model = task_params.get("model") or defaults.get("model") or role_spec.model or parent.get("model") or ""
-        configured = defaults.get("thinkingLevel")
-        requested = configured or task_params.get("thinkingLevel")
-        thinking_level = requested or parent.get("thinkingLevel")
         conversational = role_spec.handler in {"llm_readonly", "llm_worker"}
+        # A configured executor follows the planner for omitted fields. A model's
+        # delegation arguments cannot replace either part of the user's selection.
+        delegated = {} if conversational and defaults and parent.get("agentMode") == "orchestrator" else task_params
+        provider = delegated.get("provider") or defaults.get("provider") or parent.get("provider") or ""
+        model = delegated.get("model") or defaults.get("model") or role_spec.model or parent.get("model") or ""
+        configured = defaults.get("thinkingLevel")
+        requested = configured or delegated.get("thinkingLevel")
+        thinking_level = requested or parent.get("thinkingLevel")
         if _previous_route is not None:
             provider, model, thinking_level = _previous_route
         elif conversational:

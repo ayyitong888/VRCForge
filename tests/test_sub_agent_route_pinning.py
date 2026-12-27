@@ -75,6 +75,27 @@ def test_partial_child_route_precedence_and_retry_resume_keep_dispatch_route(tmp
     assert captures == prior_calls
 
 
+def test_orchestrator_preserves_explicit_choices_for_both_delegated_roles(tmp_path):
+    roles = [SubAgentRole(name, name, "Delegate.", handler=name) for name in ("llm_worker", "llm_readonly")]
+    registry = SubAgentTaskRegistry(tmp_path, roles, {r.id: lambda *_: {"ok": True, "resumable": True} for r in roles})
+    parent = {"agentMode": "orchestrator", "provider": "main", "model": "planner", "thinkingLevel": "high"}
+    for role in roles:
+        for route in ({"model": "executor"}, {"thinkingLevel": "low"}, {}):
+            task = registry.create_task(role=role.id, task="inspect", params={
+                "_taskSeed": {**parent, "subAgentRoute": route},
+                "provider": "other", "model": "other-model", "thinkingLevel": "medium",
+            })["task"]
+            registry._threads[task["id"]].join(5)
+            assert task["providerRoute"] == ({
+                "provider": "main", "model": "planner", "thinkingLevel": "high", **route,
+            } if route else {"provider": "other", "model": "other-model", "thinkingLevel": "medium"})
+            if route:
+                resumed = registry.resume_task(task["id"], task="Continue", thinking_level="medium",
+                    task_seed={**parent, "subAgentRoute": route})["task"]
+                registry._threads[resumed["id"]].join(5)
+                assert resumed["providerRoute"] == task["providerRoute"]
+
+
 def test_child_effort_is_per_turn_unless_user_configured(tmp_path):
     role = SubAgentRole("reader", "Reader", "Inspect.", handler="llm_readonly")
     registry = SubAgentTaskRegistry(tmp_path, [role], {role.id: lambda *_: {"ok": True, "resumable": True}})

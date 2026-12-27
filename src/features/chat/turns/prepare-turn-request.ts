@@ -64,6 +64,9 @@ export function prepareTurnRequest({
         text: turn.text,
         unityCaptureRequested: turn.unityCaptureRequested,
         agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
+        plannerRoute: turn.agentMode === "orchestrator" ? {
+          provider: turn.provider, providerLabel: turn.providerLabel, model: turn.model, thinkingLevel: turn.thinkingLevel,
+        } : undefined,
         subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
         planMode: turn.planMode === true,
         attachments: turn.attachments,
@@ -80,6 +83,7 @@ export function prepareTurnRequest({
             provider: turn.provider,
             providerLabel: turn.providerLabel,
             model: turn.model,
+            thinkingLevel: turn.thinkingLevel,
             contextLimit: turn.contextLimit,
             projectPath: turn.projectPath,
             projectType: turn.projectType,

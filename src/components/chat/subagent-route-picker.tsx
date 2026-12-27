@@ -58,7 +58,7 @@ export function SubAgentRoutePicker({
 
   const normalizedRoute = useMemo(() => normalizeSubAgentRoute(route), [route]);
   const effectiveProvider = normalizedRoute?.provider || mainProvider || "";
-  const effectiveModel = normalizedRoute?.model || (!normalizedRoute?.provider ? mainModel : "") || "";
+  const effectiveModel = normalizedRoute?.model || mainModel;
   const baseUrl = savedProviderBaseUrls?.[effectiveProvider] || "";
   const apiType = effectiveProvider === "custom" ? savedCustomApiType : undefined;
   const scopeKey = JSON.stringify([endpoint, effectiveProvider, baseUrl, credentialFingerprint, apiType]);
@@ -113,14 +113,15 @@ export function SubAgentRoutePicker({
       return;
     }
     let cancelled = false;
+    setModels([]);
     setLoadingModels(true);
     const controller = new AbortController();
     const load = async () => {
       try {
         if (effectiveProvider === "chatgpt") {
           const status = await fetchChatGptOAuthStatus(endpoint, controller.signal);
-          const accountId = status.activeAccountId || status.accounts.find((account) => account.connected)?.id;
-          if (!accountId) return [];
+          const accountId = status.activeAccountId;
+          if (!accountId || !status.accounts.some((account) => account.id === accountId && account.connected)) return [];
           const payload = await fetchChatGptOAuthModels(endpoint, accountId, controller.signal);
           return (payload.models || []).map((item) => ({
             id: item.id,
@@ -174,6 +175,7 @@ export function SubAgentRoutePicker({
       return;
     }
     let cancelled = false;
+    setVariantLevels([]);
     void fetchReasoningVariants(endpoint, { provider: effectiveProvider, model: effectiveModel, api_type: apiType })
       .then((descriptor) => {
         if (cancelled) return;
@@ -193,11 +195,12 @@ export function SubAgentRoutePicker({
 
   const thinkingOptions = useMemo(() => {
     const merged = catalogEfforts ?? variantLevels;
-    return [...new Set(merged.filter(Boolean))];
+    return [...new Set(merged.filter((level) => level && level !== "default"))];
   }, [catalogEfforts, variantLevels]);
 
-  const summary = formatSubAgentRouteLabel(effectiveProvider, normalizedRoute?.model, normalizedRoute?.thinkingLevel)
-    || t(normalizedRoute ? "subagent.routeTitle" : "subagent.routeFollowMain");
+  const summary = formatSubAgentRouteLabel(effectiveProvider, normalizedRoute?.model) || t("subagent.routeFollowMain");
+  const effort = normalizedRoute?.thinkingLevel;
+  const effortLabel = effort ? t("provider.reasoning_" + effort, effort) : t("subagent.inheritEffort");
   const providerOptions = useMemo(() => [
     { value: "", label: t("subagent.routeFollowMain") },
     ...SUB_AGENT_PROVIDERS.map((provider) => ({
@@ -221,17 +224,15 @@ export function SubAgentRoutePicker({
       value: "",
       label: thinkingOptions.length || catalogEfforts === undefined ? t("subagent.routeThinkingDefault") : t("subagent.routeThinkingUnsupported"),
     },
-    ...(normalizedRoute?.thinkingLevel && !thinkingOptions.includes(normalizedRoute.thinkingLevel)
-      ? [{
-          value: normalizedRoute.thinkingLevel,
-          label: t(`provider.reasoning_${normalizedRoute.thinkingLevel}`, normalizedRoute.thinkingLevel),
-        }]
+    ...(thinkingOptions.length ? [{ value: "default", label: t("provider.reasoning_default") }] : []),
+    ...(effort && effort !== "default" && !thinkingOptions.includes(effort)
+      ? [{ value: effort, label: t("provider.reasoningUnsupported", { level: effort }), disabled: true }]
       : []),
     ...thinkingOptions.map((level) => ({
       value: level,
       label: t(`provider.reasoning_${level}`, level),
     })),
-  ], [thinkingOptions, catalogEfforts, normalizedRoute?.thinkingLevel, t]);
+  ], [thinkingOptions, catalogEfforts, effort, t]);
 
   const updateRoute = (patch: Partial<SubAgentRoute>) => {
     onChange(normalizeSubAgentRoute({
@@ -241,7 +242,7 @@ export function SubAgentRoutePicker({
   };
 
   return (
-    <div className="relative inline-flex min-w-0 items-center">
+    <div className="relative ml-auto inline-flex min-w-0 max-w-full items-center">
       <button
         ref={triggerRef}
         type="button"
@@ -252,15 +253,17 @@ export function SubAgentRoutePicker({
         onClick={() => setOpen((current) => !current)}
         data-subagent-route-trigger
         data-subagent-route-configured={normalizedRoute ? "true" : "false"}
-        data-app-tooltip={t("subagent.routeTitle")}
+        data-app-tooltip={[t("subagent.routeTitle"), effectiveProvider, effectiveModel, effortLabel].filter(Boolean).join(" · ")}
         className={cn(
-          "inline-flex h-7 min-w-0 max-w-[14rem] items-center gap-1.5 rounded-md border border-border/60 bg-muted/40 px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+          "inline-flex h-7 min-w-0 max-w-[22rem] items-center gap-1.5 rounded-md border border-border/60 bg-muted/40 px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
           normalizedRoute && "border-primary/35 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary",
-          compact && "max-w-[9rem]",
+          compact && "max-w-[18rem]",
         )}
       >
         <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="shrink-0 font-medium">{t("subagent.executor")}</span>
         <span className="min-w-0 truncate">{summary}</span>
+        <span className="shrink-0 text-xs">{effortLabel}</span>
         <ChevronDown className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
       </button>
       {open ? (
@@ -270,7 +273,7 @@ export function SubAgentRoutePicker({
           role="dialog"
           aria-label={t("subagent.routeTitle")}
           data-subagent-route-popover
-          className="absolute bottom-9 left-0 z-30 w-80 max-w-[calc(100vw-2rem)] space-y-3 rounded-xl border border-border bg-card p-3 shadow-panel"
+          className="absolute bottom-9 right-0 z-30 w-80 max-w-[calc(100vw-2rem)] space-y-3 rounded-xl border border-border bg-card p-3 shadow-panel"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-foreground">{t("subagent.routeTitle")}</span>
@@ -286,6 +289,7 @@ export function SubAgentRoutePicker({
               {t("subagent.routeClear")}
             </Button>
           </div>
+          <p className="text-xs text-muted-foreground">{t("subagent.routeScope")}</p>
           <div className="space-y-2.5 text-xs">
             <div className="space-y-1">
               <label className="block text-muted-foreground">{t("subagent.routeProvider")}</label>
@@ -309,9 +313,9 @@ export function SubAgentRoutePicker({
                   value={normalizedRoute?.model || ""}
                   options={modelOptions}
                   onValueChange={(value) => {
-                    const nextModelInfo = models.find((item) => item.id === value);
+                    const nextModelInfo = models.find((item) => item.id === (value || mainModel));
                     const nextSupported = nextModelInfo?.reasoningEfforts;
-                    const keepThinking = nextSupported === undefined || (normalizedRoute?.thinkingLevel && nextSupported.includes(normalizedRoute.thinkingLevel));
+                    const keepThinking = effort === "default" || (effort && nextSupported?.includes(effort));
                     updateRoute({
                       model: value || undefined,
                       thinkingLevel: keepThinking ? normalizedRoute?.thinkingLevel : undefined,
@@ -323,7 +327,7 @@ export function SubAgentRoutePicker({
               ) : (
                 <Input
                   value={normalizedRoute?.model || ""}
-                  onChange={(event) => updateRoute({ model: event.target.value || undefined })}
+                  onChange={(event) => updateRoute({ model: event.target.value || undefined, thinkingLevel: undefined })}
                   placeholder={loadingModels ? t("subagent.routeLoadingModels") : t("subagent.routeModelPlaceholder")}
                   className="h-8 text-xs"
                   spellCheck={false}

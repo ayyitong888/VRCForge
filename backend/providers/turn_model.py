@@ -112,7 +112,7 @@ class RuntimePlannerProviderTurnBinding:
                 metadata = replace(metadata, override_base=saved.native_binding())
             selection = _PlannerRequestSelection(
                 saved, config, metadata,
-                route_pinned=isinstance(pinned, Mapping),
+                route_pinned=isinstance(pinned, Mapping) or request.get("agentMode") == "orchestrator",
             )
             token = self._selection.set(selection)
             try:
@@ -127,7 +127,7 @@ class RuntimePlannerProviderTurnBinding:
         saved = self.configuration.current_api_config()
         if saved is not selection.saved:
             if selection.route_pinned:
-                # Keep the child route fixed for this turn, including retries.
+                # Keep the orchestrator or child on its bound route, including retries.
                 selection = replace(selection, saved=saved)
                 self._selection.set(selection)
                 return selection.metadata

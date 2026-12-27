@@ -569,9 +569,10 @@ class TurnEngine:
 
     def _admit_runtime_turn(
         self, *, session_id: str, turn_id: str, client_turn_id: str,
-        is_continuation: bool = False, plan_mode: bool = False,
+        is_continuation: bool = False, agent_mode: str = "execute",
         subagent_parent_turn: tuple[str, str, str] | None = None,
-        agent_mode: str | None = None, sub_agent_route: Mapping[str, Any] | None = None,
+        sub_agent_route: Mapping[str, Any] | None = None,
+        planner_route: Mapping[str, Any] | None = None,
         lineage: Mapping[str, str] | None = None,
     ) -> None:
         """Serialize native conversation owners while keeping each caller's response."""
@@ -605,7 +606,8 @@ class TurnEngine:
                         )
                     if self._runtime_session_state.begin_turn(
                         session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, exclusive=True,
-                        plan_mode=plan_mode, agent_mode=agent_mode, sub_agent_route=sub_agent_route,
+                        agent_mode=agent_mode, sub_agent_route=sub_agent_route,
+                        planner_route=planner_route,
                     ):
                         return
                     if waiting_cancelled.is_set():

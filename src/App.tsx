@@ -2014,7 +2014,7 @@ export default function App() {
       unityCaptureRequested: Boolean(submittedDraft.unityCaptureRequested),
       computerUseVisualTheme: theme,
       computerUseVisualAccent: resolveComputerUseAccentHex() || undefined,
-      provider: providerSnapshot.provider, providerLabel: providerSnapshot.providerLabel, model: providerSnapshot.model,
+      ...providerSnapshot, thinkingLevel: apiConfig?.thinking_level || "",
       onCompletedReply: completedReply(ownerChatId),
     }, {
       submitTurn, getChatById, finishSubmission: beginSubmission(submittedDraft),

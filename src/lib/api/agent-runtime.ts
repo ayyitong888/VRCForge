@@ -267,7 +267,7 @@ export async function sendAgentMessage(
   sessionId?: string,
   history?: ChatHistoryEntry[],
   agentName?: string,
-  options: { agentMode?: AgentMode; subAgentRoute?: SubAgentRoute; planMode?: boolean; signal?: AbortSignal; attachments?: AgentMessageAttachment[]; compactionRecovery?: CompactionRecoveryEntry[]; compactionRecoveryRefs?: Record<string, unknown>[]; chatId?: string; projectPath?: string; projectType?: "general" | "unity"; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; maxAgenticTurns?: number; clientTurnId?: string; goalDeliveryId?: string; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; followupQueueId?: string; followupLaneId?: string } = {},
+  options: { agentMode?: AgentMode; thinkingLevel?: string; subAgentRoute?: SubAgentRoute; planMode?: boolean; signal?: AbortSignal; attachments?: AgentMessageAttachment[]; compactionRecovery?: CompactionRecoveryEntry[]; compactionRecoveryRefs?: Record<string, unknown>[]; chatId?: string; projectPath?: string; projectType?: "general" | "unity"; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; maxAgenticTurns?: number; clientTurnId?: string; goalDeliveryId?: string; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; followupQueueId?: string; followupLaneId?: string } = {},
 ): Promise<AgentRuntimeResponse> {
   const request = {
     agentName: agentName || "desktop-agent",
@@ -288,6 +288,7 @@ export async function sendAgentMessage(
     contextLimit: options.contextLimit && options.contextLimit > 0 ? Math.floor(options.contextLimit) : undefined,
     maxAgenticTurns: options.maxAgenticTurns && options.maxAgenticTurns > 0 ? Math.floor(options.maxAgenticTurns) : undefined,
     agentMode: options.agentMode,
+    thinkingLevel: options.thinkingLevel,
     subAgentRoute: options.subAgentRoute,
     planMode: options.planMode === true,
     computerUseVisualTheme: options.computerUseVisualTheme,
@@ -320,6 +321,7 @@ export async function sendAgentMessage(
       contextLimit: request.contextLimit,
       maxAgenticTurns: request.maxAgenticTurns,
       agentMode: request.agentMode,
+      thinkingLevel: request.thinkingLevel,
       subAgentRoute: request.subAgentRoute,
       planMode: request.planMode,
       computerUseVisualTheme: request.computerUseVisualTheme,
@@ -408,6 +410,7 @@ export async function recordAgentRunQueued(
     clientTurnId: string;
     targetClientTurnId?: string;
     agentMode?: AgentMode;
+    thinkingLevel?: string;
     subAgentRoute?: SubAgentRoute;
     planMode?: boolean;
     message?: string;
@@ -443,6 +446,7 @@ export async function recordAgentRunQueued(
 
 export type AgentRuntimeFollowup = {
   agentMode?: AgentMode;
+  thinkingLevel?: string;
   subAgentRoute?: SubAgentRoute;
   queueId: string;
   sequence: number;

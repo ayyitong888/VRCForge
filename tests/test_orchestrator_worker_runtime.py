@@ -76,10 +76,14 @@ def test_orchestrator_reads_delegates_and_worker_settles_after_checkpoint(tmp_pa
     child, child_model, writes, _ = _setup_write(project, [*_write_replies(project), finish])
     parent, _, reads = setup_gateway(tmp_path / "parent", [
         call("read", "read_text_file", {"path": str(project / "Packages" / "manifest.json")}),
-        call("delegate", "delegate_subagent", {"role": "llm_worker", "task": "Write the fixture file."}),
+        call("delegate", "delegate_subagent", {"role": "llm_worker", "task": "Write the fixture file.",
+             "model": "wrong-model", "params": {"provider": "wrong-provider", "thinkingLevel": "low"}}),
         finish,
     ])
     from dataclasses import replace
+    from unittest.mock import Mock
+    binding = parent.turns.runtime_planner.turn_scope.binding
+    monkeypatch.setattr(binding, "bind", Mock(wraps=binding.bind))
     original_plan = child_model.plan_native
     child_model.plan_native = lambda request: replace(original_plan(request), model="provider-reported-revision")
     events = []
@@ -111,7 +115,7 @@ def test_orchestrator_reads_delegates_and_worker_settles_after_checkpoint(tmp_pa
         result = parent.turns.run_turn({
             "message": "Inspect the fixture and delegate its requested update.", "sessionId": "parent-session",
             "clientTurnId": "parent-client", "projectRoot": str(project), "agentMode": "orchestrator",
-            "subAgentRoute": route,
+            "provider": "fixture", "model": "planner", "thinkingLevel": "medium", "subAgentRoute": route,
         })
         assert reads and result["agentMode"] == "orchestrator", result.get("plan")
         [task] = service.list_tasks()["tasks"]
@@ -128,6 +132,8 @@ def test_orchestrator_reads_delegates_and_worker_settles_after_checkpoint(tmp_pa
         assert ready.wait(5) and len(events) == 1 and len(writes) == 1
         [continued] = continuations
         assert continued["agentMode"] == "orchestrator" and continued["plan"]["nextStep"] == "done"
+        restored = binding.bind.call_args.args[0]
+        assert (restored["provider"], restored["model"], restored["thinkingLevel"]) == ("fixture", "planner", "medium")
         [receipt] = events
         assert receipt["status"] == "completed"
         assert receipt["taskSeed"]["clientTurnId"] == "parent-client"

@@ -66,6 +66,8 @@ def agent_runtime_request_payload(
         "_requestedContextLimit": runtime_request.context_limit,
         "maxAgenticTurns": runtime_request.max_agentic_turns,
         "agentMode": runtime_request.agent_mode,
+        **({"thinkingLevel": runtime_request.thinking_level}
+           if runtime_request.agent_mode == "orchestrator" and runtime_request.thinking_level is not None else {}),
         "planMode": runtime_request.plan_mode,
         **({"subAgentRoute": runtime_request.sub_agent_route.model_dump(by_alias=True, exclude_none=True)}
            if runtime_request.sub_agent_route else {}),
@@ -215,6 +217,12 @@ class AppTurns:
                 )
             runtime_params["agentMode"] = mode
             runtime_params["planMode"] = mode == "plan"
+            if mode == "orchestrator":
+                for key in ("provider", "providerLabel", "model", "thinkingLevel"):
+                    if queued.get(key) is not None:
+                        runtime_params[key] = queued[key]
+            else:
+                runtime_params.pop("thinkingLevel", None)
             if queued.get("agentMode") or mode != "orchestrator":
                 runtime_params.pop("subAgentRoute", None)
             if mode != "plan" and queued.get("subAgentRoute"):

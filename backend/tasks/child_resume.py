@@ -51,6 +51,8 @@ class ChildResume:
         level = source.thinking_level
         if task_seed:
             route = task_seed.get("subAgentRoute") or {}
+            if task_seed.get("agentMode") == "orchestrator" and route:
+                thinking_level = None
             configured = source.params.get("_configuredThinkingLevel")
             if (route.get("provider") in (None, "", source.provider)
                     and route.get("model") in (None, "", source.model)):

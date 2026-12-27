@@ -85,6 +85,7 @@ class RuntimeSteering:
                 message=message,
                 plan_mode=params.get("planMode") is True,
                 agent_mode=params.get("agentMode"),
+                planner_route=params if params.get("agentMode") == "orchestrator" else None,
                 sub_agent_route=params.get("subAgentRoute") if isinstance(params.get("subAgentRoute"), Mapping) else None,
                 followup_lane_id=followup_lane_id,
                 attachments=runtime_attachments.normalize_runtime_attachments(params.get("attachments")),
@@ -132,7 +133,7 @@ class RuntimeSteering:
         envelope = {key: params.get(key) for key in (
             "runtimeSessionId", "provider", "model", "projectPath", "projectRoot", "projectType", "providerLabel",
         )}
-        envelope.update({key: deepcopy(params[key]) for key in ("agentMode", "subAgentRoute") if key in params})
+        envelope.update({key: deepcopy(params[key]) for key in ("agentMode", "subAgentRoute", "thinkingLevel") if key in params})
         envelope["planMode"] = params.get("planMode") is True
         if (params.get("deliveryMode") == "trigger_turn"
                 and str(params.get("clientTurnId") or "").startswith(AGENT_RELAY_INPUT_PREFIX)

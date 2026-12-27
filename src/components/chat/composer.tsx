@@ -222,6 +222,7 @@ export function Composer({
   const questionInputRow = attachments.length ? "row-start-2" : "row-start-1";
   const effectiveAgentMode = resolveAgentMode(agentMode, planMode);
   const effectivePlanMode = effectiveAgentMode === "plan";
+  const showRoutes = effectiveAgentMode === "orchestrator" && !questionPromptVisible && !editing;
   const applyAgentMode = (nextMode: AgentMode) => {
     if (onAgentModeChange) {
       onAgentModeChange(nextMode);
@@ -630,19 +631,6 @@ export function Composer({
                 ) : null}
               </div>
             ) : null}
-            {effectiveAgentMode === "orchestrator" && !questionPromptVisible && !editing && onSubAgentRouteChange ? (
-              <SubAgentRoutePicker
-                route={subAgentRoute}
-                onChange={onSubAgentRouteChange}
-                endpoint={subAgentRouteEndpoint || providerReasoningEndpoint}
-                mainProvider={mainProvider}
-                mainModel={model || ""}
-                credentialFingerprint={providerReasoningCredentialFingerprint}
-                savedProviderBaseUrls={savedProviderBaseUrls}
-                  savedCustomApiType={savedCustomApiType}
-                compact={!wideToolbar}
-              />
-            ) : null}
             <div className={questionPromptVisible ? `static col-start-5 ${questionInputRow}` : "relative"}>
               <button
                 type="button"
@@ -740,15 +728,18 @@ export function Composer({
               </Button>
             )}
           </div>
-          {modelName ? (
+          {modelName || showRoutes ? (
             <div className={cn(
               "flex min-w-0 items-center gap-x-3 gap-y-1 px-1",
-              questionPromptVisible
+              showRoutes ? "col-span-full row-start-2 flex-wrap" : questionPromptVisible
                 ? `col-start-4 ${questionInputRow} max-w-[min(28vw,16rem)] flex-nowrap whitespace-nowrap`
                 : wideToolbar
                   ? "col-start-2 row-start-1 flex-nowrap justify-end whitespace-nowrap"
                   : "col-span-2 col-start-1 row-start-2 flex-wrap",
             )}>
+              {showRoutes ? (
+                <span className="text-xs font-medium text-foreground">{t("subagent.planner")}</span>
+              ) : null}
               {onOpenModelSettings ? (
                 <button type="button" onClick={onOpenModelSettings} data-app-tooltip={modelName} aria-label={t("provider.changeModel", { model: modelName })}
                   className="min-w-0 truncate rounded-md px-1 text-sm text-muted-foreground hover:bg-muted/60 focus-visible:ring-1 focus-visible:ring-ring">
@@ -772,6 +763,19 @@ export function Composer({
                   thinkingLevel={providerReasoningLevel || ""}
                   disabled={editing}
                   onActivated={onProviderReasoningActivated}
+                />
+              ) : null}
+              {showRoutes && onSubAgentRouteChange ? (
+                <SubAgentRoutePicker
+                  route={subAgentRoute}
+                  onChange={onSubAgentRouteChange}
+                  endpoint={subAgentRouteEndpoint || providerReasoningEndpoint}
+                  mainProvider={mainProvider}
+                  mainModel={model || ""}
+                  credentialFingerprint={providerReasoningCredentialFingerprint}
+                  savedProviderBaseUrls={savedProviderBaseUrls}
+                  savedCustomApiType={savedCustomApiType}
+                  compact={!wideToolbar}
                 />
               ) : null}
             </div>

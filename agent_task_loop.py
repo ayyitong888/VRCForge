@@ -1350,14 +1350,17 @@ def prepare_approval_task_continuation(
         "session_id": _bounded_text(context.get("sessionId"), 180),
         "clientTurnId": continuation_client_turn_id(original_client_turn_id, continuation_marker, approval_id),
         "projectRoot": _bounded_text(context.get("projectRoot"), 600),
-        # Old context fields describe the request that produced the receipt.
-        # Only an explicit override carries proof of the default it overrode.
-        **({"_resumeModelSelection": {"base": base, "provider": _bounded_text(context.get("provider"), 80),
-                                      "model": _bounded_text(context.get("model"), 160)}}
-           if (base := _bounded_snapshot_digest(context.get("_modelOverrideBase"))) else {}),
         **{key: copy.deepcopy(context[key]) for key in ("agentMode", "subAgentRoute", "thinkingLevel", "_executionWorker", "_pinnedSubAgentRoute") if key in context},
         "history": _approval_history(context.get("history")),
     }
+    if context.get("agentMode") == "orchestrator":
+        # The planner that delegated the task also reviews its result.
+        params.update(provider=context.get("provider"), model=context.get("model"))
+    elif base := _bounded_snapshot_digest(context.get("_modelOverrideBase")):
+        params["_resumeModelSelection"] = {
+            "base": base, "provider": _bounded_text(context.get("provider"), 80),
+            "model": _bounded_text(context.get("model"), 160),
+        }
     parent_chat_id = _bounded_text(context.get("parentChatId"), 180)
     if parent_chat_id:
         params["chatId"] = parent_chat_id

@@ -19,7 +19,7 @@ globalThis.fetch = async (_url, init) => { requests.push(JSON.parse(init.body));
 await api.sendAgentMessage("http://fixture.invalid", "read", "s1");
 await api.sendAgentMessage("http://fixture.invalid", "plan", "s2", [], undefined, { planMode: true });
 assert.deepEqual(requests.map((request) => request.planMode), [false, true]);
-const queuedRoute = {clientTurnId: "queued-orchestrator", agentMode: "orchestrator", subAgentRoute: {model: "worker"}};
+const queuedRoute = {clientTurnId: "queued-orchestrator", agentMode: "orchestrator", thinkingLevel: "low", subAgentRoute: {model: "worker"}};
 await api.recordAgentRunQueued("http://fixture.invalid", queuedRoute);
 assert.deepEqual(requests.at(-1), queuedRoute);
 window.__TAURI_INTERNALS__ = { invoke: async (command, args) => { requests.push({ command, ...args.request }); return { ok: true }; } };
@@ -36,11 +36,12 @@ const { submitComposerTurn } = await import("data:text/javascript;base64," + Buf
 const selectedRoute = {provider: "fixture", model: "worker", thinkingLevel: "high"};
 for (const agentMode of ["execute", "orchestrator", "plan"]) {
   let sent;
-  await submitComposerTurn({ ownerChatId: "chat", owner: {agentMode, subAgentRoute: selectedRoute}, message: "inspect", deliveryMode: "queue" }, {
+  await submitComposerTurn({ ownerChatId: "chat", owner: {agentMode, subAgentRoute: selectedRoute}, thinkingLevel: "low", message: "inspect", deliveryMode: "queue" }, {
     submitTurn: async turn => { sent = turn; return "started"; },
     getChatById: () => undefined, finishSubmission: () => {}, reportFailure: error => { throw error; },
   });
-  assert.deepEqual(sent.subAgentRoute, agentMode === "plan" ? undefined : selectedRoute);
+  assert.deepEqual(sent.subAgentRoute, agentMode === "orchestrator" ? selectedRoute : undefined);
+  assert.equal(sent.thinkingLevel, agentMode === "orchestrator" ? "low" : undefined);
 }
 
 // Execute the real retry function against an unrelated active composer mode.
@@ -52,8 +53,9 @@ const retryJs = ts.transpileModule(retrySource, { compilerOptions: { target: ts.
 for (const [originalMode, agentMode, sourceRoute] of [
   [true], [false], [undefined], [false, "execute", {model: "original-worker"}], [false, "orchestrator", {model: "original-worker"}], [false, "orchestrator"],
 ]) {
+  const plannerRoute = {provider: "fixture", model: "original-planner", thinkingLevel: "low"};
   const chat = { id: "a", agentMode: "execute", planMode: !originalMode, subAgentRoute: { model: "new-worker" },
-    items: [{ id: "u", type: "user", text: "original", planMode: originalMode, agentMode, subAgentRoute: sourceRoute }] };
+    items: [{ id: "u", type: "user", text: "original", planMode: originalMode, agentMode, plannerRoute, subAgentRoute: sourceRoute }] };
   let sent;
   const handlers = new Function("isChatRunActive", "compacting", "readContextChat", "activeChatId", "latestConversationItemId", "isRetryableConversationItem", "resolveContextLimit", "providerSnapshot", "currentModelInfo", "apiConfig", "cloneChatAttachments", "runTurnNow", "fixtureChat", `
     const retryStateRef = { current: { busy: false, chatId: "a", runs: [], tasks: [] } };
@@ -77,6 +79,8 @@ for (const [originalMode, agentMode, sourceRoute] of [
     await replay();
     assert.equal(sent.planMode, originalMode === true);
     assert.equal(sent.agentMode, agentMode || (originalMode ? "plan" : "execute"));
+    assert.equal(sent.model, agentMode === "orchestrator" ? plannerRoute.model : undefined);
+    assert.equal(sent.thinkingLevel, agentMode === "orchestrator" ? plannerRoute.thinkingLevel : undefined);
     assert.deepEqual(sent.subAgentRoute, sourceRoute, "retry and edit retain the source route, including follow-main");
   }
 }

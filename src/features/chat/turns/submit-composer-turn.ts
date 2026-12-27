@@ -3,7 +3,7 @@ import { isUnstartedChat } from "../../../lib/chat-thread";
 import type { ChatThread } from "../../../lib/chat-types";
 import type { QueuedTurn, SubmitTurnOptions, SubmitTurnResult } from "./turn-types";
 
-type ComposerTurn = Pick<QueuedTurn, "attachments" | "provider" | "providerLabel" | "model" |
+type ComposerTurn = Pick<QueuedTurn, "attachments" | "provider" | "providerLabel" | "model" | "thinkingLevel" |
   "unityCaptureRequested" | "computerUseVisualTheme" | "computerUseVisualAccent" |
   "onCompletedReply"> & {
     ownerChatId: string;
@@ -13,7 +13,7 @@ type ComposerTurn = Pick<QueuedTurn, "attachments" | "provider" | "providerLabel
   };
 
 export async function submitComposerTurn(
-  { ownerChatId, owner, deliveryMode, message, ...input }: ComposerTurn,
+  { ownerChatId, owner, deliveryMode, message, thinkingLevel, ...input }: ComposerTurn,
   { submitTurn, getChatById, finishSubmission, reportFailure }: {
     submitTurn: (turn: QueuedTurn, options: SubmitTurnOptions) => Promise<SubmitTurnResult>;
     getChatById: (id: string) => ChatThread | undefined;
@@ -30,7 +30,7 @@ export async function submitComposerTurn(
       id: nextClientTurnId,
       chatId: ownerChatId,
       agentMode,
-      subAgentRoute: agentMode === "plan" ? undefined : owner?.subAgentRoute,
+      ...(agentMode === "orchestrator" && { thinkingLevel, subAgentRoute: owner?.subAgentRoute }),
       planMode: agentMode === "plan",
       text: message,
     }, { deliveryMode });

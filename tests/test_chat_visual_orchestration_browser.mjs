@@ -178,7 +178,7 @@ import { SubAgentWorkspaceSurface } from "./src/components/subagents/sub-agent-w
 import { chatInputPredictionOwner, useChatInputPrediction } from "./src/hooks/use-chat-input-prediction";
 import { useComposerDraft } from "./src/hooks/use-composer-draft";
 import { sendAgentMessage } from "./src/lib/api/agent-runtime";
-import { normalizeSubAgentRoute } from "./src/lib/agent-mode";
+import { submitComposerTurn } from "./src/features/chat/turns/submit-composer-turn";
 import { subAgentLifecycleItems } from "./src/lib/chat-timeline-presentation";
 
 globalThis.__perfCounts = {
@@ -320,20 +320,20 @@ function OrchestratorHarness({ task }) {
 
   async function handleSubmit(event) {
     event?.preventDefault();
-    const normalizedRoute = agentMode === "orchestrator" ? normalizeSubAgentRoute(subAgentRoute) : undefined;
-    const payload = {
-      text: input,
-      agentMode,
-      subAgentRoute: normalizedRoute,
-      planMode: agentMode === "plan",
-    };
-    setSentPayloads((current) => [...current, payload]);
-    await sendAgentMessage(window.location.origin, input, "orch-session", [], undefined, {
-      agentMode,
-      subAgentRoute: normalizedRoute,
-      planMode: agentMode === "plan",
+    await submitComposerTurn({
+      ownerChatId: "chat", owner: {agentMode, subAgentRoute}, message: input,
+      provider: "anthropic", model: "claude-sonnet-4", thinkingLevel: "high",
+    }, {
+      submitTurn: async (turn) => {
+        const {text, agentMode, subAgentRoute, planMode} = turn;
+        await sendAgentMessage(window.location.origin, text, "orch-session", [], undefined, turn);
+        const payload = {text, agentMode, subAgentRoute, planMode};
+        setSentPayloads((current) => [...current, payload]);
+        setLastApiPayload(payload);
+        return "started";
+      },
+      getChatById: () => undefined, finishSubmission: noop, reportFailure: error => { throw error; },
     });
-    setLastApiPayload(payload);
   }
 
   return (
@@ -352,6 +352,7 @@ function OrchestratorHarness({ task }) {
           subAgentRouteEndpoint={window.location.origin}
           mainProvider="anthropic"
           model="claude-sonnet-4"
+          providerReasoningLevel="high" apiReasoning={{ efforts: ["low", "high"], disabled: false, save: noop }}
           planMode={agentMode === "plan"}
           onPlanModeChange={(enabled) => setAgentMode(enabled ? "plan" : "execute")}
           commands={[]}
@@ -887,6 +888,8 @@ try {
   assert.equal(await page.locator("[data-composer-agent-mode-trigger]").getAttribute("data-agent-mode"), "orchestrator");
   const routeTrigger = page.locator("[data-subagent-route-trigger]");
   await routeTrigger.waitFor();
+  assert.match(await page.locator("[data-test-orchestrator-composer]").innerText(), /规划与验收|Plan & review/);
+  assert.match(await routeTrigger.innerText(), /执行|Execute/);
   assert.equal(await routeTrigger.getAttribute("data-subagent-route-configured"), "false");
   assert.match(await routeTrigger.innerText(), /跟随主模型|Follow main model/);
 
@@ -917,6 +920,8 @@ try {
   });
   assert.equal(serverRequests.agentMessages.length, 1);
   assert.equal(serverRequests.agentMessages[0].agentMode, "orchestrator");
+  assert.equal(serverRequests.agentMessages[0].thinkingLevel, "high");
+  assert.equal(serverRequests.agentMessages[0].model, "claude-sonnet-4");
   assert.deepEqual(serverRequests.agentMessages[0].subAgentRoute, {
     provider: "openai",
     model: "gpt-4.1-mini",

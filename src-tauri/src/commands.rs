@@ -235,6 +235,7 @@ pub(crate) struct DesktopAgentMessageRequest {
     #[serde(default)]
     plan_mode: bool,
     agent_mode: Option<String>,
+    thinking_level: Option<String>,
     sub_agent_route: Option<serde_json::Value>,
     client_turn_id: Option<String>,
     goal_delivery_id: Option<String>,
@@ -291,6 +292,7 @@ pub(crate) struct DesktopAgentRunDetailRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopAgentRunQueuedRequest {
     agent_mode: Option<String>,
+    thinking_level: Option<String>,
     sub_agent_route: Option<serde_json::Value>,
     #[serde(default)]
     plan_mode: bool,
@@ -1132,6 +1134,7 @@ pub async fn send_agent_message(
             "maxAgenticTurns": request.max_agentic_turns,
             "planMode": request.plan_mode,
             "agentMode": request.agent_mode,
+            "thinkingLevel": request.thinking_level,
             "subAgentRoute": request.sub_agent_route,
             "computerUseVisualTheme": request.computer_use_visual_theme,
             "computerUseVisualAccent": request.computer_use_visual_accent,
@@ -1268,14 +1271,16 @@ mod agent_message_transport_tests {
             request_with(serde_json::json!({"message": "plan the change", "planMode": true}));
         assert!(request.plan_mode);
         let routed = request_with(serde_json::json!({
-            "message": "inspect", "agentMode": "orchestrator", "subAgentRoute": {"thinkingLevel": "high"}
+            "message": "inspect", "agentMode": "orchestrator", "thinkingLevel": "low", "subAgentRoute": {"thinkingLevel": "high"}
         }));
         assert_eq!(routed.agent_mode.as_deref(), Some("orchestrator"));
+        assert_eq!(routed.thinking_level.as_deref(), Some("low"));
         assert_eq!(routed.sub_agent_route.unwrap(), serde_json::json!({"thinkingLevel": "high"}));
         let queued: super::DesktopAgentRunQueuedRequest = serde_json::from_value(serde_json::json!({
-            "clientTurnId": "later", "agentMode": "orchestrator", "subAgentRoute": {"model": "worker"}
+            "clientTurnId": "later", "agentMode": "orchestrator", "thinkingLevel": "low", "subAgentRoute": {"model": "worker"}
         })).unwrap();
         assert_eq!(queued.agent_mode.as_deref(), Some("orchestrator"));
+        assert_eq!(queued.thinking_level.as_deref(), Some("low"));
         assert_eq!(queued.sub_agent_route.unwrap()["model"], "worker");
         assert!(serde_json::from_value::<DesktopAgentMessageRequest>(
             serde_json::json!({"message": "inspect", "planMode": "true"})
@@ -1318,6 +1323,7 @@ pub async fn record_agent_run_queued(
                 "clientTurnId": request.client_turn_id,
                 "targetClientTurnId": request.target_client_turn_id,
                 "agentMode": request.agent_mode,
+                "thinkingLevel": request.thinking_level,
                 "subAgentRoute": request.sub_agent_route,
                 "planMode": request.plan_mode,
                 "message": request.message,

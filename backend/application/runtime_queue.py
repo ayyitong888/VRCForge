@@ -18,6 +18,8 @@ async def submit_queue(
 ) -> Mapping[str, Any] | None:
     steer_result: Mapping[str, Any] | None = None
     routing = queue_request.model_dump(by_alias=True, include={"agent_mode", "sub_agent_route", "plan_mode"}, exclude_none=True)
+    if queue_request.agent_mode == "orchestrator" and queue_request.thinking_level is not None:
+        routing["thinkingLevel"] = queue_request.thinking_level
     if queue_request.target_client_turn_id:
         steer_result = await asyncio.to_thread(
             queue().submit_runtime_steer,

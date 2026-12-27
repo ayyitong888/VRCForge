@@ -44,6 +44,7 @@ export function restoreRuntimeFollowup(entry: AgentRuntimeFollowup, chat: ChatTh
     provider: entry.provider || "",
     providerLabel: entry.providerLabel || entry.provider || "",
     model: entry.model || "",
+    thinkingLevel: entry.thinkingLevel,
     chatId: chat.id,
     sessionId: runtimeSessionId,
     projectPath: entry.projectPath || entry.projectRoot || chat.projectPath,

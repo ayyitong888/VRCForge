@@ -197,9 +197,7 @@ export function useMessageEdit({
         planMode: editAgentMode === "plan",
         unityCaptureRequested: item.unityCaptureRequested,
         attachments: nextAttachments,
-        providerLabel: providerSnapshot.providerLabel,
-        provider: providerSnapshot.provider,
-        model: providerSnapshot.model,
+        ...(editAgentMode === "orchestrator" && item.plannerRoute ? item.plannerRoute : providerSnapshot),
       };
       setEditingMessage(null);
       await runTurnNow(chat.id, turn, draft.withdrawnRelay ? undefined : replayBranch(chat, index));
@@ -274,9 +272,7 @@ export function useMessageEdit({
       planMode: retryAgentMode === "plan",
       unityCaptureRequested: userItem.unityCaptureRequested,
       attachments: cloneChatAttachments(userItem.attachments || []),
-      providerLabel: providerSnapshot.providerLabel,
-      provider: providerSnapshot.provider,
-      model: providerSnapshot.model,
+      ...(retryAgentMode === "orchestrator" && userItem.plannerRoute ? userItem.plannerRoute : providerSnapshot),
     };
     void runTurnNow(chat.id, turn, replayBranch(chat, userIndex));
   }

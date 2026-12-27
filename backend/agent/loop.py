@@ -215,9 +215,9 @@ def run_turn_body(
         raw_route = continuation_context.get("subAgentRoute")
     sub_agent_route = raw_route if isinstance(raw_route, Mapping) else None
     self._admit_runtime_turn(
-        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-        is_continuation=resuming_task, plan_mode=plan_mode, subagent_parent_turn=subagent_parent_turn,
-        agent_mode="execute" if is_child else mode, sub_agent_route=sub_agent_route, lineage=identity,
+        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, lineage=identity,
+        is_continuation=resuming_task, subagent_parent_turn=subagent_parent_turn, agent_mode="execute" if is_child else mode,
+        sub_agent_route=sub_agent_route, planner_route=params if orchestrator else None,
     )
     approval_continuation = continuation_source in {"approval_finished", "approval_revision_requested"}
     params["_runtimeAdmitted"] = True
