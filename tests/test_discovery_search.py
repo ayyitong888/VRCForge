@@ -102,6 +102,18 @@ def test_search_no_match_returns_root_browse_fallback():
     assert result["fallbackCall"] == {"tools": []}
 
 
+def test_chinese_phrases_need_shared_context_in_a_positive_read_description():
+    tools = (
+        _tool("inspect_lights", "inspect_lights", description="列出舞台灯光的亮度。"),
+        _tool("inspect_sound", "inspect_sound", description="读取音量。 when-NOT-to-use: 舞台灯光。"),
+        _tool("apply_lights", "apply_lights", description="调整舞台灯光的亮度。", write=True),
+    )
+    result = search_tool_leaves("有哪些舞台灯光", tools, {})
+    assert [m["toolNames"] for m in result["matches"]] == [["inspect_lights"]]
+    for query in ("舞台", "舞台剧本", "灯光师"):
+        assert search_tool_leaves(query, tools, {})["status"] == "empty"
+
+
 def test_incomplete_keywords_rank_more_topic_hits_first_across_and_within_leaves():
     original_block = "appearance/materials_shaders"
     tools = (

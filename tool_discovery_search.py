@@ -68,6 +68,11 @@ def _terms(value):
     return set(re.findall(r"[a-z]+|[0-9]+|[\u4e00-\u9fff]+", text.casefold()))
 
 
+def _han_bigrams(terms):
+    return {pair for word in terms if "\u4e00" <= word[0] <= "\u9fff"
+            for pair in zip(word, word[1:])}
+
+
 def _schema_terms(schema):
     # Score executable capability fields and operation enums, never generic
     # schema vocabulary or prose such as "change" in an unrelated description.
@@ -106,16 +111,26 @@ def _search_relevance(records, tokens, query):
     if not topic_terms:
         topic_terms = tokens
 
+    query_pairs = _han_bigrams(topic_terms)
     query_text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", query)
     query_sequence = re.findall(r"[a-z]+|[0-9]+|[\u4e00-\u9fff]+", query_text.casefold())
 
     documents = {}
+    phrase_hits = {}
     frequencies = defaultdict(int)
     for tool in records:
         name = _terms(tool.name + " " + tool.runtime_name + " " + getattr(tool, "original_name", ""))
         # Exclusions explain limits to the caller; they are not capabilities.
         positive_description = re.split(r"when not to use:|negative example:", tool.description, maxsplit=1, flags=re.I)[0]
         description = _terms(positive_description)
+        # Only read descriptions supply partial phrase matches. Exclude
+        # hyphenated negative sections without changing keyword ranking.
+        if not tool.write and len(query_pairs) >= 2:
+            prose = re.split(r"when-not-to-use:|negative examples:", positive_description, maxsplit=1, flags=re.I)[0]
+            words = description if prose == positive_description else _terms(prose)
+            shared = query_pairs & _han_bigrams(words)
+            if len(shared) >= 2:  # One common pair alone is too broad.
+                phrase_hits[tool.name] = len(shared)
         schema = _schema_terms(tool.input_schema)
         block = _terms(tool.block)
         documents[tool.name] = (name, description, schema, block)
@@ -151,8 +166,8 @@ def _search_relevance(records, tokens, query):
                 )
                 writer_matches[tool.name] = (round(score, 6), schema_hits)
         subject_words = name | description | schema
-        topic_score = 0.0
-        coverage = 0
+        coverage = phrase_hits.get(tool.name, 0)
+        topic_score = float(coverage)
         for term, weight in weights.items():
             # Names, descriptions, and executable schemas carry equal topic
             # evidence. A block path is useful context, but by itself should
