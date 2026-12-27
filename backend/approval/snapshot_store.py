@@ -155,7 +155,7 @@ class _VerifiedSource:
 
 
 def snapshot_entry_stat(path: Path, *, root: Path, links: dict, skipped_links: list[str] | None,
-                        baseline, optional=False):
+                        baseline, optional=False, allowed_links=None):
     """Only follow links present at capture, before they can claim a directory's cycle ID."""
     try:
         entry = path.stat(follow_symlinks=False)
@@ -167,7 +167,9 @@ def snapshot_entry_stat(path: Path, *, root: Path, links: dict, skipped_links: l
     if not junction and not stat.S_ISLNK(entry.st_mode):
         return entry
     name = path.relative_to(root).as_posix()
-    if skipped_links is None and name not in links:
+    # A safety capture writes its own link map but can only follow the source snapshot's links.
+    expected = (links or {}) if skipped_links is None else allowed_links
+    if expected is not None and name not in expected:
         # Baseline members are also probed directly by settlement and publication.
         # Never let those paths pass through a newly introduced parent link.
         prefix = Path(name)
@@ -177,15 +179,15 @@ def snapshot_entry_stat(path: Path, *, root: Path, links: dict, skipped_links: l
     try:
         target = path.stat()
     except FileNotFoundError:
-        if skipped_links is None:
+        if expected is not None:
             raise
         skipped_links.append(name)
         return None
     identity = [target.st_dev, target.st_ino]
+    if expected is not None and expected[name] != identity:
+        raise ValueError(f"Checkpoint link target changed: {name}")
     if skipped_links is not None:
         links[name] = identity
-    elif links[name] != identity:
-        raise ValueError(f"Checkpoint link target changed: {name}")
     return target
 
 

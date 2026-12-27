@@ -158,27 +158,45 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def capture_project_disk_snapshot(project_root: Path) -> dict[str, Any]:
+def capture_project_disk_snapshot(project_root: Path, *, links: dict | None = None, excluded=()) -> dict[str, Any]:
     """Hash the complete user project surface used by checkpoint restore.
 
     Missing directories and files are represented explicitly.  This is a
     read-only probe; Library and diagnostic evidence are intentionally outside
     the snapshot because they are generated runtime material.
     """
+    from backend.approval.snapshot_store import snapshot_entry_stat
+
     root = Path(os.path.abspath(project_root))
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
+    omitted = {root / name for name in excluded}
+
+    def entry_stat(path: Path):
+        if links is None:
+            return path.stat()
+        result = None if path in omitted else snapshot_entry_stat(
+            path, root=root, links=links, skipped_links=None, baseline=(),
+        )
+        if result is None:
+            # Unobserved contents cannot support a zero-effect exemption.
+            raise ValueError("Outside the captured link scope")
+        return result
+
+    def scan_error(exc):
+        errors.append(f"snapshot: {type(exc).__name__}")
+
     try:
         if not root.is_dir():
             return {"valid": False, "error": "Unity project root is unavailable.", "roots": []}
         for name in _PROJECT_DISK_ROOTS:
             base = root / name
-            if not os.path.lexists(base):
-                rows.append({"path": name, "exists": False, "kind": "missing"})
-                continue
             try:
-                base_stat = base.stat()
-            except OSError as exc:
+                base_stat = entry_stat(base)
+            except (OSError, ValueError) as exc:
+                if isinstance(exc, FileNotFoundError) and not os.path.lexists(base):
+                    rows.append({"path": name, "exists": False, "kind": "missing"})
+                    continue
                 rows.append({"path": name, "exists": True, "kind": "invalid"})
                 errors.append(f"{name}: {type(exc).__name__}")
                 continue
@@ -188,7 +206,7 @@ def capture_project_disk_snapshot(project_root: Path) -> dict[str, Any]:
                 continue
             rows.append({"path": name, "exists": True, "kind": "directory"})
             visited_dirs: set[tuple[int, int]] = {(int(base_stat.st_dev), int(base_stat.st_ino))}
-            for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=True):
+            for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=True, onerror=scan_error):
                 dirnames.sort()
                 filenames.sort()
                 kept_dirs: list[str] = []
@@ -196,8 +214,8 @@ def capture_project_disk_snapshot(project_root: Path) -> dict[str, Any]:
                     dpath = Path(dirpath) / dname
                     drel = dpath.relative_to(root).as_posix()
                     try:
-                        dstat = dpath.stat()
-                    except OSError as exc:
+                        dstat = entry_stat(dpath)
+                    except (OSError, ValueError) as exc:
                         rows.append({"path": drel, "exists": True, "kind": "invalid"})
                         errors.append(f"{drel}: {type(exc).__name__}")
                         continue
@@ -215,8 +233,8 @@ def capture_project_disk_snapshot(project_root: Path) -> dict[str, Any]:
                     fpath = Path(dirpath) / fname
                     frel = fpath.relative_to(root).as_posix()
                     try:
-                        fstat = fpath.stat()
-                    except OSError as exc:
+                        fstat = entry_stat(fpath)
+                    except (OSError, ValueError) as exc:
                         rows.append({"path": frel, "exists": True, "kind": "invalid"})
                         errors.append(f"{frel}: {type(exc).__name__}")
                         continue

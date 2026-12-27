@@ -26,7 +26,7 @@ from atomic_file_replace import replace_with_retry
 from backend.approval import ledger_compaction, restore_safety, snapshot_lifecycle
 from backend.approval.audit import AuditService
 from backend.approval.scene_precision import map_scene_precision_restore_result
-from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, snapshot_entry_stat, snapshot_volume_cache
+from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, read_tree, snapshot_entry_stat, snapshot_volume_cache
 from backend.approval.operation_undo import (
     capture_operation, operation_plan, publish_new, remove_created_directories, select_restore_mode,
 )
@@ -2051,6 +2051,7 @@ class AgentCheckpointRecoveryService:
         result: dict[str, Any],
         before_disk: dict[str, Any] | None,
         tentative_attempt: bool,
+        restore_links: dict | None = None,
         request_id: str = "",
         phase: str = "restore",
         before_core: dict[str, Any] | None = None,
@@ -2067,7 +2068,9 @@ class AgentCheckpointRecoveryService:
         project_root = Path(str(checkpoint.get("projectRoot") or ""))
         result.setdefault("requestId", request_id)
         result.setdefault("phase", phase)
-        after_disk = capture_project_disk_snapshot(project_root)
+        after_disk = capture_project_disk_snapshot(
+            project_root, links=restore_links, excluded=checkpoint.get("skippedBrokenLinks", ()),
+        )
         if before_core is None:
             before_core = capture_core_observation(result, side="before")
         if after_core is None:
@@ -2293,10 +2296,22 @@ class AgentCheckpointRecoveryService:
         prepared_for_restore: dict[str, Any] = {}
         pre_restore_probe: dict[str, Any] = {}
         pre_restore_core: dict[str, Any] | None = None
-        before_disk = (
-            capture_project_disk_snapshot(Path(str(checkpoint.get("projectRoot") or "")))
-            if not scene_precision_restore
-            else {}
+        from backend.unity.footprint import is_asset_footprint
+
+        restore_links = None
+        if (checkpoint.get("strategy") == "archive" and not ensure_string_list(checkpoint.get("archiveFiles"))
+                and not is_asset_footprint(checkpoint)):
+            try:
+                with zipfile.ZipFile(self._resolve_checkpoint_archive_path(checkpoint, "archive")) as source:
+                    restore_links = ensure_dict((read_tree(source) or {}).get("links"))
+            except (OSError, ValueError, zipfile.BadZipFile) as exc:
+                return {"ok": False, "checkpoint": checkpoint, "error": f"Cannot read checkpoint link scope: {exc}"}
+        before_disk = {} if scene_precision_restore else capture_project_disk_snapshot(
+            Path(str(checkpoint.get("projectRoot") or "")), links=restore_links,
+            excluded=checkpoint.get("skippedBrokenLinks", ()),
+        )
+        record_failure = partial(
+            self._record_restore_failure_policy, checkpoint=checkpoint, before_disk=before_disk, restore_links=restore_links,
         )
         if (
             recovery_safety_required
@@ -2304,8 +2319,7 @@ class AgentCheckpointRecoveryService:
             and self._checkpoint_restore_prepare_handler is not None
             and self._checkpoint_restore_handler is None
         ):
-            return self._record_restore_failure_policy(
-                checkpoint=checkpoint,
+            return record_failure(
                 recovery=recovery,
                 result={
                 "ok": False,
@@ -2313,15 +2327,13 @@ class AgentCheckpointRecoveryService:
                 "status": "restore_prepare_failed",
                 "error": "Unity restore preparation is configured without a matching reload handler; current state was not backed up and restore was not attempted.",
                 },
-                before_disk=before_disk,
                 tentative_attempt=False,
                 request_id=request_id,
                 phase="prepare_restore",
             )
         if recovery_safety_required and not skip_disk_unity_hooks:
             if self._checkpoint_restore_prepare_handler is None:
-                return self._record_restore_failure_policy(
-                    checkpoint=checkpoint,
+                return record_failure(
                     recovery=recovery,
                     result={
                     "ok": False,
@@ -2329,7 +2341,6 @@ class AgentCheckpointRecoveryService:
                     "status": "restore_prepare_failed",
                     "error": "Unity restore preparation is unavailable; current state was not backed up and restore was not attempted.",
                     },
-                    before_disk=before_disk,
                     tentative_attempt=False,
                     request_id=request_id,
                     phase="prepare_restore",
@@ -2375,11 +2386,9 @@ class AgentCheckpointRecoveryService:
                     "requestId": request_id,
                     "phase": "prepare_restore",
                 }
-                failed = self._record_restore_failure_policy(
-                    checkpoint=checkpoint,
+                failed = record_failure(
                     recovery=recovery,
                     result=failed,
-                    before_disk=before_disk,
                     tentative_attempt=False,
                     request_id=request_id,
                     phase="prepare_restore",
@@ -2390,7 +2399,7 @@ class AgentCheckpointRecoveryService:
                 return failed
             prepared_for_restore = prepared
         if recovery_safety_required and recovery and not scene_precision_restore:
-            recovery_update = self._prepare_restore_attempt(checkpoint, recovery)
+            recovery_update = self._prepare_restore_attempt(checkpoint, recovery, restore_links=restore_links)
             if not recovery_update.get("ok"):
                 post_backup_probe = self._invoke_restore_prepare(
                     Path(str(checkpoint.get("projectRoot") or "")),
@@ -2401,11 +2410,9 @@ class AgentCheckpointRecoveryService:
                 ) if self._checkpoint_restore_prepare_handler is not None and not skip_disk_unity_hooks else {}
                 if post_backup_probe:
                     recovery = record_unity_recovery_evidence(self, checkpoint, post_backup_probe) or recovery
-                return self._record_restore_failure_policy(
-                    checkpoint=checkpoint,
+                return record_failure(
                     recovery=recovery,
                     result=recovery_update,
-                    before_disk=before_disk,
                     tentative_attempt=False,
                     request_id=request_id,
                     phase="safety_backup",
@@ -2426,8 +2433,7 @@ class AgentCheckpointRecoveryService:
             recovery_update = {}
         if (not skip_disk_unity_hooks and self._checkpoint_restore_prepare_handler is not None
                 and self._checkpoint_restore_handler is None):
-            return self._record_restore_failure_policy(
-                checkpoint=checkpoint,
+            return record_failure(
                 recovery=recovery,
                 result={
                     "ok": False,
@@ -2435,7 +2441,6 @@ class AgentCheckpointRecoveryService:
                     "status": "restore_prepare_failed",
                     "error": "Unity restore preparation is configured without a matching reload handler.",
                 },
-                before_disk=before_disk,
                 tentative_attempt=bool(recovery_safety_required and recovery),
                 request_id=request_id,
                 phase="prepare_restore",
@@ -2450,7 +2455,6 @@ class AgentCheckpointRecoveryService:
         safety = recovery_update.get("safetyBackup") if recovery_safety_required and recovery else None
         if isinstance(safety, dict):
             from backend.approval.checkpoints import capture_created_asset_post_state
-            from backend.unity.footprint import is_asset_footprint
             if is_asset_footprint(safety):
                 try:
                     self._append_checkpoint(capture_created_asset_post_state(
@@ -2467,11 +2471,9 @@ class AgentCheckpointRecoveryService:
                                     "restored", "mutationStarted", "consumed", "retryable")
                         if key in result
                     }
-                    result = self._record_restore_failure_policy(
-                        checkpoint=checkpoint,
+                    result = record_failure(
                         recovery=recovery,
                         result=result,
-                        before_disk=before_disk,
                         tentative_attempt=False,
                         request_id=request_id,
                         phase="rollback_scene",
@@ -2497,11 +2499,9 @@ class AgentCheckpointRecoveryService:
                 side="after",
                 project_root=Path(str(checkpoint.get("projectRoot") or "")),
             )
-            result = self._record_restore_failure_policy(
-                checkpoint=checkpoint,
+            result = record_failure(
                 recovery=recovery,
                 result=result,
-                before_disk=before_disk,
                 tentative_attempt=bool(recovery_safety_required and recovery),
                 request_id=request_id,
                 phase=failure_phase,
@@ -2531,7 +2531,7 @@ class AgentCheckpointRecoveryService:
         return result
 
     def _prepare_restore_attempt(
-        self, checkpoint: dict[str, Any], recovery: dict[str, Any]
+        self, checkpoint: dict[str, Any], recovery: dict[str, Any], *, restore_links: dict | None = None,
     ) -> dict[str, Any]:
         """Persist a current-state safety checkpoint before an incident restore."""
         try:
@@ -2558,8 +2558,10 @@ class AgentCheckpointRecoveryService:
                     backup = {"ok": False, "error": str(exc)}
             else:
                 exact_files = ensure_string_list(checkpoint.get("archiveFiles"))
+                if restore_links is not None and checkpoint.get("skippedBrokenLinks"):
+                    backup_record["skippedBrokenLinks"] = checkpoint["skippedBrokenLinks"]
                 backup = self._create_archive_checkpoint(
-                    project_root, backup_record, exact_files=exact_files or None,
+                    project_root, backup_record, exact_files=exact_files or None, restore_links=restore_links,
                 )
         if not backup.get("ok"):
             return {
@@ -3318,7 +3320,7 @@ class AgentCheckpointRecoveryService:
 
     def _create_archive_checkpoint(
         self, project_root: Path, record: dict[str, Any], *, exact_files: list[str] | None = None,
-        restore_files: dict[str, str | None] | None = None,
+        restore_files: dict[str, str | None] | None = None, restore_links: dict | None = None,
     ) -> dict[str, Any]:
         checkpoint_id = str(record["id"])
         project_key = self._checkpoint_project_key(project_root)
@@ -3404,7 +3406,8 @@ class AgentCheckpointRecoveryService:
                         if archive_files or footprint else
                         self._iter_archive_project_files(
                             project_base, UNITY_PROJECT_CHECKPOINT_SCOPE, directories, present_roots=pathspecs,
-                            skipped_links=skipped_links, links=archive.links,
+                            skipped_links=skipped_links, links=archive.links, allowed_links=restore_links,
+                            excluded=record.get("skippedBrokenLinks", ()) if restore_links is not None else (),
                         )
                     )
                     for source, relative in sources:
@@ -4054,7 +4057,7 @@ class AgentCheckpointRecoveryService:
     def _iter_archive_project_files(
         project_root: Path, pathspecs: Iterable[str], directories: list[str] | None = None,
         *, links: dict, baseline: Iterable[str] = (), present_roots: list[str] | None = None,
-        skipped_links: list[str] | None = None, excluded: Iterable[str] = (),
+        skipped_links: list[str] | None = None, excluded: Iterable[str] = (), allowed_links: dict | None = None,
     ) -> list[tuple[Path, str]]:
         from backend.approval.win_dir_scan import (
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, WIN_BATCH_SCAN, iter_dir_entries,
@@ -4066,12 +4069,13 @@ class AgentCheckpointRecoveryService:
         root = Path(os.path.abspath(project_root))
         omitted = {root / name for name in excluded}
 
-        scan_stat = partial(snapshot_entry_stat, root=root, links=links, skipped_links=skipped_links, baseline=baseline)
+        scan_stat = partial(snapshot_entry_stat, root=root, links=links, skipped_links=skipped_links,
+                            baseline=baseline, allowed_links=allowed_links)
         collected: list[tuple[Path, str]] = []
         visited_dirs: set[tuple[int, int]] = set()
         for name in pathspecs:
             base = root / name
-            base_stat = scan_stat(base, optional=True)
+            base_stat = None if base in omitted else scan_stat(base, optional=True)
             if base_stat is None or not stat.S_ISDIR(base_stat.st_mode):
                 continue
             if present_roots is not None:
@@ -4228,16 +4232,13 @@ class AgentCheckpointRecoveryService:
                         if target.is_file():
                             current[name] = target
                 else:
-                    for name in pathspecs:
-                        target = Path(os.path.abspath(project_root / name))
-                        if target.parent != project_root or target.name not in allowed:
-                            raise ValueError(f"Unsafe restore target: {target}")
-                        target.mkdir(parents=True, exist_ok=True)
                     for source, rel in self._iter_archive_project_files(
                         project_root, pathspecs, excluded=checkpoint.get("skippedBrokenLinks", ()),
                         links=archive.links, baseline=archived,
                     ):
                         current[rel] = source
+                    # Include empty roots in the same reversible publication as file parents.
+                    move_directories = [project_root / name for name in pathspecs if not (project_root / name).is_dir()]
 
                 restored, deleted = self._publish_project_archive_restore(
                     archive, archived, current, project_root, shell_directories=move_directories, expected_current=expected,

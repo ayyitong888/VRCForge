@@ -157,15 +157,18 @@ def test_zero_diff_history_does_not_remove_directories_or_visit_new_link(project
     record = capture(root, service, 0, restoreMode="history")
     target = root.parent / "target"
     (target / "empty").mkdir(parents=True)
+    (target / "marker.txt").write_bytes(b"external")
     link = assets / "New"
-    owner, attr = (win_dir_scan, "iter_dir_entries") if batch_scan else (os, "scandir")
-    scan = getattr(owner, attr)
 
-    def check_path(path):
-        assert Path(path) != link
-        return scan(path)
+    def guarded(scan):
+        def check_path(path):
+            assert Path(path) != link
+            return scan(path)
+        return check_path
 
-    monkeypatch.setattr(owner, attr, check_path)
+    monkeypatch.setattr(os, "scandir", guarded(os.scandir))
+    if batch_scan:
+        monkeypatch.setattr(win_dir_scan, "iter_dir_entries", guarded(win_dir_scan.iter_dir_entries))
     with ExitStack() as stack:
         if os.name == "nt":
             stack.enter_context(_ntfs_junction(link, target))
@@ -173,8 +176,39 @@ def test_zero_diff_history_does_not_remove_directories_or_visit_new_link(project
             link.symlink_to(target, target_is_directory=True)
         params = {"checkpointId": record["id"], "restoreMode": "history"}
         assert service.preview_restore_checkpoint(params)["changedFiles"] == []
-        assert service._restore_archive_checkpoint(record)["ok"]
+        assert service.restore_checkpoint(params)["ok"]
         assert link.is_dir() and (target / "empty").is_dir() and (assets / "empty").is_dir()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS directory junctions")
+def test_incident_safety_archive_only_captures_verified_links(project):
+    from tests.test_junction_and_link_support import _ntfs_junction
+
+    root, service = project
+    existing, new = root.parent / "existing", root.parent / "new"
+    existing.mkdir()
+    new.mkdir()
+    (existing / "asset.txt").write_bytes(b"original")
+    (new / "marker.txt").write_bytes(b"external")
+    with _ntfs_junction(root / "Assets/Existing", existing):
+        record = capture(root, service, 0, restoreMode="history")
+        service._append_apply_recovery_entry({
+            "id": "incident", "status": "needs_recovery", "checkpointId": record["id"],
+            "projectRoot": str(root), "checkpoint": record,
+        })
+        service.checkpoint_restore_prepare_handler = lambda root, **kw: {"ok": True}
+        service.checkpoint_restore_handler = lambda *_: {"ok": True}
+        (existing / "asset.txt").write_bytes(b"current")
+        with _ntfs_junction(root / "Assets/New", new):
+            result = service.restore_checkpoint({
+                "checkpointId": record["id"], "recoveryId": "incident", "restoreMode": "history",
+            })
+            assert result["ok"] and (existing / "asset.txt").read_bytes() == b"original"
+            backup = service._load_checkpoint(result["restoreSafetyCheckpointId"])
+            with SnapshotArchive(backup["archivePath"]) as archive:
+                assert set(archive.namelist()) == {"Assets/Existing/asset.txt"}
+                assert archive.read("Assets/Existing/asset.txt") == b"current"
+                assert set(archive.links) == {"Assets/Existing"}
 
 
 @pytest.mark.skipif(os.name != "nt", reason="NTFS directory junctions")
@@ -187,8 +221,11 @@ def test_new_junction_cannot_redirect_archived_members(project, monkeypatch, bat
     monkeypatch.setattr(win_dir_scan, "WIN_BATCH_SCAN", batch_scan)
     original = root / "Assets" / "Folder"
     original.mkdir()
+    packages = root / "Packages"
+    packages.mkdir()
     (original / "asset.txt").write_bytes(b"before")
     record = capture(root, service, 0, restoreMode="operation")
+    packages.rename(root.parent / "saved-packages")
     original.rename(root.parent / "moved")
     external = root.parent / "external"
     external.mkdir()
@@ -197,8 +234,14 @@ def test_new_junction_cannot_redirect_archived_members(project, monkeypatch, bat
         assert "afterStateError" in service.settle_archive_checkpoint(record)
         params = {"checkpointId": record["id"], "restoreMode": "history"}
         assert not service.preview_restore_checkpoint(params)["ok"]
-        assert not service._restore_archive_checkpoint({**record, "restoreMode": "history"})["ok"]
+        result = service.restore_checkpoint(params)
+        assert not result["ok"] and "unrecorded link" in result["error"]
+        assert not packages.exists()
+        proof = result["restoreFailurePolicy"]
+        assert not proof["beforeDigest"] and not proof["afterDigest"]
+        assert proof["classification"] == "unknown" and proof["counted"]
         assert (external / "asset.txt").read_bytes() == b"external"
+    assert service.restore_checkpoint(params)["ok"] and packages.is_dir()
 
 
 def test_unreadable_project_root_is_not_an_absent_optional_directory(project, monkeypatch):
