@@ -1,9 +1,19 @@
-import { useState } from "react";
+import { X } from "lucide-react";
+import { DataLine } from "../ui/data-line";
+import { ModalShell } from "../ui/modal-shell";
+import { OutputBlock } from "../ui/output-block";
+import { Button } from "../ui/button";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "../../lib/api/http";
 
 type Scope = { endpoint: string; chatId: string; projectPath: string; sessionId: string; clientTurnId: string };
+export type InspectorScope = Omit<Scope, "clientTurnId"> & { key: string; clientTurnIds: string[] };
 type RequestRecord = {
+  reasoningAvailability?: "raw" | "summary" | "opaque" | "none" | "not_recorded";
+  latencyMs?: number;
+  tokenUsage?: Record<string, number | null>;
+  output?: { kind: "text" | "text_and_tool_calls" | "tool_calls" | "empty" | "refusal"; functionCallCount: number };
   localDispatchId: string;
   requestOrdinal?: number;
   providerRequestId?: string;
@@ -19,7 +29,7 @@ type RequestRecord = {
   agentMode?: string;
   reasonCode?: string;
   finishReason?: string;
-  availability: "text" | "summary" | "opaque" | "not_returned" | "not_recorded";
+  availability?: "text" | "summary" | "opaque" | "not_returned" | "not_recorded";
   tools: { name: string; id: string; permission?: string }[];
   items?: { kind: "text" | "summary"; text: string }[];
 };
@@ -35,17 +45,24 @@ async function load({ endpoint, ...scope }: Scope, localDispatchId = "", exportS
   return result.requests;
 }
 
-function RecordView({ scope, record }: { scope: Scope; record: RequestRecord }) {
+function RequestBody({ scope, id }: { scope: Scope; id: string }) {
   const { t } = useTranslation();
   const [detail, setDetail] = useState<RequestRecord>();
   const [failed, setFailed] = useState(false);
-  const id = record.localDispatchId;
-  async function read(exportSelected: boolean) {
-    setFailed(false);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  useEffect(() => {
+    void load(scope, id).then(([row]) => row ? setDetail(row) : setFailed(true), () => setFailed(true));
+  }, [scope, id]);
+
+  async function download() {
     try {
-      const [row] = await load(scope, id, exportSelected);
+      const [row] = await load(scope, id, true);
+      if (!active.current) return;
       if (!row) throw new Error();
-      if (!exportSelected) return setDetail(row);
       const url = URL.createObjectURL(new Blob([JSON.stringify(row, null, 2)], { type: "application/json" }));
       const link = document.createElement("a");
       link.href = url;
@@ -56,40 +73,80 @@ function RecordView({ scope, record }: { scope: Scope; record: RequestRecord }) 
       setFailed(true);
     }
   }
-  return <details className="my-1 rounded border border-current/15 px-3 py-2"
-    onToggle={event => { if (event.currentTarget.open) void read(false); else setDetail(undefined); }}>
-    <summary className="cursor-pointer break-words">
-      #{record.requestOrdinal} · {record.provider} / {record.model} · {record.protocol} · {record.status} · {t(`requestDetails.${record.availability}`)}
-    </summary>
-    <div className="mt-2 space-y-1 break-all font-mono">
-      <div>{record.turnId} / {id}</div>
-      <div>{[record.agentMode, record.thinkingLevel, record.configuredModel,
-        record.configuredProtocol !== record.protocol && record.configuredProtocol].filter(Boolean).join(" · ")}</div>
-      <div>{[record.providerRequestId, record.permission, record.finishReason, record.reasonCode].filter(Boolean).join(" · ")}</div>
-      {record.tools.map((tool, index) => <div key={index}>{[tool.name, tool.id, tool.permission].filter(Boolean).join(" · ")}</div>)}
-    </div>
-    {detail?.items?.map((part, index) => <div key={index} className="mt-2">
-      <strong>{t(`requestDetails.${part.kind}`)}</strong>
-      <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words font-sans">{part.text}</pre>
-    </div>)}
+  return <div className="space-y-3 border-t border-border p-4 [overflow-wrap:anywhere]">
     {failed && <div role="alert">{t("requestDetails.unavailable")}</div>}
-    {detail && <button type="button" className="mt-2 underline" onClick={() => void read(true)}>{t("requestDetails.export")}</button>}
-  </details>;
+    {!detail && !failed && t("requestDetails.loading")}
+    {detail && <>
+      {Object.entries(detail).map(([key, value]) => {
+        if (key === "items" || value == null || value === "") return null;
+        return typeof value === "object"
+          ? <OutputBlock key={key} label={key} value={JSON.stringify(value, null, 2)} />
+          : <DataLine key={key} mono label={key} value={String(value)} />;
+      })}
+      {detail.items?.map((part, index) =>
+        <OutputBlock key={index} label={t(`requestDetails.${part.kind}`)} value={part.text} />)}
+      <Button type="button" onClick={download}>{t("requestDetails.export")}</Button>
+    </>}
+  </div>;
 }
 
-export function ProviderRequestDetails(scope: Scope) {
+function RequestRow({ scope, row, ordinal }: { scope: Scope; row: RequestRecord; ordinal: number }) {
   const { t } = useTranslation();
-  const [rows, setRows] = useState<RequestRecord[]>();
+  const [open, setOpen] = useState(false);
+  const calls = row.output?.functionCallCount ?? row.tools.length;
+  const kind = row.output?.kind;
+  const reasoning = row.reasoningAvailability ?? (row.availability === "not_returned" ? "none" :
+    row.availability === "text" ? "raw" : row.availability ?? "not_recorded");
+  const usage = row.tokenUsage;
+  const tokens = usage?.totalTokens ?? [usage?.inputTokens != null && `↓${usage.inputTokens}`,
+    usage?.outputTokens != null && `↑${usage.outputTokens}`].filter(Boolean).join(" ");
+  return <section className="overflow-hidden rounded-lg border border-border">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+      className="flex w-full flex-col gap-2 p-3 text-left hover:bg-muted focus-visible:ring-inset [overflow-wrap:anywhere]">
+      <span className="flex w-full flex-wrap items-center gap-2">
+        <strong className="tabular-nums">#{ordinal}</strong>
+        {row.tools[0]?.name && <span className="rounded bg-secondary px-2 py-1 font-mono text-xs text-secondary-foreground">
+          {row.tools[0].name}{calls > 1 && ` +${calls - 1}`}</span>}
+        <span className="ml-auto rounded-full bg-muted px-2 py-1 text-xs font-medium">{row.status}</span>
+      </span>
+      <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span>{row.provider} / {row.model}</span>
+        {row.latencyMs != null && <span>{row.latencyMs} ms</span>}
+        {tokens !== "" && <span>{tokens} Token</span>}
+        {(kind === "text" || kind === "text_and_tool_calls") && <span>{t("requestDetails.message")}</span>}
+        {calls > 0 && <span>{t("requestDetails.toolCalls", { count: calls })}</span>}
+        {(kind === "empty" || kind === "refusal") && <span>{t(`requestDetails.${kind}`)}</span>}
+        <span>{t(`requestDetails.${reasoning}`)}</span>
+      </span>
+    </button>
+    {open && <RequestBody scope={scope} id={row.localDispatchId} />}
+  </section>;
+}
+
+export function ProviderRequestDetails({ scope, onClose }: { scope: InspectorScope; onClose: () => void }) {
+  const { t } = useTranslation();
+  const title = useId();
+  const [rows, setRows] = useState<{ scope: Scope; row: RequestRecord }[]>();
   const [failed, setFailed] = useState(false);
-  return <details className="my-2 text-xs text-muted-foreground" onToggle={event => {
-    if (event.target !== event.currentTarget) return;
-    if (!event.currentTarget.open) return setRows(undefined);
-    setFailed(false);
-    void load(scope).then(setRows, () => setFailed(true));
-  }}>
-    <summary className="cursor-pointer">{t("requestDetails.title")}</summary>
-    {failed ? t("requestDetails.unavailable") : !rows ? t("requestDetails.loading") :
-      !rows.length ? t("requestDetails.not_recorded") :
-      rows.map(row => <RecordView key={row.localDispatchId} scope={scope} record={row} />)}
-  </details>;
+  useEffect(() => {
+    const { endpoint, chatId, projectPath, sessionId } = scope;
+    void Promise.all(scope.clientTurnIds.map(async clientTurnId => {
+      const segment = { endpoint, chatId, projectPath, sessionId, clientTurnId };
+      return (await load(segment)).map(row => ({ scope: segment, row }));
+    })).then(groups => setRows(groups.flat()), () => setFailed(true));
+  }, [scope]);
+  return <ModalShell open onClose={onClose} labelledBy={title} className="w-[min(44rem,calc(100vw-3rem))] bg-card">
+    <header className="mb-4 flex items-center justify-between">
+      <h2 id={title} className="text-lg font-semibold">{t("requestDetails.title")}</h2>
+      <Button type="button" variant="ghost" size="icon" aria-label={t("requestDetails.close")} onClick={onClose}>
+        <X className="h-4 w-4" />
+      </Button>
+    </header>
+    <div className="space-y-2 text-sm">
+      {failed ? t("requestDetails.unavailable") : !rows ? t("requestDetails.loading") :
+        !rows.length ? t("requestDetails.not_recorded") :
+        rows.map(({ scope, row }, index) =>
+          <RequestRow key={row.localDispatchId} scope={scope} row={row} ordinal={index + 1} />)}
+    </div>
+  </ModalShell>;
 }

@@ -2370,6 +2370,7 @@ def _request_google_native_plan(
         response = client.models.generate_content(
             model=settings.llm_model, contents=contents, config=generate_config,
         )
+        observe(RequestDetails.google, response)
     else:
         final_parts: list[Any] = []
         finish_reason: Any = None
@@ -2379,6 +2380,7 @@ def _request_google_native_plan(
         ):
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("Gemini stream cancelled.")
+            observe(RequestDetails.google, chunk)
             last_chunk = chunk
             candidates = as_list(get_value(chunk, "candidates"))
             candidate = candidates[0] if candidates else {}
@@ -2462,6 +2464,7 @@ def request_gemini_plan_with_metadata(
     try:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Gemini request cancelled.")
+        observe(RequestDetails.start, "generate_content")
         if native_mode:
             return _request_google_native_plan(
                 settings, client, contents, generate_config, stream_callback, cancel_event, stream_activity_callback,
@@ -2477,6 +2480,7 @@ def request_gemini_plan_with_metadata(
             ):
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError("Gemini stream cancelled.")
+                observe(RequestDetails.google, chunk)
                 final_chunk = chunk
                 text = str(getattr(chunk, "text", "") or "")
                 if not text:
@@ -2498,6 +2502,7 @@ def request_gemini_plan_with_metadata(
             contents=contents,
             config=generate_config,
         )
+        observe(RequestDetails.google, response)
         return LlmPlanResponse(
             text=getattr(response, "text", "") or "",
             reasoning=extract_llm_reasoning_trace(response, settings, source="gemini"),
@@ -2583,6 +2588,7 @@ def request_vertex_ai_plan_with_metadata(
         try:
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("Vertex AI request cancelled.")
+            observe(RequestDetails.start, "generate_content")
             if native_mode:
                 return _request_google_native_plan(
                     settings, client, contents, generate_config, stream_callback, cancel_event, stream_activity_callback,
@@ -2598,6 +2604,7 @@ def request_vertex_ai_plan_with_metadata(
                 ):
                     if cancel_event is not None and cancel_event.is_set():
                         raise RuntimeError("Vertex AI stream cancelled.")
+                    observe(RequestDetails.google, chunk)
                     final_chunk = chunk
                     text = str(getattr(chunk, "text", "") or "")
                     if not text:
@@ -2617,6 +2624,7 @@ def request_vertex_ai_plan_with_metadata(
                 contents=contents,
                 config=generate_config,
             )
+            observe(RequestDetails.google, response)
             return LlmPlanResponse(
                 text=getattr(response, "text", "") or "",
                 reasoning=extract_llm_reasoning_trace(response, settings, source="vertexai"),
@@ -3270,6 +3278,7 @@ def request_anthropic_plan_with_metadata(
                 request_payload["tools"] = declarations
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Messages request cancelled.")
+        observe(RequestDetails.start, "messages")
         if stream_callback is not None and not image_paths:
             chunks: list[str] = []
             message_stopped = False
@@ -3309,6 +3318,7 @@ def request_anthropic_plan_with_metadata(
                     chunks.append(text)
                     stream_callback(text)
                 final_message = stream.get_final_message()
+                observe(RequestDetails.messages, final_message)
             if native_mode:
                 if not message_stopped and any(block.get("name") for block in active_blocks.values()):
                     raise ConnectionError("Messages tool stream ended before message_stop.")
@@ -3355,6 +3365,7 @@ def request_anthropic_plan_with_metadata(
         response = client.messages.create(
             **request_payload,
         )
+        observe(RequestDetails.messages, response)
         if native_mode:
             return _native_anthropic_response(settings, response, source=response_source)
         finish_reason = _provider_finish_reason(get_value(response, "stop_reason"))

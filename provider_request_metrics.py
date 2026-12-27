@@ -21,7 +21,7 @@ from provider_request_ledger import (
 
 
 _SERVICE_TIERS = frozenset(
-    {"auto", "default", "flex", "scale", "priority", "fast", "ultrafast"}
+    {"auto", "default", "flex", "scale", "priority", "fast", "ultrafast", "standard", "batch"}
 )
 _APPROVED_TOP_LEVEL_FIELDS = (
     "model", "input", "tools", "instructions", "include", "store", "stream",
@@ -333,7 +333,7 @@ class RequestMetrics:
 
     def _emit(self, phase: str, **data: Any) -> None:
         event = {"kind": "provider_request_metrics", "requestId": self.request_id,
-                 "localDispatchId": self.request_id, "requestPhase": phase, **self.context, **data}
+                 "localDispatchId": self.request_id, "requestPhase": phase, "createdAt": time.time(), **self.context, **data}
         if self.provider_request_id:
             event["providerRequestId"] = self.provider_request_id
         try:
@@ -345,6 +345,7 @@ class RequestMetrics:
                 row = {
                     "schema": _LEDGER_SCHEMA,
                     "rowId": self.row_id,
+                    "createdAt": event["createdAt"],
                     "eventId": self.ledger.event_id(self.row_id, phase),
                     "requestId": self.provider_request_id or self.request_id,
                     "localDispatchId": self.request_id,

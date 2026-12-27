@@ -20,10 +20,11 @@ from provider_runtime_adapters import DeepSeekResponsesAdapter
 from tests.test_native_responses_protocol import CALL, MESSAGE, TOOLS, FakeClient
 
 
-def dispatch(tmp_path, monkeypatch, events, *, protocol="responses", index=1, cancelled=lambda: False):
+def dispatch(tmp_path, monkeypatch, events, *, protocol="responses", provider="deepseek", index=1, cancelled=lambda: False):
     workers = ProviderWorkers(host.PROVIDER_TEXT_PROBE, host.PROVIDER_MODEL_CATALOG)
     ledger = ProviderRequestLedger(tmp_path / "provider-requests.jsonl")
-    config = ProviderApiConfig("deepseek", "fixture", "https://offline.invalid", "deepseek-v4-pro", api_type=protocol)
+    base = "project=demo;location=global" if provider == "vertexai" else "https://offline.invalid"
+    config = ProviderApiConfig(provider, "fixture", base, "deepseek-v4-pro", api_type=protocol)
     monkeypatch.setattr(DeepSeekResponsesAdapter, "_client", lambda *args, **kwargs: FakeClient(events))
     client = NS(chat=NS(completions=NS(create=lambda **kwargs: iter(events))), close=lambda: None)
     monkeypatch.setattr("vrchat_blendshape_agent.openai_client", lambda *args, **kwargs: client)
@@ -84,7 +85,7 @@ def test_repeated_requests_saved_once_per_dispatch_and_restricted_to_current_cha
         assert row["providerRequestId"] == end["requestId"] == f"actual-{index+1}"
         assert row["tools"][0]["id"] == CALL["call_id"]
         assert row["tools"][0]["permission"] == "read"
-        assert row["availability"] == "text" and row["opaque"]
+        assert row["reasoningAvailability"] == "raw" and row["opaque"]
         assert records(tmp_path, key)[0]["items"] == [{"kind": "text", "text": text}]
     assert "opaque-fixture" not in json.dumps(records(tmp_path, key))
     assert not records(tmp_path, key, chat="other") and not records(tmp_path, key, project="other")
@@ -113,12 +114,13 @@ def test_repeated_requests_saved_once_per_dispatch_and_restricted_to_current_cha
 @pytest.mark.parametrize("item, expected", [
     ({"encrypted_content": "opaque-fixture"}, "opaque"),
     ({"content": [], "summary": [{"type": "summary_text", "text": "private-fixture"}]}, "summary"),
-    ({"content": []}, "not_returned"),
+    ({"content": []}, "none"),
 ])
 def test_only_returned_parts_are_available(tmp_path, monkeypatch, item, expected):
     dispatch(tmp_path, monkeypatch, events_for({"type": "reasoning", "id": "r", **item}))
     row, = records(tmp_path)
-    assert row["availability"] == expected
+    assert row["output"]["kind"] == "text_and_tool_calls"
+    assert row["reasoningAvailability"] == expected
     body = records(tmp_path, row["localDispatchId"])[0]["items"]
     assert bool(body) == (expected == "summary")
 
@@ -177,7 +179,7 @@ def test_refusal_and_unknown_protocol_fields_are_not_reasoning(tmp_path, monkeyp
     result = dispatch(tmp_path, monkeypatch, events)
     assert result.assistant_message["content"] == "private-fixture"
     row, = records(tmp_path)
-    assert row["status"] == "refused"
+    assert row["status"] == "refused" and row["output"]["kind"] == "refusal"
     assert records(tmp_path, row["localDispatchId"])[0]["items"] == []
 
 
@@ -204,3 +206,114 @@ def test_authenticated_read_is_developer_only_and_not_cached(tmp_path, monkeypat
         assert "private-fixture" in response.text
         assert client.post(path, json={**query, "sessionId": "other"}).status_code == 404
         assert client.post(path, json={**query, "clientTurnId": "other"}).status_code == 404
+
+@pytest.mark.parametrize("reasoning, expected", [({"reasoning_tokens": 0}, 0),
+                                                 ({"output_tokens_details": {"reasoning_tokens": 3}}, 3)])
+def test_tool_output_is_independent_of_reasoning_and_preserves_metrics(tmp_path, monkeypatch, reasoning, expected):
+    dispatch(tmp_path, monkeypatch, [{"type": "response.completed", "response": {
+        "id": "actual", "status": "completed", "output": [CALL], "service_tier": "default",
+        "usage": {"input_tokens": 42, "output_tokens": 6, "total_tokens": 48,
+                  "input_tokens_details": {"cached_tokens": 0}, **reasoning},
+    }}])
+    row, = records(tmp_path)
+    assert row["output"] == {"kind": "tool_calls", "messageCount": 0, "functionCallCount": 1}
+    assert row["reasoningAvailability"] == "none"
+    assert row["tokenUsage"] == {"inputTokens": 42, "outputTokens": 6, "totalTokens": 48,
+                                  "cacheReadTokens": 0, "cacheWriteTokens": None, "reasoningTokens": expected}
+    assert row["latencyMs"] >= 0 and row["createdAt"] > 0 and isinstance(row["preRequestMs"], dict)
+    assert row["serviceTier"] == "default"
+
+@pytest.mark.parametrize("provider", ["anthropic", "gemini", "vertexai"])
+@pytest.mark.parametrize("mode", ["tools", "text", "error", "nonstream"])
+def test_native_diagnostics_through_worker(tmp_path, monkeypatch, provider, mode):
+    if mode == "nonstream":
+        import vrchat_blendshape_agent as sdk
+        original = sdk.request_llm_plan_with_metadata
+
+        def nonstream(*args, **kwargs):
+            return original(*args, **{**kwargs, "stream_callback": None})
+
+        monkeypatch.setattr(sdk, "request_llm_plan_with_metadata", nonstream)
+
+    def respond(**kwargs):
+        if mode == "error":
+            raise RuntimeError("private-fixture")
+        return stream
+
+    if provider == "anthropic":
+        from anthropic.types import Message
+        protocol = "messages"
+        blocks = [{"type": "thinking", "thinking": "summary", "signature": "private-signature"},
+                  {"type": "tool_use", "id": "tool1", "name": "read_file", "input": {"path": "private-arg"}}
+                  if mode == "tools" else {"type": "text", "text": "done"}]
+        final = Message.model_validate(dict(id="msg1", model="test", type="message", role="assistant",
+            stop_reason="tool_use" if mode == "tools" else "end_turn", content=blocks,
+            usage={"input_tokens": 7, "output_tokens": 2, "cache_creation_input_tokens": 5, "cache_read_input_tokens": 4}))
+
+        class Stream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def __iter__(self):
+                for i, block in enumerate(final.content):
+                    yield NS(type="content_block_start", index=i, content_block=block)
+                    yield NS(type="content_block_stop", index=i)
+                yield NS(type="message_stop")
+
+            def get_final_message(self):
+                return final
+
+        stream = Stream()
+        monkeypatch.setattr("anthropic.Anthropic", lambda **kw: NS(messages=NS(stream=respond, create=lambda **kw: final), close=lambda: None))
+    else:
+        from google.genai import types
+        protocol = "generate_content"
+        output = types.Part(function_call=types.FunctionCall(name="read_file", args={"path": "private-arg"})) if mode == "tools" else types.Part(text="done")
+        stream = [types.GenerateContentResponse(response_id="resp1", candidates=[types.Candidate(
+            content=types.Content(parts=[types.Part(thought=True, text="summary", thought_signature=b"private-signature"), output]),
+            finish_reason="STOP")], usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=7, candidates_token_count=2, thoughts_token_count=1, cached_content_token_count=4))]
+        client = NS(models=NS(generate_content_stream=respond, generate_content=lambda **kw: stream[0]), close=lambda: None)
+        monkeypatch.setattr("vrchat_blendshape_agent.google_gateway_client", lambda *a, **kw: client)
+        monkeypatch.setattr("backend.providers.vertex_account.vertex_client", lambda *a, **kw: client)
+
+    def run():
+        dispatch(tmp_path, monkeypatch, [], protocol=protocol, provider=provider)
+
+    if mode == "error":
+        with pytest.raises(RuntimeError):
+            run()
+    else:
+        run()
+    row, = records(tmp_path)
+    detail, = records(tmp_path, row["localDispatchId"])
+    assert row["protocol"] == protocol
+    assert len((tmp_path / "provider-requests.jsonl").read_text().splitlines()) == 2
+    assert "private-" not in json.dumps(detail)
+    if mode == "error":
+        assert row["status"] == "failed" and row["failureClass"]
+        return
+    assert row["output"]["kind"] == ("tool_calls" if mode == "tools" else "text")
+    assert row["reasoningAvailability"] == "summary"
+    assert detail["items"] == [{"kind": "summary", "text": "summary"}]
+    assert row["tokenUsage"]["cacheReadTokens"] == 4
+    assert row["tokenUsage"]["totalTokens"] is None
+    assert row["tokenUsage"]["cacheWriteTokens" if provider == "anthropic" else "reasoningTokens"] == (5 if provider == "anthropic" else 1)
+
+
+def test_compatible_chat_details_preserve_whitespace_and_hide_signatures(tmp_path, monkeypatch):
+    chunks = [{"choices": [{"delta": {"reasoning": text}}]} for text in ("hello", " ", "world", "\n", "again")]
+    chunks += [{"choices": [{"delta": {"reasoning_details": [
+        {"type": "reasoning.encrypted", "data": "private-cipher"},
+        {"type": "reasoning.summary", "index": 0, "summary": "one", "signature": "private-signature"}]}}]},
+        {"choices": [{"delta": {"reasoning_details": [{"type": "reasoning.summary", "index": 0, "summary": " two"}],
+                                 "content": "done"}, "finish_reason": "stop"}]}]
+    dispatch(tmp_path, monkeypatch, chunks, protocol="chat_completions", provider="openai")
+    row, = records(tmp_path)
+    detail, = records(tmp_path, row["localDispatchId"])
+    assert detail["reasoningAvailability"] == "raw"
+    assert detail["items"] == [{"kind": "text", "text": "hello world\nagain"}, {"kind": "summary", "text": "one two"}]
+    assert "private-" not in json.dumps(detail)

@@ -2,6 +2,7 @@ import { chatModelName } from "../../lib/chat-model-name";
 import {
   AlertTriangle,
   Brain,
+  Code2,
   Check,
   ChevronRight,
   ExternalLink,
@@ -117,6 +118,7 @@ function TimelineContinuation({ page }: { page: HistoryTimelinePage }) {
 function ConversationCardView({
   item: sourceItem,
   developerOptionsEnabled = false,
+  onInspectRequests,
   interleavedUserMessages = EMPTY_STEERING,
   steeringNavAnchorKeys,
   initialUserContent,
@@ -175,6 +177,7 @@ function ConversationCardView({
 }: {
   item: Exclude<ConversationItem, { type: "handoff_card" }>;
   developerOptionsEnabled?: boolean;
+  onInspectRequests?: () => void;
   interleavedUserMessages?: Extract<ConversationItem, { type: "user" }>[];
   steeringNavAnchorKeys?: ReadonlyMap<string, string>;
   steeringRevealSequence?: number;
@@ -833,6 +836,7 @@ function ConversationCardView({
           ) : null}
           {!isStreaming && response && !compactAgentReply ? <MessageActions
             preferTooltipBelow
+            onInspectRequests={showTurnFooter ? onInspectRequests : undefined}
             createdAt={showTurnFooter ? assistantReplyTimestamp(item) : undefined}
             metadata={model ? <span data-agent-turn-provider className="min-w-0 max-w-[45%] truncate text-2xs">{model}</span> : null}
             memoryUsage={response.memoryUsage}
@@ -1164,6 +1168,7 @@ function streamingPhaseLabel(phase: AgentRuntimePhase | undefined, t: typeof i18
 
 function MessageActions({
   align = "left",
+  onInspectRequests,
   preferTooltipBelow,
   createdAt,
   metadata,
@@ -1177,6 +1182,7 @@ function MessageActions({
   saveOperationClientTurnId,
 }: {
   align?: "left" | "right";
+  onInspectRequests?: () => void;
   preferTooltipBelow?: boolean;
   createdAt?: string | number;
   metadata?: ReactNode;
@@ -1198,7 +1204,7 @@ function MessageActions({
   const time = timestamp !== undefined && timeLabel ? (
     <time dateTime={new Date(timestamp).toISOString()} className="shrink-0 px-1 text-xs text-muted-foreground">{timeLabel}</time>
   ) : null;
-  const hasActions = Boolean(metadata || time || onCopy || onFork || onRetry || onEdit || onSaveAsSkill || memoryLabel);
+  const hasActions = Boolean(onInspectRequests || metadata || time || onCopy || onFork || onRetry || onEdit || onSaveAsSkill || memoryLabel);
   if (!hasActions) {
     return null;
   }
@@ -1273,6 +1279,12 @@ function MessageActions({
           <Brain className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       ) : null}
+      {onInspectRequests && <button type="button" data-vrcforge-inspect-requests
+        className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={onInspectRequests} aria-haspopup="dialog" aria-label={t("requestDetails.title")}
+        data-app-tooltip={t("requestDetails.title")}>
+        <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>}
       {align === "left" ? time : null}
       {memoryUsage?.length ? (
         <div id={memoryPanelId} hidden={!memoryExpanded} className="min-w-0 basis-full">

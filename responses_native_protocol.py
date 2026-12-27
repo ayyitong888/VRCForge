@@ -620,11 +620,12 @@ def stream_response(
 def _normalized_usage(response: Any) -> dict[str, Any]:
     usage = _value(response, "usage") or {}
     output_details = _value(usage, "output_tokens_details") or {}
+    reasoning = _value(usage, "reasoning_tokens")
     normalized = {
         "input_tokens": _value(usage, "input_tokens"),
         "output_tokens": _value(usage, "output_tokens"),
         "total_tokens": _value(usage, "total_tokens"),
-        "reasoning_tokens": _value(usage, "reasoning_tokens") or _value(output_details, "reasoning_tokens"),
+        "reasoning_tokens": reasoning if reasoning is not None else _value(output_details, "reasoning_tokens"),
     }
     for key in ("prompt_tokens_details", "input_tokens_details", "output_tokens_details"):
         details = _value(usage, key)

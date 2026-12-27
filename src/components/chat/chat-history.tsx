@@ -6,7 +6,7 @@ import type { AgentApproval, AgentRuntimeResponse } from "../../lib/api";
 import type { ConversationItem } from "../../lib/chat-types";
 import { questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { BackgroundGoalCatchUpCard } from "./background-goal-catch-up-card";
-import { ProviderRequestDetails } from "./provider-request-details";
+import { ProviderRequestDetails, type InspectorScope } from "./provider-request-details";
 import { ChatPackageProgress } from "./chat-package-progress";
 import { groupChildContinuations } from "../../lib/subagent-ui";
 import { ConversationCard, MessageDateSeparator, StreamingPhaseStatus } from "./conversation-card";
@@ -192,6 +192,11 @@ export function ChatHistory({
   const sharedRounds = useMemo(() => new WeakMap<ChatProcessRound, {
     header: SharedTurnProcess; segments: SharedTurnProcess[];
   }>(), [conversationRenderScope, childThreads]);
+  const [inspectedRequestScope, setInspectedRequestScope] = useState<InspectorScope>();
+  const inspectorKey = developerOptionsEnabled && !readOnlyHistory && resourceImageEndpoint && resourceChatId
+    ? JSON.stringify([conversationRenderScope, resourceImageEndpoint, resourceChatId, resourceProjectPath, runtimeSessionId])
+    : undefined;
+  if (inspectedRequestScope && inspectedRequestScope.key !== inspectorKey) setInspectedRequestScope(undefined);
   const [answerSpace, setAnswerSpace] = useState<{ key: string; height: number }>();
   const [expandedProcesses, setExpandedProcesses] = useState<Record<string, boolean>>({});
   const packageTurns = new Set<string>();
@@ -405,6 +410,17 @@ export function ChatHistory({
           <ConversationCard
             item={item}
             developerOptionsEnabled={developerOptionsEnabled}
+            onInspectRequests={inspectorKey && resourceImageEndpoint && resourceChatId && turnSessionId && turnId
+              && !item.forkInherited && item.type === "agent" && (!round || round.last === item)
+              && (!item.response.sessionId && !item.response.session_id || (item.response.sessionId || item.response.session_id) === turnSessionId)
+              ? () => setInspectedRequestScope({
+                key: inspectorKey, endpoint: resourceImageEndpoint, chatId: resourceChatId,
+                projectPath: resourceProjectPath || "", sessionId: turnSessionId,
+                clientTurnIds: [...new Set((round?.members ?? [item]).flatMap(member => {
+                  const run = member.type === "agent" ? member.response : member;
+                  return run.clientTurnId && !member.forkInherited ? [run.clientTurnId] : [];
+                }))],
+              }) : undefined}
             sharedProcess={sharedProcess}
             childThreads={childThreads}
             historyTimelinePage={historyPage}
@@ -454,12 +470,6 @@ export function ChatHistory({
           {decision ? <div className="mt-3 truncate rounded-lg bg-muted/30 px-2 py-1 text-xs text-muted-foreground" data-chat-approval-decision={approvalId}>
             {t("approval.requestTitle")} · {t(decision)}
           </div> : null}
-          {developerOptionsEnabled && !readOnlyHistory && resourceImageEndpoint && resourceChatId &&
-            turnSessionId && turnId && turnOrigins.get(turnId) === item && (
-              <ProviderRequestDetails key={JSON.stringify([resourceImageEndpoint, resourceChatId, resourceProjectPath, turnSessionId, turnId])}
-                endpoint={resourceImageEndpoint} chatId={resourceChatId} projectPath={resourceProjectPath || ""}
-                sessionId={turnSessionId} clientTurnId={turnId} />
-            )}
           {runtimeSessionId && turnId && packageTurns.has(turnId) && turnOrigins.get(turnId) === item && (
             <ChatPackageProgress key={JSON.stringify([conversationRenderScope, runtimeSessionId, turnId])}
               sessionId={runtimeSessionId} clientTurnId={turnId} soleTurn={packageTurns.size === 1} />
@@ -576,6 +586,7 @@ export function ChatHistory({
       </div>
     </div>
   ) : (
+    <>
     <ChatHistoryViewport
       scopeKey={conversationRenderScope} markers={navigationMarkers}
       onLoadTurn={onLoadNavigationTurn} onPreviewTurn={onPreviewNavigationTurn}
@@ -600,5 +611,8 @@ export function ChatHistory({
       }
       rows={renderHistoryRows()}
     />
+    {inspectedRequestScope && inspectedRequestScope.key === inspectorKey &&
+      <ProviderRequestDetails scope={inspectedRequestScope} onClose={() => setInspectedRequestScope(undefined)} />}
+    </>
   );
 }

@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from typing import Any, Callable, Mapping
 
 from credential_redaction import redact_persistence_text
+from provider_request_ledger import usage_row
 from provider_request_metrics import RequestMetrics
 
 _chat = ContextVar("diagnostic_chat", default=None)
@@ -27,7 +28,7 @@ def chat_scope(params):
 
 
 def _get(value, key, default=None):
-    return value.get(key, default) if isinstance(value, dict) else getattr(value, key, default)
+    return value.get(key, default) if isinstance(value, Mapping) else getattr(value, key, default)
 
 
 def tool_call(item, metadata=None):
@@ -88,23 +89,32 @@ class RequestDetails:
 
     def metric(self, event):
         if event.get("requestPhase") == "start":
+            self.service_tier = None
             self.parts = {}
             self.usage = {}
             self.row = {key: event[key] for key in (
                 "sessionId", "turnId", "clientTurnId", "localDispatchId", "requestOrdinal",
-                "provider", "model", "permission", "runtimePhase",
+                "provider", "model", "permission", "runtimePhase", "createdAt", "preRequestMs",
             ) if key in event}
             self.row.update(protocol="responses", status="started", tools=[])
             self.rows.append((self.row, self.parts))
         elif self.row and event.get("localDispatchId") == self.row["localDispatchId"]:
             self.row.update(status=event.get("status"), tools=event.get("toolCalls") or self.row["tools"])
+            self.row.update({key: event[key] for key in ("latencyMs", "failureClass", "serviceTier")
+                             if event.get(key) not in (None, "")})
+            self.row["tokenUsage"] = usage_row(event.get("tokenUsage") or event.get("usage"))
+            output = event.get("output") or {}
+            self.row["output"] = {
+                "messageCount": output.get("messageCount", 0),
+                "functionCallCount": output.get("functionCallCount", len(self.row["tools"])),
+            }
             if event.get("providerRequestId"):
                 self.row["providerRequestId"] = event["providerRequestId"]
             if event.get("failureClass"):
                 self.row.setdefault("reasonCode", event["failureClass"])
 
     def part(self, index, position, kind, value, *, delta=False):
-        if not isinstance(value, str) or not value or (kind == "text" and self.context.get("provider") != "deepseek"):
+        if not isinstance(value, str) or not value:
             return
         key = index, position, kind
         if delta:
@@ -129,8 +139,10 @@ class RequestDetails:
             self.row["providerRequestId"] = _get(value, "id")
         if _get(value, "model"):
             self.row["model"] = _get(value, "model")
-        if self.metrics and _get(value, "usage"):
-            self.usage = {k: _get(_get(value, "usage"), k) for k in ("input_tokens", "output_tokens", "total_tokens")}
+        if self.metrics:
+            self.capture_usage(value)
+        if _get(value, "service_tier"):
+            self.service_tier = _get(value, "service_tier")
         reason = _get(_get(value, "incomplete_details"), "reason")
         if reason:
             self.row["reasonCode"] = reason
@@ -153,16 +165,89 @@ class RequestDetails:
         elif name in ("response.refusal.delta", "response.refusal.done"):
             self.row["reasonCode"] = "refusal"
 
+    def capture_usage(self, value):
+        usage = _get(value, "usage") or _get(value, "usage_metadata") or _get(value, "usageMetadata")
+        if not usage:
+            return
+        inputs = _get(usage, "input_tokens_details") or _get(usage, "prompt_tokens_details")
+        outputs = _get(usage, "output_tokens_details") or _get(usage, "completion_tokens_details")
+
+        def first(source, *keys):
+            return next((n for k in keys if type(n := _get(source, k)) is int), None)
+
+        for target, number in (
+            ("input_tokens", first(usage, "input_tokens", "prompt_tokens", "prompt_token_count", "promptTokenCount")),
+            ("output_tokens", first(usage, "output_tokens", "completion_tokens", "candidates_token_count", "candidatesTokenCount")),
+            ("total_tokens", first(usage, "total_tokens", "total_token_count", "totalTokenCount")),
+            ("reasoning_tokens", first(usage, "reasoning_tokens", "thoughts_token_count", "thoughtsTokenCount")),
+            ("reasoning_tokens", first(outputs, "reasoning_tokens")),
+        ):
+            if number is not None:
+                self.usage[target] = number
+        for key, fields in (
+            ("cached_tokens", ("cache_read_input_tokens", "cached_content_token_count", "cachedContentTokenCount", "prompt_cache_hit_tokens")),
+            ("cache_write_tokens", ("cache_creation_input_tokens", "cacheCreationInputTokens")),
+        ):
+            number = first(inputs, key, *fields)
+            if number is None:
+                number = first(usage, key, *fields)
+            if number is not None:
+                self.usage.setdefault("input_tokens_details", {})[key] = number
+
+    def messages(self, value):
+        self.response(value)
+        if tier := _get(_get(value, "usage"), "service_tier"):
+            self.service_tier = tier
+        if _get(value, "stop_reason") == "refusal":
+            self.row["reasonCode"] = "refusal"
+        for index, block in enumerate(_get(value, "content") or []):
+            if _get(block, "type") == "thinking":
+                self.part(index, 0, "summary", _get(block, "thinking"))
+            if _get(block, "type") == "redacted_thinking" or _get(block, "signature"):
+                self.row["opaque"] = True
+
+    def google(self, value):
+        self.capture_usage(value)
+        for field, source in (("providerRequestId", "response_id"), ("model", "model_version")):
+            if _get(value, source):
+                self.row[field] = _get(value, source)
+        if tier := _get(value, "service_tier"):
+            self.service_tier = tier
+        candidates = _get(value, "candidates") or []
+        feedback = _get(value, "prompt_feedback") or _get(value, "promptFeedback")
+        if not candidates and (_get(feedback, "block_reason") or _get(feedback, "blockReason")):
+            self.row["reasonCode"] = "refusal"
+        for candidate in candidates[:1]:
+            finish = _get(candidate, "finish_reason") or _get(candidate, "finishReason")
+            if _get(finish, "value", finish) in ("SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "RECITATION"):
+                self.row["reasonCode"] = "refusal"
+            for part in _get(_get(candidate, "content"), "parts") or []:
+                if _get(part, "thought") is True:
+                    self.part(0, 0, "summary", _get(part, "text"), delta=True)
+                if _get(part, "thought_signature") or _get(part, "thoughtSignature"):
+                    self.row["opaque"] = True
+
     def chat_response(self, value):
         self.response(value)
-        usage = _get(value, "usage")
-        if usage:
-            self.usage.update(input_tokens=_get(usage, "prompt_tokens"), output_tokens=_get(usage, "completion_tokens"))
         for choice in _get(value, "choices") or []:
             message = _get(choice, "message") or _get(choice, "delta")
             if _get(choice, "index", 0) != 0:
                 continue
-            self.part(0, 0, "text", _get(message, "reasoning_content"), delta=not _get(choice, "message"))
+            delta = not _get(choice, "message")
+            for field in ("reasoning_content", "reasoning", "thinking"):
+                text = _get(message, field)
+                if isinstance(text, str) and text:
+                    self.part(0, 0, "text", text, delta=delta)
+                    break
+            for pos, block in enumerate(_get(message, "reasoning_details") or []):
+                kind = _get(block, "type")
+                if kind == "reasoning.encrypted" or _get(block, "signature"):
+                    self.row["opaque"] = True
+                if kind in ("reasoning.text", "reasoning.summary"):
+                    summary = kind == "reasoning.summary"
+                    index = _get(block, "index")
+                    self.part(1, index if isinstance(index, int) else pos, "summary" if summary else "text",
+                              _get(block, "summary" if summary else "text"), delta=delta)
             if _get(message, "refusal"):
                 self.row["reasonCode"] = "refusal"
             if _get(choice, "finish_reason"):
@@ -178,7 +263,9 @@ class RequestDetails:
             calls = []
             for call in (getattr(result, "assistant_message", None) or {}).get("tool_calls") or []:
                 calls.append(tool_call(call, self.context.get("toolMetadata")))
-            self.metrics.finish(self.usage, success=not error, error=error,
+            messages = int(bool((getattr(result, "text", "") or "").strip()))
+            self.metrics.finish(self.usage, service_tier=self.service_tier,
+                                output={"messageCount": messages, "functionCallCount": len(calls)}, success=not error, error=error,
                                 provider_request_id=self.row.get("providerRequestId"), tool_calls=calls)
             self.metrics = None
 
@@ -202,9 +289,15 @@ class RequestDetails:
                 row.update(status="refused")
             entries = [{"kind": kind, "text": redact_persistence_text(text)}
                        for (_, _, kind), values in sorted(parts.copy().items()) if (text := "".join(values)).strip()]
-            row["availability"] = ("text" if any(p["kind"] == "text" for p in entries)
-                                   else "summary" if entries else "opaque" if row.get("opaque")
-                                   else "not_returned" if row["status"] == "completed" else "not_recorded")
+            row["reasoningAvailability"] = ("raw" if any(p["kind"] == "text" for p in entries)
+                                            else "summary" if entries else "opaque" if row.get("opaque")
+                                            else "not_recorded" if row["status"] in ("failed", "cancelled", "started")
+                                            else "none")
+            if output := row.get("output"):
+                messages, calls = output["messageCount"], output["functionCallCount"]
+                row["output"] = dict(output, kind=(
+                    "refusal" if row["status"] == "refused" else "text_and_tool_calls" if messages and calls
+                    else "text" if messages else "tool_calls" if calls else "empty"))
             rows.append({**row, "items": entries})
         append_request_details(self.ledger.path.parent / "native-history", self.context["sessionId"], project, rows)
 
