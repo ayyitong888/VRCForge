@@ -68,6 +68,11 @@ def publish_verified_frames(registry, receipt, artifact_root, execution_target, 
     if not isinstance(frames, list) or not (1 if scene else 2) <= len(frames) <= (16 if scene else 33):
         raise ValueError("Verified observation frames missing or unbounded.")
     identity = {"executionTarget": execution_target or {}, **({"scenePath": receipt["scenePath"]} if scene else {"avatarPath": receipt["avatarPath"]}), "coreIdentity": receipt.get("coreIdentity"), "jobId": receipt["jobId"]}
+    # Only an absolute target root identifies a registry partition. publish_many
+    # also compares it with the dispatch scope before committing the batch.
+    target_root = (identity["executionTarget"].get("project") or {}).get("root")
+    if target_root and Path(target_root).is_absolute():
+        identity["projectRoot"] = target_root
     sealed = []
     for index, frame in enumerate(frames):
         data = {"jobId": receipt["jobId"], "fileIndex": index, "artifactRoot": str(Path(artifact_root).resolve()),

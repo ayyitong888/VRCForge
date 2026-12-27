@@ -4,6 +4,7 @@ from __future__ import annotations
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.tools.contracts import AgentTool, resolve_catalog_tool
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -24,6 +25,7 @@ import agent_tool_wait
 from agent_tool_result_contract import job_receipt, normalize_agent_tool_result
 from external_tool_result_contract import tool_argument_recovery
 from backend.workspace.guard import bind_runtime_unity_project
+from backend.workspace.projects import extract_project_root
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
 
@@ -189,6 +191,7 @@ def invoke_runtime_tool(
     tool_params: dict[str, Any],
     tool_agent_name: str,
     tool_owner_id: str,
+    *, project_context=nullcontext,
 ) -> Any:
     if tool.name in {
         "vrcforge_vision_audit_multi",
@@ -202,7 +205,8 @@ def invoke_runtime_tool(
     agent_token = agent_context.set(tool_agent_name)
     owner_token = owner_context.set(tool_owner_id)
     try:
-        return tool.invoke(tool_params)
+        with project_context(extract_project_root(tool_params)):
+            return tool.invoke(tool_params)
     except PermissionError as exc:
         # Only native denials from the fixed file-read handlers define
         # this boundary; tool prose or a generic nonretryable error does not.

@@ -3108,7 +3108,8 @@ class AgentApprovalTransactionService:
                     shell_owns_lane = True
                     return result
                 signatures = engram.active.signatures(project_root, arguments) if engram.active else {}
-                with bind_runtime_core_write_settlement(), capture_unity_mcp_core_call_audits() as core_call_audits:
+                with (self._ports.resource_context_for_approval(approval), bind_runtime_core_write_settlement(),
+                      capture_unity_mcp_core_call_audits() as core_call_audits):
                     result = self._call_write_handler(
                         write_handler,
                         target_tool,
@@ -4089,13 +4090,12 @@ class AgentApprovalTransactionService:
                            "taskContext": task_context, "approvedUnityExecutionPlan": frozen_execution_plan},
                 handler_arguments, checkpoint=checkpoint,
             )
-            with self._ports.resource_context_for_approval(approval or {}):
-                with bind_approved_unity_execution(execution_plan), bind_import_operation_journal(journal_writer):
-                    with self._scan_mutation(project_root, target_tool, recovery) as mutation:
-                        result = write_handler.handler(handler_arguments)
-                        if journal_writer is not None and isinstance(result, dict) and result.get("ok") is False:
-                            journal_writer({"handlerResult": result, "handlerFinishedAt": utc_now_iso()})
-                        mutation["outcome"] = _domain_write_receipt(result)
+            with bind_approved_unity_execution(execution_plan), bind_import_operation_journal(journal_writer):
+                with self._scan_mutation(project_root, target_tool, recovery) as mutation:
+                    result = write_handler.handler(handler_arguments)
+                    if journal_writer is not None and isinstance(result, dict) and result.get("ok") is False:
+                        journal_writer({"handlerResult": result, "handlerFinishedAt": utc_now_iso()})
+                    mutation["outcome"] = _domain_write_receipt(result)
         finally:
             if plan_progress is not None:
                 plan_progress["completedCount"] = execution_plan.next_index
@@ -6730,7 +6730,7 @@ class AgentApprovalTransactionService:
             failure_layer = "external_mcp_write_execution"
             handler_started = True
             signatures = engram.active.signatures(project_root, arguments) if engram.active else {}
-            with capture_unity_mcp_core_call_audits() as core_call_audits:
+            with self._ports.resource_context_for_approval(prepared), capture_unity_mcp_core_call_audits() as core_call_audits:
                 result = self._call_external_mcp_write_handler(
                     write_handler,
                     target_tool,
@@ -6763,11 +6763,10 @@ class AgentApprovalTransactionService:
                 failure_layer = "completion_verification_finalize"
                 verification_arguments = dict(arguments)
                 verification_arguments.pop("_vrcforge_approved_execution", None)
-                result = write_handler.verification_finalize_handler(
-                    verification_arguments,
-                    dict(verification_baseline),
-                    result,
-                )
+                with self._ports.resource_context_for_approval(prepared):
+                    result = write_handler.verification_finalize_handler(
+                        verification_arguments, dict(verification_baseline), result,
+                    )
                 if target_tool == "vrcforge_observe_world_batch":
                     source_tool_result = result
             if core_call_audits:
@@ -7041,13 +7040,10 @@ class AgentApprovalTransactionService:
                 verification_arguments = dict(arguments)
                 verification_arguments.pop("_vrcforge_approved_execution", None)
                 try:
-                    failure_result = ensure_dict(
-                        write_handler.verification_finalize_handler(
-                            verification_arguments,
-                            dict(verification_baseline),
-                            failure_result,
-                        )
-                    )
+                    with self._ports.resource_context_for_approval(prepared):
+                        failure_result = ensure_dict(write_handler.verification_finalize_handler(
+                            verification_arguments, dict(verification_baseline), failure_result,
+                        ))
                 except Exception as verification_exc:  # noqa: BLE001 - preserve the primary write failure.
                     failure_result["consoleVerification"] = {
                         "schema": "vrcforge.unity_console_verification.v1",
