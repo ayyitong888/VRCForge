@@ -60,6 +60,7 @@ export function useSettingsWorkspaceController({
   const [connectorStatus, setConnectorStatus] = useState<ExternalAgentConnectorStatus | null>(null);
   const [loadingConnectors, setLoadingConnectors] = useState(false);
   const [connectorMessage, setConnectorMessage] = useState("");
+  const [storageMessage, setStorageMessage] = useState<{ text: string; move: boolean; failed: boolean }>();
   const [checkpointArchiveLimitInput, setCheckpointArchiveLimitInput] = useState("4096");
   const diagnosticsRequestSequenceRef = useRef(0);
   const diagnosticsPendingRef = useRef(0);
@@ -91,6 +92,7 @@ export function useSettingsWorkspaceController({
     setError("");
     setNotesMessage("");
     setDiagnosticsMessage("");
+    setStorageMessage(undefined);
 
     const initKey = settingsContextKey;
     const existing = settingsInitInflightRef.current.get(initKey);
@@ -280,36 +282,41 @@ export function useSettingsWorkspaceController({
     }
   }
 
-  async function updateGatewaySettings(request: GatewaySettingsRequest) {
+  async function updateGatewaySettings(request: GatewaySettingsRequest, panel: "connectors" | "storage" = "storage") {
+    const move = request.checkpointArchiveDirectory !== undefined;
     setLoadingConnectors(true);
-    setConnectorMessage("");
+    if (panel === "connectors") setConnectorMessage("");
+    else setStorageMessage(undefined);
     setError("");
     try {
       const payload = await updateExternalAgentGateway(endpoint, request);
       setConnectorStatus(payload);
       const relocate = payload.gateway?.checkpointArchiveRelocate;
       const del = payload.gateway?.checkpointArchiveDelete;
-      let message = "Gateway updated";
-      if (request.revokeToken) {
-        message = "Token revoked";
-      } else if (request.checkpointArchiveDirectory !== undefined) {
-        message = relocate?.ok
+      if (panel === "connectors") {
+        setConnectorMessage(request.revokeToken ? "Token revoked" : "Gateway updated");
+      } else if (move) {
+        const text = relocate?.ok
           ? t("settings.checkpointArchiveRelocated", { count: relocate.copiedCount ?? 0 })
           : t("settings.checkpointArchiveRelocateFailed", { reason: relocate?.error || relocate?.code || "" });
+        setStorageMessage({ text, move, failed: !relocate?.ok });
       } else if (request.deleteCheckpointArchiveIds !== undefined) {
-        message = del?.ok
+        const text = del?.ok
           ? t("settings.checkpointArchiveDeleted", { count: del.deletedCount ?? 0 })
           : t("settings.checkpointArchiveDeleteFailed", { reason: del?.error || "" });
-      } else if (request.checkpointArchiveMaxSizeMb !== undefined) {
-        message = t("settings.checkpointArchiveUpdated");
+        setStorageMessage({ text, move, failed: !del?.ok });
+      } else {
+        setStorageMessage({ text: t("settings.checkpointArchiveUpdated"), move, failed: false });
       }
-      setConnectorMessage(message);
-      await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      if (panel === "storage") setStorageMessage({ text: detail, move, failed: true });
+      else setError(detail);
+      return;
     } finally {
       setLoadingConnectors(false);
     }
+    await refresh().catch(cause => setError(cause instanceof Error ? cause.message : String(cause)));
   }
 
   async function saveCheckpointArchiveLimit() {
@@ -456,12 +463,13 @@ export function useSettingsWorkspaceController({
     connectors: {
       connectorStatus, loadingConnectors, connectorMessage,
       onLoadConnectors: () => loadConnectors(),
-      onUpdateGatewaySettings: updateGatewaySettings,
+      onUpdateGatewaySettings: (request: GatewaySettingsRequest) => updateGatewaySettings(request, "connectors"),
       onRunConnectorAction: runConnectorAction,
       onCopyConnectorText: copyConnectorText,
     },
     storage: {
       status: connectorStatus,
+      message: storageMessage,
       loading: loadingConnectors,
       isDesktop: isTauriRuntime(),
       limitInput: checkpointArchiveLimitInput,

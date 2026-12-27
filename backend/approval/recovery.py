@@ -1090,13 +1090,6 @@ class AgentCheckpointRecoveryService:
         raw = normalize_checkpoint_archive_dir(target_directory)
         if not raw:
             return {"ok": False, "code": "directory_required", "error": "checkpoint archive directory required"}
-        # 安全闸：有未结的写入恢复/回滚时拒绝迁移，避免迁移途中回滚找不到旧存档。
-        if next(self._archive_retaining_apply_recoveries(), None) is not None:
-            return {
-                "ok": False,
-                "code": "active_recovery",
-                "error": "an apply rollback is still pending; resolve it before relocating",
-            }
         new_dir = Path(raw)
         if not new_dir.is_absolute():
             return {"ok": False, "code": "not_absolute", "error": "directory must be an absolute path"}
@@ -1126,8 +1119,18 @@ class AgentCheckpointRecoveryService:
                 "archiveCount": usage["archiveCount"],
             }
         # 禁止新旧目录互相嵌套，否则复制/删除会自噬。
-        if current_resolved == new_resolved or current_resolved in new_resolved.parents or new_resolved in current_resolved.parents:
+        if current_resolved in new_resolved.parents or new_resolved in current_resolved.parents:
             return {"ok": False, "code": "nested", "error": "new directory must not nest with the current one"}
+        # Only a recovery that uses an archive being moved can lose its rollback path.
+        archives = [path for path in current_dir.rglob("*.zip") if path.is_file()]
+        if archives:
+            protected = self._active_checkpoint_ids | self._recovery_checkpoint_archive_ids()
+            if any(path.stem in protected for path in archives):
+                return {
+                    "ok": False,
+                    "code": "active_recovery",
+                    "error": "an apply rollback is still pending; resolve it before relocating",
+                }
         try:
             new_resolved.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -1147,9 +1150,7 @@ class AgentCheckpointRecoveryService:
                 snapshot_lifecycle.copy_objects(current_dir, new_resolved)
             except (OSError, ValueError) as exc:
                 return {"ok": False, "code": "copy_failed", "error": str(exc)}
-            for src in current_dir.rglob("*.zip"):
-                if not src.is_file():
-                    continue
+            for src in archives:
                 rel = src.relative_to(current_dir)
                 dst = new_resolved / rel
                 try:
@@ -1175,7 +1176,7 @@ class AgentCheckpointRecoveryService:
         # 4) 复制与改写都成功后，再清理旧目录里的 ZIP（尽力而为）。
         removed_old = 0
         if current_dir.is_dir():
-            for src in list(current_dir.rglob("*.zip")):
+            for src in archives:
                 try:
                     src.unlink()
                     removed_old += 1

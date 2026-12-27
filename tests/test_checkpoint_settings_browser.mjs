@@ -14,9 +14,14 @@ const bundle = await build({
     import { initReactI18next } from "react-i18next";
     import en from "./src/locales/en-US.json";
     import { CheckpointStoragePanel } from "./src/components/settings/checkpoint-storage-panel";
+    import { useSettingsWorkspaceController } from "./src/hooks/use-settings-workspace-controller";
     i18n.use(initReactI18next).init({ lng: "en", resources: { en: { translation: en } }, interpolation: { escapeValue: false } });
     window.deleted = [];
     function Fixture() {
+      const { storage } = useSettingsWorkspaceController({
+        endpoint: location.origin, runtimeConnected: true, activeProjectPath: "", refresh: async () => {},
+        setError: () => {}, setActiveView: () => {}, startRuntime: async () => null,
+      });
       const [quota, setQuota] = useState({ maxSizeMb: 1, protectedSizeBytes: 0 });
       window.setQuota = (next) => setQuota(quota => ({ ...quota, ...next }));
       const [archives, setArchives] = useState([
@@ -30,16 +35,16 @@ const bundle = await build({
         : row));
       const sizeBytes = archives.reduce((sum, archive) => sum + archive.sizeBytes, 0);
       const status = { gateway: { checkpointArchiveMaxSizeMb: quota.maxSizeMb, checkpointArchiveUsage: {
-        ok: true, directory: "/fixture", archives, sizeBytes, protectedSizeBytes: Math.min(quota.protectedSizeBytes, sizeBytes),
+        ok: true, directory: storage.status?.gateway.checkpointArchiveUsage.directory ?? "/fixture",
+        archives, sizeBytes, protectedSizeBytes: Math.min(quota.protectedSizeBytes, sizeBytes),
         archiveCount: archives.length, maxSizeMb: quota.maxSizeMb,
         cleanupLogPath: "/fixture/checkpoint-archive-cleanup.jsonl",
         recentAutoCleanup: [{ deletedAt: "2026-01-01T12:00:00Z", maxSizeMb: 1,
           deleted: [{ checkpointId: "auto-deleted-1", path: "/fixture/auto-deleted-1.zip", sizeBytes: 64 }] }],
       } } };
       return <>
-        <CheckpointStoragePanel status={status} loading={false} isDesktop={false} limitInput="1"
-          onLimitInputChange={() => {}} onSaveLimit={() => {}} onOpenFolder={() => {}} onPickDirectory={async () => ""}
-          onRelocate={() => {}} onDeleteSelected={ids => { window.deleted.push(ids); setArchives(v => v.filter(a => !ids.includes(a.checkpointId))); }} />
+        <CheckpointStoragePanel {...storage} status={status}
+          onDeleteSelected={ids => { window.deleted.push(ids); setArchives(v => v.filter(a => !ids.includes(a.checkpointId))); }} />
       </>;
     }
     createRoot(document.getElementById("root")).render(<Fixture />);
@@ -126,6 +131,25 @@ try {
   await page.getByText("Automatic cleanup history", { exact: true }).click();
   assert.equal(await cleanupId.isVisible(), true);
   assert.equal(await page.getByText("/fixture/checkpoint-archive-cleanup.jsonl", { exact: true }).isVisible(), true);
+  await page.route("**/api/app/external-agent/gateway", route => {
+    const { checkpointArchiveDirectory: directory } = route.request().postDataJSON();
+    const ok = directory === "/new folder";
+    return route.fulfill({ json: { gateway: {
+      checkpointArchiveUsage: { directory: ok ? directory : "/fixture" },
+      checkpointArchiveRelocate: ok ? { ok, copiedCount: 0 } : { ok, error: "restore in progress" },
+    } } });
+  });
+  const target = page.getByRole("textbox");
+  const move = page.getByRole("button", { name: "Move", exact: true });
+  await target.fill("/blocked");
+  await move.click();
+  await page.getByText("Could not move archives: restore in progress").waitFor({ timeout: 5000 });
+  assert.ok(await page.getByText("/fixture", { exact: true }).isVisible());
+  await target.fill("/new folder");
+  await move.click();
+  await page.getByText("Moved 0 archive(s) to the new directory.").waitFor({ timeout: 5000 });
+  assert.ok(await page.getByText("/new folder", { exact: true }).isVisible());
+  assert.equal(await page.getByText(/restore in progress/).count(), 0);
   assert.deepEqual(errors, []);
   console.log("PASS browser fixture: Storage capacity and protected overage, cancel, confirmed delete, and automatic cleanup history");
 } finally {

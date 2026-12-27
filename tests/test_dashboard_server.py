@@ -10119,7 +10119,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(Path(record["archivePath"]).resolve(), new_zip.resolve())
 
     def test_external_agent_gateway_relocate_blocked_by_active_recovery(self) -> None:
-        # 有未结的写入恢复时迁移必须被安全闸拒绝，否则迁移途中回滚会找不到旧存档。
+        # The pending write depends on a ZIP in the current directory.
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
@@ -10138,6 +10138,27 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(result["code"], "active_recovery")
             self.assertTrue(old_zip.exists())
             self.assertFalse((new_root / "project" / "ckpt_guard.zip").exists())
+
+    def test_external_agent_gateway_relocate_allows_active_recovery_without_local_archive(self) -> None:
+        # A recovery that references an absent archive does not depend on this directory.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
+            gateway.checkpoint_recovery._append_apply_recovery_entry(
+                {"id": "rec_missing", "checkpointId": "ckpt_missing", "status": "needs_recovery"}
+            )
+            empty = root / "empty"
+            result = gateway.checkpoint_recovery.relocate_checkpoint_archives(str(empty))
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["copiedCount"], 0)
+            reopened = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
+            self.assertEqual(Path(reopened.checkpoint_recovery.checkpoint_archive_usage()["directory"]), empty.resolve())
+
+            (empty / "unrelated.zip").write_bytes(b"unrelated")
+            new_root = root / "moved-archives"
+            result = reopened.checkpoint_recovery.relocate_checkpoint_archives(str(new_root))
+            self.assertTrue(result["ok"])
+            self.assertEqual((new_root / "unrelated.zip").read_bytes(), b"unrelated")
 
     def test_external_agent_gateway_explicitly_deletes_selected_active_recovery_archive(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

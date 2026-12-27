@@ -33,6 +33,7 @@ type CheckpointStoragePanelProps = {
   onPickDirectory: (currentPath: string) => Promise<string>;
   onDeleteSelected: (ids: string[]) => void;
   onRelocate: (directory: string) => void;
+  message?: { text: string; move: boolean; failed: boolean };
 };
 
 export function CheckpointStoragePanel({
@@ -47,6 +48,7 @@ export function CheckpointStoragePanel({
   onPickDirectory,
   onDeleteSelected,
   onRelocate,
+  message,
 }: CheckpointStoragePanelProps) {
   const { t, i18n } = useTranslation();
   const usage = status?.gateway?.checkpointArchiveUsage;
@@ -70,6 +72,12 @@ export function CheckpointStoragePanel({
   const protectedOverage = usage && protectedCheckpointOverage(usage);
   const countText = archiveCount === undefined ? "" : formatCount.format(archiveCount);
   const directory = usage?.directory || "";
+  const feedback = message && (
+    <p role={message.failed ? "alert" : "status"}
+      className={`mt-2 break-words text-sm ${message.failed ? "text-destructive" : "text-foreground"}`}>
+      {message.text}
+    </p>
+  );
 
   const archives = useMemo(
     () => (usage?.archives ?? []).filter(
@@ -187,6 +195,7 @@ export function CheckpointStoragePanel({
           <dd className="mt-1 text-sm font-semibold tabular-nums">{countText || t("common.unavailable")}</dd>
         </div>
       </dl>
+      {!message?.move && feedback}
       <div className="mt-4 grid gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <div className="min-w-0 flex-1">
@@ -408,6 +417,7 @@ export function CheckpointStoragePanel({
             </Button>
           </div>
         </label>
+        {message?.move && feedback}
         <div className="mt-2 text-xs text-muted-foreground">{t("settings.checkpointArchiveNewDirectoryHint")}</div>
       </div>
     </div>
