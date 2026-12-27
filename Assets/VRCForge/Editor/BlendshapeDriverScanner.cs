@@ -461,6 +461,8 @@ namespace VRCForge.Editor
                         }
                         var name = shapeName.stringValue;
                         if (!Matches(shapeFilter, name)) continue;
+                        var change = ReadEnum(shape.FindPropertyRelative("ChangeType"));
+                        if (change == null) Unreadable(unreadable, typeNamePart, componentPath, "m_shapes.ChangeType");
                         var objectReference = shape.FindPropertyRelative("Object");
                         if (objectReference == null)
                             Unreadable(unreadable, typeNamePart, componentPath, "m_shapes.Object");
@@ -472,15 +474,23 @@ namespace VRCForge.Editor
                             || targetRenderer.sharedMesh.GetBlendShapeIndex(name) < 0)
                         {
                             rows.Add(new { componentPath, unresolved = true, reason = "target_renderer_or_blendshape_not_found",
-                                requestedRendererPath = target, blendshapeName = name, activeInHierarchy = component.gameObject.activeInHierarchy });
+                                requestedRendererPath = target, blendshapeName = name, changeAction = change ?? "unreadable", activeInHierarchy = component.gameObject.activeInHierarchy });
                             continue;
                         }
                         if (validPaths.Count > 0 && !validPaths.Contains(target)) continue;
-                        var change = ReadEnum(shape.FindPropertyRelative("ChangeType"));
+                        if (change == "Delete")
+                        {
+                            // MA can build a permanent removal or a conditional hide. The declaration alone
+                            // cannot establish which topology is present on the built avatar.
+                            rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy,
+                                rendererPath = target, blendshapeName = name, changeAction = change,
+                                targetWeightReadStatus = "not_applicable", meshEffect = "declared_section_removal",
+                                builtMeshEffectVerified = false });
+                            continue;
+                        }
                         var value = shape.FindPropertyRelative("Value");
                         float? weight = value?.propertyType == SerializedPropertyType.Float ? value.floatValue : (float?)null;
                         if (weight.HasValue && (float.IsNaN(weight.Value) || float.IsInfinity(weight.Value))) weight = null;
-                        if (change == null) Unreadable(unreadable, typeNamePart, componentPath, "m_shapes.ChangeType");
                         if (!weight.HasValue) Unreadable(unreadable, typeNamePart, componentPath, "m_shapes.Value");
                         rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy, rendererPath = target,
                             blendshapeName = name, changeAction = change ?? "unreadable", targetWeight = weight,
@@ -517,18 +527,22 @@ namespace VRCForge.Editor
                         var sourceRenderer = sourceObject != null ? sourceObject.GetComponent<SkinnedMeshRenderer>() : null;
                         var targetRenderer = component.GetComponent<SkinnedMeshRenderer>();
                         if (!validPaths.Contains(componentPath) && !validPaths.Contains(sourcePath)) continue;
+                        var remap = binding.FindPropertyRelative("RemapCurve");
+                        var valid = binding.FindPropertyRelative("RemapCurveIsValid");
+                        var remapKeys = remap?.animationCurveValue?.keys.Select(key => new { key.time, key.value }).ToArray();
+                        var remapValid = valid == null ? (bool?)null : valid.boolValue;
                         if (targetRenderer == null || targetRenderer.sharedMesh == null || targetRenderer.sharedMesh.GetBlendShapeIndex(targetName) < 0
                             || sourceRenderer == null || sourceRenderer.sharedMesh == null || sourceRenderer.sharedMesh.GetBlendShapeIndex(sourceName) < 0)
                         {
                             rows.Add(new { componentPath, unresolved = true, reason = "sync_source_or_target_renderer_blendshape_not_found",
                                 sourceRendererPath = sourcePath, targetRendererPath = componentPath,
-                                sourceBlendshapeName = sourceName, targetBlendshapeName = targetName,
+                                sourceBlendshapeName = sourceName, targetBlendshapeName = targetName, remapValid, remapKeys,
                                 activeInHierarchy = component.gameObject.activeInHierarchy });
                             continue;
                         }
                         rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy,
                             sourceRendererPath = sourcePath, targetRendererPath = componentPath,
-                            sourceBlendshapeName = sourceName, targetBlendshapeName = targetName });
+                            sourceBlendshapeName = sourceName, targetBlendshapeName = targetName, remapValid, remapKeys });
                     }
                 }
                 else
