@@ -15,7 +15,8 @@ from pathlib import Path
 from threading import RLock, get_ident
 from typing import Any, Callable, TextIO
 
-from diagnostic_privacy import DiagnosticPrivacy
+from credential_redaction import redact_credential_text
+from diagnostic_privacy import DiagnosticPrivacy, _is_secret_key
 
 
 DIAGNOSTICS_SCHEMA = "vrcforge.diagnostics.v2"
@@ -121,22 +122,35 @@ def _unescape_field(value: str) -> str:
     return "".join(result)
 
 
-def _normalize_json_value(value: Any, depth: int = 0) -> Any:
+def _normalize_json_value(value: Any, depth: int = 0, *, redact: bool = False) -> Any:
     if depth > 16:
         return "[TRUNCATED]"
     if isinstance(value, dict):
-        return {str(key): _normalize_json_value(item, depth + 1) for key, item in list(value.items())[:500]}
+        return {
+            str(key): "[REDACTED]" if redact and _is_secret_key(key)
+            else _normalize_json_value(item, depth + 1, redact=redact)
+            for key, item in list(value.items())[:500]
+        }
     if isinstance(value, (list, tuple, set)):
-        return [_normalize_json_value(item, depth + 1) for item in list(value)[:500]]
+        return [_normalize_json_value(item, depth + 1, redact=redact) for item in list(value)[:500]]
     if isinstance(value, float) and not math.isfinite(value):
         if math.isnan(value):
             return "NaN"
         return "Infinity" if value > 0 else "-Infinity"
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, (str, int, float, bool)) or value is None:
+    if isinstance(value, (int, float, bool)) or value is None:
         return value
-    return str(value)
+    return redact_credential_text(str(value)) if redact else str(value)
+
+
+def _local_log_entry(timestamp: str, level: str, scope: str, message: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Apply the same credential policy to new events and retained logs from earlier versions."""
+    return {
+        "timestamp": timestamp,
+        "level": level,
+        "scope": redact_credential_text(scope),
+        "message": redact_credential_text(message),
+        "data": _normalize_json_value(data, redact=True),
+    }
 
 
 def format_log_line(entry: dict[str, Any]) -> str:
@@ -167,17 +181,14 @@ def parse_log_line(line: str) -> dict[str, Any] | None:
         return None
     if not isinstance(data, dict):
         data = {"value": data}
-    return {
-        "timestamp": parsed_timestamp.isoformat(),
-        "level": match.group("level").lower(),
-        "scope": _unescape_field(match.group("scope")),
-        "message": _unescape_field(match.group("message")),
-        "data": data,
-    }
+    return _local_log_entry(
+        parsed_timestamp.isoformat(), match.group("level").lower(),
+        _unescape_field(match.group("scope")), _unescape_field(match.group("message")), data,
+    )
 
 
 class DiagnosticLogManager:
-    """Thread-safe rotating local logger; support exports own redaction."""
+    """Mask local credentials and leave identity aliases to the support exporter."""
 
     def __init__(
         self,
@@ -314,8 +325,8 @@ class DiagnosticLogManager:
             "maxFileBytes": self.max_file_bytes,
             "activeLogFile": active.name if active is not None else "",
             "redaction": {
-                "enabled": False,
-                "beforeDisk": False,
+                "enabled": True,
+                "beforeDisk": True,
                 "stableAliases": False,
                 "mappingExcludedFromBundles": True,
                 "mappingAvailable": mapping_available,
@@ -323,8 +334,7 @@ class DiagnosticLogManager:
             "identities": identities,
         }
 
-    def _bounded_data(self, value: Any) -> dict[str, Any]:
-        data = _normalize_json_value(value if isinstance(value, dict) else {"value": value})
+    def _bounded_data(self, data: dict[str, Any]) -> dict[str, Any]:
         encoded = json.dumps(
             data,
             ensure_ascii=False,
@@ -360,26 +370,19 @@ class DiagnosticLogManager:
                 if effective_essential:
                     entry_data = {**entry_data, "baseline": True}
                 emitted_at = self._now()
-                raw_entry = {
-                    "timestamp": emitted_at.isoformat(),
-                    "level": normalized_level,
-                    "scope": str(scope or "backend")[:128],
-                    "message": str(message or "")[:32_768],
-                    "data": entry_data,
-                }
-                safe_entry = raw_entry
                 if context and any(str(value or "").strip() for value in context.values()):
-                    safe_data = safe_entry.get("data") if isinstance(safe_entry.get("data"), dict) else {}
-                    safe_entry["data"] = {**safe_data, "identityContext": dict(context)}
-                safe_entry["level"] = normalized_level
-                safe_entry["data"] = self._bounded_data(safe_entry.get("data"))
+                    entry_data = {**entry_data, "identityContext": context}
+                safe_entry = _local_log_entry(
+                    emitted_at.isoformat(), normalized_level, str(scope or "backend"), str(message or ""), entry_data,
+                )
+                safe_entry["scope"] = safe_entry["scope"][:128]
+                safe_entry["message"] = safe_entry["message"][:32_768]
+                safe_entry["data"] = self._bounded_data(safe_entry["data"])
                 safe_entry = self._coalesce_error_locked(safe_entry, emitted_at)
                 if safe_entry is None:
                     return None
-                safe_entry["id"] = (
-                    f"log-{hashlib.sha256(format_log_line(safe_entry).encode('utf-8')).hexdigest()[:16]}"
-                )
                 line = format_log_line(safe_entry)
+                safe_entry["id"] = f"log-{hashlib.sha256(line.encode('utf-8')).hexdigest()[:16]}"
                 self._append_line_locked(line)
                 self.recent_entries.append(dict(safe_entry))
                 self._prune_recent_locked()

@@ -88,7 +88,7 @@ _AUTHORIZATION_OR_COOKIE_RE = re.compile(
     r"(?im)((?:[\"']?)(?:proxy[-_ ]?authorization|authorization|set[-_ ]?cookie|cookie)(?:[\"']?)\s*[:=]\s*)[^\r\n]*"
 )
 _ASSIGNMENT_KEY_RE = re.compile(r'''(?i)(?<![\w?&.-])(?:"(?P<double>[^"\r\n]+)"|'(?P<single>[^'\r\n]+)'|(?P<bare>[a-z_][\w.-]*))\s*[:=]\s*''')
-_ASSIGNMENT_VALUE_RE = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}\]"']+''')
+_ASSIGNMENT_VALUE_RE = re.compile(r'''\[REDACTED\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}\]"']+''')
 _SAFE_SECRET_METRIC_SUFFIXES = ("count", "counts", "length", "limit", "limits", "usage", "budget", "index")
 _PUBLIC_EVIDENCE_PRIVATE_PATH_RE = re.compile(
     r"(?i)(?<![a-z0-9])(?:[a-z]:[\\/]|\\\\|/(?:Users|home|root|tmp)/|/var/folders/)[^\r\n\"'<>|,;]*"

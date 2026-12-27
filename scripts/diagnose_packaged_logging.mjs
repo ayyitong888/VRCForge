@@ -67,6 +67,7 @@ const requiredSupportMembers = [
   "checkpoints.json",
 ];
 const sensitiveFragments = new Set([privateMappingName, privateKeyName]);
+const localSecretFragments = new Set(sensitiveFragments);
 const privateStoreFragments = new Set([privateMappingName, privateKeyName]);
 const trackedProcesses = new Map();
 let packageExecutableNames = [];
@@ -280,7 +281,10 @@ function transportProvenanceIsSafe(value) {
 function registerSensitive(...values) {
   for (const value of values.flat(Infinity)) {
     const text = String(value || "");
-    if (text.length >= 4) sensitiveFragments.add(text);
+    if (text.length >= 4) {
+      sensitiveFragments.add(text);
+      localSecretFragments.add(text);
+    }
   }
 }
 
@@ -384,7 +388,9 @@ function createPrivateFixture() {
     privateMac,
     sentinel,
   };
-  registerSensitive(Object.values(fixture));
+  // The local log retains diagnostic identities. Shared artifacts must omit them.
+  for (const value of Object.values(fixture)) sensitiveFragments.add(value);
+  registerSensitive(apiKey, authorization, authorization.slice("Bearer ".length), sentinel);
   return fixture;
 }
 
@@ -1300,7 +1306,10 @@ async function rapidlySetLogSlider(cdp, indices) {
 
 function diagnosticLogText(name, buffer) {
   const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
-  if (privacyFindings(text).length > 0 || text.includes("\uFFFD")) {
+  const findings = name === notificationLogName
+    ? privacyFindings(text)
+    : privacyFindings(text, localSecretFragments, { rejectAbsolutePaths: false });
+  if (findings.length > 0 || text.includes("\uFFFD")) {
     throw new Error("Log privacy scan failed.");
   }
   if (name !== notificationLogName) return text;
@@ -1328,7 +1337,6 @@ function diagnosticLogText(name, buffer) {
 async function scanLogDirectory() {
   const directoryEntries = await readdir(logRoot, { withFileTypes: true });
   const parsed = [];
-  const aliases = new Set();
   let fileCount = 0;
   let totalBytes = 0;
   let nonblankLines = 0;
@@ -1341,7 +1349,6 @@ async function scanLogDirectory() {
     if (text === null) continue;
     fileCount += 1;
     totalBytes += buffer.length;
-    for (const match of text.matchAll(/\b(?:usr|prj|avt|net)_[0-9a-f]{16}\b/g)) aliases.add(match[0]);
     for (const line of text.split(/\r?\n/)) {
       if (!line.trim()) continue;
       nonblankLines += 1;
@@ -1355,7 +1362,6 @@ async function scanLogDirectory() {
     totalBytes,
     nonblankLines,
     parsed,
-    aliases: [...aliases].sort(),
   };
 }
 
@@ -1494,38 +1500,45 @@ async function exerciseTransportProvenance(cdp) {
   return provenance;
 }
 
+function localIdentityFields(fixture) {
+  return {
+    windowsUser: fixture.windowsUser,
+    projectPath: fixture.projectPath,
+    avatarPath: fixture.avatarPath,
+    avatarName: fixture.avatarName,
+    blueprintId: fixture.blueprintId,
+    privateIp: fixture.privateIp,
+    mac: fixture.privateMac,
+  };
+}
+
 function buildPrivateQuery(privateFixture, phase) {
-  const params = new URLSearchParams();
-  params.set("refreshProjects", "false");
-  params.set("phase", phase);
-  params.set("windowsUser", privateFixture.windowsUser);
-  params.set("projectPath", privateFixture.projectPath);
-  params.set("avatarPath", privateFixture.avatarPath);
-  params.set("avatarName", privateFixture.avatarName);
-  params.set("blueprintId", privateFixture.blueprintId);
-  params.set("api_key", privateFixture.apiKey);
-  params.set("authorization", privateFixture.authorization);
-  params.set("privateIp", privateFixture.privateIp);
-  params.set("mac", privateFixture.privateMac);
-  params.set("secret", privateFixture.sentinel);
-  const encoded = params.toString();
-  const roundTrip = new URLSearchParams(encoded);
-  const expected = Object.entries({
-    windowsUser: privateFixture.windowsUser,
-    projectPath: privateFixture.projectPath,
-    avatarPath: privateFixture.avatarPath,
-    avatarName: privateFixture.avatarName,
-    blueprintId: privateFixture.blueprintId,
+  const fields = {
+    refreshProjects: "false",
+    phase,
+    ...localIdentityFields(privateFixture),
     api_key: privateFixture.apiKey,
     authorization: privateFixture.authorization,
-    privateIp: privateFixture.privateIp,
-    mac: privateFixture.privateMac,
     secret: privateFixture.sentinel,
-  });
-  const encodingVerified = expected.every(([key, value]) => roundTrip.get(key) === value)
+  };
+  const encoded = new URLSearchParams(fields).toString();
+  const roundTrip = new URLSearchParams(encoded);
+  const encodingVerified = Object.entries(fields).every(([key, value]) => roundTrip.get(key) === value)
     && !encoded.includes(privateFixture.projectPath)
     && /%5C/i.test(encoded);
   return { encoded, encodingVerified };
+}
+
+function privateTraceTimestamp(scan, { phase, timestamp }, identity) {
+  const rows = transportInteractionRows(scan, {
+    kind: "direct_http", method: "GET", route: "/api/app/bootstrap",
+  }).filter((row) => row.level === "trace" && row.data.status === 200 && row.data.query?.phase === phase);
+  const expected = { ...identity, api_key: "[REDACTED]", authorization: "[REDACTED]", secret: "[REDACTED]" };
+  if (rows.length !== 1 || (timestamp && rows[0].timestamp !== timestamp)
+      || !Object.entries(expected).every(([key, value]) => rows[0].data.query[key] === value)) {
+    throw new Error("Private trace evidence was missing, ambiguous, or incorrectly redacted.");
+  }
+  return rows[0].timestamp;
 }
 
 function extractIdentityChain(diagnostics, privateFixture) {
@@ -1577,8 +1590,8 @@ async function injectPrivateContext(level, privateFixture, phase) {
   if (diagnostics?.logLevel !== level) throw new Error("Diagnostics POST did not return the live level.");
   return {
     queryEncodingVerified: true,
-    diagnostics,
-    chain: extractIdentityChain(diagnostics, privateFixture),
+    phase,
+    timestamp: privateTraceTimestamp(await scanLogDirectory(), { phase }, localIdentityFields(privateFixture)),
   };
 }
 
@@ -1593,11 +1606,8 @@ async function inspectPrivateIdentityStore(privateFixture, expectedChain) {
   const records = Array.isArray(mapping?.records) ? mapping.records : [];
   const values = new Set(records.map((item) => String(item?.value || "")));
   const aliases = new Set(records.map((item) => String(item?.alias || "")));
-  const networkAliases = records
-    .filter((item) => item?.kind === "network" && [privateFixture.privateIp, privateFixture.privateMac].includes(item?.value))
-    .map((item) => String(item.alias || ""))
-    .filter((item) => /^net_[0-9a-f]{16}$/.test(item))
-    .sort();
+  const networkAliases = [privateFixture.privateIp, privateFixture.privateMac].map((value) =>
+    records.find((item) => item?.kind === "network" && item.value === value)?.alias);
   const requiredRawValues = [
     privateFixture.windowsUser,
     privateFixture.projectPath,
@@ -1626,7 +1636,7 @@ async function inspectPrivateIdentityStore(privateFixture, expectedChain) {
     || avatarRecord?.userAlias !== expectedChain.userAlias
     || avatarRecord?.projectAlias !== expectedChain.projectAlias
     || avatarRecord?.avatarName !== privateFixture.avatarName
-    || networkAliases.length < 2
+    || !networkAliases.every((alias) => /^net_[0-9a-f]{16}$/.test(alias))
   ) {
     throw new Error("Private identity store proof failed.");
   }
@@ -1702,10 +1712,10 @@ async function readSupportBundleMembers(bundlePath) {
   };
 }
 
-async function validateSupportBundle(bundlePath, privateStore) {
+async function validateSupportBundle(bundlePath, privateStore, chain, sample) {
   const canonicalBundle = normalizedPath(await realpath(bundlePath));
   const canonicalArtifacts = normalizedPath(await realpath(artifactRoot));
-  if (!canonicalBundle.startsWith(`${canonicalArtifacts}/`) || !/^vrcforge-support-\d{8}-\d{6}\.zip$/.test(basename(bundlePath))) {
+  if (!canonicalBundle.startsWith(`${canonicalArtifacts}/`) || !/^vrcforge-support-\d{8}-\d{6}-\d{6}-[0-9a-f]{6}\.zip$/.test(basename(bundlePath))) {
     throw new Error("Support bundle path was outside the isolated artifact root.");
   }
   const bundle = await readSupportBundleMembers(bundlePath);
@@ -1736,12 +1746,8 @@ async function validateSupportBundle(bundlePath, privateStore) {
     || safetyPosture?.checkpoint?.requiredBeforeOrdinaryWrite !== true
     || safetyPosture?.checkpoint?.restoreAndRecoveryExempt !== true
     || safetyPosture?.rollback?.approvalRecordRequired !== true
-    || typeof safetyPosture?.rollback?.manualApprovalRequired !== "boolean"
-    || safetyPosture.rollback.manualApprovalRequired
-      !== (safetyPosture.externalAgent.selectedMode !== "roslyn_full_auto")
-    || typeof safetyPosture?.rollback?.restoreMayAutoExecute !== "boolean"
-    || safetyPosture.rollback.restoreMayAutoExecute
-      !== (safetyPosture.externalAgent.selectedMode === "roslyn_full_auto")
+    || safetyPosture?.rollback?.manualApprovalRequired !== true
+    || safetyPosture?.rollback?.restoreMayAutoExecute !== false
     || typeof safetyPosture?.fullPermission?.canOverrideExplicitApproval !== "boolean"
     || safetyPosture.fullPermission.canOverrideExplicitApproval
       !== (safetyPosture.externalAgent.selectedMode === "roslyn_full_auto")
@@ -1751,18 +1757,20 @@ async function validateSupportBundle(bundlePath, privateStore) {
     || safetyPosture?.diagnostics?.traceAllowed !== false
   ) throw new Error("Support bundle safety-posture report was incomplete.");
   const logText = byName.get("diagnostic-log.txt");
-  const logLines = logText.split(/\r?\n/).filter((line) => line.trim());
-  if (
-    logLines.length === 0
-    || !logLines.every((line) => parseLogLine(line))
-    || !/\b(?:usr|prj|avt|net)_[0-9a-f]{16}\b/.test(logText)
-  ) throw new Error("Support bundle log excerpt was not readable/redacted.");
-  if (!privateStore.networkAliases.every((alias) => combined.includes(alias))) {
-    throw new Error("Support bundle omitted the redacted network evidence.");
-  }
+  const parsed = logText.split(/\r?\n/).filter((line) => line.trim()).map(parseLogLine);
+  if (!parsed.every(Boolean)) throw new Error("Support bundle log excerpt was not readable.");
+  privateTraceTimestamp({ parsed }, sample, {
+    windowsUser: chain.userAlias,
+    projectPath: chain.projectAlias,
+    avatarPath: chain.avatarAlias,
+    avatarName: chain.avatarAlias,
+    blueprintId: chain.avatarAlias,
+    privateIp: privateStore.networkAliases[0],
+    mac: privateStore.networkAliases[1],
+  });
   return {
     includeFullPathsRequested: true,
-    includeFullPathsEffective: false,
+    effectiveFullPathsDisabled: true,
     memberCount: byName.size,
     totalBytes: bundle.totalBytes,
     identityProjectionExcluded: true,
@@ -1772,6 +1780,24 @@ async function validateSupportBundle(bundlePath, privateStore) {
     safetyPostureReflectsFinalSafeState: true,
     privacyScanClean: true,
   };
+}
+
+async function inspectPrivateExport(cdp, fixture, sample) {
+  const response = await appApi("/api/app/support-bundle", {
+    method: "POST",
+    timeoutMs: 120_000,
+    body: { includeFullPaths: true, logLimit: 500 },
+  });
+  if (response?.ok !== true || response.redacted !== true || !response.bundlePath) {
+    throw new Error("Support bundle creation failed.");
+  }
+  // Export creates identity aliases. Match them against this launch's injected trace.
+  const diagnostics = await appApi(diagnosticsRoute);
+  const chain = extractIdentityChain(diagnostics, fixture);
+  const store = await inspectPrivateIdentityStore(fixture, chain);
+  const projectionExcluded = await assertPrivateStoreProjectionAbsent(cdp, diagnostics);
+  const bundle = await validateSupportBundle(response.bundlePath, store, chain, sample);
+  return { chain, store, projectionExcluded, bundle };
 }
 
 async function advancedSettingsState() {
@@ -2295,8 +2321,9 @@ function validateFinalContract(report) {
     report.logFiles?.canonicalNamesOnly,
     report.logFiles?.utf8AndPhysicalGrammar,
     report.privacy?.queryEncodingVerified,
-    report.privacy?.diagnosticsPostIdentityReadback,
-    report.privacy?.rawValuesAbsentFromLogs,
+    report.privacy?.identityReadbackAfterExport,
+    report.privacy?.localIdentitiesPreserved,
+    report.privacy?.credentialsAbsentFromLogs,
     report.privacy?.allAliasKindsObserved,
     report.privacy?.eventPrivacyClean,
     report.privacy?.logEventsExcludedFromWebView,
@@ -2305,13 +2332,15 @@ function validateFinalContract(report) {
     report.privateStore?.secretsExcludedFromMapping,
     report.privateStore?.keyIs32Bytes,
     report.privateStore?.observableProjectionExcluded,
-    report.supportBundle?.includeFullPathsRequested,
-    report.supportBundle?.effectiveFullPathsDisabled,
-    report.supportBundle?.privacyScanClean,
-    report.supportBundle?.identityProjectionExcluded,
-    report.supportBundle?.readableRedactedLogExcerpt,
-    report.supportBundle?.safetyPosturePresent,
-    report.supportBundle?.safetyPostureReflectsFinalSafeState,
+    ...[report.supportBundle?.firstLaunch, report.supportBundle?.secondLaunch].flatMap((bundle) => [
+      bundle?.includeFullPathsRequested,
+      bundle?.effectiveFullPathsDisabled,
+      bundle?.privacyScanClean,
+      bundle?.identityProjectionExcluded,
+      bundle?.readableRedactedLogExcerpt,
+      bundle?.safetyPosturePresent,
+      bundle?.safetyPostureReflectsFinalSafeState,
+    ]),
     report.developerOptions?.firstRound?.immediateCancelEnabled,
     report.developerOptions?.firstRound?.immediateConfirmDisabled,
     report.developerOptions?.firstRound?.backendStayedDisabled,
@@ -2425,6 +2454,14 @@ function runSelfTest() {
   const selfRaw = ["SELF", "TEST", "PRIVATE", randomBytes(5).toString("hex")].join("_");
   const selfPath = [["Q", ":"].join(""), "probe", "private", "item"].join("\\");
   const selfForbidden = new Set([selfRaw, privateMappingName, privateKeyName]);
+  const fixture = createPrivateFixture();
+  const identity = localIdentityFields(fixture);
+  const sample = { phase: "sample", timestamp: directEvent.timestamp };
+  const raw = Object.fromEntries(new URLSearchParams(buildPrivateQuery(fixture, sample.phase).encoded));
+  const traceLine = (query) => validLine.replace("[DEBUG]", "[TRACE]").split(" | data=")[0]
+    + " | data=" + JSON.stringify({ ...directEvent.data, method: "GET", path: "/api/app/bootstrap", status: 200, query });
+  const localLine = traceLine({ ...raw, api_key: "[REDACTED]", authorization: "[REDACTED]", secret: "[REDACTED]" });
+  const localSample = { parsed: [parseLogLine(diagnosticLogText("sample.log", Buffer.from(localLine)))] };
   const notification = Buffer.from('{"timestampMs":1,"stage":"runs_requested","error":null}\n');
   const selectsSection = (labels, key) => {
     let clicked;
@@ -2568,6 +2605,24 @@ function runSelfTest() {
         },
       }],
     }).length === 0,
+    localIdentityRetainedOnlyInPrivateCopy: privateTraceTimestamp(localSample, sample, identity) === sample.timestamp
+      && privacyFindings(localLine).length > 0,
+    localCredentialLeaksRejected: [raw.api_key, raw.authorization, raw.secret].every((secret) => {
+      try {
+        diagnosticLogText("sample.log", Buffer.from(localLine.replace("[REDACTED]", secret)));
+        return false;
+      } catch (error) {
+        return error.message === "Log privacy scan failed.";
+      }
+    }),
+    unrelatedPrivateTraceRejected: (() => {
+      try {
+        privateTraceTimestamp(localSample, { ...sample, timestamp: ipcEvent.timestamp }, identity);
+        return false;
+      } catch {
+        return true;
+      }
+    })(),
     privacyScannerDetectsRaw: privacyFindings(`value=${selfRaw}`, selfForbidden, { rejectAbsolutePaths: false }).length > 0,
     privacyScannerAllowsAliases: privacyFindings(
       "usr_0123456789abcdef prj_0123456789abcdef avt_0123456789abcdef net_0123456789abcdef",
@@ -2911,7 +2966,7 @@ async function main() {
       && traceReadRows.at(-1)?.level === "trace";
 
     stage = "first-private-inject";
-    const firstPrivate = await injectPrivateContext("trace", privateFixture, "first-launch");
+    const firstSample = await injectPrivateContext("trace", privateFixture, "first-launch");
     stage = "first-private-runtime-binding";
     const liveSnapshot = await processSnapshot({ track: true });
     const liveBackend = liveSnapshot.portOwners.find((owner) =>
@@ -2950,33 +3005,22 @@ async function main() {
       throw new Error("Live diagnostics level/readback contract failed.");
     }
 
-    stage = "first-private-store";
-    const firstStore = await inspectPrivateIdentityStore(privateFixture, firstPrivate.chain);
-    stage = "first-private-observable-projection";
-    const privateStoreProjectionExcluded = await assertPrivateStoreProjectionAbsent(
-      app.cdp,
-      firstPrivate.diagnostics,
-    );
+    stage = "first-support-bundle";
+    const firstPrivate = await inspectPrivateExport(app.cdp, privateFixture, firstSample);
+    const firstStore = firstPrivate.store;
+    report.supportBundle.firstLaunch = firstPrivate.bundle;
     stage = "first-private-log-scan";
     const firstLogScan = await scanLogDirectory();
-    const requiredAliases = [
-      firstPrivate.chain.userAlias,
-      firstPrivate.chain.projectAlias,
-      firstPrivate.chain.avatarAlias,
-      ...firstStore.networkAliases,
-    ];
-    stage = "first-private-log-aliases";
-    if (!requiredAliases.every((alias) => firstLogScan.aliases.includes(alias))) {
-      throw new Error("Canonical logs omitted a required redacted identity alias.");
-    }
+    privateTraceTimestamp(firstLogScan, firstSample, localIdentityFields(privateFixture));
     stage = "first-private-event-snapshot";
     const firstInstrumentation = await webViewInstrumentationSnapshot(app.cdp);
     stage = "first-private-event-validation";
     const firstEventEvidence = validateEventIsolation(firstInstrumentation);
     report.privacy = {
-      queryEncodingVerified: firstPrivate.queryEncodingVerified,
-      diagnosticsPostIdentityReadback: true,
-      rawValuesAbsentFromLogs: true,
+      queryEncodingVerified: firstSample.queryEncodingVerified,
+      identityReadbackAfterExport: true,
+      localIdentitiesPreserved: true,
+      credentialsAbsentFromLogs: true,
       allAliasKindsObserved: true,
       aliases: {
         user: firstPrivate.chain.userAlias,
@@ -2995,7 +3039,7 @@ async function main() {
       keyPresent: firstStore.keyPresent,
       keyIs32Bytes: firstStore.keyBytes === 32,
       aliasesBound: firstStore.aliasesBound,
-      observableProjectionExcluded: privateStoreProjectionExcluded,
+      observableProjectionExcluded: firstPrivate.projectionExcluded,
     };
     report.logFiles.canonicalNamesOnly = true;
     report.logFiles.utf8AndPhysicalGrammar = firstLogScan.nonblankLines > 0;
@@ -3029,8 +3073,7 @@ async function main() {
     report.runtimeBinding.secondLaunchBackendListenerBound = secondRuntime.backendListenerBound;
 
     stage = "developer-options";
-    let secondPrivate;
-    let secondStore;
+    let secondSample;
     const developerOptions = await exerciseDeveloperOptions(
       app.cdp,
       Number(initialUi.settingsNavCount || 0),
@@ -3047,8 +3090,7 @@ async function main() {
         if (!fiveLevelRange) throw new Error("Trace level was not exposed after modal confirmation.");
         await setLogSlider(app.cdp, 4);
         const trace = await waitForDiagnosticsLevel(app.cdp, "trace", 4);
-        secondPrivate = await injectPrivateContext("trace", privateFixture, "second-launch");
-        secondStore = await inspectPrivateIdentityStore(privateFixture, secondPrivate.chain);
+        secondSample = await injectPrivateContext("trace", privateFixture, "second-launch");
         return {
           fiveLevelRange,
           traceReachedViaDom: trace.status?.logLevel === "trace"
@@ -3058,7 +3100,7 @@ async function main() {
         };
       },
     );
-    if (!secondPrivate || !secondStore || developerOptions.enabledEvidence?.traceReachedViaDom !== true) {
+    if (!secondSample || developerOptions.enabledEvidence?.traceReachedViaDom !== true) {
       throw new Error("Second-launch Trace/private identity evidence was incomplete.");
     }
     report.developerOptions = {
@@ -3068,6 +3110,10 @@ async function main() {
     report.defaultState.developerLowLevelHidden = report.developerOptions.developerNavHiddenByDefault === true;
     report.logLevels.secondLaunchTraceReachedViaDom = developerOptions.enabledEvidence.traceReachedViaDom === true;
     report.logLevels.errorLevelGate = developerOptions.errorLevelGate;
+    stage = "second-support-bundle";
+    const secondPrivate = await inspectPrivateExport(app.cdp, privateFixture, secondSample);
+    const secondStore = secondPrivate.store;
+    report.supportBundle.secondLaunch = secondPrivate.bundle;
     const stableAcrossRestart = identityChainsEqual(firstPrivate.chain, secondPrivate.chain)
       && firstStore.networkAliases.join("|") === secondStore.networkAliases.join("|");
     if (!stableAcrossRestart) throw new Error("Diagnostic aliases changed across restart.");
@@ -3084,38 +3130,13 @@ async function main() {
     report.privacy.logEventsExcludedFromWebView = developerEventEvidence.logEventsExcludedFromWebView;
     report.privacy.secondLaunchEventCount = developerEventEvidence.capturedLogEventCount;
 
-    stage = "support-bundle";
-    const bundleResponse = await appApi("/api/app/support-bundle", {
-      method: "POST",
-      timeoutMs: 120_000,
-      body: { includeFullPaths: true, logLimit: 500 },
-    });
-    if (bundleResponse?.ok !== true || bundleResponse?.redacted !== true || !bundleResponse?.bundlePath) {
-      throw new Error("Support bundle creation failed.");
-    }
-    const bundleProof = await validateSupportBundle(String(bundleResponse.bundlePath), secondStore);
-    report.supportBundle = {
-      includeFullPathsRequested: bundleProof.includeFullPathsRequested,
-      effectiveFullPathsDisabled: bundleProof.includeFullPathsEffective === false,
-      memberCount: bundleProof.memberCount,
-      totalBytes: bundleProof.totalBytes,
-      identityProjectionExcluded: bundleProof.identityProjectionExcluded,
-      privateStoreFilesExcluded: bundleProof.privateStoreFilesExcluded,
-      readableRedactedLogExcerpt: bundleProof.readableRedactedLogExcerpt,
-      safetyPosturePresent: bundleProof.safetyPosturePresent,
-      safetyPostureReflectsFinalSafeState: bundleProof.safetyPostureReflectsFinalSafeState,
-      privacyScanClean: bundleProof.privacyScanClean,
-    };
-
     stage = "open-logs-folder";
     await openAboutSettings(app.cdp);
     report.openLogsFolder = await invokeOpenLogsFolderOnce(app.cdp);
 
     stage = "final-log-event-scan";
     const finalLogScan = await scanLogDirectory();
-    if (!requiredAliases.every((alias) => finalLogScan.aliases.includes(alias))) {
-      throw new Error("Final canonical log scan omitted required aliases.");
-    }
+    privateTraceTimestamp(finalLogScan, secondSample, localIdentityFields(privateFixture));
     const finalInstrumentation = await webViewInstrumentationSnapshot(app.cdp);
     const finalEventEvidence = validateEventIsolation(finalInstrumentation);
     report.privacy.eventPrivacyClean = finalEventEvidence.privacyScanClean;

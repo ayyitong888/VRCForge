@@ -114,7 +114,7 @@ def test_desktop_chat_storage_log_is_available_in_diagnostic_history(tmp_path: P
     assert manager.tail_entries(1)[0]["data"] == data
 
 
-def test_read_history_selected_file_returns_raw_entries_and_truncation(tmp_path: Path) -> None:
+def test_read_history_masks_credentials_in_existing_files_without_rewriting_them(tmp_path: Path) -> None:
     _, manager = make_manager(tmp_path)
     path = tmp_path / "logs" / "vrcforge_2026-09-12_01-02-03_1.log"
     path.parent.mkdir(parents=True)
@@ -131,7 +131,8 @@ def test_read_history_selected_file_returns_raw_entries_and_truncation(tmp_path:
     assert result["file"] == path.name
     assert result["truncated"] is True
     assert [entry["message"] for entry in result["logs"]] == ["second"]
-    assert full["logs"][0]["data"]["token"] == "secret-token"
+    assert full["logs"][0]["data"]["token"] == "[REDACTED]"
+    assert "secret-token" in path.read_text(encoding="utf-8")
 
 
 def test_read_history_bounds_an_unterminated_oversized_line(tmp_path: Path) -> None:
@@ -517,29 +518,34 @@ def test_file_size_limit_rotates_to_a_new_same_second_shard() -> None:
         assert all(len(path.read_text(encoding="utf-8").splitlines()) == 1 for path in files)
 
 
-def test_local_log_disk_memory_and_history_preserve_original_paths_and_values() -> None:
+def test_local_log_disk_memory_and_history_mask_credentials_and_preserve_diagnostic_values() -> None:
     project = windows_user_path("Probe User", "My Private Project")
     source = project + chr(92) + "Assets" + chr(92) + "Long Asset " * 20 + ".prefab"
     token = "TEST_ONLY_LOCAL_LOG_TOKEN"
-    payload = {"projectPath": project, "authorization": f"Bearer {token}", "detail": "detail " * 100,
-               "nextRequest": {"tool": "read", "arguments": {"projectPath": project,
-                   "path": source, "textOffset": 4000}}, "tokenCount": 37}
+    payload = {
+        "projectPath": project, "authorization": f"Bearer {token}", "detail": "detail " * 100,
+        "nextRequest": {"tool": "read", "arguments": {"projectPath": project, "path": source, "textOffset": 4000}},
+        "tokenCount": 37, "nested": [{"api_key": token, "password": token, "error": f"password={token}"}],
+    }
     context = {"projectPath": project, "avatarName": "Probe Avatar"}
     with TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)
         privacy, manager = make_manager(root)
-        with patch.object(privacy, "redact", side_effect=AssertionError("local logs must not redact")):
-            emitted = manager.emit("info", "runtime", f"Read {source}", payload, context=context)
+        with patch.object(privacy, "redact", side_effect=AssertionError("local logs must not register aliases")):
+            emitted = manager.emit("info", "runtime", f"Read {source} with Bearer {token}", payload, context=context)
             assert emitted is not None
-            assert emitted["message"] == f"Read {source}"
-            assert emitted["data"] == {**payload, "identityContext": context}
+            assert emitted["message"] == f"Read {source} with Bearer [REDACTED]"
+            assert emitted["data"] == {
+                **payload, "authorization": "[REDACTED]", "identityContext": context,
+                "nested": [{"api_key": "[REDACTED]", "password": "[REDACTED]", "error": "password=[REDACTED]"}],
+            }
             assert manager.recent_snapshot()[-1]["data"] == emitted["data"]
             assert manager.tail_entries(1)[0]["data"] == emitted["data"]
             assert manager.read_history(manager.active_path.name)["logs"][0]["data"] == emitted["data"]
             assert parse_log_line(manager.tail_lines(1)[0])["data"] == emitted["data"]
-        disk = parse_log_line(manager.active_path.read_text(encoding="utf-8").strip())
-        assert disk["data"] == emitted["data"]
-        assert manager.status()["redaction"]["beforeDisk"] is False
+        assert token not in manager.active_path.read_text(encoding="utf-8")
+        assert manager.status()["redaction"]["beforeDisk"] is True
+        assert payload["authorization"] == f"Bearer {token}"
         assert composition.dashboard_log_operations.summarize_debug_payload(payload) == payload
         assert not (root / "config" / "diagnostic-identities.json").exists()
 
@@ -663,7 +669,8 @@ def test_ordinary_log_preserves_identity_context_and_encoded_diagnostics() -> No
         detail = entry["data"]["thirdPartyError"]
         assert encoded_project in detail
         assert encoded_blueprint in detail
-        assert encoded_secret in detail
+        assert encoded_secret not in detail
+        assert "&token=[REDACTED]" in detail
 
 
 def test_identity_mapping_prunes_after_five_days() -> None:
@@ -837,9 +844,9 @@ def test_local_logging_ignores_export_privacy_failure_and_survives_disk_failure(
         root = Path(temp_dir)
         privacy, manager = make_manager(root)
         with patch.object(privacy, "redact", side_effect=OSError("export mapping unavailable")):
-            assert manager.emit("error", "failure", sentinel, {"token": sentinel}) is not None
+            assert manager.emit("error", "failure", "first event", {"token": sentinel}) is not None
         before = manager.active_path.read_text(encoding="utf-8")
-        assert sentinel in before
+        assert "first event" in before and sentinel not in before
         with patch.object(manager, "_append_line_locked", side_effect=OSError("disk full")):
             assert manager.emit("error", "failure", "second event", {"token": sentinel}) is None
         assert manager.active_path.read_text(encoding="utf-8") == before
@@ -1306,7 +1313,7 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
             path: path.read_bytes() for path in (root / "logs").glob("vrcforge_*.log")
         }
         assert project in manager.tail_entries(2)[0]["data"]["projectPath"]
-        assert secret in manager.tail_entries(2)[1]["data"]["query"]["api_key"]
+        assert manager.tail_entries(2)[1]["data"]["query"]["api_key"] == "[REDACTED]"
         support_dir = root / "support"
         with (
             patch.object(composition.DASHBOARD_LOGS, "emit_log"),
@@ -1523,9 +1530,8 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
         log_content = "\n".join(
             path.read_text(encoding="utf-8") for path in (Path(temp_dir) / "logs").glob("vrcforge_*.log")
         )
-        assert issued_ids
-        assert issued_ids[-1] in log_content
-        assert "/developer-challenge/[REDACTED]" not in log_content
+        assert all(challenge_id not in log_content for challenge_id in issued_ids)
+        assert "/developer-challenge/[REDACTED]" in log_content
 
     routes = {
         (route.path, method)
