@@ -16,6 +16,7 @@ from collections import deque
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
 from threading import Condition, Lock, RLock, Timer, local
 from typing import Any, Callable, Iterable, Iterator, Mapping
@@ -3302,7 +3303,8 @@ class AgentCheckpointRecoveryService:
                     if current and isinstance(current.get("fileChanges"), dict):
                         return current
                 path = self._resolve_checkpoint_archive_path(checkpoint, "archive")
-                settled = capture_operation(checkpoint, path, self._iter_archive_project_files)
+                scan = partial(self._iter_archive_project_files, excluded=checkpoint.get("skippedBrokenLinks", ()))
+                settled = capture_operation(checkpoint, path, scan)
                 self._append_checkpoint(settled)
                 return settled
             except Exception as exc:
@@ -3383,6 +3385,8 @@ class AgentCheckpointRecoveryService:
         walk_s = read_s = compress_s = flush_s = 0.0
         is_full_snapshot = not (archive_files or footprint or restore_files)
         directories = [] if (is_full_snapshot and record.get("restoreMode") == "operation") else None
+        skipped_links: list[str] = []
+        failure = None
         try:
             archive_dir.mkdir(parents=True, exist_ok=True)
             if temp_path.exists():
@@ -3398,6 +3402,7 @@ class AgentCheckpointRecoveryService:
                         if archive_files or footprint else
                         self._iter_archive_project_files(
                             project_base, UNITY_PROJECT_CHECKPOINT_SCOPE, directories, present_roots=pathspecs,
+                            skipped_links=skipped_links,
                         )
                     )
                     for source, relative in sources:
@@ -3418,47 +3423,26 @@ class AgentCheckpointRecoveryService:
                     temp_path.unlink()
             except OSError:
                 pass
-            total_s = time.perf_counter() - archive_started_clock
-            record.update(
-                {
-                    "ok": False,
-                    "blocking": True,
-                    "status": "failed",
-                    "strategy": "archive",
-                    "archivePath": str(archive_path),
-                    "pathspecs": pathspecs,
-                    **({"archiveFiles": archive_files} if archive_files or footprint else {}),
-                    "checkpointScope": checkpoint_scope,
-                    "archiveStartedAt": archive_started_at,
-                    "archiveFinishedAt": utc_now_iso(),
-                    "archiveElapsedMs": ms(total_s),
-                    "archiveTiming": finalize_archive_timing(walk_s=walk_s, read_s=read_s, compress_s=compress_s, flush_s=flush_s, total_s=total_s),
-                    "archiveBytes": temp_path.stat().st_size if temp_path.exists() else 0,
-                    "error": f"Archive checkpoint failed: {exc}",
-                }
-            )
-            self._append_checkpoint(record)
-            return record
+            failure = f"Archive checkpoint failed: {exc}"
 
         total_s = time.perf_counter() - archive_started_clock
         record.update(
-            {
-                "ok": True,
-                "status": "pending_operation" if record.get("restoreMode") == "operation" else "ready",
-                "strategy": "archive",
-                "archivePath": str(archive_path),
-                "pathspecs": pathspecs,
-                **({"archiveFiles": archive_files} if archive_files or footprint else {}),
-                "checkpointScope": checkpoint_scope,
-                "fileCount": file_count,
-                "uncompressedBytes": total_bytes,
-                "archiveBytes": archive_path.stat().st_size,
-                "archiveStartedAt": archive_started_at,
-                "archiveFinishedAt": utc_now_iso(),
-                "archiveElapsedMs": ms(total_s),
-                "archiveTiming": finalize_archive_timing(walk_s=walk_s, read_s=read_s, compress_s=compress_s, flush_s=flush_s, total_s=total_s),
-            }
+            strategy="archive", archivePath=str(archive_path), pathspecs=pathspecs, checkpointScope=checkpoint_scope,
+            archiveStartedAt=archive_started_at, archiveFinishedAt=utc_now_iso(), archiveElapsedMs=ms(total_s),
+            archiveTiming=finalize_archive_timing(walk_s=walk_s, read_s=read_s, compress_s=compress_s,
+                                                  flush_s=flush_s, total_s=total_s),
         )
+        if archive_files or footprint:
+            record["archiveFiles"] = archive_files
+        if skipped_links:
+            record["skippedBrokenLinks"] = skipped_links
+        if failure:
+            record.update(ok=False, blocking=True, status="failed", error=failure,
+                          archiveBytes=temp_path.stat().st_size if temp_path.exists() else 0)
+            self._append_checkpoint(record)
+            return record
+        record.update(ok=True, status="pending_operation" if record.get("restoreMode") == "operation" else "ready",
+                      fileCount=file_count, uncompressedBytes=total_bytes, archiveBytes=archive_path.stat().st_size)
         record["archiveTiming"].update(metrics)
         record["parentCheckpointId"] = archive.parent_id
         record["storedBytes"] = metrics["storedBytes"]
@@ -3973,7 +3957,7 @@ class AgentCheckpointRecoveryService:
                 [(project_root / Path(*PurePosixPath(name).parts), name)
                  for name in ([*scope["archiveFiles"], *scope["archiveAbsentFiles"]] if footprint else archive_files)]
                 if archive_files or footprint else
-                self._iter_archive_project_files(project_root, pathspecs)
+                self._iter_archive_project_files(project_root, pathspecs, excluded=checkpoint.get("skippedBrokenLinks", ()))
             )
             for source, relative in sources:
                 if (archive_files or footprint) and not source.is_file():
@@ -4064,7 +4048,7 @@ class AgentCheckpointRecoveryService:
     @staticmethod
     def _iter_archive_project_files(
         project_root: Path, pathspecs: Iterable[str], directories: list[str] | None = None,
-        *, present_roots: list[str] | None = None,
+        *, present_roots: list[str] | None = None, skipped_links: list[str] | None = None, excluded: Iterable[str] = (),
     ) -> list[tuple[Path, str]]:
         from backend.approval.win_dir_scan import (
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, WIN_BATCH_SCAN, iter_dir_entries,
@@ -4074,16 +4058,24 @@ class AgentCheckpointRecoveryService:
             raise exc
 
         root = Path(os.path.abspath(project_root))
+        omitted = {root / name for name in excluded}
+
+        def scan_stat(path: Path, *, optional=False):
+            try:
+                return path.stat()
+            except FileNotFoundError:
+                if skipped_links is not None and (path.is_symlink() or path.is_junction()):
+                    skipped_links.append(path.relative_to(root).as_posix())
+                elif not optional:
+                    raise
+                return None
+
         collected: list[tuple[Path, str]] = []
         visited_dirs: set[tuple[int, int]] = set()
         for name in pathspecs:
             base = root / name
-            try:
-                base_stat = base.stat()
-            except FileNotFoundError:
-                # Optional roots can be absent. Never infer absence from a failed enumeration.
-                continue
-            if not stat.S_ISDIR(base_stat.st_mode):
+            base_stat = scan_stat(base, optional=True)
+            if base_stat is None or not stat.S_ISDIR(base_stat.st_mode):
                 continue
             if present_roots is not None:
                 present_roots.append(name)
@@ -4100,9 +4092,13 @@ class AgentCheckpointRecoveryService:
                     child_dirs: list[tuple[Path, str, int]] = []
                     for entry_name, attrs, file_id in entries:
                         child_path = cur_dir / entry_name
+                        if omitted and child_path in omitted:
+                            continue
                         child_rel = f"{cur_rel}/{entry_name}"
                         if attrs & FILE_ATTRIBUTE_REPARSE_POINT:
-                            target_stat = child_path.stat()
+                            target_stat = scan_stat(child_path)
+                            if target_stat is None:
+                                continue
                             if stat.S_ISDIR(target_stat.st_mode):
                                 key = (int(target_stat.st_dev), int(target_stat.st_ino))
                                 if key not in visited_dirs:
@@ -4132,8 +4128,8 @@ class AgentCheckpointRecoveryService:
                 kept_dirs: list[str] = []
                 for dname in dirnames:
                     dpath = Path(dirpath) / dname
-                    dstat = dpath.stat()
-                    if not stat.S_ISDIR(dstat.st_mode):
+                    dstat = None if omitted and dpath in omitted else scan_stat(dpath)
+                    if dstat is None or not stat.S_ISDIR(dstat.st_mode):
                         continue
                     key = (int(dstat.st_dev), int(dstat.st_ino))
                     if key not in visited_dirs:
@@ -4142,7 +4138,8 @@ class AgentCheckpointRecoveryService:
                 dirnames[:] = kept_dirs
                 for fname in filenames:
                     fpath = Path(dirpath) / fname
-                    if stat.S_ISREG(fpath.stat().st_mode):
+                    fstat = None if omitted and fpath in omitted else scan_stat(fpath)
+                    if fstat is not None and stat.S_ISREG(fstat.st_mode):
                         collected.append((fpath, fpath.relative_to(root).as_posix()))
         collected.sort(key=lambda item: item[1])
         return collected
@@ -4240,7 +4237,8 @@ class AgentCheckpointRecoveryService:
                         if target.parent != project_root or target.name not in allowed:
                             raise ValueError(f"Unsafe restore target: {target}")
                         target.mkdir(parents=True, exist_ok=True)
-                    for source, rel in self._iter_archive_project_files(project_root, pathspecs):
+                    skipped = checkpoint.get("skippedBrokenLinks", ())
+                    for source, rel in self._iter_archive_project_files(project_root, pathspecs, excluded=skipped):
                         current[rel] = source
 
                 restored, deleted = self._publish_project_archive_restore(
@@ -4251,9 +4249,17 @@ class AgentCheckpointRecoveryService:
                 if footprint:
                     cleanup_absent_directories(footprint_root, checkpoint)
                 elif not archive_files:
+                    omitted = {project_root / name for name in skipped}
                     for name in pathspecs:
                         root = project_root / name
-                        for directory in sorted((path for path in root.rglob("*") if path.is_dir()), reverse=True):
+                        if omitted:
+                            folders = []
+                            for parent, children, _ in os.walk(root):
+                                children[:] = [d for d in children if Path(parent) / d not in omitted]
+                                folders.extend(Path(parent) / d for d in children)
+                        else:
+                            folders = (path for path in root.rglob("*") if path.is_dir())
+                        for directory in sorted(folders, reverse=True):
                             try:
                                 directory.rmdir()
                             except OSError:

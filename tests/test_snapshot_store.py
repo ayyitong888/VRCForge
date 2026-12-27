@@ -62,6 +62,43 @@ def test_directory_read_failure_cannot_publish_or_settle_a_partial_snapshot(proj
         assert not preview["ok"] and not preview.get("changedFiles")
 
 
+@pytest.mark.parametrize("batch_scan", [False, pytest.param(True, marks=pytest.mark.skipif(
+    os.name != "nt", reason="Windows directory enumeration"))])
+def test_broken_links_stay_outside_the_recorded_snapshot_when_targets_return(project, monkeypatch, batch_scan):
+    from contextlib import ExitStack
+
+    from backend.approval import win_dir_scan
+    from tests.test_junction_and_link_support import _ntfs_junction
+
+    root, service = project
+    monkeypatch.setattr(win_dir_scan, "WIN_BATCH_SCAN", batch_scan)
+    kept = root / "Assets" / "kept.txt"
+    kept.write_bytes(b"before")
+    target = root.parent / "missing"
+    link = root / "Assets" / "Lost"
+    with ExitStack() as stack:
+        for path in (link, root / "Packages"):
+            if os.name == "nt":
+                stack.enter_context(_ntfs_junction(path, target))
+            else:
+                path.symlink_to(target)
+        record = capture(root, service, 0, restoreMode="operation")
+        assert record["ok"] and record["fileCount"] == 1
+        saved = service._load_checkpoint(record["id"])
+        assert saved["skippedBrokenLinks"] == ["Assets/Lost", "Packages"]
+        (target / "empty").mkdir(parents=True)
+        (target / "user.txt").write_bytes(b"user")
+        kept.write_bytes(b"after")
+        settled = service.settle_archive_checkpoint(saved)
+        assert set(settled["fileChanges"]) == {"Assets/kept.txt"}
+        assert not settled.get("afterStateSkippedFiles")
+        params = {"checkpointId": record["id"], "restoreMode": "history"}
+        assert service.preview_restore_checkpoint(params)["changedFiles"] == ["M\tAssets/kept.txt"]
+        assert service.restore_checkpoint(params)["ok"]
+        assert kept.read_bytes() == b"before"
+        assert (link / "empty").is_dir() and (link / "user.txt").read_bytes() == b"user"
+
+
 def test_unreadable_project_root_is_not_an_absent_optional_directory(project, monkeypatch):
     root, service = project
     packages = root / "Packages"
