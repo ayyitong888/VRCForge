@@ -382,7 +382,7 @@ namespace VRCForge.Editor
                 var enriched = payload as JObject ?? JObject.FromObject(payload);
                 enriched["suspectBlendshapes"] = JArray.FromObject(suspectBlendshapes);
                 enriched["suspectBlendshapeDisplacementScope"] =
-                    "Per-shape vertex deltas at the current weight and reconstructed skin pose, in world meters. RMS includes unchanged vertices in the measured region. This ranks contributions for investigation.";
+                    "World-space displacement in meters from Unity baking each active shape alone at its current weight against the same pose without shapes. RMS includes unchanged vertices in the measured region. This ranks contributions for investigation.";
                 payload = enriched;
             }
             return VRCForgeToolResult.Completed("Inspected evaluated bone-region geometry without modifying the scene or assets.", payload);

@@ -720,13 +720,18 @@ namespace VRCForge.Tests.EditMode
 
                 var suspects = SkinnedMeshBlendshapeSuspects.Measure(renderer, new[] { 0, 1 }, true, true);
 
-                Assert.That(expected, Is.GreaterThan(0f));
+                Assert.That(renderer.sharedMesh, Is.SameAs(mesh));
+                Assert.That(renderer.GetBlendShapeWeight(0), Is.EqualTo(current));
+                if (expected == 0f)
+                {
+                    Assert.That(suspects, Is.Empty, "A clamped shape with no native displacement must not be ranked.");
+                    return;
+                }
                 Assert.That(suspects, Has.Length.EqualTo(1));
                 Assert.That(suspects[0].currentWeight, Is.EqualTo(current));
                 Assert.That(suspects[0].affectedVertexCount, Is.EqualTo(1));
                 Assert.That(suspects[0].maximumDisplacementMeters, Is.EqualTo(expected).Within(0.00002));
                 Assert.That(suspects[0].rmsDisplacementMeters, Is.EqualTo(expected / Math.Sqrt(2d)).Within(0.00002));
-                Assert.That(renderer.GetBlendShapeWeight(0), Is.EqualTo(current));
             }
             finally
             {

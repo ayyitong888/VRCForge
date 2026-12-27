@@ -106,8 +106,8 @@ namespace VRCForge.Editor
             }
         }
 
-        // Copy only transforms for explicit pose probes. No avatar scripts or animator run.
-        private sealed class PoseRig
+        // Copy only transforms for native mesh measurements. No avatar scripts or animator run.
+        internal sealed class PoseRig
         {
             private readonly Scene scene;
             internal readonly Dictionary<Transform,Transform> bones=new();
