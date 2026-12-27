@@ -8,74 +8,72 @@
 
 [简体中文](README.md) · [English](README.en.md) · **日本語**
 
-
 **[公式サイト](https://ayyitong888.github.io/VRCForge/ja/)**
 
 </div>
 
-# AI で Unity のシーンや VRChat のアバターとワールドを編集
+# ひと言で VRChat アバターを改変
 
-VRCForge は、自然な言葉で Unity プロジェクトを確認、編集できるツールです。シーンの配置、ワールドの仕掛け作り、アバターの表情や衣装、マテリアル、アニメーションの調整に使えます。
+笑顔を調整できるアバターなら、AI に「もう少し笑顔にして」と頼むだけで、スライダーを調整してくれます。<br>
+調整後は VRCForge が Unity から値を読み取り、指定どおりに変わったかを確認します。<br>
+気に入らなければ、Unity を閉じる前に **Edit → Undo** で今回の調整を元に戻せます。
 
-**[テスト版 v2.0.0-next.1](docs/RELEASE_NOTES_2.0.0-next.1.md) はまだ正式リリースされていません。** 通常の Unity プロジェクトでは VRChat SDK は不要です。導入済みの SDK に応じてアバター用、ワールド用の機能が使えます。App とプラグインは同じビルドのものを使ってください。以下の安定版は 1.12.2 です。
+## どのバージョンを選べばいい？
 
-> Unity プロジェクトを書き換える機能を使う前に、必ずバックアップしてください。
+普段のアバター改変には **安定版** がおすすめです。通常の Unity シーンを編集したり、VRChat ワールドにスポーン地点や椅子、インタラクション用のスクリプトを設定したりするには **テスト版** を選んでください。v2.0.0-next.1 は公開中です。2.0.0 の正式版はまだリリースされていません。
 
-[最新の安定版をダウンロード](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [更新内容（v1.12.2）](docs/RELEASE_NOTES_1.12.2.md)
+**Windows x64 用のインストーラーを 1 つと、同じ行の Unity プラグインをダウンロードしてください。** どちらのプラグインもファイル名は同じです。更新するときもアプリとプラグインを一緒に入れ替えてください。
 
-**v1.12.1 以前からアップグレードする場合は、App と Unity プラグインの両方を更新してください。** 接続する各プロジェクトに、このリリースの `VRCForge.unitypackage` を再インポートしてください。対応するツール契約は 206 です。
+| バージョン | アプリ（どちらか一方） | Unity プラグイン（必須） |
+| --- | --- | --- |
+| [安定版 v1.12.2](https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.2) · [更新内容](docs/RELEASE_NOTES_1.12.2.md) | [オフライン版](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Offline_Installer_x64.exe) · [オンライン版](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v1.12.2/VRCForge.unitypackage) |
+| [テスト版 v2.0.0-next.1](https://github.com/ayyitong888/VRCForge/releases/tag/v2.0.0-next.1) · [更新内容](docs/RELEASE_NOTES_2.0.0-next.1.md) | [オフライン版](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.1/VRCForge_Offline_Installer_x64.exe) · [オンライン版](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.1/VRCForge_Web_Installer_x64.exe) | [VRCForge.unitypackage](https://github.com/ayyitong888/VRCForge/releases/download/v2.0.0-next.1/VRCForge.unitypackage) |
 
-## ダウンロード：App と Unity プラグインの両方が必要
-
-**同じ Release から、以下の両方をダウンロードしてください。**
-
-| 必須ダウンロード | インストール先 |
-| --- | --- |
-| **[App オフラインインストーラー（.exe）](https://github.com/ayyitong888/VRCForge/releases/latest/download/VRCForge_Offline_Installer_x64.exe)** | Windows で実行。[Web インストーラー](https://github.com/ayyitong888/VRCForge/releases/latest/download/VRCForge_Web_Installer_x64.exe) でも可。どちらか一つを選びます。 |
-| **[Unity Core プラグイン（VRCForge.unitypackage）](https://github.com/ayyitong888/VRCForge/releases/latest/download/VRCForge.unitypackage)** | 接続する各 Unity プロジェクトに **Import All**。App のインストールだけでは Unity に接続できません。 |
-
-アップグレード時も App と Unity プラグインの両方を更新してください。
+テスト版では、通常の Unity 2022.3 と 6.0 のプロジェクトに VRChat SDK は不要です。アバターやワールドを編集する場合は、[VRChat が指定する Unity バージョン](https://creators.vrchat.com/sdk/upgrade/current-unity-version/) を使い、対応する SDK をプロジェクトに導入してください。
 
 ## はじめて使う
 
-1. **プロジェクトをバックアップし、App のインストーラーを実行します。** 画面の案内に従ってインストールしてください。
-2. **Unity プロジェクトを開き、プラグインを導入します。** Unity の `Assets > Import Package > Custom Package…` からダウンロードした `VRCForge.unitypackage` を開き、**Import All** をクリックします。コンパイルが終わるまで待ちます。
-3. **VRCForge を開き、対象のプロジェクトを選びます。** アバターを編集する場合は対象のアバターも選択します。 Unity は開いたままにし、App で接続済みになっていることを確認します。一覧にない場合は「新規プロジェクト」から、`Assets` と `ProjectSettings` が入っているフォルダーを追加してください。
-4. **以下から AI の使い方を選びます。** 接続できたら、まず「現在のシーンのオブジェクトと利用できるツールを一覧にして。まだ変更しないで」と頼んでみてください。
+1. **プロジェクトをバックアップしてから、デスクトップアプリをインストールします。** ダウンロードした `.exe` を実行し、画面の案内に従います。
+2. **Unity にプラグインを導入します。** プロジェクトを開き、`Assets → Import Package → Custom Package…` から `VRCForge.unitypackage` を選びます。**Import All** を選び、コンパイルが終わるまで待ちます。接続するプロジェクトごとにこの手順を行ってください。
+3. **VRCForge で同じプロジェクトを選びます。** 一覧にない場合は「新規プロジェクト」から `Assets`、`Packages`、`ProjectSettings` が入っているフォルダーを選びます。両方のアプリを開いたまま接続を確認し、改変するアバターを選んでください。
 
-VRChat プロジェクトがまだない場合は、[Creator Companion（VCC）](https://vcc.docs.vrchat.com/guides/getting-started/) や ALCOM で作成できます。接続できないときは、Unity が開いているか、プラグインを導入したか、Console に赤いコンパイルエラーがないかを確認してください。
+### AI と話す場所を選ぶ
 
-## AI を選ぶ
+- **普段使っている MCP 対応の AI クライアントで話す場合**は、「設定 → MCP → サーバー」で「外部 Agent に接続」をオンにします。クライアントを選んで「MCP 設定を追加」をクリックし、クライアントを再読み込みします。VRCForge でモデルのキーを再入力する必要はありません。[接続手順](USER_MANUAL.md#external-agent-connectors)
+- **VRCForge で直接話す場合**は、「設定 → モデル」でサービスに応じてログインするか API キーを入力し、モデルを選んで接続をテストします。**内蔵エージェントはまだテスト中です。** 現在、処理速度の改善に取り組んでいます。
 
-**内蔵エージェントは現在テスト中です。** 外部 MCP の接続と主なプロジェクト操作はおおむね安定しています。普段のアバター編集には外部 MCP クライアントをおすすめします。
-内蔵エージェントで問題が起きた場合は、[GitHub Issues](https://github.com/ayyitong888/VRCForge/issues) にご報告ください。
+最初はこんなふうに聞いてみてください。
 
-- **VRCForge でチャットする：** 「設定 → モデル」でモデルサービスを選び、API キーを入力して保存します。モデルを選んで接続をテストしてください。
-- **手持ちの MCP エージェントを使う：** 「設定 → コネクター」で「外部 Agent に接続」をオンにし、クライアントを選んで「MCP 設定を追加」をクリックします。汎用接続ガイドをコピーしてエージェントに渡すこともできます。VRCForge と Unity を開いたままクライアントを再起動・再接続し、アバターの確認を依頼してください。編集するときは「プロジェクトの変更を許可」をオンにします。[詳しい接続手順](USER_MANUAL.md#external-agent-connectors)
+> このアバターの口の形を変えられるスライダーの名前と今の値を教えて。まだ変更はしないで。
 
-## 編集・復元・手順の再利用
+Unity では、このスライダーをブレンドシェイプと呼びます。使いたいものが見つかったら、どう調整したいかを AI に伝えましょう。数値が合っていても、表情がイメージどおりかは Unity で確認してください。
 
-編集前に対象と計画を確認し、編集後に見た目と結果を確認してください。操作ごとの確認、自動、完全権限のモードを選べます。自動モードでも高リスク操作は確認し、**チェックポイントの復元には常に別途確認が必要です**。チェックポイントはプロジェクトのバックアップの代わりにはなりません。
+## 編集を元に戻すには？
 
-よく使う手順は **Skills** として保存でき、**.vsk スキルパッケージ** の読み込み・書き出しもできます。[スキルの使い方](USER_MANUAL.md#skill-packages-and-path-to-skill)
+- **表情の調整やオブジェクトの表示切り替え**など、Unity で完全に元に戻せるシーン編集には **Edit → Undo** を使います。こうした操作ではディスクに個別のバックアップは作成されません。
+- **シーンの保存など、それ以外の書き込み**では、初期設定で事前にチェックポイントが作成されます。復元には別途確認が必要です。「設定 → ストレージ → チェックポイントを自動作成」をオフにしている場合は、後で復元できるように編集前に手動で作成してください。[取り消しとチェックポイント](docs/RELEASE_NOTES_1.12.1.md)
 
-2.0.0 は Windows x64 を対象とし、通常の Unity プロジェクトでは 2022.3 と 6.0 に対応します。VRChat プロジェクトでは[公式指定の Unity バージョン](https://creators.vrchat.com/sdk/upgrade/current-unity-version/)を使用してください。編集できる範囲はアバターの調整項目と導入済みプラグインによって異なります。頭部交換やパーツ移植には、メッシュ・ウェイト・UV の手作業が必要な場合があります。対応範囲と制限は [ユーザーマニュアル](USER_MANUAL.md) と [互換性一覧](docs/COMPATIBILITY_MATRIX.md) を参照してください。
+## 外部エージェント向け
 
-## ドキュメントと開発
+VRCForge の MCP ツールでシーンやブレンドシェイプの値を調べ、ユーザーの指示に沿ってアバターを編集できます。書き込みはデスクトップアプリ経由で行ってください。アプリが対象プロジェクトを確認し、現在の権限設定を適用して、操作に応じてバックアップを取ります。ブロックされたら、まずツールが返した実行状況と理由を確認します。承認が必要な場合は変更内容をユーザーに説明し、承認を待ってからツールの案内に従ってください。対象が違う場合はプロジェクトを選び直し、拒否された場合は中止します。アプリを介さずにプロジェクトファイルを直接書き換えないでください。
 
-- [ユーザーマニュアル](USER_MANUAL.md)：操作手順、診断、コマンドライン、トラブルシューティング
-- [最適化](docs/OPTIMIZATION_STRATEGY.md) · [Unity パッケージ作成](packaging/README.md) · [回帰検証の要件](docs/PRODUCT_REGRESSION_CONTRACT.md)
-- [貢献ガイド](CONTRIBUTING.md) · [行動規範](CODE_OF_CONDUCT.md) · [セキュリティ報告](SECURITY.md)
+## 使い方と開発資料
 
-通常は上記のインストーラーをご利用ください。ソースから開発する場合は、リポジトリのルートで実行します。
+よく使う手順はスキルとして保存でき、`.vsk` 形式でインポートやエクスポートもできます。[スキルの使い方](USER_MANUAL.md#skill-packages-and-path-to-skill)
+
+[ユーザーマニュアル](USER_MANUAL.md) · [互換性](docs/COMPATIBILITY_MATRIX.md) · [回帰テスト](docs/PRODUCT_REGRESSION_CONTRACT.md) · [最適化](docs/OPTIMIZATION_STRATEGY.md) · [Unity パッケージの作成](packaging/README.md)
+
+ソースからバックエンドを起動するには、リポジトリのルートで次のコマンドを実行します。
 
 ```powershell
 python -m pip install -r requirements.txt
-start_dashboard.cmd
+python dashboard_server.py
 ```
+
+[コントリビューションガイド](CONTRIBUTING.md) · [行動規範](CODE_OF_CONDUCT.md)
 
 ## プライバシーとライセンス
 
-プロジェクト索引、チャット、メモリ、チェックポイントは既定でローカルに保存されます。外部モデルサービスに送る内容はモデルと操作によって異なります。キー、有料アセット、非公開ファイルは公開せず、診断データを共有する前に内容を確認してください。[プライバシーの詳細](USER_MANUAL.md#privacy-boundary)
+クラウドモデルを使うと、メッセージや作業に必要なプロジェクトの内容が提供元に送信されることがあります。チャットや公開の問い合わせには、秘密鍵や非公開のアセットを貼り付けないでください。
 
-VRCForge は [GPL-3.0-only](LICENSE) で公開されています。Unity MCP Core とツール契約はプロジェクト独自の実装で、公開パッケージに第三者の Unity MCP ランタイムコードは含めていません。第三者の依存関係と表記は [DEPENDENCIES](DEPENDENCIES.md) と [NOTICE](NOTICE) を参照してください。
+[プライバシー](USER_MANUAL.md#privacy-boundary) · [GPL-3.0-only](LICENSE) · [依存関係](DEPENDENCIES.md) · [NOTICE](NOTICE) · [セキュリティ報告](SECURITY.md)
