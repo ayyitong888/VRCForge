@@ -356,6 +356,7 @@
         "requiresFiniteDurationAndFrameBudget": true,
         "pendingAction": "read_original_job_id_without_restart",
         "completedDoesNotMeanVisualAcceptance": true,
+        "outfitClipping": "judge_only_confirmed_settled_target_outfit_and_pose_record_transient_flicker_separately",
         "cleanup": "restore_original_play_state_and_read_back"
       }
     },

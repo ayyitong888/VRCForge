@@ -313,7 +313,8 @@ def _provider_content(
     if uri:
         provenance["sourceUri"] = uri
     if cells:
-        provenance["views"] = [{"sampleIndex": c["sampleIndex"], "viewIndex": c["viewIndex"]} for c in cells]
+        provenance["views"] = [{key: cell[key] for key in ("sampleIndex", "viewIndex", "outfitClipping") if key in cell}
+                               for cell in cells]
     if frame is not None:
         camera = frame.get("cameraEvidence")
         for key, value, limit in (

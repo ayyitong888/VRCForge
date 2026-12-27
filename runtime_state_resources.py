@@ -113,6 +113,44 @@ def _select_inline_states(result, selection):
     return result
 
 
+def _outfit_clipping_samples(result):
+    """Keep every image. Only a delayed follow-up can be checked for a settled outfit."""
+    steps = result.get("stepReceipts", [])
+    batch = result.get("stateBatch") is not None
+    expected = result.get("requestedValue")
+    cursor, changed_at, previous = 0, 0.0, None
+    followups = set()
+    frames = result.get("frames", [])
+    for frame in frames:
+        sample = frame["sampleIndex"]
+        if sample < 0:
+            continue
+        # Batch sample i precedes write i, sometimes within the same Unity frame.
+        # Timed sampling instead consumes every due write before capture.
+        while cursor < len(steps):
+            step = steps[cursor]
+            applied = cursor < sample if batch else step["unityFrame"] <= frame["unityFrame"]
+            if not applied:
+                break
+            if step["parameterName"] == result["parameterName"]:
+                expected = step["afterValue"]
+            if step["beforeValue"] != step["afterValue"]:
+                changed_at, previous = step["actualElapsedSeconds"], None
+            cursor += 1
+        if previous is not None:
+            # Only the last sample of this uninterrupted setting can be reviewed.
+            # The review delay and Animator flags cannot prove the target clip has settled.
+            followups.discard(previous)
+            if (frame["actualElapsedSeconds"] - changed_at >= 1.1
+                    and expected is not None and frame.get("parameterValue") == expected
+                    and frame.get("stability") not in ("parameter_mismatch", "in_transition")
+                    and frame.get("states") and all(s.get("inTransition") is False for s in frame["states"])):
+                followups.add(sample)
+        previous = sample
+    return {"diagnostic_only": [f["sampleIndex"] for f in frames if f["sampleIndex"] not in followups],
+            "confirm_settled_target_first": sorted(followups)}
+
+
 def project_receipt(registry, receipt, execution_target, *, state_detail="resource", state_selection=None):
     """Project only after the caller's complete domain readback validation.
 
@@ -127,6 +165,8 @@ def project_receipt(registry, receipt, execution_target, *, state_detail="resour
         if state_detail != "inline":
             raise StateSelectionError("state_selection_requires_inline", "stateSelection is only available with stateDetail=inline; resource mode returns complete page URIs.")
     result = copy.deepcopy(receipt)
+    if result.get("status") == "completed" and result.get("verified") is True:
+        result["outfitClipping"] = _outfit_clipping_samples(result)
     if state_detail == "inline":
         return _select_inline_states(result, state_selection)
     frames = result.get("frames", [])

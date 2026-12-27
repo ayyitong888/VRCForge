@@ -15,6 +15,7 @@ from PIL import Image, JpegImagePlugin
 from backend.context.resources import read_native_tool_image_resource
 from native_tool_images import collect_tool_images
 from runtime_frame_resources import publish_verified_frames
+from runtime_state_resources import project_receipt
 from test_runtime_frame_resource_review import fixture
 
 
@@ -44,6 +45,63 @@ def pixels(parts):
             for p in parts if p["type"] == "image_url"]
 
 
+def test_switch_frames_are_diagnostic_even_when_the_animator_reports_no_transition(tmp_path):
+    step, registry, reader = observation(tmp_path)
+    raw = step["result"]
+    raw.update(parameterName="Look", requestedValue=1)
+    # A batch captures before the next write, even if both share a Unity frame.
+    raw["stepReceipts"] = [
+        dict(parameterName=name, beforeValue=before, afterValue=after, actualElapsedSeconds=t, unityFrame=i)
+        for i, (name, before, after, t) in enumerate([
+            ("Look", 1, 2, .4), ("Look", 2, 2, .43), ("Look", 2, 2, 1.5),
+            ("Pose", 0, 1, 1.6), ("Pose", 1, 1, 2.7),
+        ], 10)
+    ]
+    for frame, (elapsed, value, clip) in zip(raw["frames"], [
+        (0, 0, "Base"), (.04, 1, "First"), (.42, 2, "Changing"), (.46, 2, "Changing"),
+        (1.53, 2, "Second"), (1.61, 2, "Second"), (2.75, 2, "Second"),
+    ]):
+        frame.update(unityFrame=10 + frame["sampleIndex"], actualElapsedSeconds=elapsed, parameterValue=value,
+                     stability="no_transition_observed_stability_unconfirmed",
+                     states=[dict(inTransition=False, currentClips={"clips": [{"name": clip}]})])
+    projected = step["result"] = project_receipt(registry, raw, {})
+    expected = ["diagnostic_only"] * 7
+    expected[4] = expected[6] = "confirm_settled_target_first"
+    assert projected["outfitClipping"] == {"diagnostic_only": [-1, 0, 1, 2, 4], "confirm_settled_target_first": [3, 5]}
+    assert "states" not in projected["frames"][0]
+    parts = collect_tool_images([step], reader, str(tmp_path))
+    views = [v for p in parts[::2] for v in json.loads(p["text"].partition(": ")[2])["views"]]
+    assert [(v["sampleIndex"], v["viewIndex"], v["outfitClipping"]) for v in views] == [
+        (i - 1, view, role) for i, role in enumerate(expected) for view in (0, 1)]
+
+
+def test_timed_observation_needs_a_later_matching_sample_after_each_change():
+    # Timed sampling applies due writes before capturing in that Unity frame.
+    raw = dict(schema="vrcforge.runtime_observation.v1", status="completed", verified=True,
+               parameterName="Look", requestedValue=1,
+               stepReceipts=[dict(parameterName="Look", beforeValue=1, afterValue=2,
+                                  actualElapsedSeconds=2.0, unityFrame=4)])
+    raw["frames"] = [
+        dict(sampleIndex=i - 1, unityFrame=i, actualElapsedSeconds=t, parameterValue=value,
+             states=[dict(inTransition=transition)])
+        for i, (t, value, transition) in enumerate([
+            (0, 0, False), (.05, 1, False), (1.2, 1, False), (1.8, 1, False),
+            (2., 2, False), (3.3, 2, True),
+        ])]
+
+    def checks():
+        receipt = project_receipt(None, raw, None, state_detail="inline")
+        return receipt["outfitClipping"]["confirm_settled_target_first"]
+
+    assert checks() == [2]
+    raw["frames"][-1].update(states=[dict(inTransition=False)], parameterValue=1)
+    assert checks() == [2]
+    raw["frames"][-1]["parameterValue"] = 2
+    assert checks() == [2, 4]
+    raw["frames"][-1]["actualElapsedSeconds"] = 2.05
+    assert checks() == [2]
+
+
 def test_four_ordered_sheets_reuse_only_current_owned_pixels(tmp_path, monkeypatch):
     step, registry, reader = observation(tmp_path)
     cache = {}
@@ -55,7 +113,8 @@ def test_four_ordered_sheets_reuse_only_current_owned_pixels(tmp_path, monkeypat
     images = pixels(parts)
     assert [im.size for im in images] == [(1024, 1024)] * 3 + [(1024, 512)]
     labels = [v for p in parts[::2] for v in json.loads(p["text"].partition(": ")[2])["views"]]
-    assert labels == [dict(sampleIndex=i // 2 - 1, viewIndex=i % 2) for i in range(14)]
+    assert labels == [dict(sampleIndex=i // 2 - 1, viewIndex=i % 2, outfitClipping="diagnostic_only")
+                      for i in range(14)]
     for i in range(14):
         x, y = i % 2 * 512, i // 2 % 2 * 512
         tile = images[i // 4].crop((x, y, x + 512, y + 512))

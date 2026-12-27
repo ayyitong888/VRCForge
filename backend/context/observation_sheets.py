@@ -16,6 +16,7 @@ def groups(result, limit):
     frames = result.get("frames")
     batch = result.get("stateBatch")
     scene = result.get("schema") == "vrcforge.scene_observation.v1"
+    followups = result.get("outfitClipping", {}).get("confirm_settled_target_first", [])
     extra = batch.get("additionalViews", []) if isinstance(batch, Mapping) else []
     if (not isinstance(frames, list) or not frames or not isinstance(extra, list)
             or (not scene and result.get("sampledFrameCount") != len(frames) - 1)):
@@ -34,7 +35,9 @@ def groups(result, limit):
                 yield {"error": "Observation sample or view order is unavailable."}
                 return
             cells.append({"schema": "vrcforge.runtime_observation_frame.v1", "jobId": result.get("jobId"),
-                          **({"scenePath": result["scenePath"]} if scene else {"avatarPath": result.get("avatarPath")}),
+                          **({"scenePath": result["scenePath"]} if scene else {
+                              "avatarPath": result.get("avatarPath"),
+                              "outfitClipping": "confirm_settled_target_first" if sample in followups else "diagnostic_only"}),
                           "fileIndex": len(cells),
                           "width": result.get("width"), "height": result.get("height"),
                           "sampleIndex": sample, "viewIndex": view["viewIndex"] if scene else index, "resourceUri": view.get("resourceUri")})

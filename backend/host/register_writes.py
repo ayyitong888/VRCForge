@@ -401,16 +401,24 @@ def register_writes(
         approval_category="visual-capture",
         allow_future_category=True,
     )
+    outfit_review = (
+        "For outfit clipping, use diagnostic_only samples solely to note flicker. For confirm_settled_target_first, "
+        "check the active clips (stateSelection.layerName) and image to confirm the intended outfit and pose have "
+        "settled. Without that evidence, report inconclusive. Never pass, fail or repair from a transient frame. "
+    )
     registry.register_tool(
         "vrcforge_get_runtime_observation",
-        "When to use: query one existing finite observation job on its exact Avatar and Editor, including partial status and actual frame cadence. The native planner receives verified frames in capture order on up to four sheets labelled by sampleIndex and viewIndex. Check omission notices before drawing visual conclusions. When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
+        "When to use: query one existing finite observation job on its exact Avatar and Editor, including partial status and actual frame cadence. The native planner receives verified frames in capture order on up to four sheets labelled by sampleIndex and viewIndex. Check omission notices before drawing visual conclusions. "
+        + outfit_review + "When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
         "runtime/observation", unity_observation.runtime_observation_status_sync,
         polling=True,
         write=False,
     )
     register_write_handler(
         "vrcforge_start_runtime_observation",
-        "When to use: observe GM parameters, playable states and PNGs on one Avatar. Use stateBatch for ordered switches, multi-angle screenshots, regional deformation and layer fit with automatic parameter restoration. Omit frameCount with stateBatch. The initial write and each parameter step trigger one sample. Timed sampling requires frameCount and leaves parameters changed. Requires one active binding to avatarPath. The dedicated Gesture Manager Play Mode entry can establish it. Generic Play alone does not confirm a binding. When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
+        "When to use: observe GM parameters, playable states and PNGs on one Avatar. Use stateBatch for ordered switches, multi-angle screenshots, regional deformation and layer fit with automatic parameter restoration. Omit frameCount with stateBatch. The initial write and each parameter step trigger one sample. Timed sampling requires frameCount and leaves parameters changed. Requires one active binding to avatarPath. The dedicated Gesture Manager Play Mode entry can establish it. Generic Play alone does not confirm a binding. "
+        "For a fit check, sample again at least 1.1 s after each change before switching back (repeat the same value in stateBatch). "
+        + outfit_review + "When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
         "medium", unity_observation.runtime_observation_start_sync,
         request_preparer=unity_observation.prepare_runtime_observation_request,
         requires_approved_execution_context=True,
