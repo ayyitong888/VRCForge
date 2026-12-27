@@ -39,11 +39,43 @@ namespace VRCForge.Editor
             Before("shader", shader.name);
             var values = Values(a);
             Need(createNew || values.Count > 0, "Empty material edit.");
-            Fields(values, "Color", "Vector", "Texture", "Keyword", "RenderQueue");
+            Fields(values, "Color", "Vector", "Texture", "Keyword", "RenderQueue", "GlobalIlluminationFlags");
             var setters = new List<Action>();
-            var checks = new List<Func<bool>>();
+            var checks = new List<Action>();
+            var materialStep = step;
+            var stage = "before save";
+            void Check<T>(string field, T expected, Func<T> read, Func<T, T, bool> matches)
+            {
+                checks.Add(() =>
+                {
+                    var actual = read();
+                    if (matches(actual, expected)) return;
+                    step = materialStep;
+                    string Format(object value) => Describe(value).ToString(Newtonsoft.Json.Formatting.None);
+                    string context = "";
+                    if (field.StartsWith("Keyword.", StringComparison.Ordinal))
+                    {
+                        var flags = material.globalIlluminationFlags;
+                        context = $", GlobalIlluminationFlags={(int)flags} ({flags})";
+                    }
+                    throw new InvalidOperationException($"Material mismatch {stage}: {path} {field} " +
+                        $"expected {Format(expected)}, actual {Format(actual)}{context}");
+                });
+            }
             foreach (var group in values.Properties())
             {
+                if (group.Name == "GlobalIlluminationFlags")
+                {
+                    Need(group.Value.Type == JTokenType.Integer, "Expected integer GlobalIlluminationFlags.");
+                    var flags = (MaterialGlobalIlluminationFlags)(int)group.Value;
+                    const MaterialGlobalIlluminationFlags mask = MaterialGlobalIlluminationFlags.AnyEmissive |
+                        MaterialGlobalIlluminationFlags.EmissiveIsBlack;
+                    Need((flags & ~mask) == 0, "Invalid GlobalIlluminationFlags: " + group.Value);
+                    if (material) Before(group.Name, (int)material.globalIlluminationFlags);
+                    setters.Add(() => material.globalIlluminationFlags = flags);
+                    Check(group.Name, (int)flags, () => (int)material.globalIlluminationFlags, (x, y) => x == y);
+                    continue;
+                }
                 if (group.Name == "RenderQueue")
                 {
                     Need(group.Value.Type == JTokenType.Integer, "Expected integer render queue.");
@@ -51,7 +83,7 @@ namespace VRCForge.Editor
                     Need(queue >= -1 && queue <= 5000, "Invalid render queue.");
                     if (material) Before("RenderQueue", Generic.UnityMaterialPropertyInspect.ReadRawRenderQueue(material));
                     setters.Add(() => material.renderQueue = queue);
-                    checks.Add(() => Generic.UnityMaterialPropertyInspect.ReadRawRenderQueue(material) == queue);
+                    Check(group.Name, queue, () => Generic.UnityMaterialPropertyInspect.ReadRawRenderQueue(material), (x, y) => x == y);
                     continue;
                 }
                 foreach (var entry in ((JObject)group.Value).Properties())
@@ -64,7 +96,7 @@ namespace VRCForge.Editor
                         bool on = (bool)entry.Value;
                         if (material) Before(name, material.IsKeywordEnabled(keyword));
                         setters.Add(() => material.SetKeyword(keyword, on));
-                        checks.Add(() => material.IsKeywordEnabled(keyword) == on);
+                        Check("Keyword." + name, on, () => material.IsKeywordEnabled(keyword), (x, y) => x == y);
                         continue;
                     }
                     int index = shader.FindPropertyIndex(name);
@@ -77,21 +109,21 @@ namespace VRCForge.Editor
                         if (material) Before(name, Describe(material.GetTexture(name)));
                         if (texture) identities[Id(texture)] = AssetDatabase.GetAssetPath(texture);
                         setters.Add(() => material.SetTexture(name, texture));
-                        checks.Add(() => material.GetTexture(name) == texture);
+                        Check("Texture." + name, texture, () => material.GetTexture(name), (x, y) => x == y);
                     }
                     else if (group.Name == "Vector")
                     {
                         var vector = (Vector4)ComponentCrudCore.ConvertValue(entry.Value, typeof(Vector4));
                         if (material) Before(name, Describe(material.GetVector(name)));
                         setters.Add(() => material.SetVector(name, vector));
-                        checks.Add(() => material.GetVector(name) == vector);
+                        Check("Vector." + name, vector, () => material.GetVector(name), (x, y) => x == y);
                     }
                     else
                     {
                         var color = (Color)ComponentCrudCore.ConvertValue(entry.Value, typeof(Color));
                         if (material) Before(name, Describe(material.GetColor(name)));
                         setters.Add(() => material.SetColor(name, color));
-                        checks.Add(() => material.GetColor(name) == color);
+                        Check("Color." + name, color, () => material.GetColor(name), (x, y) => x == y);
                     }
                 }
             }
@@ -102,7 +134,12 @@ namespace VRCForge.Editor
                 Save(path, material, createNew);
                 foreach (var set in setters) set();
             });
-            Verify(() => Need(material && checks.All(check => check()), "Material mismatch: " + path));
+            Verify(() =>
+            {
+                Need(material, $"Material missing {stage}: {path}");
+                foreach (var check in checks) check();
+                stage = "after save";
+            });
             Output("material", typeof(Material), () => material);
         }
 

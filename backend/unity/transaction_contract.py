@@ -4,6 +4,7 @@ PREVIEW = "vrcforge_preview_execute_transaction"
 CORE = "vrc_execute_transaction"
 
 # Only operations with a matching Core planner and a supervised writer can be composed.
+MATERIAL_VALUES = "{Color?,Vector?,Keyword?,Texture?,RenderQueue?,GlobalIlluminationFlags?:integer MaterialGlobalIlluminationFlags bitmask}"
 OPERATIONS = {
     "create": ("vrcforge_create_gameobject", "name, primitive?, parent?, position?, scale? -> object, transform"),
     "instantiate": ("vrcforge_instantiate_prefab", "assetPath, name, parent? -> object, transform"),
@@ -11,8 +12,8 @@ OPERATIONS = {
     "active": ("vrcforge_set_gameobject_active", "target, active"),
     "component": ("vrcforge_add_component", "target, type (Light, BoxCollider, SphereCollider or AudioSource), values? -> component"),
     "properties": ("vrcforge_set_property", "edits:[{target:component ID, values:{serializedPath:value}}]"),
-    "material": ("vrcforge_create_material", "path (new .mat), shader, values? -> material"),
-    "surface": ("vrcforge_apply_shader_tuning", "path (existing .mat), values:{Color?,Vector?,Keyword?,Texture?,RenderQueue?} -> material"),
+    "material": ("vrcforge_create_material", f"path (new .mat), shader, values?:{MATERIAL_VALUES} -> material"),
+    "surface": ("vrcforge_apply_shader_tuning", f"path (existing .mat), values:{MATERIAL_VALUES} -> material"),
     "slot": ("vrcforge_set_renderer_material_slot", "target, material, index?"),
     "blend": ("vrcforge_apply_blendshapes", "target (renderer ID), name, weight"),
     "wardrobe": ("vrcforge_manage_wardrobe", "target (avatar), parameter, value, name?, makeDefault?, clip? -> existing menu/FX option"),

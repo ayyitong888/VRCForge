@@ -40,6 +40,19 @@ namespace VRCForge.Tests.EditMode
             Assert.IsFalse(File.Exists(path) || File.Exists(path + ".meta"));
         }
 
+        [TestCase(0, true)]
+        [TestCase((int)(MaterialGlobalIlluminationFlags.BakedEmissive | MaterialGlobalIlluminationFlags.EmissiveIsBlack), true)]
+        [TestCase(8, false)]
+        public void MaterialPreviewAcceptsOnlyDefinedIlluminationBits(int flags, bool valid)
+        {
+            var path = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionFlags.mat");
+            var result = Preview("[{id:'m',op:'material',args:{shader:'Standard',path:'" + path +
+                "',values:{GlobalIlluminationFlags:" + flags + "}}}]");
+            Assert.AreEqual(valid, (bool)result["ok"], result.ToString());
+            if (valid) Assert.AreEqual(flags, (int)result["scope"]["diff"][0]["after"]["values"]["GlobalIlluminationFlags"]);
+            else StringAssert.Contains("Invalid GlobalIlluminationFlags", (string)result["error"]);
+        }
+
         [Test]
         public void ApprovedMaterialColorSurvivesJsonAndPersists()
         {
