@@ -7,10 +7,12 @@ from PIL import Image
 
 from agent_question_service import RuntimeQuestionResolutionPort
 from backend.agent.turns import TurnEngine
+from backend.tools.general import general_read_local_image_tool
+from agent_general_no_progress import visual_review_observations
 from backend.tasks.subagents import SubAgentTaskReads
 from chat_resource_image import read_chat_scene_image_resource
 from mcp_resource_registry import McpResourceRegistry
-from scene_capture_preview import publish_scene_capture_preview
+from scene_capture_preview import publish_local_image_preview, publish_scene_capture_preview
 from tests.test_agent_question_service import _service
 
 
@@ -90,3 +92,51 @@ def test_review_uses_delegated_turns_in_requested_order_without_granting_sibling
                    {"chat": {**chat, "sessionId": "other"}}, {"child_turn_sessions": None}):
         with pytest.raises(ValueError):
             read_chat_scene_image_resource(registry, **{**params, **change})
+
+@pytest.mark.parametrize("source", ["current", "history", "child"])
+def test_local_image_review_reads_the_authorized_preview(tmp_path, source):
+    project = str(tmp_path)
+    owner = "worker" if source == "child" else "parent"
+    registry = McpResourceRegistry(tmp_path / "registry")
+    image = tmp_path / "comparison.png"
+    Image.new("RGB", (16, 16)).save(image)
+    result = general_read_local_image_tool({
+        "path": str(image), "_generalAllowedRoots": [project],
+        "_localImagePreviewContext": {"sessionId": owner, "projectRoot": project},
+    }, publish_preview=lambda content, root, session: publish_local_image_preview(
+        registry, content, project_path=root, session_id=session, context_id=f"runtime:{session}"))
+    preview = result["preview"]
+    step = {"actionId": "read", "status": "done", "result": result}
+    run = {"event": "runtime_turn_completed", "sessionId": owner, "clientTurnId": "read-turn",
+           "projectRoot": project, "steps": [step]}
+
+    def events(*, session_id, predicate, **kwargs):
+        return [run] if session_id == owner and source != "current" and predicate(run) else []
+
+    engine = TurnEngine.__new__(TurnEngine)
+    engine._runtime_run_ledger = SimpleNamespace(read_events=events)
+    engine.child_turn_sessions = lambda *_: {"read-turn": owner} if source == "child" else {}
+    args = {"kind": "visual_checkpoint", "reviewedActionIds": ["read"],
+            "reviewedCaptureIds": [preview["captureId"]]}
+    engine._prepare_runtime_visual_checkpoint(
+        args, "parent", project, [step] if source == "current" else [], [],
+        client_turn_id="read-turn" if source == "current" else "ask", chat_id="chat")
+    service = _service(tmp_path, threading.RLock(), [])
+    question = service.create({**args, "sessionId": "parent", "projectRoot": project, "question": "Compare?"})["question"]
+    frame, = question["reviewedCaptures"]
+    assert frame["resourceUri"] == preview["resourceUri"]
+    assert read_chat_scene_image_resource(
+        registry, uri=frame["resourceUri"], session_id=frame.get("sessionId", "parent"),
+        client_turn_id=frame["clientTurnId"], project_path=project,
+        chat={"id": "chat", "sessionId": "parent", "projectPath": project},
+        runtime_timeline_reader=lambda **_: {"run": run, "events": [{"kind": "tool_result", "payload": result}]},
+        child_turn_sessions=engine.child_turn_sessions,
+    )["pngBase64"]
+    if source == "history":
+        restored = engine.review_captures({**question, "reviewedCaptures": [], "sessionId": "parent",
+            "projectRoot": project, "runtimeTaskSeed": {"requestedArguments": args}})
+        assert restored["reviewedCaptures"] == [frame]
+    if source == "current":
+        for invalid in ({**result, "readbackVerified": False}, {"imageUrl": "file:///unverified.png"}):
+            rows = visual_review_observations([{**step, "result": invalid}])
+            assert not any(row.get("previewAvailable") for row in rows)

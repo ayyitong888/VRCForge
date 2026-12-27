@@ -52,7 +52,8 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
         observations.append(base)
         if result.get("captureEvidenceVerified") and result.get("verificationQuestion"):
             base["auditQuestion"] = result["verificationQuestion"]
-        if result.get("readbackVerified") is not True:
+        verified = result.get("readbackVerified") is True
+        if "readbackVerified" in result and not verified:
             continue
         captures = result.get("captures")
         for item in captures if isinstance(captures, list) else (result,):
@@ -60,7 +61,7 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
             camera = _fields(capture.get("cameraEvidence"))
             path = camera.get("targetPath") or _fields(capture.get("capture")).get("resolvedAvatarPath")
             previews = public_capture_previews(capture)
-            if previews or capture.get("imageUrl"):
+            if previews or (verified and capture.get("imageUrl")):
                 row = {**base, "targetPath": path, "previewAvailable": True}
                 if previews:
                     row.update(captureId=previews[0]["preview"]["captureId"],
