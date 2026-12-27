@@ -149,8 +149,12 @@ namespace VRCForge.Editor
                 {
                     using var serialized = new SerializedObject(component);
                     foreach (var pair in updates)
-                        Need(Equals(ComponentCrudCore.ReadSerializedPropertyValue(serialized.FindProperty(pair.Key)), pair.Value()),
-                            "Field readback mismatch: " + pair.Key);
+                    {
+                        var actual = ComponentCrudCore.ReadSerializedPropertyValue(serialized.FindProperty(pair.Key));
+                        var equal = Equals(actual, pair.Value());
+                        FieldReadback(component, "properties", component.GetType().FullName, pair.Key, Describe(actual), equal);
+                        Need(equal, "Field readback mismatch: " + pair.Key);
+                    }
                 });
             }
         }

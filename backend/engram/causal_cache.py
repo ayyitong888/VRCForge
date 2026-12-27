@@ -19,7 +19,11 @@ def _operations(arguments, target):
             ref = row.get("target")
             if isinstance(ref, dict):
                 ref = ref.get("globalObjectId")
-            if ref == target and isinstance(row.get("values"), dict):
+            if ref != target:
+                continue
+            if step.get("op") == "blend" and isinstance(row.get("name"), str) and "weight" in row:
+                yield "blend", {row["name"]: row["weight"]}, None
+            elif isinstance(row.get("values"), dict):
                 yield step.get("op"), row["values"], args.get("type")
 
 

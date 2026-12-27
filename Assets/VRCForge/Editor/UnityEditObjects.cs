@@ -166,7 +166,8 @@ namespace VRCForge.Editor
             Fields(a, "target", "name", "weight");
             var renderer = Target<SkinnedMeshRenderer>(a["target"])();
             Need(renderer && renderer.sharedMesh, "Existing skinned renderer required.");
-            var index = renderer.sharedMesh.GetBlendShapeIndex(Text(a, "name"));
+            var name = Text(a, "name");
+            var index = renderer.sharedMesh.GetBlendShapeIndex(name);
             Need(index >= 0 && a["weight"] != null, "Unknown blend shape or missing weight.");
             var weight = (float)a["weight"];
             Before("weight", renderer.GetBlendShapeWeight(index));
@@ -176,7 +177,13 @@ namespace VRCForge.Editor
                 renderer.SetBlendShapeWeight(index, weight);
                 PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
             });
-            Verify(() => Need(Mathf.Approximately(renderer.GetBlendShapeWeight(index), weight), "Blend shape mismatch."));
+            Verify(() =>
+            {
+                var actual = renderer.GetBlendShapeWeight(index);
+                var equal = Mathf.Approximately(actual, weight);
+                FieldReadback(renderer, "blend", renderer.GetType().FullName, name, actual, equal);
+                Need(equal, "Blend shape mismatch.");
+            });
         }
 
         void PlanPrefab(JObject a)

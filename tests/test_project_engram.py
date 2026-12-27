@@ -123,6 +123,30 @@ def test_failure_is_resolved_only_by_same_operation_field_and_verified_value(gra
     assert facts()["verifiedFix"]["property"] == "_Color"
 
 
+def test_blend_correction_matches_renderer_and_shape_and_accepts_zero(graph, tmp_path):
+    tool = "vrcforge_execute_transaction"
+    owner = "UnityEngine.SkinnedMeshRenderer"
+    node = dict(asset(), type=owner, scene=True, edges=[])
+    other = TARGET.replace("-12-", "-14-")
+    graph.receive(tmp_path, frame({"node": node}, {"node": dict(node, goid=other, id="122")}))
+
+    def blend(target, name, weight):
+        return {"steps": [{"op": "blend", "args": {"target": target, "name": name, "weight": weight}}]}
+
+    first = blend({"globalObjectId": TARGET}, "Smile", 40)
+    field = dict(operation="blend", objectId=TARGET, type=owner, property="Smile")
+    graph.outcome(tmp_path, tool, first, dict(ok=False, errorCode="property_mismatch",
+                                            fieldObservations=[dict(field, readback={"Smile": 70})]))
+    assert graph.warnings(tmp_path, first, tool=tool)[0]["facts"][0]["unresolved"]
+    assert not graph.warnings(tmp_path, blend(other, "Smile", 0), tool=tool)
+    assert not graph.warnings(tmp_path, blend(TARGET, "Blink", 0), tool=tool)
+    graph.outcome(tmp_path, tool, blend(TARGET, "Smile", 0),
+                  dict(ok=True, committed=True, verified=True, readbackVerified=True,
+                       fieldObservations=[dict(field, readback={"Smile": 0})]))
+    assert graph.warnings(tmp_path, first, tool=tool)[0]["facts"][0]["verifiedFix"] == {
+        "operation": "blend", "type": owner, "property": "Smile", "value": 0}
+
+
 def test_request_tail_and_anomaly_hit_only_once_per_turn(tmp_path, graph):
     project = tmp_path / "Project"
     project.mkdir()
