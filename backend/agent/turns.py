@@ -14,7 +14,6 @@ from backend.memory.instructions import UserInstructions
 from backend.memory.store import AcceptedMemory
 from backend.agent import failures as planner_failures
 from backend.agent import observe as runtime_observation
-from agent_investigation_context import investigation_query
 from backend.context import knowledge
 from backend.common import values as backend_values
 from backend.common.redaction import redact_sensitive
@@ -656,9 +655,8 @@ class TurnEngine:
 
     def _runtime_related_knowledge(self, service, intent, investigation, steps, prior, previous_blocker):
         fresh_objects, blocker, _ = knowledge.knowledge_step_evidence(steps, previous_blocker)
-        # The installed directory and its reader are already in the planner catalog.
-        # Only the main agent chooses a file. Site observations can suggest a
-        # historical check but never open a Skill or change its permissions.
+        # A TODO or a failed receipt is not an explicit request for historical
+        # advice. Keep live observations and the agent's chosen Skill sources.
         objects = fresh_objects or prior.get("objects", [])
         result = {"objects": objects} if objects else {}
         sources = list(prior.get("sources", ()))
@@ -675,19 +673,6 @@ class TurnEngine:
         except (OSError, ValueError, RuntimeError) as exc:
             result["sources"] = sources
             result["diagnostics"] = [{"stage": "current_sources", "status": "unknown", "message": type(exc).__name__}]
-        try:
-            reason = (blocker or {}).get("reason", "")
-            query = "\n".join(filter(None, (intent, reason, *(investigation_query(row) for row in investigation))))
-            clues = service.clue_snapshot() if investigation or blocker else None
-            result = service.resolve(
-                knowledge.SkillSelection(result), user_intent=query, entities=objects, selection={"query": query},
-                clues=clues or {}, expand=True, method_details_only=True,
-            )
-            if clues is not None:
-                # Host-only. Compare against the retained history, not just the last query's matches.
-                result["_availableClueIds"] = list(clues)
-        except (OSError, ValueError, RuntimeError) as exc:
-            result.setdefault("diagnostics", []).append({"stage": "lookup", "status": "failed", "message": type(exc).__name__})
         return result, blocker or previous_blocker
 
     def runtime_observe(self, session_id: str | None = None, project_root: str = "", *, goal_rows=None) -> dict[str, Any]:
@@ -704,7 +689,7 @@ class TurnEngine:
             self.memory.list(
                 limit=12,
                 project_root=project_root,
-                scope="" if project_root else "user",
+                scope="user",
                 default_context_only=True,
             ).get("memories", [])
             if memory_preferences["crossSessionEnabled"]

@@ -140,6 +140,7 @@ def test_memory_review_composition_owns_one_graph_with_narrow_ports(tmp_path: Pa
         },
         acquire_background_project_read=lambda _token: True,
         release_background_project_read=lambda _token: True,
+        diagnostic_blocker=lambda _project: "",
         idle_gate=idle_gate,
         lane_budget=lane_budget,
         preflight=ProviderPreflightCache(lambda _provider, _url: True),

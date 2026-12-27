@@ -355,7 +355,7 @@ def _investigation_case(evidence):
             actual["failure"] = True
         attempts.append({"actionRef": row["actionRef"], "evidenceRef": row["evidenceRef"],
                          "expected": row.get("expected", ""), "observed": actual or {"unavailable": True},
-                         **{k: row[k] for k in ("tool", "change", "disposition", "deliveryRefs") if row.get(k)},
+                         **{k: row[k] for k in ("tool", "change", "disposition", "deliveryRefs", "runStatus") if row.get(k)},
                          "effect": row.get("operationEffect", ""), "status": observed.get("status", "")})
     feedback = [{k: row[k] for k in ("questionId", "inputId", "clientTurnId", "ref", "resolution", "unavailable",
                                      "question", "answer") if row.get(k)}

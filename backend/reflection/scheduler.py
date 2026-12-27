@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from backend.common.values import ensure_dict
+from backend.tasks.todo_gates import UNCHECKED_TODO_STATUSES
 
 
 def _signal_background_activity(callback: Callable[[str], Any] | None, reason: str) -> None:
@@ -52,4 +53,18 @@ def memory_review_background_blocker(
         return "interactive_lane_active"
     if runtime_sessions.session_busy():
         return "interactive_run_active"
+    return ""
+
+
+def diagnostic_dreaming_blocker(project_root, *, questions, progress, runtime_sessions, unfinished_children):
+    """A paused conversation can still own unresolved work after releasing its turn."""
+    if questions.list(project_root=project_root, limit=1)["questions"]:
+        return "pending_question"
+    if runtime_sessions.has_pending_task(project_root):
+        return "unfinished_task"
+    if unfinished_children(project_root):
+        return "unfinished_subagent"
+    if any(row.get("status") in UNCHECKED_TODO_STATUSES
+           for row in progress.list(project_root=project_root, limit=None)["items"]):
+        return "unfinished_todo"
     return ""

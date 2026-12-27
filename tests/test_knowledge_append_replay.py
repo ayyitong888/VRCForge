@@ -101,15 +101,21 @@ def _external(tmp_path, knowledge):
             return views
 
         yield request
-        # A deliberate re-read still works after the automatic copy has been delivered.
+        # Explicit re-reads work without reattaching storage metadata.
         explicit = call(tool, {**topic, "selection": {"clueId": "method-1"}})
         assert [clue["clueId"] for clue in explicit["historicalClues"]] == ["method-1"]
         fresh = call(tool, {"userIntent": "interpolation"})
         assert fresh["contextId"] != topic["contextId"] and len(fresh["historicalClues"]) == 15
+        assert "sourceRefs" not in json.dumps(fresh)
+        assert all(c.get("details") or c.get("condition") for c in fresh["historicalClues"])
+        quiet = call(tool, {"userIntent": "unrelated"})
+        targets_seen[:] = ["interpolation"]
+        implicit = call(read, {"contextId": quiet["contextId"]})
+        assert "historicalClues" not in implicit and "withdrawn" not in implicit
 
 
 @pytest.mark.parametrize("route", [_native, _external], ids=["native", "external-mcp"])
-def test_repeated_investigation_delivers_each_revision_once(tmp_path, route):
+def test_repeated_investigation_delivers_revisions_only_on_explicit_lookup(tmp_path, route):
     records = _records()
     # The same 15 records are relevant from request 2 through 42. Only object focus changes.
     targets = {2: ["A", "B", "C", "D"], 6: ["E"], 10: ["B"], 11: ["G"],
@@ -128,6 +134,9 @@ def test_repeated_investigation_delivers_each_revision_once(tmp_path, route):
             intent = "unrelated" if index in (1, 45, 46, 47) else "interpolation"
             objects = [f"Avatar/{name}" for name in targets.get(index, [])]
             updates = send(index, intent, objects)
+            if route is _native:
+                assert not updates, index
+                continue
             received = [(c["clueId"], c["revision"]) for u in updates for c in u.get("historicalClues", [])]
             expected = {2: [(r["memoryId"], "1") for r in records], 43: [("case-0", "2")],
                         44: [("case-0", "2/3")], 49: [("case-0", "2/3")]}.get(index, [])
@@ -140,5 +149,3 @@ def test_repeated_investigation_delivers_each_revision_once(tmp_path, route):
             if objects:
                 reported = [obj["value"] for u in updates for obj in u.get("objects", [])]
                 assert all(obj in reported for obj in objects), index
-            if route is _native and not objects and not expected and not retired:
-                assert not updates, index

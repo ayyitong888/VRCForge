@@ -119,6 +119,7 @@ def _record(work, project, producer, experiences):
         deliveries = list(dict.fromkeys([*receipt.get("deliveryRefs", ()), *claim.get("deliveryRefs", ())]))
         attempts.append({"actionRef": receipt["actionId"], "evidenceRef": ref, "observed": observed,
                          "tool": receipt["tool"], "operationEffect": receipt["effect"],
+                         **({"runStatus": receipt["runStatus"]} if "runStatus" in receipt else {}),
                          **({"deliveryRefs": deliveries} if deliveries else {}),
                          "expected": claim.get("expected", ""), **{k: claim[k] for k in ("change", "disposition") if k in claim}})
         actions.update(dict.fromkeys(aliases, receipt))
@@ -207,6 +208,8 @@ def _apply_run_row(event, project, by_session, consumed_inputs, linked_inputs) -
             if work["links"].isdisjoint(aliases):
                 continue
             receipt = _raw_receipt(step, action, result_ref, projection=projection)
+            # A tool can finish successfully in a turn that subsequently times out.
+            receipt["runStatus"] = event.get("status", "")
             _append(work["receipts"], receipt)
             _append(work["sources"], result_ref)
             _append(work["sources"], step.get("skillActivationReceiptId"))

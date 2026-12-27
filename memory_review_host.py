@@ -156,6 +156,7 @@ class MemoryReviewHost:
         active_project_root: ActiveProjectRootLookup | None = None,
         acquire_background_lease: BackgroundLeaseAcquire,
         release_background_lease: BackgroundLeaseRelease,
+        diagnostic_blocker: Callable[[str], str],
         on_bounded_warning: BoundedWarning | None = None,
         source_commit: Callable[[], AbstractContextManager[None]],
         idle_gate: MemoryReviewIdleGate | None = None,
@@ -166,6 +167,7 @@ class MemoryReviewHost:
         )
         self.runtime = runtime
         self._resolve_scope = resolve_scope
+        self._diagnostic_blocker = diagnostic_blocker
         self._collect_sources = collect_sources
         self._load_provider_context = load_provider_context
         self._provider_call = provider_call
@@ -1852,8 +1854,11 @@ class MemoryReviewHost:
             if configured and configured[0] == "project":
                 prepared = await asyncio.to_thread(self.service.prepare_diagnostic_dreaming, configured[1])
         if dreaming_due.get("due") or prepared:
+            def blocked():
+                return blocker() or (self._diagnostic_blocker(prepared["projectRoot"]) if prepared else "")
+
             generation = await self._idle_gate.try_acquire_async(
-                blocker,
+                blocked,
                 self._cancel_background_from_idle_gate,
             )
             if generation is None:

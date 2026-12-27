@@ -35,6 +35,7 @@ from backend.agent.native_snapshot_ops import (
 )
 from backend.sessions.history_format import NativeSelectionChanged, NativeSnapshotChanged
 from backend.sessions.history_format import merge_native_recoveries, native_window_fields, record_native_input, recovery_identity
+from backend.sessions.task_records import SessionTaskRecords
 from backend.sessions.turn_signals import ProviderRequestScope, RuntimeTurnControl, RuntimeTurnSignals
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
 from agent_renderer_correction_history import retained_renderer_corrections
@@ -544,7 +545,7 @@ class AgentRuntimeSessionStatePorts:
     recover_native_results: Callable[[str, dict[str, Any], set[str]], dict[str, str]] | None = None
 
 
-class AgentRuntimeSessionState:
+class AgentRuntimeSessionState(SessionTaskRecords):
     """Own runtime sessions, cancellation markers, steer mailboxes, and stream identity."""
 
     MAX_STEER_MAILBOX = 20
@@ -874,40 +875,6 @@ class AgentRuntimeSessionState:
         with self._session_lock(str(session_id or "").strip()):
             session = self._sessions.setdefault(key, {"id": key, "turns": []})
             session["checkpointChoice"] = copy.deepcopy(choice)
-
-    def _task_record(self, session_id, binding, change=None):
-        with self._session_lock(session_id):
-            store = self._ports.native_history_store
-            if store:
-                task = store.load_pending_task(session_id, binding)
-            else:
-                projects = self._sessions.setdefault(session_id, {"id": session_id, "turns": []}).setdefault("pendingTasks", {})
-                task = copy.deepcopy(projects.get(binding, {}))
-            if change is None:
-                return task
-            result = change(task)
-            if store:
-                store.save_pending_task(session_id, binding, task)
-            elif task:
-                projects[binding] = copy.deepcopy(task)
-            else:
-                projects.pop(binding, None)
-            return result
-
-    def play_rounds(self, session_id, project_root, **event):
-        from backend.agent.play_rounds import update
-        return self._task_record(session_id, "play:" + project_native_binding(project_root), lambda task: update(task, **event))
-
-    def pending_task(self, session_id: str, project_root: str) -> dict[str, Any]:
-        return self._task_record(session_id, project_native_binding(project_root))
-
-    def set_pending_obligations(self, session_id: str, obligations: list[dict[str, Any]], *,
-                                project_root: str = "", task_id: str = "", receipts=()) -> None:
-        def replace(task):
-            task.clear()
-            if task_id or obligations or receipts:
-                task.update(taskId=task_id, obligations=obligations, receipts=list(receipts))
-        self._task_record(session_id, project_native_binding(project_root), replace)
 
     def session_count(self) -> int:
         return len(self._sessions)

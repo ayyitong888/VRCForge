@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from backend import engram
@@ -144,8 +146,13 @@ def test_blend_correction_matches_renderer_and_shape_and_accepts_zero(graph, tmp
     graph.outcome(tmp_path, tool, blend(TARGET, name, 0),
                   dict(ok=True, committed=True, verified=True, readbackVerified=True,
                        fieldObservations=[dict(field, readback={name: 0})]))
-    assert graph.warnings(tmp_path, first, tool=tool)[0]["facts"][0]["verifiedFix"] == {
-        "operation": "blend", "type": owner, "property": name, "value": 0}
+    fact = graph.warnings(tmp_path, first, tool=tool)[0]["facts"][0]
+    assert fact == {"errorCode": "property_mismatch", "property": name,
+                    "operation": "blend", "historicalReadbackVerified": True}
+    # The previous readback is still evidence in the local cache. A past
+    # successful weight cannot tell the agent how the current outfit fits.
+    saved, = graph.db.execute("SELECT fix FROM corrections").fetchone()
+    assert json.loads(saved) == {"operation": "blend", "type": owner, "property": name, "value": 0}
 
 
 @pytest.mark.parametrize("path,accepted", [

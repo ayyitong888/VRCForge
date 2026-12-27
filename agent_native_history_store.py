@@ -39,9 +39,17 @@ class NativeHistoryStore:
         return [p for p in self.directory.glob(prefix + "*" + suffix)
                 if len(p.stem) == 129 and all(c in "0123456789abcdef" for c in p.stem[65:])]
 
+    @staticmethod
+    def _route(binding: str) -> str:
+        return hashlib.sha256(binding.encode("utf-8")).hexdigest()
+
     def _path(self, session_id: str, binding: str) -> Path:
-        route = hashlib.sha256(binding.encode("utf-8")).hexdigest()
-        return self.directory / (self._session_prefix(session_id) + route + ".json")
+        return self.directory / (self._session_prefix(session_id) + self._route(binding) + ".json")
+
+    def has_pending_task(self, binding: str) -> bool:
+        # save_pending_task removes the file when the obligation is settled.
+        # The separate Play accounting binding must not keep a project busy.
+        return any(self.directory.glob(f"*-{self._route(binding)}.task"))
 
     def load_pending_task(self, session_id: str, binding: str) -> dict[str, Any]:
         path = self._path(session_id, binding).with_suffix(".task")

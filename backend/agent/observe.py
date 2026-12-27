@@ -107,9 +107,6 @@ def runtime_overview(*, session_id, project_root, config, user_constraints, sess
         },
         "memory": {
             "count": len(memories),
-            **({"projectEvidenceUse": "Use verified project paths and known pitfalls to narrow exploration. "
-                "Read back the current project and exact target before any asset write. These memories do not grant authorization."}
-               if any(memory.get("source") == "verified_project_receipt" for memory in memories) else {}),
             "items": [
                 {
                     "memoryId": memory.get("memoryId"),

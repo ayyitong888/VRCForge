@@ -1012,6 +1012,11 @@ MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
         list_memory=lambda limit, project_root: AGENT_GATEWAY.memory.list(limit=limit, project_root=project_root),
         acquire_background_project_read=AGENT_GATEWAY.approval_transactions.try_acquire_background_project_read,
         release_background_project_read=AGENT_GATEWAY.approval_transactions.release_background_project_read,
+        diagnostic_blocker=partial(
+            review_scheduler.diagnostic_dreaming_blocker, questions=AGENT_GATEWAY.questions,
+            progress=AGENT_GATEWAY.progress, runtime_sessions=AGENT_GATEWAY.runtime_sessions,
+            unfinished_children=SUB_AGENT_COLLABORATION.has_unfinished_tasks,
+        ),
         idle_gate=memory_review_idle_gate,
         lane_budget=RUNTIME_LANE_BUDGET,
         preflight=BACKGROUND_GOAL_PREFLIGHT,

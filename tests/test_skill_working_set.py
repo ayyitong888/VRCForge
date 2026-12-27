@@ -61,7 +61,7 @@ def test_known_blocker_does_not_select_an_installed_body_or_call_another_model()
     owner.runtime_planner.select_knowledge.assert_not_called()
 
 
-def test_reported_effect_retrieves_method_in_sdk_without_copying_past_case_choices():
+def test_reported_effect_does_not_inject_unverified_methods_or_cases_in_sdk():
     method = {"kind": "diagnostic_method", "memoryId": "method", "revision": "2",
               "condition": "unexpected interpolation", "check": "sample during the transition",
               "distinguishingObservation": "compare the observed value before and after",
@@ -77,8 +77,9 @@ def test_reported_effect_retrieves_method_in_sdk_without_copying_past_case_choic
     _, planner, _, _ = fixture(prior=False, limit=32000)
     wire = build_responses_input(project_provider_history(planner.turn_scope.metadata, [snapshot], related_context=view))
     text = json.dumps(wire)
-    assert all(method[field] in text for field in ("condition", "check", "distinguishingObservation"))
-    assert "case-a" in text and "PRIVATE PRIOR CHOICE" not in text
+    assert "historicalClues" not in view
+    assert not any(method[field] in text for field in ("condition", "check", "distinguishingObservation"))
+    assert "case-a" not in text and "PRIVATE PRIOR CHOICE" not in text
 
 
 def test_range_changes_append_selection_without_rewriting_previous_bodies():

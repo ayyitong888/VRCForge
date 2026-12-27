@@ -20,6 +20,16 @@ SUB_AGENT_LIST_SCHEMA = "vrcforge.sub_agent_tasks.v2"
 class SubAgentTaskReads:
     """Reads share the registry's lock, live records and archive readers."""
 
+    def has_unfinished_tasks(self, project_path: str) -> bool:
+        project = normalize_filesystem_path(project_path)
+        with self._lock:
+            return any(
+                (task.status in RUNNING_STATUSES or task.status in {"waiting_for_approval", "waiting_for_continuation"}
+                 or task.parent_continuation_status in {"pending", "dispatching"})
+                and task.project_path and normalize_filesystem_path(task.project_path) == project
+                for task in self._tasks.values()
+            )
+
     def _failed_worker_summary(self, task: Any, result: dict | None = None, summary: str = "") -> str:
         if result is not None and result.get("status") not in {"failed", "interrupted"} and result.get("ok") is not False:
             return summary

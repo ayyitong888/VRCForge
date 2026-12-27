@@ -5219,14 +5219,15 @@ class MemoryConsolidationService:
                 "request": request}
 
     def _commit_diagnostic_dreaming(self, prepared, reviewed):
-        from diagnostic_dreaming import validated_methods
+        from diagnostic_dreaming import eligible_method_source, validated_methods
 
         root = prepared["projectRoot"]
         if not self.diagnostic_dreaming_enabled() or reviewed.get("reviewed") is not True:
             raise MemoryConsolidationError("Method synthesis requires an enabled, reviewed request.")
         refs = prepared["refs"]
         current = {row["experienceId"]: diagnostic_record_version(row)
-                   for row in self.accepted_store.list_diagnostic_records(root, kind="diagnostic_experience")}
+                   for row in self.accepted_store.list_diagnostic_records(root, kind="diagnostic_experience")
+                   if eligible_method_source(row)}
         if any(current.get(ref["experienceId"]) != diagnostic_record_version(ref) for ref in refs.values()):
             return {"due": False, "reason": "source_changed", "workType": "diagnostic_method", "methodCount": 0}
         methods = validated_methods(prepared["request"]["cases"], reviewed.get("methods"))

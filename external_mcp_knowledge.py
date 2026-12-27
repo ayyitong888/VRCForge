@@ -183,7 +183,7 @@ class ExternalKnowledge:
             projection = service.resolve(
                 skill, user_intent=user_intent, entities=current_entities, selection=selection, visible=visible,
                 expand=expand, tool_matches=matches, visible_clues=state.get("visibleClues", ()), visible_evidence=sources,
-                method_details_only=receipt is not None,
+                include_history=receipt is None,
             )
             projection["objects"] = topic_entities
             if receipt is not None and not supplied and not (projection.get("sources") or projection.get("historicalClues")):

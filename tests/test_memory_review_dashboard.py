@@ -409,6 +409,7 @@ def memory_review_dashboard(tmp_path: Path):
             ),
             acquire_background_project_read=gateway.approval_transactions.try_acquire_background_project_read,
             release_background_project_read=gateway.approval_transactions.release_background_project_read,
+            diagnostic_blocker=lambda _project: "",
             idle_gate=idle_gate,
             lane_budget=lane_budget,
             preflight=ProviderPreflightCache(lambda _provider, _url: True),
@@ -2253,6 +2254,27 @@ def test_background_project_scope_follows_current_active_project_not_saved_scope
     )
     env.host._active_project_root = lambda: str(env.unauthorized_project)  # noqa: SLF001
     assert env.host.configured_background_scope() is None
+
+
+def test_diagnostic_dreaming_defers_during_unfinished_work_without_calling_provider(
+    memory_review_dashboard: DashboardMemoryReviewHarness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = memory_review_dashboard
+    project = str(env.project.resolve())
+    env.configure("bounded_background", scope="project", project_root=project)
+    monkeypatch.setattr(env.host.service, "due_dreaming", lambda: {"due": False})
+    monkeypatch.setattr(env.host.service, "prepare_diagnostic_dreaming",
+                        lambda root: {"prepared": True, "projectRoot": root, "workType": "diagnostic_method"})
+    inspected = []
+
+    def pending(root):
+        inspected.append(root)
+        return "pending_question"
+
+    monkeypatch.setattr(env.host, "_diagnostic_blocker", pending)
+    assert not asyncio.run(env.host.schedule_due_background(lambda: ""))
+    assert inspected == [project]
+    assert not env.provider_calls
 
 
 def test_scheduled_background_review_executes_against_current_active_project(

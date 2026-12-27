@@ -38,6 +38,7 @@ class MemoryReviewCompositionPorts:
     list_memory: Callable[[int, str], dict[str, Any]]
     acquire_background_project_read: Callable[[str], bool]
     release_background_project_read: Callable[[str], bool]
+    diagnostic_blocker: Callable[[str], str]
     idle_gate: MemoryReviewIdleGate
     lane_budget: RuntimeLaneBudget
     preflight: ProviderPreflightCache
@@ -166,6 +167,7 @@ def build_memory_review_composition(ports: MemoryReviewCompositionPorts) -> Memo
         active_project_root=getattr(adapter, "selected_project_path", None),
         acquire_background_lease=ports.acquire_background_project_read,
         release_background_lease=ports.release_background_project_read,
+        diagnostic_blocker=ports.diagnostic_blocker,
         on_bounded_warning=bounded_warning,
         source_commit=source_commit,
         idle_gate=idle_gate,

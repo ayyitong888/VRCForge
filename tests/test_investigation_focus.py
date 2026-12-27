@@ -87,14 +87,17 @@ def test_investigation_history_resolves_artifact_from_attempt_delivery(tmp_path)
     artifact = "Assets/output.asset"
     work = {**scope, "id": 1, "event": "progress_created", "progressId": "item",
             "investigation": {"lastAttempt": {"deliveryRefs": [artifact]}}}
-    step = {"actionId": "apply", "resultRead": {"resultRef": "returned"},
+    step = {"actionId": "apply", "status": "done", "resultRead": {"resultRef": "returned"},
             "result": {"payload": {"artifactPath": artifact}}}
     progress.log_path.write_text(json.dumps(work), encoding="utf8")
-    runs.log_path.write_text(json.dumps({**scope, "id": 2, "steps": [step]}), encoding="utf8")
+    runs.log_path.write_text(json.dumps({**scope, "id": 2, "status": "failed", "steps": [step]}), encoding="utf8")
     records, _ = _internal(project, [], set(), progress=progress, questions_store=questions, runtime_runs=runs,
                            lookup_tool=lambda _: None, is_write_tool=lambda _: False)
     receipt, = records[0]["evidence"]["attempts"]
     assert receipt["evidenceRef"] == "returned" and receipt["deliveryRefs"] == [artifact]
+    from memory_consolidation_sources import _investigation_case
+    [attempt] = _investigation_case(records[0]["evidence"])["attempts"]
+    assert attempt["status"] == "done" and attempt["runStatus"] == "failed"
 
 
 def test_investigation_internal_reuses_exact_and_append_only_journal_cache(tmp_path, monkeypatch):

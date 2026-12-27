@@ -10,6 +10,7 @@ REVIEW_SCHEMA = "vrcforge.memory_dreaming_method_review_request.v1"
 
 _EFFECTS = ("read", "write", "session")
 _STATUSES = ("succeeded", "failed", "was not executed")
+_COMPLETED_OPERATIONS = ("ok", "done", "executed", "committed", "completed", "success")
 _RELATIONS = {"same_property_changed", "same_property_unchanged", "same_property_returned"}
 _PROPERTY_KINDS = {"blendshape", "material", "component"}
 _METHOD_FIELDS = ("condition", "check", "distinguishingObservation")
@@ -71,7 +72,7 @@ def diagnostic_mechanism(receipts):
             status = "failed"
         elif effect == "write" and isinstance(observation, Mapping) and observation.get("preview") is True:
             continue
-        if status in ("ok", "done", "executed", "committed", "completed", "success"):
+        if status in _COMPLETED_OPERATIONS:
             status = "succeeded"
         elif status in ("failed", "error"):
             status = "failed"
@@ -239,12 +240,32 @@ def diagnostic_method_output(record):
     return body
 
 
+def eligible_method_source(record):
+    """A model's resolution label alone cannot establish a successful investigation."""
+    evidence = record.get("caseEvidence") or {}
+    if record.get("resolution") != "resolved" or any(evidence.get(key) for key in (
+        "remaining", "unavailableActionRefs", "unavailableAttempts", "excerpted",
+    )):
+        return False
+    attempts = evidence.get("attempts") or []
+    if any(row.get("status") not in _COMPLETED_OPERATIONS
+           or ((record.get("producer") == "internal" or "runStatus" in row) and row.get("runStatus") != "completed")
+           or row.get("observed", {}).get("failure") or row.get("observed", {}).get("unavailable")
+           for row in attempts):
+        return False
+    decision = next((row["resolution"] for row in reversed(evidence.get("feedback", []))
+                     if row.get("resolution")), None)
+    if decision:
+        return decision == "pass"
+    return bool(attempts and attempts[-1].get("observed", {}).get("values"))
+
+
 def method_cases(records, *, case_char_cap=None):
     cases, refs = [], {}
     origins = set()
     for row in records:
         origin = row.get("originGroup")
-        if not origin or origin in origins:
+        if not origin or origin in origins or not eligible_method_source(row):
             continue
         label = f"case{len(cases) + 1}"
         case = _bounded_method_case({"case": label, **_case_projection(row)}, case_char_cap)

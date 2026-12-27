@@ -261,7 +261,9 @@ def test_old_project_memory_is_filtered_at_load_and_final_native_request(tmp_pat
     current = model.requests[-1]
     wire = json.dumps(current["messages"], ensure_ascii=False)
     assert old_summary not in wire and original_choice not in wire and "summary:project" not in wire
-    assert path in wire and "Assets/Common/Material.mat" in wire
+    assert path not in wire and "Assets/Common/Material.mat" not in wire
+    explicit = gateway.memory.list(project_root=str(tmp_path), scope="project")["memories"]
+    assert {row.get("receiptId") for row in explicit if row.get("receiptId")} == {"asset", "dependency"}
     assert "The arms disappeared." in wire and "inspection" in wire
     assert "Source chatId: " + item.source_id in wire
     assert old_slot in state.native_conversation("fresh-task", binding=binding)["messages"]

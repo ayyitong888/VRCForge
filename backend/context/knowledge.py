@@ -190,8 +190,8 @@ class KnowledgeContext:
         return refs
 
     def resolve(self, skill, *, user_intent="", entities=None, selection=None, visible=(),
-                expand=False, tool_matches=None, clues=None, visible_clues=(), visible_evidence=None,
-                method_details_only=False):
+                expand=False, tool_matches=None, visible_clues=(), visible_evidence=None,
+                include_history=True):
         result = skill.projection
         if tool_matches is not None:
             result["toolHints"] = self._tool_hints(tool_matches)
@@ -210,9 +210,9 @@ class KnowledgeContext:
             else:
                 if pages:
                     result["deliveries"] = pages
-        if (selection or {}).get("name") and not selection.get("clueId"):
+        if not include_history or ((selection or {}).get("name") and not selection.get("clueId")):
             return result
-        clues = self.clue_snapshot() if clues is None else clues
+        clues = self.clue_snapshot()
         selected = (selection or {}).get("clueId")
         query = " ".join([user_intent, (selection or {}).get("query", ""), *(ref["value"] for ref in entities or [])])
         query_terms = _terms(query) - _QUERY_FILLER_WORDS
@@ -229,16 +229,18 @@ class KnowledgeContext:
                 label += " " + row["observation"].casefold()
             if not selected and not _matching_clue(query_terms, label):
                 continue
-            clue = {**pointer, "label": "可尝试的历史线索", "sourceRefs": row.get("sourceRefs") or row.get("sourceExperienceRefs")}
+            clue = {**pointer, "label": "历史记录，需在当前工程核实"}
             expanded = expand and (selected or entities or (selection or {}).get("query"))
-            if expanded and (method or not method_details_only):
+            if expanded:
                 fields = ("check", "distinguishingObservation") if method else ("usefulCheck", "observation", "resolution")
                 clue["details"] = {key: row[key] for key in fields}
+            elif not method:
+                clue["details"] = {"usefulCheck": check, "resolution": row["resolution"]}
             uses = row.get("useOutcomes", [])
-            if uses and not method_details_only:
+            if uses:
                 clue["useOutcomes"] = [
                     {**{key: use[key] for key in ("outcome", "note", "actionStatus", "observationStatus", "attribution", "reportKnown")
-                        if key in use}, "sourceRef": use["sourceRef"],
+                        if key in use},
                      **{key: use[key] for key in ("actionRef", "observationRef") if key in use
                         and (visible_evidence is None or use[key] in visible_evidence)}}
                     for use in (uses if expanded else uses[-1:])
@@ -376,13 +378,6 @@ def project_knowledge(sources, read_preferences, list_diagnostic_records, projec
     return KnowledgeContext(sources, historical_records=historical_records, installed_catalog=installed_catalog)
 
 
-def without_retired_warnings(view):
-    """Do not replay old injected guidance when resuming a previous session."""
-    if view and "mechanismWarnings" in view:
-        return {key: value for key, value in view.items() if key != "mechanismWarnings"}
-    return view
-
-
 def clue_ref(clue):
     return {"clueId": clue["clueId"], "revision": clue["revision"]}
 
@@ -416,11 +411,14 @@ def clue_changes(visible, view, *, include_details=True):
 
 
 def knowledge_changes(view, visible):
-    """Keep earlier deliveries in place, including when replaying stored full snapshots."""
-    view = without_retired_warnings(view)
+    """Do not re-inject legacy automatic diagnostics when resuming a session."""
+    from agent_memory_store import DIAGNOSTIC_KINDS
+
     remaining = {k: v for k, v in view.items()
-                 if k not in {"historicalClues", "clueDetails", "superseded", "withdrawn", "_availableClueIds"}}
-    return {**remaining, **clue_changes(visible, view)}
+                 if k not in {"mechanismWarnings", "historicalClues", "clueDetails", "superseded", "withdrawn", "_availableClueIds"}}
+    retained = [row for row in view.get("historicalClues", ()) if row.get("kind") not in DIAGNOSTIC_KINDS]
+    details = [row for row in view.get("clueDetails", ()) if row["clueId"] in visible]
+    return {**remaining, **clue_changes(visible, {**view, "historicalClues": retained, "clueDetails": details})}
 
 
 def scope_skill_receipts(messages):

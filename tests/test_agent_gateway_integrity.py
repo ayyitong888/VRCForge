@@ -2955,7 +2955,7 @@ def test_runtime_memory_is_wrapped_as_quoted_data_not_runtime_authority(tmp_path
     [memory] = [row for row in request["messages"] if injected in row["content"]]
     assert memory["role"] == "system" and memory["runtimeObservation"] is True
     data = json.loads(memory["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX))
-    assert data["memoryProjection"] == "scoped"
+    assert data["memoryProjection"] == "user"
     assert context.endswith(data["runtimeContextInformation"])
     state = json.loads(request["messages"][-1]["content"].removeprefix(NATIVE_RUNTIME_STATE_PREFIX))
     assert state["checkpointChoice"] == {"mode": "require"}

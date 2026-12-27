@@ -130,6 +130,9 @@ class SubAgentCollaborationService:
     def recent_resumable_tasks(self, session_id: str, project_path: str) -> list[dict[str, str]]:
         return self._registry.recent_resumable_tasks(session_id, project_path)
 
+    def has_unfinished_tasks(self, project_path: str) -> bool:
+        return self._registry.has_unfinished_tasks(project_path)
+
     def child_turn_sessions(self, chat_id: str, session_id: str, project_path: str) -> dict[str, str]:
         return self._registry.child_turn_sessions(chat_id, session_id, project_path)
 

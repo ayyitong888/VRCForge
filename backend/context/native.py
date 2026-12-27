@@ -394,7 +394,7 @@ def build_native_plan_request(
             and messages[current_message_index].get("handoffUser")):
         turn_context_text = ""
     skill_scope = context_instructions._runtime_skill_scope(observe, catalog=catalog, selected=dispatch_tools)
-    memory_projection = {"memoryProjection": "scoped"} if stable_context_text.lstrip().startswith("Cross-conversation memory.") else {}
+    memory_projection = {"memoryProjection": "user"} if stable_context_text.lstrip().startswith("Cross-conversation memory.") else {}
     stable_context = ({"runtimeContextInformation": stable_context_text, **memory_projection, **skill_scope}
                       if stable_context_text or skill_scope else {})
     active_navigation = [tool for tool in navigation if not tool_block_reason(policy, tool.runtime_name)]

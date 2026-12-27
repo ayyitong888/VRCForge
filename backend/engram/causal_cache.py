@@ -104,8 +104,15 @@ class CausalCache:
                     for name, values, t in options):
                 continue
             for code, fix in codes.items():
-                result.append({"errorCode": code, "property": prop,
-                               **({"verifiedFix": json.loads(fix)} if fix else {"unresolved": True})})
+                fact = {"errorCode": code, "property": prop}
+                if not fix:
+                    fact["unresolved"] = True
+                elif op == "blend":
+                    # A verified write establishes a past readback, not a fit target.
+                    fact.update(operation=op, historicalReadbackVerified=True)
+                else:
+                    fact["verifiedFix"] = json.loads(fix)
+                result.append(fact)
         return result
 
     def clear(self, db, project):

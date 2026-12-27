@@ -36,7 +36,7 @@ def _knowledge(intent, steps=(), *, investigation=(), clues=(), prior=None):
     )[0]
 
 
-def test_live_native_tail_keeps_clues_and_unsplit_receipts_without_suggesting_checks():
+def test_live_native_tail_keeps_receipts_without_automatic_diagnostic_advice():
     method = {"kind": "diagnostic_method", "memoryId": "method", "revision": "1",
               "condition": "unexpected interpolation", "check": "sample during the transition",
               "distinguishingObservation": "compare before and after", "sourceExperienceRefs": ["case"]}
@@ -46,7 +46,8 @@ def test_live_native_tail_keeps_clues_and_unsplit_receipts_without_suggesting_ch
     view = _knowledge("手臂仍有问题", [component], investigation=[
         {"currentQuestion": "What changed?", "lastAttempt": {"effect": "unexpected interpolation"}},
     ], clues=[method])
-    assert view["historicalClues"][0]["details"]["distinguishingObservation"] == method["distinguishingObservation"]
+    assert "historicalClues" not in view
+    assert view["objects"] == KnowledgeContext.entity_refs(component["result"])
 
     assert "mechanismWarnings" not in view
     receipt_only = _knowledge("手臂没了", [component])
@@ -65,9 +66,8 @@ def test_live_native_tail_keeps_clues_and_unsplit_receipts_without_suggesting_ch
     assert not runtime_contexts(model.requests[-1], "relatedContext")
     with planner.turn_scope.bind({}):
         planner.plan_agent_turn("Continue checking", {}, {"relatedContext": view}, native_turn=turn)
-    delivered, = runtime_contexts(model.requests[-1], "relatedContext")
-    assert delivered["historicalClues"] == view["historicalClues"]
-    assert "mechanismWarnings" not in delivered
+    assert not runtime_contexts(model.requests[-1], "relatedContext")
+    assert method["distinguishingObservation"] not in str(wire(model.requests[-1]))
 
 
 def _record(domain, issued, *, turn=None, arguments=None):
