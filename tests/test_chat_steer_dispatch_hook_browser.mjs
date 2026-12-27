@@ -18,7 +18,8 @@ export const fetchAgentQuestions = async (_endpoint, params = {}) => ({
 export const requestAgentRunCancel = async () => ({ ok: true });
 export const requestChatTitle = async () => ({ title: "Fixture" });
 export const sendAgentMessage = (_endpoint, message, _session, history, _agent, options) => new Promise((resolve, reject) => {
-  window.__providerRequests.push({ message, history, followupQueueId: options?.followupQueueId, clientTurnId: options?.clientTurnId });
+  const { provider, providerLabel, model, thinkingLevel, subAgentRoute, followupQueueId, clientTurnId } = options;
+  window.__providerRequests.push({ message, history, provider, providerLabel, model, thinkingLevel, subAgentRoute, followupQueueId, clientTurnId });
   if (window.__agentQuestions.some((question) => question.sessionId === _session && question.status === "pending")) {
     window.__questionBlockedDispatches.push(options?.followupQueueId || "direct");
     reject(new Error("409 native conversation has pending tool calls"));
@@ -59,6 +60,8 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
 import { useChatRunController } from "./src/features/chat/turns/use-chat-run-controller";
+import { useMessageEdit } from "./src/hooks/use-message-edit";
+import { normalizeStoredChatSnapshot } from "./src/features/chat/history/stored-chat";
 
 const chat = { id: "chat-fixture", sessionId: "session-fixture", projectPath: "", items: [], title: "Existing chat" };
 let releasePersist;
@@ -103,6 +106,17 @@ function Harness({ initialItems = [] }) {
     chats: chatState,
   });
   window.__controller = controller;
+  const [providerSnapshot, selectProvider] = useState({ provider: "fixture", providerLabel: "Planner", model: "A", thinkingLevel: "high" });
+  const { retryConversationItem } = useMessageEdit({
+    activeChatId: chat.id, sending: controller.sending, hasQueue: controller.queued.length > 0,
+    runtimeRuns: [], subAgentTasks: [], providerSnapshot, isChatRunActive: controller.isRunning,
+    readContextChat: async () => chat, runTurnNow: controller.runTurnNow,
+    setError: message => { throw new Error(message); },
+  });
+  window.__retry = retryConversationItem;
+  window.__provider = providerSnapshot;
+  window.__selectProvider = selectProvider;
+  window.__restoreChat = stored => Object.assign(chat, normalizeStoredChatSnapshot([stored]).chats[0]);
   window.__setQuestionActivity = (active) => {
     chat.items = active ? [{
       id: "question-continuation:question-fixture", type: "streaming", clientTurnId: "question-turn", text: "",
@@ -200,6 +214,53 @@ try {
   const page = await browser.newPage();
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
+  for (const [agentMode, deliveryMode] of [["orchestrator", "steer"], ["orchestrator", "queue"], ["execute", "steer"]]) {
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.locator("#hook-mounted").waitFor({ state: "attached" });
+    const route = await page.evaluate(agentMode => {
+      const route = { ...window.__provider, agentMode,
+        subAgentRoute: agentMode === "orchestrator" ? { model: "B", thinkingLevel: "low" } : undefined };
+      window.__startFixture(route);
+      return route;
+    }, agentMode);
+    await page.waitForFunction(() => window.__providerStarted);
+    const completed = await page.evaluate(async ({ route, deliveryMode }) => {
+      const result = await window.__controller.submitTurn({
+        ...route, id: "append", text: "additional instruction", attachments: [],
+      }, { deliveryMode });
+      if (result === "queued") await window.__controller.steerQueuedTurn("append");
+      const steer = window.__queueRequests.at(-1);
+      window.__resolveProvider({
+        ok: true, status: "completed", sessionId: "session-fixture", turnId: "guided-turn",
+        consumedSteerInputIds: [steer.clientTurnId],
+        plan: { reply: "done", summary: "done", nextStep: "done", planner: "fixture", shellNeeded: false }, timeline: [],
+      });
+      await window.__activeRunPromise;
+      return { chat: window.__chat, steer, result };
+    }, { route, deliveryMode });
+    assert.equal(completed.result, deliveryMode === "queue" ? "queued" : "steered");
+    assert.equal(completed.steer.targetClientTurnId, "active-turn-fixture");
+    const reply = completed.chat.items.at(-1);
+    assert.equal(reply.type, "agent");
+    if (deliveryMode === "queue") {
+      await page.reload();
+      await page.locator("#hook-mounted").waitFor({ state: "attached" });
+      await page.evaluate(chat => window.__restoreChat(chat), completed.chat);
+    }
+    const changed = { provider: "other", providerLabel: "Changed", model: "C", thinkingLevel: "medium" };
+    await page.evaluate(selected => window.__selectProvider(selected), changed);
+    await page.waitForFunction(() => window.__provider.model === "C" && !window.__controller.sending);
+    await page.evaluate(id => window.__retry(id), reply.id);
+    if (deliveryMode === "queue") {
+      await page.waitForFunction(() => window.__persistCalls() > 0);
+      await page.evaluate(() => window.__releasePersist());
+    }
+    await page.waitForFunction(() => window.__providerRequests.at(-1)?.message === "additional instruction");
+    const retry = await page.evaluate(() => window.__providerRequests.at(-1));
+    const expected = agentMode === "orchestrator" ? route : changed;
+    for (const key of ["provider", "providerLabel", "model", "thinkingLevel"]) assert.equal(retry[key], expected[key], key);
+    assert.deepEqual(retry.subAgentRoute, route.subAgentRoute);
+  }
   for (const agentMode of ["execute", "orchestrator"]) {
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.locator("#hook-mounted").waitFor({ state: "attached" });

@@ -2,7 +2,7 @@ import { restoreRuntimeFollowup } from "./restore-followup";
 import { settleSteerQueue } from "./steer-queue";
 import { failTurn, interruptTurn } from "./turn-failure";
 import { applyRuntimeResponseToChat, classifySteerReceipt } from "./turn-receipt";
-import { prepareTurnRequest } from "./prepare-turn-request";
+import { plannerRouteForTurn, prepareTurnRequest } from "./prepare-turn-request";
 import { followsChatSession, identifyTurnReceipt, questionHoldsFollowups, resolveFollowupRestoreOwner } from "./turn-ownership";
 import type { QueuedTurn, CurrentTurn, SubmitTurnOptions, RunSingleTurnOptions, InternalRunSingleTurnOptions, PrepareTurnContextInput, PreparedTurnContext, SubmitTurnResult } from "./turn-types";
 import { chatTurnFields } from "../../../lib/chat-timeline-presentation";
@@ -760,6 +760,7 @@ export function useChatRunController({
               text: turn.text,
               ...turn.relayAttribution,
               agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
+              plannerRoute: plannerRouteForTurn(turn),
               subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
               planMode: turn.planMode === true,
               attachments: storedAttachments,

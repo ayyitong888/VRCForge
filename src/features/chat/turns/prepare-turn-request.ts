@@ -8,6 +8,10 @@ import { fingerprintCompactionSource } from "../../../lib/context-compaction";
 import { shouldGenerateChatTitle } from "../../../lib/chat-title";
 import type { PreparedTurnContext, QueuedTurn, RunSingleTurnOptions } from "./turn-types";
 
+export function plannerRouteForTurn({ agentMode, provider, providerLabel, model, thinkingLevel }: QueuedTurn) {
+  return agentMode === "orchestrator" ? { provider, providerLabel, model, thinkingLevel } : undefined;
+}
+
 export function prepareTurnRequest({
   chat, chatId, turn, startedAt, background, pinnedQueueSession, prepared, options, t,
 }: {
@@ -64,9 +68,7 @@ export function prepareTurnRequest({
         text: turn.text,
         unityCaptureRequested: turn.unityCaptureRequested,
         agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
-        plannerRoute: turn.agentMode === "orchestrator" ? {
-          provider: turn.provider, providerLabel: turn.providerLabel, model: turn.model, thinkingLevel: turn.thinkingLevel,
-        } : undefined,
+        plannerRoute: plannerRouteForTurn(turn),
         subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
         planMode: turn.planMode === true,
         attachments: turn.attachments,
