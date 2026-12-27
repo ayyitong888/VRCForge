@@ -37,8 +37,15 @@ using Newtonsoft.Json.Linq;
 
 static class EditorApplication {
     public static bool isCompiling;
-    public static Action update;
+    public static Action update, delayCall;
     public static void Tick() => update?.Invoke();
+}
+
+static class ExecuteTransactionTool { public const string ToolName = "vrc_execute_transaction"; }
+static class RuntimeObservationStartTool { public const string ToolName = "vrc_start_runtime_observation"; }
+static class RuntimeObservation { public sealed class BatchStop { } }
+sealed class UnityEditPlan {
+    public object FinishBacking() => throw new InvalidOperationException("Unexpected transaction");
 }
 
 sealed class VRCForgeToolDescriptor {

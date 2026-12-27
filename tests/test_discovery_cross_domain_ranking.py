@@ -199,7 +199,7 @@ def test_original_overlay_search_surfaces_layer_binding_and_the_exact_enable_pre
         "projectContextActive": True,
     })
     match = result["matches"][0]
-    assert "unity_preview_material_texture_assignment" in match["toolNames"]
+    assert "unity_set_material_texture" in match["toolNames"]
     assert match["loadCall"]["block"] == "appearance/textures_visual_properties"
 
     planning = composition.create_runtime_planner_catalog().read(
@@ -218,11 +218,11 @@ def test_original_overlay_search_surfaces_layer_binding_and_the_exact_enable_pre
 def test_composed_requests_retain_independently_loadable_actions_in_visible_catalog():
     cases = (
         ("material duplicate set texture mainTex renderer assign material", {
-            "planning": {"unity_preview_project_asset_duplicate", "unity_preview_material_texture_assignment", "unity_preview_renderer_material_slot"},
+            "planning": {"unity_preview_project_asset_duplicate", "unity_set_material_texture", "unity_set_renderer_material_slot"},
             "execution": {"unity_duplicate_project_asset", "unity_set_material_texture", "unity_set_renderer_material_slot"},
         }),
         ("duplicate material edit shader float properties", {
-            "planning": {"unity_preview_project_asset_duplicate", "unity_preview_material_shader_assignment"},
+            "planning": {"unity_preview_project_asset_duplicate", "unity_set_material_shader"},
             "execution": {"unity_duplicate_project_asset", "unity_set_material_shader"},
         }),
         ("install VPM Gesture Manager package and instantiate its prefab", {
@@ -234,7 +234,7 @@ def test_composed_requests_retain_independently_loadable_actions_in_visible_cata
             "execution": {"unity_import_outfit_package"},
         }),
         ("Add Outfit requires an existing verified wardrobe. Approve vrcforge_create_wardrobe first, then retry.", {
-            "planning": {"unity_preview_create_wardrobe"},
+            "planning": {"unity_create_wardrobe"},
             "execution": {"unity_create_wardrobe"},
         }),
     )

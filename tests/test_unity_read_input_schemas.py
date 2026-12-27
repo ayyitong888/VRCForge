@@ -27,7 +27,8 @@ def test_read_schema_owner_has_only_forward_dependencies() -> None:
     assert {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} == {
         "backend.external.catalog", "backend.tasks.todo_progress_schema",
         "backend.unity.scene_schemas", "backend.unity.world_runtime_schemas", "backend.unity.model_import_schemas",
-        "__future__", "typing", "agent_investigation_context", "external_mcp_tool_blocks", "path_to_skill_controller", "unity_shared_input_schemas", "checkpoint_recovery_input_schemas", "component_property_batch", "package_input_schemas", "local_image_reader", "pdf_document_reader", "unity_asset_move", "unity_editor_extension_tools", "unity_host_diagnostics", "unity_yaml_inspection",
+        "backend.unity.component_read_schema", "backend.unity.transaction_contract", "backend.unity.udon_contract",
+        "__future__", "typing", "agent_investigation_context", "external_mcp_tool_blocks", "path_to_skill_controller", "unity_shared_input_schemas", "checkpoint_recovery_input_schemas", "package_input_schemas", "local_image_reader", "pdf_document_reader", "unity_asset_move", "unity_editor_extension_tools", "unity_host_diagnostics", "unity_yaml_inspection",
     }
     assert [name.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "unity_asset_move"
             for name in node.names] == ["MOVE_INPUT_SCHEMA"]

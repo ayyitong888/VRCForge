@@ -4,6 +4,7 @@ import json
 from unittest.mock import patch
 
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.tools.modes import model_operations
 from backend.tools.schemas import bounded_planner_tool_schema
 from test_runtime_planner_service import FakeCatalog, service
 
@@ -132,7 +133,7 @@ def test_registered_catalog_prompt_sharing_round_trips_every_selected_contract()
 
     for layer in ("planning", "execution"):
         catalog = composition.create_runtime_planner_catalog().read(layer, project_context_active=True)
-        selected = [tool for tool in catalog.visible_tools
+        selected = [tool for tool in model_operations(catalog.visible_tools)
                     if not (tool.requires_user_activation and not catalog.computer_use_model_invocable)
                     and tool.runtime_name != "vrcforge_list_internal_tool_blocks"]
         assert any(tool.runtime_name == "vrcforge_load_internal_tool_block" for tool in selected)

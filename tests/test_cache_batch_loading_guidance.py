@@ -24,7 +24,7 @@ def test_instructions_promote_early_batch_loading_and_scoped_result_refs():
     assert "use load_internal_tool_block to discover or load missing tools" in instructions
     loaded, _ = build(planner, "execution", False, {"b": ["b_read"]}, ["core", "b"])
     assert loaded["tools"] == request["tools"]
-    assert "Newly loaded tools become callable on the next model response" in instructions
+    assert "Loading returns full definitions on the next response. Directory calls need no prior load." in instructions
     assert "use the latest settled tool round to choose the next action" in instructions
     assert_result_reference_scope_guidance(instructions)
 

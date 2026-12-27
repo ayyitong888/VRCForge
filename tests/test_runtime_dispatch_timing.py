@@ -39,7 +39,9 @@ def test_native_receipt_reuses_the_sent_request_estimate(tmp_path, monkeypatch):
     response = run(gateway, tmp_path, message='Inspect "部品" and its path.')
     assert response["plan"]["nextStep"] == "done"
     sent, = model.requests
-    serialized = json.dumps(dict(sent), ensure_ascii=False, separators=(",", ":"))
+    measured = dict(sent)
+    measured.pop("_requestMetadata")
+    serialized = json.dumps(measured, ensure_ascii=False, separators=(",", ":"))
     usage = response["contextUsage"]
     assert usage["lastPromptEstimatedTokens"] == estimate(serialized)
     assert usage["lastPromptCharacterCount"] == len(serialized)

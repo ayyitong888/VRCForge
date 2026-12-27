@@ -2055,6 +2055,91 @@
         "writeOccurred"
       ],
       "cleanup": "Poll the same jobId until status=completed; verify clientCountRestored and leave any user scene decision explicit."
+    },
+    {
+      "tool": "vrc_execute_transaction",
+      "mode": "approved_apply_after_preview",
+      "arguments": {
+        "steps": [
+          {"id": "mat", "op": "material", "args": {"path": "${NEW_TRANSACTION_MATERIAL_PATH}", "shader": "Standard"}}
+        ],
+        "preview": false,
+        "scope": "${TRANSACTION_PREVIEW_SCOPE}"
+      },
+      "requiredFixtures": [
+        "Unused .mat path under an existing writable Assets folder in a disposable project with the Standard shader",
+        "Pass the exact scope object from a successful preview of these steps, with explicit approval and a retained checkpoint"
+      ],
+      "successFields": ["ok", "verified", "changed", "mutationStarted", "stepsCompleted", "outputs", "createdAssetPaths", "sceneSaved"],
+      "cleanup": "Confirm one verified step and the expected created material. Restore the approved checkpoint with explicit rollback permission, including the new asset and its meta."
+    },
+    {
+      "tool": "vrc_capture_views",
+      "mode": "read_only",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "views": [{"position": [0, 1, -3], "target": [0, 1, 0]}]
+      },
+      "requiredFixtures": ["Active saved scene with visible geometry in the camera frustum and an available graphics device"],
+      "successFields": ["scenePath", "jobId", "frames", "width", "height", "truncated", "coverage"],
+      "cleanup": "Retain the single frame with its job evidence. No scene changes to restore."
+    },
+    {
+      "tool": "vrc_solve_mesh_fit",
+      "mode": "read_only",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "innerPath": "${INNER_SKIN_PATH}",
+        "outerPath": "${OUTER_RENDERER_PATH}"
+      },
+      "requiredFixtures": ["Active saved Avatar scene with uniquely resolved readable inner skin and outer garment meshes, a measured crossing and a corrective blend shape"],
+      "successFields": ["before", "after", "testedWeights", "candidates", "outerExpansionCandidates", "poseChecks", "clusters", "unsolvableResidual", "scope"],
+      "cleanup": "Keep the measured residuals. The solver restores probe weights and poses without applying a fit."
+    },
+    {
+      "tool": "vrc_inspect_ndmf_dry_run",
+      "mode": "read_only",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "avatarPath": "${AVATAR_PATH}",
+        "full": false
+      },
+      "requiredFixtures": ["Trusted disposable isolated preview copy opened through VRCForge, with the supported NDMF preview API and one exact valid avatar root"],
+      "successFields": ["scenePath", "avatarPath", "available", "executed", "finished", "lastPhase", "parameters", "meshes", "errorCount", "changedDependencies", "sourceUnchanged", "sideEffectDetected"],
+      "cleanup": "Require completed processing, zero errors and no side effects. Discard the isolated copy after preserving evidence. An unavailable preview is not a pass."
+    },
+    {
+      "tool": "vrc_inspect_world_lighting",
+      "mode": "read_only",
+      "arguments": {"scenePath": "${SAVED_SCENE_PATH}"},
+      "requiredFixtures": ["Active saved World scene with the Worlds SDK, a light and a mesh renderer"],
+      "successFields": ["scenePath", "hasSettings", "lights", "lightGroups", "triangles", "textureBytes", "rendererCount", "layersSetup", "collisionMatrixSetup", "truncated", "scope"],
+      "cleanup": "No lighting, layer or scene changes to restore."
+    },
+    {
+      "tool": "vrc_observe_world_batch",
+      "mode": "approved_async_apply",
+      "arguments": {
+        "scenePath": "${SAVED_SCENE_PATH}",
+        "objects": [{"objectPath": "${SCENE_ROOT}"}],
+        "steps": [{"action": "observe", "waitFrames": 2}],
+        "views": [{"position": [0, 1, -3], "target": [0, 1, 0]}]
+      },
+      "runtimeInjectedArguments": ["jobId"],
+      "requiredFixtures": [
+        "Explicitly approved local Play session, clean saved World in idle Edit Mode, ClientSim and domain reload enabled",
+        "One active scene descriptor with a first spawn, unique observed object and a fresh App-issued job ID in GUID N format"
+      ],
+      "successFields": ["scenePath", "jobId", "status", "source", "initialPlayMode", "samples", "frames"],
+      "cleanup": "Poll vrc_get_world_observation with this job and scene until completed and verified. Require one sample and one frame, return to Edit Mode and preserve any dirty scene for user review."
+    },
+    {
+      "tool": "vrc_get_world_observation",
+      "mode": "read_only",
+      "arguments": {"scenePath": "${SAVED_SCENE_PATH}", "jobId": "${WORLD_OBSERVATION_JOB_ID}"},
+      "requiredFixtures": ["Same Editor session, active scene and job ID from the approved ClientSim batch after it has exited Play Mode"],
+      "successFields": ["scenePath", "jobId", "status", "verified", "samples", "frames", "finalPlayMode", "finalScenePath", "finalSceneDirty"],
+      "cleanup": "Require completed status, verified=true, finalPlayMode=false and the original scene. Keep evidence and report any dirty state without saving or discarding it."
     }
   ]
 }

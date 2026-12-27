@@ -1,7 +1,7 @@
 from __future__ import annotations
 from backend.unity import write_contract
 from backend.unity import write_previews
-from backend.unity import approved_writes, backup, checkpoint_footprint
+from backend.unity import approved_writes, backup, checkpoint_footprint, transaction
 
 from backend.unity import asset_previews
 from copy import deepcopy
@@ -616,6 +616,8 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         target = composition.AGENT_GATEWAY._write_handlers[target_name]
         if target_name in managed_artifact_targets:
             assert target.checkpoint_prepare_handler is None
+        elif target_name == "vrcforge_execute_transaction":
+            assert target.checkpoint_prepare_handler is transaction.checkpoint
         else:
             assert (
                 target.checkpoint_prepare_handler

@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from backend.context.instructions import _owned_runtime_context
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
@@ -123,7 +124,10 @@ def test_early_load_scan_and_fresh_process_resume_keep_complete_definitions(tmp_
     assert "residentToolDefinitions" not in resumed_state
     original_wire_messages = model.requests[-1]["messages"][:-1]
     assert resumed["messages"][:len(original_wire_messages)] == original_wire_messages
-    assert len(resumed["messages"]) == len(saved["messages"]) + 3
+    # A fresh project overview can follow the feedback, immediately before runtime state.
+    overview = _owned_runtime_context(resumed["messages"][-2])
+    has_overview = set(overview) == {"engram"} and overview["engram"]["source"] == "engram_cached"
+    assert len(resumed["messages"]) == len(saved["messages"]) + 3 + int(has_overview)
     next_message = resumed["messages"][len(saved["messages"])]
     assert next_message == {"role": "user", "content": "Continue"}
     feedback_message = resumed["messages"][len(saved["messages"]) + 1]

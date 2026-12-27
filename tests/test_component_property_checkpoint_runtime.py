@@ -184,6 +184,7 @@ class SerializedObject:IDisposable {
 }
 RESULT_CONTRACT
 static class CheckpointPrepareTool {public static string ProjectRoot()=>"D:/Fixture";}
+static class UnityEditPlan {public static object Read(JObject query)=>throw new InvalidOperationException("Unexpected scan");}
 static class UnityComponentPropertyBatch {public static int calls;public static object Handle(JObject p){calls++;return VRCForgeToolResult.Completed("batch",new{batch=true});}}
 static class ComponentCrudCore {
  public class GameObjectNotFoundException:Exception {public JArray Candidates=new JArray();public GameObjectNotFoundException(string m):base(m){}}

@@ -2,6 +2,7 @@
 from tests.app_turn_fixture import bind_tool_blocks
 import pytest
 from backend.tools import scoped_catalog
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 
 from backend.host import composition
 from internal_tool_blocks import CANONICAL_TOOL_LEAVES
@@ -78,16 +79,13 @@ def test_explicit_all_tools_loads_only_visible_current_leaf(monkeypatch):
     leaf = 'project_environment/files'
     def current_catalog(self, exposure, **kwargs):
         assert exposure == 'planning'
-        return object()
+        return PlannerCatalogSnapshot(visible_tools=(
+            PlannerTool("read_a", "Read A", "read", block=leaf, write=False),
+            PlannerTool("read_b", "Read B", "read", block=leaf, write=False),
+            PlannerTool("other", "Other", "read", block="diagnostics_build/compile_logs", write=False),
+        ))
     monkeypatch.setattr(scoped_catalog.ScopedCatalog, 'read', current_catalog)
 
-    def visible(catalog):
-        return [
-            {'name': 'read_a', 'block': leaf, 'mode': 'read'},
-            {'name': 'read_b', 'block': leaf, 'mode': 'read'},
-            {'name': 'other', 'block': 'diagnostics_build/compile_logs', 'mode': 'read'},
-        ]
-    monkeypatch.setattr(scoped_catalog, 'internal_tool_block_leaves', visible)
     state.discard_session(session)
     try:
         result = composition.INTERNAL_TOOL_BLOCKS.load({

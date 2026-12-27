@@ -9,6 +9,7 @@ from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSe
 from backend.tools.contracts import PlannerTool, PlannerCatalogSnapshot
 from backend.agent.planner import RuntimePlannerService
 from tests.test_runtime_planner_service import FakeCatalog
+from tests.test_native_runtime_gateway import runtime_state
 
 
 def sample_tool(name="unity_list_execution_targets", runtime_name="vrcforge_list_execution_targets", block="diagnostics_build/compile_logs"):
@@ -49,7 +50,7 @@ def test_unity_binding_is_no_longer_resident_and_selection_respects_blocks():
     assert tool_selection.binding_tool_definition(True) is None
     assert "unity_bind_execution_target" not in {x.name for x in selected}
     assert "unity_health" in {x.name for x in selected}
-    assert "unity_list_execution_targets" not in {x.name for x in selected}
+    assert "unity_list_execution_targets" not in runtime_state(wire)["availableToolNames"]
     assert '"name":"unity_bind_execution_target"' not in wire["instructions"]
     assert {x["function"]["name"] for x in wire["tools"]} == {
         "load_internal_tool_block", "unload_internal_tool_block", "call_tool", "vrcforge_runtime_action",

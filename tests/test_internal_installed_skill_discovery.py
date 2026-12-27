@@ -248,9 +248,9 @@ def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads
     loop = AgentTaskLoop("Follow the connection guide")
     loop.activate_skill_policy(name=SKILL_NAME, allowed_tools=loaded["result"]["allowedTools"], disallowed_tools=[])
     for name, arguments in (
-        ("vrcforge_load_internal_tool_block", {"tools": []}),
-        ("vrcforge_load_internal_tool_block", {"block": "project_environment/files", "tools": ["read_installed_skill"]}),
-        ("vrcforge_read_installed_skill", {"name": SKILL_NAME, "file": "references/repair-guide.md"}),
+        ("load_internal_tool_block", {"tools": []}),
+        ("load_internal_tool_block", {"block": "project_environment/files", "tools": ["read_installed_skill"]}),
+        ("read_installed_skill", {"name": SKILL_NAME, "file": "references/repair-guide.md"}),
     ):
         planner = RuntimePlannerService(
             catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
@@ -258,7 +258,9 @@ def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads
                 "action": "skill", "skill_tool": name, "skill_params": arguments,
             }))),
         )
-        plan = planner.plan_agent_turn("Follow the guide", {"_projectContextActive": True}, {}, exposure_layer="execution")
+        plan = planner.plan_agent_turn("Follow the guide", {
+            "_projectContextActive": True, "_internalToolBlocks": gateway.runtime_sessions.internal_tool_blocks("guide-policy-test"),
+        }, {}, exposure_layer="execution")
         assert plan.get("skillNeeded"), plan
         assert loop.skill_policy_block_reason(plan["skillTool"]) == ""
         result = gateway.runtime_skills.execute(plan["skillTool"], {**plan["skillParams"], "sessionId": "guide-policy-test"}, "test")

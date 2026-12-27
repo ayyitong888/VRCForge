@@ -37,11 +37,14 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
     calls = []
     release_target = threading.Event()
 
-    def tool_data(request, call_id):
+    def tool_observation(request, call_id):
         content = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == call_id)
         receipt = json.loads(content)
         assert receipt.get("isError") is not True, receipt
-        observation = receipt["observations"][0]["observation"]
+        return receipt["observations"][0]["observation"]
+
+    def tool_data(request, call_id):
+        observation = tool_observation(request, call_id)
         return json.JSONDecoder().raw_decode(observation.split("structuredEvidence=", 1)[1])[0]["data"]
 
     def relay_texts(request):
@@ -90,8 +93,16 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
             assert f"vrcforge://chat/{target_id}" in note[0]
         return {"role": "assistant", "content": f"Glossary verification: {evidence}"}
 
-    def source_reads_tail(request):
-        data = tool_data(request, "read-report")
+    def source_reads_tail(request, index):
+        observation = tool_observation(request, "read-report")
+        page, _ = json.JSONDecoder().raw_decode(observation.split("modelInformationPage=", 1)[1])
+        if index == 3:
+            cursor = page["nextRequest"]
+            return call("report-page", cursor["tool"], cursor["arguments"])
+        continuation = tool_observation(request, "report-page")
+        rest = json.loads(continuation.split("retainedResultPage=", 1)[1])
+        text = page["items"][0]["value"] + rest["items"][0]["value"]
+        data = json.JSONDecoder().raw_decode(text.split("structuredEvidence=", 1)[1])[0]["data"]
         assert data["completed"]
         assert data["reply"]["truncated"]
         assert evidence not in data["reply"]["text"]
@@ -162,12 +173,12 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
             return source_reads(request)
         if index == 3 and delayed:
             return source_reads_again(request)
-        if reply_prefix and index == 3:
-            return source_reads_tail(request)
-        assert index == (4 if long_reply or delayed else 3)
+        if long_reply and index in (3, 4):
+            return source_reads_tail(request, index)
+        assert index == (5 if long_reply else 4 if delayed else 3)
         return source_finishes(request)
 
-    request_count = 4 if idle_note else (5 if target_plan else 7) + int(long_reply or delayed)
+    request_count = 4 if idle_note else (5 if target_plan else 7) + (2 if long_reply else int(delayed))
     gateway, model, _ = setup_gateway(tmp_path, [model_step] * request_count)
     runtime = Mock(wraps=gateway.turns.run_turn)
     monkeypatch.setattr(gateway.turns, "run_turn", runtime)

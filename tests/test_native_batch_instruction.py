@@ -31,7 +31,7 @@ def test_native_instruction_allows_independent_calls_with_serial_write_and_contr
     assert "Independent reads and Shell or correction calls may be proposed together" in instructions
     assert "final reply and enter_execution in separate responses" in instructions
     assert "parallel execution" not in instructions
-    assert "the latest availableToolNames and allowedRuntimeActions govern calls" in instructions
+    assert "Use exact directory names directly or the latest availableToolNames. Only allowedRuntimeActions govern controls." in instructions
     assert "Pass exact paths, IDs, and cursors from prior results" in instructions
     control = next(tool["function"] for tool in request["tools"]
                    if tool["function"]["name"] == "vrcforge_runtime_action")

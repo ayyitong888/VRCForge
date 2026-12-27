@@ -493,7 +493,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 },
                 {
                     "action": "skill",
-                    "skill_tool": "vrcforge_ask_user",
+                    "skill_tool": "ask_user",
                     "skill_params": {"question": "Continue after the loader correction?"},
                 },
             ]
@@ -587,7 +587,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "block": "diagnostics_build/compile_logs",
                 "tools": ["health", "tool_registry", "unity_external_tool_blocks"],
             }},
-            {"action": "skill", "skill_tool": "vrcforge_ask_user", "skill_params": {
+            {"action": "skill", "skill_tool": "ask_user", "skill_params": {
                 "question": "Continue after diagnostics?",
             }},
         ])
@@ -3305,6 +3305,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     def test_post_tool_provider_failure_preserves_skill_result_and_marks_run_failed(self) -> None:
         self._use_deepseek_plan_config()
         gateway = self.gateway
+        gateway.runtime_sessions.load_internal_tool_block("planner-failure-session", "appearance/materials_shaders")
         stream_error = ConnectionError("upstream stream ended token=secret")
         stream_error.stream_started = True
         llm_results = [
@@ -3346,7 +3347,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                             "provider": "deepseek",
                             "providerLabel": "DeepSeek",
                             "model": "deepseek-chat",
-                            "sessionId": "planner-failure-session",
+                            "session_id": "planner-failure-session",
                             "clientTurnId": "planner-failure-turn",
                             "projectPath": r"C:\Unity\FixtureProject",
                         },
@@ -3381,6 +3382,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     def test_post_tool_provider_failure_is_not_replaced_by_an_older_shell_failure(self) -> None:
         self._use_deepseek_plan_config()
         gateway = self.gateway
+        gateway.runtime_sessions.load_internal_tool_block("provider-over-shell-session", "appearance/materials_shaders")
         provider_error = RuntimeError("APIError service unavailable")
         provider_error.status_code = 503
         provider_error.body = {
@@ -3441,7 +3443,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                         "provider": "deepseek",
                         "providerLabel": "DeepSeek",
                         "model": "deepseek-chat",
-                        "sessionId": "provider-over-shell-session",
+                        "session_id": "provider-over-shell-session",
                         "clientTurnId": "provider-over-shell-turn",
                         "projectPath": r"C:\Unity\FixtureProject",
                     },
@@ -3472,6 +3474,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     def test_model_cannot_claim_completion_after_canonical_tool_failure(self) -> None:
         self._use_deepseek_plan_config()
         gateway = self.gateway
+        gateway.runtime_sessions.load_internal_tool_block("failed-completion-session", "appearance/materials_shaders")
         llm_results = iter(
             [
                 LlmPlanResponse(
@@ -3632,10 +3635,10 @@ class AgentLoopP0Tests(unittest.TestCase):
                 session_id, task.pending_obligations(), project_root=project, task_id=task.task_id,
             )
         gateway.runtime_sessions.load_internal_tool_block(
-            session_id, "unity/materials"
+            session_id, "appearance/materials_shaders"
         )
         gateway.runtime_sessions.load_internal_tool_block(
-            session_id, "diagnostics"
+            session_id, "diagnostics_build/compile_logs"
         )
         llm_results = iter(
             [
@@ -3759,8 +3762,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             project_root=project,
             task_id=task.task_id,
         )
-        gateway.runtime_sessions.load_internal_tool_block(session_id, "unity/materials")
-        gateway.runtime_sessions.load_internal_tool_block(session_id, "diagnostics")
+        gateway.runtime_sessions.load_internal_tool_block(session_id, "appearance/materials_shaders")
+        gateway.runtime_sessions.load_internal_tool_block(session_id, "diagnostics_build/compile_logs")
         llm_results = iter(
             [
                 LlmPlanResponse(
@@ -3963,6 +3966,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
     def test_llm_schema_failure_is_refed_for_correction_without_handler_call(self) -> None:
         gateway = self.gateway
+        gateway.runtime_sessions.load_internal_tool_block("schema-refeed-session", "appearance/materials_shaders")
         project = self._unity_project()
         prompts: list[str] = []
         responses = iter(
@@ -4080,7 +4084,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     def test_supervised_write_misclassified_as_skill_is_refed_then_requests_approval(self) -> None:
         gateway = self.gateway
         gateway.runtime_sessions.load_internal_tool_block(
-            "write-kind-correction-session", "attachments"
+            "write-kind-correction-session", "diagnostics_build/validation_performance"
         )
         prompts: list[str] = []
         angles = ["front", "side_left", "side_right", "back"]
@@ -4202,7 +4206,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     def test_approved_multi_capture_runs_bound_visual_audit_without_replaying_write(self) -> None:
         gateway = self.gateway
         gateway.runtime_sessions.load_internal_tool_block(
-            "managed-visual-chain-session", "attachments"
+            "managed-visual-chain-session", "diagnostics_build/validation_performance"
         )
         project = self._unity_project()
         message = "Capture front and back views, then run a visual audit."
@@ -4615,7 +4619,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     def test_permanent_visual_provider_rejection_refeeds_route_and_discards_images(self) -> None:
         gateway = self.gateway
         gateway.runtime_sessions.load_internal_tool_block(
-            "managed-visual-rejection-session", "attachments"
+            "managed-visual-rejection-session", "diagnostics_build/validation_performance"
         )
         project = self._unity_project()
         message = "Capture front and back views, then run a visual audit."
@@ -4942,6 +4946,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
     def test_write_misreported_as_skill_gets_one_action_kind_correction(self) -> None:
         gateway = self.gateway
+        gateway.runtime_sessions.load_internal_tool_block("wrong-kind-correction-session", "avatar_structure/hierarchy_components")
         project = self._unity_project()
         model_tool_name = next(
             tool.name
@@ -5009,6 +5014,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
     def test_schema_failure_requires_a_real_valid_action_before_exact_completion(self) -> None:
         gateway = self.gateway
+        gateway.runtime_sessions.load_internal_tool_block("schema-valid-correction-session", "appearance/materials_shaders")
         project = self._unity_project()
         valid_arguments = {"avatarPath": "Avatar", "projectPath": str(project)}
         completed_action_id = canonical_action_id(
@@ -5168,6 +5174,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
     def test_schema_correction_streak_resets_after_matching_success(self) -> None:
         gateway = self.gateway
+        gateway.runtime_sessions.load_internal_tool_block("schema-reset-session", "appearance/materials_shaders")
         project = self._unity_project()
         valid_a = {"avatarPath": "Avatar", "projectPath": str(project)}
         valid_b = {"avatarPath": "AvatarB", "projectPath": str(project)}
