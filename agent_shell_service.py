@@ -140,6 +140,7 @@ class AgentShellPorts:
     permission_audit_context: Callable[[], dict[str, Any]]
     cancellation_requested: Callable[[str, str, str], bool]
     default_workspace_root: Callable[[], Path]
+    checkpoint_paths: Callable[[], tuple[Path, ...]]
     is_unity_project_root: Callable[[Path], bool]
     error_factory: Callable[[str, int], Exception] = lambda detail, status: AgentShellError(
         detail,
@@ -435,6 +436,7 @@ class AgentShellService:
         denial = destructive_shell_denial(
             command, cwd, workspace_root, guard.registered_roots if guard is not None else (),
             self._find_unity_project_root, segments=native_segments, transaction_root=protected_project,
+            checkpoint_paths=self._ports.checkpoint_paths(),
             environment=environment, meta_warnings=warning_items,
         )
         warnings = [item["message"] for item in warning_items]
@@ -730,6 +732,8 @@ class AgentShellService:
             params, unity_project_access=bool(project_root), bound_project_root=project_root or None,
         )
         if classification.get("risk") == "reject":
+            if classification["decision"]["rule"] == "shell_checkpoint_storage":
+                self._raise(classification["decision"]["reason"], 409)
             receipt = {key: classification[key] for key in ("facts", "decision", "fullOutputPath", "archiveError")
                        if key in classification}
             self._raise("Approved shell command is no longer executable: " + json.dumps(receipt, ensure_ascii=False))

@@ -202,6 +202,7 @@ def service(
             permission_audit_context=lambda: {"permissionMode": "approval"},
             cancellation_requested=cancellation_requested,
             default_workspace_root=lambda: root,
+            checkpoint_paths=tuple,
             is_unity_project_root=lambda path: all(
                 (path / marker).is_dir()
                 for marker in ("Assets", "Packages", "ProjectSettings")
@@ -453,6 +454,48 @@ def test_catastrophic_shell_commands_never_reach_approval_or_spawn(tmp_path: Pat
     assert approvals.requests == []
     assert processes.spawn_calls == []
     assert audits[-1]["event"] == "shell_rejected"
+
+
+def test_shell_leaves_current_checkpoint_storage_to_settings(tmp_path: Path) -> None:
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+    owner = gateway.checkpoint_recovery
+    config = gateway.external_config.ensure_config()
+    default = owner.checkpoint_store_dir
+    scope = {"cwd": str(tmp_path), "workspace_root": str(tmp_path)}
+    reason = "blocked by policy: checkpoints can only be managed in Settings."
+    try:
+        assert gateway.shell.classify({**scope, "command": f'Remove-Item -Recurse "{default}"'})["reasons"] == [reason]
+        config.execution_mode = "roslyn_full_auto"
+        config.roslyn_risk_acknowledged = True
+        store = tmp_path / "moved archives"
+        store.mkdir()
+        config.checkpoint_archive_dir = str(store)
+        gateway.external_config.save_config(config)
+        for command in (
+            'Set-Content "moved archives/sub/data" value',
+            'Remove-Item -Recurse "moved archives/*"',
+            'Rename-Item "moved archives" old',
+            'Move-Item outside -Destination "moved archives"',
+            'Copy-Item outside "moved archives/new"',
+            f'Write-Output changed >> "{owner.checkpoint_log_path}"',
+            f'Remove-Item "{owner.apply_recovery_log_path}"',
+            'Rename-Item -NewName checkpoints.jsonl -Path audit/temp',
+            'cmd /c del "moved archives/file"',
+        ):
+            result = gateway.shell.execute({**scope, "command": command})
+            assert result["status"] == "rejected" and result["error"] == reason, command
+        with pytest.raises(AgentGatewayError) as denied:
+            gateway.shell.execute_payload({**scope, "command": 'Remove-Item "moved archives/file"'})
+        assert str(denied.value) == reason
+        for command in (
+            f'Get-Content "{owner.checkpoint_log_path}"',
+            'Copy-Item "moved archives/file" outside',
+            'Set-Content "moved archives-other/file" value',
+            f'Remove-Item "{default}"',
+        ):
+            assert gateway.shell.classify({**scope, "command": command})["risk"] == "low", command
+    finally:
+        gateway.shell.shutdown()
 
 
 def test_host_shell_blocks_deleting_parent_of_registered_project(tmp_path: Path) -> None:
@@ -1309,6 +1352,7 @@ def test_shutdown_isolates_one_termination_failure_and_reaps_other_children(
             permission_audit_context=lambda: {},
             cancellation_requested=lambda _session, _turn, _client: False,
             default_workspace_root=lambda: tmp_path,
+            checkpoint_paths=tuple,
             is_unity_project_root=lambda path: all(
                 (path / marker).is_dir()
                 for marker in ("Assets", "Packages", "ProjectSettings")

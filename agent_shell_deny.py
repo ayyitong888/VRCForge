@@ -10,7 +10,7 @@ import stat
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
-from agent_command_safety import is_path_within, strip_quotes
+from agent_command_safety import is_path_within, literal_shell_path, shell_target_overlaps, shell_targets, strip_quotes
 from backend.desktop.shell_policy_receipts import ShellDenial
 
 
@@ -52,19 +52,6 @@ def _segments(command: str) -> Iterator[list[str]]:
 
 def _name(word: str) -> str:
     return ntpath.basename(strip_quotes(word)).casefold().removesuffix(".exe").removesuffix(".com")
-
-
-def _targets(words: list[str]) -> Iterator[str]:
-    for word in words:
-        if word.startswith("-"):
-            option, _, value = word.partition(":")
-            if option.casefold() not in {"-path", "-literalpath", "-destination", "-filepath", "-newname"}:
-                continue
-            word = value
-        elif word.casefold() in {"/s", "/q", "/f", "/a", "/p"}:
-            continue
-        if word:
-            yield word.strip(",")
 
 
 def _option_paths(words: list[str], *options: str) -> Iterator[str]:
@@ -116,22 +103,6 @@ def _protected_path(
     if parts[0] in _PROJECT_DIRS and (len(parts) == 1 or tree or wildcard or path.is_dir()):
         return True
     return parts[0] == "assets" and path.suffix.casefold() in {".unity", ".prefab", ".meta", ".controller"}
-
-
-def _literal_path(raw: str, cwd: Path, environment: dict[str, str]) -> Path | None:
-    value = raw.strip()
-    if value.startswith("'") and "$" in value:
-        return None
-    value = strip_quotes(value).strip(",")
-    for name, replacement in environment.items():
-        value = re.sub(rf"\$env:{re.escape(name)}\b|\$\{{env:{re.escape(name)}\}}",
-                       lambda _: replacement, value, flags=re.IGNORECASE)
-    if not value or any(character in value for character in "$%`*?,\x00"):
-        return None
-    try:
-        return cwd / Path(value.replace("\\", os.sep)).expanduser()
-    except (OSError, RuntimeError, ValueError):
-        return None
 
 
 def _checkpoint_path_issue(path: Path, root: Path) -> tuple[str, str] | None:
@@ -188,6 +159,7 @@ def _meta_warning(source: Path, destination: Path, root: Path) -> dict | None:
 def destructive_shell_denial(
     command: str, cwd: Path, workspace_root: Path, registered_roots: tuple[str, ...],
     find_project: Callable[[Path], Path | None], *, segments: Iterable[list[str]] | None = None,
+    checkpoint_paths: tuple[Path, ...],
     transaction_root: Path | None = None, environment: dict[str, str] | None = None,
     meta_warnings: list[dict] | None = None,
     _depth: int = 0,
@@ -202,6 +174,14 @@ def destructive_shell_denial(
         if transaction_root:
             facts["checkpointRoot"] = str(transaction_root)
         return ShellDenial(rule, reason, instruction, facts)
+
+    def checkpoint_denial(paths: list[str], *, removing: int = 0) -> ShellDenial | None:
+        for index, raw in enumerate(paths):
+            target = literal_shell_path(raw, cwd, environment, pattern=True)
+            if target and shell_target_overlaps(target, checkpoint_paths, removing=index < removing):
+                return reject("shell_checkpoint_storage", "blocked by policy: checkpoints can only be managed in Settings.",
+                              "Manage checkpoints in Settings.", raw)
+        return None
 
     for words in segments if segments is not None else _segments(command):
         if not words:
@@ -222,6 +202,7 @@ def destructive_shell_denial(
                     script = strip_quotes(tail[0]) if len(tail) == 1 else " ".join(tail)
                     reason = destructive_shell_denial(
                         script, cwd, workspace_root, registered_roots, find_project, _depth=_depth + 1,
+                        checkpoint_paths=checkpoint_paths,
                         transaction_root=transaction_root, environment=environment, meta_warnings=meta_warnings,
                     )
                     if reason:
@@ -250,39 +231,47 @@ def destructive_shell_denial(
                     write_paths.append(raw.split("=", 1)[1])
                 if raw == "--output" and index + 1 < len(args):
                     write_paths.append(args[index + 1])
+        removal_paths = []
         if head in _REMOVE | _MOVE and "-whatif" not in flags:
             tree = bool(flags & {"-recurse", "/s", "--recursive"}) or any(
                 re.fullmatch(r"-[rfivd]*r[rfivd]*", word, re.I) for word in args
             )
-            paths = list(_targets(args))
+            raw_paths = list(shell_targets(args))
+            paths = raw_paths
+            if head in _MOVE and len(paths) >= 2:
+                named_destination = next(_option_paths(args, "-destination", "-newname"), None)
+                if named_destination == paths[0]:
+                    paths = [paths[1], paths[0], *paths[2:]]
+                source = literal_shell_path(paths[0], cwd, environment)
+                destination = literal_shell_path(paths[1], cwd, environment)
+                if source is not None and head in {"rename-item", "ren", "rename"}:
+                    destination = source.parent / strip_quotes(paths[1])
+                elif source is not None and destination is not None and destination.is_dir():
+                    destination /= source.name
+                if destination is not None:
+                    paths = [paths[0], str(destination), *paths[2:]]
+            if denial := checkpoint_denial(paths, removing=len(paths) if head in _REMOVE else 1):
+                return denial
             if transaction_root:
+                removal_paths = paths
                 sources = paths if head in _REMOVE else paths[:1]
                 for path in sources:
-                    target = _literal_path(path, cwd, environment)
+                    target = literal_shell_path(path, cwd, environment)
                     if target is not None and not _checkpoint_path_issue(target, transaction_root):
                         if member := _unrestorable_member(target):
                             return reject("shell_directory_not_restorable", "The checkpoint requires an inspectable directory without links or Git metadata.",
                                           "Select only the exact regular files covered by the checkpoint.", path, member=member)
                 if head in _MOVE and len(paths) >= 2:
-                    source = _literal_path(paths[0], cwd, environment)
-                    destination = _literal_path(paths[1], cwd, environment)
                     if source is not None and not is_path_within(source, transaction_root):
                         if destination is not None and meta_warnings is not None:
-                            if destination.is_dir():
-                                destination /= source.name
                             warning = _meta_warning(source, destination, transaction_root)
                             if warning and warning not in meta_warnings:
                                 meta_warnings.append(warning)
                         return reject("shell_move_source_outside_checkpoint", "Moving or renaming the source would remove it outside the Unity Shell checkpoint.",
                                       "Copy the exact source into Assets first.", paths[0])
-                    if source is not None and (head in {"rename-item", "ren", "rename"}):
-                        paths[1] = str(source.parent / strip_quotes(paths[1]))
-                    elif source is not None and destination is not None and destination.is_dir():
-                        paths[1] = str(destination / source.name)
-                write_paths.extend(paths)
             else:
                 unresolved = None
-                for path in paths:
+                for path in raw_paths:
                     protected = _protected_path(path, cwd, roots, find_project, tree=tree)
                     if protected:
                         return reject("shell_protected_removal", f"The removal or move target {path!r} is protected.",
@@ -294,18 +283,18 @@ def destructive_shell_denial(
                                   f"Shell cannot resolve the recursive removal or move target {unresolved!r} before execution.",
                                   "Obtain the exact target first, then supply its literal absolute path for review.", unresolved)
         if head in _CONTENT and "-whatif" not in flags:
-            paths = list(_option_paths(args, "-path", "-literalpath", "-filepath")) or list(_targets(args))[:1]
+            paths = list(_option_paths(args, "-path", "-literalpath", "-filepath")) or list(shell_targets(args))[:1]
             if head in {"mkdir", "md", "new-item"} and (name := next(_option_paths(args, "-name"), "")):
                 directory = next(_option_paths(args, "-path", "-literalpath"), ".")
                 paths = [str(Path(strip_quotes(directory)) / strip_quotes(name))]
             write_paths.extend(paths)
         if head in _COPY and "-whatif" not in flags:
-            targets = list(_targets(args))
+            targets = list(shell_targets(args))
             source = next(_option_paths(args, "-path", "-literalpath"), targets[0] if targets else "")
             destination = next(_option_paths(args, "-destination"), targets[1] if len(targets) > 1 else "")
             if source and destination:
-                dest_path = _literal_path(destination, cwd, environment)
-                source_path = _literal_path(source, cwd, environment)
+                dest_path = literal_shell_path(destination, cwd, environment)
+                source_path = literal_shell_path(source, cwd, environment)
                 if dest_path is not None and source_path is not None and dest_path.is_dir():
                     dest_path /= source_path.name
                 if transaction_root and (dest_path is None or source_path is None):
@@ -320,9 +309,11 @@ def destructive_shell_denial(
                     if warning and warning not in meta_warnings:
                         meta_warnings.append(warning)
                 write_paths.append(str(dest_path) if dest_path is not None else destination)
+        if denial := checkpoint_denial(write_paths):
+            return denial
         if transaction_root:
-            for path in write_paths:
-                target = _literal_path(path, cwd, environment)
+            for path in write_paths + removal_paths:
+                target = literal_shell_path(path, cwd, environment)
                 if target is None:
                     return reject("shell_write_target_unresolved",
                                   f"The write target {path!r} is not statically resolvable for the Unity Shell checkpoint.",
@@ -334,7 +325,7 @@ def destructive_shell_denial(
             return reject("shell_protected_write", "Shell cannot overwrite or clear a protected project or application file.",
                           "Use the dedicated VRCForge tool for the exact asset.")
         if head in _LOCATION:
-            paths = list(_targets([word for word in args if word.casefold() != "/d"]))
+            paths = list(shell_targets([word for word in args if word.casefold() != "/d"]))
             if len(paths) == 1 and not any(ch in paths[0] for ch in "$%*?"):
                 cwd = cwd / strip_quotes(paths[0]).replace("\\", os.sep)
     return None

@@ -533,6 +533,11 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                     )
                 ),
                 default_workspace_root=desktop_shell.default_workspace_root,
+                checkpoint_paths=lambda: (
+                    self.checkpoint_recovery.checkpoint_store_dir,
+                    self.checkpoint_recovery.checkpoint_log_path,
+                    self.checkpoint_recovery.apply_recovery_log_path,
+                ),
                 is_unity_project_root=is_unity_project_root,
                 error_factory=lambda detail, status: AgentGatewayError(detail, status_code=status),
                 invalidate_scan_results=self.tool_results.invalidate_scan_results,
