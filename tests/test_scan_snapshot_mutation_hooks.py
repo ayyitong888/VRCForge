@@ -452,6 +452,8 @@ def restore_fixture(fixture, monkeypatch, strategy="git", *, unknown=False):
     owner = gateway.checkpoint_recovery
     checkpoint = {"id": "checkpoint", "strategy": strategy, "projectRoot": "" if unknown else str(project),
                   "gitRoot": str(project), "checkpointRef": "fixture-ref", "pathspecs": ["Assets"]}
+    if strategy == "archive":
+        checkpoint = owner._create_archive_checkpoint(project, checkpoint)
     monkeypatch.setattr(AgentCheckpointRecoveryService, "_load_checkpoint", lambda _self, _id: checkpoint)
     monkeypatch.setattr(AgentCheckpointRecoveryService, "_checkpoint_available", lambda _self, _cp: {"ok": True})
     monkeypatch.setattr(AgentCheckpointRecoveryService, "_build_checkpoint_rollback_coverage_audit",

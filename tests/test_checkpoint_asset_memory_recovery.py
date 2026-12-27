@@ -11,10 +11,13 @@ def test_zero_disk_diff_needs_exact_asset_reload_receipt(tmp_path, monkeypatch, 
     gateway = _gateway(tmp_path)
     service = gateway.checkpoint_recovery
     baseline = [{"assetPath": "Assets/Menu.asset", "assetGuid": "a" * 32, "serializedState": {"name": "Menu"}}]
-    checkpoint = {"id": "memory", "strategy": "archive", "projectRoot": str(tmp_path),
-                  "targetTool": "vrcforge_manage_expression_menu", "unityPrepare": {
-                      "assetBaselineRequired": True, "assetBaseline": baseline}}
-    if mode == "legacy": checkpoint["unityPrepare"] = {}
+    menu = tmp_path / baseline[0]["assetPath"]
+    menu.parent.mkdir()
+    menu.write_bytes(b"Menu")
+    checkpoint = service._create_archive_checkpoint(tmp_path, {
+        "id": "memory", "projectRoot": str(tmp_path), "targetTool": "vrcforge_manage_expression_menu",
+        "unityPrepare": {} if mode == "legacy" else {"assetBaselineRequired": True, "assetBaseline": baseline},
+    })
     cls = type(service)
     monkeypatch.setattr(cls, "_load_checkpoint", lambda *_: checkpoint)
     monkeypatch.setattr(cls, "_checkpoint_available", lambda *_: {"ok": True})
