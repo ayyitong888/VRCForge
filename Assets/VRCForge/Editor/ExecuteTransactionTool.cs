@@ -82,7 +82,11 @@ namespace VRCForge.Editor
         internal static string Id(Object obj) => GlobalObjectId.GetGlobalObjectIdSlow(obj).ToString();
         internal void Output(string key, Type type, Func<Object> get) => outputs.Add(step + "." + key, (type, get));
         internal void Apply(Action action) => actions.Add((step, action));
-        internal void Verify(Action check) => checks.Add(check);
+        internal void Verify(Action check)
+        {
+            var id = step;
+            checks.Add(() => { step = id; check(); });
+        }
         internal static JToken WireValue(object value)
         {
             var token = value == null ? JValue.CreateNull() : JToken.FromObject(value);

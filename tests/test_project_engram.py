@@ -123,7 +123,8 @@ def test_failure_is_resolved_only_by_same_operation_field_and_verified_value(gra
     assert facts()["verifiedFix"]["property"] == "_Color"
 
 
-def test_blend_correction_matches_renderer_and_shape_and_accepts_zero(graph, tmp_path):
+@pytest.mark.parametrize("name", ["Smile", "Motion 1.A-[B]"])
+def test_blend_correction_matches_renderer_and_shape_and_accepts_zero(graph, tmp_path, name):
     tool = "vrcforge_execute_transaction"
     owner = "UnityEngine.SkinnedMeshRenderer"
     node = dict(asset(), type=owner, scene=True, edges=[])
@@ -133,18 +134,35 @@ def test_blend_correction_matches_renderer_and_shape_and_accepts_zero(graph, tmp
     def blend(target, name, weight):
         return {"steps": [{"op": "blend", "args": {"target": target, "name": name, "weight": weight}}]}
 
-    first = blend({"globalObjectId": TARGET}, "Smile", 40)
-    field = dict(operation="blend", objectId=TARGET, type=owner, property="Smile")
+    first = blend({"globalObjectId": TARGET}, name, 40)
+    field = dict(operation="blend", objectId=TARGET, type=owner, property=name)
     graph.outcome(tmp_path, tool, first, dict(ok=False, errorCode="property_mismatch",
-                                            fieldObservations=[dict(field, readback={"Smile": 70})]))
+                                            fieldObservations=[dict(field, readback={name: 70})]))
     assert graph.warnings(tmp_path, first, tool=tool)[0]["facts"][0]["unresolved"]
-    assert not graph.warnings(tmp_path, blend(other, "Smile", 0), tool=tool)
+    assert not graph.warnings(tmp_path, blend(other, name, 0), tool=tool)
     assert not graph.warnings(tmp_path, blend(TARGET, "Blink", 0), tool=tool)
-    graph.outcome(tmp_path, tool, blend(TARGET, "Smile", 0),
+    graph.outcome(tmp_path, tool, blend(TARGET, name, 0),
                   dict(ok=True, committed=True, verified=True, readbackVerified=True,
-                       fieldObservations=[dict(field, readback={"Smile": 0})]))
+                       fieldObservations=[dict(field, readback={name: 0})]))
     assert graph.warnings(tmp_path, first, tool=tool)[0]["facts"][0]["verifiedFix"] == {
-        "operation": "blend", "type": owner, "property": "Smile", "value": 0}
+        "operation": "blend", "type": owner, "property": name, "value": 0}
+
+
+@pytest.mark.parametrize("path,accepted", [
+    ("m_Materials.Array.data[0]", True), ("x" * 128, True),
+    ("", False), ("bad\nname", False), ("bad\u0085name", False), ("x" * 129, False),
+])
+def test_serialized_property_observations_preserve_paths(graph, tmp_path, path, accepted):
+    tool = "vrcforge_execute_transaction"
+    graph.receive(tmp_path, frame({"node": asset()}))
+    args = {"steps": [{"op": "properties", "args": {"edits": [{"target": TARGET, "values": {path: 1}}]}}]}
+    field = dict(objectId=TARGET, operation="properties", property=path, type="UnityEngine.Renderer")
+    graph.outcome(tmp_path, tool, args, dict(ok=False, errorCode="property_mismatch", fieldObservations=[field]))
+    warnings = graph.warnings(tmp_path, args, tool=tool)
+    if accepted:
+        assert warnings[0]["facts"][0]["property"] == path
+    else:
+        assert not warnings
 
 
 def test_request_tail_and_anomaly_hit_only_once_per_turn(tmp_path, graph):

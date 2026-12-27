@@ -39,10 +39,9 @@ namespace VRCForge.Editor
             Before("shader", shader.name);
             var values = Values(a);
             Need(createNew || values.Count > 0, "Empty material edit.");
-            Fields(values, "Color", "Vector", "Texture", "Keyword", "RenderQueue", "GlobalIlluminationFlags");
+            Fields(values, "Color", "Vector", "Texture", "Keyword", "Float", "Range", "Int", "RenderQueue", "GlobalIlluminationFlags");
             var setters = new List<Action>();
             var checks = new List<Action>();
-            var materialStep = step;
             var stage = "before save";
             void Check<T>(string field, T expected, Func<T> read, Func<T, T, bool> matches)
             {
@@ -50,7 +49,6 @@ namespace VRCForge.Editor
                 {
                     var actual = read();
                     if (matches(actual, expected)) return;
-                    step = materialStep;
                     string Format(object value) => Describe(value).ToString(Newtonsoft.Json.Formatting.None);
                     string context = "";
                     if (field.StartsWith("Keyword.", StringComparison.Ordinal))
@@ -117,6 +115,29 @@ namespace VRCForge.Editor
                         if (material) Before(name, Describe(material.GetVector(name)));
                         setters.Add(() => material.SetVector(name, vector));
                         Check("Vector." + name, vector, () => material.GetVector(name), (x, y) => x == y);
+                    }
+                    else if (group.Name == "Float" || group.Name == "Range" || group.Name == "Int")
+                    {
+                        Need(entry.Value.Type == JTokenType.Integer || entry.Value.Type == JTokenType.Float,
+                            "Expected numeric shader property value: " + name);
+                        var number = entry.Value.Value<double>();
+                        if (group.Name == "Int")
+                        {
+                            Need(number == Math.Truncate(number) && number >= int.MinValue && number <= int.MaxValue,
+                                "Shader integer value must be an Int32: " + name);
+                            int value = (int)number;
+                            if (material) Before(name, material.GetInteger(name));
+                            setters.Add(() => material.SetInteger(name, value));
+                            Check("Int." + name, value, () => material.GetInteger(name), (x, y) => x == y);
+                        }
+                        else
+                        {
+                            var value = (float)number;
+                            Need(!float.IsNaN(value) && !float.IsInfinity(value), "Shader scalar value exceeds float32: " + name);
+                            if (material) Before(name, material.GetFloat(name));
+                            setters.Add(() => material.SetFloat(name, value));
+                            Check(group.Name + "." + name, value, () => material.GetFloat(name), (x, y) => x == y);
+                        }
                     }
                     else
                     {

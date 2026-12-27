@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+import unicodedata
 
 
 def _operations(arguments, target):
@@ -52,7 +53,8 @@ class CausalCache:
     def record(self, db, project, tool, arguments, receipt, field, version):
         target, prop = field.get("objectId"), field.get("property")
         if not (isinstance(target, str) and target.startswith("GlobalObjectId_V1-")
-                and isinstance(prop, str) and prop.isidentifier() and len(prop) <= 128):
+                and isinstance(prop, str) and 0 < len(prop) <= 128
+                and not any(unicodedata.category(char) == "Cc" for char in prop)):
             return
         # Approval only disambiguates the operation. Values must come from its Core readback.
         matches = [(op, typ) for op, values, typ in _operations(arguments, target) if prop in values]

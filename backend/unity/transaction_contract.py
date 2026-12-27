@@ -4,13 +4,13 @@ PREVIEW = "vrcforge_preview_execute_transaction"
 CORE = "vrc_execute_transaction"
 
 # Only operations with a matching Core planner and a supervised writer can be composed.
-MATERIAL_VALUES = "{Color?,Vector?,Keyword?,Texture?,RenderQueue?,GlobalIlluminationFlags?:integer MaterialGlobalIlluminationFlags bitmask}"
+MATERIAL_VALUES = "{Color?,Vector?,Texture?,Keyword?,Float?,Range?,Int?,RenderQueue?,GlobalIlluminationFlags?:integer MaterialGlobalIlluminationFlags bitmask; scalar names must be declared by the current shader}"
 OPERATIONS = {
     "create": ("vrcforge_create_gameobject", "name, primitive?, parent?, position?, scale? -> object, transform"),
     "instantiate": ("vrcforge_instantiate_prefab", "assetPath, name, parent? -> object, transform"),
     "parent": ("vrcforge_reparent_gameobject", "target, parent"),
     "active": ("vrcforge_set_gameobject_active", "target, active"),
-    "component": ("vrcforge_add_component", "target, type (Light, BoxCollider, SphereCollider or AudioSource), values? -> component"),
+    "component": ("vrcforge_add_component", "target, type (fully-qualified or unique short UnityEngine.Component type), values?:{serializedPropertyPath:value} -> component"),
     "properties": ("vrcforge_set_property", "edits:[{target:component ID, values:{serializedPath:value}}]"),
     "material": ("vrcforge_create_material", f"path (new .mat), shader, values?:{MATERIAL_VALUES} -> material"),
     "surface": ("vrcforge_apply_shader_tuning", f"path (existing .mat), values:{MATERIAL_VALUES} -> material"),

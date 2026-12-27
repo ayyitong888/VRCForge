@@ -123,42 +123,53 @@ namespace VRCForge.Editor
             Fields(a, "target", "type", "values");
             var get = Target<GameObject>(a["target"]);
             var type = ComponentCrudCore.ResolveComponentType(Text(a, "type"));
-            Need(type == typeof(Light) || type == typeof(BoxCollider) || type == typeof(SphereCollider) ||
-                type == typeof(AudioSource), "Only supported native components can be created.");
             var values = Values(a);
-            var setters = new List<Action<Component>>();
-            var verify = new List<Func<Component, bool>>();
+            Component component = null;
+            Dictionary<string, Func<object>> updates = null;
+            var plannedReferences = new Dictionary<string, Func<Object>>();
             foreach (var field in values.Properties())
             {
-                // Use native writable data properties only on the fixed creation types.
-                var property = type.GetProperty(field.Name);
-                Need(property != null && property.DeclaringType == type && property.GetSetMethod()?.IsStatic == false &&
-                     property.GetGetMethod() != null && property.GetIndexParameters().Length == 0 &&
-                     (property.PropertyType == typeof(float) || property.PropertyType == typeof(bool) ||
-                      property.PropertyType == typeof(Vector3) || property.PropertyType == typeof(Color) || property.PropertyType.IsEnum),
-                     "Unsupported creation field: " + field.Name);
-                var value = ComponentCrudCore.ConvertValue(field.Value, property.PropertyType);
-                setters.Add(c => property.SetValue(c, value));
-                verify.Add(c =>
-                {
-                    var actual = property.GetValue(c);
-                    var equal = Equals(actual, value);
-                    if (actual is float || actual is bool)
-                        FieldReadback(c.gameObject, "component", type.FullName, property.Name, actual, equal);
-                    return equal;
-                });
+                var token = field.Value;
+                var objectReference = token is JObject reference &&
+                    (reference["$ref"] != null || reference["globalObjectId"] != null);
+                // A string may be literal field data. Only explicit references have
+                // an unambiguous type before Unity creates the component.
+                if (objectReference)
+                    plannedReferences[field.Name] = Resolve(token, typeof(Object), out _);
             }
-            Component component = null;
             Apply(() =>
             {
-                component = Undo.AddComponent(get(), type);
-                Need(component, "Could not add component.");
+                var addErrors = new List<string>();
+                Application.LogCallback capture = (message, stack, logType) =>
+                {
+                    if (logType == LogType.Error || logType == LogType.Exception || logType == LogType.Assert)
+                        addErrors.Add(message);
+                };
+                Application.logMessageReceived += capture;
+                try { component = Undo.AddComponent(get(), type); }
+                finally { Application.logMessageReceived -= capture; }
+                if (!component)
+                {
+                    var detail = addErrors.Count == 0
+                        ? "Unity returned null without a synchronous error message."
+                        : string.Join(Environment.NewLine, addErrors);
+                    throw new InvalidOperationException("Unity refused to add component '" + type.FullName + "': " + detail);
+                }
                 Undo.RegisterCompleteObjectUndo(component, Label);
-                foreach (var set in setters) set(component);
+                if (values.Count > 0)
+                {
+                    updates = SerializedUpdates(component, values, false, plannedReferences);
+                    WriteSerializedUpdates(component, updates);
+                }
                 PrefabUtility.RecordPrefabInstancePropertyModifications(component);
             });
             Output("component", type, () => component);
-            Verify(() => Need(component && verify.All(check => check(component)), "Component readback mismatch."));
+            Verify(() =>
+            {
+                Need(component, "Component missing after add.");
+                if (updates != null)
+                    VerifySerializedUpdates(component, updates, component.gameObject, "component");
+            });
         }
 
         void PlanBlend(JObject a)
