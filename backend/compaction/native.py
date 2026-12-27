@@ -121,11 +121,11 @@ class NativeBudget:
             view_snapshot = expected_snapshot if expected_snapshot is not None else native_turn.snapshot()
         else:
             view_snapshot = None
-        session_id = native_turn.session_id
         prior_measurement = (native_input_measurement(expected_snapshot) if expected_snapshot is not None
                              else getattr(native_turn, "input_measurement", None))
         guard = guard_tool_request(self.current_turn_metadata, self.work_context_budget, request, context_usage=context_usage, handoff_snapshot=view_snapshot,
-                                         session_id=session_id, prior_measurement=None if force else prior_measurement,
+                                         retained_media=len(native_turn.tool_media.rows),
+                                         session_id=native_turn.session_id, prior_measurement=None if force else prior_measurement,
                                          resume_read_projection=resume_read_projection, related_context=related_context)
         forced = force or rejected_input_tokens is not None
         projected_tokens = guard.get("softProjectedTokens", guard["beforeTokens"])
@@ -593,7 +593,7 @@ class NativeBudget:
             request = copy_native_request(request, {"messages": persisted + runtime_messages})
         final_guard = context_budget.native_context_guard(self.current_turn_metadata, self.work_context_budget, request, context_usage=context_usage,
                                                 handoff_snapshot=native_turn.snapshot(),
-                                                session_id=session_id,
+                                                session_id=native_turn.session_id,
                                                 resume_read_projection=resume_read_projection, related_context=related_context)
         if metadata.get("applied") and metadata["blocked"]:
             final_guard["blocked"] = True

@@ -1,4 +1,4 @@
-"""Bounded, typed image transport from current native tool results.
+"""Bounded, typed image transport for native tool results.
 
 The returned image URL is an ephemeral provider-message value. Callers must
 keep it out of native history, tool receipts, and diagnostics.
@@ -21,8 +21,8 @@ from backend.common.media import MAX_PREVIEW_BYTES as _MAX_IMAGE_BYTES
 from backend.context import observation_sheets
 from backend.context.resources import native_mcp_attachments
 from backend.context.tool_images import (
-    MAX_BASE64_CHARS as _MAX_BASE64_CHARS, MAX_LIVE, MESSAGE_MARKER as _MESSAGE_MARKER,
-    RECENT, image_candidates, recent_images, retire_extra, source_uri as _source_uri,
+    MAX_BASE64_CHARS as _MAX_BASE64_CHARS, MAX_SHEETS, MESSAGE_MARKER as _MESSAGE_MARKER,
+    fit_image_batch, image_candidates, source_uri as _source_uri,
 )
 from native_request_composition import copy_native_request
 
@@ -46,41 +46,13 @@ class _VerifiedNativeImage:
     uri: str
 
 
-def _inline_key(item, project_path):
-    encoded = item.get("data")
-    mime = item.get("mimeType", item.get("mime_type"))
-    width, height = item.get("width"), item.get("height")
-    if (type(encoded) is not str or len(encoded) > _MAX_BASE64_CHARS or type(mime) is not str
-            or (width is not None and type(width) is not int)
-            or (height is not None and type(height) is not int)):
-        return None
-    # image_candidates already hashed this immutable string for deduplication.
-    # Reuse CPython's cached hash to distinguish recycled IDs without retaining data.
-    return project_path, id(encoded), hash(encoded), mime, width, height
-
-
-def _inline_content(step, candidate, uri, frame, *, count_only=False):
-    try:
-        data, mime, _dimensions = _decode_image_content(candidate)
-        return [] if count_only else _provider_content(step, data, mime, uri, frame)
-    except ValueError as exc:
-        return _unavailable_content(step, f"MCP ImageContent rejected: {exc}", uri)
-
-
 def collect_tool_images(
     loop_state: Sequence[Mapping[str, Any]] | None,
     resource_reader: Callable[[Mapping[str, Any], str], Mapping[str, Any]] | None,
     project_path: str,
-    *, admitted: set[str | tuple] | None = None, messages: Sequence[Mapping[str, Any]] = (),
-    sheet_cache: dict | None = None,
+    *, sheet_cache: dict | None = None,
 ) -> list[dict[str, Any]]:
-    """Keep bounded recent image observations together across tool steps.
-
-    Only current runtime steps are examined. No paths or URLs are opened here;
-    preview reads use the injected session/project-scoped Resource reader.
-    A newer revision replaces the same Resource's older image, while different
-    observations remain visible together in chronological order.
-    """
+    """Resolve and validate newly arrived tool observations once, in their original scope."""
     if not isinstance(loop_state, Sequence) or isinstance(loop_state, (str, bytes)):
         return []
     media = []
@@ -90,58 +62,46 @@ def collect_tool_images(
         if part:
             media.append(part)
     observations = []
-    valid = missing = 0
-    live_steps = []
-    extra_index = None
-    deferred = None
     for step, kind, candidate, frame, uri in image_candidates(loop_state):
-        # Admission is only a count for retired observations. Always validate
-        # current bytes and permissions for every potentially live slot.
-        key = uri
-        if kind == observation_sheets.SHEET and "cells" in candidate:
-            key = (kind, project_path, tuple((_source_uri(c["resourceUri"]), c["sampleIndex"], c["viewIndex"])
-                                             for c in candidate["cells"]))
-        if admitted is not None and not uri and kind == "image":
-            key = _inline_key(candidate, project_path)
-        known = valid >= RECENT and key and admitted is not None and key in admitted
-        if known and valid >= MAX_LIVE:
-            valid += 1
-            continue
-        if known and kind == "image" and not uri and valid == RECENT:
-            # Only the final count and current reply grouping decide this slot.
-            deferred = step, candidate, uri, frame
-            content = []
-        elif kind == "image":
-            content = _inline_content(step, candidate, uri, frame, count_only=valid >= MAX_LIVE)
+        if kind == "image":
+            try:
+                data, mime, _ = _decode_image_content(candidate)
+                content = _provider_content(step, data, mime, uri, frame)
+            except ValueError as exc:
+                content = _unavailable_content(step, f"MCP ImageContent rejected: {exc}", uri)
         elif kind == observation_sheets.SHEET:
             try:
-                cache = sheet_cache if valid < RECENT else None
-                data, mime = observation_sheets.render(candidate, resource_reader, project_path, cache, RECENT)
+                data, mime = observation_sheets.render(candidate, resource_reader, project_path, sheet_cache, MAX_SHEETS)
                 content = _provider_content(step, data, mime, "", cells=candidate["cells"])
             except (ValueError, OSError) as exc:
                 content = _unavailable_content(step, str(exc))
         else:
             content = _collect_preview(step, candidate, resource_reader, project_path, kind, frame)
-        if len(content) == 1:
-            missing += 1
-            if missing <= MAX_LIVE:
-                observations.append(content)
-            if key and admitted is not None:
-                admitted.discard(key)
-        else:
-            valid += 1
-            if key and admitted is not None:
-                admitted.add(key)
-            if valid <= MAX_LIVE:
-                live_steps.append(step)
-                if valid == MAX_LIVE:
-                    extra_index = len(observations)
-                observations.append(content)
-    if extra_index is not None and retire_extra(valid, live_steps, messages):
-        observations.pop(extra_index)
-    elif deferred:
-        observations[extra_index] = _inline_content(*deferred)
-    return media + recent_images(observations, valid, missing)
+        observations.append(content)
+    return media + fit_image_batch(observations)
+
+
+class ToolMediaBatch:
+    """Bind fresh calls once, then replay immutable observations until native compaction."""
+
+    def __init__(self, history, steps, reader, project, start):
+        self.history = history
+        fresh, self.keys = history.pending(steps, start)
+        self.content = collect_tool_images(fresh, reader, project)
+
+    def bind(self, request, start):
+        if self.content:
+            # Old slots are already final. New unbound observations belong to
+            # the new request tail, including after a successful compaction.
+            if self.history.rows:
+                start = max(start, self.history.rows[-1][0])
+            request = bind_tool_images(request, self.content, active_turn_start=start)
+        request = self.history.project(request)
+        self.raw = request["messages"]
+        return request
+
+    def remember(self, request):
+        self.history.remember(self.raw, request["messages"], self.keys)
 
 
 def bind_tool_images(
@@ -158,9 +118,7 @@ def bind_tool_images(
     messages_value = request.get("messages")
     if not isinstance(messages_value, list):
         return copy_native_request(request, {})
-    # Rebinding a compacted or already-bound request replaces the previous
-    # transport messages without modifying any caller-owned history.
-    messages = [message for message in deepcopy(messages_value) if not _is_transport_message(message)]
+    messages = deepcopy(messages_value)
     if not isinstance(content, Sequence) or isinstance(content, (str, bytes)) or not content:
         return copy_native_request(request, {"messages": messages})
 
@@ -177,6 +135,7 @@ def bind_tool_images(
             group = by_call.setdefault(call_id, []) if call_id else unbound
         group.append(part)
 
+    existing = [m for m in messages[active_turn_start or 0:] if _is_transport_message(m)]
     projected = []
     pending_media = []
     state_position = None
@@ -185,24 +144,25 @@ def bind_tool_images(
         if pending_media and role != "tool":
             projected.extend(pending_media)
             pending_media.clear()
-        if (role == "system" and state_position is None and index >= (active_turn_start or 0)
+        if (role == "system" and index >= (active_turn_start or 0)
                 and isinstance(message.get("content"), str) and message["content"].startswith("Current runtime state (data): ")):
             state_position = len(projected)
         projected.append(message)
         if role == "tool" and index >= (active_turn_start or 0):
             if parts := by_call.pop(message.get("tool_call_id"), None):
-                pending_media.append(_tool_media_message(parts))
+                image = _tool_media_message(parts)
+                if image not in existing:
+                    pending_media.append(image)
     if pending_media:
         projected.extend(pending_media)
-    # Bootstrap observations and receipts removed by compaction accompany the
-    # first retained state. Each known source keeps its own provenance and pixels.
+    # Unbound bootstrap and post-compaction images accompany the new state.
     if unbound or by_call:
         if state_position is None:
             state_position = len(projected)
             if projected and projected[-1].get("role") == "system" and not _is_transport_message(projected[-1]):
                 state_position -= 1
         remaining = [_tool_media_message(group) for group in [unbound, *by_call.values()] if group]
-        projected[state_position:state_position] = remaining
+        projected[state_position:state_position] = [m for m in remaining if m not in existing]
     return copy_native_request(request, {"messages": projected})
 
 

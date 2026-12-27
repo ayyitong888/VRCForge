@@ -1,4 +1,4 @@
-"""Select current-turn tool observations and fit the ephemeral image projection."""
+"""Validate new tool images and replay admitted inputs at their original positions."""
 
 import json
 from collections.abc import Mapping
@@ -7,10 +7,7 @@ from typing import Any
 from backend.common.media import MAX_PREVIEW_BYTES
 from backend.context import budget, observation_sheets
 
-# Keep the existing four observations. Retiring a pair adds at most one
-# temporary image and leaves the prefix intact between batch boundaries.
-RECENT = 4
-MAX_LIVE = RECENT + 1
+MAX_SHEETS = 4
 MAX_BASE64_CHARS = ((MAX_PREVIEW_BYTES + 2) // 3) * 4
 _FAILURE_STATUSES = {"failed", "error", "rejected", "denied", "cancelled", "not_executed"}
 _SUCCESS_STATUSES = {"ok", "succeeded", "success", "completed", "executed", "applied", "pass"}
@@ -71,7 +68,7 @@ def image_candidates(loop_state):
             identity = ("observation", str(result.get("jobId")))
             if identity not in seen:
                 seen.add(identity)
-                for group in reversed(list(observation_sheets.groups(result, RECENT))):
+                for group in reversed(list(observation_sheets.groups(result, MAX_SHEETS))):
                     yield step, observation_sheets.SHEET, group, None, ""
         for kind, candidate, frame in reversed(candidates):
             uri = source_uri(candidate.get("uri") if kind == "image" else candidate.get("resourceUri"))
@@ -94,59 +91,35 @@ def _caption(source):
     return MESSAGE_MARKER + " " + json.dumps(source, ensure_ascii=False, separators=(",", ":"))
 
 
-def _one_reply(steps, messages):
-    # A multi-capture or parallel group may fill the whole window on its
-    # first appearance. Don't retire its first frame before sending it.
-    if steps[0] is steps[-1]:
-        return True
-    ids = {step.get("toolCallId") for step in steps}
-    if not all(ids):
-        return False
-    for message in reversed(messages):
-        if message.get("role") == "assistant" and message.get("tool_calls"):
-            group = {call.get("id") for call in message["tool_calls"]}
-            if ids & group:
-                return ids <= group
-    return False
-
-
-def retire_extra(valid, live_steps, messages):
-    """Keep complete pairs retired, unless one reply needs the full window."""
-    return (valid - RECENT) % 2 == 0 and not _one_reply(live_steps, messages)
-
-
-def recent_images(observations, valid, missing):
-    if not observations:
-        return []
-    images = [row for row in observations if len(row) == 2]
-    # The extra image must fit the previous four-image payload envelope.
-    if len(images) > RECENT and sum(len(row[1]["image_url"]["url"]) for row in images) > RECENT * MAX_BASE64_CHARS:
-        extra = images[-1]
-        source = json.loads(extra[0]["text"].partition(": ")[2])
-        extra[0]["text"] = _caption({**source, "status": "image unavailable",
-                                     "reason": "Omitted to fit the image byte budget."})
-        extra.pop()
-    if valid > len(images) or missing > MAX_LIVE:
-        first = observations[-1][0]
-        source = json.loads(first["text"].partition(": ")[2])
-        source["earlierImagesOmitted"] = valid - len(images)
-        if missing > MAX_LIVE:
-            source["earlierUnavailableOmitted"] = missing - MAX_LIVE
-        first["text"] = _caption(source)
+def fit_image_batch(observations):
+    """Bound new image bytes without changing any earlier tool receipt."""
+    available = MAX_SHEETS * MAX_BASE64_CHARS
+    for row in observations:
+        if len(row) != 2:
+            continue
+        size = len(row[1]["image_url"]["url"].partition(",")[2])
+        if size <= available:
+            available -= size
+        else:
+            source = json.loads(row[0]["text"].partition(": ")[2])
+            row[0]["text"] = _caption({**source, "status": "image unavailable",
+                                        "reason": "Omitted to fit the image byte budget."})
+            row.pop()
     return [part for row in reversed(observations) for part in row]
 
 
-def guard_tool_request(metadata, work_budget, request, **options):
-    """Fit the extra frame on the ephemeral request, before compaction and after rebinding."""
+def guard_tool_request(metadata, work_budget, request, *, retained_media=0, **options):
+    """Only a new multi-frame batch may shed a frame before its first dispatch."""
     guard = budget.native_context_guard(metadata, work_budget, request, **options)
     limit = guard["workBudgetTokens"] or guard["triggerTokens"]
-    if guard.get("imageCount", 0) <= RECENT or max(guard["beforeTokens"], guard.get("softProjectedTokens", 0)) < limit:
+    if guard.get("imageCount", 0) <= MAX_SHEETS or max(guard["beforeTokens"], guard.get("softProjectedTokens", 0)) < limit:
         return guard
-    # Only remove a tool observation. User images, files and MCP attachments
-    # share the same visual budget but are not part of this rolling window.
     frames = []
     for index, message in enumerate(request["messages"]):
         if not message.get("runtimeToolMedia"):
+            continue
+        if retained_media:
+            retained_media -= 1
             continue
         part = 0
         for line, label in enumerate(message["content"].split("\n")):
@@ -156,7 +129,7 @@ def guard_tool_request(metadata, work_budget, request, **options):
             if label.startswith(MESSAGE_MARKER):
                 frames.append((index, line, part, source))
             part += 1
-    if len(frames) <= RECENT:
+    if len(frames) <= MAX_SHEETS:
         return guard
     index, line, part, source = frames[0]
     messages = request["messages"].copy()

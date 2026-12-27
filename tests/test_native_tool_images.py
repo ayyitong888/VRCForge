@@ -48,7 +48,8 @@ def test_missing_and_revised_images_do_not_consume_valid_batch_slots():
     assert "image unavailable" in parts[-1]["text"] and invalid["uri"] in parts[-1]["text"]
 
 
-def test_retired_inline_images_count_without_repeated_decode_or_reusing_stale_results(monkeypatch):
+def test_inline_images_are_frozen_on_first_dispatch_and_fresh_receipts_revalidate(monkeypatch):
+    from backend.sessions.tool_media import ToolMediaHistory
     frames = [_image_content(_png(color=(i, 80, 160, 255))) for i in range(8)]
     frames[0]["windowCapture"] = {"windowHandle": 7, "title": "Popup"}
     frames[0]["sha256"] = "unchanged"
@@ -63,37 +64,40 @@ def test_retired_inline_images_count_without_repeated_decode_or_reusing_stale_re
         return decode(item)
 
     monkeypatch.setattr(native_tool_images, "_decode_image_content", track)
-    admitted = set()
-    cold = collect_tool_images(steps, None, "project", admitted=admitted)
-    assert [p["image_url"]["url"].split(",")[1] for p in cold[1::2]] == [f["data"] for f in frames[-4:]]
+    history = ToolMediaHistory("project")
+    request = {"messages": [{"role": "system", "content": "Current runtime state (data): {}"}]}
+    batch = native_tool_images.ToolMediaBatch(history, steps, None, "project", 0)
+    first = batch.bind(request, 0)
+    batch.remember(first)
+    assert len(decoded) == len(frames)
+    assert [row["runtimeTurnMedia"][0]["image_url"]["url"].split(",")[1]
+            for row in first["messages"][:-1]] == [f["data"] for f in frames]
     decoded.clear()
-    assert collect_tool_images(steps, None, "project", admitted=admitted) == cold
-    assert decoded == frames[-4:][::-1]
-    assert all(frame["data"] not in repr(admitted) for frame in frames)
-    group = [{"role": "assistant", "tool_calls": [{"id": step["toolCallId"]} for step in steps[-5:]]}]
-    parallel = collect_tool_images(steps, None, "project", admitted=admitted, messages=group)
-    assert [p["image_url"]["url"].split(",")[1] for p in parallel[1::2]] == [f["data"] for f in frames[-5:]]
+    repeat = native_tool_images.ToolMediaBatch(history, steps, None, "project", 0)
+    assert repeat.bind(request, 0) == first
+    assert not decoded
 
     # A reused handle or digest cannot make replacement bytes or metadata valid.
     frames[0]["data"] = "!"
     frames[1].update(width=8.0, height=6)
     frames[2]["mimeType"] = "image/jpeg"
-    changed = collect_tool_images(steps, None, "project", admitted=admitted)
-    assert changed == collect_tool_images(steps, None, "project")
+    assert native_tool_images.ToolMediaBatch(history, steps, None, "project", 0).bind(request, 0) == first
+    revised = [dict(step, toolCallId="new-" + step["toolCallId"]) for step in steps]
+    changed = native_tool_images.ToolMediaBatch(history, revised, None, "project", 0).content
+    assert changed == collect_tool_images(revised, None, "project")
     assert sum("image unavailable" in p.get("text", "") for p in changed) == 3
     assert [p["image_url"]["url"].split(",")[1] for p in changed if p["type"] == "image_url"] == [
         f["data"] for f in frames[-5:]]
 
 
-def test_parallel_reply_fills_window_without_losing_first_angle_to_older_batch_boundary():
+def test_parallel_reply_keeps_earlier_images_and_all_new_angles():
     frames = [_image_content(_png(color=(i, 20, 80, 255))) for i in range(8)]
     steps = [{**_successful_step("capture", {"content": items}), "toolCallId": cid} for cid, items in (
         ("old", frames[:3]), ("pair", frames[3:5]), ("rest", frames[5:]),
     )]
-    history = [{"role": "assistant", "tool_calls": [{"id": "pair"}, {"id": "rest"}]}]
-    parts = collect_tool_images(steps, None, "", messages=history)
-    assert [p["image_url"]["url"].split(",")[1] for p in parts[1::2]] == [f["data"] for f in frames[3:]]
-    assert json.loads(parts[0]["text"].split(": ", 1)[1])["earlierImagesOmitted"] == 3
+    parts = collect_tool_images(steps, None, "")
+    assert [p["image_url"]["url"].split(",")[1] for p in parts[1::2]] == [f["data"] for f in frames]
+    assert parts[:6] == collect_tool_images(steps[:1], None, "")
 
 
 def test_full_size_batch_names_the_frame_omitted_for_payload_size():
@@ -390,8 +394,7 @@ def test_binds_idempotently_before_final_system_without_mutating_history_or_side
     assert "VRCForge tool image observation" in observation["content"]
     assert observation["runtimeTurnMedia"][0]["type"] == "image_url"
     assert "data:image/png;base64" not in json.dumps(original)
-    cleared = bind_tool_images(bound, [])
-    assert len(cleared["messages"]) == 2
+    assert bind_tool_images(bound, [])["messages"] == bound["messages"]
 
 
 def test_repeated_action_id_does_not_bind_current_images_to_historical_receipt():

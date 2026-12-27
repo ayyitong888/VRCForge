@@ -22,6 +22,7 @@ from agent_native_handoff_blocks import (
     refresh_handoff_transactions, user_handoff_references,
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding
+from backend.sessions.tool_media import ToolMediaHistory
 from backend.agent.native_snapshot_ops import (
     MAX_PARALLEL_READS, validate_inventory_snapshot, set_unloaded_blocks,
     apply_tool_block_selection_update, serialize_tool_selections,
@@ -570,6 +571,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
         "_steer_mailboxes",
         "_steer_seen_ids",
         "_native_conversations",
+        "_native_media",
         "_stream_context",
         "_user_adjustments",
         "_native_loaded",
@@ -598,6 +600,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
         self._steer_mailboxes: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._steer_seen_ids: dict[tuple[str, str], set[str]] = {}
         self._native_conversations: dict[str, dict[str, Any]] = {}
+        self._native_media: dict[str, ToolMediaHistory] = {}
         self._stream_context = threading.local()
         self._user_adjustments: dict[tuple[str, str], dict[str, Any]] = {}
         self._native_loaded: set[str] = set()
@@ -668,6 +671,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
             return None
         candidate = copy.deepcopy(native)
         candidate["binding"] = binding
+        candidate.pop("toolDirectories", None)
         if source == legacy and provider_route:
             for item in candidate["messages"]:
                 if item["role"] == "assistant":
@@ -725,6 +729,10 @@ class AgentRuntimeSessionState(SessionTaskRecords):
             replacement = {}
             apply_tool_block_selection_update(replacement, loads=selections)
             self._sessions[session_id].update(replacement)
+        previous = self._native_conversations.get(session_id)
+        media = self._native_media.get(session_id)
+        if media and previous and previous.get("compactionEpoch", 0) != candidate.get("compactionEpoch", 0):
+            media.compact()
         self._native_conversations[session_id] = candidate
         self._native_loaded.add(session_id)
         self._dirty_native_selections.discard(session_id)
@@ -799,6 +807,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
             self._steer_mailboxes.clear()
             self._steer_seen_ids.clear()
             self._native_conversations.clear()
+            self._native_media.clear()
             self._native_loaded.clear()
             self._native_compaction_attempts.clear()
             self._user_adjustments.clear()
@@ -889,6 +898,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
             self._native_compaction_attempts.pop(session_id, None)
             self._sessions.pop(session_id, None)
             self._native_conversations.pop(session_id, None)
+            self._native_media.pop(session_id, None)
             for key in [key for key in self._waiting_turns if key[0] == session_id]:
                 self._waiting_turns.pop(key)[1].set()
             for key in [key for key in self._user_adjustments if key[0] == session_id]:
@@ -1098,6 +1108,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
         required = {"binding", "turnId", "messages", "activeTurnStart"}
         if not isinstance(snapshot, dict) or not required <= set(snapshot) or set(snapshot) - required - {
             "toolOrder", "compactionRecovery", "compactionPressureLimit", "handoffMessageSources", "unloadedToolBlocks", "toolBlockIds", "bindingToolDefinition",
+            "toolDirectories",
             "compactionRecoveryIndex", "compactionEpoch", "inputMeasurement",
             "humanUserMessageIndices", "activeDispatchCallId", "activeParallelReadIds", "adoptedSubAgentTaskIds", "relayInputIds",
             "handoffArchive", "handoffLastReplyId", "handoffLastReplyIndex",
@@ -1111,14 +1122,6 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                     or any(not isinstance(item, str) or not item for item in ids)
                     or len(set(ids)) != len(ids)):
                 raise ValueError("native parallel dispatch markers are invalid")
-        if "bindingToolDefinition" in snapshot:
-            definition = snapshot["bindingToolDefinition"]
-            if definition is not None and (not isinstance(definition, dict)
-                    or set(definition) != {"name", "description", "parameters"}
-                    or not isinstance(definition["name"], str) or not definition["name"]
-                    or not isinstance(definition["description"], str)
-                    or not isinstance(definition["parameters"], dict)):
-                raise ValueError("native binding tool definition is invalid")
         validate_inventory_snapshot(snapshot)
         if snapshot["binding"] != binding:
             raise ValueError("native snapshot binding mismatch")
@@ -1236,8 +1239,9 @@ class AgentRuntimeSessionState(SessionTaskRecords):
             raise ValueError("native relay input identities are invalid")
         if relay_ids:
             normalized["relayInputIds"] = sorted(set(relay_ids))
-        if "bindingToolDefinition" in snapshot:
-            normalized["bindingToolDefinition"] = copy.deepcopy(snapshot["bindingToolDefinition"])
+        for key in ("bindingToolDefinition", "toolDirectories"):
+            if key in snapshot:
+                normalized[key] = copy.deepcopy(snapshot[key])
         if "toolOrder" in snapshot:
             normalized["toolOrder"] = list(snapshot["toolOrder"])
         for key in ("toolBlockIds", "unloadedToolBlocks"):
@@ -1505,6 +1509,13 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                 return False
             settled = (row["tool_call_id"] for row in current["messages"] if row["role"] == "tool")
             return current["turnId"] != snapshot["turnId"] or (bool(call_ids) and call_ids.issubset(settled))
+
+    def native_tool_media(self, session_id: str, binding: str) -> ToolMediaHistory:
+        with self._session_lock(session_id):
+            media = self._native_media.get(session_id)
+            if media is None or media.binding != binding:
+                media = self._native_media[session_id] = ToolMediaHistory(binding)
+            return media
 
     def native_compaction_epoch(self, session_id: str, *, binding: str) -> int:
         if not session_id or not binding:
@@ -1950,7 +1961,8 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                 if handoff_blocks["lastReplyId"]:
                     candidate["handoffLastReplyId"] = handoff_blocks["lastReplyId"]
                     candidate["handoffLastReplyIndex"] = handoff_blocks["lastReplyIndex"] + offset + 1
-            for key in ("toolOrder", "toolBlockIds", "unloadedToolBlocks", "bindingToolDefinition", "adoptedSubAgentTaskIds", "relayInputIds", "activeDispatchCallId", "activeParallelReadIds"):
+            for key in ("toolOrder", "toolBlockIds", "unloadedToolBlocks", "bindingToolDefinition", "toolDirectories",
+                        "adoptedSubAgentTaskIds", "relayInputIds", "activeDispatchCallId", "activeParallelReadIds"):
                 if key in current:
                     candidate[key] = copy.deepcopy(current[key])
             if compaction_pressure_limit is not None:
@@ -2041,6 +2053,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
 
     def append_native_runtime_state(
         self, session_id: str, *, binding: str, message: dict[str, Any],
+        directory: tuple[str, dict] | None = None,
     ) -> None:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
@@ -2052,11 +2065,19 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                 raise ValueError("native conversation binding mismatch")
             if self._native_pending(snapshot):
                 raise ValueError("native conversation has pending tool calls")
+            directories = snapshot.get("toolDirectories", {})
+            new_scope = directory is not None and directory[0] not in directories
+            if new_scope:
+                scope, rows = directory
+                snapshot = {**snapshot, "toolDirectories": {**directories, scope: copy.deepcopy(rows)}}
+                validate_inventory_snapshot(snapshot)
             for previous in reversed(snapshot["messages"][snapshot["activeTurnStart"]:]):
                 if _native_runtime_state_boundary(previous):
                     break
                 if native_runtime_state_content(previous):
                     if previous == message:
+                        if new_scope:
+                            self._save_native(session_id, snapshot)
                         return
                     break
             new_msg = copy.deepcopy(message)
@@ -2250,6 +2271,15 @@ class AgentRuntimeSessionState(SessionTaskRecords):
             self._native_size_ok(candidate)
             self._save_native(session_id, candidate)
             return settled
+
+    def native_directory(self, session_id: str, *, binding: str, scope: str) -> dict | None:
+        """Return only the directory from a previously admitted request."""
+        with self._session_lock(session_id):
+            self._load_native(session_id, binding)
+            snapshot = self._native_conversations.get(session_id)
+            if snapshot is None or snapshot["binding"] != binding:
+                raise ValueError("native conversation binding mismatch")
+            return copy.deepcopy(snapshot.get("toolDirectories", {}).get(scope))
 
     def freeze_native_tool_block_ids(self, session_id: str, *, binding: str, block_ids: list[str]) -> list[str]:
         """Keep the first discovery enum for this stored session/binding."""

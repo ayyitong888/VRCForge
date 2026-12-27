@@ -274,6 +274,23 @@ def is_native_runtime_state_message(
 
 
 def validate_inventory_snapshot(snapshot):
+    if "bindingToolDefinition" in snapshot:
+        definition = snapshot["bindingToolDefinition"]
+        if definition is not None and (not isinstance(definition, dict)
+                or set(definition) != {"name", "description", "parameters"}
+                or not isinstance(definition["name"], str) or not definition["name"]
+                or not isinstance(definition["description"], str)
+                or not isinstance(definition["parameters"], dict)):
+            raise ValueError("native binding tool definition is invalid")
+    directories = snapshot.get("toolDirectories", {})
+    if not isinstance(directories, dict) or any(
+        not isinstance(scope, str) or not isinstance(rows, dict) or any(
+            not isinstance(name, str) or not isinstance(row, list) or len(row) != 2
+            or any(not isinstance(field, str) for field in row)
+            for name, row in rows.items()
+        ) for scope, rows in directories.items()
+    ):
+        raise ValueError("native tool directory is invalid")
     for key in ("toolBlockIds", "unloadedToolBlocks"):
         if key in snapshot:
             ids = snapshot[key]

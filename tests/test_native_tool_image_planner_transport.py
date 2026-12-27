@@ -113,6 +113,54 @@ def test_screenshot_keeps_its_wire_position_after_parallel_and_later_tool_receip
     assert encoded not in json.dumps(native.messages())
 
 
+def test_tool_image_prefix_survives_more_than_one_batch_and_followup_turns(tmp_path):
+    from agent_native_history_store import NativeHistoryStore
+    from agent_runtime_native_turn import NativeRuntimeTurn
+
+    model = _NativeModel()
+    planner = RuntimePlannerService(catalog=_Catalog(), desktop=_Desktop(), model=model,
+                                    turn=_Turn(PlannerTurnMetadata(verified_context_limit=100000)))
+    native = make_native_planner_turn(planner, "Compare captures", store=NativeHistoryStore(tmp_path))
+    state = native._state
+    steps = []
+    expected = []
+    previous = []
+
+    def project(turn, message, observations):
+        usage = {}
+        with planner.turn_scope.bind({}):
+            planner.plan_agent_turn(message, {}, {}, loop_state=observations, context_usage=usage, native_turn=turn)
+        wire = build_responses_input(model.requests[-1]["messages"])
+        images = [part["image_url"].split(",")[1] for item in wire if isinstance(item.get("content"), list)
+                  for part in item["content"] if part.get("type") == "input_image"]
+        assert images == expected
+        assert usage["nativeContextGuard"].get("imageCount", 0) == len(expected)
+        assert wire[:len(previous)] == previous
+        return wire
+
+    for i in range(8):
+        cid = f"capture-{i}"
+        expected.append(_encoded_png(i))
+        state.append_native_assistant("session", binding="binding", message={
+            "role": "assistant", "content": None, "tool_calls": [
+                {"id": cid, "type": "function", "function": {"name": "capture", "arguments": "{}"}}]})
+        state.settle_native_call("session", binding="binding", call_id=cid, content="captured")
+        steps.append({"tool": "capture", "turnId": "turn", "toolCallId": cid, "status": "executed",
+                      "result": {"content": [{"type": "image", "mimeType": "image/png", "data": expected[-1]}]}})
+        previous = project(native, "Compare captures", steps)
+    for i, observations in enumerate(([], steps)):
+        followup = NativeRuntimeTurn(state, planner.projection.observe_result, "session", f"follow-{i}",
+                                     "binding", "Carry on", [], None, None, None)
+        previous = project(followup, "Carry on", observations)
+    assert not any("data:image/" in path.read_text(encoding="utf8") for path in tmp_path.glob("*.json"))
+    assert "runtimeToolMedia" not in json.dumps(followup.messages())
+    previous = []
+    expected = []
+    other = NativeRuntimeTurn(state, planner.projection.observe_result, "session", "new-project", "other",
+                              "New project", [], None, None, None)
+    project(other, "New project", [])
+
+
 def test_compacted_screenshot_stays_at_the_first_post_compaction_state():
     encoded = _encoded_png()
     step = {"tool": "vrcforge_capture_screenshot", "status": "executed", "actionId": "capture-a", "toolCallId": "capture",

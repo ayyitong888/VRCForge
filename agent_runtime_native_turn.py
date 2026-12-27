@@ -11,6 +11,7 @@ import copy
 import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Callable
+from backend.context.directory import SessionDirectory
 from backend.context.native import retained_tool_definitions
 from backend.context.selection import native_call_name
 from backend.agent.completion_feedback import public_issues
@@ -183,10 +184,8 @@ class NativeRuntimeTurn:
         self._turn_id = turn_id
         self._client_turn_id = client_turn_id
         self._binding = binding
-        # Transport-only state belongs to this turn, never durable conversation history.
         self.provider_turn_state: dict[str, str] = {}
-        self.admitted_images: set[str | tuple] = set()
-        self.observation_sheets = {}
+        self.tool_media = owner.native_tool_media(session_id, binding) if binding else None
         self.provider_route = ""
         self.input_measurement = None
         self.response_guard = None
@@ -206,7 +205,7 @@ class NativeRuntimeTurn:
         self.on_call_settled: Callable[[Mapping[str, Any], str, str], None] | None = None
         self.buffered_read_content: Callable[[str], str | None] | None = None
         self._read_proposals: dict[str, tuple[str, dict[str, Any]] | None] = {}
-        self.directory_cache = {}
+        self.directory_cache = SessionDirectory(owner, session_id, binding) if binding else {}
         self.read_catalogs: dict | None = None
         self.receipt_call_id = ""
         self.receipt_has_multiple_calls = False
@@ -477,6 +476,7 @@ class NativeRuntimeTurn:
         """Retain the host-built state at its exact provider-input position."""
         self._state.append_native_runtime_state(
             self._session_id, binding=self._binding, message=message,
+            directory=self.directory_cache.pending if self._binding else None,
         )
 
     def persist_scan_result_policy(self) -> None:

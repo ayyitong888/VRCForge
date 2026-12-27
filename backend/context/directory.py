@@ -12,6 +12,30 @@ from tool_usage_contract import CHECKPOINT_GUIDANCE, tool_usage_description
 from unity_tool_schema_projection import checkpoint_choice_schema
 
 
+class SessionDirectory:
+    """Reuse the conversation's first display rows, never an earlier dispatch inventory."""
+
+    def __init__(self, sessions, session_id, binding):
+        self._sessions = sessions
+        self._session_id = session_id
+        self._binding = binding
+        self._initial = {}
+        self.pending = None
+
+    def setdefault(self, scope, current):
+        # A reprojected or rejected request must never establish the baseline.
+        # Only the final admitted state is persisted by the native turn.
+        self.pending = None
+        if scope not in self._initial:
+            key = json.dumps(scope, separators=(",", ":"))
+            rows = self._sessions.native_directory(self._session_id, binding=self._binding, scope=key)
+            if rows is None:
+                self.pending = (key, current)
+                return current
+            self._initial[scope] = rows
+        return self._initial[scope]
+
+
 def request_tool_metadata(tools):
     metadata = {}
     for tool in tools:
@@ -106,17 +130,21 @@ def _rows(tools):
     for tool in tools:
         effect = "RW" if len(tool.mode_targets) == 2 else (
             "W" if tool.write else "R" if tool.effective_effect is ToolEffect.READ else "S")
-        rows[tool.name] = (tool.block, effect + " " + tool.name + _signature(tool))
+        rows[tool.name] = [tool.block, effect + " " + tool.name + _signature(tool)]
     return rows
 
 
-def directory_at_turn_start(cache, tools, base, observe, layer, project):
+def directory_at_turn_start(cache, tools, base, observe, layer, project, profile, catalog):
     """Freeze display data per exposure scope. Only live tools grant authority."""
+    if tools is None:
+        return "", {}
     current = _rows(tools or ())
     if cache is None:
         initial = _rows(base) if base is not None else current
     else:
-        scope = (layer, project, observe.get("agentMode"), bool(observe.get("planMode")), bool(observe.get("childReadOnly")))
+        scope = (layer, project, profile, observe.get("agentMode"), bool(observe.get("planMode")),
+                 bool(observe.get("childReadOnly")), catalog.computer_use_model_invocable,
+                 tuple(sorted(tool.runtime_name for tool in catalog.visible_tools if tool.advanced)))
         initial = cache.setdefault(scope, current)
     changes = {}
     if initial != current:

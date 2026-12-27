@@ -47,8 +47,8 @@ class NativePlannerFixture:
         self.output_truncation = OutputTruncation()
         self.provider_route = ""
         self.provider_turn_state = {}
-        self.admitted_images = set()
-        self.observation_sheets = {}
+        from backend.sessions.tool_media import ToolMediaHistory
+        self.tool_media = ToolMediaHistory("fixture")
         self._tool_order = []
         self._queued_calls = []
         self.receipt_has_multiple_calls = False

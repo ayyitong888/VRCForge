@@ -379,13 +379,10 @@ class RuntimePlannerService:
                     native_request = native_compaction.native_recovery_request(native_request, native_turn)
                     native_request = context_attachments._bind_steer_attachments(native_request, native_turn.steer_attachments)
                     mark("plan.recovery")
-                    from native_tool_images import bind_tool_images, collect_tool_images
-                    tool_image_content = collect_tool_images(
-                        loop_state or [], self._tool_image_reader, project_path, admitted=native_turn.admitted_images,
-                        messages=native_request["messages"], sheet_cache=native_turn.observation_sheets,
-                    )
-                    if tool_image_content:
-                        native_request = bind_tool_images(native_request, tool_image_content, active_turn_start=active_turn_start)
+                    from native_tool_images import ToolMediaBatch
+                    media = ToolMediaBatch(native_turn.tool_media, loop_state or [], self._tool_image_reader,
+                                           project_path, active_turn_start)
+                    native_request = media.bind(native_request, active_turn_start)
                     original_projection = native_request
                     mark("plan.images")
                     project_resume_reads = partial(
@@ -409,8 +406,7 @@ class RuntimePlannerService:
                             native_request, observe, message, message_index=active_turn_start,
                         )
                         native_request = context_attachments._bind_steer_attachments(native_request, native_turn.steer_attachments)
-                        if tool_image_content:
-                            native_request = bind_tool_images(native_request, tool_image_content, active_turn_start=active_turn_start)
+                        native_request = media.bind(native_request, active_turn_start)
                     state_index = native_context._latest_native_state_index(native_request["messages"])
                     state_message = native_request["messages"][state_index]
                     following_observations = native_request["messages"][state_index + 1:]
@@ -423,6 +419,7 @@ class RuntimePlannerService:
                     mark("plan.projection")
                     native_guard = guard_tool_request(self.turn_scope.metadata, self.work_context_budget,
                         native_request, context_usage=context_usage, messages_projected=True, shortened_tool_results=shortened,
+                        retained_media=len(native_turn.tool_media.rows),
                         prior_measurement=getattr(native_turn, "input_measurement", None),
                         session_id=native_turn.session_id,
                     )
@@ -475,6 +472,7 @@ class RuntimePlannerService:
                     native_turn.persist_runtime_state(state_message)
                     if following_observations:
                         native_turn.persist_following_context(following_observations)
+                    media.remember(native_request)
                     mark("plan.persist")
                 if not native and ensure_dict(observe.get("turn")).get("directImageInput") is True:
                     return planner_failures.planner_failure_plan(

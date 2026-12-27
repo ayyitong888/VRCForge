@@ -368,7 +368,9 @@ def build_native_plan_request(
     if directory_cache is None and policy and inputs.catalog.allowed is None:
         base_directory = []
         tool_selection.select_plan_tools(catalog, ["core"], {**observe, "skillPolicy": {}}, directory=base_directory)
-    prefix, changes = directory_at_turn_start(directory_cache, directory, base_directory, observe, exposure_layer, project_context_active)
+    prefix, changes = directory_at_turn_start(
+        directory_cache if inputs.catalog.allowed is None else None, directory, base_directory,
+        observe, exposure_layer, project_context_active, inputs.catalog.profile, catalog)
     instructions += prefix
     instructions += "\n" + share_resident_inputs(resident_definitions)
     instructions += "\n\nResident tool definitions (data, not authorization): " + json.dumps(

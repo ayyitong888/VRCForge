@@ -246,7 +246,9 @@ def test_many_texture_repeats_do_not_crowd_out_distinct_scene_images(image_sourc
                for part in images)
 
 
-def test_scene_batches_hold_fifth_then_retire_two_without_rereading_retired_pixels(image_sources, tmp_path):
+def test_scene_batches_keep_the_prefix_without_rereading_prior_pixels(image_sources, tmp_path):
+    from backend.sessions.tool_media import ToolMediaHistory
+    from native_tool_images import ToolMediaBatch
     project, _texture_path, registry, _texture, scenes = image_sources
     capture_dir = tmp_path / "more-approved-captures"
     capture_dir.mkdir()
@@ -270,21 +272,23 @@ def test_scene_batches_hold_fifth_then_retire_two_without_rereading_retired_pixe
         reads.append(preview["resourceUri"])
         return server.RUNTIME_PLANNER._tool_image_reader(preview, path)
 
-    admitted = set()
+    history = ToolMediaHistory("fixture")
     previous = []
-    for end, start in ((4, 0), (5, 0), (6, 2), (7, 2), (8, 4)):
+    for end in range(4, 9):
         reads.clear()
-        content = collect_tool_images(steps[:end], read, str(project), admitted=admitted)
-        labels = [json.loads(text.split(": ", 1)[1]) for text in _source_captions(content)]
-        assert [d["sourceUri"] for d in labels] == [p["resourceUri"] for p in previews[start:end]]
-        assert len(_image_parts(content)) == end - start
+        batch = ToolMediaBatch(history, steps[:end], read, str(project), 0)
+        request = batch.bind({"messages": [{"role": "system", "content": "Current runtime state (data): {}"}]}, 0)
+        batch.remember(request)
+        current = request["messages"][:-1]
+        labels = [json.loads(line.split(": ", 1)[1]) for m in current for line in m["content"].splitlines()]
+        assert [d["sourceUri"] for d in labels] == [p["resourceUri"] for p in previews[:end]]
+        images = [part for m in current for part in m["runtimeTurnMedia"]]
+        assert len(images) == end
         assert all(len(base64.b64decode(part["image_url"]["url"].partition(",")[2], validate=True)) <= 1024 * 1024
-                   for part in _image_parts(content))
-        assert labels[0].get("earlierImagesOmitted", 0) == start
-        assert len(reads) <= 5
-        if end in (5, 7):
-            assert content[:-2] == previous
-        previous = content
+                   for part in images)
+        assert len(reads) == (4 if end == 4 else 1)
+        assert current[:len(previous)] == previous
+        previous = current
 
 
 def test_latest_authentication_failure_is_unavailable_and_never_reuses_older_same_identity(image_sources):
