@@ -47,8 +47,12 @@ def prepare_wardrobe_request(arguments, caller_preview, *, preview, operation="c
     """Freeze Core-owned output paths before the ordinary approval digest is made."""
     calls = _base_calls(arguments, operation)
     plans = _plans(arguments, calls, preview)
-    sealed_calls = [(tool, {**request, "expectedCheckpointAssetPaths": plan["checkpointAssetPaths"]})
-                    for (tool, request), plan in zip(calls, plans)]
+    sealed_calls = []
+    for (tool, request), plan in zip(calls, plans):
+        sealed = {**request, "expectedCheckpointAssetPaths": plan["checkpointAssetPaths"]}
+        if tool == "vrc_add_wardrobe_outfit" and "existingClipChanges" in plan:
+            sealed["expectedExistingClipChanges"] = plan["existingClipChanges"]
+        sealed_calls.append((tool, sealed))
     return install_prepared_calls(arguments, sealed_calls, {
         "schema": "vrcforge.prepared-" + operation.replace("_", "-") + ".v1", "plans": plans,
     }), {"ok": True, "preview": True, "plans": plans}

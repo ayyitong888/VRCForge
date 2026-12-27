@@ -1924,8 +1924,8 @@ class CreateWardrobeApprovedWriteService:
                 "or the exposed instantiate/setup tools; read back its exact object paths and setup result.",
                 "Use vrcforge_preview_add_wardrobe_outfit and approved vrcforge_add_wardrobe_outfit "
                 "with the existing Int parameter, verified object paths and explicit approved value.",
-                "The add primitive preserves existing clips. Complete approved mutual-exclusion "
-                "curves in every affected state, including default, then fresh vrcforge_scan_wardrobe. "
+                "Review existingClipChanges for missing mutual-exclusion and restoration curves. "
+                "Existing bindings are preserved. Check all affected states, including default, with a fresh vrcforge_scan_wardrobe. "
                 "Only a strict scan match permits the full add_outfit workflow for later outfits; "
                 "configuration recognition does not prove runtime or visual acceptance.",
             ],

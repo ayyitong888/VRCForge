@@ -156,16 +156,22 @@ def test_add_binding_has_same_prepared_asset_and_scene_guards(wardrobe_case, mon
     server, root, arguments, target, paths, inspected = wardrobe_case
     raw = deepcopy(arguments); raw.pop("_vrcforge_prepared_unity_execution")
     raw.update(_checkpointTargetTool="vrcforge_add_wardrobe_outfit", outfitName="City", objectPaths=["Outfit"], value=1)
+    old_clip = "Assets/Default.anim"
+    (root / old_clip).write_text("existing clip")
+    (root / (old_clip + ".meta")).write_text("guid: " + "b" * 32)
     plan = {"action": "add_wardrobe_outfit", "avatarPath": "Avatar", "value": 1,
-            "checkpointAssetPaths": ["Assets/FX.controller", "Assets/Menu.asset", "Assets/Nested.asset", "Assets/Main.unity", "Assets/Generated/City.anim"]}
+            "existingClipChanges": {old_clip: {"Outfit": False, "Original": True}},
+            "checkpointAssetPaths": ["Assets/FX.controller", "Assets/Menu.asset", "Assets/Nested.asset", "Assets/Main.unity", "Assets/Generated/City.anim", old_clip]}
     monkeypatch.setattr(server.WARDROBE_OUTFIT_WORKFLOWS, "preview_add_wardrobe_outfit", lambda query: {"ok": True, "preview": True, "plan": deepcopy(plan)})
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_add_wardrobe_outfit"]
     assert handler.request_preparer is not None
     sealed, _ = handler.request_preparer(raw, None)
     assert build_add_wardrobe_outfit_request(sealed, False) == build_prepared_execution_plan(sealed)[0][1]
+    assert build_add_wardrobe_outfit_request(sealed, False)["expectedExistingClipChanges"] == plan["existingClipChanges"]
     result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, sealed)
     assert result["ok"] is True, result
     assert "Assets/Main.unity" in result["assetFootprint"]["archiveFiles"]
+    assert {old_clip, old_clip + ".meta"} <= set(result["assetFootprint"]["archiveFiles"])
     assert "Assets/Generated/City.anim.meta" in result["assetFootprint"]["archiveAbsentFiles"]
     inspected.clear(); plan["checkpointAssetPaths"].append("Assets/Other.anim")
     assert checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, sealed)["ok"] is True

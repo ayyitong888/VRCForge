@@ -742,7 +742,7 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_add_wardrobe_outfit",
-        "when-to-use: after approval, add an installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a new skeleton. Supply verified object paths and an explicit approved value; omission allocates max+1. Generated clips and menus default to Assets/VRCForgeGenerated. Adds a clip/state/menu and preserves existing clips, whose mutual-exclusion curves require separate approved edits. when-NOT-to-use: do not use to instantiate/fit a prefab or claim full runtime switching from this receipt. Negative example: do not recreate a skeleton merely because its strict scan is empty.",
+        "when-to-use: after approval, add an installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a new skeleton. Supply verified object paths and an explicit approved value; omission allocates max+1. Generated clips and menus default to Assets/VRCForgeGenerated. Adds a clip/state/menu. Review and approve existingClipChanges to fill missing switch-back bindings in existing clips without overwriting authored curves. when-NOT-to-use: do not use to instantiate/fit a prefab or claim full runtime switching from this receipt. Negative example: do not recreate a skeleton merely because its strict scan is empty.",
         "high",
         wardrobe_outfit_approved_writes.add_wardrobe_outfit,
         request_preparer=lambda values, caller_preview: prepare_wardrobe_request(

@@ -15,7 +15,7 @@ namespace VRCForge.Editor
     // Adds one outfit to an EXISTING VRChat "int-exclusive wardrobe", the write
     // counterpart of WardrobeScanner. It reconciles the same native triangle the
     // scanner reads (Int parameter + menu toggle values + FX Any-State Equals N),
-    // then performs an ADD-ONLY edit:
+    // then performs an additive edit:
     //   - assigns the next free int value N,
     //   - sets the supplied new objects' scene defaults from the Int default,
     //     preserving existing objects' scene state,
@@ -25,9 +25,8 @@ namespace VRCForge.Editor
     //     the wardrobe layer with an Any State -> state transition gated Equals N,
     //   - adds a menu Toggle control bound to the int with value N (overflowing to
     //     a nested SubMenu under the wardrobe menu when the home menu is full).
-    // It NEVER rewrites existing clips/states (per-clip author choices are
-    // intentional). Exclusivity for previously-authored outfits is preserved by the
-    // wardrobe's Write Defaults + scene-default convention. Supports preview.
+    // Existing states also need a way to leave the new outfit with Write Defaults off.
+    // Fill only unbound paths, leaving the author's existing curves untouched.
     [VRCForgeCommand(
         toolId: "vrc_add_wardrobe_outfit",
         PreviewMode = VRCForgePreviewMode.Explicit,
@@ -71,6 +70,8 @@ namespace VRCForge.Editor
             public bool? writeDefaults { get; set; }
             [VRCForgeInput("Exact checkpointAssetPaths returned by the approved preview.", IsRequired = false)]
             public string[] expectedCheckpointAssetPaths { get; set; } = new string[0];
+            [VRCForgeInput("Missing active-state bindings and values from the approved preview, by clip path.", IsRequired = false)]
+            public JObject expectedExistingClipChanges { get; set; }
         }
 
         public static object HandleCommand(JObject @params)
@@ -158,6 +159,7 @@ namespace VRCForge.Editor
 
                 var existingValues = new SortedSet<int>();
                 var siblingOnObjects = new HashSet<string>(StringComparer.Ordinal);
+                var existingClips = new HashSet<AnimationClip>();
                 var wdFlags = new List<bool>();
                 foreach (var eq in existingEquals)
                 {
@@ -166,6 +168,9 @@ namespace VRCForge.Editor
                     {
                         wdFlags.Add(st.writeDefaultValues);
                         var existingClip = st.motion as AnimationClip;
+                        if (existingClip == null)
+                            throw new InvalidOperationException($"Wardrobe state '{st.name}' has no direct clip to restore after switching.");
+                        existingClips.Add(existingClip);
                         foreach (var on in ReadClipOnObjects(existingClip))
                         {
                             siblingOnObjects.Add(on);
@@ -295,16 +300,24 @@ namespace VRCForge.Editor
                 {
                     warnings.Add("Existing wardrobe states have inconsistent Write Defaults; new state uses " + newWriteDefaults + ". Verify exclusivity in-editor.");
                 }
-                if (!newWriteDefaults && offObjects.Count == 0 && siblingOnObjects.Count > 0)
-                {
-                    warnings.Add("Write Defaults is OFF and no off-objects were computed; selecting another outfit may not hide this one. Consider Write Defaults on or explicit offObjectPaths.");
-                }
                 if (addMenuToggle && menuPlan.menu == null)
                 {
                     warnings.Add("Menu is full and SubMenu overflow is disabled; no menu toggle will be added (FX/parameter still wired).");
                 }
 
+                // Restore an explicitly hidden, previously unbound original part to
+                // its actual scene baseline. Never infer ON from a name or a missing curve.
+                var restore = onObjects.ToDictionary(path => path, _ => false, StringComparer.Ordinal);
+                foreach (var path in offObjects)
+                {
+                    var target = ResolveUnderRoot(avatarRoot, path);
+                    if (target != null && RelativePath(avatarRoot, target) == path)
+                        restore[path] = target.gameObject.activeSelf;
+                    else warnings.Add("No scene baseline for existing binding: " + path);
+                }
+                var existingClipChanges = PlanExistingClipChanges(existingClips, restore);
                 var checkpointPaths = new List<string> { fxControllerPath, clipPath };
+                checkpointPaths.AddRange(existingClipChanges.Keys);
                 if (addMenuToggle)
                 {
                     checkpointPaths.AddRange(ExpressionWritePersistence.Capture(descriptor.expressionsMenu).Keys);
@@ -336,6 +349,7 @@ namespace VRCForge.Editor
                     onObjects,
                     objectGlobalObjectIds,
                     offObjects,
+                    existingClipChanges,
                     setObjectsDefaultOff,
                     sceneDefaultActiveByPath,
                     addMenuToggle = addMenuToggle && menuPlan.menu != null,
@@ -362,6 +376,9 @@ namespace VRCForge.Editor
 
                 AnimatorControllerAssets.RequireExpectedCheckpointAssetPaths(
                     checkpointAssetPaths, expectedCheckpointAssetPaths);
+                if ((existingClipChanges.Count > 0 || @params["expectedExistingClipChanges"] != null) &&
+                    !JToken.DeepEquals(@params["expectedExistingClipChanges"], JObject.FromObject(existingClipChanges)))
+                    return VRCForgeToolResult.TargetChanged("Existing wardrobe clip changes differ from the approved preview.");
 
                 // ---- APPLY -------------------------------------------------------
                 transactionHandle = $"{avatarRootPath}|{parameterName}";
@@ -436,8 +453,9 @@ namespace VRCForge.Editor
                 var controllerBefore = ExpressionWritePersistence.Capture(fxController);
                 var menuBefore = addMenuToggle && descriptor.expressionsMenu != null
                     ? ExpressionWritePersistence.Capture(descriptor.expressionsMenu) : null;
-                var saveScope = new WardrobeAssetSaveScope(fxController,
-                    addMenuToggle ? descriptor.expressionsMenu : null);
+                var affectedClips = existingClips.Where(item => existingClipChanges.ContainsKey(AssetDatabase.GetAssetPath(item))).ToArray();
+                var saveScope = new WardrobeAssetSaveScope(new UnityEngine.Object[]
+                    { fxController, addMenuToggle ? descriptor.expressionsMenu : null }.Concat(affectedClips).ToArray());
                 var sceneSaveScope = new WardrobeSceneSaveScope(
                     sceneDefaultChanges.Count > 0
                         ? descriptor.gameObject : null);
@@ -492,6 +510,31 @@ namespace VRCForge.Editor
                 clipReceipt.Asset = createdClipPath;
                 clipReceipt.After = DescribeAsset(clip);
                 clipReceipt.Status = "pending_verification";
+
+                var existingReceipts = new Dictionary<string, TransactionReceipt>(StringComparer.Ordinal);
+                var expectedCurves = new Dictionary<string, Dictionary<string, AnimationCurve>>(StringComparer.Ordinal);
+                foreach (var affected in affectedClips)
+                {
+                    var path = AssetDatabase.GetAssetPath(affected);
+                    var changes = existingClipChanges[path];
+                    var receipt = new TransactionReceipt
+                    {
+                        Asset = path, Before = new { missingBindings = changes.Keys.ToArray() },
+                        Status = "pending_verification"
+                    };
+                    receipts.Add(receipt);
+                    existingReceipts.Add(path, receipt);
+                    Undo.RegisterCompleteObjectUndo(affected, "Complete wardrobe switching curves");
+                    foreach (var change in changes)
+                    {
+                        var binding = EditorCurveBinding.FloatCurve(change.Key, typeof(GameObject), "m_IsActive");
+                        AnimationUtility.SetEditorCurve(affected, binding, AnimationCurve.Constant(0f, 0f, change.Value ? 1f : 0f));
+                    }
+                    EditorUtility.SetDirty(affected);
+                    expectedCurves[path] = changes.GroupBy(change => change.Value)
+                        .SelectMany(group => WardrobeToggleReadback.CaptureActiveCurves(affected, group.Select(item => item.Key), group.Key))
+                        .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+                }
 
                 // c. Add the FX state + Any State -> state Equals N.
                 Undo.RegisterCompleteObjectUndo(fxController, "Add wardrobe FX state");
@@ -551,6 +594,12 @@ namespace VRCForge.Editor
                 var readbackClip = VerifyClipReadback(createdClipPath, onObjects, offObjects);
                 clipReceipt.After = DescribeAsset(readbackClip);
                 clipReceipt.Status = "succeeded";
+                foreach (var item in expectedCurves)
+                {
+                    var receipt = existingReceipts[item.Key];
+                    receipt.After = WardrobeToggleReadback.ReadActiveCurves(item.Key, item.Value);
+                    receipt.Status = "succeeded";
+                }
                 var controllerReadback = ExpressionWritePersistence.SaveAndVerify(
                     controllerBefore, fxController, descriptor, false, false, checkpointAssetPaths);
                 var readbackController = AssetDatabase.LoadAssetAtPath<AnimatorController>(fxControllerPath);
@@ -595,6 +644,7 @@ namespace VRCForge.Editor
                         onObjects,
                         objectGlobalObjectIds,
                         offObjects,
+                        existingClipChanges,
                         setObjectsDefaultOff,
                         wardrobeDefaultValue,
                         defaultWardrobeStateNames,
@@ -912,6 +962,26 @@ namespace VRCForge.Editor
             }
         }
 
+        private static Dictionary<string, Dictionary<string, bool>> PlanExistingClipChanges(
+            IEnumerable<AnimationClip> clips, IReadOnlyDictionary<string, bool> restore)
+        {
+            var changes = new Dictionary<string, Dictionary<string, bool>>(StringComparer.Ordinal);
+            foreach (var clip in clips)
+            {
+                var missing = restore.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+                foreach (var binding in AnimationUtility.GetCurveBindings(clip))
+                    if (binding.type == typeof(GameObject) && binding.propertyName == "m_IsActive")
+                        missing.Remove(binding.path);
+                if (missing.Count == 0) continue;
+                var path = AssetDatabase.GetAssetPath(clip);
+                if (!path.StartsWith("Assets/", StringComparison.Ordinal) || !path.EndsWith(".anim", StringComparison.OrdinalIgnoreCase)
+                    || AssetDatabase.LoadAssetAtPath<AnimationClip>(path) != clip)
+                    throw new InvalidOperationException("Switching requires an editable standalone wardrobe animation: " + path);
+                changes.Add(path, missing);
+            }
+            return changes;
+        }
+
         private static IEnumerable<string> ReadClipOnObjects(AnimationClip clip)
         {
             if (clip == null)
@@ -929,7 +999,8 @@ namespace VRCForge.Editor
                 {
                     continue;
                 }
-                if (curve.keys[curve.length - 1].value >= 0.5f)
+                // Include transient ON keys when deriving the new clip's off-set.
+                if (curve.keys.Any(key => key.value >= 0.5f))
                 {
                     yield return binding.path;
                 }
