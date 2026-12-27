@@ -65,8 +65,6 @@ def mandatory_write_confirmation(
         return "This tool has not declared its effects and requires approval as a write.", False
     if target in {"vrcforge_apply_unity_desktop_input", "vrcforge_install_user_unity_tools"} and not full_permission:
         return handler_reason, False
-    if target == "vrcforge_execute_transaction":
-        return handler_reason or "Review the grouped Unity changes.", False
     if target == "vrcforge_restore_checkpoint":
         if restore_mode == "history":
             return ("Full restore will overwrite later edits and delete files added after this checkpoint "
@@ -81,3 +79,22 @@ def mandatory_write_confirmation(
     if target == "vrcforge_build_and_upload_avatar" and not full_permission:
         return _AVATAR_UPLOAD_MANUAL_APPROVAL_REASON, False
     return "", False
+
+
+def strictest_step_policy(steps, full_permission, auto_reason, preview):
+    """A higher declared risk must not hide another step's escalation or manual policy."""
+    manual = mandatory = auto = ""
+    risk = "low"
+    for handler, arguments, (reason, base, effective) in steps:
+        risk = max(risk, effective, key=_RISK_RANK.__getitem__)
+        manual = manual or reason
+        required, _ = mandatory_write_confirmation(
+            handler.name, full_permission, reason, effect_declared=handler.effect_declared,
+        )
+        mandatory = mandatory or required
+        if effective != base and not auto:
+            auto = (f"These arguments elevate {handler.name} from {base} to {effective} risk "
+                    "and require manual approval in Auto Approve mode.")
+        auto = auto or auto_reason(handler.name, arguments, preview)
+        preview = None  # The authoritative preview covers the entire group.
+    return manual, risk, auto, mandatory

@@ -108,6 +108,7 @@ from agent_approval_policy import (
     OWNED_ROLLBACK_ARGUMENT,
     mandatory_write_confirmation,
     resolve_write_risk,
+    strictest_step_policy,
 )
 from checkpoint_user_policy import bind_approved_write, bind_external_checkpoint_skip, checkpoint_skip_matches
 from backend.workspace.package_progress import progress_scope
@@ -1670,6 +1671,7 @@ class AgentApprovalTransactionService:
 
         context = ensure_dict(context)
         allowed = self._ports.transaction_step_allowed
+        steps = []
         for name, values in policies(arguments.get("steps")):
             if not external and (tool_block_reason(context.get("skillPolicy"), name)
                                  or (allowed and not allowed(name, context.get("sessionId")))):
@@ -1679,7 +1681,9 @@ class AgentApprovalTransactionService:
                 external and name in WRAPPER_ONLY_WRITE_TARGETS and not external_mcp_typed_wrapper_allowed(handler)
             ):
                 raise _write_rejection(name, f"Transaction operation unavailable: {name}", status_code=403)
-            _write_policy(handler, {**values, "projectPath": arguments.get("projectPath")}, None, external=external)
+            args = {**values, "projectPath": arguments.get("projectPath")}
+            steps.append((handler, args, _write_policy(handler, args, None, external=external)))
+        return steps
 
     def registered_write_handler(self, name: str) -> AgentWriteHandler | None:
         return self._ports.state.write_handlers.get(name)
@@ -2142,8 +2146,9 @@ class AgentApprovalTransactionService:
                 target_tool=target_tool,
                 arguments=arguments,
             )
+        steps = None
         if target_tool == "vrcforge_execute_transaction":
-            self._authorize_steps(arguments, config, context=task_context)
+            steps = self._authorize_steps(arguments, config, context=task_context)
         preview = params.get("preview")
         if write_handler.request_preparer is not None:
             arguments, preview = _prepare_write_arguments(write_handler, arguments, preview)
@@ -2156,14 +2161,19 @@ class AgentApprovalTransactionService:
             if unchanged is not None:
                 self._ports.append_audit({"event": "renderer_material_slots_already_satisfied", "targetTool": target_tool})
                 return {**unchanged, "result": unchanged, **({"settledRecoveries": settled_recoveries} if settled_recoveries else {})}
-        mandatory_manual_approval_reason, base_risk_level, effective_risk_level = _write_policy(
-            write_handler, arguments, preview,
-        )
-        risk_escalation_reason = (
-            f"These arguments elevate the request from {base_risk_level} to "
-            f"{effective_risk_level} risk and require manual approval in Auto Approve mode."
-            if effective_risk_level != base_risk_level else ""
-        )
+        execution_mode = normalize_execution_mode(config.execution_mode)
+        full_permission_auto = execution_mode == "roslyn_full_auto"
+        if steps:
+            mandatory_manual_approval_reason, effective_risk_level, auto_policy_reason, always_manual_reason = strictest_step_policy(
+                steps, full_permission_auto, self._write_auto_manual_approval_reason, preview,
+            )
+            auto_restore = False
+        else:
+            mandatory_manual_approval_reason, base, effective_risk_level = _write_policy(write_handler, arguments, preview)
+            auto_policy_reason = self._write_auto_manual_approval_reason(target_tool, arguments, preview)
+            if effective_risk_level != base:
+                auto_policy_reason = (f"These arguments elevate the request from {base} to "
+                                      f"{effective_risk_level} risk and require manual approval in Auto Approve mode.")
         requires_explicit_approval = bool(
             params.get("requires_explicit_approval")
             or params.get("requiresExplicitApproval")
@@ -2175,10 +2185,7 @@ class AgentApprovalTransactionService:
             or params.get("neverAutoApprove")
             or mandatory_manual_approval_reason
         )
-        execution_mode = normalize_execution_mode(config.execution_mode)
-        full_permission_auto = execution_mode == "roslyn_full_auto"
         permission_context = self.permission_audit_context(config)
-        auto_policy_reason = self._write_auto_manual_approval_reason(target_tool, arguments, preview)
         normalized_task_context = approval_task_context(task_context, tool=target_tool, arguments=arguments)
         owned_rollback, matching_recovery = (
             self._owned_rollback(target_tool, arguments, normalized_task_context)
@@ -2186,12 +2193,13 @@ class AgentApprovalTransactionService:
             and not requires_explicit_approval and not never_auto_approve
             else (None, None)
         )
-        always_manual_reason, auto_restore = mandatory_write_confirmation(
-            target_tool, full_permission_auto, mandatory_manual_approval_reason, matching_recovery,
-            effect_declared=write_handler.effect_declared,
-            owned_rollback=owned_rollback is not None,
-            restore_mode=arguments.get("restoreMode"),
-        )
+        if not steps:
+            always_manual_reason, auto_restore = mandatory_write_confirmation(
+                target_tool, full_permission_auto, mandatory_manual_approval_reason, matching_recovery,
+                effect_declared=write_handler.effect_declared,
+                owned_rollback=owned_rollback is not None,
+                restore_mode=arguments.get("restoreMode"),
+            )
         if owned_rollback and not always_manual_reason:
             arguments[OWNED_ROLLBACK_ARGUMENT] = owned_rollback
         if auto_restore and execution_mode != "approval":
@@ -2238,7 +2246,7 @@ class AgentApprovalTransactionService:
             False if full_permission_auto else (
                 never_auto_approve
                 or requires_explicit_approval
-                or (execution_mode == "auto" and not local_play and bool(auto_policy_reason or risk_escalation_reason))
+                or (execution_mode == "auto" and not local_play and bool(auto_policy_reason))
             )
         )
         directly_approved = (local_play or full_permission_auto or (owned_rollback and execution_mode != "approval")) and not requires_explicit_for_mode
@@ -2254,7 +2262,6 @@ class AgentApprovalTransactionService:
             or mandatory_manual_approval_reason
             or params.get("explicit_approval_reason")
             or params.get("explicitApprovalReason")
-            or risk_escalation_reason
             or auto_policy_reason
             or "This write request requires explicit user approval."
         ).strip()
@@ -2299,7 +2306,6 @@ class AgentApprovalTransactionService:
             never_auto_approve
             or requires_explicit_approval
             or auto_policy_reason
-            or risk_escalation_reason
         ):
             self._ports.append_audit(
                 {
@@ -3009,8 +3015,6 @@ class AgentApprovalTransactionService:
                 tool=target_tool,
                 arguments=ensure_dict(approval.get("arguments")),
             )
-            if checkpoint_user_skip and target_tool == "vrcforge_execute_transaction":
-                raise _write_rejection(target_tool, "Transactions require one checkpoint.")
             if checkpoint_user_skip and self._ports.session_checkpoint_choice is not None:
                 current_choice = self._ports.session_checkpoint_choice(str(task_context.get("sessionId") or ""))
                 if current_choice and current_choice.get("mode") == "require":
@@ -3043,7 +3047,7 @@ class AgentApprovalTransactionService:
             ):
                 requires_checkpoint, skip_info = automatic_checkpoint(
                     write_handler, arguments, ensure_dict(approval.get("approvedUnityExecutionPlan")),
-                    self._ports.state.write_handlers, enabled=current_config.auto_checkpoints_enabled or target_tool == "vrcforge_execute_transaction",
+                    self._ports.state.write_handlers, enabled=current_config.auto_checkpoints_enabled,
                 )
             # Chat repair and skill mutations need their writer locks even when
             # the user turns backups off. Other writes release storage before Core I/O.
@@ -6257,8 +6261,9 @@ class AgentApprovalTransactionService:
                 target_tool=normalized_target,
                 arguments=arguments,
             )
+        steps = None
         if normalized_target == "vrcforge_execute_transaction":
-            self._authorize_steps(arguments, config, external=True)
+            steps = self._authorize_steps(arguments, config, external=True)
         preview: Any = None
         if write_handler.request_preparer is not None:
             arguments, preview = _prepare_write_arguments(write_handler, arguments, None, external=True)
@@ -6271,36 +6276,27 @@ class AgentApprovalTransactionService:
         authoritative_no_change = None if authoritative_preview_only else observed_no_change(normalized_target, arguments, preview)
         observation_only = authoritative_preview_only or authoritative_no_change is not None
 
-        mandatory_confirmation_reason, base_risk_level, effective_risk_level = _write_policy(
-            write_handler, arguments, preview, external=True,
-        )
-
-        destructive_reason = self._write_auto_manual_approval_reason(
-            normalized_target,
-            arguments,
-            preview,
-        )
         execution_mode = normalize_execution_mode(config.execution_mode)
         full_permission = execution_mode == "roslyn_full_auto"
-        always_manual_reason, _ = mandatory_write_confirmation(
-            normalized_target, full_permission, mandatory_confirmation_reason,
-            effect_declared=write_handler.effect_declared,
-            restore_mode=arguments.get("restoreMode"),
-        )
-        confirmation_reason = str(always_manual_reason or (
-            (
-                mandatory_confirmation_reason
-                or destructive_reason
-                or "This external MCP tool is declared high risk and requires user confirmation."
+        if steps:
+            manual, effective_risk_level, destructive_reason, confirmation_reason = strictest_step_policy(
+                steps, full_permission, self._write_auto_manual_approval_reason, preview,
             )
-            if effective_risk_level in {"high", "critical"} and not full_permission
-            else ""
-        )).strip()
+        else:
+            manual, base, effective_risk_level = _write_policy(write_handler, arguments, preview, external=True)
+            destructive_reason = self._write_auto_manual_approval_reason(normalized_target, arguments, preview)
+            confirmation_reason, _ = mandatory_write_confirmation(
+                normalized_target, full_permission, manual, effect_declared=write_handler.effect_declared,
+                restore_mode=arguments.get("restoreMode"),
+            )
+        if not confirmation_reason and effective_risk_level in {"high", "critical"} and not full_permission:
+            confirmation_reason = (manual or destructive_reason
+                                   or "This external MCP tool is declared high risk and requires user confirmation.")
         if execution_mode == "approval" and not confirmation_reason:
             confirmation_reason = "Current permission mode requires user confirmation for each write."
         elif execution_mode == "auto" and not confirmation_reason:
-            confirmation_reason = mandatory_confirmation_reason or destructive_reason
-            if effective_risk_level != base_risk_level and not confirmation_reason:
+            confirmation_reason = manual or destructive_reason
+            if not steps and effective_risk_level != base and not confirmation_reason:
                 confirmation_reason = "These arguments elevate the write risk and require manual approval."
         if normalized_target == PROJECT_CHAT_CHECKPOINT_TARGET and not confirmation_reason:
             confirmation_reason = "Project chat repair requires explicit confirmation in VRCForge."
@@ -6336,8 +6332,6 @@ class AgentApprovalTransactionService:
             **({"settledRecoveries": settled_recoveries} if settled_recoveries else {}),
         }
         if checkpoint_choice is not None:
-            if normalized_target == "vrcforge_execute_transaction":
-                raise _write_rejection(normalized_target, "Transactions require one checkpoint.")
             try:
                 checkpoint_policy = bind_external_checkpoint_skip(
                     checkpoint_choice, session_id=external_session_id,
@@ -6672,7 +6666,7 @@ class AgentApprovalTransactionService:
                     and project_root is not None and project_root.is_dir()):
                 requires_checkpoint, checkpoint_skip_receipt = automatic_checkpoint(
                     write_handler, arguments, frozen_execution_plan, self._ports.state.write_handlers,
-                    enabled=current_config.auto_checkpoints_enabled or target_tool == "vrcforge_execute_transaction",
+                    enabled=current_config.auto_checkpoints_enabled,
                 )
             if requires_checkpoint:
                 failure_layer = "checkpoint"
@@ -6706,7 +6700,8 @@ class AgentApprovalTransactionService:
                                 "executionId": execution_id,
                                 "operationId": operation_id,
                                 "targetTool": target_tool,
-                                "riskLevel": str(write_handler.risk_level or ""),
+                                "riskLevel": (prepared["riskLevel"] if target_tool == "vrcforge_execute_transaction"
+                                              else str(write_handler.risk_level or "")),
                                 "executionTarget": arguments.get("executionTarget"),
                             },
                             arguments,

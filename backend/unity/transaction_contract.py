@@ -28,7 +28,7 @@ SCHEMA = {
         "projectPath": {"type": "string"},
         "steps": {"type": "array", "minItems": 1, "maxItems": 32,
                   "description": 'Targets use exact GlobalObjectId or {"$ref":"priorId.output"}. '
-                                 'Apply requires each underlying writer in the current tool scope and one checkpoint. '
+                                 'Apply requires each underlying writer in the current tool scope. '
                                  'Scene edits save the active clean scene. ' + DESCRIPTION,
                   "items": {"type": "object", "additionalProperties": False, "required": ["id", "op", "args"],
                             "properties": {"id": {"type": "string", "minLength": 1},
