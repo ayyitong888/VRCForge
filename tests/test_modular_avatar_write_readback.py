@@ -407,6 +407,27 @@ def _sync_inspection() -> dict[str, Any]:
             "gameObjectPath": request["gameObjectPath"], "sceneDirty": True, "references": []}
 
 
+@pytest.mark.parametrize("mutation", [None, "missing", "remap"])
+def test_sync_update_verifies_unrelated_bindings_and_their_remap(mutation):
+    request = dict(_sync_readback_request(), action="update", componentIndex=0,
+                   expectedComponentGlobalObjectId="sync")
+    old = {"ReferenceMesh": {"referencePath": "Body"}, "Blendshape": "Hat",
+           "LocalBlendshape": "Custom", "RemapCurveIsValid": True, "RemapCurve": {"keys": [{"time": 10.0, "value": 90.0}]}}
+    receipt = dict(_write_result(), addedComponent=False, updatedComponent=True, componentIndex=0,
+                   componentGlobalObjectId="sync", before={"count": 1}, after={"count": 1},
+                   retainedBindings=[old])
+    retained = [] if mutation == "missing" else [dict(old, RemapCurve={"keys": []}) if mutation else old]
+    observed = retained + request["fields"]["Bindings"]
+    result = finalize_add_modular_avatar_component_verification(
+        request, receipt, lambda _: _sync_inspection(), lambda _: {"ok": True, "propertyValue": observed},
+    )
+    assert result["ok"] is (mutation is None)
+    if mutation:
+        assert "mismatched field 'Bindings'" in result["error"]
+    else:
+        assert result["verified"] and result["readback"]["fields"]["Bindings"] == observed
+
+
 def test_sync_delayed_editor_update_verifies_bindings_but_preserves_pending_save() -> None:
     from agent_tool_result_contract import normalize_agent_tool_result
 
