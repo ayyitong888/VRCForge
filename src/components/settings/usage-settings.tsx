@@ -62,13 +62,13 @@ function Activity({ history }: { history: History }) {
   const firstYear = history.buckets.reduce((y, b) => Math.min(y, Number(b.date.slice(0, 4))), thisYear);
   const [year, setYear] = useState(thisYear);
   const [view, setView] = useState<View>("daily");
-  const [range, setRange] = useState<number | Point | null>(null);
+  const [range, setRange] = useState<number | string | null>(null);
   const [tip, setTip] = useState<{ index: number; x: number; y: number }>();
   const points = useMemo(() => calendar(history, year, view), [history, year, view]);
   const levels = [...new Set(points.flatMap(p => p.totalTokens ? [p.totalTokens] : []))].sort((a, b) => a - b);
   const largest = levels[levels.length - 1] || 1;
   const daily = view === "daily";
-  const selected = typeof range === "object" ? range : null;
+  const selected = typeof range === "string" ? points.find(point => point.end === range) : null;
   const start = selected ? selected.start : typeof range === "number" && range ? shift(history.today, 1 - range) : "";
   const end = selected?.end ?? history.today;
   const label = (point: Point, full: boolean) => {
@@ -110,7 +110,7 @@ function Activity({ history }: { history: History }) {
               tabIndex={(selected ? selected === point : index === 0) ? 0 : -1}
               style={daily ? { gridColumn: point.column + 1, gridRow: point.row + 1 } : undefined}
               onMouseEnter={e => show(e.currentTarget, index)} onFocus={e => show(e.currentTarget, index)}
-              onClick={() => setRange(selected === point ? null : point)}
+              onClick={() => setRange(selected === point ? null : point.end)}
               onKeyDown={e => {
                 if (e.key === "Escape") { reset(); return; }
                 const step = daily ? 7 : 1;
@@ -160,24 +160,35 @@ function Activity({ history }: { history: History }) {
   </Card>;
 }
 
+// Settings is unmounted on navigation. Keep one view for this renderer only.
+let lastUsage: { endpoint: string; history: History } | undefined;
+
 export function UsageSettings({ endpoint }: { endpoint: string }) {
   const { t } = useTranslation();
-  const [history, setHistory] = useState<History>();
-  const [failed, setFailed] = useState(false);
+  const [snapshot, setSnapshot] = useState(lastUsage);
+  const history = snapshot?.endpoint === endpoint ? snapshot.history : undefined;
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    setFailed(false);
-    setHistory(undefined);
+    setStatus("loading");
     fetchUsage(endpoint, controller.signal).then(result => {
-      if (!controller.signal.aborted) setHistory(result);
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+      if (controller.signal.aborted) return;
+      lastUsage = { endpoint, history: result };
+      setSnapshot(lastUsage);
+      setStatus("ready");
+    }).catch(() => { if (!controller.signal.aborted) setStatus("failed"); });
     return () => controller.abort();
   }, [endpoint, retry]);
-  return <section data-settings-panel="usage">
-    <h1 className="text-xl font-semibold text-foreground">{t("settings.navUsage")}</h1>
-    {history ? <><Summary history={history} /><Activity history={history} /></> :
-      <p role="status" className="mt-6 text-sm text-muted-foreground">{failed ?
-        <button type="button" onClick={() => setRetry(retry + 1)}>{t("usage.retry")}</button> : t("usage.loading")}</p>}
+  return <section data-settings-panel="usage" aria-busy={status === "loading"}>
+    <div className="flex flex-wrap items-center gap-3">
+      <h1 className="text-xl font-semibold text-foreground">{t("settings.navUsage")}</h1>
+      {status === "loading" && history &&
+        <span role="status" className="text-sm text-muted-foreground">{t("workspace.refreshing")}</span>}
+      {status === "failed" &&
+        <button type="button" className="text-sm text-destructive" onClick={() => setRetry(retry + 1)}>{t("usage.retry")}</button>}
+    </div>
+    {history ? <><Summary history={history} /><Activity key={history.today.slice(0, 4)} history={history} /></> :
+      status === "loading" && <p role="status" className="mt-6 text-sm text-muted-foreground">{t("usage.loading")}</p>}
   </section>;
 }

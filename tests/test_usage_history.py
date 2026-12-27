@@ -117,3 +117,66 @@ def test_damaged_archive_does_not_hide_other_sources(tmp_path):
         data = view.snapshot()
         assert data["partial"] and data["timingPartial"]
         assert data["longestMs"] == 1000 and data["buckets"][0]["totalTokens"] == 135
+
+
+def test_restart_resumes_complete_lines_and_pending_requests(tmp_path, monkeypatch):
+    path = tmp_path / "provider-requests.jsonl"
+    runs = tmp_path / "runtime-runs.jsonl"
+    runs.write_text(json.dumps(dict(event="runtime_turn_completed", status="completed",
+                                   startedAt="2024-02-29T23:59:59Z", completedAt="2024-03-01T00:00:00Z",
+                                   sessionId="private-session")) + "\n", encoding="utf-8")
+
+    def line(key, phase, tokens):
+        return (json.dumps(dict(requestPhase=phase, rowId=key, eventId=f"{key}:{phase}",
+                                createdAt=1710000000, usage={"total_tokens": tokens},
+                                text="private-prompt")) + "\n").encode()
+
+    first, second, later = (line(key, "terminal", n) for key, n in (("a", 2), ("b", 3), ("c", 4)))
+    archive = archive_dir_for_ledger(path)
+    archive.mkdir(parents=True)
+    (archive / "provider-requests.1.jsonl.gz").write_bytes(gzip.compress(first))
+    path.write_bytes(line("b", "start", 0) + second[:12])
+    original = UsageHistory(lambda: runs).snapshot()
+    assert original["partial"] and original["longestMs"] == 1000
+    loads = json.loads
+    parsed = []
+
+    def capture(raw, **kwargs):
+        if isinstance(raw, bytes):
+            parsed.append(raw)
+        if raw == second:  # The live writer can append while a scan is in progress.
+            with path.open("ab") as stream:
+                stream.write(later)
+        return loads(raw, **kwargs)
+
+    monkeypatch.setattr(json, "loads", capture)
+    assert UsageHistory(lambda: runs).snapshot() == original
+    assert parsed == []
+    with path.open("ab") as stream:
+        stream.write(second[12:] + first)
+    result = UsageHistory(lambda: runs).snapshot()
+    assert parsed == [second, first]
+    assert not result["partial"] and result["buckets"][0]["totalTokens"] == 5
+    parsed.clear()
+    assert UsageHistory(lambda: runs).snapshot()["buckets"][0]["totalTokens"] == 9
+    assert parsed == [later]
+    cache, = tmp_path.glob("usage-history.*.json")
+    assert "private-" not in cache.read_text(encoding="utf-8")
+    # Same file identity and a larger size can also mean a rewritten ledger.
+    path.write_bytes(line("d", "terminal", 10) + b"\n" * (path.stat().st_size + 1))
+    assert UsageHistory(lambda: runs).snapshot()["buckets"][0]["totalTokens"] == 12
+
+
+def test_cache_loss_or_write_failure_does_not_hide_usage(tmp_path, monkeypatch):
+    runs, _ = make_ledger(tmp_path)
+    with ledger_scope(runs.provider_request_ledger()):
+        RequestMetrics(lambda _: None, None).finish({"total_tokens": 92}, success=True)
+    expected = UsageHistory(lambda: runs.log_path).snapshot()
+    cache, = runs.log_path.parent.glob("usage-history.*.json")
+    cache.write_text('{"unfinished":', encoding="utf-8")
+
+    def read_only(*args):
+        raise PermissionError
+
+    monkeypatch.setattr("backend.sessions.usage.atomic_write_text", read_only)
+    assert UsageHistory(lambda: runs.log_path).snapshot() == expected

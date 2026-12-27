@@ -370,10 +370,27 @@ async function checkUsage(page, application, input) {
    await general.click();
    await input.fill(word);
    await page.locator('[data-settings-search-result="usage:usage.activity"]').click();
-   await panel.locator(".usage-grid").waitFor();
+   await summary.first().filter({hasText:/^72$/}).waitFor();
    await input.fill("");
  }
  assert.deepEqual(await summary.allTextContents(),["72","30","1 min 35 sec","3 days","2 days"]);
+ await general.click();
+ let releaseRefresh;
+ const pending = new Promise(resolve => { releaseRefresh = resolve; });
+ await page.route(route, async request => {
+   await pending;
+   await request.fulfill({status:503, json:{detail:"temporarily unavailable"}});
+ }, {times:1});
+ await nav.first().click();
+ try {
+   await panel.locator(".usage-grid").waitFor({timeout:3000});
+   assert.equal(await summary.first().innerText(),"72");
+ } finally { releaseRefresh(); }
+ const retry = panel.getByRole("button",{name:/Retry/});
+ await retry.waitFor();
+ assert.equal(await summary.first().innerText(),"72");
+ await retry.click();
+ await page.locator('[data-settings-panel="usage"][aria-busy="false"]').waitFor();
  const cells = panel.locator("[data-day]");
  assert.equal(await cells.count(),366);
  const december = await panel.locator(".usage-months span").last().boundingBox();
@@ -413,14 +430,14 @@ async function checkUsage(page, application, input) {
  await general.click();
  fixture.buckets = [{...row("2024-03-01",0), cacheComplete:false,missing:["cacheReadTokens"],cacheReadTokens:undefined}];
  await nav.first().click();
- await summary.first().waitFor();
+ await summary.first().filter({hasText:/^0$/}).waitFor();
  assert.deepEqual(await summary.allTextContents(),["0","0","1 min 35 sec","0 days","0 days"]);
  await panel.getByRole("button",{name:"Usage details"}).click();
  assert.equal(await details.locator("dd").nth(7).innerText(),"—");
  await general.click();
  fixture.buckets = [{...fixture.buckets[0],totalTokens:undefined,missing:["totalTokens"]}];
  await nav.first().click();
- await panel.getByRole("status").waitFor();
+ await panel.getByText(/Records are incomplete/).waitFor();
  assert.equal(await summary.first().innerText(),"—");
  await general.click();
  await page.unroute(route);
