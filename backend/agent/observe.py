@@ -153,7 +153,11 @@ def timeline_event(kind, *, turn_id, sequence, label, summary, status, tool, pha
         if bounded:
             payload[key] = bounded
     if kind == "tool_result" and capture_result is not None:
+        from agent_tool_result_contract import job_receipt
         from chat_resource_image import public_capture_previews
+        if job := job_receipt(capture_result):
+            payload["jobId"] = job.get("jobId") or job.get("job_id")
+            payload["jobStatus"] = summarize_text(str(job.get("status") or status), 80)
         captures = public_capture_previews(capture_result)
         if captures:
             payload["captures"] = captures

@@ -183,7 +183,7 @@ from backend.diagnostics.sidebar import DoctorSidebar
 from backend.host import diagnostics as host_diagnostics
 from backend.transport.http import diagnostics as diagnostic_routes
 from backend.agent import events as runtime_events
-from backend.notifications.events import RuntimeStatusPublisher, publish_sub_agent_task_status
+from backend.notifications.events import RuntimeStatusPublisher
 from backend.transport.ws import DashboardEventBus, attach_ws
 from diagnostic_logging import DiagnosticLogManager
 from diagnostic_privacy import DiagnosticPrivacy
@@ -380,8 +380,8 @@ from shader_vision_protection_service import (
     ShaderWorkflowPorts,
     VisionAuditWorkflowPorts,
 )
-from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
-from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService, SubAgentExecutionPorts
+from sub_agent_delegate import build_sub_agent_roles
+from backend.host.subagent_wiring import build_collaboration
 from vrchat_blendshape_agent import (
     DEFAULT_LLM_PROVIDER,
     Settings,
@@ -794,29 +794,9 @@ def _parent_delivery_settled() -> None:
 
 
 _SUB_AGENT_ROLES = build_sub_agent_roles()
-SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
-    SubAgentCollaborationPorts(
-        artifact_dir=SUB_AGENT_TASK_DIR,
-        gateway=SubAgentExecutionPorts(
-            execute=AGENT_GATEWAY.runtime_skills.execute,
-            run_sub_agent_llm=AGENT_GATEWAY.continuations.run_sub_agent_llm,
-            wait_runtime_session_idle=AGENT_GATEWAY.continuations.wait_runtime_session_idle,
-        ),
-        lane_budget=RUNTIME_LANE_BUDGET,
-        build_roles=lambda: _SUB_AGENT_ROLES,
-        build_handlers=lambda gateway: build_sub_agent_role_handlers(gateway, _SUB_AGENT_ROLES),
-        task_finished=SUB_AGENT_COMPLETION.task_finished,
-        recover_blocked_worker=partial(subagent_application.recover_blocked_worker,
-                                       AGENT_GATEWAY.runtime_runs.read_events,
-                                       AGENT_GATEWAY.approval_transactions.list_approvals),
-        task_status_changed=lambda payload: publish_sub_agent_task_status(EVENT_BUS.broadcast_from_sync, payload),
-        parent_delivery_settled=_parent_delivery_settled,
-        cancel_child_runtime=AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
-        child_steering=AGENT_GATEWAY.turns.steering,
-        defer_cancelled_parent_delivery=partial(subagent_application.defer_cancelled_parent_delivery, EVENT_BUS.event_loop),
-        defer_projection_load=True,
-        resolve_model_route=partial(subagent_application.resolve_model_route, PROVIDER_CONFIGURATION),
-    )
+SUB_AGENT_COLLABORATION = build_collaboration(
+    AGENT_GATEWAY, _SUB_AGENT_ROLES, SUB_AGENT_TASK_DIR, RUNTIME_LANE_BUDGET,
+    SUB_AGENT_COMPLETION, EVENT_BUS, _parent_delivery_settled, PROVIDER_CONFIGURATION,
 )
 SUB_AGENT_ACTIONS = subagent_application.SubAgentActions(
     SUB_AGENT_COLLABORATION, AGENT_GATEWAY.turns.scope,

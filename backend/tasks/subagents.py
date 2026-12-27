@@ -7,6 +7,8 @@ from agent_command_safety import normalize_filesystem_path
 from backend.agent.completion_feedback import issue_description
 from backend.common.values import summarize_text
 from background_goal_runtime import classify_runtime_step_failure
+from context_compaction import redact_context_text
+from credential_redaction import redact_persistence_text
 from diagnostic_privacy import redact_public_evidence
 from runtime_error_schema import runtime_error
 
@@ -17,6 +19,18 @@ SUB_AGENT_LIST_SCHEMA = "vrcforge.sub_agent_tasks.v2"
 
 class SubAgentTaskReads:
     """Reads share the registry's lock, live records and archive readers."""
+
+    def _failed_worker_summary(self, task: Any, result: dict | None = None, summary: str = "") -> str:
+        if result is not None and result.get("status") not in {"failed", "interrupted"} and result.get("ok") is not False:
+            return summary
+        if not self._failure_handoff or not task.child_session_id:
+            return summary
+        try:
+            text = self._failure_handoff(task.child_session_id, task.id, task.project_path)
+            text = redact_persistence_text(redact_context_text(text)[0])[:1600]
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            text = "子任务失败，无法读取交接记录。写入状态未确认，不可直接重放。"
+        return (text + "\n" + summary).strip()
 
     @staticmethod
     def _root_chat_id_for_task(task: Any, by_session: dict[str, Any]) -> str:

@@ -150,6 +150,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         child_steering: Any = None,
         defer_cancelled_parent_delivery: Callable[[Callable[[], None]], None] | None = None,
         defer_projection_load: bool = False,
+        failure_handoff: Callable[[str, str, str], str] | None = None,
         recover_blocked_worker: Callable[[str, str], dict[str, Any] | None] | None = None,
         resolve_model_route: Callable[[str, str, str | None, bool], tuple[str, str, str]] | None = None,
     ) -> None:
@@ -166,6 +167,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         self._child_steering = child_steering
         self._defer_cancelled_parent_delivery = defer_cancelled_parent_delivery
         self._resolve_model_route = resolve_model_route
+        self._failure_handoff = failure_handoff
         self._recover_blocked_worker = recover_blocked_worker
         self._tasks: dict[str, SubAgentTask] = {}
         self._cancel_events: dict[str, threading.Event] = {}
@@ -1162,7 +1164,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
             if handler_error:
                 raise handler_error[0]
             result = result_box[0] if result_box else {}
-            summary = summarize_worker_result(result)
+            summary = self._failed_worker_summary(task, result, summarize_worker_result(result))
         except CancelledError as exc:
             with self._lock:
                 finish_lifecycle()
@@ -1171,6 +1173,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
                     self._commit_cancelled_locked(current, str(exc))
             return
         except Exception as exc:  # noqa: BLE001 - task failures should be visible to users.
+            handoff = self._failed_worker_summary(task)
             with self._lock:
                 finish_lifecycle()
                 current = self._tasks.get(task_id)
@@ -1194,6 +1197,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
                 )
                 next_task.error = next_task.runtime_error["message"]
                 next_task.error_code = next_task.runtime_error["code"]
+                next_task.summary = handoff
                 next_task.reason = "handler_exception"
                 next_task.stopped_at = utc_now()
                 next_task.handoff_status = "handoff_pending"
@@ -1222,19 +1226,27 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
 
     def settle_worker_turn(self, task_id: str, raw: dict[str, Any]) -> None:
         """A durable child continuation settles the original delegation after the worker thread yields."""
+        def active_worker():
+            task = self._tasks.get(task_id)
+            if (task and not task.cancel_requested and task.handler == "llm_worker"
+                    and task.child_session_id == raw.get("sessionId")
+                    and task.status in (_WORKER_WAIT_STATES | {"running"})):
+                return task
+
         with self._lock:
-            current = self._tasks.get(task_id)
-            if (not current or current.cancel_requested or current.handler != "llm_worker"
-                    or current.child_session_id != raw.get("sessionId")
-                    or current.status not in (_WORKER_WAIT_STATES | {"running"})):
+            if not (current := active_worker()):
                 return
-            result = child_terminal_result(raw, raw.get("plan") or {}, child_run_status(raw), execution_worker=True)
+        result = child_terminal_result(raw, raw.get("plan") or {}, child_run_status(raw), execution_worker=True)
+        summary = self._failed_worker_summary(current, result, summarize_worker_result(result))
+        with self._lock:
+            if not (current := active_worker()):
+                return
             result.update(
                 role=current.role, readOnly=False, schema="vrcforge.sub_agent.llm_worker.v1",
                 childSessionId=current.child_session_id, rawResult=raw, resumable=current.resumable,
                 providerRoute=current.provider_route,
             )
-            next_task = self._terminal_task_from_result(current, result, summarize_worker_result(result))
+            next_task = self._terminal_task_from_result(current, result, summary)
             self._commit_task_event_locked(current, next_task, next_task.status, {"summary": next_task.summary},
                                            result=next_task.result)
         self._notify_task_finished(task_id)
@@ -1284,7 +1296,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         next_task.result = copy.deepcopy(result)
         next_task.result_available = True
         next_task.result_unavailable = False
-        next_task.summary = _safe_failure_text(summary)
+        next_task.summary = _safe_failure_text(summary, limit=1600 + 1 + 1000)  # receipts + original report
         next_task.cancel_requested = next_task.status == "cancelled"
         if next_task.status != "paused" or result.get("runtimeError"):
             next_task.runtime_error = _worker_failure(result, next_task.status)
@@ -2211,10 +2223,10 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _safe_failure_text(value: Any) -> str:
+def _safe_failure_text(value: Any, *, limit: int = 500) -> str:
     # Context redaction handles quoted paths with spaces. Persistence
     # redaction also scrubs credentials in URLs and JSON-escaped strings.
-    return redact_persistence_text(redact_context_text(value)[0])[:500]
+    return redact_persistence_text(redact_context_text(value)[0])[:limit]
 
 
 def _worker_failure(result: dict[str, Any], status: str) -> dict[str, Any]:
