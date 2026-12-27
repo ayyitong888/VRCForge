@@ -117,8 +117,11 @@ def legacy_operation(payload, tools, catalog, *, runtime_aliases, skill_policy):
     # Leave malformed planner envelopes intact for parameter_object_validation.
     if not isinstance(arguments, dict):
         return payload, None
-    target = next((item for item in tools if item.name == name), None)
-    if action == "skill" and isinstance(name, str) and not (target and target.mode_targets):
+    # Match the planner's skill name before deciding this is an instruction package.
+    skill_name = name.strip() if action == "skill" and isinstance(name, str) else None
+    target = next((item for item in tools if item.name == skill_name), None)
+    if skill_name is not None and not (target and target.mode_targets):
+        name = skill_name
         original = target or tool_contracts.resolve_catalog_tool(catalog.routable_tools, name)
         if original and original.write:
             # Preserve the planner's wrong_action_kind correction. Never turn

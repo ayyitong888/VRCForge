@@ -244,8 +244,9 @@ def test_runtime_alias_never_exposes_hidden_inferred_ambiguous_or_write_tools(re
     assert not plan.get("writeNeeded"), plan
 
 
-@pytest.mark.parametrize("before,after", [(False, True), (True, False)])
-def test_runtime_alias_requires_activation_at_prompt_and_dispatch(before, after):
+@pytest.mark.parametrize("requested", ["registered_reader", " registered_reader "])
+@pytest.mark.parametrize("before,after", [(False, False), (False, True), (True, False), (True, True)])
+def test_runtime_alias_requires_activation_at_prompt_and_dispatch(before, after, requested):
     tool = PlannerTool("inspect", "Read", "read", runtime_name="registered_reader",
                        requires_user_activation=True, write=False)
     catalog = PlannerCatalogSnapshot(visible_tools=(tool,), computer_use_model_invocable=before)
@@ -254,13 +255,18 @@ def test_runtime_alias_requires_activation_at_prompt_and_dispatch(before, after)
         nonlocal catalog
         assert ("runtimeAlias=registered_reader" in prompt) is before
         catalog = PlannerCatalogSnapshot(visible_tools=(tool,), computer_use_model_invocable=after)
-        return PlannerModelResult('{"action":"skill","skill_tool":"registered_reader","skill_params":{}}')
+        return PlannerModelResult(json.dumps({"action": "skill", "skill_tool": requested, "skill_params": {}}))
 
     planner = RuntimePlannerService(catalog=SimpleNamespace(read=lambda *_args, **_kwargs: catalog),
                                     desktop=None, model=SimpleNamespace(plan=respond))
     plan = planner.plan_agent_turn("Inspect", {}, {})
-    assert not plan.get("skillNeeded") and not plan.get("writeNeeded")
-    assert plan["argumentValidation"]["issues"][0]["code"] == "tool_not_visible"
+    assert not plan.get("writeNeeded")
+    if before and after:
+        assert plan["skillNeeded"] and plan["skillTool"] == tool.runtime_name
+        assert plan["skillDisplayTool"] == tool.name
+    else:
+        assert not plan.get("skillNeeded")
+        assert plan["argumentValidation"]["issues"][0]["code"] == "tool_not_visible"
 
 
 @pytest.mark.parametrize("observe,arguments,issue", [
