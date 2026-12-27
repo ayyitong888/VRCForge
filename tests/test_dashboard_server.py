@@ -7915,13 +7915,14 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("toolCallLimitReached", payload["plan"])
         phases = [status["phase"] for status in runtime_statuses if "phase" in status]
         self.assertEqual(phases[0], "preparing")
+        tool_calls = [row for row in runtime_timeline_events if row["timelineEvent"]["kind"] == "tool_call"]
         self.assertEqual(phases.count("running_tool"), 26)
+        self.assertEqual([row.get("phase") for row in tool_calls], ["running_tool"] * 26)
         self.assertEqual(phases[-1], "verifying")
         usage_updates = [status["contextUsage"] for status in runtime_statuses if "contextUsage" in status]
         self.assertGreaterEqual(len(usage_updates), 27)
         self.assertEqual(usage_updates[-1]["requestCount"], 27)
         self.assertTrue(all("reasoning" not in status and "prompt" not in status and "label" not in status for status in runtime_statuses))
-        self.assertEqual(sum(event["timelineEvent"]["kind"] == "tool_call" for event in runtime_timeline_events), 26)
         self.assertEqual(sum(event["timelineEvent"]["kind"] == "tool_result" for event in runtime_timeline_events), 26)
         action_ids = [event["timelineEvent"]["payload"].get("actionId") for event in runtime_timeline_events]
         self.assertEqual(len({action_id for action_id in action_ids if action_id}), 26)

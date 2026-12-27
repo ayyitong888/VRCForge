@@ -92,7 +92,16 @@ def test_marked_poll_uses_wait_interval_without_loop_count(tmp_path, monkeypatch
     ])
     gateway._tools["vrcforge_read_text_file"].polling = True
     waits = []
-    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", lambda seconds, **_: waits.append(seconds) or True)
+    events = []
+    gateway.turns._runtime_status_changed = events.append
+
+    def backoff(seconds, **_):
+        assert events[-1]["phase"] == "running_tool"
+        assert events[-1]["runningTool"] == "vrcforge_read_text_file"
+        waits.append(seconds)
+        return True
+
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", backoff)
     result = run(gateway, tmp_path, maxAgenticTurns=10)
     assert result["plan"]["nextStep"] == "done"
     assert len(model.requests) == 9 and len(invoked) == 8

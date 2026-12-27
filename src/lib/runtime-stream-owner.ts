@@ -30,11 +30,14 @@ export function coalesceRuntimeTurnStreams(chat: ChatThread, clientTurnId: strin
     const text = merged.text.startsWith(item.text) ? merged.text
       : item.text.startsWith(merged.text) ? item.text : [merged.text, item.text].filter(Boolean).join("\n");
     const sameTurn = !merged.turnId || !item.turnId || merged.turnId === item.turnId;
-    const latestPhase = sameTurn && (!merged.phase || (item.phaseStartedAt || "") > (merged.phaseStartedAt || "")) ? item : merged;
+    const newer = item.turnSeq !== merged.turnSeq ? (item.turnSeq ?? 0) > (merged.turnSeq ?? 0)
+      : !merged.phase || (item.phaseStartedAt || "") > (merged.phaseStartedAt || "");
+    const latestPhase = sameTurn && newer ? item : merged;
     const latestRequest = Math.max(merged.providerRequestIndex ?? -1, sameTurn ? item.providerRequestIndex ?? -1 : -1);
     merged = { ...item, ...merged, text, timeline: mergeRuntimeTimelines(item.timeline || [], merged.timeline || []),
       createdAt: merged.createdAt || item.createdAt, phase: latestPhase.phase, phaseStartedAt: latestPhase.phaseStartedAt,
       providerRequestIndex: latestRequest >= 0 ? latestRequest : undefined,
+      turnSeq: latestPhase.turnSeq, runningTool: latestPhase.runningTool, activeCallId: latestPhase.activeCallId,
       providerLastActivityAt: latestPhase.providerLastActivityAt,
       providerResponding: latestPhase.providerResponding,
       providerRetry: latestPhase.providerRetry,

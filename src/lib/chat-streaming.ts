@@ -13,6 +13,8 @@ export type AgentRuntimeDeltaEvent = RuntimeTurnLineage & {
   phase?: string;
   timelineEvent?: unknown;
   activity?: boolean;
+  turnSeq?: number;
+  runningTool?: string;
   providerRequestIndex?: number;
   providerRequestStarted?: boolean;
   done?: boolean;
@@ -79,10 +81,12 @@ export function timelineCallFields(payload: ChatTimelineEvent["payload"]) {
   const callEventId = boundedTimelineText(payload.callEventId, 180);
   const correctionForActionId = boundedTimelineText(payload.correctionForActionId, 96);
   const targetLabel = boundedTimelineText(payload.targetLabel, 160);
+  const startedAt = boundedTimelineText(payload.startedAt, 80);
   return {
     ...(callEventId ? { callEventId } : {}),
     ...(correctionForActionId ? { correctionForActionId } : {}),
     ...(targetLabel ? { targetLabel } : {}),
+    ...(startedAt ? { startedAt } : {}),
     ...(Number.isInteger(payload.fileTargetId) ? { fileTargetId: payload.fileTargetId } : {}),
   };
 }
@@ -359,20 +363,34 @@ export function applyAgentRuntimeDeltaBatch(
       next.contextUsage = delta.contextUsage;
       continue;
     }
+    if (delta.turnSeq !== undefined && delta.turnSeq <= (next.turnSeq ?? 0)) continue;
     const suppliedPhase = normalizeAgentRuntimePhase(delta.phase);
     const event = normalizeAgentRuntimeTimelineEvent(delta.timelineEvent);
-    const phase = event?.kind === "context_compaction"
+    const facts = timeline?.events ?? next.timeline;
+    const call = event && ["tool_call", "command", "file_edit"].includes(event.kind)
+      && ["prepared", "started", "dispatched", "running", "pending", ""].includes(event.payload.status || "");
+    // A page recovered after reconnect can precede an already visible result or request.
+    const historical = event && !delta.turnSeq && (call || event.kind === "tool_result") && (
+      facts?.some(other => other.kind !== "phase" && other.sequence > event.sequence)
+      || (next.phase !== "preparing" && next.phase !== "running_tool"
+        && Date.parse(event.timestamp) < Date.parse(next.phaseStartedAt || "")));
+    const tool = !historical && call ? event.payload.tool || event.payload.label || event.kind : delta.runningTool;
+    const phase = historical ? undefined : tool ? "running_tool" : event?.kind === "context_compaction"
       ? phaseFromCompactionEvent(event, next, timeline?.events ?? next.timeline)
       : suppliedPhase;
     const request = delta.providerRequestIndex;
     const newerRequest = request !== undefined && (next.providerRequestIndex === undefined || request > next.providerRequestIndex);
     if (request !== undefined && next.providerRequestIndex !== undefined && request < next.providerRequestIndex) continue;
+    // Only a fresh request start can supersede a tool whose result was missed.
+    if (phase === "waiting_for_model" && next.phase === "running_tool"
+      && !(newerRequest && delta.providerRequestStarted)) continue;
     // Only an ordered start can open compaction. Activity alone cannot reopen it,
     // even when a delayed transport update lacks a request index.
     if (phase === "compacting_context" && event?.kind !== "context_compaction" && next.phase !== phase) continue;
     if (request !== undefined && phase === "waiting_for_model" && !newerRequest
       && (delta.providerRequestStarted || next.phase !== phase)) continue;
     if (next === item) next = { ...item };
+    if (delta.turnSeq !== undefined) next.turnSeq = delta.turnSeq;
     if (newerRequest) next.providerRequestIndex = request;
     if (event?.kind === "assistant" && delta.authorRole && !event.payload.authorRole) event.payload.authorRole = delta.authorRole;
     // The live-only phase is carried by the stream. Its factual timeline
@@ -386,6 +404,23 @@ export function applyAgentRuntimeDeltaBatch(
         timeline.put({ id: `phase-${item.clientTurnId}-${sequence}`, sequence, timestamp: nowIso,
           kind: "phase", payload: { phase, label: phase.replace(/_/g, " ") } });
       }
+    }
+    if (historical) continue;
+    const changedTool = tool && (tool !== next.runningTool || (call && event.id !== next.activeCallId));
+    if (event?.kind === "tool_result" && (!event.payload.callEventId || event.payload.callEventId === next.activeCallId)) {
+      next.activeCallId = undefined;
+      next.runningTool = undefined;
+      if (next.phase === "running_tool") {
+        next.phase = undefined;
+        next.phaseStartedAt = undefined;
+      }
+    }
+    if (phase === "running_tool") {
+      if (tool) next.runningTool = tool;
+      if (call) next.activeCallId = event.id;
+    } else if (phase) {
+      next.runningTool = undefined;
+      next.activeCallId = undefined;
     }
     const text = delta.authorRole === "runtime" || event?.payload.authorRole === "runtime" ? "" : delta.textDelta || "";
     const effective = phase || next.phase;
@@ -404,8 +439,8 @@ export function applyAgentRuntimeDeltaBatch(
     } else if (phase === "compacting_context" && delta.activity === true) next.providerLastActivityAt = nowIso;
     else if (phase || text) next.providerLastActivityAt = undefined;
     const compactionStartedAt = phase === "compacting_context" && event?.kind === "context_compaction" ? event.timestamp : undefined;
-    if (compactionStartedAt || startingProvider || (phase && phase !== next.phase) || (text && !phase && next.phase !== "receiving_response")) {
-      next.phaseStartedAt = compactionStartedAt || nowIso;
+    if (changedTool || compactionStartedAt || startingProvider || (phase && phase !== next.phase) || (text && !phase && next.phase !== "receiving_response")) {
+      next.phaseStartedAt = compactionStartedAt || (call && (event.payload.startedAt || event.timestamp)) || nowIso;
     }
     next.providerResponding = effective === "waiting_for_model" && !execution && !delta.providerRetry && !text
       && (delta.activity === true || (!phase && next.providerResponding));

@@ -101,6 +101,16 @@ const toolCall = {
   kind: "tool_call",
   payload: { actionId: "action-live", tool: "vrcforge_list_directory", status: "started" },
 };
+for (const kind of ["tool_call", "command", "file_edit"]) {
+  const started = applyAgentRuntimeDeltaToStreamingItem(providerEvent, {
+    turnSeq: 7, timelineEvent: { ...toolCall, kind },
+  }, toolCall.timestamp);
+  assert.equal(started.phase, "running_tool");
+  assert.equal(started.providerLastActivityAt, undefined);
+  for (const late of [{ phase: "waiting_for_model", activity: true }, { turnSeq: 6, phase: "preparing" }]) {
+    assert.equal(applyAgentRuntimeDeltaToStreamingItem(started, late, "2026-08-14T00:02:46.000Z"), started);
+  }
+}
 const running = applyAgentRuntimeDeltaToStreamingItem(providerEvent, {
   type: "agentRuntimeDelta",
   clientTurnId: "client-live",
@@ -129,6 +139,20 @@ const completed = applyAgentRuntimeDeltaToStreamingItem(repeated, {
     payload: { actionId: "action-live", tool: "vrcforge_list_directory", status: "ok", summary: "listed" },
   },
 }, "2026-08-14T00:01:32.000Z");
+const archivedCall = { ...toolCall, payload: { ...toolCall.payload, startedAt: providerEventAt } };
+assert.equal(materializeRuntimeTimeline({ plan: {}, timeline: [archivedCall] })[0].payload.startedAt, providerEventAt);
+const newOccurrence = { ...toolCall, sequence: 6, id: "new-occurrence", timestamp: "2026-08-14T00:01:34.000Z" };
+const sameTool = applyAgentRuntimeDeltaToStreamingItem(completed, { turnSeq: 8, timelineEvent: newOccurrence });
+assert.equal(sameTool.phaseStartedAt, newOccurrence.timestamp);
+const sameOccurrence = applyAgentRuntimeDeltaToStreamingItem(sameTool, { turnSeq: 9, timelineEvent: newOccurrence });
+assert.equal(sameOccurrence.phaseStartedAt, newOccurrence.timestamp);
+const secondCall = { ...toolCall, sequence: 6, id: "different", timestamp: "2026-08-14T00:01:33.000Z",
+  payload: { tool: "other_tool", status: "prepared" } };
+const secondTool = applyAgentRuntimeDeltaToStreamingItem(completed, { timelineEvent: secondCall });
+assert.equal(secondTool.phaseStartedAt, secondCall.timestamp);
+const samePoll = applyAgentRuntimeDeltaToStreamingItem(secondTool, { phase: "running_tool", runningTool: "other_tool" });
+assert.equal(samePoll.phaseStartedAt, secondCall.timestamp);
+assert.equal(completed.runningTool, undefined);
 const livePresentation = buildTimelinePresentation(completed.timeline);
 const liveToolBatch = livePresentation.entries.find((entry) => entry.type === "batch" && entry.kind === "tool");
 assert.equal(liveToolBatch.invocations.length, 1, "live call/result pair must update one invocation row by actionId");

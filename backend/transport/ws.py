@@ -16,6 +16,8 @@ class DashboardEventBus:
         self._desktop: WebSocket | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self.write_warning = write_warning
+        self._sending = asyncio.Lock()
+        self._turn_seq = 0
 
     def event_loop(self) -> asyncio.AbstractEventLoop | None:
         return self._loop
@@ -59,15 +61,35 @@ class DashboardEventBus:
         return True
 
     async def broadcast(self, event_type: str, payload: Any) -> None:
-        if not self._clients:
-            return
-        message = build_event_message(event_type, payload)
-        for websocket in list(self._clients):
-            await self._send(websocket, message, "Dropped stale websocket client during broadcast.")
+        # Both producers enter the same loop queue before contending for the fair lock.
+        await asyncio.wrap_future(self._enqueue(asyncio.get_running_loop(), event_type, payload))
+
+    def _enqueue(self, loop, event_type, payload):
+        send = self._broadcast(event_type, payload)
+        try:
+            return asyncio.run_coroutine_threadsafe(send, loop)
+        except RuntimeError:
+            send.close()
+            raise
+
+    async def _broadcast(self, event_type: str, payload: Any) -> None:
+        async with self._sending:
+            if not self._clients:
+                return
+            if event_type == "agentRuntimeDelta":
+                self._turn_seq += 1
+                payload = {**payload, "turnSeq": self._turn_seq}
+            message = build_event_message(event_type, payload)
+            for websocket in list(self._clients):
+                await self._send(websocket, message, "Dropped stale websocket client during broadcast.")
 
     def broadcast_from_sync(self, event_type: str, payload: Any) -> None:
-        if self._loop is not None and not self._loop.is_closed():
-            asyncio.run_coroutine_threadsafe(self.broadcast(event_type, payload), self._loop)
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            try:
+                self._enqueue(loop, event_type, payload)
+            except RuntimeError:  # Loop closed during shutdown.
+                return
 
 
 def attach_ws(

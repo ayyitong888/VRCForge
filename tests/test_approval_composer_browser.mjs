@@ -404,6 +404,26 @@ try {
       assert.equal(await header.innerText(), frozen, "resuming excludes time spent waiting");
       await page.clock.fastForward(3000);
       assert.notEqual(await header.innerText(), frozen);
+
+      const receiptItem = { ...wait, response: { ...origin, plan: {
+        nextStep: "needs_user_action", completionGate: { reason: "approval_pending" },
+      } } };
+      await page.evaluate(([item, request]) => window.showDecision([item], [], [request]),
+        [receiptItem, { ...approval, taskContext: origin }]);
+      let finish;
+      const held = new Promise(resolve => { finish = resolve; });
+      await page.route("**/approve", async route => {
+        await held;
+        await route.fallback();
+      });
+      await tail.getByRole("button", { name: "Allow once", exact: true }).click();
+      const executing = round.locator('[data-vrcforge-streaming-phase="running_tool"]');
+      await executing.waitFor({ timeout: 3000 });
+      assert.equal(await round.locator("[data-chat-awaiting-user]").count(), 0);
+      await page.clock.fastForward(75000);
+      assert.match(await executing.innerText(), /1.*15/);
+      finish();
+      await executing.waitFor({ state: "detached", timeout: 3000 });
     }
     assert.deepEqual(errors, []);
     await page.close();

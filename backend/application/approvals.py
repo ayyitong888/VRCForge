@@ -213,6 +213,14 @@ class ApprovalDecisions:
                 return copy.deepcopy(approved["execution"])
             if not isinstance(approval, dict) or not approved.get("ok"):
                 return {}
+            context = ensure_dict(approval.get("taskContext"))
+            if context.get("clientTurnId"):
+                self.events.broadcast_from_sync("agentRuntimeDelta", {
+                    "sessionId": context.get("sessionId"),
+                    "turnId": context.get("usageParentTurnId") or context.get("turnId"),
+                    "clientTurnId": context["clientTurnId"],
+                    "phase": "running_tool", "runningTool": approval.get("targetTool"),
+                })
             if approval.get("targetTool") == "vrcforge_shell_execute":
                 return self.shell.execute_approved({"approval_id": approval_id})
             return self.transactions.apply_approved({"approval_id": approval_id})

@@ -106,6 +106,12 @@ class ProviderRequestScope:
     signals: RuntimeTurnSignals
     _stream_context: threading.local
 
+    def current_index(self) -> int | None:
+        identity = tuple(self.context.get(key) or "" for key in ("sessionId", "turnId", "clientTurnId"))
+        if getattr(self._stream_context, "request_identity", None) == identity:
+            return self._stream_context.request_index
+        return None
+
     def next_index(self) -> int | None:
         """Allocate each physical ordinal on the turn thread, independently of usage."""
         identity = tuple(self.context.get(key) or "" for key in ("sessionId", "turnId", "clientTurnId"))

@@ -168,6 +168,8 @@ def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_requ
             binding.bind({}),
         ):
             model.prepare().plan("summarize", _deadline=time.monotonic() + 120)
+            with patch.object(composition.PROVIDER_TEXT_PROBE, "probe", return_value="allow"):
+                model.prepare().review("review")
             for _ in range(2):
                 model.plan_native({"instructions": "continue", "messages": [], "tools": []})
         assert provider.call_count == 3

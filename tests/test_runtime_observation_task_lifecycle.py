@@ -82,7 +82,11 @@ def test_harness_reads_same_job_after_early_model_final(tmp_path, monkeypatch, e
         calls.append("start")
         return receipt(nextAction=target)
 
+    events = []
+    gateway.turns._runtime_status_changed = events.append
+
     def read(actual):
+        assert events[-1]["phase"] == "running_tool" and events[-1]["runningTool"] == poll
         calls.append("poll")
         assert all(actual.get(key) == value for key, value in arguments.items())
         if calls.count("poll") == 1 or ending == "timeout":

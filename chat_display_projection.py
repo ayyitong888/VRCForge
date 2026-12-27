@@ -180,6 +180,8 @@ def display_events(events, steps, owner, *, ledger_owner=None, explicit_event_bi
     for event in events:
         original = event.get("payload") or {}
         payload = pick(original, "label summary status tool phase messageId authorRole actionId callEventId correctionForActionId targetLabel subagentStatus dispatchBatchId subagentRole subagentProvider subagentModel subagentThinkingLevel subagentReportedModel pagination")
+        if event.get("kind") == "tool_call" and original.get("startedAt"):
+            payload["startedAt"] = original["startedAt"]
         if "pagination" in payload:
             payload["pagination"] = pick(original["pagination"], "hasMore offset returnedItems totalItems textLength totalChars remainingPages sourceKey")
         if captures := public_capture_previews(original):

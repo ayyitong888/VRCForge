@@ -75,3 +75,25 @@ def test_general_manual_approvals_offer_once_reject_and_remembered_category() ->
             handler,
             {"targetTool": target, "riskLevel": "medium"},
         ) is True
+
+
+def test_manual_approval_announces_the_tool_before_execution():
+    import asyncio
+    from dataclasses import replace
+    from unittest.mock import AsyncMock, Mock
+
+    context = {"sessionId": "s", "turnId": "t", "clientTurnId": "client"}
+    approved = {"ok": True, "approval": {"targetTool": "write", "taskContext": {**context, "usageParentTurnId": "parent", "objective": "private"}}}
+    events = []
+    decisions = replace(composition.APPROVAL_DECISIONS, owns_external=lambda _: False, desktop=Mock(),
+        goals=Mock(agent_goal_delivery_for_approval=Mock(return_value=None)),
+        transactions=Mock(approve=Mock(return_value=approved), apply_approved=lambda _: events.append("executed")),
+        continuations=Mock(resume_runtime_task_after_approval=Mock(return_value=None)),
+        events=Mock(broadcast_from_sync=lambda kind, payload: events.append((kind, payload))))
+    decisions.publish = AsyncMock()
+    asyncio.run(decisions.approve("approval"))
+    (kind, payload), execution = events
+    assert execution == "executed" and kind == "agentRuntimeDelta"
+    assert payload["phase"] == "running_tool" and payload["runningTool"] == "write"
+    assert (payload["sessionId"], payload["turnId"], payload["clientTurnId"]) == ("s", "parent", "client")
+    assert "objective" not in payload

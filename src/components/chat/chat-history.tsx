@@ -9,7 +9,7 @@ import { BackgroundGoalCatchUpCard } from "./background-goal-catch-up-card";
 import { ProviderRequestDetails } from "./provider-request-details";
 import { ChatPackageProgress } from "./chat-package-progress";
 import { groupChildContinuations } from "../../lib/subagent-ui";
-import { ConversationCard, MessageDateSeparator } from "./conversation-card";
+import { ConversationCard, MessageDateSeparator, StreamingPhaseStatus } from "./conversation-card";
 import { approvalReceiptStatus, SharedTurnProcessHeader, type SharedTurnProcess } from "./conversation-timeline";
 import { SessionHandoffCard } from "./session-handoff-card";
 import { ChatForkBoundary } from "./chat-fork-boundary";
@@ -32,6 +32,14 @@ import { ChatApproval, type ApprovalDecisions } from "./chat-approval";
 import type { HistoryView } from "./chat-presentation";
 import type { useMessageEdit } from "../../hooks/use-message-edit";
 import type { useBackgroundGoalRuns } from "../../features/attention/use-background-goal-runs";
+
+// A pending approval may already have a durable receipt. Keep its progress
+// local to the decision instead of reopening that settled stream.
+function ApprovalExecutionStatus({ approval }: { approval: AgentApproval }) {
+  const [startedAt] = useState(() => new Date().toISOString());
+  return <StreamingPhaseStatus item={{ type: "streaming", id: approval.id, clientTurnId: approval.id,
+    text: "", phase: "running_tool", runningTool: approval.targetTool, phaseStartedAt: startedAt }} />;
+}
 
 export function historyGoalRecaps(chatId: string, { state, onCatchUpRendered, onProviderWarningsRendered, dismissCatchUp }:
   ReturnType<typeof useBackgroundGoalRuns>) {
@@ -256,8 +264,10 @@ export function ChatHistory({
       const last = round.last;
       const response = last.type === "agent" ? last.response : undefined;
       const waiting = Boolean(response && automaticTurnWaitStage(response, subAgentTasks || [], runtimeRuns));
-      const waitingForApproval = round.members.some(member => approvalsByOrigin.has(member))
-        || (last.type === "streaming" && last.phase === "waiting_for_approval");
+      const approvals = round.members.flatMap(member => approvalsByOrigin.get(member) || []);
+      const executing = approvals.some(approval => approvalActions[approval.id] === "approve");
+      const waitingForApproval = !executing && (approvals.length > 0
+        || (last.type === "streaming" && last.phase === "waiting_for_approval"));
       const reason = response?.plan.completionGate?.reason;
       const ended = response && (response.plan.hardError || hasEndedTurn(response));
       const continuing = !readOnlyHistory && last === latest
@@ -410,7 +420,8 @@ export function ChatHistory({
             suppressedQuestionNoticeIds={questionOwnership.suppressedNoticeQuestionIds}
             streamingStatus={item.type === "streaming" ? {
               preparing: Boolean(questionPreparing),
-              suppressed: paused && sharedProcess?.managedByContainer,
+              suppressed: (paused || approvalsByOrigin.get(item)?.some(a => approvalActions[a.id] === "approve"))
+                && sharedProcess?.managedByContainer,
               waitingForUser: paused,
             } : undefined}
             pendingQuestions={item.forkInherited ? undefined : pendingQuestionsByOrigin.get(item)}
@@ -507,6 +518,8 @@ export function ChatHistory({
               <ChatApproval approvalBlocks={roundApprovals} approvalActions={approvalActions}
                 hasLiveApproval approvalReveal={approvalReveal} approvalDisabled={sending}
                 onApprove={onApprove} onReject={onReject} onModifyApproval={onModifyApproval} />
+              {roundApprovals.filter(a => approvalActions[a.id] === "approve").map(a =>
+                <ApprovalExecutionStatus key={a.id} approval={a} />)}
               {roundHeaderProcess.waitingForUser || roundHeaderProcess.waitingForApproval ? (
                 <div className="px-1 text-chat-detail text-muted-foreground" data-chat-awaiting-user data-chat-current-activity
                   data-vrcforge-streaming-phase={roundHeaderProcess.waitingForApproval ? "waiting_for_approval" : "waiting_for_user"} role="status">

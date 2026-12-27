@@ -107,6 +107,35 @@ async function replayReopenedCompaction(browser, url) {
   }
 }
 
+async function replayReopenedTool(browser, url) {
+  const page = await browser.newPage();
+  const start = Date.parse("2026-10-24T00:00:00Z");
+  const at = seconds => new Date(start + seconds * 1000).toISOString();
+  const call = { id: "poll", sequence: 2, timestamp: at(6), kind: "tool_call",
+    payload: { tool: "vrcforge_core_upgrade_status", status: "started", startedAt: at(5), targetLabel: "Fixture" } };
+  const delta = data => page.evaluate(data => window.delta({ type: "agentRuntimeDelta", ...window.identity, ...data }), data);
+  try {
+    await page.clock.setFixedTime(new Date(at(80)));
+    await page.goto(url + "?continuation-replay&compaction-replay");
+    await page.waitForFunction(() => window.pending.length > 0);
+    await page.evaluate(event => window.pending.shift()({
+      ok: true, run: { ...window.identity, status: "running" }, events: [event], nextSequence: 3, hasMore: false,
+    }), call);
+    const status = page.locator("[data-chat-current-activity]");
+    await status.locator("[data-chat-phase-elapsed]").waitFor({ timeout: 3000 });
+    await delta({ phase: "waiting_for_model", activity: true, providerRequestIndex: 6 });
+    assert.match(await status.innerText(), /Fixture.*1分15秒.*仍在执行/s);
+    assert.equal(await status.locator("details").count(), 0);
+    await delta({ turnSeq: 9, timelineEvent: { id: "done", sequence: 3, timestamp: at(80), kind: "tool_result",
+      payload: { callEventId: call.id, status: "ok" } } });
+    await delta({ turnSeq: 10, phase: "waiting_for_model", providerRequestIndex: 7, providerRequestStarted: true });
+    await delta({ timelineEvent: call });
+    await page.waitForFunction(() => window.stream().providerRequestIndex === 7, null, { timeout: 3000 });
+    assert.equal((await page.evaluate(() => window.stream())).phase, "waiting_for_model");
+    console.log("PASS reconnect restores the 75s tool clock and ignores a closed call");
+  } finally { await page.close(); }
+}
+
 let browser;
 try {
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -241,6 +270,7 @@ try {
  await phaseLabel("暂未收到模型的新响应");
  await page.close();
  console.log("PASS actual component and runtime ownership, virtual 113s compaction + 16s model; same-phase start resets request clock and 60s idle threshold");
+ await replayReopenedTool(browser, `http://127.0.0.1:${server.address().port}`);
  await replayReopenedCompaction(browser, `http://127.0.0.1:${server.address().port}`);
  console.log(`PASS browser actual hooks + DOM (${original.items.length} original items), long question replay: 3 → 1 live owners and 2 → 0 after completion`);
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

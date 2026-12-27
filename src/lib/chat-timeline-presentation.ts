@@ -825,7 +825,7 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
         status: lastPayload.status || firstPayload.status || last.kind,
         ...(page ? { pagination: { ...page, hasMore: page.hasMore
           && (!page.sourceKey || latestPageBySource.get(page.sourceKey) === last) } } : {}),
-        startedAt: first.timestamp,
+        startedAt: firstPayload.startedAt || first.timestamp,
         completedAt: last.timestamp,
       };
     });

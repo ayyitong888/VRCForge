@@ -57,6 +57,7 @@ def test_silent_idle_timeout_retries_only_the_model_after_a_tool(tmp_path, monke
     assert runtime.workers.active_call_count() == 0
     if outcome == "recover":
         assert waits == [0.25, 0.5] and len(model.requests[1:]) == 3
+        assert [e.get("providerRequestIndex") for e in events if "providerRetry" in e] == [1, 2]
         assert [e["providerRetry"] for e in events if "providerRetry" in e] == [
             {"attempt": attempt, "max": 5, "reason": "timeout"} for attempt in (1, 2)
         ]

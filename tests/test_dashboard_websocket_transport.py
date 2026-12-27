@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from threading import Thread
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -58,3 +59,29 @@ def test_failed_socket_writes_one_warning_without_broadcasting_a_log():
     )
     publish.assert_not_called()
     publish_async.assert_not_awaited()
+
+
+def test_worker_and_async_broadcasts_are_fifo_even_during_slow_send():
+    async def scenario():
+        bus = DashboardEventBus(Mock())
+        bus.set_loop(asyncio.get_running_loop())
+        socket = AsyncMock()
+        received = []
+
+        async def send(message):
+            if message["payload"]["phase"] == "waiting_for_model":
+                await asyncio.sleep(0.02)
+            received.append(message["payload"])
+
+        socket.send_json.side_effect = send
+        await bus.connect(socket)
+        # Keep the loop on this tick until the worker has enqueued but cannot yet send.
+        worker = Thread(target=bus.broadcast_from_sync, args=("agentRuntimeDelta", {"phase": "waiting_for_model"}))
+        worker.start()
+        worker.join(timeout=2)
+        assert not worker.is_alive()
+        await bus.broadcast("agentRuntimeDelta", {"phase": "running_tool"})
+        assert [row["phase"] for row in received] == ["waiting_for_model", "running_tool"]
+        assert 0 < received[0]["turnSeq"] < received[1]["turnSeq"]
+
+    asyncio.run(scenario())

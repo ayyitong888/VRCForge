@@ -823,6 +823,12 @@ def run_turn_body(
 
     retry_id = ""
 
+    def running_tool(tool):
+        runtime_events.emit_runtime_status(
+            self._runtime_session_state, self._runtime_status_changed, "running_tool",
+            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, running_tool=tool,
+        )
+
     def publish_retry(retry):
         nonlocal retry_id
         retry_id = retry_id or f"retry-{len(timeline)}"
@@ -1767,10 +1773,7 @@ def run_turn_body(
                     last_plan = settlement.observation_unconfirmed(plan, "tool_poll_timeout", poll_target)
                     break
                 owner = desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id)
-                runtime_events.emit_runtime_status(
-                    self._runtime_session_state, self._runtime_status_changed, "running_tool",
-                    session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-                )
+                running_tool(poll_tool)
 
                 def read_owned_poll():
                     trace = tool_call_trace(poll_tool)
@@ -2185,6 +2188,8 @@ def run_turn_body(
                     steps.append({**row, "index": len(steps)})
                     native_turn.settle(flush_steers=False)
                     continue
+                if delay:
+                    running_tool(planned_tool)
                 if delay and not wait_for_retry(delay):
                     stop.take()
                     last_plan = {**plan, "nextStep": "cancelled", "continueLoop": False}
@@ -2292,12 +2297,7 @@ def run_turn_body(
             action_arguments: Any = {}
             if continuation_shutdown_guard:
                 self._ensure_runtime_continuation_accepting()
-            runtime_events.emit_runtime_status(
-                self._runtime_session_state, self._runtime_status_changed, "running_tool",
-                session_id=session_id,
-                turn_id=turn_id,
-                client_turn_id=client_turn_id,
-            )
+            running_tool(planned_tool)
             # Stop may be accepted after planning or validation has finished.
             # This is the last common boundary before the handler starts.
             if stop.take():

@@ -671,6 +671,9 @@ try {
     "StreamingPhaseStatus must not duplicate outside the turn card",
   );
 
+  assert.equal(await page.locator("[data-chat-working-elapsed]").count(), 0,
+    "the shared process header already shows the total duration");
+
   // A blocking question replaces live activity with one untimed waiting label.
   await page.evaluate((cid) => {
     window.__bench.setQuestions([{

@@ -243,8 +243,9 @@ void initializeI18n().then(()=>setLocale('zh-CN')).then(()=>{
   createRoot(document.getElementById('card')).render(<ConversationCard item={{id:'old-failure',type:'agent',response:${JSON.stringify(polluted)}}}/>);
   createRoot(document.getElementById('partial')).render(<ConversationCard item={{id:'partial',type:'agent',response:${JSON.stringify(withoutFinal)}}}/>);
   createRoot(document.getElementById('legacy')).render(<ConversationCard item={{id:'legacy',type:'error',text:'Runtime stack trace sentinel'}}/>);
-  createRoot(document.getElementById('g-live-tool')).render(<StreamingPhaseStatus item={{type:'streaming', phase:'running_tool',
-    timeline:[{...${JSON.stringify(fixtureTool("active-control", "vrcforge_load_internal_tool_block", "started", ""))},kind:'tool_call'}]}} />);
+  createRoot(document.getElementById('g-live-tool')).render(<StreamingPhaseStatus nowMs={75000} item={{type:'streaming', phase:'waiting_for_model', providerRequestIndex:6,
+    providerLastActivityAt:new Date(-5000).toISOString(), phaseStartedAt:new Date(-5000).toISOString(),
+    timeline:[{...${JSON.stringify(fixtureTool("active-control", "vrcforge_load_internal_tool_block", "started", ""))},kind:'tool_call', timestamp:new Date(0).toISOString()}]}} />);
   for (const [id, response, developerOptionsEnabled] of [
     ['legacy-tool', ${JSON.stringify(legacyTool)}, false],
     ['invalid-action', ${JSON.stringify(invalidAction)}, false],
@@ -337,6 +338,9 @@ try{
  }
  assert.doesNotMatch(await page.locator("#observation-wait").innerText(), /vrcforge_get_runtime_observation|existing-observation-job/);
  const liveTool = page.locator("#g-live-tool [data-chat-current-activity]");
+ assert.doesNotMatch(await liveTool.innerText(), /暂未收到模型的新响应|回复还没到/);
+ assert.equal(await liveTool.locator("details").count(), 0);
+ assert.match(await liveTool.locator("[data-chat-phase-elapsed]").innerText(), /1.*15/);
  await liveTool.getByText(messages.chat.toolDirectoryActivity).waitFor();
  assert.doesNotMatch(await liveTool.innerText(), /load_internal_tool_block/);
  for (const [id, terminal] of [["g-pending-build", messages.chat.runtimeTerminal.operationAwaitingResult],

@@ -229,6 +229,13 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
                 }
             }
         }
+        if let Some(seq) = runtime_delta.get("turnSeq").and_then(|value| value.as_u64()) {
+            event["turnSeq"] = seq.into();
+        }
+        let tool = bounded_event_text(runtime_delta.get("runningTool"), 180);
+        if !tool.is_empty() {
+            event["runningTool"] = tool.into();
+        }
         if let Some(index) = runtime_delta
             .get("providerRequestIndex")
             .and_then(|value| value.as_u64())
@@ -282,7 +289,7 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
                         .get("reason")
                         .and_then(|value| value.as_str())
                         .filter(|value| {
-                            matches!(*value, "connection" | "timeout" | "rate_limit" | "capacity")
+                            matches!(*value, "connection" | "timeout" | "rate_limit" | "capacity" | "empty_response")
                         })
                     {
                         safe_retry.insert(
@@ -453,6 +460,7 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
         ("callEventId", 180usize),
         ("correctionForActionId", 96usize),
         ("targetLabel", 160usize),
+        ("startedAt", 80usize),
         ("messageId", 180usize),
     ] {
         let bounded = bounded_event_text(source.and_then(|item| item.get(key)), limit);
@@ -1085,6 +1093,11 @@ mod turn_status_tests {
                 "totalItems": 25, "nextRequest": {"private": true}
             }}
         });
+        let call = json!({
+            "id": "call", "kind": "tool_call", "sequence": 1, "timestamp": "2026-11-29T15:52:59Z",
+            "payload": {"startedAt": "2026-11-29T15:52:58Z"}
+        });
+        assert_eq!(sanitize_runtime_timeline_event(&call).unwrap()["payload"]["startedAt"], call["payload"]["startedAt"]);
         let page = json!({
             "hasMore": true, "sourceKey": "page:page-one", "offset": 0, "returnedItems": 15, "totalItems": 25
         });
@@ -2018,11 +2031,15 @@ mod tests {
                 "turnId": "turn-live",
                 "clientTurnId": "client-live",
                 "phase": "waiting_for_model",
+                "turnSeq": 17,
+                "providerRetry": {"attempt": 1, "max": 3, "reason": "empty_response"},
                 "providerRequestIndex": 2,
                 "providerRequestStarted": true
             }
         }))
         .expect("ordinary request start should be forwarded");
+        assert_eq!(ordinary["turnSeq"], 17);
+        assert_eq!(ordinary["providerRetry"]["reason"], "empty_response");
         assert_eq!(ordinary["phase"], "waiting_for_model");
         assert_eq!(ordinary["providerRequestIndex"], 2);
         assert_eq!(ordinary["providerRequestStarted"], true);

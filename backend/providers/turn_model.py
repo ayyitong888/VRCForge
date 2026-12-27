@@ -351,7 +351,6 @@ class ProviderWorkers:
                 if _review:
                     review_config = self._review_config(config) if self._review_config is not None else config
                     with ledger_scope(request_ledger, {**request_context, "model": review_config.model}, request_index):
-                        publish_request_progress()
                         owner.response = PlannerModelResult(
                             text=self.probe.probe(
                                 review_config, prompt, structured=True, cancel_event=owner.cancellation,
@@ -586,7 +585,8 @@ class PreparedModel:
             raise RuntimePlannerProviderCancelledError("Provider planning was cancelled before admission.")
         return self.workers.request(
             prompt, config=config, context=self.scope.context, signals=self.scope.signals,
-            request_index=self.scope.next_index(), request_ledger=self.request_ledger, events=self.events,
+            request_index=None if _review else self.scope.next_index(),
+            request_ledger=self.request_ledger, events=self.events,
             append_metrics=self.append_metrics, native_request=native_request,
             _review=_review, _deadline=_deadline, _usage_callback=_usage_callback,
         )

@@ -39,6 +39,7 @@ def emit_runtime_status(
     provider_retry: dict[str, Any] | None = None,
     context_usage: dict[str, Any] | None = None,
     started_at: str = "",
+    running_tool: str = "",
 ) -> None:
     allowed_phases = {
         "preparing",
@@ -62,11 +63,15 @@ def emit_runtime_status(
     }
     if phase in allowed_phases:
         payload["phase"] = phase
+    if running_tool:
+        payload["runningTool"] = running_tool
     if context_usage is not None:
         payload["contextUsage"] = context_usage
     if started_at:
         payload["startedAt"] = started_at
     if isinstance(provider_retry, dict):
+        if index := sessions.capture_provider_scope().current_index():
+            payload["providerRequestIndex"] = index
         payload["providerRetry"] = {
             key: provider_retry[key]
             for key in ("attempt", "max", "reason", "statusCode", "terminal")

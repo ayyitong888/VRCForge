@@ -813,6 +813,7 @@ function ConversationCardView({
           {isStreaming && streamingStatus && sourceItem.type === "streaming" ? (
             <StreamingPhaseStatus
               item={sourceItem}
+              hasProcessHeader={Boolean(sharedProcess)}
               preparing={streamingStatus.preparing}
               nowMs={streamingStatus.nowMs}
               runtimeActive={runtimeActive}
@@ -985,13 +986,17 @@ function LiveReply({ item, lastAssistantText }: { item: Extract<ConversationItem
     ? <div className="text-chat-body" data-chat-live-reply data-chat-quote-content><ChatMarkdown text={text} /></div> : null;
 }
 
-export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing, suppressed, waitingForUser }: { item: Extract<ConversationItem, { type: "streaming" }>; nowMs?: number; runtimeActive?: boolean; preparing?: boolean; suppressed?: boolean; waitingForUser?: boolean }) {
+export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, preparing, suppressed, waitingForUser, hasProcessHeader }: { hasProcessHeader?: boolean; item: Extract<ConversationItem, { type: "streaming" }>; nowMs?: number; runtimeActive?: boolean; preparing?: boolean; suppressed?: boolean; waitingForUser?: boolean }) {
   const stream = useRuntimeTurnValue(source, current => current);
   const item = preparing && !stream.phase ? { ...stream, phase: "preparing" as const } : stream;
-  const modelWaiting = item.phase === "waiting_for_model";
+  const activeOperation = useMemo(() => (item.phase === "running_tool" || item.phase === "waiting_for_model")
+    ? currentStreamingOperation(item.timeline || [], item.activeCallId) : undefined,
+    [item.timeline, item.phase, item.activeCallId]);
+  const running = item.phase === "running_tool" || Boolean(activeOperation);
+  const modelWaiting = !running && item.phase === "waiting_for_model";
   const awaitingUser = waitingForUser || item.phase === "waiting_for_approval";
-  const timedPhase = !awaitingUser && (modelWaiting || item.phase === "compacting_context");
-  const workingActive = !awaitingUser && !timedPhase && !item.stopRequested;
+  const timedPhase = !awaitingUser && (running || modelWaiting || item.phase === "compacting_context");
+  const workingActive = !hasProcessHeader && !awaitingUser && !timedPhase && !item.stopRequested;
   const [activityNow, setActivityNow] = useState(() => Date.now());
   useEffect(() => {
     if (nowMs !== undefined || runtimeActive === false || suppressed || (!timedPhase && !workingActive) || item.stopRequested) return;
@@ -1017,7 +1022,9 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
     ? providerWaitingWindow(item.providerLastActivityAt, nowMs ?? activityNow)
     : undefined;
   const effectiveNow = nowMs ?? activityNow;
-  const phaseElapsed = timedPhase ? elapsedSecondsSince(item.phaseStartedAt, effectiveNow) : undefined;
+  const phaseStart = activeOperation && item.phase !== "running_tool"
+    ? activeOperation.startedAt : item.phaseStartedAt || activeOperation?.startedAt;
+  const phaseElapsed = timedPhase ? elapsedSecondsSince(phaseStart, effectiveNow) : undefined;
   const workingElapsed = workingActive
     ? elapsedSecondsSince(item.createdAt || item.timeline?.[0]?.timestamp, effectiveNow) : undefined;
   const displayedElapsed = phaseElapsed ?? workingElapsed;
@@ -1041,12 +1048,12 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
         : item.phase === "waiting_for_model" && item.providerResponding
           ? t("chat.runtimePhase.thinking")
           : streamingPhaseLabel(item.phase, t);
-  const activeOperation = item.phase === "running_tool" ? currentStreamingOperation(item.timeline || []) : undefined;
   const activeIcon = activeOperation && activityIcon(activeOperation);
   const ActiveIcon = activeIcon && activityIcons[activeIcon];
-  const operationNameKey = activeOperation && toolOperationDisplayKey(activeOperation.label, activeOperation.kind);
+  const tool = item.runningTool || activeOperation?.label;
+  const operationNameKey = tool && toolOperationDisplayKey(tool);
   const operation = operationNameKey ? t(operationNameKey)
-    : activeOperation ? t("chat.runtimePhase.callingTool", { tool: activeOperation.label }) : phaseLabel;
+    : tool ? t("chat.runtimePhase.callingTool", { tool }) : phaseLabel;
   const label = [operation, activeOperation?.targetLabel].filter(Boolean).join(" · ");
   const waiting = waitingWindow !== undefined;
   const reconnectDetail = item.providerRetry?.terminal === "NO_MORE_RETRY"
@@ -1059,7 +1066,7 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
   const active = !waiting && reconnectAttempt === undefined && item.phase !== "waiting_for_approval";
   const content = <span className="chat-current-activity__label" data-active={active || undefined} role="status">{label}</span>;
   return (
-    <div className="chat-current-activity mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase={item.phase || "unknown"}>
+    <div className="chat-current-activity mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase={running ? "running_tool" : item.phase || "unknown"}>
       {reconnecting || waiting ? (
         <details className="group">
           <summary className="group flex cursor-pointer list-none items-center gap-2 text-left [&::-webkit-details-marker]:hidden">
@@ -1073,19 +1080,23 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
         <div className="flex items-center gap-2">
           {ActiveIcon ? <ActiveIcon data-activity-icon={activeIcon} className="size-3.5 shrink-0" aria-hidden="true" /> : null}
           {content}{elapsedLabel}
+          {running && (phaseElapsed ?? 0) > 30 ? <span className="shrink-0">{t("chat.runtimePhase.toolStillRunning")}</span> : null}
         </div>
       )}
     </div>
   );
 }
 
-function currentStreamingOperation(timeline: NonNullable<Extract<ConversationItem, { type: "streaming" }>['timeline']>) {
+function currentStreamingOperation(timeline: NonNullable<Extract<ConversationItem, { type: "streaming" }>['timeline']>, callId?: string) {
   const entries = buildTimelinePresentation(timeline).entries;
   for (const entry of entries.reverse()) {
     if (entry.type !== "batch") continue;
-    const active = [...entry.invocations].reverse().find(call =>
-      ["prepared", "started", "dispatched", "running", "pending"].includes(call.status));
-    if (active) return active;
+    const active = [...entry.invocations].reverse().find(call => !callId || call.id === callId);
+    if (!active) continue;
+    if (!["prepared", "started", "dispatched", "running", "pending"].includes(active.status)) return undefined;
+    if (!callId && timeline.some(event => event.kind === "phase" && event.payload.phase === "waiting_for_model"
+      && Date.parse(event.timestamp) > Date.parse(active.startedAt))) return undefined;
+    return active;
   }
   return undefined;
 }

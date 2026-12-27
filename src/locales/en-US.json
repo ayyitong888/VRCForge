@@ -993,6 +993,7 @@
       "retryEmptyResponse": "The model returned an empty response. Retrying once.",
       "reconnectingDetail": "Still waiting for a reply.",
       "reconnectingRetry": "The connection didn’t recover. Check your internet connection before sending another message.",
+      "toolStillRunning": "Still running",
       "waitingForModelProgress": "Still waiting for a model response",
       "waitingForModelDetail": "The reply hasn’t arrived yet. You can wait or click Stop.",
       "waitingForModelTimeout": "The reply is taking longer than usual. You can still click Stop.",
