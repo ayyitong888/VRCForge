@@ -473,6 +473,6 @@ def prepare_stage1_atomic_request(
 
 def unity_mcp_manual_approval_reason(arguments: dict[str, Any], _preview: Any) -> str:
     nested_tool = str(arguments.get("toolName") or arguments.get("tool_name") or "").strip()
-    if nested_tool in {PARAMETER_BIT_PACKING_TOOL, ATOMIC_REFERENCE_RENAME_TOOL}:
+    if nested_tool in {PARAMETER_BIT_PACKING_TOOL, "vrc_apply_parameter_optimization", ATOMIC_REFERENCE_RENAME_TOOL}:
         return "This operation requires explicit user approval in every permission mode."
     return ""

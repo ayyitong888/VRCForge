@@ -226,9 +226,11 @@ def register_tuning_writes(register_write_handler, apply_clothing_fx, preview_cl
     register_write_handler(
         "vrcforge_apply_parameter_optimization",
         "When to use: preview selected parameter optimizations, or request an approved write with dry_run=false. "
-        "When NOT to use: do not apply suggestions to an unverified avatar.",
+        "Show the affected switches and get user confirmation before changing their types. "
+        "When NOT to use: never compress automatically to fit the budget or apply to an unverified avatar.",
         "high",
         lambda params: unity_parameters.apply_parameter_optimization_sync(ParameterApplyOptimizationRequest(**params)),
+        manual_approval_resolver=lambda _args, _preview: "Changing parameter types requires explicit user approval.",
         request_preparer=partial(supervised_writes.prepare_avatar_scoped_tuning_write_request,
                                  request_type=ParameterApplyOptimizationRequest,
                                  preview_callback=unity_parameters.preview_parameter_optimization),

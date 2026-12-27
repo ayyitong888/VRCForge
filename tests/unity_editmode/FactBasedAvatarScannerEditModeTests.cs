@@ -169,6 +169,9 @@ namespace VRCForge.Tests.EditMode
                     new JObject { ["avatarPath"] = root.name });
                 Assert.IsTrue(parameterResult.IsSuccessful, parameterResult.Message);
                 var parameterData = JObject.FromObject(parameterResult.Payload);
+                Assert.AreEqual(parameters.CalcTotalCost(), (int)parameterData["sourceDescriptorUsage"]["totalBitUsage"]);
+                Assert.AreEqual(VRCExpressionParameters.MAX_PARAMETER_COST - parameters.CalcTotalCost(),
+                    (int)parameterData["sourceDescriptorUsage"]["remainingBits"]);
                 var parameterFacts = parameterData?["referenceValueDomains"]?
                     .Children<JObject>()
                     .Single(fact => fact["name"]?.ToString() == parameterName);

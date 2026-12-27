@@ -40,8 +40,8 @@ namespace VRCForge.Editor
                 var boolCount = parameters.Count(item => string.Equals(item.valueType, "Bool", StringComparison.OrdinalIgnoreCase));
                 var intCount = parameters.Count(item => string.Equals(item.valueType, "Int", StringComparison.OrdinalIgnoreCase));
                 var floatCount = parameters.Count(item => string.Equals(item.valueType, "Float", StringComparison.OrdinalIgnoreCase));
-                var totalCost = parameters.Where(item => item.networkSynced).Sum(item =>
-                    string.Equals(item.valueType, "Bool", StringComparison.OrdinalIgnoreCase) ? 1 : 8);
+                var asset = descriptor.expressionParameters;
+                int? totalCost = asset != null && asset.parameters != null ? asset.CalcTotalCost() : (int?)null;
                 var mergedParameterUsage = NdmfParameterUsageBridge.Inspect(descriptor.gameObject);
                 var outputPath = (@params?["outputPath"]?.ToString() ?? string.Empty).Trim();
                 var payload = new
@@ -56,6 +56,7 @@ namespace VRCForge.Editor
                         floatCount,
                         totalParameters = parameters.Count,
                         totalBitUsage = totalCost,
+                        remainingBits = VRCExpressionParameters.MAX_PARAMETER_COST - totalCost,
                         parameterNames = parameters
                     },
                     referenceValueDomains = referenceFacts,
