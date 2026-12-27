@@ -72,9 +72,32 @@ namespace VRCForge.Editor
                     looseControls
                 });
 
+                // Keep observations separate from the existing native wardrobe fingerprint.
+                var activationAudit = fxLayers.SelectMany(layer => layer.states
+                    .Where(state => state.activationCurves.Count > 0 && layer.anyStateEquals.Concat(layer.stateEquals)
+                        .Any(transition => transition.destinationStatePath == state.statePath))
+                    .Select(state => new
+                    {
+                        fxLayerName = layer.name, fxStatePath = state.statePath, state.clipPath,
+                        state.stopTime, state.activationCurves
+                    })).ToList();
+                var modularMenuItemCount = descriptor.GetComponentsInChildren<Component>(true)
+                    .Count(component => component != null &&
+                        component.GetType().FullName == "nadena.dev.modular_avatar.core.ModularAvatarMenuItem");
+                var scanScope = new
+                {
+                    activationSummaryBasis = "onObjects and offObjects reflect the last key only. See activationAudit for changes.",
+                    modularMenuItemCount,
+                    nativeScanProvesAbsence = false,
+                    menuEvidence = modularMenuItemCount > 0
+                        ? "Modular Avatar Menu Items found. Confirm the merged menu and switching in Gesture Manager before deciding whether a wardrobe exists."
+                        : "Unmerged modular menus can be absent from native parameters, menus and FX. An empty scan does not rule out a wardrobe."
+                };
                 var payload = new
                 {
                     ok = true,
+                    scanScope,
+                    activationAudit,
                     avatarPath = avatarRootPath,
                     avatarName = descriptor.name,
                     fxControllerPath,
@@ -98,6 +121,8 @@ namespace VRCForge.Editor
                     {
                         ok = true,
                         jsonPath,
+                        scanScope,
+                        activationAudit,
                         avatarPath = avatarRootPath,
                         avatarName = descriptor.name,
                         fxControllerPath,
@@ -358,20 +383,18 @@ namespace VRCForge.Editor
 
                 var clip = state.motion as AnimationClip;
                 var clipPath = clip != null ? AssetDatabase.GetAssetPath(clip) : "";
-                var on = new List<string>();
-                var off = new List<string>();
-                ReadClipToggles(clip, on, off);
-
-                sink.Add(new FxState
+                var info = new FxState
                 {
                     name = state.name ?? "",
                     statePath = BuildStatePath(machinePath, index, state.name),
                     motionName = state.motion != null ? state.motion.name : "",
                     clipPath = clipPath,
                     writeDefaults = state.writeDefaultValues,
-                    onObjects = on,
-                    offObjects = off
-                });
+                    onObjects = new List<string>(),
+                    offObjects = new List<string>()
+                };
+                ReadClipToggles(clip, info);
+                sink.Add(info);
             }
 
             var subMachines = machine.stateMachines ?? Array.Empty<ChildAnimatorStateMachine>();
@@ -489,13 +512,14 @@ namespace VRCForge.Editor
             }
         }
 
-        private static void ReadClipToggles(AnimationClip clip, List<string> onObjects, List<string> offObjects)
+        private static void ReadClipToggles(AnimationClip clip, FxState state)
         {
             if (clip == null)
             {
                 return;
             }
 
+            state.stopTime = AnimationUtility.GetAnimationClipSettings(clip).stopTime;
             foreach (var binding in AnimationUtility.GetCurveBindings(clip))
             {
                 if (binding.type != typeof(GameObject) || binding.propertyName != "m_IsActive")
@@ -509,15 +533,14 @@ namespace VRCForge.Editor
                     continue;
                 }
 
-                var lastValue = curve.keys[curve.length - 1].value;
-                if (lastValue >= 0.5f)
+                var keys = curve.keys;
+                state.activationCurves.Add(new
                 {
-                    onObjects.Add(binding.path);
-                }
-                else
-                {
-                    offObjects.Add(binding.path);
-                }
+                    binding.path,
+                    pattern = AnimationBindingReadSelection.ActivationPattern(keys, state.stopTime),
+                    keys = keys.Select(key => new { key.time, key.value }).ToArray()
+                });
+                (keys[keys.Length - 1].value >= 0.5f ? state.onObjects : state.offObjects).Add(binding.path);
             }
         }
 
@@ -978,6 +1001,8 @@ namespace VRCForge.Editor
             public bool writeDefaults;
             public List<string> onObjects;
             public List<string> offObjects;
+            public float stopTime;
+            public List<object> activationCurves = new List<object>();
         }
 
         private class AnyStateEquals

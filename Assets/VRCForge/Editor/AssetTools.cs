@@ -300,31 +300,33 @@ namespace VRCForge.Editor
         {
             var bindings = new List<BindingItem>();
             var warnings = new List<BindingWarningItem>();
+            var settings = AnimationUtility.GetAnimationClipSettings(clip);
             foreach (var binding in AnimationUtility.GetCurveBindings(clip))
             {
                 targets.Observe(binding);
-                AddBinding(bindings, warnings, clip, binding, "float_curve", maxKeysPerBinding, includeBindingDetails);
+                AddBinding(bindings, warnings, clip, binding, "float_curve", maxKeysPerBinding, includeBindingDetails, settings.stopTime);
             }
 
             foreach (var binding in AnimationUtility.GetObjectReferenceCurveBindings(clip))
             {
                 targets.Observe(binding);
-                AddBinding(bindings, warnings, clip, binding, "object_reference_curve", maxKeysPerBinding, includeBindingDetails);
+                AddBinding(bindings, warnings, clip, binding, "object_reference_curve", maxKeysPerBinding, includeBindingDetails, settings.stopTime);
             }
-
-            var settings = AnimationUtility.GetAnimationClipSettings(clip);
 
             return new ClipBindingItem
             {
                 name = clip.name,
                 asset_path = AssetDatabase.GetAssetPath(clip),
                 length = clip.length,
+                stop_time = settings.stopTime,
                 frame_rate = clip.frameRate,
                 loop_time = settings.loopTime,
                 loop_blend = settings.loopBlend,
                 binding_count = bindings.Count,
                 material_binding_count = bindings.Count(binding => binding.binding_category == "material_property" || binding.binding_category == "material_reference"),
                 object_toggle_binding_count = bindings.Count(binding => binding.binding_category == "object_active_toggle"),
+                activation_flip_count = bindings.Count(binding => binding.activation_pattern == "multi_key_flip"),
+                single_frame_toggle_count = bindings.Count(binding => binding.activation_pattern == "single_frame"),
                 blendshape_binding_count = bindings.Count(binding => binding.binding_category == "blendshape"),
                 bindings = includeBindingDetails ? bindings
                     .OrderBy(binding => binding.path, StringComparer.OrdinalIgnoreCase)
@@ -342,7 +344,8 @@ namespace VRCForge.Editor
             EditorCurveBinding binding,
             string bindingKind,
             int maxKeysPerBinding,
-            bool includeBindingDetails)
+            bool includeBindingDetails,
+            float stopTime)
         {
             var category = ClassifyBinding(binding, bindingKind);
             var item = new BindingItem
@@ -354,7 +357,7 @@ namespace VRCForge.Editor
                 binding_category = category,
                 safe_for_phase2_authoring = IsSafeForPhase2Authoring(category)
             };
-            PopulateCurveData(item, clip, binding, bindingKind, maxKeysPerBinding, includeBindingDetails);
+            PopulateCurveData(item, clip, binding, bindingKind, maxKeysPerBinding, includeBindingDetails, stopTime);
             bindings.Add(item);
 
             var warning = BuildWarning(item);
@@ -370,13 +373,16 @@ namespace VRCForge.Editor
             EditorCurveBinding binding,
             string bindingKind,
             int maxKeysPerBinding,
-            bool includeBindingDetails)
+            bool includeBindingDetails,
+            float stopTime)
         {
             if (bindingKind == "float_curve")
             {
                 var curve = AnimationUtility.GetEditorCurve(clip, binding);
                 var keys = curve != null ? curve.keys : Array.Empty<Keyframe>();
                 item.keyframe_count = keys.Length;
+                if (item.binding_category == "object_active_toggle")
+                    item.activation_pattern = AnimationBindingReadSelection.ActivationPattern(keys, stopTime);
                 item.keys_truncated = keys.Length > maxKeysPerBinding;
                 if (!includeBindingDetails)
                 {
@@ -750,12 +756,15 @@ namespace VRCForge.Editor
             public string name;
             public string asset_path;
             public float length;
+            public float stop_time;
             public float frame_rate;
             public bool loop_time;
             public bool loop_blend;
             public int binding_count;
             public int material_binding_count;
             public int object_toggle_binding_count;
+            public int activation_flip_count;
+            public int single_frame_toggle_count;
             public int blendshape_binding_count;
             public int warning_count;
             public List<BindingItem> bindings;
@@ -772,6 +781,7 @@ namespace VRCForge.Editor
             public string binding_category;
             public bool safe_for_phase2_authoring;
             public int keyframe_count;
+            public string activation_pattern;
             public bool keys_truncated;
             public string curve_pre_wrap_mode;
             public string curve_post_wrap_mode;

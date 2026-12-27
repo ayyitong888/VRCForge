@@ -24,7 +24,8 @@ def _method(source: str, signature: str) -> str:
 
 
 STUBS = r'''using System; using System.Linq; using System.Collections.Generic; using UnityEngine; using UnityEditor;
-namespace UnityEngine { public class Object { public string name; } public class GameObject:Object {} public class AnimationClip:Object {}
+namespace UnityEngine { public class Object { public string name; } public class GameObject:Object {}
+public class AnimationClip:Object { public float stopTime; public Dictionary<string,Keyframe[]> toggles=new Dictionary<string,Keyframe[]>(); }
 public class AnimatorState:Object { public Object motion; public AnimatorStateTransition[] transitions=new AnimatorStateTransition[0]; public bool writeDefaultValues; }
 public class AnimatorStateTransition:Object { public AnimatorState destinationState; public AnimatorCondition[] conditions; }
 public struct AnimatorCondition { public AnimatorConditionMode mode; public string parameter; public float threshold; }
@@ -32,21 +33,41 @@ public enum AnimatorConditionMode { If,Equals,NotEqual,Greater,Less }
 public struct ChildAnimatorState { public AnimatorState state; } public struct ChildAnimatorStateMachine { public AnimatorStateMachine stateMachine; }
 public class AnimatorStateMachine:Object { public ChildAnimatorState[] states=new ChildAnimatorState[0]; public ChildAnimatorStateMachine[] stateMachines=new ChildAnimatorStateMachine[0]; public AnimatorStateTransition[] anyStateTransitions=new AnimatorStateTransition[0]; }
 public static class Mathf { public static int RoundToInt(float value)=>(int)Math.Round(value); public static float Clamp01(float value)=>value<0?0:value>1?1:value; } }
-namespace UnityEditor { using UnityEngine; public static class AssetDatabase { public static string GetAssetPath(Object value)=>value==null?"":"clip"; }
-public struct EditorCurveBinding { public Type type; public string propertyName,path; } public struct Keyframe { public float value; }
+namespace UnityEditor { using UnityEngine; public static class AssetDatabase {
+ public static Dictionary<string,AnimationClip> clips=new Dictionary<string,AnimationClip>();
+ public static string GetAssetPath(Object value)=>value?.name??"";
+ public static T LoadAssetAtPath<T>(string path) where T:class=>clips[path] as T;
+}
+public struct EditorCurveBinding { public Type type; public string propertyName,path; } public struct Keyframe { public float time,value; public Keyframe(float t,float v){time=t;value=v;} }
 public class AnimationCurve { public Keyframe[] keys=new Keyframe[0]; public int length=>keys.Length; }
-public static class AnimationUtility { public static EditorCurveBinding[] GetCurveBindings(AnimationClip clip)=>new EditorCurveBinding[0]; public static AnimationCurve GetEditorCurve(AnimationClip clip,EditorCurveBinding binding)=>null; } }
+public static class AnimationUtility {
+ public static AnimationClip GetAnimationClipSettings(AnimationClip clip)=>clip;
+ public static EditorCurveBinding[] GetCurveBindings(AnimationClip clip)=>clip.toggles.Keys.Select(p=>new EditorCurveBinding{type=typeof(GameObject),propertyName="m_IsActive",path=p}).ToArray();
+ public static AnimationCurve GetEditorCurve(AnimationClip clip,EditorCurveBinding binding)=>new AnimationCurve{keys=clip.toggles[binding.path]};
+} }
 '''
 
 
 RUNNER = r'''
 class Probe { class ParamInfo { public string name; public int defaultValue; public bool saved,networkSynced; } class MenuToggle { public string menuName,menuPath,parameterName,controlType="Toggle"; public int value; }
 class FxLayerInfo { public string name,defaultStateName; public List<FxState> states; public List<AnyStateEquals> anyStateEquals,stateEquals; }
-class FxState { public string name,statePath,motionName,clipPath; public bool writeDefaults; public List<string> onObjects,offObjects; }
 class AnyStateEquals { public string stateName,destinationStatePath,parameter,sourceStateName,sourceStatePath,transitionType; public int value,conditionCount; public List<string> conditionParameters; }
 static int failures; static void Check(bool ok,string label){Console.WriteLine((ok?"PASS ":"FAIL ")+label);if(!ok)failures++;}
 static AnimatorCondition Eq(string p,int v){return new AnimatorCondition{mode=AnimatorConditionMode.Equals,parameter=p,threshold=v};}
 public static int Main(){
+ var changing=new AnimationClip{stopTime=.3f};
+ changing.toggles["Shirt1"]=new[]{new Keyframe(0,1),new Keyframe(.3f,0)};
+ changing.toggles["Shirt2"]=new[]{new Keyframe(0,0),new Keyframe(.3f,1)};
+ changing.toggles["Pulse"]=new[]{new Keyframe(0,1),new Keyframe(.1f,0),new Keyframe(.3f,1)};
+ changing.toggles["Held"]=new[]{new Keyframe(0,0),new Keyframe(.3f,0)};
+ var steady=new AnimationClip(); steady.toggles["Dress"]=new[]{new Keyframe(0,1)};
+ var samples=new List<FxState>();
+ CollectStates(new AnimatorStateMachine{states=new[]{new ChildAnimatorState{state=new AnimatorState{motion=changing}},new ChildAnimatorState{state=new AnimatorState{motion=steady}}}},samples,"root");
+ Check(samples[0].stopTime==.3f && samples[0].activationCurves.Count==4 && samples[1].activationCurves.Count==1,"preserve every toggle and clip stop time");
+ if(failures!=0)return failures;
+ var toggles=samples[0].activationCurves.Cast<dynamic>().ToDictionary(x=>(string)x.path);
+ Check(toggles["Shirt1"].pattern=="multi_key_flip" && toggles["Shirt1"].keys[0].value==1f && toggles["Shirt1"].keys[1].time==.3f && toggles["Shirt1"].keys[1].value==0f && toggles["Shirt2"].pattern=="multi_key_flip","opposite activation keys survive");
+ Check(toggles["Pulse"].pattern=="multi_key_flip" && toggles["Pulse"].keys.Length==3 && toggles["Held"].pattern=="same_state_keys" && ((dynamic)samples[1].activationCurves[0]).pattern=="single_frame","middle flip, repeated hold and zero-length single frame remain distinct");
  var a=new AnimatorState{name="Dup"}; var b=new AnimatorState{name="Dup"}; var d1=new AnimatorState{name="Out1"}; var d2=new AnimatorState{name="Out2"}; var d3=new AnimatorState{name="Out3"};
  var m1=new AnimatorStateMachine{name="A",states=new[]{new ChildAnimatorState{state=a},new ChildAnimatorState{state=d1}}}; var m2=new AnimatorStateMachine{name="B",states=new[]{new ChildAnimatorState{state=b},new ChildAnimatorState{state=d2}}};
  var root=new AnimatorStateMachine{name="Root",stateMachines=new[]{new ChildAnimatorStateMachine{stateMachine=m1},new ChildAnimatorStateMachine{stateMachine=m2}}};
@@ -84,20 +105,27 @@ public static int Main(){
 
 
 def test_production_wardrobe_collectors_runtime(tmp_path: Path) -> None:
+    source = (ROOT / "Assets/VRCForge/Editor/Avatar/WardrobeScanner.cs").read_text(encoding="utf-8-sig")
+    selected = "\n".join(_method(source, signature) for signature in (
+        "private class FxState",
+        "private static string BuildStatePath", "private static string BuildMachinePath",
+        "private static string FindStatePath", "private static void CollectStates",
+        "private static List<string> ConditionParameters", "private static void CollectAnyStateEquals",
+        "private static void CollectStateEquals", "private static void ReadClipToggles", "private static List<object> BuildWardrobes",
+    ))
+    selection = (ROOT / "Assets/VRCForge/Editor/AnimationBindingReadSelection.cs").read_text(encoding="utf-8-sig")
+    pattern = _method(selection, "internal static string ActivationPattern")
+    program = STUBS + "static class AnimationBindingReadSelection {" + pattern + "} class Probe {" + selected + RUNNER.split("class Probe {", 1)[1]
+    assert _run_probe(tmp_path, program).count("PASS ") == 20
+
+
+def _run_probe(tmp_path: Path, program: str) -> str:
     base = Path(os.environ.get("DOTNET_ROOT") or (Path.home() / "AppData/Local/Programs/dotnet8"))
     dotnet = base / "dotnet.exe"
     compilers = sorted((base / "sdk").glob("8.*/Roslyn/bincore/csc.dll"))
     refs = sorted((base / "packs/Microsoft.NETCore.App.Ref").glob("8.*/ref/net8.0"))
     if not dotnet.exists() or not compilers or not refs:
         pytest.skip(".NET 8 SDK/reference pack required")
-    source = (ROOT / "Assets/VRCForge/Editor/Avatar/WardrobeScanner.cs").read_text(encoding="utf-8-sig")
-    selected = "\n".join(_method(source, signature) for signature in (
-        "private static string BuildStatePath", "private static string BuildMachinePath",
-        "private static string FindStatePath", "private static void CollectStates",
-        "private static List<string> ConditionParameters", "private static void CollectAnyStateEquals",
-        "private static void CollectStateEquals", "private static void ReadClipToggles", "private static List<object> BuildWardrobes",
-    ))
-    program = STUBS + "class Probe {" + selected + RUNNER.split("class Probe {", 1)[1]
     cs = tmp_path / "Probe.cs"; cs.write_text(program, encoding="utf-8")
     dll = tmp_path / "Probe.dll"
     command = [str(dotnet), str(compilers[-1]), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}"]
@@ -107,4 +135,4 @@ def test_production_wardrobe_collectors_runtime(tmp_path: Path) -> None:
     (tmp_path / "Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}), encoding="utf-8")
     result = subprocess.run([str(dotnet), str(dll)], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS ") == 17
+    return result.stdout

@@ -17,13 +17,14 @@ namespace UnityEngine {
  public class Renderer:Object {}
  public struct Hash128 {public override string ToString()=>"unchanged";}
  public struct Keyframe {public float time,value,inTangent,outTangent,inWeight,outWeight;public int weightedMode;}
- public class AnimationCurve {public int length=>7;public int preWrapMode=>0;public int postWrapMode=>1;public Keyframe this[int i]=>new Keyframe{time=i*.1f,value=i,inTangent=2,outTangent=3,inWeight=.1f,outWeight=.2f,weightedMode=1};}
+ public class AnimationCurve {public int length=>7;public int preWrapMode=>0;public int postWrapMode=>1;public Keyframe[] keys=>Enumerable.Range(0,length).Select(i=>this[i]).ToArray();public Keyframe this[int i]=>new Keyframe{time=i*.1f,value=i,inTangent=2,outTangent=3,inWeight=.1f,outWeight=.2f,weightedMode=1};}
 }
 namespace UnityEditor {
  public struct EditorCurveBinding {public string path,propertyName;public Type type;}
  public struct ObjectReferenceKeyframe {public float time;public UnityEngine.Object value;}
  public static class AssetDatabase {public static bool TryGetGUIDAndLocalFileIdentifier(UnityEngine.Object o,out string guid,out long id){guid="guid";id=long.Parse(o.name.Replace("pair",""));return true;}public static string GetAssetPath(UnityEngine.Object o)=>o.assetPath;public static UnityEngine.Hash128 GetAssetDependencyHash(string p)=>new UnityEngine.Hash128();}
  public static class AnimationUtility {
+ public static (float startTime,float stopTime) GetAnimationClipSettings(UnityEngine.AnimationClip c)=>(0f,.6f);
  public static int CurveReads,ReferenceReads;
  public static EditorCurveBinding[] GetCurveBindings(UnityEngine.AnimationClip c)=>Enumerable.Range(0,160).Select(i=>new EditorCurveBinding{path=i==0?"bra":i==1?"panty":i==2?"":"cloth/"+i,propertyName=i<3?"m_IsActive":"material._Value",type=typeof(UnityEngine.GameObject)}).ToArray();
  public static EditorCurveBinding[] GetObjectReferenceCurveBindings(UnityEngine.AnimationClip c)=>new[]{new EditorCurveBinding{path="bra",propertyName="m_Materials.Array.data[0]",type=typeof(UnityEngine.Renderer)}};
@@ -106,6 +107,8 @@ def test_total_budget_and_key_continuation_are_complete(compiled_selection):
  from agent_task_loop import _bounded_outcome
  args={'bindingView':'details','bindingSelectors':[{'path':'bra','propertyName':'m_IsActive'}],'maxTotalKeys':3}
  first=run(compiled_selection,args)['result'];row=first['bindings'][0]
+ assert first['clips'][0]['stop_time']==pytest.approx(.6)
+ assert row['activation_pattern']=='multi_key_flip'
  assert first['summary']['returnedKeyCount']==3 and row['omittedKeyCount']==4 and not first['paging']['allSelectedDetailsReturned']
  values=[k['value'] for k in row['keys']]
  request=args

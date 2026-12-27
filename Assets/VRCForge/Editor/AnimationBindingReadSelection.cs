@@ -16,6 +16,16 @@ namespace VRCForge.Editor
     {
         internal static readonly string[] Fields = { "bindingView", "bindingSelectors", "bindingOffset", "bindingLimit", "clipOffset", "keyOffset", "maxTotalKeys" };
         internal static bool Requested(JObject args) => args != null && Fields.Any(name => args[name] != null);
+
+        // Describe the authored keys, not an inference about playback or interpolation.
+        internal static string ActivationPattern(Keyframe[] keys, float stopTime)
+        {
+            if (keys.Length == 0) return "no_keys";
+            if (keys.Length == 1) return keys[0].time == 0f && stopTime == 0f ? "single_frame" : "single_key";
+            var initial = keys[0].value >= 0.5f;
+            return keys.Any(key => (key.value >= 0.5f) != initial) ? "multi_key_flip" : "same_state_keys";
+        }
+
         internal static bool ValidReadArguments(JObject args)
         {
             try { Parse(args); return true; } catch { return false; }
@@ -59,6 +69,7 @@ namespace VRCForge.Editor
         private sealed class Entry
         {
             internal AnimationClip Clip;
+            internal float StopTime;
             internal string ClipPath, Kind;
             internal long ClipLocalId;
             internal EditorCurveBinding Binding;
@@ -85,11 +96,12 @@ namespace VRCForge.Editor
             foreach (var clip in clips)
             {
                 var path = AssetDatabase.GetAssetPath(clip);
-                var all = AnimationUtility.GetCurveBindings(clip).Select(b => new Entry { Clip = clip, ClipPath = path, ClipLocalId = LocalId(clip), Binding = b, Kind = "float_curve" })
+                var stopTime = AnimationUtility.GetAnimationClipSettings(clip).stopTime;
+                var all = AnimationUtility.GetCurveBindings(clip).Select(b => new Entry { Clip = clip, StopTime = stopTime, ClipPath = path, ClipLocalId = LocalId(clip), Binding = b, Kind = "float_curve" })
                     .Concat(AnimationUtility.GetObjectReferenceCurveBindings(clip).Select(b => new Entry { Clip = clip, ClipPath = path, ClipLocalId = LocalId(clip), Binding = b, Kind = "object_reference_curve" })).ToList();
                 var matched = all.Where(e => Matches(e.Binding, options.Selectors)).ToList();
                 entries.AddRange(matched);
-                index.Add(new JObject { ["asset_path"] = path, ["local_id"] = LocalId(clip), ["name"] = clip.name, ["binding_count"] = all.Count, ["matched_binding_count"] = matched.Count });
+                index.Add(new JObject { ["asset_path"] = path, ["local_id"] = LocalId(clip), ["name"] = clip.name, ["stop_time"] = stopTime, ["binding_count"] = all.Count, ["matched_binding_count"] = matched.Count });
             }
             entries = entries.OrderBy(e => e.ClipPath,StringComparer.Ordinal).ThenBy(e => e.ClipLocalId).ThenBy(e => e.Binding.path,StringComparer.Ordinal)
                 .ThenBy(e => e.Binding.type?.FullName,StringComparer.Ordinal).ThenBy(e => e.Binding.propertyName,StringComparer.Ordinal).ThenBy(e => e.Kind,StringComparer.Ordinal).ToList();
@@ -109,6 +121,8 @@ namespace VRCForge.Editor
                 {
                     var curve = AnimationUtility.GetEditorCurve(entry.Clip,b);
                     total = curve?.length ?? 0;
+                    if (b.type == typeof(GameObject) && b.propertyName == "m_IsActive")
+                        row["activation_pattern"] = ActivationPattern(curve?.keys ?? Array.Empty<Keyframe>(), entry.StopTime);
                     if (options.View == "details")
                     {
                         var keys = new JArray();
