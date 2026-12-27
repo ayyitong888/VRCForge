@@ -13,11 +13,43 @@
 
 </div>
 
-# Edit a VRChat avatar with a simple request
+# VRCForge · An AI agent for editing VRChat avatars in Unity
 
-If your avatar has a smile slider, just ask the AI to “turn up the smile a little.”<br>
-After the edit, VRCForge reads the slider value back from Unity and checks it against the requested value.<br>
-If you don’t like the result, choose **Edit → Undo** in the same Unity session to undo the adjustment.
+Ask the AI to “add a toggle for this outfit” and it can create the menu control, set up the parameter and wire up the animation that shows or hides the outfit.<br>
+The agent reads back the changes, and you can ask it to try the toggle in Unity and show you screenshots.<br>
+If you don’t like the result, use Unity Undo for reversible scene edits or restore changed assets from a checkpoint created before the edit.
+
+[Download](#which-version-should-i-download) · [First run](#first-run) · [For external agents](#for-external-agents)
+
+## What does the agent do with a request?
+
+> Add this jacket to my wardrobe and keep my default outfit. Last time I switched back, both outfits stayed on. Switch there and back and show me what happens.
+
+You don’t need to know which menu item drives which animation. Here’s how the agent can tackle this request.
+
+1. **Inspect the wardrobe.** Read the menu, parameters and FX animations to see which pieces each option controls. Choose **Plan** for a read-only inspection and a proposed approach.
+2. **Make the edit.** In execution mode, the agent follows your permission settings to add the wardrobe option and edit the animations so one outfit appears while the other disappears. It waits for your approval when required.
+3. **Try both directions.** With Gesture Manager installed, the agent can enter Play Mode, switch from the default outfit to the jacket and switch back. Ask for screenshots to check whether both outfits appear at once.
+4. **Follow up on a failed check.** If the jacket stays visible, the agent can trace the parameter to the animation state and the curve that controls visibility, adjust it and test again. Ask it to list any steps it couldn’t run so you know what remains unchecked.
+
+## What else can you ask it to do?
+
+| Your request | How the agent can help |
+| --- | --- |
+| “My face changes as soon as I enter Play Mode.” | Compare blend shape values in Edit and Play modes. Find animations or Modular Avatar components that drive the same shape. |
+| “Give my glasses a toggle and make them fade out.” | Edit the expression menu and parameters, configure FX states and transitions, and animate opacity if the material supports transparency. |
+| “Use these new textures on several outfits.” | Preview the materials and texture slots, assign existing project textures in a batch and read back each assignment. |
+| “Check my avatar before upload. Don’t change anything.” | Report the VRChat SDK performance rank, parameter usage, missing scripts and broken references. Trace parameters to menus and animations. |
+| “Turn on the lights when I walk into the room.” **(2.0 preview)** | Edit the scene and UdonSharp script, attach the behaviour and test local interactions in ClientSim. Check multiplayer sync separately on multiple clients. |
+
+## How the built-in agent handles longer tasks
+
+- **Divide the work.** In **Orchestrator** mode, the main agent can delegate parameter and animation checks to subagents, then review their screenshots and reports to decide what to do next. Add a constraint like “leave the original menu alone” midway through, or stop the task.
+- **Keep a goal across turns.** Use `/goal` to set an ongoing goal. Background runs wait for you when they need an answer or approval. You can pause and resume the goal.
+- **Reuse what works.** Review project memories, enable wardrobe or animation skills in **Skills**, or import and export workflows as `.vsk` packages. [Skills guide](USER_MANUAL.md#skill-packages-and-path-to-skill)
+- **Use other tools.** In a foreground chat, the agent can look up plugin documentation in the built-in browser and interact with your desktop according to your permissions. Add and enable services under **Settings → MCP → Client** to give it access to their tools and resources.
+
+**The built-in agent is still in testing** while we work on making it faster. You can also [connect your own MCP client](#choose-where-to-chat) to VRCForge.
 
 ## Which version should I download?
 
@@ -41,7 +73,7 @@ The preview works with regular Unity 2022.3 and 6.0 projects without the VRChat 
 ### Choose where to chat
 
 - **Already use an AI client that supports MCP?** Go to **Settings → MCP → Server**, turn on **Connect external Agents**, select your client and click **Install MCP config**. Reload the client. You don’t need to enter another model key in VRCForge. [Connection guide](USER_MANUAL.md#external-agent-connectors)
-- **Prefer to chat in VRCForge?** Go to **Settings → Models**, sign in or enter an API key as required by your provider, select a model and test the connection. **The built-in agent is still in testing** while we work on making it faster.
+- **Prefer to chat in VRCForge?** Go to **Settings → Models**, sign in or enter an API key as required by your provider, select a model and test the connection.
 
 Try asking this first:
 
@@ -59,8 +91,6 @@ Unity calls these sliders blend shapes. Once you find the right one, tell the AI
 Use VRCForge’s MCP tools to inspect the scene, read blend shape values and edit the avatar at the user’s request. Route writes through the desktop app so it can check the target project, apply the current permissions and handle backups for the operation. If blocked, read the tool’s status and reason before retrying. If confirmation is required, explain the proposed change to the user and wait for approval before following the tool’s instructions. If the project is wrong, select the correct one. Stop if the user declines. Don’t bypass the app by editing project files directly.
 
 ## Guides and development
-
-Save recurring tasks as skills, or import and export `.vsk` skill packages. [Skills guide](USER_MANUAL.md#skill-packages-and-path-to-skill)
 
 [User manual](USER_MANUAL.md) · [Compatibility](docs/COMPATIBILITY_MATRIX.md) · [Regression tests](docs/PRODUCT_REGRESSION_CONTRACT.md) · [Performance](docs/OPTIMIZATION_STRATEGY.md) · [Unity packaging](packaging/README.md)
 
