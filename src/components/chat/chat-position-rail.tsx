@@ -288,7 +288,7 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
                 className={`pointer-events-none block h-0.5 transition-[width,opacity] duration-150 motion-reduce:transition-none ${marker.key === currentKey || marker.key === activePreviewKey ? "bg-foreground" : "bg-muted-foreground"}`}
                 style={{
                   width: Math.max(marker.key === currentKey ? 16 : 6, activePreview ? 26 - 5 * Math.abs(activePreview.index - marker.index) : 0),
-                  opacity: marker.key === currentKey || marker.key === activePreviewKey ? 1 : 0.36,
+                  opacity: marker.key === currentKey || marker.key === activePreviewKey ? 1 : "var(--chat-rail-opacity, 0.36)",
                 }}
               />
             </button>

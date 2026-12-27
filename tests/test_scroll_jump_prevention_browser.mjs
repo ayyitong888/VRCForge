@@ -22,6 +22,7 @@ import { ChatPresentation } from "./src/components/chat/chat-presentation";
 import { ChatHistory } from "./src/components/chat/chat-history";
 import { ChatHistoryViewport } from "./src/components/chat/chat-history-viewport";
 import { historyNavigation } from "./src/components/chat/history-navigation";
+import { materializeLiveTurns, publishRuntimeTurnDelta } from "./src/lib/live-chat-turn";
 import { SubAgentWorkspaceSurface } from "./src/components/subagents/sub-agent-workspace-surface";
 
 const noop = () => {};
@@ -65,8 +66,6 @@ function VirtuosoTallJumpFixture() {
 }
 
 function CaptureExpandPinnedFixture() {
-  const endRef = useRef(null);
-  const viewportRef = useRef(null);
   const captures = useMemo(() => Array.from({ length: 12 }, (_, i) => ({
     angle: "front",
     preview: { schema: "vrcforge.scene_capture_preview.v1", mimeType: "image/png", captureId: "cap-" + i, resourceUri: captureUri(i) },
@@ -87,6 +86,54 @@ function CaptureExpandPinnedFixture() {
       },
     },
   ], [captures]);
+  return <HistoryFixture conversation={conversation} />;
+}
+
+function ReasoningFixture({scenario}) {
+  const live = useMemo(() => ({
+    id: "stream", type: "streaming", clientTurnId: "turn", sessionId: "s1", text: "",
+    createdAt: new Date().toISOString(), phase: "waiting_for_model",
+    timeline: [{id: "tool", kind: "tool_result", sequence: 0, timestamp: new Date().toISOString(),
+      payload: {tool: "vrcforge_core_upgrade_status", status: "ok"}}],
+  }), []);
+  const [conversation, setConversation] = useState(() => [
+    ...Array.from({length: 12}, (_, i) => ({
+      id: "prior-" + i, type: "user", text: "第 " + (i + 1) + " 项检查记录\\n\\n请核对项目连接和组件状态。",
+    })), live,
+    ...(scenario === "above" ? [{id: "registry", type: "timeline_event", event: {
+      id: "registry-start", kind: "subagent", clientTurnId: live.clientTurnId, timestamp: live.createdAt,
+      sequence: 1, payload: {label: "Review", subagentStatus: "started"},
+    }}] : []),
+  ]);
+  const part = {itemId: "check", regime: "raw"};
+  const summary = Array.from({length: 42}, (_, i) => "步骤 " + (i + 1) + "　核对项目中各组件的连接状态。").join("\\n");
+  const reply = Array.from({length: 40}, (_, i) => "第 " + (i + 1) + " 段　已核对项目连接，组件状态如下。").join("\\n\\n");
+  const publish = delta => publishRuntimeTurnDelta(live, {clientTurnId: live.clientTurnId, ...delta});
+  const receipt = {id: "thought", sequence: 1, timestamp: live.createdAt, kind: "reasoning",
+    payload: {...part, summary, durationMs: 3200}};
+  window.flow = {
+    begin: () => publish({reasoningDelta: {...part, delta: summary.slice(0, 320)}}),
+    grow: () => publish({reasoningDelta: {...part, delta: summary.slice(320)}}),
+    longReply: () => publish({textDelta: reply}),
+    answer: () => publish({textDelta: "连接检查已完成。"}),
+    record: () => publish({timelineEvent: receipt}),
+    settle: () => {
+      const snapshot = materializeLiveTurns({items: [live]}).items[0];
+      const final = {id: "answer", sequence: 2, timestamp: new Date().toISOString(), kind: "assistant",
+        payload: {summary: snapshot.text, phase: "final_answer", authorRole: "model", status: "done"}};
+      setConversation(items => items.map(item => item !== live ? item : {
+        id: "settled", type: "agent", createdAt: live.createdAt,
+        response: {sessionId: "s1", clientTurnId: live.clientTurnId, status: "completed", completedAt: final.timestamp,
+          plan: {nextStep: "done", reply: snapshot.text}, timeline: [...snapshot.timeline, final]},
+      }));
+    },
+  };
+  return <HistoryFixture conversation={conversation} />;
+}
+
+function HistoryFixture({conversation}) {
+  const endRef = useRef(null);
+  const viewportRef = useRef(null);
   const scroll = useConversationScroll({
     chatKey: "cap-chat", endRef,
     scrollToMessage: (...args) => viewportRef.current?.scrollToMessage(...args),
@@ -196,6 +243,7 @@ void initializeI18n("zh-CN").then(() => {
   const mode = new URLSearchParams(location.search).get("mode") || "tall";
   const el = mode === "tall" ? <VirtuosoTallJumpFixture />
     : mode === "capture" ? <CaptureExpandPinnedFixture />
+    : mode === "reasoning" ? <ReasoningFixture scenario={new URLSearchParams(location.search).get("scenario")} />
     : mode === "subagent" ? <SubAgentFoldPinnedFixture />
     : <RoundMergePrependFixture />;
   createRoot(document.getElementById("root")).render(el);
@@ -209,7 +257,7 @@ void initializeI18n("zh-CN").then(() => {
 });
 
 const css = (await postcss([tailwindcss("./tailwind.config.ts")]).process(
-  await readFile("src/styles.css", "utf8"),
+  (await readFile("src/styles.css", "utf8")).replace('@import "./theme.css";', await readFile("src/theme.css", "utf8")),
   { from: "src/styles.css" },
 )).css;
 
@@ -374,8 +422,91 @@ try {
   const keptVirtuoso = await page.evaluate(() => document.querySelector("[data-virtuoso-scroller]")?.dataset.virtuosoInstanceMarker === "alive");
   assert.equal(keptVirtuoso, true, "round-key merge on prepend keeps the same Virtuoso instance without remount");
 
+  const shots = process.env.VRCFORGE_UX_SCREENSHOTS;
+  const scroller = page.locator("[data-chat-history-scroll]");
+  const thought = scroller.locator('[data-reasoning="raw"][data-chat-reading-id="check"]');
+  const toggle = thought.locator("button[data-activity-toggle][aria-expanded]");
+  const pane = thought.locator("[data-agent-process-content]");
+  const advance = step => page.evaluate(async step => {
+    window.flow[step]();
+    // Measure painted positions, including changes from the leaf subscription and Virtuoso's size observer.
+    const frames = [];
+    for (let i = 0; i < 8; i++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (window.measure) frames.push(window.measure());
+    }
+    return frames;
+  }, step);
+
+  for (const scenario of ["pinned", "above", "reply", "manual"]) {
+    await page.goto(baseUrl + "/?mode=reasoning&scenario=" + scenario);
+    await scroller.locator('[data-vrcforge-turn-state="streaming"]').waitFor();
+    // A late reasoning part can arrive with reply text already on screen.
+    if (scenario === "reply") await advance("longReply");
+    await advance("begin");
+    await pane.waitFor({state: "attached"});
+    const original = await pane.evaluate(el => ({
+      height: el.clientHeight, top: el.scrollTop, transition: getComputedStyle(el).transitionDuration,
+    }));
+    assert.ok(original.height <= 160 && original.top > 0 && original.transition === "0s");
+    await advance("grow");
+    assert.ok(await pane.evaluate((el, top) => el.scrollTop > top && el.scrollHeight - el.clientHeight - el.scrollTop <= 1,
+      original.top), "live reasoning follows only its own tail");
+    assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+    if (scenario === "above" || scenario === "reply") {
+      await page.mouse.move(84, 300);
+      await page.mouse.wheel(0, -330);
+      await page.waitForFunction(() => !window.__PINNED__());
+    } else if (scenario === "manual") {
+      await advance("answer");
+      await toggle.click();
+      // Hover would scroll a partially clipped pane into view, moving the history itself.
+      const box = await pane.boundingBox();
+      await page.mouse.move(box.x + 40, box.y + 40);
+      await page.mouse.wheel(0, 190);
+      await page.waitForFunction(() => document.querySelector("[data-reasoning] [data-agent-process-content]").scrollTop > 0);
+    }
+    await page.waitForTimeout(150);
+    const before = await scroller.evaluate((s, scenario) => {
+      const row = s.querySelector("[data-vrcforge-turn-card=turn]").closest("[data-item-index]");
+      const reply = ":is([data-chat-live-reply],[data-vrcforge-final-reply]) .chat-markdown p";
+      const top = s.getBoundingClientRect().top;
+      const visible = el => el.getBoundingClientRect().top >= top && el.getBoundingClientRect().bottom <= top + s.clientHeight;
+      const paragraph = [...s.querySelectorAll(reply)].find(visible)?.textContent;
+      const prior = [...s.querySelectorAll("[data-conversation-item-id^=prior-]")].find(visible);
+      const anchor = () => scenario === "above" ? prior
+        : scenario === "reply" ? [...s.querySelectorAll(reply)].find(p => p.textContent === paragraph)
+        : s.querySelector("[data-reasoning] button");
+      if (!row || (scenario !== "pinned" && (!anchor() || !visible(anchor())))) throw Error("Missing visible reading target: " + scenario);
+      window.measure = () => ({
+        y: scenario === "pinned" ? s.scrollHeight - s.scrollTop - s.clientHeight : anchor().getBoundingClientRect().top - top,
+        pinned: window.__PINNED__(), sameRow: row.isConnected,
+        inner: s.querySelector("[data-reasoning] [data-agent-process-content]")?.scrollTop,
+      });
+      return window.measure();
+    }, scenario);
+    if (shots) await page.screenshot({path: shots + "/" + scenario + "-live.png"});
+    const frames = [];
+    if (scenario !== "manual") {
+      frames.push(...await advance("answer"));
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false", "first answer closes automatic reasoning");
+      assert.equal(await pane.count(), 0);
+    }
+    frames.push(...await advance("record"));
+    await scroller.locator("[data-vrcforge-live-runtime-timeline] [data-reasoning]").waitFor({state: "attached"});
+    frames.push(...await advance("settle"));
+    await scroller.locator('[data-vrcforge-turn-state="settled"] [data-reasoning]').waitFor({state: "attached"});
+    if (shots) await page.screenshot({path: shots + "/" + scenario + "-settled.png"});
+    const maxDrift = Math.max(...frames.map(f => Math.abs(f.y - before.y)));
+    console.log(scenario, JSON.stringify({before, after: frames.at(-1), maxDrift}));
+    assert.equal(await toggle.getAttribute("aria-expanded"), String(scenario === "manual"));
+    assert.ok(frames.every(f => f.sameRow && f.pinned === (scenario === "pinned")), scenario + " preserves row and follow mode");
+    assert.ok(maxDrift <= 2 && (scenario !== "pinned" || Math.abs(before.y) <= 2), scenario + " holds its reading position");
+    if (scenario === "manual") assert.ok(frames.every(f => f.inner === before.inner), "keep the manually opened pane's reading line");
+  }
+
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join("; ")}`);
-  console.log("PASS scroll jump prevention (Virtuoso upward scrollBy, CaptureImageActivity, SubAgentWorkspaceSurface, round-merge)");
+  console.log("PASS scroll jump prevention (Virtuoso upward scrollBy, CaptureImageActivity, SubAgentWorkspaceSurface, round-merge, live reasoning)");
 } finally {
   await browser?.close();
   server.close();

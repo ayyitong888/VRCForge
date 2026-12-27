@@ -1510,7 +1510,8 @@ export function RunRow({
         </span>
       </button>
       {open ? (
-        <div className={cn("mt-1", detailCard ? "mb-2 ml-[11px] border-l border-border/70 pb-1 pl-3" : "space-y-2 rounded-lg bg-muted/40 px-3 py-2 text-xs")}>
+        <div data-agent-run-detail={detailCard || undefined}
+          className={cn("mt-1", detailCard ? "mb-2 ml-[11px] border-l border-border/70 pb-1 pl-3" : "space-y-2 rounded-lg bg-muted/40 px-3 py-2 text-xs")}>
           {children}
         </div>
       ) : null}

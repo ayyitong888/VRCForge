@@ -1053,6 +1053,13 @@ function timelineEventBelongsToAgent(
     && (!event.clientTurnId || event.clientTurnId === clientTurnId);
 }
 
+type Stream = Extract<ConversationItem, { type: "streaming" }>;
+const streamProjections = new WeakMap<Stream, { source: Stream; lifecycle: ChatTimelineEvent[] }>();
+
+export function streamingProjection(item: ConversationItem) {
+  return item.type === "streaming" ? streamProjections.get(item) : undefined;
+}
+
 /** Keep Runtime and registry facts inside their owning turn card. */
 export function mergeConversationTimelineItems(
   items: ConversationItem[],
@@ -1139,10 +1146,13 @@ export function mergeConversationTimelineItems(
       return merged;
     }
     if (item.type === "streaming") {
-      const timeline = mergeRuntimeTimelines(item.timeline || [], lifecycle);
-      const projected = timeline.length ? { ...item, timeline } : item;
-      if (!lifecycle.length) displayCache?.set(item, projected);
-      merged.push(projected);
+      // The live channel is keyed by the original item, even after a chat refresh.
+      if (!lifecycle.length) merged.push(item);
+      else {
+        const projected = { ...item, timeline: mergeRuntimeTimelines(item.timeline || [], lifecycle) };
+        streamProjections.set(projected, { source: item, lifecycle });
+        merged.push(projected);
+      }
       return merged;
     }
     if (item.type === "agent") {

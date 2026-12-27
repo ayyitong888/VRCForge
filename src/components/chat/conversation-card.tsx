@@ -20,7 +20,7 @@ import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline"
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
-import { buildTimelinePresentation, responseWithItemTimeline, chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId, toolOperationDisplayKey } from "../../lib/chat-timeline-presentation";
+import { buildTimelinePresentation, responseWithItemTimeline, chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, mergeRuntimeTimelines, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId, streamingProjection, toolOperationDisplayKey } from "../../lib/chat-timeline-presentation";
 import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } from "../../lib/chat-relay-presentation";
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
@@ -117,7 +117,7 @@ function TimelineContinuation({ page }: { page: HistoryTimelinePage }) {
 }
 
 function ConversationCardView({
-  item: sourceItem,
+  item: displayItem,
   developerOptionsEnabled = false,
   onInspectRequests,
   interleavedUserMessages = EMPTY_STEERING,
@@ -242,8 +242,12 @@ function ConversationCardView({
 }) {
   // A question can move from a standalone card into the current reply as it
   // arrives. Otherwise only the text block needs to subscribe to new tokens.
+  const projection = streamingProjection(displayItem);
+  const sourceItem = projection?.source ?? displayItem;
   const inlineQuestions = pendingQuestions.length > 0 || sourceItem.id.startsWith("question-continuation:");
-  const timeline = useRuntimeTurnValue(sourceItem, current => current.type === "streaming" ? current.timeline : undefined);
+  const liveTimeline = useRuntimeTurnValue(sourceItem, current => current.type === "streaming" ? current.timeline : undefined);
+  const timeline = useMemo(() => projection ? mergeRuntimeTimelines(liveTimeline ?? [], projection.lifecycle) : liveTimeline,
+    [liveTimeline, projection]);
   const questionText = useRuntimeTurnValue(sourceItem, current =>
     inlineQuestions && current.type === "streaming" ? current.text : undefined);
   const item = sourceItem.type === "streaming"
@@ -1291,7 +1295,7 @@ function MessageActions({
       {memoryUsage?.length ? (
         <div id={memoryPanelId} hidden={!memoryExpanded} className="min-w-0 basis-full">
           {memoryExpanded ? (
-            <div className="w-fit max-w-full rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+            <div data-chat-memory-panel className="w-fit max-w-full rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
               <p className="font-medium text-foreground">{memoryLabel}</p>
               <ul className="mt-1 list-disc space-y-1 pl-4 [overflow-wrap:anywhere]">
                 {memoryUsage.map(({ id, text }) => <li key={id} className="whitespace-pre-wrap">{text}</li>)}

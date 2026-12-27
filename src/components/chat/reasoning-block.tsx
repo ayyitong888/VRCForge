@@ -5,7 +5,8 @@ import { visibleParts, type ReasoningPart } from "../../lib/chat-streaming";
 import type { ConversationItem } from "../../lib/chat-types";
 import { useRuntimeTurnValue } from "../../lib/live-chat-turn";
 
-export const ReasoningExpansion = createContext<Map<string, boolean> | undefined>(undefined);
+export type ReasoningView = { open: boolean; top?: number };
+export const ReasoningExpansion = createContext<Map<string, ReasoningView> | undefined>(undefined);
 
 function latestHeading(text: string) {
   const matches = [...text.matchAll(/^\s*#{1,6}\s+(.+)|\*\*([^*\n]+)\*\*/gm)];
@@ -16,14 +17,23 @@ function latestHeading(text: string) {
 export function ReasoningBlock({ itemId, summary, regime, done, durationMs }: ReasoningPart) {
   const { t } = useTranslation();
   const saved = useContext(ReasoningExpansion);
-  const [manual, setManual] = useState(() => saved?.get(itemId));
+  const [manual, setManual] = useState(() => saved?.get(itemId)?.open);
   const viewport = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const open = manual ?? (regime === "raw" && !done);
   function choose(value: boolean) {
-    saved?.set(itemId, value);
+    saved?.set(itemId, { open: value });
     setManual(value);
   }
+  // The durable timeline mounts a new pane for the same live item.
+  useLayoutEffect(() => {
+    const top = saved?.get(itemId)?.top;
+    const el = viewport.current;
+    if (el && top !== undefined) {
+      el.scrollTop = top;
+      following.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 3;
+    }
+  }, [itemId, open, saved]);
   useLayoutEffect(() => {
     const el = viewport.current;
     if (el && !done && following.current && regime === "raw") el.scrollTop = el.scrollHeight;
@@ -40,7 +50,10 @@ export function ReasoningBlock({ itemId, summary, regime, done, durationMs }: Re
       onScroll={event => {
         const el = event.currentTarget;
         following.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 3;
-        if (!following.current && manual !== true) choose(true);
+        if (!following.current || manual === true) {
+          saved?.set(itemId, { open: true, top: el.scrollTop });
+          if (manual !== true) setManual(true);
+        }
       }}>{summary}</div>}
   </div>;
 }
