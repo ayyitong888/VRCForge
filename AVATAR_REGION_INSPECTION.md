@@ -15,7 +15,7 @@
 | [材质槽](Assets/VRCForge/Editor/ShaderMaterialScanner.cs) 和材质属性读取 | 实际槽位、着色器、贴图、队列、已声明属性 | 需要知道哪些子网格三角形落在该部位，队列或贴图 alpha 单独都不能证明真半透明 |
 | [驱动扫描](Assets/VRCForge/Editor/BlendshapeDriverScanner.cs#L100) | FX Clip、MA 组件、Play 姿势和活动绑定、未读项 | 需要把作者配置、构建转换和当前帧求值区分开。不同调用分页时状态可能发生变化 |
 
-只拼四个后端结果会把遗漏的渲染器误报为不存在，或把可能的驱动报成当前生效。首先要扩展 Core 的只读取样和返回契约。复用现有 [区域骨骼与三角面读取](Assets/VRCForge/Editor/Generic/SkinnedMeshRegionInspection.cs)，在同一次 Editor 主线程采样中先建立渲染器、子网格、骨骼和槽位的对应关系，再按需关联键、材质和驱动。后端只做请求校验和紧凑投影。
+只拼四个后端结果会把遗漏的渲染器误报为不存在，或把可能的驱动报成当前生效。首先要扩展 Core 的只读取样和返回契约。复用现有 [区域骨骼与三角面读取](Assets/VRCForge/Editor/Generic/SkinnedMeshRegionInspection.cs)，在同一次 Editor 主线程采样中先建立渲染器、子网格、骨骼和槽位的对应关系，再按需关联键、材质和驱动。当前已注册的变形读取以显式 `boneRegion`、`referencePlane`、`blendshapeNames`/`exclusiveBlendshapeNames` 和 `orderedLayerRendererPaths` 组合通用几何原语；平面回执只报告选中区域及每个外层 Renderer 的精确有符号距离。胸部轮廓只是另有参考网格的专用输出，不能作为其它部位的隐式门槛。后端只做请求校验和紧凑投影。
 
 ## 提议的查询
 

@@ -102,8 +102,8 @@ def inspect_skinned_mesh_deformation_sync(params: dict[str, Any]) -> dict[str, A
         }
     request = {"gameObjectPath": go_path, "componentIndex": component_index}
     for key in ("boneRegion", "referenceGameObjectPath", "clothingRendererPaths", "footwearRendererPaths", "referencePlane",
-                "chestBlendshapeNames", "exclusiveChestBlendshapeNames", "measureChestShape", "orderedLayerRendererPaths",
-                "includeSuspectBlendshapes"):
+                "chestBlendshapeNames", "exclusiveChestBlendshapeNames", "blendshapeNames", "exclusiveBlendshapeNames",
+                "measureChestShape", "orderedLayerRendererPaths", "compareEachLayerToInner", "includeSuspectBlendshapes"):
         if params.get(key) is not None:
             request[key] = params[key]
     settings = load_dashboard_settings(build_agent_connection_request(params))

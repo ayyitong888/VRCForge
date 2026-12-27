@@ -88,6 +88,38 @@ def test_chest_fit_options_keep_declared_alternatives_separate_from_landmarks(mo
     assert response["layerFit"]["activeLayerPairs"][0]["confirmedProtrudingCount"] == 2
 
 
+def test_generic_region_geometry_inputs_are_explicit_and_forwarded(monkeypatch):
+    tool = "vrcforge_inspect_skinned_mesh_deformation"
+    request = {
+        "gameObjectPath": "Avatar/Body", "componentIndex": 0,
+        "boneRegion": "Avatar/Rig/UnknownRegion",
+        "referencePlane": {"point": {"x": 0, "y": 1, "z": 0}, "normal": {"x": 0, "y": 1, "z": 0}},
+        "blendshapeNames": ["FitA", "FitB", "Other"],
+        "exclusiveBlendshapeNames": ["FitA", "FitB"],
+        "orderedLayerRendererPaths": ["Avatar/Layer1", "Avatar/Layer2"],
+        "compareEachLayerToInner": True,
+    }
+    params = {"projectPath": "D:/Unity/Avatar", **request}
+    validator = tool_argument_validator(canonical_unity_read_tool_input_schema(tool))
+    assert validator.is_valid(params)
+    assert not validator.is_valid({**params, "boneRegion": ""})
+
+    def core(_settings, command, arguments, *, preserve_tool_error):
+        assert command == "vrc_inspect_skinned_mesh_deformation"
+        assert arguments == request and preserve_tool_error
+        return McpResult(exit_code=0, stdout="", stderr="", payload={"data": {
+            "boneRegion": request["boneRegion"],
+            "blendshapeGroup": {"mutuallyExclusiveGroupCoActive": False},
+            "regionPlaneGeometry": {"geometryKind": "signed_region_plane"},
+        }})
+
+    monkeypatch.setattr(skinning, "load_dashboard_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
+    response = composition.AGENT_GATEWAY._tools[tool].handler(params)
+    assert response["blendshapeGroup"]["mutuallyExclusiveGroupCoActive"] is False
+    assert response["regionPlaneGeometry"]["geometryKind"] == "signed_region_plane"
+
+
 @pytest.mark.parametrize("paths", [["Avatar/Sleeve"], []])
 def test_limb_coverage_inputs_and_results_cross_the_registered_reader(monkeypatch, paths):
     tool = "vrcforge_inspect_skinned_mesh_deformation"

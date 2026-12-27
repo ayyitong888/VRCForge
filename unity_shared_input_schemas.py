@@ -185,6 +185,7 @@ SKINNED_DEFORMATION_INPUT_SCHEMA = {
         "chestBlendshapeNames": ["boneRegion", "referenceGameObjectPath"],
         "exclusiveChestBlendshapeNames": ["chestBlendshapeNames"],
         "measureChestShape": ["chestBlendshapeNames"],
+        "exclusiveBlendshapeNames": ["blendshapeNames"],
     },
     "properties": {
         "projectPath": _PROJECT_PATH_PROPERTY,
@@ -200,12 +201,15 @@ SKINNED_DEFORMATION_INPUT_SCHEMA = {
         "referencePlane": {
             "type": "object", "additionalProperties": False, "required": ["point", "normal"],
             "properties": {key: _PLANE_VECTOR for key in ("point", "normal")},
-            "description": "World point and nonzero normal defining a signed foot reference plane.",
+            "description": "World point and nonzero normal defining a signed plane for the explicitly selected bone region and supplied outer renderers.",
         },
         "chestBlendshapeNames": {**_GEOMETRY_NAMES, "description": "Exact shape names defining chest measurement landmarks on the current and reference renderer."},
         "exclusiveChestBlendshapeNames": {**_GEOMETRY_NAMES, "description": "Exact alternatives proven mutually exclusive by the author's default animation. Omit for authored combinations."},
         "measureChestShape": {"type": "boolean", "default": True, "description": "Set false when chest shape metrics do not apply. Circumference and signed projection remain measurable."},
         "orderedLayerRendererPaths": {**_GEOMETRY_PATHS, "description": "Exact hierarchy paths ordered from nearest the body to outermost. Include disabled declared layers so the receipt can report them separately."},
+        "blendshapeNames": {**_GEOMETRY_NAMES, "description": "Exact BlendShape names to read as a generic evaluated group on any selected renderer region."},
+        "exclusiveBlendshapeNames": {**_GEOMETRY_NAMES, "description": "Exact members of blendshapeNames proven mutually exclusive by the caller; no anatomical meaning is inferred."},
+        "compareEachLayerToInner": {"type": "boolean", "default": False, "description": "Compare every supplied outer Renderer directly with the selected inner Renderer instead of only adjacent ordered pairs."},
     },
 }
 

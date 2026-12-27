@@ -322,12 +322,28 @@
       "guid": "a2405b8c775545ddadc8f410accfa1a4"
     },
     {
+      "path": "Assets/VRCForge/Editor/AvatarGeometry",
+      "guid": "6d6df57bf4c048a7bf414fc4fa7b8f8c"
+    },
+    {
       "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshBlendshapeSuspects.cs",
       "guid": "c6e64cee8cfe41a7bf78d263bc9a479f"
     },
     {
-      "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshChestMeasurement.cs",
+      "path": "Assets/VRCForge/Editor/AvatarGeometry/SkinnedMeshChestMeasurement.cs",
       "guid": "d460ad4018384ad3bb3499c81fc3b2ed"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshGeometryPrimitives.cs",
+      "guid": "8ec9f7df768f4ad3b8f5bc6c6f77c64a"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshPlaneMeasurement.cs",
+      "guid": "93c564e4ce874747a0f3d4ca2d199e22"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/AvatarGeometry/SkinnedMeshFootMeasurement.cs",
+      "guid": "66de43e2b1824e51b88d24f54d7c54f3"
     },
     {
       "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshLayerFit.cs",

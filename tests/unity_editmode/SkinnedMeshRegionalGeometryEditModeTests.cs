@@ -332,16 +332,16 @@ namespace VRCForge.Tests.EditMode
         [Test]
         public void SignedFootRangePreservesBothSidesAndDistinguishesContact()
         {
-            var crossing = SkinnedMeshRegionInspection.HeightRange(new[] { -0.002f, 0.00003f, 0.004f });
+            var crossing = SkinnedMeshFootMeasurement.HeightRange(new[] { -0.002f, 0.00003f, 0.004f });
             Assert.That(crossing.minimumMeters, Is.EqualTo(-0.002f).Within(0.000001f));
             Assert.That(crossing.maximumMeters, Is.EqualTo(0.004f).Within(0.000001f));
             Assert.That(crossing.belowPlaneCount, Is.EqualTo(1));
             Assert.That(crossing.onPlaneCount, Is.EqualTo(1));
             Assert.That(crossing.abovePlaneCount, Is.EqualTo(1));
             Assert.That(crossing.relation, Is.EqualTo("straddles_plane"));
-            Assert.That(SkinnedMeshRegionInspection.HeightRange(new[] { 0.001f }).relation, Is.EqualTo("above_plane"));
-            Assert.That(SkinnedMeshRegionInspection.HeightRange(new[] { -0.001f }).relation, Is.EqualTo("below_plane"));
-            Assert.That(SkinnedMeshRegionInspection.HeightRange(Array.Empty<float>()).relation, Is.EqualTo("unavailable"));
+            Assert.That(SkinnedMeshFootMeasurement.HeightRange(new[] { 0.001f }).relation, Is.EqualTo("above_plane"));
+            Assert.That(SkinnedMeshFootMeasurement.HeightRange(new[] { -0.001f }).relation, Is.EqualTo("below_plane"));
+            Assert.That(SkinnedMeshFootMeasurement.HeightRange(Array.Empty<float>()).relation, Is.EqualTo("unavailable"));
         }
 
         [Test]
@@ -548,6 +548,123 @@ namespace VRCForge.Tests.EditMode
             {
                 UnityEngine.Object.DestroyImmediate(go);
                 UnityEngine.Object.DestroyImmediate(mesh);
+            }
+        }
+
+        [Test]
+        public void GenericBlendshapeGroupIsCallableWithoutAnimatorAndKeepsNegativeWeightFacts()
+        {
+            var root = new GameObject("GenericBlendshapeRoot");
+            var bone = new GameObject("GenericBone").transform;
+            bone.SetParent(root.transform, false);
+            var mesh = new Mesh();
+            try
+            {
+                mesh.vertices = new[] { Vector3.zero, Vector3.right, Vector3.up };
+                mesh.triangles = new[] { 0, 1, 2 };
+                mesh.bindposes = new[] { bone.worldToLocalMatrix * root.transform.localToWorldMatrix };
+                mesh.boneWeights = Enumerable.Repeat(new BoneWeight { boneIndex0 = 0, weight0 = 1f }, 3).ToArray();
+                mesh.AddBlendShapeFrame("Fit", 100f, new[] { Vector3.forward, Vector3.forward, Vector3.forward }, null, null);
+                var renderer = root.AddComponent<SkinnedMeshRenderer>();
+                renderer.rootBone = bone;
+                renderer.bones = new[] { bone };
+                renderer.sharedMesh = mesh;
+                renderer.SetBlendShapeWeight(0, -25f);
+
+                var direct = SkinnedMeshGeometryPrimitives.MeasureBlendshapeGroup(renderer,
+                    new[] { "Fit" }, Array.Empty<string>());
+                var directJson = JObject.FromObject(direct);
+                Assert.That((float)directJson["weights"][0]["weight"], Is.EqualTo(-25f));
+                Assert.That(direct.mutuallyExclusiveGroupCoActive, Is.False);
+
+                var result = (VRCForgeToolResult)InspectSkinnedMeshDeformationTool.HandleCommand(new JObject
+                {
+                    ["gameObjectPath"] = ComponentCrudCore.GetHierarchyPath(root.transform),
+                    ["blendshapeNames"] = new JArray("Fit")
+                });
+                Assert.That(result.IsSuccessful, Is.True, result.Message);
+                var payload = JObject.FromObject(result.Payload);
+                Assert.That((float)payload["blendshapeGroup"]["weights"][0]["weight"], Is.EqualTo(-25f));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(root);
+                UnityEngine.Object.DestroyImmediate(mesh);
+            }
+        }
+
+        [Test]
+        public void GenericPlaneReadsNonHumanoidBoneRegionAndExactOuterRendererFacts()
+        {
+            var root = new GameObject("GenericPlaneRoot");
+            var bone = new GameObject("RegionBone");
+            var outer = new GameObject("OuterLayer");
+            var bodyMesh = new Mesh { name = "GenericPlaneBody" };
+            var outerMesh = new Mesh { name = "GenericPlaneOuter" };
+            try
+            {
+                bone.transform.SetParent(root.transform, false);
+                outer.transform.SetParent(root.transform, false);
+                root.AddComponent<Animator>();
+
+                bodyMesh.vertices = new[]
+                {
+                    new Vector3(-0.1f, -0.1f, 0f), new Vector3(0.1f, 0f, 0f), new Vector3(0f, 0.1f, 0f)
+                };
+                bodyMesh.triangles = new[] { 0, 1, 2 };
+                bodyMesh.bindposes = new[] { bone.transform.worldToLocalMatrix * root.transform.localToWorldMatrix };
+                bodyMesh.boneWeights = Enumerable.Repeat(new BoneWeight { boneIndex0 = 0, weight0 = 1f }, 3).ToArray();
+                bodyMesh.RecalculateNormals();
+                var body = root.AddComponent<SkinnedMeshRenderer>();
+                body.rootBone = bone.transform;
+                body.bones = new[] { bone.transform };
+                body.sharedMesh = bodyMesh;
+
+                outerMesh.vertices = new[]
+                {
+                    new Vector3(-0.2f, 0.2f, 0f), new Vector3(0.2f, 0.2f, 0f), new Vector3(0f, 0.4f, 0f)
+                };
+                outerMesh.triangles = new[] { 0, 1, 2 };
+                outerMesh.RecalculateNormals();
+                outer.AddComponent<MeshFilter>().sharedMesh = outerMesh;
+                outer.AddComponent<MeshRenderer>();
+
+                var bonePath = ComponentCrudCore.GetHierarchyPath(bone.transform);
+                var outerPath = ComponentCrudCore.GetHierarchyPath(outer.transform);
+                var result = (VRCForgeToolResult)InspectSkinnedMeshDeformationTool.HandleCommand(new JObject
+                {
+                    ["gameObjectPath"] = ComponentCrudCore.GetHierarchyPath(root.transform),
+                    ["componentIndex"] = 0,
+                    ["boneRegion"] = bonePath,
+                    ["referencePlane"] = new JObject
+                    {
+                        ["point"] = new JObject { ["x"] = 0f, ["y"] = 0f, ["z"] = 0f },
+                        ["normal"] = new JObject { ["x"] = 0f, ["y"] = 1f, ["z"] = 0f }
+                    },
+                    ["orderedLayerRendererPaths"] = new JArray(outerPath),
+                    ["includeSuspectBlendshapes"] = false
+                });
+
+                Assert.That(result.IsSuccessful, Is.True, result.Message);
+                var payload = JObject.FromObject(result.Payload);
+                Assert.That((string)payload["regionPlaneGeometry"]["geometryKind"], Is.EqualTo("signed_region_plane"));
+                var region = payload["regionPlaneGeometry"]["region"];
+                Assert.That((int)region["sampleCount"], Is.EqualTo(3));
+                Assert.That((int)region["negativeCount"], Is.EqualTo(1));
+                Assert.That((int)region["zeroCount"], Is.EqualTo(1));
+                Assert.That((int)region["positiveCount"], Is.EqualTo(1));
+                Assert.That((float)region["minimumDistanceMeters"], Is.EqualTo(-0.1f).Within(0.00001f));
+                Assert.That((float)region["maximumDistanceMeters"], Is.EqualTo(0.1f).Within(0.00001f));
+                var outerFacts = payload["regionPlaneGeometry"]["outerRenderers"];
+                Assert.That(outerFacts.Count(), Is.EqualTo(1));
+                Assert.That((string)outerFacts[0]["rendererPath"], Is.EqualTo(outerPath));
+                Assert.That((int)outerFacts[0]["sampleCount"], Is.EqualTo(3));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(root);
+                UnityEngine.Object.DestroyImmediate(bodyMesh);
+                UnityEngine.Object.DestroyImmediate(outerMesh);
             }
         }
 

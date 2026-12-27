@@ -1867,7 +1867,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact footwear renderer paths beneath the avatar. Requires a foot region and referencePlane.", IsRequired = false)]
             public string[] footwearRendererPaths { get; set; }
 
-            [VRCForgeInput("Optional Unity world reference plane with point and normal vectors. Valid for a foot region.", IsRequired = false)]
+            [VRCForgeInput("Optional Unity world reference plane with point and normal vectors. Valid for any explicitly selected bone region.", IsRequired = false)]
             public JObject referencePlane { get; set; }
 
             [VRCForgeInput("Exact BlendShape names whose authored deltas identify the chest measurement patch. Requires a chest reference.", IsRequired = false)]
@@ -1876,17 +1876,24 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact members from chestBlendshapeNames proven mutually exclusive by the author's default animation. Omit for authored combinations.", IsRequired = false)]
             public string[] exclusiveChestBlendshapeNames { get; set; }
 
+            [VRCForgeInput("Exact BlendShape names to read as a generic evaluated group on any explicitly selected region.", IsRequired = false)]
+            public string[] blendshapeNames { get; set; }
+
+            [VRCForgeInput("Exact members from blendshapeNames that the caller has proven mutually exclusive. Omit when combinations are authored.", IsRequired = false)]
+            public string[] exclusiveBlendshapeNames { get; set; }
+
             [VRCForgeInput("False when chest shape metrics do not apply; still measures the two tape lines and signed projection.", IsRequired = false)]
             public bool measureChestShape { get; set; } = true;
 
             [VRCForgeInput("Exact garment renderer paths in anatomical order, closest to the chest first. Include authored inactive layers when they must be accounted for.", IsRequired = false)]
             public string[] orderedLayerRendererPaths { get; set; }
+
+            [VRCForgeInput("Compare every supplied outer Renderer directly against the selected inner Renderer instead of only adjacent ordered pairs.", IsRequired = false)]
+            public bool compareEachLayerToInner { get; set; }
         }
 
-        internal static object MeasureLayerFit(SkinnedMeshRenderer body, InspectSkinnedMeshDeformationParameters p,
-            Vector3[] bakedVertices, Vector3[] bakedNormals, IEnumerable<int> sampleIndices, SkinnedMeshRegionInspection.SampleMeshes sample = null)
+        internal static List<Renderer> ResolveLayers(SkinnedMeshRenderer body, string[] paths)
         {
-            var paths = p.orderedLayerRendererPaths ?? p.footwearRendererPaths;
             if (paths == null) return null;
             if (paths.Length == 0 || paths.Distinct(StringComparer.Ordinal).Count() != paths.Length)
                 throw new ArgumentException("Layer fit requires distinct exact renderer paths.");
@@ -1904,12 +1911,7 @@ namespace VRCForge.Editor
                     throw new ArgumentException($"Layer path must identify one distinct outer Renderer: '{path}'.");
                 layers.Add(renderers[0]);
             }
-            var samples = new HashSet<int>(sampleIndices);
-            Vector3? up = null;
-            if (p.footwearRendererPaths != null && p.referencePlane?["normal"] is JObject normal)
-                up = new Vector3(normal.Value<float>("x"), normal.Value<float>("y"), normal.Value<float>("z"));
-            return SkinnedMeshLayerFit.Measure(body, layers, samples.Contains, bakedVertices, bakedNormals,
-                compareEachOuterToInner: p.footwearRendererPaths != null, upDirection: up, sample: sample);
+            return layers;
         }
 
         private static bool Finite(Vector3 value)
@@ -2009,11 +2011,11 @@ namespace VRCForge.Editor
                 renderer.BakeMesh(baked, false);
                 var restVertices = SkinnedMeshRegionInspection.SourceVectors(renderer.sharedMesh);
                 var playVertices = baked.vertices ?? new Vector3[0];
-                var chestOptions = p.chestBlendshapeNames != null || p.exclusiveChestBlendshapeNames != null || !p.measureChestShape || p.orderedLayerRendererPaths != null;
+                var chestOptions = p.chestBlendshapeNames != null || p.exclusiveChestBlendshapeNames != null || !p.measureChestShape;
                 if (!string.IsNullOrWhiteSpace(p.boneRegion))
                     return SkinnedMeshRegionInspection.Measure(renderer, componentIndex, p, restVertices, playVertices, baked.normals);
-                if (chestOptions || p.referenceGameObjectPath != null || p.clothingRendererPaths != null || p.footwearRendererPaths != null || p.referencePlane != null)
-                    throw new ArgumentException("Reference and clothing or footwear measurements require boneRegion.");
+                if (chestOptions || p.orderedLayerRendererPaths != null || p.referenceGameObjectPath != null || p.clothingRendererPaths != null || p.footwearRendererPaths != null || p.referencePlane != null)
+                    throw new ArgumentException("Reference, layer and plane measurements require boneRegion.");
                 var failure = SkinnedMeshRegionInspection.AlignmentFailure(renderer.sharedMesh, restVertices,
                     playVertices, renderer.sharedMesh.GetBonesPerVertex().Length);
                 if (failure != null) return failure;
@@ -2047,6 +2049,8 @@ namespace VRCForge.Editor
                         componentIndex,
                         meshName = renderer.sharedMesh.name,
                         currentPlayMode = Application.isPlaying,
+                        blendshapeGroup = SkinnedMeshGeometryPrimitives.MeasureBlendshapeGroup(
+                            renderer, p.blendshapeNames, p.exclusiveBlendshapeNames),
                         rest = new { vertexCount = restVertices.Length, finiteVertexCount = restFiniteCount, aabb = restAabb, distanceSummary = DistanceSummary(restDistances) },
                         play = new { vertexCount = playVertices.Length, finiteVertexCount = playFiniteCount, aabb = playAabb, distanceSummary = DistanceSummary(playDistances) },
                         world = new { finiteVertexCount = worldFiniteCount, aabb = worldAabb, distanceSummary = DistanceSummary(worldDistances) },

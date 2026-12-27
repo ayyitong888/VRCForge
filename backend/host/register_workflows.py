@@ -478,7 +478,7 @@ def register_unity_workflows(
     )
     registry.register_tool(
         "vrcforge_inspect_skinned_mesh_deformation",
-        "When to use: measure an evaluated renderer with clothing and drivers active. Use an exact bone hierarchy path in boneRegion and referenceGameObjectPath for matched regional displacement and topology, chestBlendshapeNames for chest measurements, and orderedLayerRendererPaths for adjacent garment clearance and crossing. Use referencePlane and exact footwearRendererPaths for signed foot, sole and shoe-surface measurements. When NOT to use: do not infer build-time results from an unprocessed Edit Mode mesh or alter any scene or mesh. Negative example: do not call it to repair a deformed mesh.",
+        "When to use: measure an evaluated renderer with clothing and drivers active. Use an exact bone hierarchy path in boneRegion and referenceGameObjectPath for matched regional displacement and topology, blendshapeNames with an explicit exclusiveBlendshapeNames group for shape facts, orderedLayerRendererPaths for exact inner/outer garment clearance and crossing, and referencePlane for exact signed distances on the selected region and each supplied ordered outer Renderer. footwearRendererPaths remains the explicit legacy foot readback input. chestBlendshapeNames remains the explicit chest-contour specialization. When NOT to use: do not infer build-time results from an unprocessed Edit Mode mesh or alter any scene or mesh. Negative example: do not call it to repair a deformed mesh.",
         "read/debug",
         unity_skinning.inspect_skinned_mesh_deformation_sync,
         write=False,
