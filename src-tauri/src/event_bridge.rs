@@ -206,6 +206,22 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
         {
             event["textDelta"] = serde_json::Value::String(value.to_owned());
         }
+        if let Some(part) = runtime_delta.get("reasoningDelta") {
+            let id = bounded_event_text(part.get("itemId"), 180);
+            let regime = part.get("regime").and_then(|v| v.as_str());
+            if !id.is_empty() && matches!(regime, Some("raw" | "summary" | "opaque")) {
+                let mut out = serde_json::json!({"itemId":id,"regime":regime});
+                if regime != Some("opaque") {
+                    if let Some(text) = part.get("delta").and_then(|v| v.as_str()) {
+                        out["delta"] = text.chars().take(16_384).collect::<String>().into();
+                    }
+                }
+                if part.get("done").and_then(|v| v.as_bool()) == Some(true) {
+                    out["done"] = true.into();
+                }
+                event["reasoningDelta"] = out;
+            }
+        }
         if let Some(author_role) = runtime_delta.get("authorRole").and_then(|value| value.as_str()) {
             event["authorRole"] = author_role.into();
         }
@@ -440,6 +456,7 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
             | "command"
             | "subagent"
             | "assistant"
+            | "reasoning"
             | "context_compaction"
     ) {
         return None;
@@ -452,6 +469,24 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
     }
     let source = value.get("payload").and_then(|item| item.as_object());
     let mut payload = serde_json::Map::new();
+    if kind == "reasoning" {
+        let data = source?;
+        let regime = data.get("regime")?.as_str()?;
+        let item = bounded_event_text(data.get("itemId"), 180);
+        if item.is_empty() || !matches!(regime, "raw" | "summary") || data.get("summary")?.as_str()?.trim().is_empty() {
+            return None;
+        }
+        payload.insert("itemId".into(), item.into());
+        payload.insert("regime".into(), regime.into());
+        for key in ["providerRequestIndex", "durationMs"] {
+            if let Some(n) = data.get(key).and_then(|v| v.as_u64()) {
+                payload.insert(key.into(), n.into());
+            }
+        }
+    }
+    if let Some(n @ 1..=1_000_000) = source.and_then(|p| p.get("targetCount")?.as_u64()) {
+        payload.insert("targetCount".into(), n.into());
+    }
     for (key, limit) in [
         ("label", 160usize),
         ("status", 80usize),
@@ -469,7 +504,7 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
         }
     }
     if let Some(summary) = source.and_then(|item| item.get("summary")).and_then(|value| value.as_str()) {
-        let summary = if kind == "assistant" { summary.to_owned() } else { summary.chars().take(1_000).collect() };
+        let summary = if kind == "assistant" { summary.to_owned() } else { summary.chars().take(if kind == "reasoning" { 16_384 } else { 1_000 }).collect() };
         if !summary.is_empty() {
             payload.insert("summary".to_string(), serde_json::Value::String(summary));
         }
@@ -1230,7 +1265,7 @@ pub(crate) fn desktop_backend_event_allowed(event_type: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{desktop_backend_event_allowed, sanitize_backend_event};
+    use super::{desktop_backend_event_allowed, sanitize_backend_event, sanitize_runtime_timeline_event};
 
     #[test]
     fn package_progress_projects_only_display_fields_and_preserves_ownership() {
@@ -1923,6 +1958,25 @@ mod tests {
             assert_eq!(delta["continuationSource"], "question_answered");
         }
         assert!(event(&"q".repeat(241)).is_none());
+    }
+
+    #[test]
+    fn visible_reasoning_and_target_counts_survive_the_bridge_without_private_fields() {
+        for regime in ["raw", "summary", "opaque"] {
+            let out = sanitize_backend_event(serde_json::json!({
+                "type":"agentRuntimeDelta", "payload":{"clientTurnId":"c", "turnId":"t", "sessionId":"s",
+                "reasoningDelta":{"itemId":"a","regime":regime,"delta":" ", "signature":"secret","done":true},
+                "timelineEvent":{"kind":"reasoning","sequence":1,"id":"r","timestamp":"now",
+                "payload":{"itemId":"a","regime":regime,"summary":"visible","durationMs":20,"signature":"secret"}}}
+            })).unwrap();
+            assert!(!out.to_string().contains("secret"));
+            assert_eq!(out["reasoningDelta"]["done"], true);
+            assert_eq!(out["reasoningDelta"]["delta"].is_null(), regime == "opaque");
+            assert_eq!(out["timelineEvent"].is_null(), regime == "opaque");
+        }
+        let tool = sanitize_runtime_timeline_event(&serde_json::json!({"kind":"tool_call",
+            "id":"a","timestamp":"now","sequence":0,"payload":{"targetCount":3}})).unwrap();
+        assert_eq!(tool["payload"]["targetCount"], 3);
     }
 
     #[test]

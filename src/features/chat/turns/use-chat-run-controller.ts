@@ -650,7 +650,7 @@ export function useChatRunController({
     const owner = findDispatched(delta.sessionId, clientTurnId);
     const chat = owner && getChatById(owner.chatId);
     if (!owner || (owner.turnId && owner.turnId !== delta.turnId)
-      || lanesRef.current.get(owner.chatId)?.stopping
+      || (lanesRef.current.get(owner.chatId)?.stopping && timelineEvent?.kind !== "reasoning")
       || chat?.sessionId !== owner.sessionId) {
       return;
     }

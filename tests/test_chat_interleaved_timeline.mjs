@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { buildTimelinePresentation } from "../src/lib/chat-timeline-presentation.ts";
-import { projectConversationSteeringMessages } from "../src/lib/chat-steering-projection.ts";
+import { build } from "esbuild";
+const bundle = await build({
+  stdin: { resolveDir: import.meta.dirname, contents: `
+    export { buildTimelinePresentation } from "../src/lib/chat-timeline-presentation";
+    export { projectConversationSteeringMessages } from "../src/lib/chat-steering-projection";` },
+  platform: "node", format: "esm", bundle: true, write: false,
+});
+const { buildTimelinePresentation, projectConversationSteeringMessages } =
+  await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 
-const timelineSource = await readFile(resolve(import.meta.dirname, "..", "src/components/chat/conversation-timeline.tsx"), "utf8");
 const timeline = [
   { id: "public-1", sequence: 0, timestamp: "2026-08-14T00:02:00.000Z", kind: "assistant", payload: { summary: "public progress 1", status: "progress" } },
   { id: "call-1", sequence: 1, timestamp: "2026-08-14T00:02:01.000Z", kind: "tool_call", payload: { actionId: "interleaved-1", tool: "vrcforge_list_directory", status: "started" } },
@@ -21,13 +25,6 @@ assert.deepEqual(
   ["assistant:public progress 1", "tool", "assistant:public progress 2", "tool", "assistant:final summary"],
   "all public assistant updates must remain in their original timeline order",
 );
-
-const assistantBranch = timelineSource.slice(
-  timelineSource.indexOf('if (entry.type === "assistant")'),
-  timelineSource.indexOf("for (const invocation", timelineSource.indexOf('if (entry.type === "assistant")')),
-);
-assert.match(assistantBranch, /processRows\.push/, "a public progress update must remain inside the process fold before the final summary");
-assert.match(timelineSource, /renderFinalAssistantRow/, "the final summary owns a separate visible row");
 
 const questionId = "question_visual_checkpoint";
 const questionTurnId = `initial:question:${questionId}:feedback:2`;

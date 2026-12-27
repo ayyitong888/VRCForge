@@ -16,6 +16,25 @@ def pick(value, keys):
     return {key: value[key] for key in keys.split() if isinstance(value, dict) and key in value}
 
 
+def timeline_fields(kind, original):
+    extra = activity_fields(kind, original)
+    if kind == "reasoning":
+        return extra
+    return {**pick(original, "label summary status tool phase messageId authorRole actionId callEventId correctionForActionId targetLabel subagentStatus dispatchBatchId subagentRole subagentProvider subagentModel subagentThinkingLevel subagentReportedModel pagination"), **extra}
+
+
+def activity_fields(kind, payload):
+    if kind == "reasoning":
+        if payload.get("regime") not in ("raw", "summary") or not payload.get("itemId"):
+            return None
+        text = payload.get("summary")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        return {**pick(payload, "itemId regime durationMs providerRequestIndex status"), "summary": text[:16384]}
+    count = payload.get("targetCount")
+    return {"targetCount": count} if type(count) is int and 0 < count <= 1_000_000 else {}
+
+
 def project_tool_summary(source: Mapping[str, Any], displayed: dict[str, Any]) -> None:
     """Use original receipt facts before dropping raw fields from the displayed copy."""
     if "summary" not in displayed:
@@ -99,6 +118,7 @@ def timeline_preview_indices(timeline: list, limit: int, *, tail=False) -> list[
                 earlier_captures.append(index)
             else:
                 captures.append(index)
+        # Visible reasoning shares ordinary activity priority, below dialogue and captures.
         elif tail or len(ordinary) < limit:
             ordinary.append(index)
     # Preserve unresolved work and the most recent public dialogue before tool

@@ -309,3 +309,26 @@ def test_cancel_watcher_closes_client_and_joins():
     assert client.closed == 1
     assert len(result) == 1 and "cancelled" in str(result[0])
     assert not any(thread.name == "responses-native-cancel" for thread in threading.enumerate())
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("effort", ["high", "none", ""])
+def test_openai_stateless_reasoning_opt_in(native, effort):
+    from provider_runtime_adapters import OpenAIResponsesAdapter, ProviderRuntimeRequest
+    client = FakeClient()
+    payload = {}
+    response = {"status":"completed", "output":[MESSAGE], "output_text":"Reading."}
+
+    def create(**kwargs):
+        payload.update(kwargs)
+        return iter([{"type":"response.completed", "response":response}]) if native else response
+
+    client.responses.create = create
+    adapter = OpenAIResponsesAdapter(api_key="fixture", base_url="https://offline.invalid", client_factory=lambda **kw:client)
+    if native:
+        adapter.send_native_request(model="alias", messages=[{"role":"user","content":"test"}], tools=[], reasoning_effort=effort)
+    else:
+        adapter.send_request(ProviderRuntimeRequest(model="alias", prompt="test", instructions="", reasoning_effort=effort))
+    assert payload["store"] is False
+    assert payload.get("reasoning", {}).get("summary") == ("auto" if effort == "high" else None)
+    assert ("reasoning.encrypted_content" in payload.get("include", [])) == (effort == "high")

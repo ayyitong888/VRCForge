@@ -22,6 +22,7 @@ import { projectConversationTasks } from "../../lib/chat-task-projection";
 import { runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
 import { projectConversationLayoutBlocks, type ChatProcessRound } from "../../lib/chat-process-rounds";
 import type { TranscriptViewportHandle } from "./chat-transcript-viewport";
+import { ReasoningExpansion } from "./reasoning-block";
 import { ChatHistoryViewport } from "./chat-history-viewport";
 import { useChatTurnMarkers } from "./use-chat-turn-markers";
 import { isExternalRuntimeStream } from "../../lib/runtime-stream-owner";
@@ -198,6 +199,7 @@ export function ChatHistory({
     : undefined;
   if (inspectedRequestScope && inspectedRequestScope.key !== inspectorKey) setInspectedRequestScope(undefined);
   const [answerSpace, setAnswerSpace] = useState<{ key: string; height: number }>();
+  const reasoningExpansion = useMemo(() => new Map<string, boolean>(), [conversationRenderScope]);
   const [expandedProcesses, setExpandedProcesses] = useState<Record<string, boolean>>({});
   const packageTurns = new Set<string>();
   if (!readOnlyHistory && runtimeSessionId) {
@@ -587,6 +589,7 @@ export function ChatHistory({
     </div>
   ) : (
     <>
+    <ReasoningExpansion.Provider value={reasoningExpansion}>
     <ChatHistoryViewport
       scopeKey={conversationRenderScope} markers={navigationMarkers}
       onLoadTurn={onLoadNavigationTurn} onPreviewTurn={onPreviewNavigationTurn}
@@ -611,6 +614,7 @@ export function ChatHistory({
       }
       rows={renderHistoryRows()}
     />
+    </ReasoningExpansion.Provider>
     {inspectedRequestScope && inspectedRequestScope.key === inspectorKey &&
       <ProviderRequestDetails scope={inspectedRequestScope} onClose={() => setInspectedRequestScope(undefined)} />}
     </>

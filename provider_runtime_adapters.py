@@ -227,7 +227,7 @@ class _ResponsesRequestBase:
         elif request.structured_output:
             payload["text"] = {"format": {"type": "json_object"}}
         if request.reasoning_effort:
-            payload["reasoning"] = {"effort": request.reasoning_effort}
+            self._configure_reasoning(payload, request.reasoning_effort)
         if request.max_output_tokens is not None:
             payload["max_output_tokens"] = request.max_output_tokens
         client = self._client(streaming=request.stream_callback is not None or request.mode == "probe")
@@ -280,6 +280,16 @@ class _ResponsesRequestBase:
             close = getattr(client, "close", None)
             if callable(close):
                 close()
+
+
+    def _configure_reasoning(self, payload, effort):
+        payload["reasoning"] = {"effort": effort}
+        if self._native_require_encrypted_reasoning and effort != "none":
+            payload["reasoning"]["summary"] = "auto"
+            if payload.get("store") is False:
+                includes = payload.setdefault("include", [])
+                if "reasoning.encrypted_content" not in includes:
+                    includes.append("reasoning.encrypted_content")
 
 
 class _ResponsesProtocolAdapter(_ResponsesRequestBase):
@@ -395,7 +405,7 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
         if functions:
             payload["tools"] = functions
         if reasoning_effort:
-            payload["reasoning"] = {"effort": reasoning_effort}
+            self._configure_reasoning(payload, reasoning_effort)
         if max_output_tokens is not None:
             payload["max_output_tokens"] = max_output_tokens
         response = stream_response(

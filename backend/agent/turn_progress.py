@@ -1,10 +1,42 @@
 """Publish each persisted timeline event and track its timing within the current turn."""
 from __future__ import annotations
 
+import re
 import sys
+from urllib.parse import urlsplit
+from credential_redaction import redact_persistence_text
 import time
 from typing import Any
 from backend.agent import observe as runtime_observation
+
+
+def tool_targets(arguments):
+    result = {}
+    for key in ("targets", "items", "changes", "operations", "edits", "materials", "paths", "objects", "assetPaths", "materialPaths"):
+        values = arguments.get(key)
+        if isinstance(values, list) and 0 < len(values) <= 1_000_000:
+            result["targetCount"] = len(values)
+            break
+    for key in ("packagePath", "materialPath", "assetPath", "objectPath", "scenePath", "rendererPath",
+                "path", "avatarPath", "skillName", "skill", "componentType", "name", "block", "url",
+                "query", "projectPath", "projectRoot"):
+        value = arguments.get(key)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        value = value.strip()
+        if key == "url" or "://" in value:
+            try:
+                value = urlsplit(value).hostname or ""
+            except ValueError:
+                continue
+        elif key == "query" and re.search(r"[@=:?&#/\\]|password|token|secret|bearer|api.?key", value, re.I):
+            continue
+        else:
+            value = re.split(r"[?#]", value.replace("\\", "/"))[0].rstrip("/").split("/")[-1]
+        if value and not re.search(r"[\r\n@]|^[a-z]:$", value, re.I) and redact_persistence_text(value) == value:
+            result["targetLabel"] = value[:160]
+            break
+    return result
 
 
 def timed_preparation(turn_id, stage, operation, /, *args, **kwargs):
@@ -29,7 +61,7 @@ def timed_preparation(turn_id, stage, operation, /, *args, **kwargs):
 
 
 def timeline_publisher(
-    *, state, runs, publish, session_id, turn_id, client_turn_id, task_loop, params,
+    *, visible=False, state, runs, publish, session_id, turn_id, client_turn_id, task_loop, params,
     project_root, identity, timeline, timeline_clock_start, cancellation_reason,
 ):
     previous_timeline_timing: dict[str, Any] | None = None
@@ -53,10 +85,10 @@ def timeline_publisher(
         call_trace: dict[str, Any] | None = None,
         transient_phase: str = "",
     ) -> None:
-        """Persist the visible runtime order without prompts, CoT, or raw arguments."""
+        """Persist the visible runtime order without prompts, private provider state, or raw arguments."""
         nonlocal previous_timeline_timing
-        compaction_terminal = kind == "context_compaction" and status in {"completed", "cancelled", "failed"}
-        if not compaction_terminal and (cancellation_reason() is not None or state.cancel_requested(
+        terminal = kind == "reasoning" or (kind == "context_compaction" and status in {"completed", "cancelled", "failed"})
+        if not terminal and (cancellation_reason() is not None or state.cancel_requested(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
         )):
             return
@@ -71,11 +103,7 @@ def timeline_publisher(
         if kind == "tool_call":
             transient_phase = "running_tool"
         if kind == "tool_call" and isinstance(chat_tool_input, dict):
-            for key in ("assetPath", "objectPath", "scenePath", "rendererPath", "path", "avatarPath", "projectPath", "name", "block"):
-                target = chat_tool_input.get(key)
-                if isinstance(target, str) and target.strip():
-                    payload["targetLabel"] = target.strip().replace("\\", "/").rstrip("/").split("/")[-1][:160]
-                    break
+            payload.update(tool_targets(chat_tool_input))
         if kind == "tool_result" and chat_tool_step and chat_tool_step.get("callEventId"):
             payload["callEventId"] = chat_tool_step["callEventId"]
         timeline.append(event)
@@ -102,7 +130,7 @@ def timeline_publisher(
             chat_tool_input=chat_tool_input, chat_tool_step=chat_tool_step,
         )
         persisted_at = time.perf_counter()
-        if compaction_terminal or cancellation_reason() is None and not state.cancel_requested(
+        if terminal or cancellation_reason() is None and not state.cancel_requested(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
         ):
             try:
@@ -127,4 +155,6 @@ def timeline_publisher(
             "publishMs": round((time.perf_counter() - persisted_at) * 1000, 3),
         }
 
+    from backend.diagnostics.request_details import bind_visible_timeline
+    bind_visible_timeline(append_timeline_event if visible else None)
     return append_timeline_event

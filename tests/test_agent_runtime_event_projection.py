@@ -464,3 +464,20 @@ def test_long_question_continuation_retains_captures_and_final_in_order() -> Non
     assert projected["plan"]["completionGate"] == {"status": "blocked", "reason": "question_pending", "questionId": "decision-1"}
     assert "privateResult" not in repr(events) and "imagePath" not in repr(events)
     assert project_runtime_turn_event(projected) == projected
+
+
+def test_visible_reasoning_and_targets_keep_their_shape_at_settlement_and_reopen():
+    from backend.agent.turn_progress import tool_targets
+    part = {"regime": "raw", "itemId": "part", "summary": "x" * 2000, "durationMs": 1234, "providerRequestIndex": 2}
+    targets = tool_targets({"materialPath": "Assets/Example.mat", "changes": [{}, {}, {}]})
+    assert targets == {"targetLabel": "Example.mat", "targetCount": 3}
+    assert tool_targets({"url":"https://user:pass@example.org/path?token=x"}) == {"targetLabel": "example.org"}
+    assert tool_targets({"query":"api_key=hidden"}) == {}
+    payload = {"continuationSource":"foreground_completed", "sessionId":"s", "turnId":"t", "plan":{},
+               "timeline":[{"id":"r", "kind":"reasoning", "sequence":0, "payload":dict(part, signature="private")},
+                           {"id":"o", "kind":"reasoning", "sequence":1, "payload":dict(part, regime="opaque")},
+                           {"id":"c", "kind":"tool_call", "sequence":2, "payload":targets}]}
+    for result in (project_response(payload), project_runtime_turn_event(payload)):
+        reasoning, call = result["timeline"]
+        assert reasoning["payload"] == part
+        assert call["payload"]["targetCount"] == 3

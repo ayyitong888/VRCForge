@@ -76,12 +76,16 @@ def test_worker_and_async_broadcasts_are_fifo_even_during_slow_send():
         socket.send_json.side_effect = send
         await bus.connect(socket)
         # Keep the loop on this tick until the worker has enqueued but cannot yet send.
-        worker = Thread(target=bus.broadcast_from_sync, args=("agentRuntimeDelta", {"phase": "waiting_for_model"}))
+        part = {"itemId": "r", "regime": "raw", "delta": " "}
+        worker = Thread(target=bus.broadcast_from_sync, args=("agentRuntimeDelta", {
+            "phase": "waiting_for_model", "reasoningDelta": part,
+        }))
         worker.start()
         worker.join(timeout=2)
         assert not worker.is_alive()
         await bus.broadcast("agentRuntimeDelta", {"phase": "running_tool"})
         assert [row["phase"] for row in received] == ["waiting_for_model", "running_tool"]
+        assert received[0]["reasoningDelta"] == part
         assert 0 < received[0]["turnSeq"] < received[1]["turnSeq"]
 
     asyncio.run(scenario())

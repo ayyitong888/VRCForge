@@ -3,7 +3,7 @@ import { correctedActionId, terminalIssueText, type RuntimePresentationTranslato
 import type { SubAgentTask } from "./api/sub-agents";
 import type { AgentApproval, AgentRuntimeResponse, RuntimeBusinessStatus, RuntimeProviderDetail, RuntimeToolPagination } from "./api/types";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
-import { timelineCallFields, normalizeRuntimeToolPagination, normalizeSubAgentTimelineMetadata, normalizeTimelineAuthorRole, normalizeTimelineCaptures } from "./chat-streaming";
+import { normalizeAgentRuntimeTimelineEvent, timelineCallFields, normalizeRuntimeToolPagination, normalizeSubAgentTimelineMetadata, normalizeTimelineAuthorRole, normalizeTimelineCaptures } from "./chat-streaming";
 
 export type TimelineBatchKind = "command" | "tool" | "file_edit" | "subagent" | "process";
 
@@ -12,6 +12,7 @@ export type TimelineInvocation = {
   detailRef?: ChatTimelineEvent["payload"]["detailRef"];
   actionId?: string;
   targetLabel?: string;
+  targetCount?: number;
   fileTargetId?: number;
   commandTitle?: string;
   correctionForActionId?: string;
@@ -27,6 +28,7 @@ export type TimelineInvocation = {
 };
 
 export type TimelinePresentationEntry =
+  | { type: "reasoning"; id: string; startedAt: string; event: ChatTimelineEvent }
   | {
       type: "batch";
       id: string;
@@ -196,8 +198,26 @@ const TOOL_OPERATION_KEYS: Record<string, string> = {
   delegate_subagent: "agent.timeline.runSubagent",
 };
 
-const UNITY_READ_TOOL_RE = /^(?:unity_|vrc_)(?:\w+_)?(?:scan|inspect|get|list|find|check|describe|tree|summary|hierarchy|components|parameters|materials|meshes|blendshapes|read|preview|status|validation|audit|doctor|plan)(?:_|$)|^list_user_unity_tools$/;
-const UNITY_WRITE_TOOL_RE = /^(?:unity_|vrc_|fit_|wardrobe_|import_|facetracking_|save_|set_|create_|add_|remove_|delete_|apply_|update_|configure_|setup_|rename_|duplicate_)/;
+const verbs: Record<string, string> = {
+  install: "install", open: "open", import: "import", export: "export", create: "create", add: "create",
+  remove: "remove", delete: "remove", save: "save", bind: "bind", read: "read", get: "read", list: "read",
+  find: "find", search: "find", inspect: "check", check: "check", status: "check", doctor: "check",
+  validate: "check", scan: "check", audit: "check", preview: "check", test: "check",
+  set: "edit", apply: "edit", update: "edit", change: "edit", edit: "edit", configure: "edit",
+  rename: "edit", modify: "edit", write: "edit", replace: "edit", assign: "edit",
+};
+const domains = ["core", "project", "material", "package", "component", "avatar", "asset", "scene",
+  "object", "property", "skill", "texture", "mesh", "animation", "prefab", "shader", "target", "file"];
+
+export function toolAction(tool: string) {
+  const words = tool.toLowerCase().split("_");
+  const action = words.includes("status") || words.includes("doctor") ? "check"
+    : words.map(word => verbs[word]).find(Boolean);
+  if (!action) return;
+  const domain = words.includes("doctor") ? "connection" : words.includes("gameobject") ? "object"
+    : domains.find(name => words.includes(name) || words.includes(name + "s"));
+  if (domain) return { action, domain };
+}
 
 export function toolOperationDisplayKey(tool: string, kind?: TimelineBatchKind): string | undefined {
   const runtimeKey = runtimeToolDisplayNameKey(tool);
@@ -211,8 +231,6 @@ export function toolOperationDisplayKey(tool: string, kind?: TimelineBatchKind):
   if (kind === "command") return "agent.timeline.runCommand";
   if (kind === "file_edit") return "agent.timeline.editFile";
   if (kind === "subagent" || label.includes("subagent")) return "agent.timeline.runSubagent";
-  if (UNITY_READ_TOOL_RE.test(label) || UNITY_READ_TOOL_RE.test(withoutUnity)) return "agent.timeline.inspectScene";
-  if (UNITY_WRITE_TOOL_RE.test(label) || UNITY_WRITE_TOOL_RE.test(withoutUnity)) return "agent.timeline.modifyScene";
   return undefined;
 }
 
@@ -586,7 +604,7 @@ export function projectRuntimeResponseForDisplay(
 
 const TIMELINE_KINDS = new Set<ChatTimelineEvent["kind"]>([
   "phase",
-  "planner",
+  "planner", "reasoning",
   "tool_call",
   "tool_result",
   "file_edit",
@@ -763,7 +781,7 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
       if (event.payload.summary) retries.get(id)?.push([event.payload.summary, event.payload.label].join(" · "));
       continue;
     }
-    if (["assistant", "phase", "context_compaction", "subagent"].includes(event.kind)) continue;
+    if (["assistant", "reasoning", "phase", "context_compaction", "subagent"].includes(event.kind)) continue;
     const identity = invocationIdentity(event);
 
     // Older supervised request records used file_edit/command before the
@@ -859,6 +877,11 @@ function interleavedTimelineEntries(
       entries.push({ type: "subagent", id: event.id, startedAt: event.timestamp, event: current });
       continue;
     }
+    if (event.kind === "reasoning") {
+      flushBatch();
+      entries.push({ type: "reasoning", id: event.id, startedAt: event.timestamp, event });
+      continue;
+    }
     if (event.kind === "context_compaction") {
       if (event.payload.status === "completed") {
         flushBatch();
@@ -946,6 +969,10 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
   const projected = source.flatMap((raw, index) => {
     if (!TIMELINE_KINDS.has(raw.kind as ChatTimelineEvent["kind"])) return [];
     const kind = raw.kind as ChatTimelineEvent["kind"];
+    if (kind === "reasoning") {
+      const event = normalizeAgentRuntimeTimelineEvent(raw, true);
+      return event ? [event] : [];
+    }
     const payload = raw.payload && typeof raw.payload === "object" ? raw.payload : {};
     const captures = kind === "tool_result" ? normalizeTimelineCaptures(payload.captures) : [];
     const pagination = kind === "tool_result" ? normalizeRuntimeToolPagination(payload.pagination) : undefined;

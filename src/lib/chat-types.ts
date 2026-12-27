@@ -137,6 +137,7 @@ export type ChatCompactionState = {
 export type ChatTimelineEventKind =
   | "phase"
   | "planner"
+  | "reasoning"
   | "tool_call"
   | "tool_result"
   | "file_edit"
@@ -167,6 +168,11 @@ export type ChatTimelineEvent = {
     callEventId?: string;
     correctionForActionId?: string;
     targetLabel?: string;
+    targetCount?: number;
+    itemId?: string;
+    regime?: "raw" | "summary";
+    durationMs?: number;
+    providerRequestIndex?: number;
     startedAt?: string;
     fileTargetId?: number;
     actionId?: string;

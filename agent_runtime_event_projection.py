@@ -9,7 +9,7 @@ from typing import Any
 
 from agent_question_service import project_user_action_summary
 from backend.providers.errors import upstream_detail
-from backend.sessions.display_projection import project_business_failure, project_tool_summary, timeline_preview_indices
+from backend.sessions.display_projection import activity_fields, project_business_failure, project_tool_summary, timeline_preview_indices
 from chat_resource_image import public_capture_previews
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES
 
@@ -454,6 +454,10 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
                     for key in ("label", "summary", "status", "tool", "phase", "actionId", "callEventId", "correctionForActionId", "targetLabel", "messageId", "subagentStatus", "authorRole")
                     if raw_payload.get(key) is not None
                 }
+                extra = activity_fields(item["kind"], raw_payload)
+                if extra is None:
+                    continue
+                item["payload"].update(extra)
                 if item["kind"] == "assistant" and isinstance(raw_payload.get("summary"), str):
                     item["payload"]["summary"] = raw_payload["summary"]
                 elif item["kind"] == "tool_result":

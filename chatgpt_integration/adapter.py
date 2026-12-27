@@ -150,7 +150,7 @@ class ChatGPTResponsesAdapter:
         }
         effort = direct_reasoning_effort(request.reasoning_effort)
         if effort:
-            payload["reasoning"] = {"effort": effort}
+            payload["reasoning"] = {"effort": effort, **({"summary": "auto"} if effort != "none" else {})}
         if request.mode == "planner":
             payload["tools"] = _namespace_tools([_TOOL_SCHEMA])
         elif request.structured_output:
@@ -191,7 +191,7 @@ class ChatGPTResponsesAdapter:
         }
         effort = direct_reasoning_effort(reasoning_effort)
         if effort:
-            payload["reasoning"] = {"effort": effort}
+            payload["reasoning"] = {"effort": effort, **({"summary": "auto"} if effort != "none" else {})}
         if max_output_tokens is not None:
             payload["max_output_tokens"] = max_output_tokens
         grouped_tools = _namespace_tools(tools)

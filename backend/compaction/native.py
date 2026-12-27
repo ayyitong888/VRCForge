@@ -273,7 +273,7 @@ class NativeBudget:
                 if item in current_context and item.get("humanUser") is not True:
                     continue
                 safe = {key: value for key, value in item.items()
-                        if key not in {"reasoning_content", "responses_output"}}
+                        if key not in {"reasoning_content", "reasoning", "thinking", "reasoning_details", "responses_output"}}
                 calls = safe.get("tool_calls") or []
                 if calls:
                     group = [safe]

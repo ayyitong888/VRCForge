@@ -9,7 +9,7 @@ const bundle = await build({
   },
   bundle: true, format: "esm", platform: "node", write: false,
 });
-const { normalizeAgentRuntimePhase, normalizeAgentRuntimeTimelineEvent, applyAgentRuntimeDeltaToStreamingItem, mergeRuntimeTimelines } =
+const { visibleParts, normalizeAgentRuntimePhase, normalizeAgentRuntimeTimelineEvent, applyAgentRuntimeDeltaToStreamingItem, mergeRuntimeTimelines } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 import { RuntimeQueueArbitrator, takeNextRunnableQueuedTurn } from "../src/lib/runtime-queue-arbitration.ts";
 
@@ -73,7 +73,16 @@ assert.match(
 assert.equal(applyAgentRuntimeDeltaToStreamingItem(live, { phase: "waiting_for_model" }).text, "",
   "a new model pass clears the previous reply");
 assert.ok(streamingBranch.includes("<LiveReply ") && streamingBranch.indexOf("StreamingPhaseStatus") > streamingBranch.indexOf("<LiveReply "), "phase status must render after the optional text block, independently of whether text exists");
-assert.doesNotMatch(streamingBranch, /reasoning|trace|chain.of.thought|cot/i);
+for (const regime of ["raw", "summary", "opaque"]) {
+  const part = { itemId: "r1", regime, delta: "visible fragment", signature: "private" };
+  const stream = applyAgentRuntimeDeltaToStreamingItem(live, { reasoningDelta: part });
+  assert.equal(visibleParts(stream)?.[0]?.summary, regime === "opaque" ? undefined : part.delta);
+  assert.doesNotMatch(JSON.stringify(stream), /visible fragment|private/);
+  const event = normalizeAgentRuntimeTimelineEvent({ kind: "reasoning", id: "r", timestamp: "now", sequence: 2,
+    payload: { ...part, summary: "v".repeat(18000) } });
+  assert.equal(event?.payload.summary.length, regime === "opaque" ? undefined : 16384);
+  assert.equal(event?.payload.signature, undefined);
+}
 const arb = new RuntimeQueueArbitrator(8);
 const first = arb.reserve("q0", 0);
 const second = arb.reserve("q1", 0);

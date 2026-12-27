@@ -42,7 +42,7 @@ import { ChatResourceImageContext } from "../../features/chat/media/chat-resourc
 import { capturePreviewsForQuestion } from "../../features/chat/questions/capture-previews";
 import { QuestionCaptureGallery } from "../../features/chat/questions/question-capture-gallery";
 import { ChatToolDetail, ToolDiagnosticsContext } from "./chat-tool-detail";
-import { activityIcon, activityIcons } from "./tool-activity-summary";
+import { concreteTitle, activityIcon, activityIcons } from "./tool-activity-summary";
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { ChatDeepLink } from "./chat-deep-link";
 import { chatDeepLink } from "../../lib/chat-deep-link";
@@ -51,6 +51,7 @@ import type { TimelineQuestionMessage } from "../../lib/chat-steering-projection
 import type { ChatResourceImageScope } from "../../features/chat/media/load-chat-resource-image";
 import { AttachmentStrip } from "./composer";
 import { RunRow, SharedTurnProcessHeader, TimelineApprovalRuns, buildAgentTimelineRows, buildDurableTimelineRows, type SharedTurnProcess } from "./conversation-timeline";
+import { LiveReasoningBlock } from "./reasoning-block";
 import { useRuntimeTurnValue } from "../../lib/live-chat-turn";
 
 const UNFINISHED_TURN_STATES = new Set([
@@ -242,10 +243,11 @@ function ConversationCardView({
   // A question can move from a standalone card into the current reply as it
   // arrives. Otherwise only the text block needs to subscribe to new tokens.
   const inlineQuestions = pendingQuestions.length > 0 || sourceItem.id.startsWith("question-continuation:");
-  const live = useRuntimeTurnValue(sourceItem, current =>
-    current.type === "streaming" && !inlineQuestions ? current.timeline : current);
-  const item = live && !Array.isArray(live) ? live : sourceItem.type === "streaming"
-    ? { ...sourceItem, timeline: live } : sourceItem;
+  const timeline = useRuntimeTurnValue(sourceItem, current => current.type === "streaming" ? current.timeline : undefined);
+  const questionText = useRuntimeTurnValue(sourceItem, current =>
+    inlineQuestions && current.type === "streaming" ? current.text : undefined);
+  const item = sourceItem.type === "streaming"
+    ? { ...sourceItem, timeline, text: questionText ?? sourceItem.text } : sourceItem;
   const { t } = useTranslation();
   const agentItem = item.type === "agent" ? item : undefined;
   const response = useMemo(() => agentItem && projectRuntimeResponseForDisplay(responseWithItemTimeline(agentItem), t, retiredLoopPause),
@@ -809,6 +811,7 @@ function ConversationCardView({
               </SteeringTitleLookup.Provider>
             </TimelineApprovalRuns.Provider>
           </div>
+          {sourceItem.type === "streaming" && <LiveReasoningBlock item={sourceItem} />}
           {isStreaming ? (
             inlineQuestions ? (liveQuestionActions ? <div>{liveReply}{liveQuestionActions}</div> : liveReply)
               : sourceItem.type === "streaming" ? <LiveReply item={sourceItem} lastAssistantText={lastAssistantText} /> : null
@@ -1049,16 +1052,15 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
       ? t("chat.runtimePhase.reconnecting", { attempt: reconnectAttempt, max: item.providerRetry?.max || 5 })
       : waitingWindow
         ? t("chat.runtimePhase.waitingForModelProgress")
-        : item.phase === "waiting_for_model" && item.providerResponding
-          ? t("chat.runtimePhase.thinking")
-          : streamingPhaseLabel(item.phase, t);
+        : streamingPhaseLabel(item.phase, t);
   const activeIcon = activeOperation && activityIcon(activeOperation);
   const ActiveIcon = activeIcon && activityIcons[activeIcon];
   const tool = item.runningTool || activeOperation?.label;
   const operationNameKey = tool && toolOperationDisplayKey(tool);
   const operation = operationNameKey ? t(operationNameKey)
-    : tool ? t("chat.runtimePhase.callingTool", { tool }) : phaseLabel;
-  const label = [operation, activeOperation?.targetLabel].filter(Boolean).join(" · ");
+    : tool ? t("chat.runtimePhase.callingTool", { tool: tool.replace(/^(?:vrcforge_|unity_)+/, "").replace(/_/g, " ") }) : phaseLabel;
+  const label = (tool && concreteTitle(tool, activeOperation?.targetLabel, activeOperation?.targetCount, true, activeOperation?.status))
+    || [operation, activeOperation?.targetLabel].filter(Boolean).join(" · ");
   const waiting = waitingWindow !== undefined;
   const reconnectDetail = item.providerRetry?.terminal === "NO_MORE_RETRY"
     ? t("chat.runtimePhase.reconnectingRetry")
@@ -1068,7 +1070,7 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
         : t("chat.runtimePhase.waitingForModelDetail")
       : t("chat.runtimePhase.reconnectingDetail");
   const active = !waiting && reconnectAttempt === undefined && item.phase !== "waiting_for_approval";
-  const content = <span className="chat-current-activity__label" data-active={active || undefined} role="status">{label}</span>;
+  const content = <span className="chat-current-activity__label min-w-0 truncate" data-active={active || undefined} role="status">{label}</span>;
   return (
     <div className="chat-current-activity mt-3 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase={running ? "running_tool" : item.phase || "unknown"}>
       {reconnecting || waiting ? (

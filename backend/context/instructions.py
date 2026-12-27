@@ -638,7 +638,7 @@ def quote_tool_history_without_reasoning(messages: list[dict[str, Any]]) -> list
         flush()
         if item["role"] == "assistant":
             has_reasoning = (
-                bool(item.get("reasoning_content"))
+                any(item.get(key) for key in ("reasoning_content", "reasoning", "thinking", "reasoning_details"))
                 or any(part.get("type") == "reasoning" and part.get("content") for part in item.get("responses_output", []))
                 or any(part.get("type") in {"thinking", "redacted_thinking"} for part in item.get("anthropic_content", []))
             )

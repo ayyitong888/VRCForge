@@ -138,6 +138,8 @@ def _planner_loopback(
                     {"choices": [{"index": 0, "delta": {"content": encoded[midpoint:]}, "finish_reason": "stop"}]},
                     {"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}},
                 ]
+            if payload.get("visible_parts"):
+                events[:0] = [{"choices": [{"index": 0, "delta": part}]} for part in payload["visible_parts"]]
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -260,6 +262,10 @@ def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path)
             },
         },
     ]
+    responses[0]["visible_parts"] = [
+        {"reasoning": "checking"}, {"reasoning": " "}, {"reasoning": "files"},
+        {"reasoning_details": [{"type":"reasoning.encrypted", "index":0, "data":"private-cipher"}]},
+    ]
     with _planner_loopback(responses, records, native=True) as base_url:
         config_path = tmp_path / "provider-config.json"
         configured_service = _configured_service(config_path, base_url + "/chat/completions")
@@ -283,22 +289,33 @@ def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path)
             ), patch.object(
                 type(gateway.runtime_skills), "execute", autospec=True, side_effect=execute_skill
             ):
-                result = gateway.turns.run_turn(
-                    {
-                        "message": "Inspect the configured runtime and finish when both checks are complete.",
-                        "provider": "custom",
-                        "model": "loop-model",
-                        "session_id": "configured-provider-loop-session",
-                        "client_turn_id": "configured-provider-loop-turn",
-                        "maxAgenticTurns": 4,
-                    }
-                )
+                with patch.object(composition.EVENT_BUS, "broadcast_from_sync") as bus:
+                    result = gateway.turns.run_turn(
+                        {
+                            "message": "Inspect the configured runtime and finish when both checks are complete.",
+                            "provider": "custom",
+                            "model": "loop-model",
+                            "chat_id": "loop-chat",
+                            "session_id": "configured-provider-loop-session",
+                            "client_turn_id": "configured-provider-loop-turn",
+                            "maxAgenticTurns": 4,
+                        }
+                    )
 
     assert result["plan"]["nextStep"] == "done", {
         "plan": {key: result["plan"].get(key) for key in ("nextStep", "plannerFailure", "reply", "summary", "skillTool", "skillParams")},
         "records": records,
         "steps": result.get("steps"),
     }
+    deltas = [call.args[1] for call in bus.call_args_list if call.args[0] == "agentRuntimeDelta"]
+    parts = [d["reasoningDelta"] for d in deltas if "reasoningDelta" in d]
+    assert "".join(p.get("delta", "") for p in parts) == "checking files"
+    assert "private-cipher" not in json.dumps(deltas)
+    persisted, = [e for e in result["timeline"] if e["kind"] == "reasoning"]
+    assert persisted["payload"]["summary"] == "checking files"
+    assistant = next(m for m in records[1]["body"]["messages"] if m["role"] == "assistant")
+    assert assistant["reasoning"] == "checking files"
+    assert assistant["reasoning_details"][0]["data"] == "private-cipher"
     assert result["plan"]["reply"] == "The configured planner completed both inspections."
     assert [step["tool"] for step in result["steps"]] == [
         "vrcforge_read_text_file",

@@ -1000,7 +1000,7 @@ class AgentRuntimeSessionState:
     def _validate_native_assistant(cls, message: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(message, dict):
             raise ValueError("native assistant message must be an object")
-        allowed = {"role", "content", "tool_calls", "reasoning_content", "responses_output", "gemini_parts", "anthropic_content", "provider_protocol", "providerRoute"}
+        allowed = {"role", "content", "tool_calls", "reasoning_content", "reasoning", "thinking", "reasoning_details", "responses_output", "gemini_parts", "anthropic_content", "provider_protocol", "providerRoute"}
         if set(message) - allowed:
             raise ValueError("native assistant message has unsupported fields")
         if message.get("role") != "assistant":
@@ -1009,7 +1009,7 @@ class AgentRuntimeSessionState:
             raise ValueError("native assistant content must be string or null")
         if "reasoning_content" in message and message["reasoning_content"] is not None and not isinstance(message["reasoning_content"], str):
             raise ValueError("native reasoning_content must be string or null")
-        for field in ("gemini_parts", "anthropic_content"):
+        for field in ("gemini_parts", "anthropic_content", "reasoning_details"):
             if field in message and (not isinstance(message[field], list) or any(not isinstance(item, dict) for item in message[field])):
                 raise ValueError("native provider blocks must be object lists")
         if "providerRoute" in message and not (

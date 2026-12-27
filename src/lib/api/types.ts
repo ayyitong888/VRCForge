@@ -986,6 +986,11 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
       callEventId?: string;
       correctionForActionId?: string;
       targetLabel?: string;
+    targetCount?: number;
+    itemId?: string;
+    regime?: "raw" | "summary";
+    durationMs?: number;
+    providerRequestIndex?: number;
       fileTargetId?: number;
       actionId?: string;
       pagination?: RuntimeToolPagination;

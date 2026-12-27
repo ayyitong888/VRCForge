@@ -9,6 +9,7 @@ export type AgentRuntimeDeltaEvent = RuntimeTurnLineage & {
   clientTurnId?: string;
   startedAt?: string;
   textDelta?: string;
+  reasoningDelta?: { itemId: string; regime: "raw" | "summary" | "opaque"; delta?: string; done?: boolean };
   authorRole?: ChatTimelineEvent["payload"]["authorRole"];
   phase?: string;
   timelineEvent?: unknown;
@@ -59,7 +60,7 @@ export function normalizeAgentRuntimePhase(value: unknown): AgentRuntimePhase | 
 
 const AGENT_RUNTIME_TIMELINE_KINDS = new Set<ChatTimelineEventKind>([
   "phase",
-  "planner",
+  "planner", "reasoning",
   "tool_call",
   "tool_result",
   "file_edit",
@@ -86,6 +87,8 @@ export function timelineCallFields(payload: ChatTimelineEvent["payload"]) {
     ...(callEventId ? { callEventId } : {}),
     ...(correctionForActionId ? { correctionForActionId } : {}),
     ...(targetLabel ? { targetLabel } : {}),
+    ...(Number.isInteger(payload.targetCount) && payload.targetCount! > 0 && payload.targetCount! <= 1_000_000
+      ? { targetCount: payload.targetCount } : {}),
     ...(startedAt ? { startedAt } : {}),
     ...(Number.isInteger(payload.fileTargetId) ? { fileTargetId: payload.fileTargetId } : {}),
   };
@@ -180,6 +183,17 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown, archived = fa
   const rawPayload = source.payload && typeof source.payload === "object" && !Array.isArray(source.payload)
     ? source.payload as Record<string, unknown>
     : {};
+  if (kind === "reasoning") {
+    const itemId = boundedTimelineText(rawPayload.itemId, 180);
+    const { regime, durationMs, providerRequestIndex } = rawPayload;
+    const summary = typeof rawPayload.summary === "string" ? rawPayload.summary.slice(0, 16384) : "";
+    if (!itemId || !summary.trim() || (regime !== "raw" && regime !== "summary")) return undefined;
+    return { id, sequence, timestamp: timestamp || "", kind, payload: { itemId, regime, summary,
+      ...(typeof durationMs === "number" && durationMs >= 0 ? { durationMs } : {}),
+      ...(typeof providerRequestIndex === "number" ? { providerRequestIndex } : {}),
+      ...(rawPayload.status === "cancelled" ? { status: "cancelled" } : {}),
+    } };
+  }
   const ref = rawPayload.detailRef as ChatTimelineEvent["payload"]["detailRef"];
   const subagentStatus = boundedTimelineText(rawPayload.subagentStatus, 40);
   const dispatchBatchId = kind === "subagent" ? boundedTimelineText(rawPayload.dispatchBatchId, 160) : undefined;
@@ -221,7 +235,14 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown, archived = fa
   };
 }
 
-type StreamingConversationItem = Extract<ConversationItem, { type: "streaming" }>;
+// Symbol state survives in-memory snapshot spreads but never serializes with a chat.
+export const liveReasoning = Symbol("liveReasoning");
+export type ReasoningPart = { itemId: string; regime: "raw" | "summary"; summary: string; done?: boolean; durationMs?: number };
+type StreamingConversationItem = Extract<ConversationItem, { type: "streaming" }> & { [liveReasoning]?: ReasoningPart[] };
+
+export function visibleParts(item: StreamingConversationItem) {
+  return item[liveReasoning];
+}
 type AgentConversationItem = Extract<ConversationItem, { type: "agent" }>;
 
 const PROVIDER_WAIT_WINDOW_MS = 60_000;
@@ -429,6 +450,25 @@ export function applyAgentRuntimeDeltaBatch(
     if (startingProvider) {
       textPrefix = "";
       textParts = [];
+    }
+    const part = delta.reasoningDelta;
+    if (part && (part.regime === "raw" || part.regime === "summary") && typeof part.itemId === "string"
+      && part.itemId.trim() && part.itemId.length <= 180) {
+      const parts = next[liveReasoning]?.slice() ?? [];
+      const index = parts.findIndex(p => p.itemId === part.itemId);
+      const previous = parts[index];
+      const summary = ((previous?.summary || "") + (typeof part.delta === "string" ? part.delta : "")).slice(0, 16384);
+      if (summary) {
+        parts[index < 0 ? parts.length : index] = { itemId: part.itemId, regime: part.regime, summary,
+          done: previous?.done || part.done === true };
+        next[liveReasoning] = parts;
+      }
+    }
+    if (next[liveReasoning] && event?.kind === "reasoning") {
+      next[liveReasoning] = next[liveReasoning].filter(p => p.itemId !== event.payload.itemId);
+    }
+    if (next[liveReasoning] && (text || event?.kind === "assistant")) {
+      next[liveReasoning] = next[liveReasoning].map(p => p.done ? p : { ...p, done: true });
     }
     if (text) (textParts ??= []).push(text);
     const execution = event && ["tool_call", "tool_result", "command", "file_edit", "subagent"].includes(event.kind);

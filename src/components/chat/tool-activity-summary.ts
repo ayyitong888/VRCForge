@@ -3,7 +3,7 @@ import {
   MessageCircleQuestion, Monitor, Package, Pencil, RotateCw, ScanSearch, Search, ShieldCheck, TerminalSquare, Trash2, Wrench,
 } from "lucide-react";
 import i18n from "../../i18n";
-import { toolOperationDisplayKey, type TimelineInvocation } from "../../lib/chat-timeline-presentation";
+import { toolAction, toolOperationDisplayKey, type TimelineInvocation } from "../../lib/chat-timeline-presentation";
 
 export const activityIcons = {
   edit: Pencil, read: FileText, search: Search, list: FolderOpen, command: TerminalSquare, web: Globe,
@@ -36,11 +36,31 @@ function operation(invocation: Action) {
   const key = toolOperationDisplayKey(invocation.label, invocation.kind)?.replace(/^agent\.timeline\./, "");
   if (key === "writeFile" || key === "applyPatch") return "editFile";
   if (key === "findFiles") return "searchText";
-  return key;
+  if (key) return key;
+  const parts = toolAction(invocation.label);
+  if (parts) return parts.action + ":" + parts.domain;
+}
+
+function actionTense(status: string, live: boolean) {
+  if (["ok", "done", "completed", "passed", "success"].includes(status)) return "verbs";
+  if (live && ["running", "started", "dispatched"].includes(status)) return "activeVerbs";
+  return "neutralVerbs";
+}
+
+export function concreteTitle(tool: string, target?: string, count = 1, live = false, status = "started") {
+  if (toolOperationDisplayKey(tool)) return;
+  const parts = toolAction(tool);
+  if (!parts) return;
+  const domain = i18n.t("agent.timeline.domains." + parts.domain);
+  const subject = parts.domain === "project" && target && count === 1 ? target
+    : count > 1 ? i18n.t("agent.timeline.countTargets", { count, domain }) : domain;
+  const title = i18n.t("agent.timeline." + actionTense(status, live) + "." + parts.action, { subject });
+  return target && target !== subject && count === 1 ? title + " · " + target : title;
 }
 
 export function activityIcon(invocation: Action): ActivityIcon {
-  return operationIcons[operation(invocation) ?? ""] ?? "tool";
+  const key = operation(invocation) ?? "";
+  return operationIcons[key] ?? (key.includes(":") ? (/^(read|check|find):/.test(key) ? "inspect" : "edit") : "tool");
 }
 
 function fileActivity(calls: Call[], editing: boolean) {
@@ -58,12 +78,13 @@ function fileActivity(calls: Call[], editing: boolean) {
   return i18n.t(editing ? "agent.timeline.editFiles" : "agent.timeline.readFiles", { count: files.size });
 }
 
-export function summarizeMultipleTools(calls: Call[]) {
+export function summarizeMultipleTools(calls: Call[], live = false) {
   const grouped = new Map<string, Call[]>();
   const internal = new Set<string>();
   let hasUnknown = false;
   for (const call of calls) {
-    const key = operation(call.invocation);
+    let key = operation(call.invocation);
+    if (key?.includes(":")) key += ":" + actionTense(call.invocation.status, live);
     if (!key) {
       hasUnknown = true;
       continue;
@@ -91,9 +112,15 @@ export function summarizeMultipleTools(calls: Call[]) {
     }
   }
   for (const [key, group] of grouped) {
-    if (!parts.length) icon = operationIcons[key] ?? "tool";
+    const first = group[0].invocation;
+    if (!parts.length) icon = activityIcon(first);
+    if (key.includes(":")) {
+      const count = group.reduce((n, call) => n + (call.invocation.targetCount || 1), 0);
+      parts.push(concreteTitle(first.label, first.targetLabel, count, live, first.status)!);
+      continue;
+    }
     const operation = i18n.t(key.startsWith("chat.") ? key : `agent.timeline.${key}`);
-    parts.push(group.length === 1 ? operation : i18n.t("agent.timeline.otherCount", { operation, count: group.length }));
+    parts.push(group.length === 1 ? [operation, first.targetLabel].filter(Boolean).join(" · ") : i18n.t("agent.timeline.otherCount", { operation, count: group.length }));
   }
   if (!parts.length && internal.size === 1 && !hasUnknown) {
     const [key] = internal;
@@ -101,7 +128,7 @@ export function summarizeMultipleTools(calls: Call[]) {
     parts.push(i18n.t(key.startsWith("chat.") ? key : `agent.timeline.${key}`));
   }
   if (!parts.length) parts.push(i18n.t("agent.timeline.callTools", { count: calls.length }));
-  const title = parts.map((part, i) => i ? part.replace(/^[A-Z](?=[a-z])/, s => s.toLowerCase()) : part)
+  const title = parts.slice(0, 4).map((part, i) => i ? part.replace(/^[A-Z](?=[a-z])/, s => s.toLowerCase()) : part)
     .join(i18n.t("agent.timeline.activitySeparator"));
   return { icon, title };
 }

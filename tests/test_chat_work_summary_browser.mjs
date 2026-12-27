@@ -11,6 +11,8 @@ const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRI
 const baseline = process.env.VRCFORGE_TIMELINE_BASELINE_REF;
 const css = (await postcss([tailwindcss("./tailwind.config.ts")]).process((await readFile("src/theme.css", "utf8")) + "\n@tailwind base; @tailwind components; @tailwind utilities;", { from: undefined })).css;
 const result = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+import {publishRuntimeTurnDelta} from './src/lib/live-chat-turn';
+import {copyableAgentDialogueText} from './src/lib/conversation-utils';
 import React, {useState} from 'react'; import {createRoot} from 'react-dom/client';
 import {ConversationCard} from './src/components/chat/conversation-card'; import {ChatPresentation} from './src/components/chat/chat-presentation'; import {ChatHistory} from './src/components/chat/chat-history'; import {questionAnswerItem} from './src/lib/question-answer'; import {initializeI18n} from './src/i18n';
 import {normalizeAgentRuntimeTimelineEvent} from './src/lib/chat-streaming';
@@ -63,6 +65,22 @@ const moreActivities={...item,id:'more-activities',response:{...item.response,st
   e('comment-ask-fail',41,'assistant',{phase:'commentary',summary:'Step fail'}),
 ]}};
 const durationItem=(id,seconds)=>({id,type:'agent',response:{clientTurnId:id+'-turn',plan:{nextStep:'done',reply:'duration fixture'},timeline:durationTimeline(seconds)}});
+const liveThought={type:'streaming',id:'thought',clientTurnId:'thought',text:''};
+window.sendPart=delta=>publishRuntimeTurnDelta(liveThought,delta);
+const reasoningEvent=e('r1',0,'reasoning',{itemId:'r',regime:'raw',durationMs:3100,summary:'Visible reasoning'});
+const statusTools={id:"status-tools",type:"agent",response:{clientTurnId:"status-tools",plan:{nextStep:"done"},timeline:[
+  e("fail",0,"tool_result",{tool:"vrcforge_install_unity_core",status:"failed"}),
+  e("split",1,"assistant",{phase:"commentary",summary:"Checking packages"}),
+  ...["done","done","done","failed","not_executed"].map((status,i)=>e("pkg"+i,2+i,"tool_result",{
+    tool:"vrcforge_import_outfit_package",targetLabel:"Package"+i,status,actionId:"pkg"+i})),
+  e("split2",7,"assistant",{phase:"commentary",summary:"Next project"}),
+  e("prep",8,"tool_call",{tool:"vrcforge_open_unity_project",targetLabel:"Fixture",status:"prepared"}),
+]}};
+const reopened={id:'reopen',type:'agent',response:{clientTurnId:'reopen',plan:{nextStep:'done',reply:'Public answer'},timeline:[
+  reasoningEvent,...['install_unity_core','open_unity_project','core_upgrade_status','doctor_report'].map((name,i)=>
+    e('tool'+i,i+1,'tool_result',{tool:'vrcforge_'+name,targetLabel:'Fixture',status:'ok'})),
+  e('answer',6,'assistant',{phase:'final_answer',summary:'Public answer',authorRole:'model'})]}};
+window.copied=copyableAgentDialogueText(reopened.response);
 const pending={id:'pending',type:'streaming',clientTurnId:'pending-turn',text:'',timeline:[e('p',0,'tool_call',{actionId:'p',tool:'vrcforge_write_file',status:'prepared'})]};
 const recovered={id:'recovered',type:'streaming',clientTurnId:'recovered-turn',text:'',timeline:[e('r1',0,'tool_call',{actionId:'r1',tool:'unity_bind_execution_target',status:'started'}),e('r1r',1,'tool_result',{actionId:'r1',tool:'unity_bind_execution_target',status:'ok'}),e('r2',2,'tool_call',{actionId:'r2',tool:'unity_get_gameobject',status:'started'}),e('r2r',190,'tool_result',{actionId:'r2',tool:'unity_get_gameobject',status:'ok'})]};
 const recoveredAgent={id:'recovered-agent',type:'agent',response:{sessionId:'session-recovered',clientTurnId:'recovered-agent-turn',status:'running',plan:{nextStep:'continue',reply:'Partial response'},timeline:[e('recovered-agent-call',0,'tool_call',{actionId:'recovered-agent-action',tool:'vrcforge_read_text_file',status:'started'})]}};
@@ -168,6 +186,9 @@ void ready.then(()=>createRoot(truncationRoot).render(<TruncatedTurn/>));
 void ready.then(()=>createRoot(document.getElementById('root')).render(<><section id="paginated"><PaginatedTurn/></section><section id="unknown-page-count"><ConversationCard item={{id:'unknown-page-count',type:'streaming',clientTurnId:'unknown-page-turn',text:'',timeline:[unknownPage]}}/></section><section id="transition"><RunningToTerminal/></section><section id="active-agent"><ConversationCard item={recoveredAgent} runtimeActive={true}/></section><section id="settled-stale"><ConversationCard item={settledStaleItem}/></section><HistoryFeedRegression/><section id="history"><ConversationCard item={item} developerOptionsEnabled/></section><section id="pending"><ConversationCard item={pending}/></section><section id="steps-only"><ConversationCard item={legacySteps}/></section><section id="interrupted"><ConversationCard item={interrupted}/></section><section id="question-interrupted"><ConversationCard item={questionInterrupted}/></section><section id="turn-failed"><ConversationCard item={{id:"failed",type:"agent",response:{plan:{nextStep:"failed",plannerFailure:{code:"turn_failed"},businessStatus:{code:"turn_failed",message:"The runtime turn failed before it could finish."}}}}}/></section><section id="planner-step"><ConversationCard item={withPlannerStep}/></section>{[skipped,typed,legacy,normal,longReply].map((answer,index)=><section key={index} id={'review-'+index}><ConversationCard item={answer}/></section>)}<section id="recovered"><ConversationCard item={recovered}/></section><section id="revised"><ConversationCard item={revised}/></section>
 <section id="mixed-receipts"><ConversationCard item={mixedReceipts}/></section>
 <section id="edits"><ConversationCard item={edits}/></section>
+<section id="status-tools"><ConversationCard item={statusTools}/></section>
+<section id="live-thought"><ConversationCard item={liveThought}/></section>
+<section id="reopen"><ConversationCard item={reopened}/></section>
 <section id="commands"><ConversationCard item={commands}/></section>
 <section id="activities"><ConversationCard item={moreActivities}/></section>
 <section id="mixed-tools"><ConversationCard item={mixedToolItem}/></section><section id="duration-59m59s"><ConversationCard item={durationItem('duration-59m59s',3599)}/></section><section id="duration-1h"><ConversationCard item={durationItem('duration-1h',3600)}/></section><section id="duration-1h10m45s"><ConversationCard item={durationItem('duration-1h10m45s',4245)}/></section>{[5,6].map(count=><section key={count} id={'tool-list-'+count}><ConversationCard item={toolListItem(count)}/></section>)}</>));
@@ -186,6 +207,37 @@ try {
     assert.equal(await turn.locator("[data-agent-tool-call-group]").count(), 0);
     await elapsed.click();
   };
+  const liveThought = page.locator("#live-thought");
+  await page.waitForFunction(() => typeof window.sendPart === "function");
+  const send = reasoningDelta => page.evaluate(part => window.sendPart({reasoningDelta: part}), reasoningDelta);
+  await send({itemId:"opaque",regime:"opaque",delta:"private"});
+  await send({itemId:"raw",regime:"raw",delta:"Line of thought\n".repeat(40)});
+  const body = liveThought.locator("[data-agent-process-content]");
+  await body.waitFor({timeout:5000});
+  assert.equal(await liveThought.locator("[data-reasoning]").count(),1);
+  assert.ok(await body.evaluate(el => el.clientHeight <= 160 && el.scrollTop > 0));
+  if (process.env.VRCFORGE_UX_SCREENSHOTS) await liveThought.screenshot({path:process.env.VRCFORGE_UX_SCREENSHOTS+"/raw.png"});
+  await page.evaluate(() => window.sendPart({textDelta:"Answer"}));
+  await body.waitFor({state:"hidden",timeout:3000});
+  await send({itemId:"summary",regime:"summary",delta:"# First\n**Checking connection**\nDetails"});
+  await liveThought.getByText("Checking connection",{exact:true}).waitFor({timeout:3000});
+  const reopened = page.locator("#reopen");
+  assert.equal(await page.evaluate(()=>window.copied),"Public answer");
+  const toggle=reopened.locator("[data-reasoning] button");
+  assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+  assert.match(await toggle.innerText(),/Thought for 3s/);
+  await toggle.click();
+  assert.match(await reopened.innerText(),/Visible reasoning/);
+  await expandSettledTools(reopened);
+  const concrete = reopened.locator("[data-agent-tool-group-title]");
+  assert.match(await concrete.innerText(),/Installed Core.*opened Fixture.*checked Core.*checked connection/i);
+  assert.ok(await concrete.evaluate(el=>el.parentElement.clientHeight<=44));
+  if (process.env.VRCFORGE_UX_SCREENSHOTS) await reopened.screenshot({path:process.env.VRCFORGE_UX_SCREENSHOTS+"/reopen.png"});
+  const states=page.locator("#status-tools");
+  await expandSettledTools(states);
+  const titles=await states.locator("[data-agent-tool-group-title]").allInnerTexts();
+  assert.deepEqual(titles,["Install Core","Imported package × 3, import package × 2","Open Fixture"]);
+  assert.match(await states.innerText(),/failed|failure/i);
   const truncated = page.locator("#truncated-output");
   const truncatedReply = truncated.getByText("The findings list begins here, then cuts off.", {exact:true});
   await truncatedReply.waitFor();

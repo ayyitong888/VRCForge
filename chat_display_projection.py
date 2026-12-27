@@ -7,7 +7,7 @@ from agent_runtime_event_projection import project_provider_failure
 from backend.approval.review import manual_import_card
 from chat_resource_image import public_capture_previews
 from backend.sessions.display_projection import (
-    apply_timeline_span_metadata, history_business_status, paired_tool_calls, pick, project_tool_summary, timeline_preview_indices,
+    timeline_fields, apply_timeline_span_metadata, history_business_status, paired_tool_calls, pick, project_tool_summary, timeline_preview_indices,
 )
 from chat_transcript_archive import MODEL_CONTEXT_FIELDS
 
@@ -179,7 +179,9 @@ def display_events(events, steps, owner, *, ledger_owner=None, explicit_event_bi
     result = []
     for event in events:
         original = event.get("payload") or {}
-        payload = pick(original, "label summary status tool phase messageId authorRole actionId callEventId correctionForActionId targetLabel subagentStatus dispatchBatchId subagentRole subagentProvider subagentModel subagentThinkingLevel subagentReportedModel pagination")
+        payload = timeline_fields(event.get("kind"), original)
+        if payload is None:
+            continue
         if event.get("kind") == "tool_call" and original.get("startedAt"):
             payload["startedAt"] = original["startedAt"]
         if "pagination" in payload:

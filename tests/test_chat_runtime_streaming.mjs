@@ -181,6 +181,18 @@ assert.equal(projected[1].recoveredBy, undefined, "an unrelated success never re
 assert.equal(projected[2].recoveredBy, "d");
 assert.deepEqual(projected[4].attempts, ["1 · connection"]);
 
+const received = applyAgentRuntimeDeltaToStreamingItem(completed, {
+  reasoningDelta: { itemId: "p", regime: "raw", delta: "sensitive live fragment" },
+});
+const safePart = { id: "r", kind: "reasoning", sequence: 92, timestamp: startedAt,
+  payload: { regime: "raw", itemId: "p", summary: "redacted fragment", durationMs: 2500, status: "cancelled" } };
+const stopped = finalizeCancelledStreamingTurn(applyAgentRuntimeDeltaToStreamingItem(received, {
+  timelineEvent: safePart,
+}), { cancelledText: "Stopped", elapsedSeconds: 3 });
+assert.doesNotMatch(JSON.stringify(stopped), /sensitive live fragment/);
+assert.equal(stopped.response.reasoning, undefined);
+assert.deepEqual(materializeRuntimeTimeline({timeline: stopped.timeline, plan:{}}).filter(e => e.kind === "reasoning"), [safePart]);
+
 const cancelled = finalizeCancelledStreamingTurn(completed, {
   sessionId: "session-live",
   cancelledText: "Request cancelled.",

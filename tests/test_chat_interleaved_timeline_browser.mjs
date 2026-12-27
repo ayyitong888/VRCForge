@@ -101,6 +101,9 @@ const resumedStreamingItem = {
   ...activeStreamingItem,
   id: "resumed-streaming",
   clientTurnId: "resumed-streaming-turn",
+  timeline: [...activeStreamingItem.timeline, event("active-result", 2, "tool_result", {
+    actionId: "active-action", callEventId: "active-call", tool: "vrcforge_list_directory", status: "ok",
+  })],
   phase: "waiting_for_model",
 };
 const failedItem = {
@@ -432,7 +435,9 @@ try {
         : "other"];
   }));
   assert.deepEqual(expandedKinds, ["progress", "tool", "progress", "tool"], "feed order is progress, tool, progress, tool");
-  assert.ok(expandedText.indexOf("final summary") >= 0, "final summary renders after process activity");
+  assert.equal(await live.locator("[data-vrcforge-final-reply]").innerText(), "final summary");
+  assert.ok(expandedText.indexOf("final summary") > expandedText.indexOf("public progress 2"),
+    "the final summary follows the public progress rows");
 
   const restoredExpandedText = await restored.innerText();
   assert.ok(restoredExpandedText.includes("public progress 1") && restoredExpandedText.includes("public progress 2"), "serialized timeline renders progress rows directly");

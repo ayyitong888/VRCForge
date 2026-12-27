@@ -48,7 +48,8 @@ import { ChatCaptureThumbnail } from "../../features/chat/media/chat-resource-im
 import { ChatImagePreview, type ChatImageSource } from "../../features/chat/media/chat-image-preview";
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { asAgentShellResult, outcomeLabel, LoadedInvocationOutput, ToolInvocationOutput, ToolInput, ToolDiagnostics, ToolFailure, OUTFIT_INSPECTION_TOOL } from "./chat-tool-detail";
-import { activityIcon, activityIcons, summarizeMultipleTools, type ActivityIcon } from "./tool-activity-summary";
+import { ReasoningBlock } from "./reasoning-block";
+import { concreteTitle, activityIcon, activityIcons, summarizeMultipleTools, type ActivityIcon } from "./tool-activity-summary";
 import { isStepKindError, normalizeAgentSteps, stepInvocation, type OrderedAgentStep } from "./agent-timeline-steps";
 
 export const TimelineApprovalRuns = createContext<readonly AgentRuntimeRun[] | undefined>(undefined);
@@ -687,6 +688,14 @@ export function buildDurableTimelineRows(
       }
       continue;
     }
+    if (entry.type === "reasoning") {
+      flushToolCalls(entry.startedAt);
+      flushQueuedCaptures(entry.startedAt);
+      const { regime, summary, durationMs, itemId } = entry.event.payload;
+      if (regime && itemId && summary) rows.push(<ReasoningBlock key={itemId} itemId={itemId} regime={regime}
+        summary={summary} durationMs={durationMs} done />);
+      continue;
+    }
     if (entry.type === "context_compaction") {
       flushToolCalls(entry.startedAt);
       flushQueuedCaptures(entry.startedAt);
@@ -940,10 +949,10 @@ function invocationTarget(detail: unknown): string {
     return record.path.trim().replace(/\\/g, "/").split("/").filter(Boolean).pop() || "";
   }
   if (typeof record.query === "string" && record.query.trim()) {
-    return record.query.trim().slice(0, 60);
+    return /[@=:?&#/\\]|password|token|secret|bearer|api.?key/i.test(record.query) ? "" : record.query.trim().slice(0, 60);
   }
   if (typeof record.url === "string" && record.url.trim()) {
-    try { return new URL(record.url.trim()).hostname; } catch { return record.url.trim().slice(0, 60); }
+    try { return new URL(record.url.trim()).hostname; } catch { return ""; }
   }
   return "";
 }
@@ -954,20 +963,24 @@ function summarizeToolGroup(
   live: boolean,
 ): { title: string; icon: ActivityIcon } {
   if (calls.length === 1) {
-    const verb = invocationOperationTitle(calls[0].invocation, t, true, live);
+    const { invocation } = calls[0];
+    const specific = concreteTitle(invocation.label, invocation.targetLabel, invocation.targetCount, live, invocation.status);
+    if (specific) return { title: specific, icon: activityIcon(invocation) };
+    const verb = invocationOperationTitle(invocation, t, true, live);
     const label = calls[0].invocation.label;
     const hideTarget = isToolDirectoryInvocation(label) || label === "vrcforge_tool_registry";
     const target = hideTarget ? "" : calls[0].invocation.targetLabel || invocationTarget(calls[0].detail);
     return { icon: activityIcon(calls[0].invocation), title: target ? `${verb} · ${target}` : verb };
   }
-  return summarizeMultipleTools(calls);
+  return summarizeMultipleTools(calls, live);
 }
 
 function invocationOperationTitle(invocation: TimelineInvocation, t: typeof i18n.t, compact = false, live = true): string {
   if (invocation.commandTitle) return invocation.commandTitle;
   if (invocation.label === OUTFIT_INSPECTION_TOOL) return t("subagent.inspection.scanActivity");
   const operationKey = toolOperationDisplayKey(invocation.label, compact ? invocation.kind : undefined);
-  const tool = operationKey ? t(operationKey) : timelineInvocationDisplayLabel(invocation.label);
+  const specific = concreteTitle(invocation.label, undefined, invocation.targetCount, live, invocation.status);
+  const tool = operationKey ? t(operationKey) : specific || timelineInvocationDisplayLabel(invocation.label).replace(/^unity_/, "");
   const normalizedStatus = invocation.status.toLowerCase();
   if (!compact && live && normalizedStatus === "prepared") return t("agent.timeline.preparedTool", { tool });
   if (!compact && ["failed", "error"].some((value) => normalizedStatus.includes(value))) {
@@ -975,10 +988,10 @@ function invocationOperationTitle(invocation: TimelineInvocation, t: typeof i18n
       ? tool
       : t("agent.timeline.failedTool", { tool });
   }
-  if (!compact && live && ["started", "running", "pending"].includes(normalizedStatus)) {
+  if (!specific && !compact && live && ["started", "running", "pending"].includes(normalizedStatus)) {
     return t("agent.timeline.runningTool", { tool });
   }
-  if (operationKey) return tool;
+  if (operationKey || specific) return tool;
   return compact ? t("agent.callTool") : t("agent.timeline.callTool", { tool });
 }
 

@@ -132,7 +132,7 @@ def test_planner_oauth_responses_payload_carries_selected_reasoning_effort():
         model="gpt-5.6-sol", prompt="plan", instructions="", reasoning_effort="high",
     ))
 
-    assert payloads[0]["reasoning"] == {"effort": "high"}
+    assert payloads[0]["reasoning"] == {"effort": "high", "summary": "auto"}
     assert payloads[0]["tools"]
 
 
@@ -167,7 +167,7 @@ def test_native_oauth_responses_payload_keeps_reasoning_and_tools(effort, fast_m
         tools=[{"type": "function", "function": {"name": "vrcforge_read", "parameters": {}}}],
         reasoning_effort=effort,
     )
-    assert payloads[0]["reasoning"] == {"effort": effort}
+    assert payloads[0]["reasoning"] == {"effort": effort, "summary": "auto"}
     assert payloads[0]["tools"]
     assert payloads[0].get("service_tier") == ("priority" if fast_mode else None)
 

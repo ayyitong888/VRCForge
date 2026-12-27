@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from agent_native_history_store import NativeHistoryStore, project_native_binding
 from backend.application.chats import read_request_details
-from backend.diagnostics.request_details import chat_scope
+from backend.diagnostics.request_details import chat_scope, bind_visible_timeline
 from backend.host import composition as host
 from backend.providers.configuration_service import ProviderApiConfig
 from backend.providers.turn_model import ProviderWorkers, RuntimePlannerProviderCancelledError
@@ -20,7 +20,7 @@ from provider_runtime_adapters import DeepSeekResponsesAdapter
 from tests.test_native_responses_protocol import CALL, MESSAGE, TOOLS, FakeClient
 
 
-def dispatch(tmp_path, monkeypatch, events, *, protocol="responses", provider="deepseek", index=1, cancelled=lambda: False):
+def dispatch(tmp_path, monkeypatch, events, *, protocol="responses", provider="deepseek", index=1, cancelled=lambda: False, visible=None):
     workers = ProviderWorkers(host.PROVIDER_TEXT_PROBE, host.PROVIDER_MODEL_CATALOG)
     ledger = ProviderRequestLedger(tmp_path / "provider-requests.jsonl")
     base = "project=demo;location=global" if provider == "vertexai" else "https://offline.invalid"
@@ -30,6 +30,9 @@ def dispatch(tmp_path, monkeypatch, events, *, protocol="responses", provider="d
     monkeypatch.setattr("vrchat_blendshape_agent.openai_client", lambda *args, **kwargs: client)
     emitted = []
     with chat_scope({"chatId": "chat"}):
+        if visible is not None:
+            bind_visible_timeline(lambda kind, **data: visible.append((kind, data)))
+            emitted = visible
         result = workers.request(
             "fixture", config=config, context={"sessionId": "session", "turnId": "turn", "clientTurnId": "client"},
             request_index=index, signals=NS(cancelled=cancelled, steer_pending=lambda: False),
@@ -166,7 +169,11 @@ def test_stop_persists_only_received_partial_text(tmp_path, monkeypatch):
         yield {"type": "response.reasoning_text.delta", "output_index": 0, "delta": "late"}
 
     with pytest.raises(RuntimePlannerProviderCancelledError):
-        dispatch(tmp_path, monkeypatch, events(), cancelled=stop.is_set)
+        visible = []
+        dispatch(tmp_path, monkeypatch, events(), cancelled=stop.is_set, visible=visible)
+    row_event, = [r[1] for r in visible if isinstance(r, tuple)]
+    assert row_event["status"] == "cancelled"
+    assert row_event["call_trace"]["summary"] == "private-fixture"
     row, = records(tmp_path)
     assert row["status"] == "cancelled"
     assert records(tmp_path, row["localDispatchId"])[0]["items"] == [{"kind": "text", "text": "private-fixture"}]
@@ -246,6 +253,9 @@ def test_native_diagnostics_through_worker(tmp_path, monkeypatch, provider, mode
         blocks = [{"type": "thinking", "thinking": "summary", "signature": "private-signature"},
                   {"type": "tool_use", "id": "tool1", "name": "read_file", "input": {"path": "private-arg"}}
                   if mode == "tools" else {"type": "text", "text": "done"}]
+        if mode == "tools":
+            blocks[1:1] = [{"type":"thinking", "thinking":"", "signature":"private-empty"},
+                           {"type":"redacted_thinking", "data":"private-redacted"}]
         final = Message.model_validate(dict(id="msg1", model="test", type="message", role="assistant",
             stop_reason="tool_use" if mode == "tools" else "end_turn", content=blocks,
             usage={"input_tokens": 7, "output_tokens": 2, "cache_creation_input_tokens": 5, "cache_read_input_tokens": 4}))
@@ -259,7 +269,14 @@ def test_native_diagnostics_through_worker(tmp_path, monkeypatch, provider, mode
 
             def __iter__(self):
                 for i, block in enumerate(final.content):
-                    yield NS(type="content_block_start", index=i, content_block=block)
+                    if block.type == "thinking":
+                        yield NS(type="content_block_start", index=i, content_block={"type":"thinking","thinking":"","signature":""})
+                        for key in ("thinking", "signature"):
+                            value = getattr(block, key)
+                            for fragment in (value[:3], value[3:]):
+                                yield NS(type="content_block_delta", index=i, delta={"type":key + "_delta", key:fragment})
+                    else:
+                        yield NS(type="content_block_start", index=i, content_block=block)
                     yield NS(type="content_block_stop", index=i)
                 yield NS(type="message_stop")
 
@@ -280,14 +297,27 @@ def test_native_diagnostics_through_worker(tmp_path, monkeypatch, provider, mode
         monkeypatch.setattr("vrchat_blendshape_agent.google_gateway_client", lambda *a, **kw: client)
         monkeypatch.setattr("backend.providers.vertex_account.vertex_client", lambda *a, **kw: client)
 
+    visible = []
+
     def run():
-        dispatch(tmp_path, monkeypatch, [], protocol=protocol, provider=provider)
+        return dispatch(tmp_path, monkeypatch, [], protocol=protocol, provider=provider, visible=visible)
 
     if mode == "error":
         with pytest.raises(RuntimeError):
             run()
     else:
-        run()
+        result = run()
+        parts = [r["reasoningDelta"] for r in visible if "reasoningDelta" in r]
+        assert "".join(p.get("delta", "") for p in parts if p["regime"] == "summary") == "summary"
+        assert not any(p["regime"] == "raw" for p in parts)
+        assert "private-" not in json.dumps(parts) and "summary" not in result.text
+        if mode == "tools":
+            from vrchat_blendshape_agent import _native_messages_to_anthropic, _native_messages_to_gemini
+            if provider == "anthropic":
+                assert _native_messages_to_anthropic([result.assistant_message])[0]["content"] == blocks
+            else:
+                contents, _ = _native_messages_to_gemini([result.assistant_message])
+                assert contents[0]["parts"][0]["thought_signature"] == "cHJpdmF0ZS1zaWduYXR1cmU="
     row, = records(tmp_path)
     detail, = records(tmp_path, row["localDispatchId"])
     assert row["protocol"] == protocol
@@ -311,9 +341,39 @@ def test_compatible_chat_details_preserve_whitespace_and_hide_signatures(tmp_pat
         {"type": "reasoning.summary", "index": 0, "summary": "one", "signature": "private-signature"}]}}]},
         {"choices": [{"delta": {"reasoning_details": [{"type": "reasoning.summary", "index": 0, "summary": " two"}],
                                  "content": "done"}, "finish_reason": "stop"}]}]
-    dispatch(tmp_path, monkeypatch, chunks, protocol="chat_completions", provider="openai")
+    visible = []
+    result = dispatch(tmp_path, monkeypatch, chunks, protocol="chat_completions", provider="openai", visible=visible)
+    assert result.assistant_message["reasoning"] == "hello world\nagain"
+    assert result.assistant_message["reasoning_details"][1]["summary"] == "one two"
+    assert "private-" not in json.dumps(visible)
     row, = records(tmp_path)
     detail, = records(tmp_path, row["localDispatchId"])
     assert detail["reasoningAvailability"] == "raw"
     assert detail["items"] == [{"kind": "text", "text": "hello world\nagain"}, {"kind": "summary", "text": "one two"}]
     assert "private-" not in json.dumps(detail)
+
+
+def test_visible_worker_stream_deduplicates_final_and_scrubs_history(tmp_path, monkeypatch):
+    visible = []
+    secret = "api_key=sk-test-123456789012345678901234"
+    item = {"type": "reasoning", "id": "r", "content": [{"type": "reasoning_text", "text": secret}],
+            "summary": [{"type": "summary_text", "text": "checking"}], "encrypted_content": "cipher-only"}
+    events = [{"type": "response.reasoning_text.delta", "output_index": 0, "delta": secret},
+              {"type": "response.reasoning_text.done", "output_index": 0, "text": secret}]
+    dispatch(tmp_path, monkeypatch, events + events_for(item), visible=visible)
+    public = [r["reasoningDelta"] for r in visible if "reasoningDelta" in r]
+    assert [p["delta"] for p in public if "delta" in p] == [secret, "checking"]
+    assert sum(bool(p.get("done")) for p in public) == 2
+    assert "cipher-only" not in json.dumps(visible)
+    rows = [r[1]["call_trace"] for r in visible if isinstance(r, tuple)]
+    assert [r["regime"] for r in rows] == ["raw", "summary"]
+    assert secret not in json.dumps(rows)
+
+
+def test_opaque_worker_activity_without_timeline(tmp_path, monkeypatch):
+    visible = []
+    dispatch(tmp_path, monkeypatch, events_for({"type":"reasoning", "id":"r", "encrypted_content":"cipher-only"}), visible=visible)
+    part, = [r["reasoningDelta"] for r in visible if "reasoningDelta" in r]
+    assert part["regime"] == "opaque" and "delta" not in part
+    assert "cipher-only" not in json.dumps(visible)
+    assert not any(isinstance(r, tuple) for r in visible)

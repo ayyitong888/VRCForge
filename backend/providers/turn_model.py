@@ -16,6 +16,7 @@ from backend.diagnostics.dispatch_timing import DispatchClock
 from backend.diagnostics.request_details import RequestDetails, observe
 from backend.providers.configuration_service import ProviderApiConfig, ProviderConfigurationService
 from backend.providers.model_catalog_service import ProviderModelCatalogService
+from backend.providers.reasoning_stream import ReasoningStream, request_progress
 from backend.providers.request_context import provider_request_context
 from backend.providers.errors import (
     PlannerProviderNotConfiguredError, RuntimePlannerProviderCancelledError, RuntimePlannerProviderTimeoutError,
@@ -276,23 +277,9 @@ class ProviderWorkers:
         details = RequestDetails(request_context, request_ledger if ordinary_request else None,
                                  api_type=config.api_type, thinking_level=config.thinking_level)
 
-        def publish_request_progress(*, starting: bool = False, activity: bool = False) -> None:
-            if not context.get("clientTurnId"):
-                return
-            payload: dict[str, Any] = {**context, "phase": stream_phase}
-            if request_index is not None:
-                payload["providerRequestIndex"] = request_index
-            if activity:
-                payload["activity"] = True
-            try:
-                if starting and ordinary_request:
-                    payload["providerRequestStarted"] = True
-                    events.publish(payload)
-                else:
-                    events.delta(payload)
-            except Exception:
-                # Presentation must not affect the provider request.
-                pass
+        publish_request_progress = request_progress(context, stream_phase, request_index, ordinary_request, events)
+        reasoning = ReasoningStream(publish_request_progress, details.timeline, request_index)
+        details.visible = reasoning
 
         def note_stream_activity() -> None:
             if owner.cancellation.is_set() or signals.cancelled():
@@ -305,13 +292,14 @@ class ProviderWorkers:
 
         def stream_callback(delta: str) -> None:
             note_stream_activity()
+            if delta:
+                reasoning.body()
             # Planner output remains provisional through JSON/action validation
             # and the runtime completion-evidence gate. Those owners may retry
             # even an explicit reply. The accepted assistant timeline publishes
             # its body; provider bytes only keep this request's watchdog alive.
 
         def stream_activity_callback(_activity: dict[str, Any]) -> None:
-            """Emit only a fixed safe phase; never provider reasoning text."""
             if _activity.get("kind") == "provider_request_metrics":
                 # Local run owner only. Payload contains hashes/counts, never
                 # prompts, reasoning text, account IDs or authorization data.
@@ -486,7 +474,9 @@ class ProviderWorkers:
             )
         finally:
             try:
-                details.save(owner.cancellation.is_set() or signals.cancelled())
+                cancelled = owner.cancellation.is_set() or signals.cancelled()
+                reasoning.settle(cancelled)
+                details.save(cancelled)
             except Exception:
                 pass  # Private diagnostics are optional, including on storage failure.
             if _usage_callback is not None:

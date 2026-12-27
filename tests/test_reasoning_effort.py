@@ -429,7 +429,7 @@ def test_messages_effort_is_independent_of_model_name(provider, model, level):
     payload = build_anthropic_request_payload(settings, "hello")
     assert payload["model"] == model and payload["max_tokens"] == 321
     assert payload["output_config"] == {"effort": level}
-    assert "thinking" not in payload
+    assert payload["thinking"] == {"type": "adaptive", "display": "summarized"}
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "custom"])
@@ -442,7 +442,8 @@ def test_messages_explicit_none_disables_thinking(provider):
 
 
 class _FakeThinkingConfig:
-    def __init__(self, thinking_budget: int | None = None, thinking_level: str | None = None) -> None:
+    def __init__(self, thinking_budget: int | None = None, thinking_level: str | None = None, include_thoughts=False) -> None:
+        self.include_thoughts = include_thoughts
         self.thinking_budget = thinking_budget
         self.thinking_level = thinking_level
 
@@ -472,6 +473,7 @@ def test_gemini_generate_config_off_returns_none():
 def test_generate_content_effort_is_independent_of_model_name(provider, model, level):
     settings = replace(make_settings(provider, model, level), llm_api_type="generate_content")
     config = build_gemini_generate_config(settings, _FAKE_GENAI_TYPES)
+    assert config.thinking_config.include_thoughts is True
     assert config.thinking_config.thinking_level == level
     assert config.thinking_config.thinking_budget is None
 

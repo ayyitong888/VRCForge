@@ -814,7 +814,7 @@ def run_turn_body(
     stop = runtime_stop.RuntimeLoopStop(self._runtime_session_state, {
         "session_id": session_id, "turn_id": turn_id, "client_turn_id": client_turn_id,
     }, continuation.get("_parentStopReason"), steps, loop_state)
-    append_timeline_event = timeline_publisher(
+    append_timeline_event = timeline_publisher(visible=not is_child,
         state=self._runtime_session_state, runs=self._runtime_run_ledger, publish=self._runtime_timeline_changed,
         session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, task_loop=task_loop,
         params=params, project_root=project_root, identity=identity, timeline=timeline,

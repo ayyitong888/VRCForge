@@ -124,7 +124,7 @@ async function replayReopenedTool(browser, url) {
     const status = page.locator("[data-chat-current-activity]");
     await status.locator("[data-chat-phase-elapsed]").waitFor({ timeout: 3000 });
     await delta({ phase: "waiting_for_model", activity: true, providerRequestIndex: 6 });
-    assert.match(await status.innerText(), /Fixture.*1分15秒.*仍在执行/s);
+    assert.match(await status.innerText(), /正在检查 Core.*Fixture.*1分15秒.*仍在执行/s);
     assert.equal(await status.locator("details").count(), 0);
     await delta({ turnSeq: 9, timelineEvent: { id: "done", sequence: 3, timestamp: at(80), kind: "tool_result",
       payload: { callEventId: call.id, status: "ok" } } });
@@ -196,13 +196,14 @@ try {
    }, oldTransport);
    await page.waitForFunction(expected => document.querySelectorAll('[data-owner]').length === expected, oldTransport ? 3 : 1);
    if (!oldTransport) {
-     await page.getByText("思考中", { exact:true }).waitFor();
+     await page.getByText("正在等待模型", { exact:true }).waitFor();
+     assert.equal(await page.locator("[data-reasoning]").count(),0);
      await page.evaluate(() => window.delta({
        type:'agentRuntimeDelta',...window.identity,phase:'running_tool',
        timelineEvent:{id:'tool',sequence:10,timestamp:new Date().toISOString(),kind:'tool_call',
          payload:{tool:'fixture_tool',actionId:'test-tool',status:'started'}},
      }));
-     await page.getByText("正在调用 fixture_tool", { exact:true }).waitFor();
+     await page.getByText("正在调用 fixture tool", { exact:true }).waitFor();
    }
    await page.evaluate(() => window.deliver({
      schema:'vrcforge.runtime_turn_event.v1',continuationSource:'question_answered',

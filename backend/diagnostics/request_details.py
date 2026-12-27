@@ -11,11 +11,13 @@ from provider_request_ledger import usage_row
 from provider_request_metrics import RequestMetrics
 
 _chat = ContextVar("diagnostic_chat", default=None)
+_timeline = ContextVar("chat_reasoning_timeline", default=None)
 _active = ContextVar("diagnostic_request", default=None)
 
 
 @contextmanager
 def chat_scope(params):
+    timeline = _timeline.set(None)
     token = _chat.set((
         str(params.get("chat_id") or params.get("chatId") or "").strip(),
         str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip(),
@@ -25,6 +27,12 @@ def chat_scope(params):
         yield
     finally:
         _chat.reset(token)
+        _timeline.reset(timeline)
+
+
+def bind_visible_timeline(append):
+    if _chat.get():
+        _timeline.set(append)
 
 
 def _get(value, key, default=None):
@@ -59,6 +67,8 @@ class RequestDetails:
 
     def __init__(self, context, ledger, *, api_type="", thinking_level=""):
         self.chat = _chat.get()
+        self.timeline = _timeline.get() if ledger else None
+        self.visible = None
         self.context = context
         self.ledger = ledger
         self.api_type = api_type or "auto"
@@ -117,15 +127,22 @@ class RequestDetails:
         if not isinstance(value, str) or not value:
             return
         key = index, position, kind
+        if self.visible and self.row:
+            self.visible.part(self.row["localDispatchId"], key, value, delta)
         if delta:
             self.parts.setdefault(key, []).append(value)
         else:
             self.parts[key] = [value]
 
+    def opaque(self):
+        if self.visible and not self.row.get("opaque"):
+            self.visible.opaque(self.row["localDispatchId"])
+        self.row["opaque"] = True
+
     def item(self, index, item):
         if _get(item, "type") == "reasoning":
             if _get(item, "encrypted_content"):
-                self.row["opaque"] = True
+                self.opaque()
             for field, expected, kind in (("content", "reasoning_text", "text"), ("summary", "summary_text", "summary")):
                 for pos, part in enumerate(_get(item, field) or []):
                     if _get(part, "type") == expected:
@@ -194,6 +211,18 @@ class RequestDetails:
             if number is not None:
                 self.usage.setdefault("input_tokens_details", {})[key] = number
 
+    def thinking_block(self, index, block):
+        if _get(block, "type") == "thinking":
+            self.part(index, 0, "summary", _get(block, "thinking"))
+        if _get(block, "type") == "redacted_thinking" or _get(block, "signature"):
+            self.opaque()
+
+    def thinking_delta(self, index, delta):
+        if _get(delta, "type") == "thinking_delta":
+            self.part(index, 0, "summary", _get(delta, "thinking"), delta=True)
+        elif _get(delta, "type") == "signature_delta":
+            self.opaque()
+
     def messages(self, value):
         self.response(value)
         if tier := _get(_get(value, "usage"), "service_tier"):
@@ -201,10 +230,7 @@ class RequestDetails:
         if _get(value, "stop_reason") == "refusal":
             self.row["reasonCode"] = "refusal"
         for index, block in enumerate(_get(value, "content") or []):
-            if _get(block, "type") == "thinking":
-                self.part(index, 0, "summary", _get(block, "thinking"))
-            if _get(block, "type") == "redacted_thinking" or _get(block, "signature"):
-                self.row["opaque"] = True
+            self.thinking_block(index, block)
 
     def google(self, value):
         self.capture_usage(value)
@@ -225,7 +251,7 @@ class RequestDetails:
                 if _get(part, "thought") is True:
                     self.part(0, 0, "summary", _get(part, "text"), delta=True)
                 if _get(part, "thought_signature") or _get(part, "thoughtSignature"):
-                    self.row["opaque"] = True
+                    self.opaque()
 
     def chat_response(self, value):
         self.response(value)
@@ -234,15 +260,19 @@ class RequestDetails:
             if _get(choice, "index", 0) != 0:
                 continue
             delta = not _get(choice, "message")
+            blocks = _get(message, "reasoning_details") or []
+            aliases = {_get(b, "text") or _get(b, "summary") for b in blocks
+                       if _get(b, "type") in ("reasoning.text", "reasoning.summary")}
             for field in ("reasoning_content", "reasoning", "thinking"):
                 text = _get(message, field)
                 if isinstance(text, str) and text:
-                    self.part(0, 0, "text", text, delta=delta)
+                    if text not in aliases:
+                        self.part(0, 0, "text", text, delta=delta)
                     break
-            for pos, block in enumerate(_get(message, "reasoning_details") or []):
+            for pos, block in enumerate(blocks):
                 kind = _get(block, "type")
                 if kind == "reasoning.encrypted" or _get(block, "signature"):
-                    self.row["opaque"] = True
+                    self.opaque()
                 if kind in ("reasoning.text", "reasoning.summary"):
                     summary = kind == "reasoning.summary"
                     index = _get(block, "index")

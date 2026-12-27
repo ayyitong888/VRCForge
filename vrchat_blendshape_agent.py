@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.providers.reasoning_stream import merge_chat_reasoning
 from backend.diagnostics.request_details import RequestDetails, observe
 
 from backend.providers.errors import raise_for_reported_error, reported_error
@@ -371,10 +372,10 @@ def _native_anthropic_response(
                         call_id, json.dumps(dict(arguments), ensure_ascii=False, separators=(",", ":"))
                     ),
                 }})
-            retained.append(dict(block) if isinstance(block, Mapping) else block.model_dump())
+            retained.append(dict(block) if isinstance(block, Mapping) else block.model_dump(exclude_none=True))
         elif block_type in {"thinking", "redacted_thinking", "text"}:
             if index in completed or block_type == "text":
-                retained.append(dict(block) if isinstance(block, Mapping) else block.model_dump())
+                retained.append(dict(block) if isinstance(block, Mapping) else block.model_dump(exclude_none=True))
             if block_type == "text":
                 value = str(get_value(block, "text") or "")
                 if value:
@@ -2861,6 +2862,8 @@ def build_anthropic_request_payload(settings: Settings, user_content: Any) -> di
         provider = normalize_provider_name(settings.llm_provider)
         if provider == "deepseek":
             payload["thinking"] = {"type": "enabled"}
+        else:
+            payload["thinking"] = {"type": "adaptive", "display": "summarized"}
         payload["output_config"] = {"effort": level}
     return payload
 
@@ -2873,7 +2876,7 @@ def build_gemini_generate_config(settings: Settings, types_module: Any) -> Any |
     if level == "none":
         config["thinking_config"] = types_module.ThinkingConfig(thinking_budget=0)
     elif level:
-        config["thinking_config"] = types_module.ThinkingConfig(thinking_level=level)
+        config["thinking_config"] = types_module.ThinkingConfig(thinking_level=level, include_thoughts=True)
     output_limit = llm_max_output_tokens(settings)
     system_instruction = str(settings.llm_system_instruction or "").strip()
     if output_limit is not None:
@@ -3010,7 +3013,7 @@ def request_openai_compatible_plan_with_metadata(
         if stream_callback is not None and not image_paths:
             chunks: list[str] = []
             reasoning_chunks: list[Any] = []
-            native_reasoning_content: list[str] = []
+            native_reasoning: dict[str, Any] = {}
             native_tool_calls: dict[int, dict[str, Any]] = {}
             native_finish_reason = ""
             usage_event: Any = None
@@ -3055,13 +3058,12 @@ def request_openai_compatible_plan_with_metadata(
                                 assembled["function"]["name"] += str(get_value(function, "name"))
                             if get_value(function, "arguments"):
                                 assembled["function"]["arguments"] += str(get_value(function, "arguments"))
+                    if native_mode:
+                        merge_chat_reasoning(native_reasoning, delta)
                     for field in ("reasoning_content", "reasoning", "thinking", "reasoning_details"):
                         value = get_value(delta, field)
                         if value:
-                            if native_mode:
-                                if field == "reasoning_content":
-                                    native_reasoning_content.append(str(value))
-                            else:
+                            if not native_mode:
                                 reasoning_chunks.append({field: value})
                             if stream_activity_callback is not None:
                                 stream_activity_callback({"kind": "reasoning_activity"})
@@ -3083,7 +3085,7 @@ def request_openai_compatible_plan_with_metadata(
                         partial_calls = [native_tool_calls[index] for index in sorted(native_tool_calls)]
                         result = _native_chat_response(
                             settings,
-                            {"choices": [{"message": {"role": "assistant", "content": "".join(chunks), "tool_calls": [], "reasoning_content": "".join(native_reasoning_content)}, "finish_reason": "length"}], "usage": get_value(usage_event, "usage") if usage_event is not None else {}},
+                            {"choices": [{"message": {"role": "assistant", "content": "".join(chunks), "tool_calls": [], **native_reasoning}, "finish_reason": "length"}], "usage": get_value(usage_event, "usage") if usage_event is not None else {}},
                             source="openai-compatible",
                             response_model=response_model,
                         )
@@ -3095,7 +3097,7 @@ def request_openai_compatible_plan_with_metadata(
                         raise RuntimeError("Native Chat stream ended without a complete assistant receipt.")
                     return _native_chat_response(
                         settings,
-                            {"choices": [{"message": {"role": "assistant", "content": "".join(chunks), "tool_calls": [native_tool_calls[index] for index in sorted(native_tool_calls)], "reasoning_content": "".join(native_reasoning_content)}, "finish_reason": finish}], "usage": get_value(usage_event, "usage") if usage_event is not None else {}},
+                            {"choices": [{"message": {"role": "assistant", "content": "".join(chunks), "tool_calls": [native_tool_calls[index] for index in sorted(native_tool_calls)], **native_reasoning}, "finish_reason": finish}], "usage": get_value(usage_event, "usage") if usage_event is not None else {}},
                         source="openai-compatible",
                         response_model=response_model,
                     )
@@ -3294,6 +3296,10 @@ def request_anthropic_plan_with_metadata(
                     index_value = get_value(event, "index")
                     index = int(index_value) if isinstance(index_value, int) else -1
                     delta = get_value(event, "delta")
+                    if event_type == "content_block_start":
+                        observe(RequestDetails.thinking_block, index, get_value(event, "content_block"))
+                    elif event_type == "content_block_delta":
+                        observe(RequestDetails.thinking_delta, index, delta)
                     if native_mode and event_type == "content_block_start":
                         block = get_value(event, "content_block") or {}
                         if str(get_value(block, "type") or "") == "tool_use":
@@ -3303,9 +3309,13 @@ def request_anthropic_plan_with_metadata(
                                 "arguments": "",
                             }
                         elif index >= 0:
-                            active_blocks[index] = {"block": dict(block) if isinstance(block, Mapping) else block.model_dump()}
+                            active_blocks[index] = {"block": dict(block) if isinstance(block, Mapping) else block.model_dump(exclude_none=True)}
                     if native_mode and event_type == "content_block_delta" and index in active_blocks:
                         delta_type = str(get_value(delta, "type") or "")
+                        if delta_type in ("thinking_delta", "signature_delta"):
+                            key = delta_type.removesuffix("_delta")
+                            block = active_blocks[index]["block"]
+                            block[key] = (block.get(key) or "") + (get_value(delta, key) or "")
                         if delta_type == "input_json_delta":
                             active_blocks[index]["arguments"] += str(get_value(delta, "partial_json") or "")
                     if native_mode and event_type == "content_block_stop" and index >= 0:
@@ -3334,7 +3344,10 @@ def request_anthropic_plan_with_metadata(
                                 "name": active.get("name", ""), "arguments": active.get("arguments", ""),
                             }})
                         continue
-                    raw = dict(block) if isinstance(block, Mapping) else block.model_dump()
+                    raw = dict(block) if isinstance(block, Mapping) else block.model_dump(exclude_none=True)
+                    if raw.get("type") in ("thinking", "redacted_thinking"):
+                        accumulated = active_blocks.get(index, {}).get("block", {})
+                        raw.update({k: v for k, v in accumulated.items() if v or not raw.get(k)})
                     if raw.get("type") == "tool_use":
                         active = active_blocks.get(index)
                         if active is not None and active.get("arguments"):
@@ -3551,9 +3564,7 @@ def _native_chat_response(settings: Settings, response: Any, *, source: str, res
         "content": get_value(message, "content"),
         "tool_calls": tool_calls,
     }
-    reasoning_content = get_value(message, "reasoning_content")
-    if reasoning_content is not None:
-        receipt["reasoning_content"] = reasoning_content
+    merge_chat_reasoning(receipt, message)
     responses_output = get_value(message, "responses_output")
     if source.endswith("-responses") and responses_output is not None:
         receipt["responses_output"] = responses_output
@@ -3643,7 +3654,10 @@ def extract_llm_reasoning_trace(response: Any, settings: Settings, source: str =
             add_item("reasoning_content", get_value(message, "reasoning_content"), "reasoning")
             add_item("reasoning", get_value(message, "reasoning"), "reasoning")
             add_item("thinking", get_value(message, "thinking"), "thinking")
-            add_item("reasoning_details", get_value(message, "reasoning_details"), "reasoning_details")
+            for detail in get_value(message, "reasoning_details") or []:
+                kind = get_value(detail, "type")
+                if kind in ("reasoning.text", "reasoning.summary"):
+                    add_item(kind, get_value(detail, kind.split(".")[-1]), "reasoning_details")
 
     for block in as_list(get_value(response, "content")):
         block_type = str(get_value(block, "type") or "").strip().lower()
