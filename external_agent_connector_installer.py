@@ -581,6 +581,7 @@ def run_stdio_mcp_handshake(bridge: StdioBridgeSpec, *, timeout_seconds: float =
         }.issubset(tool_names)
         direct_apply_listed = sorted(_HIDDEN_EXTERNAL_EXECUTION_TOOLS.intersection(tool_names))
         preflight_called = False
+        preflight_ok = False
         preflight_result: dict[str, Any] = {}
         if connected:
             _send_json_rpc(
@@ -612,9 +613,14 @@ def run_stdio_mcp_handshake(bridge: StdioBridgeSpec, *, timeout_seconds: float =
                 raise RuntimeError("MCP tools/call did not return structuredContent for bridge preflight.")
             preflight_called = True
             preflight_result = structured
+            outcome = structured.get("outcome")
+            status = structured.get("status") or (outcome.get("status") if isinstance(outcome, dict) else None)
+            preflight_ok = (
+                call_result.get("isError") is not True and status == "ok" and structured.get("readReady") is True
+            )
         ready = bool(
-            connected and discovery_ready and preflight_result.get("ok")
-            and preflight_result.get("runtimeOnline") and not direct_apply_listed
+            connected and discovery_ready and preflight_ok
+            and preflight_result.get("runtimeOnline") is True and not direct_apply_listed
         )
         ok = ready
         return {
@@ -632,7 +638,7 @@ def run_stdio_mcp_handshake(bridge: StdioBridgeSpec, *, timeout_seconds: float =
             "hasLoadedReadTool": "vrcforge_invoke_loaded_read_tool" in tool_names,
             "hasLoadedWriteTool": "vrcforge_invoke_loaded_write_tool" in tool_names,
             "preflightCalled": preflight_called,
-            "preflightOk": bool(preflight_result.get("ok")),
+            "preflightOk": preflight_ok,
             "preflightRuntimeOnline": bool(preflight_result.get("runtimeOnline")),
             "preflightGatewayEnabled": (
                 preflight_result.get("gatewayEnabled")

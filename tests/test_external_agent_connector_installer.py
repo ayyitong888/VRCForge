@@ -445,36 +445,58 @@ def test_same_canonical_json_config_updates_are_serialized(
     assert servers == {f"server-{index}": {"command": f"command-{index}"} for index in range(12)}
 
 
-def test_stdio_mcp_handshake_runs_2026_discover_and_tools_list(tmp_path: Path) -> None:
-    server = tmp_path / "mock_mcp.py"
+@pytest.mark.parametrize("case", ["success", "nested", "isError", "failed", "unreadable", "disabled"])
+def test_stdio_mcp_handshake_runs_2026_discover_and_tools_list(tmp_path: Path, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = tmp_path / "router.py"
     server.write_text(
-        "\n".join(
-            [
-                "import json, sys",
-                "for line in sys.stdin:",
-                "    msg = json.loads(line)",
-                "    meta = msg.get('params', {}).get('_meta', {})",
-                "    valid_meta = meta.get('io.modelcontextprotocol/protocolVersion') == '2026-07-28' and meta.get('io.modelcontextprotocol/clientCapabilities') == {}",
-                "    client_info = meta.get('io.modelcontextprotocol/clientInfo')",
-                "    valid_client_info = client_info is None or (isinstance(client_info, dict) and isinstance(client_info.get('name'), str) and isinstance(client_info.get('version'), str))",
-                "    common = {'resultType':'complete','_meta':{'io.modelcontextprotocol/serverInfo':{'name':'mock','version':'1'}}}",
-                "    if msg.get('method') == 'server/discover' and valid_meta and valid_client_info:",
-                "        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':dict(common, supportedVersions=['2026-07-28'])}), flush=True)",
-                "    elif msg.get('method') == 'tools/list':",
-                "        tools = [{'name':name} for name in ['vrcforge_bridge_preflight','vrcforge_list_tool_blocks','vrcforge_load_tool_block','vrcforge_invoke_loaded_read_tool']]",
-                "        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':dict(common, tools=tools) if valid_meta and valid_client_info else {'error':'bad metadata'}}), flush=True)",
-                "    elif msg.get('method') == 'tools/call' and msg.get('params', {}).get('name') == 'vrcforge_bridge_preflight':",
-                "        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':dict(common, structuredContent={'ok':True,'runtimeOnline':True})}), flush=True)",
-                "    else:",
-                "        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'error':{'code':-32601,'message':'legacy lifecycle rejected'}}), flush=True)",
-            ]
-        ),
+        """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from agent_mcp_2026 import Mcp2026Router
+
+case = sys.argv[2]
+tools = [{"name": name, "_meta": {"permission": "ReadOnly"}} for name in [
+    "vrcforge_bridge_preflight", "vrcforge_list_tool_blocks",
+    "vrcforge_load_tool_block", "vrcforge_invoke_loaded_read_tool",
+]]
+def preflight(name, arguments):
+    assert name == "vrcforge_bridge_preflight"
+    return {"ok": case != "disabled", "runtimeOnline": True,
+            "readReady": case not in ("unreadable", "disabled"), "gatewayEnabled": case != "disabled"}
+
+router = Mcp2026Router(lambda _: tools, preflight, surface="stdio")
+for line in sys.stdin:
+    msg = json.loads(line)
+    reply, _ = router.handle(msg)
+    if msg["method"] == "tools/call":
+        result = reply["result"]
+        receipt = result["structuredContent"]
+        assert "ok" not in receipt
+        if case == "nested":
+            receipt.pop("status", None)
+        elif case == "isError":
+            result["isError"] = True
+        elif case == "failed":
+            receipt["status"] = "failed"
+    print(json.dumps(reply), flush=True)
+""",
         encoding="utf-8",
     )
-    bridge = StdioBridgeSpec(command=sys.executable, args=[str(server)], cwd=str(tmp_path), packaged=False, source="test")
-
+    bridge = StdioBridgeSpec(
+        command=sys.executable, args=[str(server), str(Path(__file__).resolve().parents[1]), case],
+        cwd=str(tmp_path), packaged=False, source="test",
+    )
     result = run_stdio_mcp_handshake(bridge, timeout_seconds=5)
 
+    if case not in ("success", "nested"):
+        assert result["preflightCalled"] and not result["preflightOk"]
+        assert not result["ready"] and not result["ok"]
+        if case == "disabled":
+            monkeypatch.setattr(connector_installer, "run_stdio_mcp_handshake", lambda _: result)
+            installed = install_connector("generic", root_dir=make_source_root(tmp_path),
+                                          config_path=str(tmp_path / "mcp.json"), run_self_test=True)
+            assert installed["stage"] == "gateway_disabled"
+        return
     assert result["ok"] is True
     assert result["connected"] is True
     assert result["ready"] is True
