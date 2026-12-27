@@ -1389,7 +1389,9 @@ class AgentQuestionService:
     def _redact(self, value: object, *, history: bool = False) -> dict[str, object]:
         source = value if isinstance(value, Mapping) else {}
         if history and self._runtime_resolution and self._runtime_resolution.review_captures:
-            source = {**source, **self._runtime_resolution.review_captures(source)}
+            images = self._runtime_resolution.review_captures(source)
+            if "reviewedCaptures" in images:
+                source = {**source, "unavailableCaptureIds": [], **images}
         public = deepcopy({key: item for key, item in source.items() if key not in _PRIVATE_QUESTION_FIELDS})
         redacted = self._persistence.redact(public)
         result = dict(redacted) if isinstance(redacted, Mapping) else {}

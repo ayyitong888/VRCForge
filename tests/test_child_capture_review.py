@@ -133,9 +133,17 @@ def test_local_image_review_reads_the_authorized_preview(tmp_path, source):
         child_turn_sessions=engine.child_turn_sessions,
     )["pngBase64"]
     if source == "history":
-        restored = engine.review_captures({**question, "reviewedCaptures": [], "sessionId": "parent",
-            "projectRoot": project, "runtimeTaskSeed": {"requestedArguments": args}})
+        legacy = service.create({
+            "sessionId": "parent", "projectRoot": project, "kind": "visual_checkpoint", "question": "Earlier review?",
+            "_validatedVisualEvidence": {"reviewedCaptures": [], "unavailableCaptureIds": [preview["captureId"]]},
+            "_runtimeTaskSeed": {"sessionId": "parent", "clientTurnId": "ask", "requestedArguments": args},
+        })["question"]
+        assert service.get_public(legacy["questionId"])["unavailableCaptureIds"] == [preview["captureId"]]
+        service.bind_runtime_resolution(RuntimeQuestionResolutionPort(
+            resolve=lambda *_: None, review_captures=engine.review_captures))
+        restored = service.get_public(legacy["questionId"])
         assert restored["reviewedCaptures"] == [frame]
+        assert not restored.get("unavailableCaptureIds")
     if source == "current":
         for invalid in ({**result, "readbackVerified": False}, {"imageUrl": "file:///unverified.png"}):
             rows = visual_review_observations([{**step, "result": invalid}])
