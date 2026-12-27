@@ -186,6 +186,62 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void CollapseReportsOnlyActiveWeightedSiblingSurfacesWithoutAssumingOcclusion()
+        {
+            WithChestSource(source =>
+            {
+                source.enabled = false;
+                SkinnedMeshRenderer Sibling(string name)
+                {
+                    var skin = new GameObject(name).AddComponent<SkinnedMeshRenderer>();
+                    skin.transform.SetParent(source.transform, false);
+                    skin.rootBone = source.rootBone;
+                    skin.bones = source.bones;
+                    skin.sharedMesh = source.sharedMesh;
+                    return skin;
+                }
+                var body = Sibling("Body");
+                var visible = Sibling("A");
+                Sibling("B").forceRenderingOff = true;
+                Sibling("C").gameObject.SetActive(false);
+                Sibling("D").bones = new[] { source.GetComponent<Animator>().GetBoneTransform(HumanBodyBones.Hips) };
+                var flat = UnityEngine.Object.Instantiate(source.sharedMesh);
+                try
+                {
+                    flat.vertices = new Vector3[flat.vertexCount];
+                    Sibling("E").sharedMesh = flat;
+                    var options = new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
+                    {
+                        boneRegion = ComponentCrudCore.GetHierarchyPath(body.rootBone), includeSuspectBlendshapes = false
+                    };
+                    var rest = body.sharedMesh.vertices;
+                    var baked = Enumerable.Repeat(body.rootBone.position, rest.Length).ToArray();
+                    foreach (var enabled in new[] { true, false })
+                    {
+                        visible.enabled = enabled;
+                        var result = SkinnedMeshRegionInspection.Measure(body, 0, options, rest, baked, null,
+                            new SkinnedMeshRegionInspection.SampleMeshes());
+                        Assert.That(result.IsSuccessful, Is.True, result.Message);
+                        var payload = JObject.FromObject(result.Payload);
+                        var finding = payload["geometryFindings"].Single(f => (string)f["code"] == "regional_vertices_collapsed");
+                        Assert.That((string)finding["severity"], Is.EqualTo("indeterminate"));
+                        Assert.That((string)finding["occlusionStatus"], Is.EqualTo("unconfirmed"));
+                        Assert.That((int)finding["collapsedVertexCount"], Is.EqualTo(rest.Length));
+                        var candidates = (JArray)finding["activeWeightedSurfaceCandidates"];
+                        Assert.That(candidates.Count, Is.EqualTo(enabled ? 1 : 0));
+                        if (enabled)
+                        {
+                            Assert.That((string)candidates[0]["path"], Is.EqualTo(ComponentCrudCore.GetHierarchyPath(visible.transform)));
+                            Assert.That((int)candidates[0]["weightedTriangleCount"], Is.EqualTo(2));
+                        }
+                        Assert.That(payload["limbCoveringRendererPaths"]?.Type, Is.EqualTo(JTokenType.Null));
+                    }
+                }
+                finally { UnityEngine.Object.DestroyImmediate(flat); }
+            });
+        }
+
+        [Test]
         public void GeometryFindingsLocateCollapsedOrphanedAndRemovedSurfaceInWorldSpace()
         {
             WithChestSource(renderer =>

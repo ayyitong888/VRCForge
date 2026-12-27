@@ -298,7 +298,11 @@ namespace VRCForge.Editor
             if (collapsed > 0)
             {
                 var locations = SampleWorldVertices(renderer, baked, collapsedVertices);
-                findings.Add(new { code = "regional_vertices_collapsed", severity = "abnormal", collapsedVertexCount = collapsed,
+                // Radial contraction is measurable. Visibility is not established by a shared bone.
+                var candidates = OcclusionCandidates(renderer, limbCovers ?? animator.GetComponentsInChildren<SkinnedMeshRenderer>(),
+                    limbBones ?? CollectSegmentBones(selectedBone, humanoidBones), sample ?? new SampleMeshes());
+                findings.Add(new { code = "regional_vertices_collapsed", severity = "indeterminate", collapsedVertexCount = collapsed,
+                    occlusionStatus = "unconfirmed", activeWeightedSurfaceCandidates = candidates.ToArray(),
                     locations, locationCoverageComplete = locations.Length == collapsed });
             }
             if (reference?.removedTriangleCount > 0)
@@ -573,6 +577,31 @@ namespace VRCForge.Editor
                 if (avatar.isHuman && end != null) regionBones.Add(end);
             }
             return InfluencedVertices(renderer, regionBones.Contains);
+        }
+
+        private static IEnumerable<object> OcclusionCandidates(SkinnedMeshRenderer body,
+            IEnumerable<SkinnedMeshRenderer> renderers, HashSet<Transform> segment, SampleMeshes sample)
+        {
+            foreach (var other in renderers)
+            {
+                if (other == body || !other.enabled || !other.gameObject.activeInHierarchy || other.forceRenderingOff
+                    || !other.sharedMesh || !other.bones.Any(segment.Contains)) continue;
+                var weighted = InfluencedVertices(other, segment.Contains);
+                if (!weighted.Any(value => value)) continue;
+                var mesh = other.sharedMesh;
+                var points = BakeVertices(other, sample.Rest(mesh), sample);
+                var world = other.localToWorldMatrix;
+                var triangles = 0;
+                VisitTriangles(mesh, (a, b, c) =>
+                {
+                    if (!weighted[a] && !weighted[b] && !weighted[c]) return;
+                    var normal = Vector3.Cross(world.MultiplyVector(points[b] - points[a]), world.MultiplyVector(points[c] - points[a]));
+                    if (Finite(normal) && normal.sqrMagnitude > 0f) triangles++;
+                });
+                if (triangles > 0)
+                    yield return new { path = ComponentCrudCore.GetHierarchyPath(other.transform),
+                        componentIndex = Array.IndexOf(other.GetComponents<SkinnedMeshRenderer>(), other), weightedTriangleCount = triangles };
+            }
         }
 
         private static SkinnedMeshRenderer[] FindLimbCoveringClothing(SkinnedMeshRenderer body, Animator avatar,
