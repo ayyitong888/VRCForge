@@ -1,3 +1,4 @@
+import type { AppUpdateChannel } from "../app-preferences";
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
 
 export type AppUpdateStatus = "update_available" | "up_to_date" | "unavailable" | "cancelled";
@@ -6,8 +7,11 @@ export type AppUpdateResult = {
   ok: boolean;
   schema: "vrcforge.app_update.v1";
   status: AppUpdateStatus;
+  channel: AppUpdateChannel;
   currentVersion: string;
+  currentPrerelease?: boolean;
   latestVersion: string;
+  latestPrerelease: boolean;
   releaseUrl: string;
   shouldNotify: boolean;
 };
@@ -19,16 +23,16 @@ export type AppUpdatePromptState = {
 
 export async function checkAppUpdate(
   endpoint: string,
-  signal?: AbortSignal,
+  channel: AppUpdateChannel,
   refresh = false,
+  signal?: AbortSignal,
 ): Promise<AppUpdateResult> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<AppUpdateResult>("check_app_update", {
-      request: { timeoutMs: 4000, refresh },
+      request: { timeoutMs: 4000, channel, refresh },
     }, signal);
   }
-  const suffix = refresh ? "?refresh=true" : "";
-  return requestJson<AppUpdateResult>(`${endpoint}/api/app/update${suffix}`, { timeoutMs: 4000, signal });
+  return requestJson<AppUpdateResult>(`${endpoint}/api/app/update?channel=${channel}&refresh=${refresh}`, { timeoutMs: 4000, signal });
 }
 
 export async function openAppReleaseUrl(releaseUrl: string): Promise<void> {
@@ -38,8 +42,6 @@ export async function openAppReleaseUrl(releaseUrl: string): Promise<void> {
     });
     return;
   }
-  const opened = window.open(releaseUrl, "_blank", "noopener,noreferrer");
-  if (!opened) {
-    throw new Error("The browser blocked the GitHub Releases window.");
-  }
+  // noopener returns null even when the browser opens the release page.
+  window.open(releaseUrl, "_blank", "noopener,noreferrer");
 }

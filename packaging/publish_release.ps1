@@ -495,7 +495,7 @@ try {
     }
 
     $tag = "v$Version"
-    $expectedPrerelease = $Version -match "(?i)(alpha|beta|rc)"
+    $expectedPrerelease = $Version -match "^[0-9]+\.[0-9]+\.[0-9]+-"
     $releaseTitle = "VRCForge $Version"
     $releaseNotesRecord = Get-VersionBoundReleaseNotes -Version $Version -Target $target
     $releaseNotes = [string]$releaseNotesRecord.Body

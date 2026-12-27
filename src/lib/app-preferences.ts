@@ -1,3 +1,5 @@
+import { version as appVersion } from "../../package.json";
+
 export type ProjectUiPrefs = {
   pinnedPaths: string[];
   aliases: Record<string, string>;
@@ -23,6 +25,7 @@ export const LAYOUT_PANE_WIDTHS_KEY = "vrcforge_layout_pane_widths";
 export const RIGHT_RUNTIME_SECTION_COLLAPSED_KEY = "vrcforge_right_runtime_sections_collapsed";
 export const DEVELOPER_OPTIONS_ENABLED_KEY = "vrcforge_developer_options_enabled";
 export const AUTOMATIC_UPDATE_CHECK_DISABLED_KEY = "vrcforge_automatic_update_check_disabled";
+const APP_UPDATE_CHANNEL_KEY = "vrcforge_app_update_channel";
 const STARTUP_ANIMATION_KEY = "vrcforge_startup_animation";
 const RUNNING_ENTER_ACTION_KEY = "vrcforge_running_enter_action";
 const INPUT_PREDICTION_KEY = "vrcforge_input_prediction";
@@ -169,6 +172,35 @@ export function loadDeveloperOptionsEnabled(): boolean {
     return window.localStorage.getItem(DEVELOPER_OPTIONS_ENABLED_KEY) === "true";
   } catch {
     return false;
+  }
+}
+
+export type AppUpdateChannel = "stable" | "pre";
+
+export function defaultAppUpdateChannel(version: string): AppUpdateChannel {
+  return version.split("+", 1)[0].includes("-") ? "pre" : "stable";
+}
+
+function loadAppUpdateChannel(): AppUpdateChannel {
+  try {
+    const stored = window.localStorage.getItem(APP_UPDATE_CHANNEL_KEY);
+    if (stored === "stable" || stored === "pre") return stored;
+  } catch {
+    // This window can still switch channels if storage is blocked.
+  }
+  return defaultAppUpdateChannel(appVersion);
+}
+
+// Keep a distinct selection across a switch away and back while a check is pending.
+let updateSelection = { channel: loadAppUpdateChannel() };
+export const getAppUpdateSelection = () => updateSelection;
+
+export function selectAppUpdateChannel(channel: AppUpdateChannel) {
+  updateSelection = { channel };
+  try {
+    window.localStorage.setItem(APP_UPDATE_CHANNEL_KEY, channel);
+  } catch {
+    // Retain the selection for this window.
   }
 }
 

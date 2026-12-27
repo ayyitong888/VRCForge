@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from app_update_service import AppUpdateService
+from app_update_service import AppUpdateService, UpdateChannel
 from backend.application import workspace
 from backend.transport.auth import DashboardAuth
 
@@ -49,8 +49,10 @@ def build_workspace_router(
     router = APIRouter()
 
     @router.get("/api/app/update")
-    async def check_agentic_app_update(refresh: bool = False) -> dict[str, Any]:
-        return await asyncio.to_thread(update_service().check, refresh=refresh)
+    async def check_agentic_app_update(
+        refresh: bool = False, channel: UpdateChannel | None = None,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(update_service().check, refresh=refresh, channel=channel)
 
     @router.get("/api/app/workspace/diff")
     def read_workspace_diff(root: str = "", includePatch: bool = False) -> dict[str, Any]:

@@ -1,35 +1,36 @@
-"""Bounded checks for a newer VRCForge release in the current channel."""
+"""Bounded checks for a newer VRCForge release in the selected channel."""
 
 from __future__ import annotations
 
+import gzip
 import http.client
+import io
 import json
-import re
 import threading
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Literal, Protocol
+
+from backend.common.semver import SemVerPrecedence, semver_precedence
 
 
 APP_UPDATE_SCHEMA = "vrcforge.app_update.v1"
 GITHUB_RELEASE_API_HOST = "api.github.com"
 GITHUB_RELEASE_API_PATH = "/repos/ayyitong888/VRCForge/releases/latest"
-GITHUB_NIGHTLY_API_PATH = "/repos/ayyitong888/VRCForge/releases?per_page=10"
+GITHUB_RELEASES_API_PATH = "/repos/ayyitong888/VRCForge/releases?per_page=100"
 GITHUB_RELEASE_API_URL = f"https://{GITHUB_RELEASE_API_HOST}{GITHUB_RELEASE_API_PATH}"
 GITHUB_RELEASE_PAGE_PREFIX = "https://github.com/ayyitong888/VRCForge/releases/tag/v"
 MAX_RELEASE_RESPONSE_BYTES = 64 * 1024
-MAX_NIGHTLY_RESPONSE_BYTES = 256 * 1024
+MAX_RELEASES_RESPONSE_BYTES = 4 * 1024 * 1024
 RELEASE_REQUEST_TIMEOUT_SECONDS = 4.0
 
-_STABLE_VERSION_PATTERN = re.compile(r"^v?(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$")
-_PRERELEASE_PATTERN = re.compile(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?")
-_NIGHTLY_PATTERN = re.compile(r"next(?:\.(0|[1-9][0-9]{0,8}))?")
+UpdateChannel = Literal["stable", "pre"]
 
 
-def _nightly_sequence(suffix: str) -> int | None:
-    match = _NIGHTLY_PATTERN.fullmatch(suffix)
-    if match is None:
-        return None
-    return int(match[1]) if match[1] is not None else -1
+def _app_version(version: str) -> SemVerPrecedence:
+    key = semver_precedence(version) if version.isascii() else None
+    if key is None or max(key[:3]) > 999_999_999:
+        raise ValueError("invalid application version")
+    return key
 
 
 @dataclass(frozen=True, order=True)
@@ -47,10 +48,11 @@ class StableVersion:
 
     @classmethod
     def parse(cls, raw: str) -> "StableVersion":
-        match = _STABLE_VERSION_PATTERN.fullmatch(str(raw or "").strip())
-        if match is None:
+        version = str(raw or "").strip().removeprefix("v")
+        key = _app_version(version)
+        if not key.stable or "+" in version:
             raise ValueError("version must be a canonical stable MAJOR.MINOR.PATCH value")
-        return cls(*(int(part) for part in match.groups()))
+        return cls(*key[:3])
 
 
 class ReleaseClient(Protocol):
@@ -65,11 +67,11 @@ class GitHubReleaseClient:
     def __init__(
         self,
         *,
-        nightly: bool = False,
+        include_prereleases: bool = False,
         connection_factory: Callable[[str, float], Any] | None = None,
     ) -> None:
-        self._path = GITHUB_NIGHTLY_API_PATH if nightly else GITHUB_RELEASE_API_PATH
-        self._max_bytes = MAX_NIGHTLY_RESPONSE_BYTES if nightly else MAX_RELEASE_RESPONSE_BYTES
+        self._path = GITHUB_RELEASES_API_PATH if include_prereleases else GITHUB_RELEASE_API_PATH
+        self._max_bytes = MAX_RELEASES_RESPONSE_BYTES if include_prereleases else MAX_RELEASE_RESPONSE_BYTES
         self._connection_factory = connection_factory or (
             lambda host, timeout: http.client.HTTPSConnection(host, timeout=timeout)
         )
@@ -92,6 +94,7 @@ class GitHubReleaseClient:
                 None,
                 {
                     "Accept": "application/vnd.github+json",
+                    "Accept-Encoding": "gzip",
                     "Connection": "close",
                     "User-Agent": "VRCForge-App-Update",
                     "X-GitHub-Api-Version": "2022-11-28",
@@ -109,6 +112,9 @@ class GitHubReleaseClient:
                 if length < 0 or length > self._max_bytes:
                     raise RuntimeError("release endpoint response exceeded the byte limit")
             body = response.read(self._max_bytes + 1)
+            if len(body) <= self._max_bytes and response.getheader("Content-Encoding") == "gzip":
+                with gzip.GzipFile(fileobj=io.BytesIO(body)) as compressed:
+                    body = compressed.read(self._max_bytes + 1)
             if len(body) > self._max_bytes:
                 raise RuntimeError("release endpoint response exceeded the byte limit")
             if cancel_event.is_set():
@@ -155,117 +161,100 @@ class AppUpdateService:
     """Cache startup evidence while allowing explicit fresh checks."""
 
     def __init__(self, current_version: str, *, client: ReleaseClient | None = None) -> None:
-        base, separator, suffix = str(current_version or "").strip().partition("-")
-        self._current = StableVersion.parse(base)
-        if separator and not _PRERELEASE_PATTERN.fullmatch(suffix):
-            raise ValueError("current version has an invalid prerelease suffix")
-        self._prerelease = suffix
-        self._nightly = _nightly_sequence(suffix.partition("+")[0])
-        self._client: ReleaseClient = client or GitHubReleaseClient(nightly=self._nightly is not None)
+        self._version = str(current_version or "").strip().removeprefix("v")
+        self._current = _app_version(self._version)
+        self._default_channel: UpdateChannel = "stable" if self._current.stable else "pre"
+        self._clients: dict[UpdateChannel, ReleaseClient] = {
+            "stable": client or GitHubReleaseClient(),
+            "pre": client or GitHubReleaseClient(include_prereleases=True),
+        }
         self._cancel_event = threading.Event()
         self._condition = threading.Condition()
         self._closed = False
-        self._inflight = False
-        self._result: dict[str, Any] | None = None
+        self._inflight: set[UpdateChannel] = set()
+        self._results: dict[UpdateChannel, dict[str, Any]] = {}
 
     @property
     def current_version(self) -> str:
-        return f"{self._current}-{self._prerelease}" if self._prerelease else str(self._current)
+        return self._version
 
-    @staticmethod
-    def _release_result(version: str, update_available: bool) -> dict[str, Any]:
-        return {
-            "ok": True,
-            "status": "update_available" if update_available else "up_to_date",
-            "latestVersion": version,
-            "releaseUrl": f"{GITHUB_RELEASE_PAGE_PREFIX}{version}" if update_available else "",
-        }
-
-    def _check_nightly_releases(self, document: Any, current: int) -> dict[str, Any]:
-        if not isinstance(document, list):
-            raise ValueError("nightly release response must be an array")
-        prefix = f"v{self._current}-"
-        candidates = []
-        for release in document:
-            if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not True:
-                continue
-            tag = str(release.get("tag_name") or "")
-            if tag.startswith(prefix) and (sequence := _nightly_sequence(tag[len(prefix):])) is not None:
-                candidates.append((sequence, tag[1:]))
-        if not candidates:
-            return self._release_result("", False)
-        sequence, version = max(candidates)
-        return self._release_result(version, sequence > current)
-
-    def _perform_check(self) -> dict[str, Any]:
-        if self._cancel_event.is_set():
-            return _cancelled_base()
-        if self._prerelease and self._nightly is None:
-            return {"ok": True, "status": "up_to_date"}
+    def _perform_check(self, channel: UpdateChannel) -> dict[str, Any]:
         try:
-            raw = self._client.fetch(self._cancel_event)
-            if self._cancel_event.is_set():
-                return _cancelled_base()
-            response_limit = MAX_NIGHTLY_RESPONSE_BYTES if self._nightly is not None else MAX_RELEASE_RESPONSE_BYTES
-            if len(raw) > response_limit:
-                raise ValueError("response exceeded limit")
+            raw = self._clients[channel].fetch(self._cancel_event)
             document = json.loads(raw.decode("utf-8"))
-            if self._nightly is not None:
-                return self._check_nightly_releases(document, self._nightly)
-            if not isinstance(document, dict):
-                raise ValueError("release response must be an object")
-            if type(document.get("draft")) is not bool or type(document.get("prerelease")) is not bool:
-                raise ValueError("release flags must be boolean")
-            if document["draft"] or document["prerelease"]:
-                raise ValueError("latest release must be stable")
-            latest = StableVersion.parse(str(document.get("tag_name") or ""))
-            return self._release_result(str(latest), latest > self._current)
-        except Exception:  # noqa: BLE001 - raw transport/response details must not cross this boundary.
-            return _cancelled_base() if self._cancel_event.is_set() else _unavailable_base()
+            releases = document if channel == "pre" else [document]
+            if not isinstance(releases, list):
+                return _unavailable_base()
+            candidates = []
+            for release in releases:
+                if not isinstance(release, dict) or release.get("draft") is not False:
+                    continue
+                tag = release.get("tag_name")
+                if not isinstance(tag, str) or not tag.startswith("v"):
+                    continue
+                try:
+                    version = _app_version(tag[1:])
+                except ValueError:
+                    continue
+                is_preview = not version.stable
+                if release.get("prerelease") is not is_preview:
+                    continue
+                if channel == "pre" or version.stable:
+                    candidates.append((version, tag[1:]))
+            if not candidates:
+                return _unavailable_base()
+            latest, name = max(candidates)
+            newer = latest > self._current
+            return {
+                "ok": True,
+                "status": "update_available" if newer else "up_to_date",
+                "latestVersion": name,
+                "latestPrerelease": not latest.stable,
+                "releaseUrl": f"{GITHUB_RELEASE_PAGE_PREFIX}{name}" if newer else "",
+            }
+        except Exception:  # noqa: BLE001 - keep raw response and transport errors out of the UI.
+            return _unavailable_base()
 
-    def check(self, *, refresh: bool = False) -> dict[str, Any]:
-        owner = False
-        with self._condition:
-            if self._closed:
-                base = _cancelled_base()
-            elif self._result is not None and not refresh:
-                return dict(self._result)
-            elif self._inflight:
-                while self._inflight and not self._closed:
-                    self._condition.wait()
-                if self._result is not None:
-                    return dict(self._result)
-                base = _cancelled_base() if self._closed else _unavailable_base()
-            else:
-                self._inflight = True
-                owner = True
-                base = {}
-        if owner:
-            base = self._perform_check()
+    def _result(self, channel: UpdateChannel, base: dict[str, Any]) -> dict[str, Any]:
         result = {
-            "ok": bool(base.get("ok")),
             "schema": APP_UPDATE_SCHEMA,
-            "status": str(base.get("status") or "unavailable"),
+            "channel": channel,
             "currentVersion": self.current_version,
-            "latestVersion": str(base.get("latestVersion") or ""),
-            "releaseUrl": str(base.get("releaseUrl") or ""),
-            "shouldNotify": base.get("status") == "update_available",
+            "latestPrerelease": False,
+            "shouldNotify": base["status"] == "update_available",
+            **base,
         }
-        if self._prerelease:
+        if not self._current.stable:
             result["currentPrerelease"] = True
-        if owner:
-            with self._condition:
-                self._result = dict(result)
-                self._inflight = False
-                self._condition.notify_all()
         return result
+
+    def check(self, *, refresh: bool = False, channel: UpdateChannel | None = None) -> dict[str, Any]:
+        channel = channel or self._default_channel
+        with self._condition:
+            if channel in self._inflight:
+                self._condition.wait_for(lambda: self._closed or channel not in self._inflight)
+                refresh = False
+            if self._closed:
+                return self._result(channel, _cancelled_base())
+            if channel in self._results and not refresh:
+                return dict(self._results[channel])
+            self._inflight.add(channel)
+        base = self._perform_check(channel)
+        with self._condition:
+            result = self._result(channel, _cancelled_base() if self._closed else base)
+            self._results[channel] = dict(result)
+            self._inflight.remove(channel)
+            self._condition.notify_all()
+            return result
 
     def close(self) -> None:
         with self._condition:
             self._closed = True
             self._cancel_event.set()
+            active = [self._clients[channel] for channel in self._inflight]
             self._condition.notify_all()
-        self._client.cancel()
+        for client in active:
+            client.cancel()
 
 
 __all__ = [
@@ -277,4 +266,5 @@ __all__ = [
     "AppUpdateService",
     "GitHubReleaseClient",
     "StableVersion",
+    "UpdateChannel",
 ]

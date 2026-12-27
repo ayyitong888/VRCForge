@@ -16648,7 +16648,6 @@ namespace VRCForge.Editor
         self.assertIn("VRCForge_Offline_Installer_x64.exe", publish_script)
         self.assertIn("VRCForge_Windows_x64_$Version.zip", publish_script)
         self.assertIn("VRCForge.unitypackage", publish_script)
-        self.assertIn('(?i)(alpha|beta|rc)', publish_script)
         self.assertIn("target_commitish", publish_script)
         self.assertNotIn("--clobber", publish_script)
         self.assertIn("Refusing remote asset mutation", publish_script)

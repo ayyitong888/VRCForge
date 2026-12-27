@@ -11,9 +11,10 @@ class FakeAppUpdateService:
     def __init__(self) -> None:
         self.calls = 0
 
-    def check(self, *, refresh: bool = False) -> dict[str, object]:
+    def check(self, *, refresh: bool = False, channel: str | None = None) -> dict[str, object]:
         self.calls += 1
         self.refresh = refresh
+        self.channel = channel
         return {
             "ok": False,
             "schema": "vrcforge.app_update.v1",
@@ -49,29 +50,33 @@ def test_app_update_route_forwards_explicit_refresh(monkeypatch) -> None:
     fake = FakeAppUpdateService()
     monkeypatch.setattr(updates, "APP_UPDATE_SERVICE", fake)
 
-    TestClient(composition.app).get("/api/app/update", params={"refresh": "true"}).raise_for_status()
+    client = TestClient(composition.app)
+    client.get("/api/app/update", params={"refresh": "true", "channel": "pre"}).raise_for_status()
+    assert client.get("/api/app/update?channel=other").status_code == 422
 
     assert fake.calls == 1
     assert fake.refresh is True
+    assert fake.channel == "pre"
 
 
 @pytest.mark.parametrize("version", ["1.11.2-rc", "1.11.2-beta.1+build.7"])
-def test_prerelease_update_returns_200_without_blocking_on_stable_feed(monkeypatch, version):
-    def unexpected_fetch(*args):
-        pytest.fail("prerelease should stay on its release channel")
-
+def test_prerelease_can_return_to_stable_when_the_final_release_ships(monkeypatch, version):
     monkeypatch.setattr(composition.app, "version", version)
     monkeypatch.setattr(updates, "APP_UPDATE_SERVICE", None)
-    monkeypatch.setattr("app_update_service.GitHubReleaseClient.fetch", unexpected_fetch)
+    monkeypatch.setattr(
+        "app_update_service.GitHubReleaseClient.fetch",
+        lambda *_args: b'{"tag_name":"v1.11.2","draft":false,"prerelease":false}',
+    )
     client = TestClient(composition.app, raise_server_exceptions=False)
 
-    response = client.get("/api/app/update?refresh=true")
+    response = client.get("/api/app/update?channel=stable&refresh=true")
 
     assert response.status_code == 200
     assert response.json() == {
-        "ok": True, "schema": "vrcforge.app_update.v1", "status": "up_to_date",
-        "currentVersion": version, "currentPrerelease": True, "latestVersion": "",
-        "releaseUrl": "", "shouldNotify": False,
+        "ok": True, "schema": "vrcforge.app_update.v1", "status": "update_available",
+        "currentVersion": version, "currentPrerelease": True, "latestVersion": "1.11.2",
+        "channel": "stable", "latestPrerelease": False,
+        "releaseUrl": "https://github.com/ayyitong888/VRCForge/releases/tag/v1.11.2", "shouldNotify": True,
     }
 
 
@@ -89,5 +94,6 @@ def test_nightly_update_reports_next_1_as_newer_than_next(monkeypatch):
     assert response.json() == {
         "ok": True, "schema": "vrcforge.app_update.v1", "status": "update_available",
         "currentVersion": "1.12.0-next", "currentPrerelease": True, "latestVersion": "1.12.0-next.1",
+        "channel": "pre", "latestPrerelease": True,
         "releaseUrl": "https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.0-next.1", "shouldNotify": True,
     }

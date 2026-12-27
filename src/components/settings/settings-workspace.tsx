@@ -18,6 +18,7 @@ import { MemoryReviewSettings } from "./memory-review-settings";
 import { DataRootSettingsPanel } from "./data-root-settings-panel";
 import { TelegramSettingsPanel } from "./telegram-settings-panel";
 import { AgentQuestionNotificationSoundSettings } from "./agent-question-notification-sound";
+import { AppUpdateSettings } from "./app-update-settings";
 
 import { GeneralSettingsSection } from "./general-settings-section";
 import { ChatSettingsSection } from "./chat-settings-section";
@@ -161,6 +162,7 @@ export function SettingsWorkspace({
                 <div className="mt-2 text-sm text-muted-foreground">{t("settings.aboutMcp")}</div>
                 <div className="mt-2 text-sm text-muted-foreground">{t("settings.aboutSafety")}</div>
                 <div className="mt-2 text-xs text-muted-foreground">{t("settings.aboutLicense")}</div>
+                <AppUpdateSettings endpoint={endpoint} />
                 <div className="mt-4 border-t border-border pt-4" data-settings-panel="onboarding">
                   <h3 className="text-sm font-semibold">{t("settings.onboarding")}</h3>
                   <p className="mt-1 text-sm text-muted-foreground">{t("settings.onboardingDesc")}</p>

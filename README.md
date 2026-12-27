@@ -17,7 +17,7 @@
 
 VRCForge 让你用自然语言检查并修改 Unity 工程。你可以搭建场景、编写 World 交互，也可以调整 Avatar 的脸型、衣服、材质和动画。
 
-**[v2.0.0 开发版](docs/RELEASE_NOTES_2.0.0.md)尚未正式发布。** 普通 Unity、Avatar 和 World 工程共用一个插件。普通 Unity 工程不要求 VRChat SDK，插件会根据已安装的 SDK 启用对应工具。请配对使用同一构建中的 App 和插件。下方正式版下载仍对应 1.12.2。
+**[v2.0.0-next.1 测试版](docs/RELEASE_NOTES_2.0.0-next.1.md)尚未正式发布。** 普通 Unity、Avatar 和 World 工程共用一个插件。普通 Unity 工程不要求 VRChat SDK，插件会根据已安装的 SDK 启用对应工具。请配对使用同一构建中的 App 和插件。下方正式版下载仍对应 1.12.2。
 
 > 使用任何会写入 Unity 资产的功能前，请先备份工程。
 

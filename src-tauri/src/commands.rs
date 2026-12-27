@@ -432,10 +432,34 @@ pub(crate) struct DesktopBootstrapRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum UpdateChannel {
+    Stable,
+    Pre,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DesktopAppUpdateRequest {
     timeout_ms: Option<u64>,
     refresh: Option<bool>,
+    channel: Option<UpdateChannel>,
+}
+
+impl DesktopAppUpdateRequest {
+    fn path(&self) -> String {
+        let mut path = "/api/app/update".to_string();
+        match self.channel {
+            Some(UpdateChannel::Stable) => path.push_str("?channel=stable"),
+            Some(UpdateChannel::Pre) => path.push_str("?channel=pre"),
+            None => {}
+        }
+        if self.refresh.unwrap_or(false) {
+            path.push(if self.channel.is_some() { '&' } else { '?' });
+            path.push_str("refresh=true");
+        }
+        path
+    }
 }
 
 #[derive(Deserialize)]
@@ -1708,15 +1732,10 @@ pub async fn fetch_runtime_continuations() -> Result<serde_json::Value, String> 
 pub async fn check_app_update(
     request: DesktopAppUpdateRequest,
 ) -> Result<serde_json::Value, String> {
-    let path = if request.refresh.unwrap_or(false) {
-        "/api/app/update?refresh=true"
-    } else {
-        "/api/app/update"
-    };
     blocking_backend_json_request(move || {
         backend_json_request(
             "GET",
-            path.to_string(),
+            request.path(),
             None,
             request.timeout_ms.or(Some(4_000)),
         )
@@ -1731,19 +1750,8 @@ fn validate_app_release_url(raw: &str) -> Result<String, String> {
     let version = url
         .strip_prefix(PREFIX)
         .ok_or_else(|| "Only official VRCForge GitHub release URLs can be opened.".to_string())?;
-    let is_decimal = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    let version = if let Some((base, sequence)) = version.split_once("-next.") {
-        if !is_decimal(sequence) || (sequence.len() > 1 && sequence.starts_with('0')) {
-            return Err("The VRCForge release URL is invalid.".to_string());
-        }
-        base
-    } else {
-        version.strip_suffix("-next").unwrap_or(version)
-    };
-    let parts = version.split('.').collect::<Vec<_>>();
-    if parts.len() != 3 || parts.iter().any(|part| !is_decimal(part)) {
-        return Err("The VRCForge release URL is invalid.".to_string());
-    }
+    semver::Version::parse(version)
+        .map_err(|_| "The VRCForge release URL is invalid.".to_string())?;
     Ok(url.to_string())
 }
 
@@ -1881,7 +1889,7 @@ mod bootstrap_transport_tests {
         }))
         .expect("startup update request should deserialize");
         assert_eq!(request.timeout_ms, Some(4000));
-        assert_eq!(request.refresh, Some(true));
+        assert_eq!(request.path(), "/api/app/update?refresh=true");
         assert!(
             serde_json::from_value::<DesktopAppUpdateRequest>(serde_json::json!({
                 "mode": "manual"
@@ -1891,11 +1899,29 @@ mod bootstrap_transport_tests {
     }
 
     #[test]
+    fn app_update_only_accepts_known_channels() {
+        for channel in ["stable", "pre", "pre&refresh=true", "other"] {
+            let request = serde_json::from_value::<DesktopAppUpdateRequest>(serde_json::json!({
+                "channel": channel, "refresh": true
+            }));
+            if matches!(channel, "stable" | "pre") {
+                assert_eq!(request.unwrap().path(), format!("/api/app/update?channel={channel}&refresh=true"));
+            } else {
+                assert!(request.is_err());
+            }
+        }
+    }
+
+    #[test]
     fn app_release_url_only_accepts_the_official_tag_page() {
         let expected = "https://github.com/ayyitong888/VRCForge/releases/tag/v1.7.3";
         assert_eq!(validate_app_release_url(expected), Ok(expected.to_string()));
         let nightly = "https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.0-next.1";
         assert_eq!(validate_app_release_url(nightly), Ok(nightly.to_string()));
+        let rc = "https://github.com/ayyitong888/VRCForge/releases/tag/v2.0.0-rc.2+build.3";
+        assert_eq!(validate_app_release_url(rc), Ok(rc.to_string()));
+        assert!(validate_app_release_url(&format!("{nightly}?url=invalid")).is_err());
+        assert!(validate_app_release_url(&format!("{expected}-next.01")).is_err());
         assert!(validate_app_release_url("https://attacker.invalid/v1.7.3").is_err());
         assert!(validate_app_release_url(
             "https://github.com/ayyitong888/VRCForge/releases/tag/v1.7.3/extra"

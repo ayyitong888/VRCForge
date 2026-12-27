@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 import threading
 import time
@@ -8,7 +9,7 @@ import pytest
 
 from app_update_service import (
     APP_UPDATE_SCHEMA,
-    GITHUB_NIGHTLY_API_PATH,
+    GITHUB_RELEASES_API_PATH,
     GITHUB_RELEASE_API_HOST,
     GITHUB_RELEASE_API_PATH,
     GITHUB_RELEASE_API_URL,
@@ -110,7 +111,9 @@ def test_update_available_uses_fixed_release_url_and_never_remote_body_or_url() 
         "schema": APP_UPDATE_SCHEMA,
         "status": "update_available",
         "currentVersion": "1.6.0",
+        "channel": "stable",
         "latestVersion": "1.7.0",
+        "latestPrerelease": False,
         "releaseUrl": "https://github.com/ayyitong888/VRCForge/releases/tag/v1.7.0",
         "shouldNotify": True,
     }
@@ -129,23 +132,69 @@ def test_equal_or_older_release_is_up_to_date() -> None:
         assert result["shouldNotify"] is False
 
 
-def test_nightly_compares_numeric_sequences_and_stays_in_its_series() -> None:
+def test_pre_compares_numeric_sequences_and_ignores_drafts_and_malformed_tags() -> None:
     releases = [
         release_payload("v1.12.0-next.9", prerelease=True),
         release_payload("v1.12.0-next.10", prerelease=True),
         release_payload("v1.12.0-next.11", prerelease=True, draft=True),
-        release_payload("v1.12.1-next.12", prerelease=True),
+        release_payload("v2.0.0-next.01", prerelease=True),
         release_payload("v1.12.0-next.13"),
-        release_payload("v2.0.0"),
+        release_payload("v2.0.0", prerelease=True),
+        release_payload("v2.0.0-next.1/extra", prerelease=True),
+        release_payload("v1.11.1"),
     ]
     client = StaticReleaseClient(releases)
 
     result = AppUpdateService("1.12.0-next.9+build.7", client=client).check()
 
     assert result["status"] == "update_available"
+    assert result["channel"] == "pre"
+    assert result["latestPrerelease"] is True
     assert result["latestVersion"] == "1.12.0-next.10"
     assert result["releaseUrl"] == "https://github.com/ayyitong888/VRCForge/releases/tag/v1.12.0-next.10"
     assert AppUpdateService("1.12.0-next.10", client=client).check()["status"] == "up_to_date"
+
+
+@pytest.mark.parametrize(
+    ("current", "stable", "preview", "latest", "notify"),
+    [
+        ("1.12.0-next.6", "1.12.2", "1.12.0-next.7", "1.12.2", True),
+        ("1.12.2", "1.12.2", "2.0.0-next.1", "2.0.0-next.1", True),
+        ("2.0.0-next.1", "2.0.0", "2.0.0-rc.2", "2.0.0", True),
+        ("2.0.0", "1.12.2", "2.0.0-next.1", "2.0.0-next.1", False),
+        ("2.0.0-next.1+dev", "1.12.2", "2.0.0-next.1", "2.0.0-next.1", False),
+    ],
+)
+def test_pre_selects_highest_published_semver_across_channels(current, stable, preview, latest, notify):
+    releases = [release_payload(f"v{preview}", prerelease=True), release_payload(f"v{stable}")]
+    result = AppUpdateService(current, client=StaticReleaseClient(releases)).check(channel="pre")
+    assert result["latestVersion"] == latest
+    assert result["latestPrerelease"] is (latest == preview)
+    assert result["shouldNotify"] is notify
+    assert bool(result["releaseUrl"]) is notify
+
+
+def test_switching_channels_does_not_share_a_pending_check_or_a_cached_result(monkeypatch):
+    stable = BlockingReleaseClient(release_payload("v1.12.2"))
+    pre = StaticReleaseClient([release_payload("v2.0.0-next.2", prerelease=True)])
+    monkeypatch.setattr(
+        "app_update_service.GitHubReleaseClient", lambda *, include_prereleases=False: pre if include_prereleases else stable,
+    )
+    service = AppUpdateService("2.0.0-next.1")
+    responses = []
+    thread = threading.Thread(target=lambda: responses.append(service.check(channel="stable")))
+    thread.start()
+    try:
+        assert stable.entered.wait(1)
+        assert service.check()["latestVersion"] == "2.0.0-next.2"
+    finally:
+        stable.release.set()
+        thread.join(1)
+    assert responses[0]["channel"] == "stable"
+    assert responses[0]["shouldNotify"] is False
+    assert service.check(channel="stable") == responses[0]
+    assert service.check(channel="pre")["latestVersion"] == "2.0.0-next.2"
+    assert pre.calls == stable.calls == 1
 
 
 @pytest.mark.parametrize(
@@ -165,7 +214,9 @@ def test_invalid_release_response_is_safe_and_silent(payload: object) -> None:
         "schema": APP_UPDATE_SCHEMA,
         "status": "unavailable",
         "currentVersion": "1.6.0",
+        "channel": "stable",
         "latestVersion": "",
+        "latestPrerelease": False,
         "releaseUrl": "",
         "shouldNotify": False,
     }
@@ -239,14 +290,18 @@ def test_shutdown_cancels_the_inflight_startup_check() -> None:
 
 
 class FakeResponse:
-    def __init__(self, *, status: int = 200, body: bytes = b"{}", content_length: str | None = None) -> None:
+    def __init__(
+        self, *, status: int = 200, body: bytes = b"{}", content_length: str | None = None,
+        encoding: str | None = None,
+    ) -> None:
         self.status = status
         self._body = body
         self._cursor = 0
         self._content_length = content_length
+        self._encoding = encoding
 
     def getheader(self, name: str) -> str | None:
-        return self._content_length if name.lower() == "content-length" else None
+        return {"content-length": self._content_length, "content-encoding": self._encoding}.get(name.lower())
 
     def read(self, amount: int) -> bytes:
         chunk = self._body[self._cursor : self._cursor + amount]
@@ -290,13 +345,14 @@ def test_github_client_uses_only_fixed_endpoint_and_bounded_get() -> None:
     assert connection.closed
 
 
-def test_nightly_client_uses_the_fixed_release_list_endpoint() -> None:
-    connection = FakeConnection(FakeResponse(body=b"[]"))
-    client = GitHubReleaseClient(nightly=True, connection_factory=lambda _host, _timeout: connection)
+def test_pre_client_accepts_compressed_github_releases() -> None:
+    connection = FakeConnection(FakeResponse(body=gzip.compress(b"[]"), encoding="gzip"))
+    client = GitHubReleaseClient(include_prereleases=True, connection_factory=lambda _host, _timeout: connection)
 
     assert client.fetch(threading.Event()) == b"[]"
     assert connection.request_args is not None
-    assert connection.request_args[:2] == ("GET", GITHUB_NIGHTLY_API_PATH)
+    assert connection.request_args[:2] == ("GET", GITHUB_RELEASES_API_PATH)
+    assert connection.request_args[3]["Accept-Encoding"] == "gzip"
 
 
 @pytest.mark.parametrize(
@@ -305,6 +361,7 @@ def test_nightly_client_uses_the_fixed_release_list_endpoint() -> None:
         FakeResponse(status=500, body=b"secret backend body"),
         FakeResponse(body=b"x", content_length=str(MAX_RELEASE_RESPONSE_BYTES + 1)),
         FakeResponse(body=b"x" * (MAX_RELEASE_RESPONSE_BYTES + 1)),
+        FakeResponse(body=gzip.compress(b"x" * (MAX_RELEASE_RESPONSE_BYTES + 1)), encoding="gzip"),
     ],
 )
 def test_github_client_rejects_non_200_or_oversized_responses(response: FakeResponse) -> None:

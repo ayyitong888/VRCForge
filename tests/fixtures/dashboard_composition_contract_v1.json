@@ -2609,6 +2609,15 @@
               "in": "query",
               "required": false,
               "schema": {"type": "boolean", "default": false, "title": "Refresh"}
+            },
+            {
+              "name": "channel",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "anyOf": [{"enum": ["stable", "pre"], "type": "string"}, {"type": "null"}],
+                "title": "Channel"
+              }
             }
           ],
           "responses": {

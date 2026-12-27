@@ -5,15 +5,15 @@ VRCForge 是一个面向 Unity 工程的本地桌面 Agent 工作区，支持 VR
 
 This manual explains the public workflow and feature status without project-specific paths or private configuration details.
 
-**第一次使用？从 [安装与入门](README.md#第一次使用) 开始。App 安装包和同版本的 Unity 插件都要下载。**
+**第一次使用？从 [安装与入门](README.md#第一次使用) 开始。请下载同一发布包中的 App 安装程序和 Unity 插件。**
 
 **New here? Start with the [installation guide](README.en.md#first-run). Download both the App installer and the Unity plugin from the same release.**
 
 Download the matching files from [GitHub Releases](https://github.com/ayyitong888/VRCForge/releases/latest). This manual covers individual features in more detail.
 
-Current source / target release: `2.0.0`. Use the desktop app and Unity plugin from the same local build. The development plugin uses tool contract 207.
+Current source / target release: `2.0.0-next.1`. Use the preview desktop app and the Unity plugin from the same build. The paired Unity Core is `2.0.0` with tool contract 213.
 
-当前源码的目标版本为 `2.0.0`。本地试用时，请配对使用同一构建的桌面应用和 Unity 插件。开发版插件使用工具契约 207。
+当前源码的目标版本为 `2.0.0-next.1`。试用时，请配对使用同一构建的桌面应用和 Unity 插件。配套 Unity Core 版本为 `2.0.0`，工具契约为 213。
 
 Latest published stable release: `1.12.2`. The matching Unity plugin uses tool contract 206. When upgrading from 1.12.1 or earlier, update the desktop app and import this release’s `VRCForge.unitypackage` into each Unity project you want to connect.
 
@@ -426,15 +426,20 @@ Use locks when you want to keep part of a good result. Locked Blendshapes are hi
 | Skills | Finds, checks, and configures Agent capabilities | 能力 | 查找、检查和配置 Agent 能力 |
 | Connection diagnostics | Shows connection results and failure reasons | 连接诊断 | 显示连接结果和失败原因 |
 
-Startup update checking runs in the background and stays silent unless a newer
-release exists. The tray **Check for updates** action always reports one result:
-update available, already current, or check failed. The update dialog can turn
-off future automatic checks. That choice, themes, custom colours and background
-images are personal settings and survive App upgrades.
+In **Settings → About & Support → Update channel**, choose **Stable** for stable
+releases only or **Preview** for both stable releases and previews. Until you
+choose a channel, the app follows the installed edition. Changing channels
+checks immediately and never downgrades the app. Older clients may require a
+manual preview installation.
 
-启动检查更新在后台进行，只有发现新版才提示。托盘的「检查更新」一定会显示
-一种结果：有新版、已是最新版或检查失败。更新弹窗可关闭以后自动检查；这个
-选择以及主题、自选颜色和背景图都会在 App 更新后保留。
+在 **设置 → 关于与支持 → 更新通道** 中，选择 **正式版** 只检查正式版，选择 **测试版** 同时检查正式版和测试版。默认通道跟随安装版本，手动选择后会记住你的偏好。切换通道会立即检查，不会自动降级。旧版客户端可能需要手动安装测试版。
+
+Startup and tray checks stay silent unless a newer release exists. Use **Check
+for updates** in Settings to see the result even when no update is available
+or the check fails. The startup dialog can turn off automatic checks. These
+preferences, themes, custom colours and background images survive app upgrades.
+
+启动和托盘检查只在发现新版时提示。设置中的 **检查更新** 还会显示暂无更高版本或检查失败。启动更新弹窗可以关闭以后的自动检查。更新偏好、主题、自选颜色和背景图都会在应用升级后保留。
 
 Checkpoint Storage labels protected archives as **Latest retained** or
 **Recovery in progress**, so the reason they cannot be deleted is visible.

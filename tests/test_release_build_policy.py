@@ -674,6 +674,56 @@ def test_publish_path_only_accepts_strict_release_policy() -> None:
     assert "$buildPolicy.releaseEligible -ne $true" in source
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the release publisher uses Windows PowerShell")
+@pytest.mark.parametrize("shell", ["powershell.exe"] + (["pwsh.exe"] if shutil.which("pwsh.exe") else []))
+def test_draft_release_flags_follow_the_prerelease_suffix(tmp_path: Path, shell: str) -> None:
+    probe = tmp_path / "draft_flags.ps1"
+    probe.write_text(
+        r"""
+param([string]$Publisher)
+$ErrorActionPreference = "Stop"
+$source = [System.Management.Automation.Language.Parser]::ParseFile($Publisher, [ref]$null, [ref]$null)
+$assignments = $source.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.AssignmentStatementAst]
+}, $false)
+$classify = $assignments | Where-Object { $_.Left.VariablePath.UserPath -eq "expectedPrerelease" }
+$create = $assignments | Where-Object { $_.Left.VariablePath.UserPath -eq "createArgs" } | Select-Object -First 1
+# Run only the classifier and argument construction, never the upload command.
+$arguments = $create.Parent.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -or
+    $_ -is [System.Management.Automation.Language.IfStatementAst]
+}
+$buildArgs = [scriptblock]::Create((@($classify.Extent.Text) + $arguments.Extent.Text) -join [Environment]::NewLine)
+foreach ($Version in $args) {
+    . $buildArgs
+    [pscustomobject]@{
+        version = $Version
+        draft = $createArgs -contains "--draft"
+        prerelease = $createArgs -contains "--prerelease"
+        expectedPrerelease = $expectedPrerelease
+    } | ConvertTo-Json -Compress
+}
+""",
+        encoding="ascii",
+    )
+    versions = {
+        "2.0.0-next.1": True, "1.12.0-next.4": True, "2.0.0-preview.3": True,
+        "2.0.0-alpha": True, "2.0.0-beta.2": True, "2.0.0-rc.1": True,
+        "2.0.0": False, "2.0.0+beta-build": False,
+    }
+    result = subprocess.run(
+        [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe),
+         str(REPO_ROOT / "packaging" / "publish_release.ps1"), *versions],
+        cwd=tmp_path, text=True, errors="replace", capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [json.loads(line) for line in result.stdout.splitlines()] == [
+        dict(version=version, draft=True, prerelease=pre, expectedPrerelease=pre)
+        for version, pre in versions.items()
+    ]
+
+
 def test_publish_path_stops_after_verified_draft_and_never_publishes_it() -> None:
     source = (REPO_ROOT / "packaging" / "publish_release.ps1").read_text(encoding="utf-8")
 

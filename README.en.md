@@ -18,7 +18,7 @@
 
 VRCForge lets you inspect and edit Unity projects in natural language. Build scenes, script world interactions, or adjust an avatar’s face, clothing, materials and animations.
 
-**[v2.0.0](docs/RELEASE_NOTES_2.0.0.md) has not been formally released.** One plugin provides general Unity tools without a VRChat SDK. Install the relevant SDK to enable avatar or world tools. Use the App and plugin from the same build. The stable downloads below are for 1.12.2.
+**[The v2.0.0-next.1 preview](docs/RELEASE_NOTES_2.0.0-next.1.md) has not been formally released.** One plugin provides general Unity tools without a VRChat SDK. Install the relevant SDK to enable avatar or world tools. Use the App and plugin from the same build. The stable downloads below are for 1.12.2.
 
 > Back up your Unity project before using any asset-writing feature.
 

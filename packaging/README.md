@@ -67,7 +67,7 @@ installation. uv is licensed `MIT OR Apache-2.0`; preserve:
 
 ## Commands
 
-The current source / target package is `2.0.0` with Unity Core tool contract 207.
+The current source / target package is `2.0.0-next.1` with Unity Core `2.0.0` and tool contract 213.
 `1.12.2` remains the latest published stable package with tool contract 206.
 The release manifest binds the desktop, backend and paired Core package to the release source commit. The Avatar
 Encryption / Anti-Rip addon remains a connector preview and is not bundled with
@@ -82,7 +82,7 @@ Do not describe implementation details in release notes; say only that the
 release includes Avatar Encryption / Anti-Rip connector request interfaces
 with approval, checkpoint, rollback, and proof gates.
 
-Build the local package with `-Version 2.0.0`. Use the offline installer and the Unity package from that build for local testing. The planned ZIP path is `releases/download/v2.0.0/VRCForge_Windows_x64_2.0.0.zip`. The web installer needs a matching published `.tar.zst` payload.
+Build the local package with `-Version 2.0.0-next.1`. Use the offline installer and the Unity package from that build for local testing. The planned ZIP path is `releases/download/v2.0.0-next.1/VRCForge_Windows_x64_2.0.0-next.1.zip`. The web installer needs a matching published `.tar.zst` payload.
 
 Historical formal release command example:
 

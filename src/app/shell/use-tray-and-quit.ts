@@ -9,7 +9,7 @@ type TrayActions = {
   hasActiveChat: boolean;
   showChat(): void;
   openTemporaryChat(): void;
-  checkForAppUpdateNow(): Promise<AppUpdateResult>;
+  checkForAppUpdateNow(): Promise<AppUpdateResult | null>;
   showUpdate(result: AppUpdateResult): void;
   flush(): Promise<void>;
   reportSaveFailure(): void;
@@ -42,7 +42,7 @@ export function useTrayAndQuit(actions: TrayActions) {
     });
     subscribe("vrcforge-tray-check-update", () => {
       void latest.current.checkForAppUpdateNow().then((result) => {
-        if (active && result.shouldNotify) latest.current.showUpdate(result);
+        if (active && result?.shouldNotify) latest.current.showUpdate(result);
       }).catch(() => undefined);
     });
     // Windows tray Quit exits natively. Only graceful requests wait for history.

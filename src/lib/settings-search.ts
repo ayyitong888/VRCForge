@@ -45,6 +45,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ]),
   ...group("about", "diagnostics", [["settings.diagnostics", "settings.loggingDesc"], ["settings.logLevel"], ["settings.openLogsFolder"], ["settings.exportBundle"]]),
   ...group("about", "about", [["settings.aboutTitle", "settings.aboutSafety"]]),
+  ...group("about", "app-update", [["appUpdate.channel", "appUpdate.preDescription"], ["appUpdate.check"]]),
   ...group("about", "developer-toggle", [["settings.developerOptions", "settings.developerOptionsDesc"]]),
   ...group("permissions", "permissions", [["settings.permissionMode", "settings.permissionModeDescription"], ["executionMode.approval", "executionMode.approvalDesc"], ["header.autoApproval", "executionMode.autoDesc"], ["header.fullPermission", "executionMode.roslynFullAutoDesc"]]),
   ...group("models", "account", [["chatgptOAuth.title"], ["chatgptOAuth.model"], ["chatgptOAuth.reasoningSelect"], ["chatgptOAuth.testConnection"]]),

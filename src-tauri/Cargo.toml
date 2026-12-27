@@ -1,6 +1,6 @@
 [package]
 name = "vrcforge-agentic-app"
-version = "2.0.0"
+version = "2.0.0-next.1"
 default-run = "vrcforge-agentic-app"
 description = "VRCForge agentic desktop application"
 authors = ["VRCForge"]
@@ -13,6 +13,7 @@ tauri-build = { version = "2.2.0", features = [] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.3"
 hmac = "0.12"
+semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"

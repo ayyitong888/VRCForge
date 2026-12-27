@@ -11,6 +11,7 @@ from pathlib import Path
 from threading import Event
 from typing import Any, Callable, Mapping, Protocol
 
+from backend.common.semver import semver_precedence
 from backend.tools.contracts import AgentGatewayError
 from backend.workspace.package_progress import PackageProgress, installer_diagnostics, progress_owner
 from bounded_process import BoundedProcessResult
@@ -32,11 +33,6 @@ from uuid import uuid4
 
 VPM_PACKAGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,100}$")
 KNOWN_VPM_CLI_NAMES = ("vrc-get",)
-_SEMVER_RE = re.compile(
-    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
-    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
-)
 _VPM_PROCESS_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 _VPM_INSTALL_TIMEOUT_SECONDS = 300
 _VPM_JSON_READBACK_MAX_BYTES = 4 * 1024 * 1024
@@ -695,8 +691,8 @@ class PackageInstallWorkflowService:
             or normalized.get("upgrade_package")
         )
         restore_version = _missing_vpm_locked_version(package_state or {}, requested_version)
-        installed_key = _semver_precedence(installed_version)
-        requested_key = _semver_precedence(requested_version)
+        installed_key = semver_precedence(installed_version)
+        requested_key = semver_precedence(requested_version)
         upgrade_available = bool(
             installed and upgrade_requested and requested_key
             and (not installed_key or requested_key > installed_key)
@@ -1248,32 +1244,6 @@ def _run_vpm_process(
     )
 
 
-def _semver_precedence(value: str) -> tuple[Any, ...] | None:
-    match = _SEMVER_RE.fullmatch(value)
-    if match is None:
-        return None
-    prerelease = match.group(4)
-    prerelease_identifiers = prerelease.split(".") if prerelease else []
-    if any(
-        identifier.isdigit()
-        and len(identifier) > 1
-        and identifier.startswith("0")
-        for identifier in prerelease_identifiers
-    ):
-        return None
-    prerelease_key = tuple(
-        (0, int(identifier), "") if identifier.isdigit() else (1, 0, identifier)
-        for identifier in prerelease_identifiers
-    )
-    return (
-        int(match.group(1)),
-        int(match.group(2)),
-        int(match.group(3)),
-        1 if prerelease is None else 0,
-        prerelease_key,
-    )
-
-
 def select_sealed_vpm_version(
     info: dict[str, Any],
     requested: str,
@@ -1290,10 +1260,10 @@ def select_sealed_vpm_version(
             yanked = bool(item.get("is_yanked") or item.get("yanked") or item.get("isYanked"))
         else:
             continue
-        precedence = _semver_precedence(value)
+        precedence = semver_precedence(value)
         if yanked or precedence is None:
             continue
-        if not include_prerelease and not precedence[3]:
+        if not include_prerelease and not precedence.stable:
             excluded_prereleases.add(value)
             continue
         candidates.append((precedence, value))
@@ -1560,8 +1530,8 @@ class VpmPackageInstallPreparer:
                     raise AgentGatewayError(f"Legacy baseline verification failed: {exc}", status_code=409) from exc
                 if not baseline.get("ok") and arguments.get("preserveLegacyFiles") is not True:
                     raise AgentGatewayError(f"Legacy baseline mismatch: {json.dumps({k: baseline[k] for k in ('missing','unknown','modified')}, ensure_ascii=False)}", status_code=409)
-            installed_key = _semver_precedence(str(package_state.get("version") or ""))
-            requested_key = _semver_precedence(requested_version)
+            installed_key = semver_precedence(str(package_state.get("version") or ""))
+            requested_key = semver_precedence(requested_version)
             if requested_key is None or (installed_key and requested_key <= installed_key):
                 raise AgentGatewayError(
                     "Upgrade packageVersion must be a newer valid semantic version.",
