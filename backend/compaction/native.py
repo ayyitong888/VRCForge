@@ -199,11 +199,10 @@ class NativeBudget:
             if native_turn.cancelled():
                 raise ValueError("native compaction cancelled")
             handoff_snapshot = native_turn.handoff_snapshot(snapshot)
-            runtime_state_text = runtime_messages[0]["content"]
-            runtime_state = json.loads(runtime_state_text[len(NATIVE_RUNTIME_STATE_PREFIX):])
+            runtime_state = json.loads(runtime_messages[0]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
             project_root = runtime_state.get("projectPath", "")
             loaded = set(runtime_state.get("loadedToolBlocks", ())) - {"core"}
-            selected = {tool.name: tool.block for tool in selected_tools or () if tool.block in loaded and tool.name in runtime_state["availableToolNames"]}
+            original_selected = {tool.name: tool.block for tool in selected_tools or () if tool.block in loaded and tool.name in runtime_state["availableToolNames"]}
             origin = ensure_dict(request.get("_diagnosticOrigin"))
             next_epoch = snapshot.get("compactionEpoch", 0) + 1
             child_read_only = origin.get("childReadOnly") is True
@@ -220,10 +219,10 @@ class NativeBudget:
                     payload = json.loads(current["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
                     if "runtimeContextTurn" in payload:
                         payload = context_instructions._merged_slot_context(request["messages"], "runtimeContextTurn")
-                        if child_read_only and selected and payload.get("activatedToolDefinitions"):
+                        if child_read_only and original_selected and payload.get("activatedToolDefinitions"):
                             # Child reads use the activated slot, not the ordinary loader.
                             payload["activatedToolDefinitions"] = [
-                                d for d in payload["activatedToolDefinitions"] if d["name"] not in selected]
+                                d for d in payload["activatedToolDefinitions"] if d["name"] not in original_selected]
                     if "activeTodo" in payload:
                         payload["activeTodo"] = mark_pointer_stale_on_compaction(live_todo, payload["activeTodo"], next_epoch)
                     if live_todo is None and "activeTodo" in payload:
@@ -466,7 +465,6 @@ class NativeBudget:
             full_summary = summary
             original_blocks, original_context = blocks, current_context
             original = origin.get("internalToolSelections", {})
-            original_selected = selected
 
             def fit():
                 selected = original_selected
@@ -480,12 +478,14 @@ class NativeBudget:
                     expected = native_turn.tool_selections()
                     comparison = inventory_snapshot(snapshot, native_turn.unloaded_blocks())
                     projected, dispatch = reproject(expected)
-                    selected, added = fresh_inventory(projected, dispatch, current_context, original, child_read_only)
-                    tail = [projected["messages"][-1], *runtime_messages[1:]]
+                    messages = projected["messages"]
+                    tail = [messages[native_context._latest_native_state_index(messages)], *runtime_messages[1:]]
                 candidate_runtime_messages = native_recovery_request(
                     copy_native_request(projected, {"messages": [dict(tail[0]), *tail[1:]]}), native_turn, recovery)["messages"]
                 state_message = candidate_runtime_messages[0]
                 state = json.loads(state_message["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
+                if reproject is not None:
+                    selected, added = fresh_inventory(projected, state, dispatch, current_context, original, child_read_only)
                 dropped = set(selected)
                 candidate_base = project_inventory(projected, state_message, state, dropped, {})
                 if loaded or selected:

@@ -122,11 +122,10 @@ def inventory_snapshot(snapshot, excluded):
     return comparison
 
 
-def fresh_inventory(request, tools, context, original, child):
+def fresh_inventory(request, state, tools, context, original, child):
     """Reconcile activated and newly selected definitions with the current scoped projection."""
     from backend.context.instructions import _merged_slot_context, _owned_runtime_context
 
-    state = json.loads(request["messages"][-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
     loaded = set(state.get("loadedToolBlocks", ())) - {"core"}
     selected = {tool.name: tool.block for tool in tools if tool.block in loaded and tool.name in state["availableToolNames"]}
     current = _merged_slot_context(request["messages"], "runtimeContextTurn")

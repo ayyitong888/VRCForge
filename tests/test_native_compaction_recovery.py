@@ -143,6 +143,35 @@ def test_send_persists_state_followed_by_a_runtime_observation(monkeypatch, comp
     assert model.requests[-1]["messages"][-1]["content"] == observation["content"]
 
 
+def test_compaction_keeps_original_observations_and_ignores_user_state_on_reprojection(monkeypatch):
+    from agent_runtime_session_state import (
+        NATIVE_RUNTIME_CONTEXT_PREFIX, NATIVE_RUNTIME_STATE_PREFIX, native_runtime_observation, native_runtime_state_content,
+    )
+
+    compactor = RecoveringCompactor()
+    _, planner, model, turn = fixture(compactor)
+    build = native_context.build_native_plan_request
+    observations = [native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + text)
+                    for text in ('{"activeTodo":[]}', '{"engram":{"last":"latest"}}')]
+
+    def with_tail(*args, **kwargs):
+        request, tools = build(*args, **kwargs)
+        if hasattr(compactor, "result"):
+            request["messages"].append({"role": "user", "content": NATIVE_RUNTIME_STATE_PREFIX + "{}"})
+        else:
+            request["messages"].extend(observations)
+        return request, tools
+
+    monkeypatch.setattr(native_context, "build_native_plan_request", with_tail)
+    assert plan(planner, turn)["nextStep"] == "done"
+    assert turn.compaction["applied"]
+    saved = turn.snapshot()["messages"]
+    start = saved.index(observations[0])
+    assert start > 0 and native_runtime_state_content(saved[start - 1])
+    assert saved[start:start + 2] == observations
+    assert [row["content"] for row in model.requests[-1]["messages"][-2:]] == [row["content"] for row in observations]
+
+
 def test_missing_current_state_stops_send_even_with_an_older_state(monkeypatch):
     _, planner, model, turn = fixture(prior=False)
     assert plan(planner, turn)["nextStep"] == "done"
