@@ -979,6 +979,8 @@ class AgentCheckpointRecoveryService:
         return {
             "ok": True,
             "directory": str(self._ports.checkpoint_store_dir()),
+            "defaultDirectory": str(self._ports.default_checkpoint_store_dir()),
+            "relocated": bool(config.checkpoint_archive_dir),
             "sizeBytes": total_bytes,
             "sizeMb": round(total_bytes / CHECKPOINT_ARCHIVE_BYTES_PER_MB, 2),
             "archiveCount": len(archives),
@@ -1020,8 +1022,6 @@ class AgentCheckpointRecoveryService:
         return {
             **self._checkpoint_archive_quota(config, archives, protected_ids, retained),
             "schema": "vrcforge.checkpoint_archive_storage.v2",
-            "defaultDirectory": str(self._ports.default_checkpoint_store_dir()),
-            "relocated": getattr(self, "_checkpoint_store_override", None) is not None,
             "protectedCount": sum(1 for item in items if item["protected"]),
             "autoCleanupProtectedCount": len(protected_ids),
             "archives": items[:500],

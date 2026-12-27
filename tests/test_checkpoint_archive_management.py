@@ -138,6 +138,17 @@ def test_quota_endpoint_returns_actual_summary(archive_gateway: AgentGateway, mo
     assert result.json()["ok"] is True
     assert result.json()["sizeBytes"] == 100
     assert result.json()["archiveCount"] == 1
+    assert result.json()["defaultDirectory"] == result.json()["directory"]
+    assert result.json()["relocated"] is False
+
+
+def test_archive_location_tracks_gateway_override(archive_gateway: AgentGateway, tmp_path: Path) -> None:
+    config = archive_gateway.external_config.ensure_config()
+    config.checkpoint_archive_dir = str(tmp_path / "custom")
+    archive_gateway.external_config.save_config(config)
+    usage = archive_gateway.checkpoint_recovery.checkpoint_archive_usage()
+    assert usage["relocated"] is True
+    assert usage["directory"] == config.checkpoint_archive_dir
 
 
 def test_quota_endpoint_reports_when_protected_archives_alone_exceed_budget(

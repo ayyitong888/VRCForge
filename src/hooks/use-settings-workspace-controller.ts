@@ -329,15 +329,12 @@ export function useSettingsWorkspaceController({
     await updateGatewaySettings({ checkpointArchiveMaxSizeMb: Math.round(parsed) });
   }
 
-  async function openCheckpointArchiveFolder(targetPath: string) {
-    if (!targetPath) {
-      return;
-    }
+  async function openCheckpointArchiveFolder() {
     try {
       if (!isTauriRuntime()) {
         throw new Error("Open folder is available in the desktop app.");
       }
-      await invoke("open_local_folder", { path: targetPath });
+      await invoke("open_checkpoint_archive_folder");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }

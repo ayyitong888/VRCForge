@@ -17,6 +17,8 @@ const bundle = await build({
     import { useSettingsWorkspaceController } from "./src/hooks/use-settings-workspace-controller";
     i18n.use(initReactI18next).init({ lng: "en", resources: { en: { translation: en } }, interpolation: { escapeValue: false } });
     window.deleted = [];
+    window.commands = [];
+    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => window.commands.push([command, args]) };
     function Fixture() {
       const { storage } = useSettingsWorkspaceController({
         endpoint: location.origin, runtimeConnected: true, activeProjectPath: "", refresh: async () => {},
@@ -82,6 +84,9 @@ try {
     assert.deepEqual(await page.evaluate(() => window.deleted), [], "observing storage usage cannot delete archives");
   }
   await capacity.waitFor();
+  await page.getByRole("button", { name: "Open folder", exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.commands), [["open_checkpoint_archive_folder", {}]]);
+  await page.evaluate(() => { delete window.__TAURI_INTERNALS__; });
   await refresh({}, "over", false);
   assert.match(await capacity.innerText(), /1.5 MB/);
   await refresh({ protectedSizeBytes: 1_572_864 }, "over", true);

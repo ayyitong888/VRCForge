@@ -448,6 +448,7 @@ fn main() {
             open_folder,
             open_chat_file,
             open_local_folder,
+            open_checkpoint_archive_folder,
             open_logs_folder,
             select_folder
         ])
@@ -547,7 +548,7 @@ mod tests {
         developer_options_challenge_path, diagnostics_update_body, extract_challenge_signature,
         force_child_exit, hmac_sha256_hex, percent_encode_query_component, prepare_app_quit,
         prepare_runtime_files, provider_config_body,
-        resolve_logs_folder, resolve_startup_logs_folder, runtime_session_busy_error, runtime_session_probe_error,
+        resolve_checkpoint_archive_folder, resolve_logs_folder, resolve_startup_logs_folder, runtime_session_busy_error, runtime_session_probe_error,
         runtime_session_verification_error, sanitize_backend_event, sanitize_text_for_webview,
         sanitize_webview_response, send_backend_graceful_shutdown_request_to,
         stop_managed_backend_child, tauri_ipc_bridge_proof, try_ensure_agent_notes_file,
@@ -1335,12 +1336,35 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_folder_creation_is_limited_to_the_active_default() {
+        let root = test_dir("checkpoint-folder");
+        fs::create_dir_all(&root).unwrap();
+        let active = serde_json::json!({"path": root});
+        let default = root.join("audit").join("checkpoint-archives");
+        let usage = serde_json::json!({"directory": default, "defaultDirectory": default});
+        assert!(validate_local_folder_to_open(default.to_str().unwrap()).is_err());
+        let resolved = resolve_checkpoint_archive_folder(&usage, &active).unwrap();
+        assert_eq!(resolved, default.canonicalize().unwrap());
+        let custom = root.join("custom");
+        let moved = serde_json::json!({"directory": custom, "defaultDirectory": default});
+        let error = resolve_checkpoint_archive_folder(&moved, &active).unwrap_err();
+        assert!(error.contains("custom") && !custom.exists());
+        fs::create_dir(&custom).unwrap();
+        assert_eq!(resolve_checkpoint_archive_folder(&moved, &active).unwrap(), custom.canonicalize().unwrap());
+        fs::remove_dir(&default).unwrap();
+        fs::write(&default, "occupied").unwrap();
+        assert!(resolve_checkpoint_archive_folder(&usage, &active).is_err());
+        assert_eq!(fs::read_to_string(default).unwrap(), "occupied");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn logs_folder_resolution_is_internal_and_does_not_launch_shell() {
         let base = test_dir("logs-folder-resolution");
         let logs = base.join("custom-data").join("logs");
-        fs::create_dir_all(&logs).expect("fixture log folder should exist");
+        fs::create_dir_all(logs.parent().unwrap()).unwrap();
 
-        let resolved = resolve_logs_folder(&serde_json::json!({"logPath": logs}))
+        let resolved = resolve_logs_folder(&serde_json::json!({"path": logs.parent(), "logPath": logs}))
             .expect("use the active log folder returned by the backend");
 
         assert!(resolved.is_dir());
@@ -1356,7 +1380,7 @@ mod tests {
         fs::write(user_data.join("logs"), "not a directory")
             .expect("logs path conflict should be created");
 
-        let error = resolve_logs_folder(&serde_json::json!({"logPath": user_data.join("logs")}))
+        let error = resolve_logs_folder(&serde_json::json!({"path": user_data, "logPath": user_data.join("logs")}))
             .expect_err("a file at the logs path must block folder resolution");
 
         assert_eq!(error, "Unable to prepare the logs folder.");

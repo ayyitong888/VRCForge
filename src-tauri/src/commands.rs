@@ -4613,6 +4613,19 @@ pub fn open_local_folder(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn open_checkpoint_archive_folder() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let usage = backend_json_request(
+            "GET", "/api/app/checkpoint-archive-usage".to_string(), None, Some(5_000),
+        )?;
+        let active = backend_json_request(
+            "GET", "/api/app/settings/data-root?includeRetained=false".to_string(), None, Some(5_000),
+        )?;
+        open_folder_in_shell(resolve_checkpoint_archive_folder(&usage, &active)?)
+    }).await.map_err(|_| "Unable to open the checkpoint archive folder.".to_string())?
+}
+
+#[tauri::command]
 pub async fn open_logs_folder() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
         let active = backend_json_request(
@@ -4661,12 +4674,43 @@ pub(crate) fn open_folder_in_shell(folder: PathBuf) -> Result<(), String> {
     }
 }
 
+fn prepare_data_folder(folder: &Path, active: &serde_json::Value) -> Result<PathBuf, ()> {
+    let root = Path::new(active["path"].as_str().ok_or(())?);
+    if !root.is_absolute() || !folder.starts_with(root)
+        || folder.components().any(|part| part == std::path::Component::ParentDir) {
+        return Err(());
+    }
+    let root = root.canonicalize().map_err(|_| ())?;
+    // Check the existing ancestor before creating anything through a directory junction.
+    let ancestor = folder.ancestors().find(|path| path.exists()).ok_or(())?;
+    if !ancestor.canonicalize().map_err(|_| ())?.starts_with(&root) {
+        return Err(());
+    }
+    fs::create_dir_all(folder).map_err(|_| ())?;
+    let folder = folder.canonicalize().map_err(|_| ())?;
+    if !folder.is_dir() || !folder.starts_with(root) {
+        return Err(());
+    }
+    Ok(folder)
+}
+
+pub(crate) fn resolve_checkpoint_archive_folder(
+    usage: &serde_json::Value, active: &serde_json::Value,
+) -> Result<PathBuf, String> {
+    const ERROR: &str = "Unable to prepare the checkpoint archive folder.";
+    let directory = usage["directory"].as_str().ok_or(ERROR)?;
+    let default = usage["defaultDirectory"].as_str().ok_or(ERROR)?;
+    if Path::new(directory) != Path::new(default) {
+        return validate_local_folder_to_open(directory)
+            .map_err(|_| "The custom checkpoint archive folder is missing or unavailable.".to_string());
+    }
+    prepare_data_folder(Path::new(directory), active).map_err(|_| ERROR.to_string())
+}
+
 pub(crate) fn resolve_logs_folder(data_root_status: &serde_json::Value) -> Result<PathBuf, String> {
     const ERROR: &str = "Unable to prepare the logs folder.";
-
-    let logs = data_root_status.get("logPath").and_then(serde_json::Value::as_str)
-        .ok_or_else(|| ERROR.to_string())?;
-    validate_local_folder_to_open(logs).map_err(|_| ERROR.to_string())
+    let logs = data_root_status["logPath"].as_str().ok_or(ERROR)?;
+    prepare_data_folder(Path::new(logs), data_root_status).map_err(|_| ERROR.to_string())
 }
 
 pub(crate) fn resolve_startup_logs_folder(profile: &Path) -> Result<PathBuf, String> {
