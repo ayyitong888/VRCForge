@@ -34,11 +34,10 @@ def _bounded_query(query):
 
 _WRITE_INTENT = frozenset({
     "add", "apply", "change", "create", "delete", "edit", "ensure", "fix", "manage",
-    "modify", "rename", "set", "update", "write", "\u6539", "\u4fee\u6539", "\u521b\u5efa", "\u5220\u9664", "\u8c03\u6574",
+    "modify", "rename", "set", "update", "write",
 })
 _READ_INTENT = frozenset({
-    "check", "inspect", "list", "read", "scan", "show", "\u626b\u63cf", "\u53ea\u8bfb",
-    "\u67e5\u770b", "\u68c0\u67e5", "\u67e5\u8be2",
+    "check", "inspect", "list", "read", "scan", "show",
 })
 _OPERATION_PREFIXES = frozenset({
     "apply", "create", "delete", "ensure", "manage", "preview", "read", "rename", "scan",
@@ -48,18 +47,6 @@ _QUERY_FILLER_WORDS = frozenset({
     "a", "an", "and", "for", "from", "in", "of", "on", "or", "the", "this", "that", "to", "with",
 })
 
-_QUERY_ALIASES = {
-    "检查": "inspect", "查看": "inspect", "查询": "inspect", "扫描": "scan", "预览": "preview",
-    "修改": "change", "调整": "change", "改": "change", "材质": "material", "贴图": "texture",
-    "纹理": "texture", "动画": "animation", "菜单": "menu", "表情": "expression", "参数": "parameter",
-    "衣柜": "wardrobe", "骨骼": "bone", "头像": "avatar", "混合形状": "blendshape",
-    "衣服": "outfit", "导入": "import", "任务": "job", "状态": "status",
-    "诊断": "doctor", "診斷": "doctor", "体检": "doctor", "體檢": "doctor",
-    "右栏": "sidebar", "侧栏": "sidebar", "环境详情": "sidebar", "未连接": "disconnected", "没连上": "disconnected",
-    "材質": "material", "動畫": "animation", "選單": "menu", "參數": "parameter", "頭像": "avatar",
-}
-_QUERY_ALIAS_PATTERN = re.compile("|".join(sorted(_QUERY_ALIASES, key=len, reverse=True)))
-
 
 def _terms(value):
     # Split alpha and numeric runs so compact requests such as ``speed1``
@@ -68,9 +55,18 @@ def _terms(value):
     return set(re.findall(r"[a-z]+|[0-9]+|[\u4e00-\u9fff]+", text.casefold()))
 
 
-def _han_bigrams(terms):
-    return {pair for word in terms if "\u4e00" <= word[0] <= "\u9fff"
-            for pair in zip(word, word[1:])}
+def _english_terms(value):
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(value or ""))
+    return set(re.findall(r"[a-z]+|[0-9]+", text.casefold()))
+
+
+def _positive_description_terms(description):
+    positive = re.split(
+        r"\bwhen[\s-]+not[\s-]+to[\s-]+use\s*:"
+        r"|\bnegative[\s-]+examples?\s*:",
+        str(description or ""), maxsplit=1, flags=re.I,
+    )[0]
+    return _english_terms(positive)
 
 
 def _schema_terms(schema):
@@ -111,26 +107,15 @@ def _search_relevance(records, tokens, query):
     if not topic_terms:
         topic_terms = tokens
 
-    query_pairs = _han_bigrams(topic_terms)
     query_text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", query)
     query_sequence = re.findall(r"[a-z]+|[0-9]+|[\u4e00-\u9fff]+", query_text.casefold())
 
     documents = {}
-    phrase_hits = {}
     frequencies = defaultdict(int)
     for tool in records:
         name = _terms(tool.name + " " + tool.runtime_name + " " + getattr(tool, "original_name", ""))
         # Exclusions explain limits to the caller; they are not capabilities.
-        positive_description = re.split(r"when not to use:|negative example:", tool.description, maxsplit=1, flags=re.I)[0]
-        description = _terms(positive_description)
-        # Only read descriptions supply partial phrase matches. Exclude
-        # hyphenated negative sections without changing keyword ranking.
-        if not tool.write and len(query_pairs) >= 2:
-            prose = re.split(r"when-not-to-use:|negative examples:", positive_description, maxsplit=1, flags=re.I)[0]
-            words = description if prose == positive_description else _terms(prose)
-            shared = query_pairs & _han_bigrams(words)
-            if len(shared) >= 2:  # One common pair alone is too broad.
-                phrase_hits[tool.name] = len(shared)
+        description = _positive_description_terms(tool.description)
         schema = _schema_terms(tool.input_schema)
         block = _terms(tool.block)
         documents[tool.name] = (name, description, schema, block)
@@ -166,8 +151,8 @@ def _search_relevance(records, tokens, query):
                 )
                 writer_matches[tool.name] = (round(score, 6), schema_hits)
         subject_words = name | description | schema
-        coverage = phrase_hits.get(tool.name, 0)
-        topic_score = float(coverage)
+        coverage = 0
+        topic_score = 0.0
         for term, weight in weights.items():
             # Names, descriptions, and executable schemas carry equal topic
             # evidence. A block path is useful context, but by itself should
@@ -232,8 +217,7 @@ def _composed_action_matches(records, tokens, relevance):
     for tool in records:
         signature = frozenset(_terms(tool.name) - {"unity", "vrcforge", "preview", "set", "assignment"})
         by_signature[signature].append(tool)
-        description = re.split(r"when not to use:|negative example:", tool.description, maxsplit=1, flags=re.I)[0]
-        words = _terms(description)
+        words = _positive_description_terms(tool.description)
         description_hits[tool.name] = sum(term in words or term + "s" in words
                                           for term in tokens - actions - _QUERY_FILLER_WORDS)
     subjects = tokens - _WRITE_INTENT - _READ_INTENT - _QUERY_FILLER_WORDS
@@ -278,11 +262,10 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None, s
     if type(cursor) is not int or cursor < 0 or not isinstance(source, str):
         return {"ok": False, "status": "failed", "error": "Use a nonnegative integer cursor and string source.", "matches": []}
     query, truncation = _bounded_query(query)
-    searchable_query = _QUERY_ALIAS_PATTERN.sub(lambda match: f" {_QUERY_ALIASES[match[0]]} ", query).strip()
     # An explicit preview command asks for a read-only preview, even when the
     # operation being previewed is a write and has a different input schema.
-    preview_command = re.match(r"preview(?:\s+|$)", searchable_query, re.IGNORECASE)
-    topic_query = searchable_query[preview_command.end():] if preview_command else searchable_query
+    preview_command = re.match(r"preview(?:\s+|$)", query, re.IGNORECASE)
+    topic_query = query[preview_command.end():] if preview_command else query
     tokens = _terms(topic_query)
     records = [t for t in tools if t.block != "core" and "/" in t.block and (not source or _source(t) == source)]
     if preview_command:

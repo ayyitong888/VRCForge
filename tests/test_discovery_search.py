@@ -102,15 +102,13 @@ def test_search_no_match_returns_root_browse_fallback():
     assert result["fallbackCall"] == {"tools": []}
 
 
-def test_chinese_phrases_need_shared_context_in_a_positive_read_description():
+def test_non_english_descriptions_are_not_search_documents():
     tools = (
         _tool("inspect_lights", "inspect_lights", description="列出舞台灯光的亮度。"),
         _tool("inspect_sound", "inspect_sound", description="读取音量。 when-NOT-to-use: 舞台灯光。"),
         _tool("apply_lights", "apply_lights", description="调整舞台灯光的亮度。", write=True),
     )
-    result = search_tool_leaves("有哪些舞台灯光", tools, {})
-    assert [m["toolNames"] for m in result["matches"]] == [["inspect_lights"]]
-    for query in ("舞台", "舞台剧本", "灯光师"):
+    for query in ("有哪些舞台灯光", "舞台", "舞台剧本", "灯光师"):
         assert search_tool_leaves(query, tools, {})["status"] == "empty"
 
 
@@ -131,9 +129,17 @@ def test_incomplete_keywords_rank_more_topic_hits_first_across_and_within_leaves
     assert all("set_blendshape_weights" not in row["loadCall"]["tools"] for row in result["matches"])
 
 
+@pytest.mark.parametrize("boundary", ["When-NOT-to-use:", "Negative examples:"])
+def test_only_positive_description_terms_find_a_tool(boundary):
+    tools = [_tool("inspect_material", "vrcforge_inspect_material",
+                   description=f"When to use: inspect roughness. {boundary} upload readiness.")]
+    assert search_tool_leaves("roughness", tools, {})["matches"][0]["toolNames"] == ["inspect_material"]
+    assert search_tool_leaves("upload readiness", tools, {})["matches"] == []
+
+
 @pytest.mark.parametrize("query", [
-    "退出 Gesture Manager Play Mode",
-    "退出 Gestu Manag Play Mode",
+    "exit Gesture Manager Play Mode",
+    "exit Gestu Manag Play Mode",
 ])
 def test_incomplete_keywords_find_exit_gesture_manager_play_mode(query):
     result = composition.INTERNAL_TOOL_BLOCKS.load({
@@ -156,20 +162,17 @@ def test_incomplete_keywords_find_exit_gesture_manager_play_mode(query):
     assert "vrcforge_set_play_mode" in match["loadCall"]["arguments"]["toolNames"]
 
 
-def test_task_query_selects_fx_update_bundle_for_english_and_chinese_requests():
-    queries = (
-        "temporary controller Left Hand Fist speed 1 to 0.75",
-        "\u4e34\u65f6 controller Left Hand Fist speed1\u65390.75",
-    )
-    for query in queries:
-        match = search_tool_leaves(query, _task_tools(), {})["matches"][0]
-        assert match["leafPath"] == BLOCK
-        assert set(match["toolNames"]) == {
-            "scan_fx_animator", "preview_manage_fx_animator", "manage_fx_animator"
-        }
-        assert match["requiredTools"] == ["manage_fx_animator", "preview_manage_fx_animator"]
-        assert "ensure_animator_state" not in match["toolNames"]
-        assert "ensure_animator_state" not in match["requiredTools"]
+def test_task_query_selects_fx_update_bundle_for_english_requests():
+    match = search_tool_leaves(
+        "temporary controller Left Hand Fist speed 1 to 0.75", _task_tools(), {}
+    )["matches"][0]
+    assert match["leafPath"] == BLOCK
+    assert set(match["toolNames"]) == {
+        "scan_fx_animator", "preview_manage_fx_animator", "manage_fx_animator"
+    }
+    assert match["requiredTools"] == ["manage_fx_animator", "preview_manage_fx_animator"]
+    assert "ensure_animator_state" not in match["toolNames"]
+    assert "ensure_animator_state" not in match["requiredTools"]
 
 
 def test_real_task_query_prefers_fx_manage_bundle_over_ensure_state():

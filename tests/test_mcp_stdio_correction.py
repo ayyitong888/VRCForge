@@ -73,15 +73,16 @@ def test_schema_errors_include_exact_enum_suggested_field_and_type_example():
     assert issues["speed"]["example"] == 1
 
 
-def test_chinese_and_english_queries_use_the_same_material_route():
+def test_chinese_queries_use_root_browse_fallback():
     from types import SimpleNamespace
     from tool_discovery_search import search_tool_leaves
 
     records = [SimpleNamespace(name="inspect_material", runtime_name="inspect_material", block="appearance/materials_shaders",
                                description="Inspect a material.", input_schema={}, write=False)]
-    chinese = search_tool_leaves("检查材质", records, {})
-    english = search_tool_leaves("inspect material", records, {})
-    assert chinese["matches"] == english["matches"] and chinese["matches"]
+    result = search_tool_leaves("检查材质", records, {})
+    assert result["status"] == "empty"
+    assert result["matches"] == []
+    assert result["fallbackCall"] == {"tools": []}
 
 
 @pytest.mark.parametrize("transport", ["2026", "standard"])

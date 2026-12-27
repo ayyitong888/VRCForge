@@ -17,16 +17,18 @@ def test_installed_user_tools_search_finds_the_catalog_in_execution() -> None:
 
 
 @pytest.mark.parametrize("layer", ["planning", "execution"])
-def test_chinese_catalog_search_suggests_only_the_visible_list_tool(layer):
+def test_chinese_catalog_search_returns_root_browse_fallback(layer):
     catalog = composition.create_runtime_planner_catalog().read(layer, project_context_active=True)
     external = composition.AGENT_GATEWAY.build_external_mcp_tools(layer, tool_blocks=["*"])
-    for query in ("用户工具", "查看已安装的用户工具", "用户 Unity 工具"):
+    for query in ("用户工具", "查看已安装的用户工具"):
         internal = search_tool_leaves(query, catalog.visible_tools, {})
         public = search_external_tools(query, external, {})
-        assert [m["loadCall"]["tools"] for m in internal["matches"]] == [["list_user_unity_tools"]]
-        assert [m["loadCall"]["arguments"]["toolNames"] for m in public["matches"]] == [
-            ["vrcforge_list_user_unity_tools"]
-        ]
+        assert internal["status"] == "empty"
+        assert internal["matches"] == []
+        assert internal["fallbackCall"] == {"tools": []}
+        assert public["status"] == "empty"
+        assert public["matches"] == []
+        assert public["fallbackCall"] == {"tools": []}
 
 
 def _directory_with_user_unity_tools() -> dict[str, object]:
