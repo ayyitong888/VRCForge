@@ -484,6 +484,7 @@ class RuntimePlannerService:
                     )
                 # Count the complete request, including schemas and history. Never log it.
                 legacy_projection = {}
+                runtime_aliases = {}
                 prompt = "" if queued_receipt is not None else json.dumps(
                     context_budget.native_request_projection(native_request),
                     ensure_ascii=False, separators=(",", ":"),
@@ -494,6 +495,7 @@ class RuntimePlannerService:
                     internal_tool_blocks=internal_tool_blocks, global_instructions=global_instructions,
                     project_instructions=project_instructions,
                     knowledge_projection=legacy_projection if sent_knowledge is not None else None,
+                    runtime_aliases=runtime_aliases,
                 )
                 if legacy_rejected_tokens is not None and context_budget.estimate_runtime_context_tokens(prompt) >= legacy_rejected_tokens:
                     return planner_failures.planner_failure_plan(
@@ -700,7 +702,8 @@ class RuntimePlannerService:
                             )
                             if native_function is None and payload.get("action") != "call_tool":
                                 payload, rejection = tool_selection.legacy_operation(payload, selected_tools,
-                                    self.catalog_view.read(exposure_layer, project_context_active=project_context_active, tools_only=True))
+                                    self.catalog_view.read(exposure_layer, project_context_active=project_context_active, tools_only=True),
+                                    runtime_aliases=runtime_aliases, skill_policy=observe.get("skillPolicy"))
                             else:
                                 arguments = payload["skill_params"] if native_function else {
                                     key: value for key, value in payload.items() if key != "action"

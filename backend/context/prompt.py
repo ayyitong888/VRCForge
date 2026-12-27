@@ -39,6 +39,7 @@ def build_llm_plan_prompt(
     global_instructions: str = "",
     project_instructions: str = "",
     knowledge_projection: dict | None = None,
+    runtime_aliases: dict[str, tool_contracts.PlannerTool] | None = None,
 ) -> str:
     observe = observe or {}
     tool_lines: list[str] = []
@@ -87,6 +88,8 @@ def build_llm_plan_prompt(
             and tool_contracts.resolve_catalog_tool(catalog.visible_tools, tool.runtime_name) is tool
             else ""
         )
+        if alias and runtime_aliases is not None:
+            runtime_aliases[tool.runtime_name] = tool
         prompt_schema = _planner_schema_without_shared_defs(projected_schema, shared_schema_defs)
         input_contract = (
             " schema=" + json.dumps(prompt_schema, ensure_ascii=False, separators=(",", ":"))

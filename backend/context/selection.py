@@ -110,7 +110,7 @@ def current_authority(admitted, catalog, excluded):
             yield endpoints[0]
 
 
-def legacy_operation(payload, tools, catalog):
+def legacy_operation(payload, tools, catalog, *, runtime_aliases, skill_policy):
     action = payload["action"]
     name = payload.get(action + "_tool") or payload.get(action + "Tool")
     arguments = payload.get(action + "_params", payload.get(action + "Params", {}))
@@ -124,11 +124,20 @@ def legacy_operation(payload, tools, catalog):
             # Preserve the planner's wrong_action_kind correction. Never turn
             # an ordinary legacy read into a supervised write.
             return {k: v for k, v in payload.items() if k != "progressDelta"}, None
-    # Legacy instruction packages keep their own activation contract. All
-    # registered tools (including hidden or unloaded ones) use exact dispatch.
-    if (action == "skill" and isinstance(name, str) and not target and "progressDelta" not in payload
-            and not tool_contracts.resolve_catalog_tool((*catalog.visible_tools, *catalog.routable_tools), name)):
-        return payload, None
+        if not target and name in runtime_aliases:
+            # Only the legacy prompt advertises aliases. Resolve its owner in
+            # the current scope before using the ordinary exact-name decoder.
+            declared = runtime_aliases[name]
+            current = tool_contracts.resolve_catalog_tool(catalog.visible_tools, name)
+            if (current and current.runtime_name == name and current in tools
+                    and (current.name, current.block) == (declared.name, declared.block)
+                    and declared.effective_effect is not ToolEffect.WRITE and current.effective_effect is not ToolEffect.WRITE
+                    and not tool_block_reason(skill_policy, name)):
+                name = current.name
+        elif (not target and "progressDelta" not in payload
+              and not tool_contracts.resolve_catalog_tool((*catalog.visible_tools, *catalog.routable_tools), name)):
+            # Legacy instruction packages keep their own activation contract.
+            return payload, None
     envelope = {"tool": name, "arguments": arguments}
     if "progressDelta" in payload:
         envelope["progressDelta"] = payload["progressDelta"]

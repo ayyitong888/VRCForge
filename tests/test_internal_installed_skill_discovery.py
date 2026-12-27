@@ -132,6 +132,9 @@ def test_model_skill_activation_requires_intent_and_exposes_effective_scope(inst
         )
 
     before, tools = request()
+    loader = next(tool for tool in tools if tool.name == "load_internal_tool_block")
+    _, rejection = model_tool_payload("call_tool", {"tool": loader.runtime_name, "arguments": {"tools": []}}, tools)
+    assert rejection["issues"][0]["code"] == "tool_not_visible"
     for args in ({}, {"activate": False}):
         _, rejection = model_tool_payload("call_tool", {"tool": SKILL_NAME, "arguments": args}, tools)
         assert rejection and rejection["issues"][0]["path"] == "activate"
@@ -241,27 +244,66 @@ def test_runtime_alias_never_exposes_hidden_inferred_ambiguous_or_write_tools(re
     assert not plan.get("writeNeeded"), plan
 
 
-def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads(installed_guide):
+@pytest.mark.parametrize("before,after", [(False, True), (True, False)])
+def test_runtime_alias_requires_activation_at_prompt_and_dispatch(before, after):
+    tool = PlannerTool("inspect", "Read", "read", runtime_name="registered_reader",
+                       requires_user_activation=True, write=False)
+    catalog = PlannerCatalogSnapshot(visible_tools=(tool,), computer_use_model_invocable=before)
+
+    def respond(prompt):
+        nonlocal catalog
+        assert ("runtimeAlias=registered_reader" in prompt) is before
+        catalog = PlannerCatalogSnapshot(visible_tools=(tool,), computer_use_model_invocable=after)
+        return PlannerModelResult('{"action":"skill","skill_tool":"registered_reader","skill_params":{}}')
+
+    planner = RuntimePlannerService(catalog=SimpleNamespace(read=lambda *_args, **_kwargs: catalog),
+                                    desktop=None, model=SimpleNamespace(plan=respond))
+    plan = planner.plan_agent_turn("Inspect", {}, {})
+    assert not plan.get("skillNeeded") and not plan.get("writeNeeded")
+    assert plan["argumentValidation"]["issues"][0]["code"] == "tool_not_visible"
+
+
+@pytest.mark.parametrize("observe,arguments,issue", [
+    ({"skillPolicy": {"disallowedTools": ["registered_reader"]}}, {"path": "a"}, "tool_not_visible"),
+    ({"unloadedToolBlocks": ["core"]}, {"path": "a"}, "tool_not_visible"),
+    ({}, {"path": 1}, "wrong_type"),
+])
+def test_runtime_alias_respects_current_scope_and_schema(observe, arguments, issue):
+    tool = PlannerTool("inspect", "Read", "read", runtime_name="registered_reader", write=False,
+                       input_schema={"type": "object", "properties": {"path": {"type": "string"}}})
+    catalog = PlannerCatalogSnapshot(visible_tools=(tool,))
+    reply = {"action": "skill", "skill_tool": tool.runtime_name, "skill_params": arguments}
+    planner = RuntimePlannerService(catalog=SimpleNamespace(read=lambda *_args, **_kwargs: catalog),
+        desktop=None, model=SimpleNamespace(plan=lambda _: PlannerModelResult(json.dumps(reply))))
+    plan = planner.plan_agent_turn("Inspect", {}, observe)
+    assert not plan.get("skillNeeded") and not plan.get("writeNeeded")
+    assert plan["argumentValidation"]["issues"][0]["code"] == issue
+
+
+@pytest.mark.parametrize("use_alias", [False, True])
+def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads(installed_guide, use_alias):
     app, gateway = installed_guide
     loaded = gateway.runtime_skills.execute(SKILL_NAME, {}, "test")
     assert loaded["status"] == "loaded"
     loop = AgentTaskLoop("Follow the connection guide")
     loop.activate_skill_policy(name=SKILL_NAME, allowed_tools=loaded["result"]["allowedTools"], disallowed_tools=[])
-    for name, arguments in (
-        ("load_internal_tool_block", {"tools": []}),
-        ("load_internal_tool_block", {"block": "project_environment/files", "tools": ["read_installed_skill"]}),
-        ("read_installed_skill", {"name": SKILL_NAME, "file": "references/repair-guide.md"}),
+    for name, runtime_name, arguments in (
+        ("load_internal_tool_block", "vrcforge_load_internal_tool_block", {"tools": []}),
+        ("load_internal_tool_block", "vrcforge_load_internal_tool_block",
+         {"block": "project_environment/files", "tools": ["read_installed_skill"]}),
+        ("read_installed_skill", "vrcforge_read_installed_skill", {"name": SKILL_NAME, "file": "references/repair-guide.md"}),
     ):
         planner = RuntimePlannerService(
             catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
             model=SimpleNamespace(plan=lambda _prompt: PlannerModelResult(json.dumps({
-                "action": "skill", "skill_tool": name, "skill_params": arguments,
+                "action": "skill", "skill_tool": runtime_name if use_alias else name, "skill_params": arguments,
             }))),
         )
         plan = planner.plan_agent_turn("Follow the guide", {
             "_projectContextActive": True, "_internalToolBlocks": gateway.runtime_sessions.internal_tool_blocks("guide-policy-test"),
-        }, {}, exposure_layer="execution")
+        }, loop.planner_projection(), exposure_layer="execution")
         assert plan.get("skillNeeded"), plan
+        assert plan["skillTool"] == runtime_name
         assert loop.skill_policy_block_reason(plan["skillTool"]) == ""
         result = gateway.runtime_skills.execute(plan["skillTool"], {**plan["skillParams"], "sessionId": "guide-policy-test"}, "test")
         assert result["status"] == "executed", result
