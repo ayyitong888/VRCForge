@@ -284,6 +284,81 @@ def test_incremental_keys_survive_restart_and_interleaved_exact_capture(project,
         assert a.read("Assets/texture.png") != b.read("Assets/texture.png") == large.read_bytes()
 
 
+def test_relocation_never_adopts_or_overwrites_existing_files(project, tmp_path):
+    root, service = project
+    (root / "Assets" / "Main.unity").write_text("original")
+    checkpoint = capture(root, service, 0)
+    archive = Path(checkpoint["archivePath"])
+    current = service.checkpoint_store_dir
+    target = tmp_path / "other" / "checkpoint-archives"
+    conflict = target / archive.relative_to(current)
+    conflict.parent.mkdir(parents=True)
+    conflict.write_bytes(b"another backup")
+    other = target / "other.zip"
+    other.write_bytes(b"unrelated")
+
+    result = service.relocate_checkpoint_archives(str(target))
+
+    assert not result["ok"] and result["code"] == "destination_not_empty"
+    assert conflict.read_bytes() == b"another backup" and other.read_bytes() == b"unrelated"
+    assert Path(service.checkpoint_archive_usage()["directory"]) == current and archive.is_file()
+    assert service._load_checkpoint(checkpoint["id"])["archivePath"] == str(archive)
+
+
+@pytest.mark.parametrize("failure", ["copy", "config"])
+def test_relocation_failure_keeps_the_old_store_restorable_and_target_reusable(project, tmp_path, monkeypatch, failure):
+    import shutil
+
+    root, service = project
+    scene = root / "Assets" / "Main.unity"
+    scene.write_text("original")
+    checkpoint = capture(root, service, 0)
+    current = Path(service.checkpoint_archive_usage()["directory"])
+    target = tmp_path / "new" / "checkpoint-archives"
+    target.mkdir(parents=True)
+    copy = shutil.copy2
+
+    def interrupt(*args, **kwargs):
+        if failure == "copy":
+            copy(*args, **kwargs)
+        raise OSError("simulated interruption")
+
+    with monkeypatch.context() as patch:
+        if failure == "copy":
+            patch.setattr(shutil, "copy2", interrupt)
+        else:
+            patch.setattr("backend.external.config.atomic_write_durable_json", interrupt)
+        result = service.relocate_checkpoint_archives(str(target))
+    assert not result["ok"] and not list(target.iterdir())
+    restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit").checkpoint_recovery
+    assert Path(restarted.checkpoint_archive_usage()["directory"]) == current
+    previous = restarted._load_checkpoint(checkpoint["id"])
+    assert previous["archivePath"] == checkpoint["archivePath"]
+    scene.write_text("edited")
+    assert restarted._restore_archive_checkpoint(previous)["ok"] and scene.read_text() == "original"
+    assert restarted.relocate_checkpoint_archives(str(target))["ok"]
+
+
+def test_relocation_preserves_an_original_changed_during_transfer(project, tmp_path, monkeypatch):
+    from backend.external import config
+
+    root, service = project
+    (root / "Assets" / "Scene.unity").write_text("original")
+    checkpoint = capture(root, service, 0)
+    archive = Path(checkpoint["archivePath"])
+    save = config.atomic_write_durable_json
+
+    def replace_original(path, payload):
+        save(path, payload)
+        if payload.get("checkpoint_archive_dir"):
+            archive.write_bytes(b"new content")
+
+    monkeypatch.setattr(config, "atomic_write_durable_json", replace_original)
+    result = service.relocate_checkpoint_archives(str(tmp_path / "new"))
+    assert result["ok"] and result["copiedCount"] == 1 and result["removedOldCount"] == 0
+    assert archive.read_bytes() == b"new content"
+
+
 def test_middle_snapshot_release_preserves_both_neighbors_and_relocation(project, tmp_path):
     root, service = project
     (root / "Assets" / "texture.png").write_bytes(os.urandom(1024))

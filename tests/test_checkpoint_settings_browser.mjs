@@ -18,7 +18,18 @@ const bundle = await build({
     i18n.use(initReactI18next).init({ lng: "en", resources: { en: { translation: en } }, interpolation: { escapeValue: false } });
     window.deleted = [];
     window.commands = [];
-    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => window.commands.push([command, args]) };
+    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+      window.commands.push([command, args]);
+      if (command === "select_folder") return window.nextFolder ?? null;
+      if (command === "update_external_agent_gateway") {
+        return new Promise(resolve => {
+          window.finishMove = () => resolve({ gateway: {
+            checkpointArchiveUsage: { directory: args.request.checkpointArchiveDirectory },
+            checkpointArchiveRelocate: { ok: true, copiedCount: 3 },
+          } });
+        });
+      }
+    } };
     function Fixture() {
       const { storage } = useSettingsWorkspaceController({
         endpoint: location.origin, runtimeConnected: true, activeProjectPath: "", refresh: async () => {},
@@ -38,6 +49,7 @@ const bundle = await build({
       const sizeBytes = archives.reduce((sum, archive) => sum + archive.sizeBytes, 0);
       const status = { gateway: { checkpointArchiveMaxSizeMb: quota.maxSizeMb, checkpointArchiveUsage: {
         ok: true, directory: storage.status?.gateway.checkpointArchiveUsage.directory ?? "/fixture",
+        defaultDirectory: "D:/data/checkpoint-archives",
         archives, sizeBytes, protectedSizeBytes: Math.min(quota.protectedSizeBytes, sizeBytes),
         archiveCount: archives.length, maxSizeMb: quota.maxSizeMb,
         cleanupLogPath: "/fixture/checkpoint-archive-cleanup.jsonl",
@@ -86,6 +98,25 @@ try {
   await capacity.waitFor();
   await page.getByRole("button", { name: "Open folder", exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.commands), [["open_checkpoint_archive_folder", {}]]);
+  const choose = page.getByRole("button", { name: /^Choose/ });
+  await choose.click();
+  assert.deepEqual(await page.evaluate(() => window.commands.slice(1)), [
+    ["select_folder", { initialPath: "/fixture" }],
+  ], "canceling the picker leaves the archive store alone");
+  await page.evaluate(() => { window.nextFolder = "E:\\Test folder"; });
+  await choose.click();
+  await page.waitForFunction(() => Boolean(window.finishMove), null, { timeout: 3000 });
+  assert.equal(await page.getByRole("button", { name: "Moving…", exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole("textbox").count(), 0, "the desktop picker needs no manual path or second submit");
+  const moves = await page.evaluate(() => window.commands
+    .filter(([command]) => command === "update_external_agent_gateway")
+    .map(([, args]) => args.request.checkpointArchiveDirectory));
+  assert.deepEqual(moves, ["E:\\Test folder\\checkpoint-archives"]);
+  assert.ok(await page.getByText("/fixture", { exact: true }).isVisible(), "only a confirmed move changes the path");
+  await page.evaluate(() => window.finishMove());
+  await page.getByText(moves[0], { exact: true }).waitFor({ timeout: 3000 });
+  await page.getByText("Moved 3 archive(s) to the new directory.").waitFor({ timeout: 3000 });
+  assert.deepEqual(await page.evaluate(() => window.deleted), []);
   await page.evaluate(() => { delete window.__TAURI_INTERNALS__; });
   await refresh({}, "over", false);
   assert.match(await capacity.innerText(), /1.5 MB/);
@@ -152,7 +183,7 @@ try {
   assert.ok(await page.getByText("/fixture", { exact: true }).isVisible());
   await target.fill("/new folder");
   await move.click();
-  await page.getByText("Moved 0 archive(s) to the new directory.").waitFor({ timeout: 5000 });
+  await page.getByText("Archive folder changed. New backups will be saved there.").waitFor({ timeout: 5000 });
   assert.ok(await page.getByText("/new folder", { exact: true }).isVisible());
   assert.equal(await page.getByText(/restore in progress/).count(), 0);
   assert.deepEqual(errors, []);

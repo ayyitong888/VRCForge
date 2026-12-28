@@ -1,10 +1,9 @@
-import { Archive, FolderOpen, FolderPlus, Loader2, Trash2 } from "lucide-react";
+import { Archive, FolderInput, FolderOpen, Loader2, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ExternalAgentConnectorStatus } from "../../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { DataLine } from "../ui/data-line";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { protectedCheckpointOverage } from "./checkpoint-quota-warning";
@@ -32,7 +31,7 @@ type CheckpointStoragePanelProps = {
   onOpenFolder: (targetPath: string) => void;
   onPickDirectory: (currentPath: string) => Promise<string>;
   onDeleteSelected: (ids: string[]) => void;
-  onRelocate: (directory: string) => void;
+  onRelocate: (directory: string) => Promise<void>;
   message?: { text: string; move: boolean; failed: boolean };
 };
 
@@ -93,6 +92,7 @@ export function CheckpointStoragePanel({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
   const [relocateInput, setRelocateInput] = useState("");
+  const [moving, setMoving] = useState(false);
 
   useEffect(() => {
     setSelected((prev) => {
@@ -151,13 +151,23 @@ export function CheckpointStoragePanel({
     setPendingDeleteIds([]);
     onDeleteSelected(ids);
   };
+  const disabled = loading || !status || moving;
   const pickDirectory = async () => {
-    const selectedPath = await onPickDirectory(relocateInput || directory);
-    if (selectedPath) {
-      setRelocateInput(selectedPath);
+    const folder = await onPickDirectory(directory);
+    if (!folder || folder.toLowerCase() === directory.toLowerCase()) return;
+    const parent = folder.replace(/[\\/]+$/, "");
+    const archiveName = (usage?.defaultDirectory || directory).split(/[\\/]/).filter(Boolean).at(-1);
+    if (!archiveName) return;
+    const target = parent.split(/[\\/]/).at(-1)?.toLowerCase() === archiveName.toLowerCase()
+      ? parent : parent + (folder.includes("\\") ? "\\" : "/") + archiveName;
+    if (target.toLowerCase() === directory.toLowerCase()) return;
+    setMoving(true);
+    try {
+      await onRelocate(target);
+    } finally {
+      setMoving(false);
     }
   };
-  const disabled = loading || !status;
   const selectedCount = selectableIds.filter((id) => selected.has(id)).length;
   const hasPendingDelete = pendingDeleteIds.length > 0;
   const pendingDeleteCount = hasPendingDelete ? pendingDeleteIds.length : selectedCount;
@@ -196,22 +206,51 @@ export function CheckpointStoragePanel({
         </div>
       </dl>
       {!message?.move && feedback}
-      <div className="mt-4 grid gap-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <DataLine label={t("settings.checkpointArchiveDirectory")} value={directory || "-"} />
-          </div>
+      <div className="mt-4 min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="mr-auto text-sm font-medium">{t("settings.checkpointArchiveDirectory")}</h3>
           <Button
             type="button"
             variant="outline"
-            disabled={!directory || !isDesktop}
+            size="sm"
+            disabled={!directory || !isDesktop || moving}
             data-app-tooltip={!isDesktop ? t("settings.checkpointArchiveOpenFolderDesktopOnly") : undefined}
             onClick={() => onOpenFolder(directory)}
           >
-            <FolderOpen className="h-4 w-4 shrink-0" />
+            <FolderOpen className="h-4 w-4" />
             {t("settings.checkpointArchiveOpenFolder")}
           </Button>
+          {isDesktop && (
+            <Button type="button" size="sm" disabled={disabled || !directory}
+              onClick={() => void pickDirectory()}>
+              {moving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderInput className="h-4 w-4" />}
+              {moving ? t("settings.checkpointArchiveMoving") : t("settings.checkpointArchivePickFolder")}
+            </Button>
+          )}
         </div>
+        <p className="mt-2 select-text break-all text-sm">{directory || "—"}</p>
+        {isDesktop ? (
+          <p className="mt-1 text-xs text-muted-foreground">{t("settings.checkpointArchiveNewDirectoryHint")}</p>
+        ) : (
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Input
+              aria-label={t("settings.checkpointArchiveNewDirectory")}
+              placeholder={t("settings.checkpointArchiveNewDirectory")}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              value={relocateInput}
+              onChange={(event) => setRelocateInput(event.target.value)}
+              disabled={disabled}
+              className="min-w-48 flex-1"
+            />
+            <Button type="button" variant="outline" disabled={disabled || !relocateInput.trim()}
+              onClick={() => onRelocate(relocateInput)}>
+              {t("settings.checkpointArchiveChangeDirectory")}
+            </Button>
+          </div>
+        )}
+        {message?.move && feedback}
       </div>
 
       <div className="mt-5 flex min-w-0 flex-wrap items-end gap-3">
@@ -229,7 +268,7 @@ export function CheckpointStoragePanel({
           />
         </label>
         <Button type="button" disabled={disabled} onClick={onSaveLimit}>
-          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+          {loading && !moving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
           {t("common.save")}
         </Button>
       </div>
@@ -379,46 +418,6 @@ export function CheckpointStoragePanel({
             {t("settings.checkpointArchiveNoArchives")}
           </div>
         )}
-      </div>
-
-      <div className="mt-6 border-t border-border pt-4">
-        <label className="block text-sm">
-          <span className="mb-1 block font-medium">{t("settings.checkpointArchiveNewDirectory")}</span>
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
-            <Input
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              type="text"
-              value={relocateInput}
-              onChange={(event) => setRelocateInput(event.target.value)}
-              disabled={disabled}
-              placeholder="D:\\VRCForge\\checkpoint-archives"
-              className="min-w-48 flex-1 disabled:bg-muted"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              disabled={disabled || !isDesktop}
-              data-app-tooltip={!isDesktop ? t("settings.checkpointArchivePickFolderDesktopOnly") : undefined}
-              onClick={() => void pickDirectory()}
-            >
-              <FolderOpen className="h-4 w-4 shrink-0" />
-              {t("settings.checkpointArchivePickFolder")}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={disabled || !relocateInput.trim()}
-              onClick={() => onRelocate(relocateInput)}
-            >
-              <FolderPlus className="h-4 w-4 shrink-0" />
-              {t("settings.checkpointArchiveChangeDirectory")}
-            </Button>
-          </div>
-        </label>
-        {message?.move && feedback}
-        <div className="mt-2 text-xs text-muted-foreground">{t("settings.checkpointArchiveNewDirectoryHint")}</div>
       </div>
     </div>
   );

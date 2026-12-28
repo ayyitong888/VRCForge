@@ -62,7 +62,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...group("storage", "checkpoints", [
     ["settings.storage"], ["settings.autoCheckpointsEnabled", "settings.autoCheckpointsEnabledHint"],
     ["settings.checkpointArchiveCapacity"], ["settings.checkpointArchiveLimit", "settings.checkpointArchiveLimitHint"],
-    ["settings.checkpointArchiveDirectory"],
+    ["settings.checkpointArchiveDirectory"], ["settings.checkpointArchivePickFolder"],
     ["settings.checkpointArchiveListTitle"], ["settings.checkpointArchiveCleanSelected"], ["settings.checkpointArchiveNewDirectory", "settings.checkpointArchiveNewDirectoryHint"],
   ]),
   ...group("storage", "data-root", [["settings.dataRootTitle", "settings.dataRootDesc"]]),

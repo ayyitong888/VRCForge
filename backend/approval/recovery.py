@@ -1083,9 +1083,7 @@ class AgentCheckpointRecoveryService:
             return self._relocate_checkpoint_archives_locked(target_directory)
 
     def _relocate_checkpoint_archives_locked(self, target_directory: Any) -> dict[str, Any]:
-        """把检查点存档目录迁到新位置：先复制 ZIP、改写 checkpoints.jsonl 中的
-        archivePath、再切换配置、最后删除旧文件。任何一步崩溃都不会让回滚失效，
-        因为旧目录在改写+切配置成功前始终保持可用。"""
+        """Copy archives and shared objects together. Switch the ledger and config before cleanup."""
         config = self._ports.ensure_config()
         raw = normalize_checkpoint_archive_dir(target_directory)
         if not raw:
@@ -1133,57 +1131,51 @@ class AgentCheckpointRecoveryService:
                 }
         try:
             new_resolved.mkdir(parents=True, exist_ok=True)
+            # The entire destination becomes subject to checkpoint retention, including
+            # any unrelated ZIPs already there. Never merge stores or overwrite a file.
+            if any(new_resolved.iterdir()):
+                return {"ok": False, "code": "destination_not_empty", "error": "Archive folder is not empty."}
         except OSError as exc:
             return {"ok": False, "code": "mkdir_failed", "error": str(exc)}
-        probe = new_resolved / ".vrcforge-write-test"
+
+        copied = len(archives)
+        id_to_new_path = {src.stem: str(new_resolved / src.relative_to(current_dir)) for src in archives}
         try:
-            probe.write_text("ok", encoding="utf-8")
-            probe.unlink()
-        except OSError as exc:
-            return {"ok": False, "code": "not_writable", "error": str(exc)}
-
-        # 1) 复制全部 ZIP（保持相对结构），同时记录 checkpointId -> 新绝对路径。
-        id_to_new_path: dict[str, str] = {}
-        copied = 0
-        if current_dir.is_dir():
-            try:
-                snapshot_lifecycle.copy_objects(current_dir, new_resolved)
-            except (OSError, ValueError) as exc:
-                return {"ok": False, "code": "copy_failed", "error": str(exc)}
-            for src in archives:
-                rel = src.relative_to(current_dir)
-                dst = new_resolved / rel
+            with snapshot_lifecycle.staged_relocation(current_dir, new_resolved, archives) as buckets:
+                rewritten = self._rewrite_checkpoint_archive_paths(id_to_new_path)
+                config.checkpoint_archive_dir = str(new_resolved)
                 try:
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, dst)
-                except OSError as exc:
-                    self._ports.append_audit(
-                        {"event": "checkpoint_archive_relocate_copy_failed", "path": str(src), "error": str(exc)}
-                    )
-                    return {"ok": False, "code": "copy_failed", "error": f"{src}: {exc}"}
-                id_to_new_path[src.stem] = str(dst)
-                copied += 1
-
-        # 2) 改写 checkpoints.jsonl 中已复制存档的 archivePath（按 checkpointId 精确映射）。
-        rewritten = self._rewrite_checkpoint_archive_paths(id_to_new_path)
-
-        # 3) 切换配置 + 内存覆盖，从此 checkpoint_store_dir 指向新目录。
-        config.checkpoint_archive_dir = str(new_resolved)
-        self._ports.save_config(config)
+                    self._ports.save_config(config)
+                except Exception:
+                    if rewritten:
+                        self._rewrite_checkpoint_archive_paths({src.stem: str(src) for src in archives})
+                    raise
+        except (OSError, ValueError) as exc:
+            self._ports.append_audit(
+                {"event": "checkpoint_archive_relocate_copy_failed", "path": str(new_resolved), "error": str(exc)}
+            )
+            return {"ok": False, "code": "copy_failed", "error": str(exc)}
         self._archive_prune_baselines = None
         self._archive_prune_store_dir = ""
 
-        # 4) 复制与改写都成功后，再清理旧目录里的 ZIP（尽力而为）。
+        # Only retire original files after both the ledger and the directory have been saved.
         removed_old = 0
         if current_dir.is_dir():
             for src in archives:
                 try:
+                    # A file can have been replaced at the original name while copying the store.
+                    dest = new_resolved / src.relative_to(current_dir)
+                    with src.open("rb") as original, dest.open("rb") as saved:
+                        if hashlib.file_digest(original, "sha256").digest() != hashlib.file_digest(saved, "sha256").digest():
+                            continue
                     src.unlink()
                     removed_old += 1
                     self._remove_old_relocate_parents(src.parent, current_resolved)
                 except OSError:
                     continue
             snapshot_lifecycle.sweep(current_dir, snapshot_lifecycle.archive_files(current_dir), lambda: False)
+            for bucket in buckets:
+                self._remove_old_relocate_parents(bucket, current_resolved)
             try:
                 if not any(current_dir.iterdir()):
                     current_dir.rmdir()

@@ -296,9 +296,18 @@ export function useSettingsWorkspaceController({
       if (panel === "connectors") {
         setConnectorMessage(request.revokeToken ? "Token revoked" : "Gateway updated");
       } else if (move) {
-        const text = relocate?.ok
-          ? t("settings.checkpointArchiveRelocated", { count: relocate.copiedCount ?? 0 })
-          : t("settings.checkpointArchiveRelocateFailed", { reason: relocate?.error || relocate?.code || "" });
+        let text: string;
+        if (!relocate?.ok) {
+          text = relocate?.code === "destination_not_empty"
+            ? t("settings.checkpointArchiveDestinationOccupied")
+            : t("settings.checkpointArchiveRelocateFailed", { reason: relocate?.error || relocate?.code || "" });
+        } else if (relocate.copiedCount) {
+          const remaining = relocate.copiedCount - (relocate.removedOldCount ?? relocate.copiedCount);
+          text = t("settings.checkpointArchiveRelocated", { count: relocate.copiedCount });
+          if (remaining > 0) text += " " + t("settings.checkpointArchiveOriginalsKept", { count: remaining });
+        } else {
+          text = t("settings.checkpointArchiveLocationChanged");
+        }
         setStorageMessage({ text, move, failed: !relocate?.ok });
       } else if (request.deleteCheckpointArchiveIds !== undefined) {
         const text = del?.ok
@@ -362,7 +371,7 @@ export function useSettingsWorkspaceController({
       });
       return selected || "";
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setStorageMessage({ text: cause instanceof Error ? cause.message : String(cause), move: true, failed: true });
       return "";
     }
   }
