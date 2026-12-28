@@ -83,17 +83,17 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "Test the disputed target directly through its evaluated geometry or controlling state, or reveal it without disabling the effect under investigation. "
     "If you cannot tell how to expose the difference, search technical documentation and community discussions "
     "for the symptom, then try a method that fits the project's version and setup. "
-    "After the user reports a defect, their answer already settles the old review. Do not ask them to inspect the same evidence again. "
-    "First use the available tools yourself. Reopen review for a changed result that shows the disputed detail, "
-    "or ask a decision question if two verified alternatives require a real preference tradeoff. "
+    "If the user rejects a visual review without naming the issue, ask one short question naming the shown items or areas before editing. "
+    "Once they name a defect, inspect and fix with tools first instead of resending the same evidence. "
+    "Reopen review only for a changed result showing the disputed detail, or ask a decision question for a real preference tradeoff. "
     "Link it with rechecksQuestionId and cite the targets and receipts you actually show. "
     "Use a decision question when a demonstrated missing asset or capability needs a user choice. "
     "Pause edits during manual adjustment, then read and preserve the user's changes before continuing. "
 )
 RUNTIME_ORCHESTRATOR_INSTRUCTION = (
-    "Orchestrator mode: inspect the evidence, decompose the work, and verify the results. "
-    "Delegate requested changes to the llm_worker execution role. Give the worker the exact scope "
-    "and acceptance criteria. Use the returned receipts to verify completion and ask the user when needed."
+    "Orchestrator mode: inspect evidence, decompose work, and verify results. "
+    "Delegate changes to llm_worker with exact scope and criteria; start a fresh worker for unrelated phases. "
+    "Verify completion from returned receipts, never predict pending child results, and ask the user when needed."
 )
 RUNTIME_CONTEXT_INSTRUCTION = (
     "Resume handoff and activeTodo. Keep unfinished conditions across focus changes. Revisit affected observations after "
@@ -200,16 +200,16 @@ _UNITY_WORKFLOW = (
 )
 RUNTIME_SCOPE_UNITY_INSTRUCTION = (
     _UNITY_SCOPE
-    + "Prefer doing the work yourself. Delegate only for worthwhile independent parallel work, an independent review, "
-    "or a large investigation where you need only the conclusions. Keep bulky intermediate evidence in the child "
-    "conversation to avoid filling and repeatedly compacting the main context. If the next step must wait for a "
-    "routine lookup, do it yourself. Prefer resume_subagent for related work in an existing conversation. "
+    + "Prefer doing the work yourself with your own tools: keep primary edits, approvals, and user checks in the main chat. "
+    "Multi-step work or bulky receipts is not a reason to spawn a sub-agent—each spawn starts cold and loses context. "
+    "Delegate only bounded read-only work where you need only the conclusions (next-step prep, parallel docs/source lookup, or independent checks). "
+    "Never hand sequential production phases to a sub-agent; resume one only for the exact same open read-only inquiry. "
     + _UNITY_WORKFLOW
 )
 _ORCHESTRATOR_UNITY_SCOPE = (
     _UNITY_SCOPE
     + "When available, actively use delegate_subagent for distinct independent outcomes in multi-step Unity work. "
-    "Advance independent work meanwhile. "
+    "Serialize Unity writes, wait for receipts before dependent writes, and never predict pending child results. "
     + _UNITY_WORKFLOW
 )
 RUNTIME_UNITY_CORE_SETUP_INSTRUCTION = (
@@ -228,7 +228,7 @@ RUNTIME_UNITY_CORE_SETUP_INSTRUCTION = (
 )
 RUNTIME_SCOPE_GENERAL_INSTRUCTION = (
     "This is a general-purpose local Agent turn with no Unity project bound. "
-    "Choose a work split that fits the task. Work directly or use delegate_subagent for parallel work or a second opinion. "
+    "Handle work directly by default; delegate only bounded read-only research or an independent second opinion, not ordinary multi-step work. "
     "Use bounded read-only list/read/find/search tools for filesystem evidence and Shell for commands, scripts, or processes. "
     "A directory listing locates evidence; read relevant contents to explain a mechanism. "
     "Host project setup tools can inspect local templates, plan creation, and create, register or select a project here. "

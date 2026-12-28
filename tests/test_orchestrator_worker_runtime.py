@@ -270,6 +270,8 @@ def test_orchestrator_provider_directory_and_control_schema():
             exposure_layer="planning", project_context_active=True, project_path="", internal_tool_blocks=None,
             global_instructions="", project_instructions="")
         assert "actively use delegate_subagent" in request["instructions"]
+        assert "Advance independent work meanwhile" not in request["instructions"]
+        assert "never predict pending child results" in request["instructions"]
         assert "Prefer doing the work yourself" not in request["instructions"]
         control = next(t["function"]["parameters"]["properties"] for t in request["tools"]
                        if t["function"]["name"] == "vrcforge_runtime_action")
@@ -277,6 +279,10 @@ def test_orchestrator_provider_directory_and_control_schema():
         assert "shell_command" not in control and "shell_params" not in control
         delegate = next(t for t in catalog.visible_tools if t.runtime_name == "vrcforge_delegate_subagent")
         assert "llm_worker" in delegate.input_schema["properties"]["role"]["enum"]
+        assert "prefer resume_subagent" not in delegate.description
+        assert "Negative example:" in delegate.description
+        resume = next(t for t in catalog.visible_tools if t.runtime_name == "vrcforge_resume_subagent")
+        assert "next phases" in resume.description and "Negative example:" in resume.description
     with planner.bind_tool_profile("plan"):
         delegate = next(t for t in planner.catalog_view.read("planning").visible_tools if t.runtime_name == "vrcforge_delegate_subagent")
         assert "llm_worker" not in delegate.input_schema["properties"]["role"]["enum"]

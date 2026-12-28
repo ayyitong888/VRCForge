@@ -229,9 +229,9 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_delegate_subagent",
-        "When to use: delegate a scoped task to a named VRCForge sub-agent role. For related work in the same area, prefer resume_subagent with the existing taskId. Use llm_worker for supervised execution and a read-only role for inspection. The child uses the current turn's project and read scope. Provide small verified excerpts in selectedMaterials when needed. "
+        "When to use: delegate bounded read-only research, next-step prep, or independent verification (or llm_worker execution in Orchestrator mode). The child inherits this turn's project scope; pass small excerpts in selectedMaterials if needed. "
         + _CHILD_EFFORT
-        + "When NOT to use: trivial one-step reads, direct Unity writes, work outside the current scope, or parent resultRef values the child cannot read.",
+        + "When NOT to use: primary Execute-mode work, multi-step tasks or bulky receipts, trivial lookups, direct Unity writes outside Orchestrator mode, or parent resultRef values. Negative example: do not delegate importing, tuning, or wardrobe work just to keep receipts out of the main chat.",
         "plan/preview",
         sub_agents.delegate,
         effect="session",
@@ -239,10 +239,10 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_resume_subagent",
-        "When to use: send a follow-up to the exact taskId of a running child or a stopped child with canResume=true. A running child receives queued input at the next steering boundary. If it finishes before delivery, a new turn continues its conversation. "
+        "When to use: continue the exact same open inquiry on a running child (queued at next steering boundary) or a stopped child with canResume=true. "
         + _CHILD_EFFORT
-        + "A message delivered within an active turn keeps that turn's level. "
-        "When NOT to use: start a new task, retry the original task, or request writes from a read-only role. Negative example: a single-run inspection with canResume=false has no conversation to continue.",
+        + "In-turn messages keep that turn's level. "
+        "When NOT to use: new tasks or next phases, carrying earlier stage history across phases, retries, or writes on a read-only role. Negative example: do not resume an import child for face tuning or wardrobe authoring.",
         "plan/preview", sub_agents.resume,
         effect="session",
         capabilities=("delegate",),
