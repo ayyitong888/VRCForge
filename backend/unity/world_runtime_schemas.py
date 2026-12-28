@@ -54,7 +54,7 @@ _CAPTURE_EDGE = {"type": "integer", "minimum": 128, "maximum": 2048}
 SCENE_DIAGNOSTIC_READ_SCHEMAS = {
     "vrcforge_capture_views": {
         **_object(("projectPath",), projectPath=_PROJECT_PATH_PROPERTY, scenePath=_PATH,
-                  avatarPath={**_PATH, "description": "Exact active avatar. Omit views for full, upper and lower (including feet) portraits in one call. Defaults to 640 x 1280."},
+                  avatarPath={**_PATH, "description": "Exact active avatar. Omit views for full, upper and lower (including feet) portraits in one call. Defaults to 960 x 1280."},
                   views=_VIEWS, innerPath=_PATH, outerPath=_PATH, width=_CAPTURE_EDGE, height=_CAPTURE_EDGE),
         "anyOf": [{"required": ["avatarPath"]}, {"required": ["scenePath", "views"]},
                   {"required": ["scenePath", "innerPath", "outerPath"]}],

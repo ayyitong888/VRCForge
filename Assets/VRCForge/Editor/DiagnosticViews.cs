@@ -18,7 +18,7 @@ namespace VRCForge.Editor
         {
             [VRCForgeInput("Exact active scene asset path. Defaults to the active scene.", IsRequired = false)] public string scenePath { get; set; }
             [VRCForgeInput("Exact avatar hierarchy path for automatic full, upper and lower captures.", IsRequired = false)] public string avatarPath { get; set; }
-            [VRCForgeInput("Capture width; avatar triptychs default to 640 and manual/mesh views to 512.", IsRequired = false)] public int? width { get; set; }
+            [VRCForgeInput("Capture width; avatar triptychs default to 960 and manual/mesh views to 512.", IsRequired = false)] public int? width { get; set; }
             [VRCForgeInput("Capture height; avatar triptychs default to 1280 and manual/mesh views to 512.", IsRequired = false)] public int? height { get; set; }
             [VRCForgeInput("Ordered position/target vectors in world metres. Optional fieldOfView (1–179 vertical degrees) and diagnostic (colliders or lighting).", IsRequired = false)] public JArray views { get; set; }
             [VRCForgeInput("Exact inner skin for automatic measured close-ups.", IsRequired = false)] public string innerPath { get; set; }
@@ -214,15 +214,30 @@ namespace VRCForge.Editor
             var hips = Bone(HumanBodyBones.Hips);
             var left = Bone(HumanBodyBones.LeftFoot);
             var right = Bone(HumanBodyBones.RightFoot);
-            var waist = hips ? (inverse * hips.position).y : full.center.y;
+            // Assign projected points to the nearer part of the posed skeleton.
+            // The upper arm starts at the shoulder, the lower arm at the elbow.
+            // A high hand must not become the top of the head in the torso view.
+            Vector2[] Anchors(params Transform[] bones) =>
+                bones.Where(b => b).Select(b => (Vector2)(inverse * b.position)).ToArray();
+            var torso = Anchors(hips, Bone(HumanBodyBones.Head),
+                Bone(HumanBodyBones.LeftUpperArm), Bone(HumanBodyBones.RightUpperArm));
+            var arms = Anchors(Bone(HumanBodyBones.LeftLowerArm), Bone(HumanBodyBones.RightLowerArm),
+                Bone(HumanBodyBones.LeftHand), Bone(HumanBodyBones.RightHand));
+            var waist = hips ? inverse * hips.position : full.center;
             var overlap = full.size.y * .05f;
-            var center = new Vector3(full.center.x, Mathf.Clamp(waist, full.min.y, full.max.y), full.center.z);
-            var upper = new Bounds(center, Vector3.zero);
-            var lower = new Bounds(center, Vector3.zero);
+            waist.y = Mathf.Clamp(waist.y, full.min.y, full.max.y);
+            var upper = new Bounds(waist, Vector3.zero);
+            var lower = new Bounds(waist, Vector3.zero);
+            // Without a Humanoid rig use the central portrait spanning waist to crown.
+            var halfWidth = (full.max.y - waist.y + overlap) * width / (2f * height);
             foreach (var point in points)
             {
-                if (point.y >= center.y - overlap) upper.Encapsulate(point);
-                if (point.y <= center.y + overlap) lower.Encapsulate(point);
+                if (point.y <= waist.y + overlap) lower.Encapsulate(point);
+                if (point.y < waist.y - overlap) continue;
+                bool inTorso = arms.Length > 0 && torso.Length > 0
+                    ? NearestSquared(point, torso) <= NearestSquared(point, arms)
+                    : Mathf.Abs(point.x - waist.x) <= halfWidth;
+                if (inTorso) upper.Encapsulate(point);
             }
             bool feet = left && right && lower.Contains(inverse * left.position) && lower.Contains(inverse * right.position);
             Take("full", full);
@@ -244,6 +259,14 @@ namespace VRCForge.Editor
                     Region = region, Rotation = rotation, Bounds = bounds, IncludesFeet = feet
                 });
             }
+        }
+
+        private static float NearestSquared(Vector2 point, Vector2[] anchors)
+        {
+            var distance = float.PositiveInfinity;
+            foreach (var anchor in anchors)
+                distance = Mathf.Min(distance, (point - anchor).sqrMagnitude);
+            return distance;
         }
 
         private static bool ProjectionFits(Camera camera, ProjectionEvidence evidence)
@@ -306,7 +329,7 @@ namespace VRCForge.Editor
             var automaticTriptych = views.Count == 0 && !string.IsNullOrWhiteSpace(avatarPath);
             var scenePath = args.Value<string>("scenePath");
             if (string.IsNullOrWhiteSpace(scenePath)) scenePath = SceneManager.GetActiveScene().path;
-            var width = args["width"] == null ? automaticTriptych ? 640 : 512 : args.Value<int>("width");
+            var width = args["width"] == null ? automaticTriptych ? 960 : 512 : args.Value<int>("width");
             var height = args["height"] == null ? automaticTriptych ? 1280 : 512 : args.Value<int>("height");
             var result = Begin(scenePath, Guid.NewGuid().ToString("N"), width, height);
             if (!string.IsNullOrWhiteSpace(avatarPath))

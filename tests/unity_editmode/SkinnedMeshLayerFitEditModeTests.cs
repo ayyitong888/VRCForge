@@ -122,7 +122,7 @@ namespace VRCForge.Tests.EditMode
             var receipt = Measure(inner, hidden);
             Assert.AreEqual("indeterminate", (string)receipt["status"]);
             Assert.That(receipt["activeLayerPairs"], Is.Empty);
-            Assert.AreEqual(1, (int)receipt["unmeasuredDeclaredPairs"].Count());
+            Assert.AreEqual(1, ((JArray)receipt["unmeasuredDeclaredPairs"]).Count);
             Assert.AreEqual("not_tested", (string)receipt["unmeasuredDeclaredPairs"][0]["status"]);
         }
 

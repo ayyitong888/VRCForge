@@ -92,6 +92,53 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void PortraitTriptychKeepsExtendedArmsInFullButFramesTheTorsoInUpper()
+        {
+            var avatar = new GameObject("Portrait");
+            void Box(float x, float y, float width, float height)
+            {
+                var part = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                part.transform.SetParent(avatar.transform, false);
+                part.transform.localPosition = new Vector3(x, y, 0);
+                part.transform.localScale = new Vector3(width, height, .2f);
+            }
+            Box(0, .9f, .36f, 1.8f);
+            Box(0, 1.85f, .42f, .3f);
+            Box(-.6f, 1.5f, .9f, .12f);
+            Box(.6f, 1.5f, .9f, .12f);
+            var path = UnityEditor.AssetDatabase.GenerateUniqueAssetPath("Assets/Portrait.unity");
+            JArray frames = null;
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(avatar.scene, path));
+                var receipt = (VRCForgeToolResult)DiagnosticViews.HandleCommand(new JObject { ["avatarPath"] = avatar.name });
+                Assert.IsTrue(receipt.IsSuccessful, receipt.Message);
+                var result = (JObject)receipt.Payload;
+                frames = (JArray)result["frames"];
+                var full = frames[0]["camera"];
+                var upper = frames[1]["camera"];
+                var aspect = (float)result["width"] / (float)result["height"];
+                var upperSize = (float)upper["orthographicSize"];
+                var center = (float)upper["target"][1];
+                Assert.That(upperSize, Is.LessThan(.75f * (float)full["orthographicSize"]));
+                Assert.That(aspect, Is.InRange(.75f, .99f));
+                Assert.That((float)full["orthographicSize"] * aspect, Is.GreaterThan(1.05f));
+                Assert.That(upperSize * aspect, Is.GreaterThan(.21f));
+                Assert.That(center + upperSize, Is.InRange(2f, 2.15f));
+                Assert.That(center - upperSize, Is.InRange(.7f, 1f));
+                foreach (var frame in frames) Assert.IsTrue((bool)frame["projectionVerified"]);
+                Assert.IsFalse((bool)frames[2]["includesFeet"], "The fixture has no Humanoid foot bones.");
+            }
+            finally
+            {
+                if (frames != null)
+                    foreach (var frame in frames) File.Delete((string)frame["imagePath"]);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                UnityEditor.AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
         public void HiddenAlternativesDoNotWidenTheAvatarFrame()
         {
             var avatar = GameObject.CreatePrimitive(PrimitiveType.Capsule);
