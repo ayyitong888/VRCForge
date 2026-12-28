@@ -66,6 +66,120 @@ def review(steps, events=()):
     return args["_validatedVisualEvidence"].get("wardrobeCoverage", {})
 
 
+def ma_component(path, component, **fields):
+    readback = dict(gameObjectPath=f"{AVATAR}/{path}", present=True, fields=fields,
+                    componentType=f"nadena.dev.modular_avatar.core.ModularAvatar{component}")
+    return step("add_modular_avatar_component", write=True, avatarPath=AVATAR,
+                verified=True, readback=readback, fields=list(fields))
+
+
+def ma_switch():
+    return [
+        ma_component("Switch", "ObjectToggle", Objects=[
+            {"Object": {"referencePath": "Item 1"}, "Active": True}]),
+        ma_component("Switch", "MenuItem", label="Layer", automaticValue=False,
+                     Control=dict(type=102, parameter={"name": PARAMETER}, value=1.0)),
+        ma_component("Settings", "Parameters", parameters=[
+            dict(nameOrPrefix=PARAMETER, syncType=3, isPrefix=False, defaultValue=0.0)]),
+    ]
+
+
+def menu_snapshot(*values):
+    return {"exists": True, "value": {"controls": [
+        dict(name=f"Layer {value}", type=102, parameter={"name": PARAMETER}, value=float(value))
+        for value in values]}}
+
+
+def atomic_selector():
+    steps = [
+        step("ensure_expression_menu_control", write=True, controlType="Toggle",
+             parameterName=PARAMETER, controlFloat=2.0, controlName="Layer 2"),
+        step("manage_expression_menu", write=True, action="create",
+             before=menu_snapshot(9, 2), after=menu_snapshot(9, 2, 7)),
+    ]
+    for item in steps:
+        item["harnessArguments"] = {"avatarPath": AVATAR}
+    return steps
+
+
+@pytest.mark.parametrize(("writes", "values"), [(ma_switch, (False, True)), (atomic_selector, (2, 7))])
+def test_verified_component_and_atomic_selectors_reach_delivery_in_receipt_order(writes, values):
+    steps = writes()
+    coverage = review(steps)
+    assert [slot["value"] for slot in coverage["slots"]] == list(map(int, values))
+    assert all(type(slot["value"]) is int for slot in coverage["slots"])
+    assert coverage["notice"].startswith("两套做好了，其中两套还没确认切换稳定")
+    assert_notice_at_delivery(steps, coverage)
+    for value in values:
+        steps.extend([select(value), photo(value, "full", "upper", "lower"), measurement(int(value))])
+    coverage = review(steps)
+    assert not coverage["notice"]
+    assert all(slot["gmVerified"] and slot["meshChecked"] and len(slot["captures"]) == 3
+               for slot in coverage["slots"])
+    stale = review(steps + [step("write_animation_curve", write=True)])
+    assert all(slot["stale"] and not slot["captures"] and not slot["meshChecked"]
+               and not slot["gmVerified"] and not slot["viewCoverage"] for slot in stale["slots"])
+    assert stale["notice"].startswith("两套做好了，其中两套还没确认切换稳定")
+
+
+def test_ma_target_is_bound_to_the_correct_switch_and_avatar():
+    objects, menu, parameters = ma_switch()
+    assert not review([parameters, objects])
+    assert not review([dict(objects, result={**objects["result"], "avatarPath": "Other"}), menu])
+    steps = [parameters, menu, objects, select(True), photo(True, "full"), measurement(7)]
+    active = review(steps)["slots"][1]
+    assert active["gmVerified"] and not active["meshChecked"]
+    assert review(steps + [measurement(1)])["slots"][1]["meshChecked"]
+
+
+@pytest.mark.parametrize("flag", [dict(preview=True), dict(readbackVerified=False), dict(committed=False),
+                                  dict(verified=False), dict(ok=False)])
+def test_unconfirmed_writes_or_scans_never_create_selectors(flag):
+    steps = ma_switch() + atomic_selector()
+    for item in steps:
+        item["result"].update(flag)
+    steps.append(step("scan_wardrobe", avatarPath=AVATAR, wardrobes=[menu_snapshot(2, 7)]))
+    assert not review(steps)
+
+
+def test_ma_and_sdk_share_typed_values_without_turning_unwritten_rows_into_slots():
+    objects, menu, parameters = ma_switch()
+    control = menu["result"]["readback"]["fields"]["Control"]
+    control.update(type="Toggle", value=0.0)
+    menu["result"]["readback"]["fields"]["automaticValue"] = True
+    definition = parameters["result"]["readback"]["fields"]["parameters"][0]
+    definition["syncType"] = "Int"
+    assert not review([parameters, objects, menu])  # No build-time allocation was read back.
+    definition["syncType"] = "Bool"
+    assert [s["value"] for s in review([parameters, objects, menu])["slots"]] == [0, 1]
+    ensure, changed = atomic_selector()
+    delete = step("manage_expression_menu", write=True, avatarPath=AVATAR, action="delete",
+                  before=menu_snapshot(9, 2, 7), after=menu_snapshot(9, 2))
+    assert [s["value"] for s in review([ensure, changed, delete])["slots"]] == [2]
+    changed["result"].update(before=menu_snapshot(9), after=menu_snapshot(9))
+    assert not review([changed])
+
+
+def test_atomic_bool_and_clothing_fx_bind_only_verified_switches():
+    switch = step("ensure_expression_menu_control", write=True, avatarPath=AVATAR,
+                  controlType="Toggle", parameterName=PARAMETER, controlFloat=1.0, controlName="Layer")
+    param = step("ensure_expression_parameter", write=True, avatarPath=AVATAR,
+                 parameterName=PARAMETER, valueType="Bool")
+    fx = step("apply_clothing_fx", write=True, avatarPath=AVATAR, verified=True, persistedReadback=True,
+              readback={"persisted": True}, created=[
+                  dict(displayName="Layer", parameterName=PARAMETER, sampleObjectPath="Item 1")])
+    fx["result"].pop("readbackVerified")
+    animator = step("manage_fx_animator", write=True, avatarPath=AVATAR, readback={
+        "state": {"parameters": [{"name": PARAMETER, "type": "Bool"}]}})
+    for actions in ([switch, param], [animator, switch], [fx]):
+        slots = review(actions + [select(False), photo(False, "upper")])["slots"]
+        assert [slot["value"] for slot in slots] == [0, 1]
+        assert slots[0]["viewCoverage"] == ["upper"] and not slots[1]["gmVerified"]
+    assert not review([param])
+    switch["result"]["controlFloat"] = 0.5
+    assert not review([param, switch])
+
+
 def test_actual_sparse_slots_expose_every_picture_and_exact_notice_at_both_boundaries():
     steps = wardrobe()
     for value in (0, 2, 7, 16):
@@ -77,6 +191,11 @@ def test_actual_sparse_slots_expose_every_picture_and_exact_notice_at_both_bound
     assert all(s["gmVerified"] and s["meshChecked"] and not s["stale"] for s in coverage["slots"])
     notice = "四套做好了，其中两套我还没检查下半身，可能有穿模。要我现在检查吗？"
     assert coverage["notice"] == notice
+    assert_notice_at_delivery(steps, coverage)
+
+
+def assert_notice_at_delivery(steps, coverage):
+    notice = coverage["notice"]
     plan, _, _ = settle_public_reply(
         {"nextStep": "done", "steps": steps}, handoff_terminal=None, task_loop=SimpleNamespace(snapshot=lambda: {"actions": []}),
         assess_task_terminal=lambda plan: plan, native_binding=False, last_plan={}, params={},
