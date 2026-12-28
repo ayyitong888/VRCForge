@@ -721,7 +721,8 @@ def test_question_preserves_multiline_choices_and_has_model_schema(tmp_path):
     schema = planner_tool_input_schema('vrcforge_ask_user')
     call_user_schema = planner_tool_input_schema('vrcforge_call_user')
     assert 'question' in schema['properties']
-    assert set(call_user_schema["required"]) == {"question", *HANDOFF}
+    assert call_user_schema["required"] == ["question"]
+    assert set(HANDOFF) <= call_user_schema["properties"].keys()
     assert schema["required"] == ["question"]
     assert all(call_user_schema["properties"][name] == fields for name, fields in schema["properties"].items())
     assert 'options' in schema['properties']

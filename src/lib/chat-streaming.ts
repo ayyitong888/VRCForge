@@ -82,11 +82,13 @@ export function timelineCallFields(payload: ChatTimelineEvent["payload"]) {
   const callEventId = boundedTimelineText(payload.callEventId, 180);
   const correctionForActionId = boundedTimelineText(payload.correctionForActionId, 96);
   const targetLabel = boundedTimelineText(payload.targetLabel, 160);
+  const projectLabel = boundedTimelineText(payload.projectLabel, 160);
   const startedAt = boundedTimelineText(payload.startedAt, 80);
   return {
     ...(callEventId ? { callEventId } : {}),
     ...(correctionForActionId ? { correctionForActionId } : {}),
     ...(targetLabel ? { targetLabel } : {}),
+    ...(projectLabel ? { projectLabel } : {}),
     ...(Number.isInteger(payload.targetCount) && payload.targetCount! > 0 && payload.targetCount! <= 1_000_000
       ? { targetCount: payload.targetCount } : {}),
     ...(startedAt ? { startedAt } : {}),

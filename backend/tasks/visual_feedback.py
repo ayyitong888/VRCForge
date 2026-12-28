@@ -1,9 +1,43 @@
 """Project authenticated visual verdicts onto the reviewed TODOs and unresolved questions."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from agent_progress_evidence import matched_checks
 from backend.common.values import ensure_dict, ensure_list
 from backend.tasks import todo_gates, todo_milestones
+
+
+VISUAL_RESOLUTIONS = frozenset({"pass", "fail", "uncertain", "later"})
+DEFAULT_REVIEW_CHOICES = (
+    {"id": "pass", "label": "Pass", "resolution": "pass"},
+    {"id": "fail", "label": "Needs adjustment", "resolution": "fail"},
+)
+
+
+def option_resolution(option: Mapping[str, object] | None, answer: str) -> str:
+    """Resolve only a selected option with an explicit or legacy structured result."""
+    if not isinstance(option, Mapping):
+        return ""
+    declared = str(option.get("resolution") or "").strip().lower()
+    if declared in VISUAL_RESOLUTIONS:
+        return declared
+    label = str(option.get("label") or "").strip()
+    value = str(option.get("value") or "").strip()
+    # Legacy persisted questions omit the structured resolution field. Their
+    # full selected label remains valid when its leading token is explicit.
+    if not answer or answer not in {label, value}:
+        return ""
+    prefix = answer.partition(":")[0].partition("：")[0].strip().casefold()
+    if prefix in {"pass", "通过"}:
+        return "pass"
+    if prefix in {"fail", "不通过"}:
+        return "fail"
+    if prefix in {"uncertain", "不确定", "看不清／不确定", "看不清/不确定"}:
+        return "uncertain"
+    if prefix in {"later", "稍后确认", "稍后处理"}:
+        return "later"
+    return ""
 
 
 def latest_passes(answers, normalize_path):

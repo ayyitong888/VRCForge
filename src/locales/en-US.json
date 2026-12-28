@@ -2671,12 +2671,25 @@
     "visualCheckpoint": {
       "label": "Visual review",
       "options": {
-        "pass": "Pass",
-        "fail": "Fail",
+        "pass": "Approve",
+        "fail": "Needs changes",
         "uncertain": "Uncertain",
         "later": "Later"
       },
-      "notePlaceholder": "Optional visual-checkpoint note..."
+      "notePlaceholder": "Optional note for this review...",
+      "coverage": {
+        "gmVerified": "Mode switched and read back",
+        "gmMissing": "Mode not verified",
+        "meshChecked": "Clipping checked",
+        "meshMissing": "Clipping not checked",
+        "stale": "Changed since these checks",
+        "viewsLabel": "Photos: {{views}}",
+        "views": { "full": "full body", "upper": "upper body", "lower": "lower body and feet" },
+        "noModifiedCapture": "No post-change photo yet",
+        "additionalCaptures": "Other review photos",
+        "requestReview": "Yes",
+        "reviewRequested": "Sent"
+      }
     },
     "label": "Agent question",
     "title": "Question",

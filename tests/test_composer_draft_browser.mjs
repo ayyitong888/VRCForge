@@ -40,6 +40,7 @@ function Fixture() {
     {id:"relay",type:"user",text:"automated relay",forwardedByAgent:true},
   ]};
   const t = key=>key, activeProjectType = "general";
+  const theme = "light", resolveComputerUseAccentHex = () => undefined;
   const setDraftHandoffSource = source => {window.handoffSource = source;};
   const newConversation = (path, type) => {setChatId("");setProject(path);window.newProjectType=type;};
   const readContextChat = async () => displayChat;

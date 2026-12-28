@@ -2658,12 +2658,25 @@
     "visualCheckpoint": {
       "label": "目視確認待ち",
       "options": {
-        "pass": "合格",
-        "fail": "不合格",
+        "pass": "承認",
+        "fail": "要調整",
         "uncertain": "不明",
         "later": "後で確認"
       },
-      "notePlaceholder": "視覚チェックの補足（任意）…"
+      "notePlaceholder": "確認への補足（任意）…",
+      "coverage": {
+        "gmVerified": "モードを切り替えて読み戻し済み",
+        "gmMissing": "モード未確認",
+        "meshChecked": "貫通を確認済み",
+        "meshMissing": "貫通未確認",
+        "stale": "書き込み後に再確認が必要",
+        "viewsLabel": "撮影範囲：{{views}}",
+        "views": { "full": "全身", "upper": "上半身", "lower": "下半身と足元" },
+        "noModifiedCapture": "変更後の写真はまだありません",
+        "additionalCaptures": "その他の確認写真",
+        "requestReview": "はい",
+        "reviewRequested": "送信しました"
+      }
     },
     "label": "エージェントの質問",
     "title": "質問",

@@ -219,7 +219,7 @@ def register_runtime_controls(
     register_tool(
         "vrcforge_call_user",
         "When to use: " + CALL_USER_USAGE_INSTRUCTION + QUESTION_LANGUAGE_INSTRUCTION
-        + "Use kind=visual_checkpoint for visual acceptance with pass, fail, uncertain, and later. It blocks until the user replies. "
+        + "Use kind=visual_checkpoint for visual acceptance. It blocks by default. "
         + "When NOT to use: routine checks, progress acknowledgments, already granted approval, work available tools can complete, or clarification about the user's preferences (use ask_user). "
         + QUESTION_CONFIRMATION_INSTRUCTION
         + "Negative example: a single failed scan does not mean the user needs to inspect Unity manually.",

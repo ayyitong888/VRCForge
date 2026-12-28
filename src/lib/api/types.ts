@@ -858,6 +858,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     pauseStatus?: RuntimePauseStatus;
     outputTruncation?: RuntimeOutputTruncation;
     businessStatus?: RuntimeBusinessStatus;
+    wardrobeCoverage?: WardrobeCoverage;
     hardError?: RuntimeHardError;
     publicMessages?: Array<{
       id: string;
@@ -986,6 +987,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
       callEventId?: string;
       correctionForActionId?: string;
       targetLabel?: string;
+      projectLabel?: string;
     targetCount?: number;
     itemId?: string;
     regime?: "raw" | "summary";
@@ -1325,6 +1327,30 @@ export type AgentQuestionOption = {
   resolution?: "pass" | "fail" | "uncertain" | "later";
 };
 
+export type WardrobeCoverageCapture = {
+  resourceUri: string;
+  clientTurnId: string;
+  sessionId?: string;
+  label: string;
+};
+
+export type WardrobeCoverageSlot = {
+  name: string;
+  value: number;
+  parameterName: string;
+  avatarPath: string;
+  gmVerified: boolean;
+  meshChecked: boolean;
+  stale: boolean;
+  viewCoverage: string[];
+  captures: WardrobeCoverageCapture[];
+};
+
+export type WardrobeCoverage = {
+  notice: string;
+  slots: WardrobeCoverageSlot[];
+};
+
 export type AgentQuestion = {
   schema?: string;
   id?: string;
@@ -1348,6 +1374,7 @@ export type AgentQuestion = {
   /** Server-derived authority that this question currently blocks its agent run. */
   needsUserAction?: boolean;
   userActionSummary?: UserActionSummary;
+  wardrobeCoverage?: WardrobeCoverage;
   retiredLoopPause?: boolean;
   answer?: string;
   selectedOptionId?: string;

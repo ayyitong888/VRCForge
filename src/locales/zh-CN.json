@@ -2659,11 +2659,24 @@
       "label": "待验收",
       "options": {
         "pass": "通过",
-        "fail": "不通过",
+        "fail": "需要调整",
         "uncertain": "不确定",
         "later": "稍后处理"
       },
-      "notePlaceholder": "可补充视觉检查说明…"
+      "notePlaceholder": "可补充验收说明…",
+      "coverage": {
+        "gmVerified": "档位已切换并读回",
+        "gmMissing": "档位尚未核验",
+        "meshChecked": "已检查穿模",
+        "meshMissing": "尚未检查穿模",
+        "stale": "写入后需要重新核验",
+        "viewsLabel": "实拍视角：{{views}}",
+        "views": { "full": "全身", "upper": "上半身", "lower": "下半身含足部" },
+        "noModifiedCapture": "暂无修改后实拍",
+        "additionalCaptures": "其他实拍",
+        "requestReview": "要",
+        "reviewRequested": "已提交"
+      }
     },
     "label": "智能体提问",
     "title": "问题",

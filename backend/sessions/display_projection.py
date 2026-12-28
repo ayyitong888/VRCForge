@@ -20,7 +20,7 @@ def timeline_fields(kind, original):
     extra = activity_fields(kind, original)
     if kind == "reasoning":
         return extra
-    return {**pick(original, "label summary status tool phase messageId authorRole actionId callEventId correctionForActionId targetLabel subagentStatus dispatchBatchId subagentRole subagentProvider subagentModel subagentThinkingLevel subagentReportedModel pagination"), **extra}
+    return {**pick(original, "label summary status tool phase messageId authorRole actionId callEventId correctionForActionId targetLabel projectLabel subagentStatus dispatchBatchId subagentRole subagentProvider subagentModel subagentThinkingLevel subagentReportedModel pagination"), **extra}
 
 
 def activity_fields(kind, payload):

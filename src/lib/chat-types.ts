@@ -168,6 +168,7 @@ export type ChatTimelineEvent = {
     callEventId?: string;
     correctionForActionId?: string;
     targetLabel?: string;
+    projectLabel?: string;
     targetCount?: number;
     itemId?: string;
     regime?: "raw" | "summary";

@@ -159,7 +159,7 @@ assert.equal(liveToolBatch.invocations.length, 1, "live call/result pair must up
 assert.equal(liveToolBatch.invocations[0].status, "ok");
 
 const facts = [
-  ["a", "tool_call", { actionId: "same", targetLabel: "A", status: "started" }],
+  ["a", "tool_call", { actionId: "same", targetLabel: "A", projectLabel: "Workspace", status: "started" }],
   ["b", "tool_call", { actionId: "same", targetLabel: "B", status: "started" }],
   ["b1", "tool_result", { actionId: "same", callEventId: "b", status: "running" }],
   ["b2", "tool_result", { actionId: "same", callEventId: "b", status: "partial" }],
@@ -177,6 +177,7 @@ const projected = project(liveFacts.timeline);
 assert.deepEqual(projected, project(materializeRuntimeTimeline({ timeline: JSON.parse(JSON.stringify(facts)), plan: {} })));
 assert.deepEqual(projected.map(row => row.status), ["ok", "partial", "not_executed", "ok", "recovered"]);
 assert.deepEqual(projected.slice(0, 2).map(row => row.targetLabel), ["A", "B"]);
+assert.equal(projected[0].projectLabel, "Workspace");
 assert.equal(projected[1].recoveredBy, undefined, "an unrelated success never resolves a partial operation");
 assert.equal(projected[2].recoveredBy, "d");
 assert.deepEqual(projected[4].attempts, ["1 · connection"]);

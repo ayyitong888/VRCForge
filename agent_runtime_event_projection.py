@@ -453,7 +453,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
             if isinstance(raw_payload, Mapping):
                 item["payload"] = {
                     key: _text(raw_payload.get(key), 1000)
-                    for key in ("label", "summary", "status", "tool", "phase", "actionId", "callEventId", "correctionForActionId", "targetLabel", "messageId", "subagentStatus", "authorRole")
+                    for key in ("label", "summary", "status", "tool", "phase", "actionId", "callEventId", "correctionForActionId", "targetLabel", "projectLabel", "messageId", "subagentStatus", "authorRole")
                     if raw_payload.get(key) is not None
                 }
                 extra = activity_fields(item["kind"], raw_payload)

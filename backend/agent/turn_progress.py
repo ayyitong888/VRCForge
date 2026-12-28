@@ -17,7 +17,7 @@ def tool_targets(arguments):
         if isinstance(values, list) and 0 < len(values) <= 1_000_000:
             result["targetCount"] = len(values)
             break
-    for key in ("packagePath", "materialPath", "assetPath", "objectPath", "scenePath", "rendererPath",
+    for key in ("packageId", "packageName", "packagePath", "materialPath", "assetPath", "objectPath", "scenePath", "rendererPath",
                 "path", "avatarPath", "skillName", "skill", "componentType", "name", "block", "url",
                 "query", "projectPath", "projectRoot"):
         value = arguments.get(key)
@@ -34,8 +34,10 @@ def tool_targets(arguments):
         else:
             value = re.split(r"[?#]", value.replace("\\", "/"))[0].rstrip("/").split("/")[-1]
         if value and not re.search(r"[\r\n@]|^[a-z]:$", value, re.I) and redact_persistence_text(value) == value:
-            result["targetLabel"] = value[:160]
-            break
+            field = "projectLabel" if key in ("projectPath", "projectRoot") else "targetLabel"
+            result.setdefault(field, value[:160])
+            if field == "projectLabel":
+                break
     return result
 
 

@@ -964,7 +964,7 @@ function summarizeToolGroup(
 ): { title: string; icon: ActivityIcon } {
   if (calls.length === 1) {
     const { invocation } = calls[0];
-    const specific = concreteTitle(invocation.label, invocation.targetLabel, invocation.targetCount, live, invocation.status);
+    const specific = concreteTitle(invocation.label, invocation.targetLabel, invocation.targetCount, live, invocation.status, invocation.projectLabel);
     if (specific) return { title: specific, icon: activityIcon(invocation) };
     const verb = invocationOperationTitle(invocation, t, true, live);
     const label = calls[0].invocation.label;
@@ -979,7 +979,7 @@ function invocationOperationTitle(invocation: TimelineInvocation, t: typeof i18n
   if (invocation.commandTitle) return invocation.commandTitle;
   if (invocation.label === OUTFIT_INSPECTION_TOOL) return t("subagent.inspection.scanActivity");
   const operationKey = toolOperationDisplayKey(invocation.label, compact ? invocation.kind : undefined);
-  const specific = concreteTitle(invocation.label, undefined, invocation.targetCount, live, invocation.status);
+  const specific = concreteTitle(invocation.label, undefined, invocation.targetCount, live, invocation.status, invocation.projectLabel);
   const tool = operationKey ? t(operationKey) : specific || timelineInvocationDisplayLabel(invocation.label).replace(/^unity_/, "");
   const normalizedStatus = invocation.status.toLowerCase();
   if (!compact && live && normalizedStatus === "prepared") return t("agent.timeline.preparedTool", { tool });

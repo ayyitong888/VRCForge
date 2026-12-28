@@ -41,6 +41,8 @@ import { ChatMarkdown } from "./chat-markdown";
 import { ChatResourceImageContext } from "../../features/chat/media/chat-resource-image";
 import { capturePreviewsForQuestion } from "../../features/chat/questions/capture-previews";
 import { QuestionCaptureGallery } from "../../features/chat/questions/question-capture-gallery";
+import { WardrobeCoverageEvidence, WardrobeCoverageNotice, WardrobeCoverageReviewButton } from "../../features/chat/questions/wardrobe-coverage";
+import { stripWardrobeCoverageNotice, wardrobeCoverageFollowupMessage } from "../../lib/wardrobe-coverage";
 import { ChatToolDetail, ToolDiagnosticsContext } from "./chat-tool-detail";
 import { concreteTitle, activityIcon, activityIcons } from "./tool-activity-summary";
 import { UserActionSummaryDetails } from "./agent-question-card";
@@ -163,6 +165,7 @@ function ConversationCardView({
   saveOperationSummary,
   saveOperationTool,
   onSaveOperationAsSkill,
+  onRequestWardrobeCoverageReview,
   questionAlreadyShown,
   suppressedQuestionNoticeIds,
   streamingStatus,
@@ -226,6 +229,7 @@ function ConversationCardView({
   saveOperationSummary?: PathToSkillOperationSummary;
   saveOperationTool?: string;
   onSaveOperationAsSkill?: (summary: PathToSkillOperationSummary) => void;
+  onRequestWardrobeCoverageReview?: (message: string) => Promise<boolean>;
   questionAlreadyShown?: boolean;
   suppressedQuestionNoticeIds?: ReadonlySet<string>;
   streamingStatus?: { nowMs?: number; preparing?: boolean; suppressed?: boolean; waitingForUser?: boolean };
@@ -252,10 +256,32 @@ function ConversationCardView({
     inlineQuestions && current.type === "streaming" ? current.text : undefined);
   const item = sourceItem.type === "streaming"
     ? { ...sourceItem, timeline, text: questionText ?? sourceItem.text } : sourceItem;
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const agentItem = item.type === "agent" ? item : undefined;
-  const response = useMemo(() => agentItem && projectRuntimeResponseForDisplay(responseWithItemTimeline(agentItem), t, retiredLoopPause),
-    [agentItem, t, retiredLoopPause]);
+  const response = useMemo(() => {
+    if (!agentItem) return undefined;
+    const source = responseWithItemTimeline(agentItem);
+    const notice = source.plan.wardrobeCoverage?.notice;
+    if (!notice?.trim()) return projectRuntimeResponseForDisplay(source, t, retiredLoopPause);
+    let strippedFinalEvent = false;
+    const withoutNotice = {
+      ...source,
+      plan: {
+        ...source.plan,
+        reply: stripWardrobeCoverageNotice(source.plan.reply, notice),
+        publicMessages: source.plan.publicMessages?.map(message => ({
+          ...message,
+          text: message.phase === "final_answer" ? stripWardrobeCoverageNotice(message.text, notice) : message.text,
+        })),
+      },
+      timeline: source.timeline?.map(event => {
+        if (strippedFinalEvent || event.kind !== "assistant" || event.payload?.phase !== "final_answer") return event;
+        strippedFinalEvent = true;
+        return { ...event, payload: { ...event.payload, summary: stripWardrobeCoverageNotice(event.payload.summary, notice) } };
+      }),
+    };
+    return projectRuntimeResponseForDisplay(withoutNotice, t, retiredLoopPause);
+  }, [agentItem, t, retiredLoopPause]);
   const streamTimeline = item.type === "streaming" ? item.timeline : undefined;
   const durableTimeline = useMemo(() => response ? materializeRuntimeTimeline(response) : streamTimeline, [response, streamTimeline]);
   const presentation = useMemo(() => durableTimeline && buildTimelinePresentation(durableTimeline), [durableTimeline]);
@@ -280,7 +306,7 @@ function ConversationCardView({
   ) : agentProcessSupplement, [historyTimelinePage, historyOpen, pageVersion, agentProcessSupplement]);
   const questionRows = useMemo(() => timelineQuestions?.filter(message =>
     message.kind !== "ask" || message.answer.questionId !== pendingQuestionId
-      || Boolean(message.question?.reviewedCaptures?.length || message.question?.unavailableCaptureIds?.length)
+      || Boolean(message.question?.wardrobeCoverage || message.question?.reviewedCaptures?.length || message.question?.unavailableCaptureIds?.length)
   ).map(({ kind, answer, timestamp, question }) => {
     if (kind === "ask") {
       const prompt = answer.question || "";
@@ -291,17 +317,23 @@ function ConversationCardView({
         clientTurnId: capturePreviews[0].clientTurnId || response?.clientTurnId || "",
       } : undefined;
       const businessStatus = item.type === "agent" ? item.response.plan.businessStatus : undefined;
-      const actionSummary = businessStatus?.questionId === answer.questionId ? businessStatus.userActionSummary : undefined;
+      const actionSummary = question?.kind !== "visual_checkpoint" && businessStatus?.questionId === answer.questionId
+        ? businessStatus.userActionSummary : undefined;
       const timeline = item.type === "agent" ? item.timeline || item.response.timeline
         : item.type === "streaming" ? item.timeline : undefined;
+      const displayedPrompt = stripWardrobeCoverageNotice(prompt, question?.wardrobeCoverage?.notice);
       const promptAlreadyInProcess = !actionSummary && timeline?.some(event => event.kind === "assistant" && event.payload?.phase !== "final_answer"
-        && Date.parse(event.timestamp || "") <= Date.parse(timestamp) && includesQuestionText(event.payload?.summary || "", prompt));
-      const hasCaptureEvidence = Boolean(capturePreviews.length || question?.unavailableCaptureIds?.length);
+        && Date.parse(event.timestamp || "") <= Date.parse(timestamp) && includesQuestionText(event.payload?.summary || "", displayedPrompt));
+      const coverage = question?.kind === "visual_checkpoint" ? question.wardrobeCoverage : undefined;
+      const hasCaptureEvidence = Boolean(coverage || capturePreviews.length || question?.unavailableCaptureIds?.length);
       return {
         id: `ask-${answer.questionId}`, timestamp, alreadyInProcess: Boolean(promptAlreadyInProcess && !hasCaptureEvidence),
         row: <div data-chat-question-prompt={answer.questionId} className="px-1 text-chat-body" data-chat-quote-content>
-          {actionSummary ? <UserActionSummaryDetails summary={actionSummary} /> : !promptAlreadyInProcess ? <ChatMarkdown text={prompt} /> : null}
-          {hasCaptureEvidence ? <QuestionCaptureGallery captures={capturePreviews} context={captureContext}
+          {coverage ? <WardrobeCoverageNotice notice={coverage.notice} /> : null}
+          {actionSummary ? <UserActionSummaryDetails summary={actionSummary} /> : !promptAlreadyInProcess ? <ChatMarkdown text={displayedPrompt} /> : null}
+          {coverage ? <WardrobeCoverageEvidence coverage={coverage} context={captureContext}
+            extraCaptures={question?.reviewedCaptures} unavailableCaptureIds={question?.unavailableCaptureIds} />
+          : hasCaptureEvidence ? <QuestionCaptureGallery captures={capturePreviews} context={captureContext}
             unavailableCaptureIds={question?.unavailableCaptureIds} historyQuestionId={answer.questionId} /> : null}
         </div>,
       };
@@ -707,6 +739,8 @@ function ConversationCardView({
   const hasFinalAnswer = response
     ? materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent)
     : false;
+  const finalWardrobeCoverage = !isStreaming && response && !pendingQuestionId && hasFinalAnswer
+    ? response.plan.wardrobeCoverage : undefined;
   const approvalWaitWithoutReply = response
     ? response.plan.completionGate?.reason === "approval_pending" && !hasFinalAnswer
     : false;
@@ -804,6 +838,15 @@ function ConversationCardView({
         <div className="relative flex w-full flex-col gap-3 text-sm leading-relaxed">
           {initialUserContent}
           {sharedProcess?.first && !sharedProcess.managedByContainer ? <SharedTurnProcessHeader process={sharedProcess} /> : null}
+          {finalWardrobeCoverage ? <div className="grid gap-2" data-wardrobe-coverage-final>
+            <WardrobeCoverageNotice notice={finalWardrobeCoverage.notice} />
+            <WardrobeCoverageEvidence coverage={finalWardrobeCoverage} context={resourceImageContext} />
+            {finalWardrobeCoverage.notice.trim() && onRequestWardrobeCoverageReview ? <div className="flex justify-start">
+              <WardrobeCoverageReviewButton onRequestReview={() => onRequestWardrobeCoverageReview(
+                wardrobeCoverageFollowupMessage(i18n.resolvedLanguage || i18n.language),
+              )} />
+            </div> : null}
+          </div> : null}
           <div
             className="space-y-3 empty:hidden"
             data-vrcforge-turn-timeline
@@ -1063,7 +1106,7 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
   const operationNameKey = tool && toolOperationDisplayKey(tool);
   const operation = operationNameKey ? t(operationNameKey)
     : tool ? t("chat.runtimePhase.callingTool", { tool: tool.replace(/^(?:vrcforge_|unity_)+/, "").replace(/_/g, " ") }) : phaseLabel;
-  const label = (tool && concreteTitle(tool, activeOperation?.targetLabel, activeOperation?.targetCount, true, activeOperation?.status))
+  const label = (tool && concreteTitle(tool, activeOperation?.targetLabel, activeOperation?.targetCount, true, activeOperation?.status, activeOperation?.projectLabel))
     || [operation, activeOperation?.targetLabel].filter(Boolean).join(" · ");
   const waiting = waitingWindow !== undefined;
   const reconnectDetail = item.providerRetry?.terminal === "NO_MORE_RETRY"

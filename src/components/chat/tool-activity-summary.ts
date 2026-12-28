@@ -47,15 +47,15 @@ function actionTense(status: string, live: boolean) {
   return "neutralVerbs";
 }
 
-export function concreteTitle(tool: string, target?: string, count = 1, live = false, status = "started") {
+export function concreteTitle(tool: string, target?: string, count = 1, live = false, status = "started", project?: string) {
   if (toolOperationDisplayKey(tool)) return;
   const parts = toolAction(tool);
   if (!parts) return;
   const domain = i18n.t("agent.timeline.domains." + parts.domain);
-  const subject = parts.domain === "project" && target && count === 1 ? target
+  const subject = parts.domain === "project" && (project || target) && count === 1 ? project || target
     : count > 1 ? i18n.t("agent.timeline.countTargets", { count, domain }) : domain;
   const title = i18n.t("agent.timeline." + actionTense(status, live) + "." + parts.action, { subject });
-  return target && target !== subject && count === 1 ? title + " · " + target : title;
+  return parts.domain !== "project" && target && target !== subject && count === 1 ? title + " · " + target : title;
 }
 
 export function activityIcon(invocation: Action): ActivityIcon {
@@ -116,7 +116,7 @@ export function summarizeMultipleTools(calls: Call[], live = false) {
     if (!parts.length) icon = activityIcon(first);
     if (key.includes(":")) {
       const count = group.reduce((n, call) => n + (call.invocation.targetCount || 1), 0);
-      parts.push(concreteTitle(first.label, first.targetLabel, count, live, first.status)!);
+      parts.push(concreteTitle(first.label, first.targetLabel, count, live, first.status, first.projectLabel)!);
       continue;
     }
     const operation = i18n.t(key.startsWith("chat.") ? key : `agent.timeline.${key}`);

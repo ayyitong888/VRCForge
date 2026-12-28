@@ -39,7 +39,6 @@ _HISTORY_SEED_FIELDS = (
     "requestedTool", "acceptanceGoalId", "parentChatId", "_nativeCallId", "_toolLoopPause",
 )
 _QUESTION_CHECKPOINT_VERSION = 1
-VISUAL_RESOLUTIONS = frozenset({"pass", "fail", "uncertain", "later"})
 RUNTIME_TOOL_LOOP_SOURCE = "runtime_tool_loop"
 ASK_USER_USAGE_INSTRUCTION = (
     "Use ask_user for a missing fact, preference, or decision only the user can supply and that changes the next step. "
@@ -65,7 +64,7 @@ CALL_USER_USAGE_INSTRUCTION = (
     "At the requested review point or final delivery, show the actual result in Unity or a current screenshot. Do not request acceptance for routine intermediate adjustments. "
     "Continue dependent work when the user accepts. If a position needs adjustment, use vrcforge_select_scene_object to select the exact movable object in Unity, then hand it to the user. "
     "Pause edits to that target while the user adjusts it. On handback, read the current transform and bindings, preserve the user adjustment, and finish the remaining approved work and review. "
-    "Make the handoff the closing message when the run has to wait. Fill completedWork with the work actually finished, "
+    "For manual actions only, fill completedWork with the work actually finished, "
     "userAction with what the user must do, and afterUserAction with what you will do when they respond. "
     "For a decision or visual review that permits independent work, set blocking=false and continue that work unless the user asked you to wait. "
     "Existing approval and checkpoint requirements remain authoritative. "
@@ -83,7 +82,7 @@ QUESTION_LANGUAGE_INSTRUCTION = (
     "Keep exact visible names needed to find an object, component or button; explain unavoidable technical terms beside them. "
     "Leave API names, internal IDs, diagnostic details and the agent's verification plan out of the question. "
     "Use short, specific choices such as 'Use the green texture' and 'Keep the current texture' instead of a bare 'Yes' or 'No'. Include an unsure choice when relevant. "
-    "For visual_checkpoint choices, use option objects with unique IDs and an explicit resolution value (pass, fail, uncertain, or later). "
+    "For visual_checkpoint, ask one short question about the pictures. Omit the handoff summary. Use explicit pass and fail resolutions. "
     "A submitted reply closes that question. Only pass grants visual acceptance; follow up only when there is a new decision to make. "
 )
 QUESTION_INPUT_SCHEMA = {
@@ -132,7 +131,8 @@ _CALL_USER_SUMMARY_DESCRIPTIONS = {
 }
 CALL_USER_INPUT_SCHEMA = {
     **QUESTION_INPUT_SCHEMA,
-    "required": [*QUESTION_INPUT_SCHEMA["required"], *_CALL_USER_SUMMARY_DESCRIPTIONS],
+    "if": {"required": ["kind"], "properties": {"kind": {"const": "visual_checkpoint"}}},
+    "else": {"required": list(_CALL_USER_SUMMARY_DESCRIPTIONS)},
     "properties": {
         **QUESTION_INPUT_SCHEMA["properties"],
         **{field: {
@@ -587,14 +587,14 @@ class AgentQuestionService:
     def create(self, params: Mapping[str, object] | None = None) -> dict[str, object]:
         values = dict(params or {})
         source_tool = str(values.get("sourceTool") or values.get("source_tool") or "").strip().lower()
+        kind = str(values.get("kind") or values.get("questionKind") or "decision").strip().lower()
         action_summary = {}
-        if source_tool == "call_user":
+        if source_tool == "call_user" and kind != "visual_checkpoint":
             for field in _CALL_USER_SUMMARY_DESCRIPTIONS:
                 value = values.get(field)
                 if not isinstance(value, str) or not value.strip():
                     raise AgentQuestionServiceError(f"call_user requires a nonblank {field}.", status_code=400)
                 action_summary[field] = _question_text(value, field, _CALL_USER_SUMMARY_LIMIT)
-        kind = str(values.get("kind") or values.get("questionKind") or "decision").strip().lower()
         runtime_seed = values.get("_runtimeTaskSeed")
         tool_loop_pause = (
             source_tool == RUNTIME_TOOL_LOOP_SOURCE
@@ -608,7 +608,8 @@ class AgentQuestionService:
         question = _question_text(values.get("question") or values.get("prompt"), "question", 1000)
         if not question:
             raise AgentQuestionServiceError("Question is required.", status_code=400)
-        raw_options = _as_list(values.get("options") or values.get("choices"))
+        raw_options = _as_list(values.get("options") or values.get("choices")) or (
+            visual_feedback.DEFAULT_REVIEW_CHOICES if kind == "visual_checkpoint" else ())
         options: list[dict[str, str]] = []
         for index, option in enumerate(raw_options):
             if isinstance(option, str):
@@ -623,7 +624,7 @@ class AgentQuestionService:
                 description = _question_text(option.get("description"), "option.description", 500)
                 option_id = _question_text(option.get("id") or f"option-{index + 1}", "option.id", 120)
                 resolution = str(option.get("resolution") or "").strip().lower()
-                if resolution and resolution not in VISUAL_RESOLUTIONS:
+                if resolution and resolution not in visual_feedback.VISUAL_RESOLUTIONS:
                     raise AgentQuestionServiceError("Unsupported visual checkpoint option resolution.", status_code=400)
             else:
                 continue
@@ -818,11 +819,11 @@ class AgentQuestionService:
                 if selected_option_id not in {"", "custom", "skip"} and selected_option is None:
                     raise AgentQuestionServiceError("Selected Question option does not belong to this Question.", status_code=400)
                 if kind == "visual_checkpoint":
-                    if resolution and resolution not in VISUAL_RESOLUTIONS:
+                    if resolution and resolution not in visual_feedback.VISUAL_RESOLUTIONS:
                         raise AgentQuestionServiceError("Unsupported visual checkpoint resolution.", status_code=400)
                     if selected_option_id == "skip" and resolution:
                         raise AgentQuestionServiceError("Skipping a Question cannot record a visual resolution.", status_code=400)
-                    option_resolution = "" if selected_option_id == "skip" else _visual_resolution(selected_option, answer_text)
+                    option_resolution = "" if selected_option_id == "skip" else visual_feedback.option_resolution(selected_option, answer_text)
                     if not resolution:
                         resolution = option_resolution
                     elif selected_option is not None:
@@ -1417,31 +1418,6 @@ def _question_text(value: object, field: str, limit: int) -> str:
             status_code=400,
         )
     return text
-
-
-def _visual_resolution(option: Mapping[str, object] | None, answer: str) -> str:
-    """Resolve only a selected option with an explicit or legacy structured result."""
-    if not isinstance(option, Mapping):
-        return ""
-    declared = str(option.get("resolution") or "").strip().lower()
-    if declared in VISUAL_RESOLUTIONS:
-        return declared
-    label = str(option.get("label") or "").strip()
-    value = str(option.get("value") or "").strip()
-    # Legacy persisted questions omit the structured resolution field. Their
-    # full selected label remains valid when its leading token is explicit.
-    if not answer or answer not in {label, value}:
-        return ""
-    prefix = answer.partition(":")[0].partition("：")[0].strip().casefold()
-    if prefix in {"pass", "通过"}:
-        return "pass"
-    if prefix in {"fail", "不通过"}:
-        return "fail"
-    if prefix in {"uncertain", "不确定", "看不清／不确定", "看不清/不确定"}:
-        return "uncertain"
-    if prefix in {"later", "稍后确认", "稍后处理"}:
-        return "later"
-    return ""
 
 
 def _question_attachments(value: object) -> list[dict[str, object]]:

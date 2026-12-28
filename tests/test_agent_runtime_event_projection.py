@@ -469,8 +469,13 @@ def test_long_question_continuation_retains_captures_and_final_in_order() -> Non
 def test_visible_reasoning_and_targets_keep_their_shape_at_settlement_and_reopen():
     from backend.agent.turn_progress import tool_targets
     part = {"regime": "raw", "itemId": "part", "summary": "x" * 2000, "durationMs": 1234, "providerRequestIndex": 2}
-    targets = tool_targets({"materialPath": "Assets/Example.mat", "changes": [{}, {}, {}]})
-    assert targets == {"targetLabel": "Example.mat", "targetCount": 3}
+    targets = tool_targets({"materialPath": "Assets/Example.mat", "changes": [{}, {}, {}], "projectRoot": "Projects/A"})
+    assert targets == {"targetLabel": "Example.mat", "targetCount": 3, "projectLabel": "A"}
+    assert tool_targets({"projectPath": "Projects/A"}) == {"projectLabel": "A"}
+    package = {"packageName": "Example", "projectPath": "Projects/A"}
+    assert tool_targets(package)["targetLabel"] == "Example"
+    assert tool_targets({**package, "packageId": "org.example.package", "name": "Other"}) == {
+        "targetLabel": "org.example.package", "projectLabel": "A"}
     assert tool_targets({"url":"https://user:pass@example.org/path?token=x"}) == {"targetLabel": "example.org"}
     assert tool_targets({"query":"api_key=hidden"}) == {}
     payload = {"continuationSource":"foreground_completed", "sessionId":"s", "turnId":"t", "plan":{},
@@ -481,3 +486,4 @@ def test_visible_reasoning_and_targets_keep_their_shape_at_settlement_and_reopen
         reasoning, call = result["timeline"]
         assert reasoning["payload"] == part
         assert call["payload"]["targetCount"] == 3
+        assert call["payload"]["targetLabel"] == "Example.mat" and call["payload"]["projectLabel"] == "A"

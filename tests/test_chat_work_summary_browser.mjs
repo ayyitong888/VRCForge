@@ -187,6 +187,10 @@ void ready.then(()=>createRoot(document.getElementById('root')).render(<><sectio
 <section id="mixed-receipts"><ConversationCard item={mixedReceipts}/></section>
 <section id="edits"><ConversationCard item={edits}/></section>
 <section id="status-tools"><ConversationCard item={statusTools}/></section>
+<section id="object-scope"><ConversationCard item={{id:'scope',type:'agent',response:{clientTurnId:'scope',plan:{nextStep:'done'},
+timeline:['package_install_request','list_avatars','open_unity_project','preview_project_asset_duplicate'].map((name,i)=>
+e('scope'+i,i,'tool_result',{actionId:'scope'+i,tool:'vrcforge_'+name,projectLabel:'Workspace',status:'ok',
+ targetLabel:['org.example.package',undefined,undefined,'Example.mat'][i]}))}}}/></section>
 <section id="live-thought"><ConversationCard item={liveThought}/></section>
 <section id="reopen"><ConversationCard item={reopened}/></section>
 <section id="commands"><ConversationCard item={commands}/></section>
@@ -237,6 +241,14 @@ try {
   await expandSettledTools(states);
   const titles=await states.locator("[data-agent-tool-group-title]").allInnerTexts();
   assert.deepEqual(titles,["Install Core","Imported package × 3, import package × 2","Open Fixture"]);
+  const scope = page.locator("#object-scope");
+  await expandSettledTools(scope);
+  const heading = await scope.locator("[data-agent-tool-call-group]").first().innerText();
+  assert.match(heading, /package · org\.example\.package/i);
+  assert.match(heading, /opened Workspace/i);
+  assert.match(heading, /asset · Example\.mat/i);
+  assert.doesNotMatch(heading, /avatar · Workspace/i);
+  assert.equal(heading.match(/Workspace/g)?.length, 1);
   assert.match(await states.innerText(),/failed|failure/i);
   const truncated = page.locator("#truncated-output");
   const truncatedReply = truncated.getByText("The findings list begins here, then cuts off.", {exact:true});

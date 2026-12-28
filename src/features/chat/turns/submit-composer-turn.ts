@@ -41,4 +41,5 @@ export async function submitComposerTurn(
     const chat = getChatById(ownerChatId);
     finishSubmission(accepted, chat && !isUnstartedChat(chat) ? ownerChatId : undefined);
   }
+  return accepted;
 }

@@ -65,6 +65,23 @@ def test_call_user_rejects_incomplete_handoff_before_persisting(tmp_path, field,
     assert not gateway.questions.log_path.exists()
 
 
+def test_visual_checkpoint_needs_only_the_review_question_and_still_waits_for_the_user(tmp_path):
+    arguments = {"kind": "visual_checkpoint", "question": "Does the outfit fit?"}
+    gateway, model, _ = setup_gateway(tmp_path, [call("review", "vrcforge_call_user", arguments)])
+    _register_call_user(gateway)
+    response = gateway.turns.run_turn({
+        "message": "Review the current result.", "sessionId": "review",
+        "clientTurnId": "review-turn", "projectPath": str(tmp_path),
+    })
+    plan = response["plan"]
+    assert plan["nextStep"] == "needs_user_action" and len(model.requests) == 1
+    status = plan["businessStatus"]
+    question = gateway.questions.get_public(status["questionId"])
+    assert question["status"] == "pending" and question["kind"] == "visual_checkpoint"
+    assert "userActionSummary" not in question and "userActionSummary" not in status
+    assert [choice["resolution"] for choice in question["options"]] == ["pass", "fail"]
+
+
 @pytest.mark.parametrize("native", [False, True])
 def test_blocking_call_user_persists_waiting_boundary_and_replays_exact_handoff(tmp_path, native):
     arguments = {"question": "Can you finish the setup?", **HANDOFF}
@@ -109,7 +126,8 @@ def test_external_call_user_is_visible_and_uses_project_root_from_execution_targ
     gateway = _gateway(tmp_path)
     listed = gateway.build_external_mcp_tools("execution", ["*"])
     desc = next(item for item in listed if item["name"] == "vrcforge_call_user")
-    assert set(HANDOFF) <= set(desc["inputSchema"]["required"])
+    assert desc["inputSchema"]["required"] == ["question"]
+    assert set(desc["inputSchema"]["else"]["required"]) == set(HANDOFF)
 
     project = tmp_path / "UnityProject"
     project.mkdir()
@@ -138,8 +156,8 @@ def test_external_call_user_is_visible_and_uses_project_root_from_execution_targ
     assert question["projectRoot"] == str(project.resolve())
     assert question["sessionId"] == "external:trusted-chat"
     assert question["sourceTool"] == "call_user"
-    assert question["userActionSummary"] == HANDOFF
-    assert [option["id"] for option in question["options"]] == ["pass", "fail", "uncertain", "later"]
+    assert "userActionSummary" not in question
+    assert [option["id"] for option in question["options"]] == ["pass", "fail"]
 
 
 def test_external_call_user_rejects_unbound_or_forged_scope(tmp_path: Path) -> None:

@@ -9,6 +9,8 @@ import { ChatResourceImageContext } from "../../features/chat/media/chat-resourc
 import type { ChatResourceImageScope } from "../../features/chat/media/load-chat-resource-image";
 import type { QuestionCapturePreview } from "../../features/chat/questions/capture-previews";
 import { QuestionCaptureGallery } from "../../features/chat/questions/question-capture-gallery";
+import { WardrobeCoverageEvidence, WardrobeCoverageNotice, WardrobeCoverageReviewButton } from "../../features/chat/questions/wardrobe-coverage";
+import { wardrobeCoverageFollowupMessage, stripWardrobeCoverageNotice } from "../../lib/wardrobe-coverage";
 
 export function isManualActionQuestion(question: AgentQuestion): boolean {
   return question.sourceTool === "call_user" && question.kind !== "visual_checkpoint";
@@ -50,7 +52,7 @@ export function AgentQuestionCard({
   capturePreviewsForQuestion?: (question: AgentQuestion) => QuestionCapturePreview[];
   resourceImageContextForQuestion?: (question: AgentQuestion) => ChatResourceImageScope | undefined;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const pendingQuestions = useMemo(
     () => questions.filter((question) => (question.status || "pending").toLowerCase() === "pending"),
     [questions],
@@ -85,12 +87,18 @@ export function AgentQuestionCard({
   }
 
   const isManualAction = inlineAction || (question.needsUserAction === true && isManualActionQuestion(question));
+  const isVisualCheckpoint = question.kind === "visual_checkpoint";
   const doneLabel = t("questionCard.actionDone");
   const doneOption = isManualAction ? question.options?.find(
     (option) => option.label.trim().toLocaleLowerCase() === doneLabel.toLocaleLowerCase(),
   ) : undefined;
-  const options = (question.options || []).filter((option) => option !== doneOption);
-  const actionSummary = question.userActionSummary;
+  const visualResolution = (option: NonNullable<AgentQuestion["options"]>[number]) => option.resolution
+    || (option.id === "pass" || option.id === "fail" ? option.id : undefined);
+  const availableOptions = (question.options || []).filter((option) => option !== doneOption);
+  const pass = availableOptions.find(option => visualResolution(option) === "pass");
+  const fail = availableOptions.find(option => visualResolution(option) === "fail");
+  const options = isVisualCheckpoint && pass && fail ? [pass, fail] : availableOptions;
+  const actionSummary = isVisualCheckpoint ? undefined : question.userActionSummary;
   const title = t(isManualAction ? "questionCard.waitingForAction" : "questionCard.title");
   const continuationStatus = String(question.runtimeContinuation?.status || "").toLowerCase();
   const continuationDisplay = questionContinuationDisplay(question);
@@ -100,19 +108,21 @@ export function AgentQuestionCard({
   const runtimeToolLoopPause = question.sourceTool === "runtime_tool_loop";
   const capturePreviews = capturePreviewsForQuestion?.(question) || [];
   const resourceImageContext = resourceImageContextForQuestion?.(question);
-  const isVisualCheckpoint = question.kind === "visual_checkpoint";
+  const wardrobeCoverage = question.wardrobeCoverage;
+  const displayedQuestion = stripWardrobeCoverageNotice(question.question || question.questionId, wardrobeCoverage?.notice);
   const optionLabel = (option: NonNullable<AgentQuestion["options"]>[number]) => isVisualCheckpoint
-    ? t(`questionCard.visualCheckpoint.options.${option.id.toLowerCase()}`, option.label)
+    ? t(`questionCard.visualCheckpoint.options.${visualResolution(option) || option.id.toLowerCase()}`, option.label)
     : option.label;
   const optionAnswer = (option: NonNullable<AgentQuestion["options"]>[number]) => {
     const label = optionLabel(option);
     const note = customValue.trim();
+    if (isVisualCheckpoint && visualResolution(option) === "fail" && !note) return option.value || option.label || option.id;
     return note ? `${label}\n\n${note}` : label;
   };
-  const answer = async (optionId: string, value: string) => {
-    if (submittingRef.current) return;
+  const answer = async (optionId: string, value: string): Promise<boolean> => {
+    if (submittingRef.current) return false;
     if (!value.trim() && optionId !== "skip") {
-      return;
+      return false;
     }
     submittingRef.current = true;
     setBusyChoice(optionId);
@@ -122,8 +132,10 @@ export function AgentQuestionCard({
       await onAnswerQuestion(question.questionId, optionId, value);
       setCustomValues((current) => ({ ...current, [question.questionId]: "" }));
       setRetryAnswers((current) => { const next = { ...current }; delete next[question.questionId]; return next; });
+      return true;
     } catch (cause) {
       setQuestionErrors((current) => ({ ...current, [question.questionId]: cause instanceof Error ? cause.message : String(cause) }));
+      return false;
     } finally {
       submittingRef.current = false;
       setBusyChoice("");
@@ -165,21 +177,31 @@ export function AgentQuestionCard({
         {!inlineAction ? <button type="button" className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted disabled:opacity-50" aria-label={t("common.close")} data-app-tooltip={t("common.close")} onClick={() => onDismissQuestion(question.questionId)} disabled={Boolean(busyChoice)}><X className="h-4 w-4" /></button> : null}
       </div>
 
+      {!continuationActive && !continuationSettled && isVisualCheckpoint && wardrobeCoverage?.notice ? (
+        <WardrobeCoverageNotice notice={wardrobeCoverage.notice} />
+      ) : null}
+
       {!continuationActive && !continuationSettled && actionSummary ? (
         <div className="mb-3"><UserActionSummaryDetails summary={actionSummary} /></div>
       ) : !continuationActive && !continuationSettled && isManualAction ? (
-        <div data-chat-quote-content className="mb-3 break-words px-2 text-sm"><ChatMarkdown text={question.question || question.questionId} /></div>
+        <div data-chat-quote-content className="mb-3 break-words px-2 text-sm"><ChatMarkdown text={displayedQuestion} /></div>
       ) : !continuationActive && !continuationSettled ? <div className="app-scrollbar mb-2 max-h-[20vh] overflow-y-auto whitespace-pre-wrap break-words px-2 text-sm font-semibold text-foreground">
-        {question.question || question.questionId}
+        {displayedQuestion}
       </div> : null}
 
-      {!continuationActive && !continuationSettled && (capturePreviews.length || question.unavailableCaptureIds?.length) ? (
+      {!continuationActive && !continuationSettled && isVisualCheckpoint && wardrobeCoverage ? (
+        <WardrobeCoverageEvidence coverage={wardrobeCoverage} context={resourceImageContext}
+          extraCaptures={question.reviewedCaptures || []} unavailableCaptureIds={question.unavailableCaptureIds} />
+      ) : !continuationActive && !continuationSettled && (capturePreviews.length || question.unavailableCaptureIds?.length) ? (
         <QuestionCaptureGallery key={question.questionId} captures={capturePreviews} context={resourceImageContext}
           unavailableCaptureIds={question.unavailableCaptureIds} />
       ) : null}
-      {!continuationActive && !continuationSettled && isVisualCheckpoint && !capturePreviews.length &&
+      {!continuationActive && !continuationSettled && isVisualCheckpoint && !wardrobeCoverage && !capturePreviews.length &&
         !question.unavailableCaptureIds?.length &&
         Boolean(question.reviewedVisualActionIds?.length) ? <span role="status">{t("chat.imageUnavailable")}</span> : null}
+      {!continuationActive && !continuationSettled && isVisualCheckpoint && wardrobeCoverage?.notice ? <div className="mt-2 flex items-center px-1 py-1">
+        <WardrobeCoverageReviewButton key={question.questionId} onRequestReview={() => answer("custom", wardrobeCoverageFollowupMessage(i18n.resolvedLanguage || i18n.language))} />
+      </div> : null}
 
       {continuationActive || continuationSettled ? (
         <div className="mb-3 flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs" role="status">
@@ -260,7 +282,24 @@ export function AgentQuestionCard({
         })}
         </div>
 
-          {!runtimeToolLoopPause ? <form
+          {isVisualCheckpoint ? <div className="mt-2 px-1 py-1">
+            <div className="flex min-w-0 items-center gap-2">
+              {onReplyInChat ? <button type="button" className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                onClick={() => onReplyInChat(question.questionId)} disabled={Boolean(busyChoice)}
+                data-question-reply-in-chat={question.questionId} aria-label={t("questionCard.replyInChat")}>
+                <Pencil className="h-4 w-4" aria-hidden="true" />
+              </button> : null}
+              <input type="text" value={customValue}
+                onChange={(event) => setCustomValues((current) => ({ ...current, [question.questionId]: event.target.value.slice(0, 2000) }))}
+                maxLength={2000}
+                className="composite-text-input h-7 min-w-0 flex-1 rounded-md bg-muted/30 px-2 text-sm leading-6 placeholder:text-muted-foreground"
+                placeholder={t("questionCard.visualCheckpoint.notePlaceholder")}
+                aria-label={t("questionCard.visualCheckpoint.notePlaceholder")}
+                disabled={Boolean(busyChoice)} />
+            </div>
+          </div> : null}
+
+          {!runtimeToolLoopPause && !isVisualCheckpoint ? <form
             className="mt-2 flex min-w-0 items-center gap-2 px-1 py-1"
             onSubmit={(event) => {
               event.preventDefault();
@@ -284,31 +323,31 @@ export function AgentQuestionCard({
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                   event.preventDefault();
-                  if (!event.shiftKey) event.currentTarget.form?.requestSubmit();
+                  if (!event.shiftKey && !isVisualCheckpoint) event.currentTarget.form?.requestSubmit();
                 }
               }}
               maxLength={2000}
               className="composite-text-input h-6 min-w-0 flex-1 bg-transparent text-base leading-6 placeholder:text-muted-foreground"
-              placeholder={t("questionCard.customPlaceholder")}
-              aria-label={t("questionCard.customPlaceholder")}
+              placeholder={t(isVisualCheckpoint ? "questionCard.visualCheckpoint.notePlaceholder" : "questionCard.customPlaceholder")}
+              aria-label={t(isVisualCheckpoint ? "questionCard.visualCheckpoint.notePlaceholder" : "questionCard.customPlaceholder")}
               disabled={Boolean(busyChoice) || continuationActive || continuationSettled}
             />
             <div className="flex shrink-0 items-center justify-end gap-2">
-              <button
+              {!isVisualCheckpoint ? <button
                 type="button"
                 className="rounded-full border border-border px-2.5 py-1 text-sm hover:bg-muted disabled:opacity-50"
                 onClick={() => void answer("skip", t("questionCard.skipAnswer"))}
                 disabled={Boolean(busyChoice) || continuationActive || continuationSettled}
               >
                 {t("questionCard.skip")}
-              </button>
-              <button
+              </button> : null}
+              {!isVisualCheckpoint ? <button
                 type="submit"
                 className="rounded-full bg-primary px-3 py-1 text-sm font-medium text-primary-foreground disabled:bg-muted-foreground/50"
                 disabled={!customValue.trim() || Boolean(busyChoice) || continuationActive || continuationSettled}
               >
                 {t("chat.send")}
-              </button>
+              </button> : null}
             </div>
           </form> : null}
       </div>

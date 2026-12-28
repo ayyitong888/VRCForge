@@ -12,6 +12,7 @@ export type TimelineInvocation = {
   detailRef?: ChatTimelineEvent["payload"]["detailRef"];
   actionId?: string;
   targetLabel?: string;
+  projectLabel?: string;
   targetCount?: number;
   fileTargetId?: number;
   commandTitle?: string;
@@ -206,12 +207,12 @@ const verbs: Record<string, string> = {
   set: "edit", apply: "edit", update: "edit", change: "edit", edit: "edit", configure: "edit",
   rename: "edit", modify: "edit", write: "edit", replace: "edit", assign: "edit",
 };
-const domains = ["core", "project", "material", "package", "component", "avatar", "asset", "scene",
-  "object", "property", "skill", "texture", "mesh", "animation", "prefab", "shader", "target", "file"];
+const domains = ["core", "material", "package", "component", "avatar", "asset", "scene",
+  "object", "property", "skill", "texture", "mesh", "animation", "prefab", "shader", "target", "file", "project"];
 
 export function toolAction(tool: string) {
   const words = tool.toLowerCase().split("_");
-  const action = words.includes("status") || words.includes("doctor") ? "check"
+  const action = words.includes("status") || words.includes("doctor") || words.includes("plan") ? "check"
     : words.map(word => verbs[word]).find(Boolean);
   if (!action) return;
   const domain = words.includes("doctor") ? "connection" : words.includes("gameobject") ? "object"

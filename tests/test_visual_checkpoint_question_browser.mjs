@@ -10,6 +10,7 @@ const temp = await fs.mkdtemp(path.join(root, "tests", ".visual-checkpoint-quest
 const bundle = path.join(temp, "bundle.mjs");
 const front = "vrcforge://scene-capture-preview/8d886299-9be1-4baf-8e1f-e205f3a8e5fc?context=runtime%3Asession-fixture&revision=1&store=11111111111111111111111111111111";
 const side = front.replace("8d886299", "9d886299");
+const observation = `vrcforge://runtime-observation/${"a".repeat(32)}/frames/4?context=runtime%3Asession-fixture&projectStore=${"b".repeat(32)}&revision=1&store=${"c".repeat(32)}`;
 const entry = `
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -21,10 +22,24 @@ function Fixture() {
   window.showPair = () => setPaired(true);
   const evidence = (resourceUri, label, clientTurnId) => ({
     originClientTurnId: "follow-up", sessionId: "session-fixture", reviewedVisualActionIds: ["same-camera"],
-    reviewedCaptures: [{ resourceUri, label, clientTurnId }],
+    reviewedCaptures: [{ resourceUri, label, clientTurnId }, ...(resourceUri === ${JSON.stringify(front)}
+      ? [{ resourceUri: ${JSON.stringify(side)}, label: "extra view", clientTurnId: "turn-extra" }] : [])],
+    wardrobeCoverage: { notice: "The lower body still needs a post-change photo.", slots: [
+      { name: "Evening outfit", value: 1, parameterName: "Outfit", avatarPath: "Assets/Fixture.prefab", gmVerified: true,
+        meshChecked: true, stale: false, viewCoverage: ["full", "upper"], captures: [
+          { resourceUri, label, clientTurnId, sessionId: "session-fixture" },
+          ...(resourceUri === ${JSON.stringify(front)} ? [{ resourceUri: ${JSON.stringify(observation)}, label: "runtime lower view", clientTurnId, sessionId: "session-fixture" }] : []),
+        ] },
+      { name: "Everyday outfit", value: 2, parameterName: "Outfit", avatarPath: "Assets/Fixture.prefab", gmVerified: false,
+        meshChecked: false, stale: true, viewCoverage: ["full"], captures: [] },
+    ] },
   });
-  const [question, setQuestion] = useState({ ...evidence(${JSON.stringify(front)}, "front", "turn-first"), questionId: "visual-1", kind: "visual_checkpoint", status: "pending", question: "Inspect the preview", options: [
-    { id: "pass", label: "Pass" }, { id: "fail", label: "Fail" }, { id: "uncertain", label: "Uncertain" }, { id: "later", label: "Later" },
+  const [question, setQuestion] = useState({ ...evidence(${JSON.stringify(front)}, "front", "turn-first"), questionId: "visual-1", kind: "visual_checkpoint", status: "pending", question: "The lower body still needs a post-change photo.\\n\\nDoes the outfit look right?", userActionSummary: {
+    completedWork: "Completed", userAction: "Please operate this", afterUserAction: "Then the agent will continue",
+  }, options: [
+    { id: "approve-outfit", label: "Approve outfit", resolution: "pass" },
+    { id: "request-adjustment", label: "Request adjustment", value: "tool-listed-adjustment", resolution: "fail" },
+    { id: "uncertain-option", label: "Uncertain", resolution: "uncertain" }, { id: "later-option", label: "Later", resolution: "later" },
   ] });
   const [answer, setAnswer] = useState(null);
   const [replyQuestionId, setReplyQuestionId] = useState("");
@@ -61,7 +76,7 @@ await build({
   plugins: [{ name: "visual-checkpoint-mocks", setup(plugin) {
     plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: "translation", namespace: "checkpoint" }));
     plugin.onLoad({ filter: /.*/, namespace: "checkpoint" }, () => ({
-      contents: 'export const initReactI18next={type:"3rdParty",init(){}}; export const useTranslation=()=>({t:(key,fallback)=>({"chat.imageUnavailable":"Image unavailable","questionCard.visualCheckpoint.options.pass":"Pass","questionCard.visualCheckpoint.options.fail":"Fail","questionCard.visualCheckpoint.options.uncertain":"Uncertain","questionCard.visualCheckpoint.options.later":"Later","questionCard.visualCheckpoint.notePlaceholder":"Optional visual-checkpoint note...","questionCard.customPlaceholder":"Type another answer...","chat.send":"Send","questionCard.skip":"Skip","questionCard.skipAnswer":"Skipped","questionCard.replyInChat":"Reply in chat"}[key]||(typeof fallback==="string"?fallback:key))});',
+    contents: 'export const initReactI18next={type:"3rdParty",init(){}}; export const useTranslation=()=>({i18n:{language:"en-US",resolvedLanguage:"en-US"},t:(key,fallback)=>({"chat.imageUnavailable":"Image unavailable","questionCard.visualCheckpoint.options.pass":"Approve","questionCard.visualCheckpoint.options.fail":"Needs changes","questionCard.visualCheckpoint.notePlaceholder":"Optional note for this review...","questionCard.visualCheckpoint.coverage.gmVerified":"Mode switched and read back","questionCard.visualCheckpoint.coverage.gmMissing":"Mode not verified","questionCard.visualCheckpoint.coverage.meshChecked":"Clipping checked","questionCard.visualCheckpoint.coverage.meshMissing":"Clipping not checked","questionCard.visualCheckpoint.coverage.stale":"Changed since these checks","questionCard.visualCheckpoint.coverage.viewsLabel":"Photos: {{views}}","questionCard.visualCheckpoint.coverage.views.full":"full body","questionCard.visualCheckpoint.coverage.views.upper":"upper body","questionCard.visualCheckpoint.coverage.noModifiedCapture":"No post-change photo yet","questionCard.visualCheckpoint.coverage.additionalCaptures":"Other review photos","questionCard.visualCheckpoint.coverage.requestReview":"Yes","questionCard.visualCheckpoint.coverage.reviewRequested":"Sent","questionCard.customPlaceholder":"Type another answer...","chat.send":"Send","questionCard.skip":"Skip","questionCard.skipAnswer":"Skipped","questionCard.replyInChat":"Reply in chat"}[key]||(typeof fallback==="string"?fallback:key))});',
       loader: "js",
     }));
   } }],
@@ -86,9 +101,23 @@ try {
     } });
   });
   await page.goto(`http://127.0.0.1:${server.address().port}`);
-  await page.locator('[data-question-capture-previews] img').waitFor();
-  assert.equal(await page.locator("[data-question-capture-previews]").count(), 1, "question card exposes the related capture preview");
-  await page.locator("[data-question-capture-previews] button").click({ timeout: 2500 });
+  await page.locator('[data-question-capture-previews] img').first().waitFor();
+  assert.equal(await page.locator('[data-question-capture-previews] img').count(), 3,
+    "slot evidence includes its linked runtime image and the unmatched reviewed image");
+  assert.equal(await page.locator("[data-question-capture-previews]").count(), 2, "the card groups slot evidence and unmatched reviewed captures");
+  assert.equal(await page.locator("[data-wardrobe-coverage-slot]").count(), 2, "every parameter档位 gets a visible evidence slot");
+  assert.equal(await page.locator("[data-wardrobe-coverage-no-capture]").count(), 1, "a missing slot says that no post-change photo exists");
+  assert.equal(await page.locator("[data-wardrobe-coverage-extra] [data-question-capture-previews]").count(), 1,
+    "reviewed captures not already linked to a slot remain visible");
+  assert.equal(await page.locator("[data-wardrobe-coverage-final]").count(), 0);
+  assert.equal(await page.getByRole("button", { name: /Approve/ }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: /Needs changes/ }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Uncertain", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Later", exact: true }).count(), 0);
+  assert.equal(await page.getByText("Completed", { exact: true }).count(), 0, "visual review omits the internal handoff summary");
+  assert.equal(await page.getByText("Please operate this", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("Then the agent will continue", { exact: true }).count(), 0);
+  await page.locator("[data-question-capture-previews] button").first().click({ timeout: 2500 });
   const preview = page.getByRole("dialog");
   await preview.getByRole("img", { name: "front" }).waitFor();
   await page.clock.fastForward(31_000);
@@ -108,24 +137,27 @@ try {
   await page.getByRole("button", { name: "Reply in chat" }).click();
   assert.equal(await page.locator("[data-reply-question]").textContent(), "visual-1", "reply-in-chat keeps the question id");
   assert.equal(await page.getByText("Recommended", { exact: true }).count(), 0, "visual checkpoints do not recommend Pass");
-  const input = page.getByPlaceholder("Type another answer...");
-  assert.equal(await input.count(), 1, "visual checkpoints share the compact text reply row");
+  const input = page.getByPlaceholder("Optional note for this review...");
+  assert.equal(await input.count(), 1, "visual checkpoints allow an optional note beside the decision");
   assert.equal(await input.evaluate((element) => element.tagName), "INPUT");
   assert.equal(await input.getAttribute("type"), "text");
   assert.equal(await page.locator('input[type="file"]').count(), 0);
-  assert.equal(await page.getByRole("button", { name: "Send", exact: true }).isDisabled(), true);
-  await input.fill("Please inspect the shoe opening; I have not decided yet.");
-  await page.getByRole("button", { name: "Send", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "Send", exact: true }).count(), 0,
+    "free text is a note and cannot silently replace the pass/adjust decision");
+  await input.fill("The foot still needs a closer check.");
+  await page.getByRole("button", { name: /Needs changes/ }).click();
   assert.deepEqual(JSON.parse(await page.locator("[data-answer]").textContent()), {
-    questionId: "visual-1", optionId: "custom", value: "Please inspect the shoe opening; I have not decided yet.",
-  }, "free text must not fabricate a pass/fail decision");
+    questionId: "visual-1", optionId: "request-adjustment", value: "Needs changes\n\nThe foot still needs a closer check.",
+  }, "the visual answer keeps the original option ID and attached note");
   assert.equal(await page.getByRole("region", { name: "questionCard.label" }).count(), 0);
-  for (const [label, optionId] of [["Fail", "fail"], ["Uncertain", "uncertain"], ["Later", "later"], ["Skip", "skip"], ["Pass", "pass"]]) {
+  for (const [label, optionId] of [["Needs changes", "request-adjustment"], ["Approve", "approve-outfit"]]) {
     await page.reload();
-    if (optionId === "fail") await input.fill("Shoulder is clear; feet still need review.");
-    if (optionId === "later") await page.evaluate(() => { window.failNextAnswer = true; });
-    await page.getByRole("button", { name: label, exact: false }).filter({ hasText: label }).first().click();
-    if (optionId === "later") {
+    if (optionId === "request-adjustment") {
+      await page.getByPlaceholder("Optional note for this review...").fill("Shoulder is clear; feet still need review.");
+      await page.evaluate(() => { window.failNextAnswer = true; });
+    }
+    await page.getByRole("button", { name: new RegExp(label) }).click();
+    if (optionId === "request-adjustment") {
       await page.getByText("Network error", { exact: true }).waitFor();
       assert.equal(await page.locator("[data-answer]").textContent(), "");
       await page.getByRole("button", { name: "questionCard.retry" }).click();
@@ -133,20 +165,33 @@ try {
     const answer = JSON.parse(await page.locator("[data-answer]").textContent());
     assert.equal(answer.questionId, "visual-1");
     assert.equal(answer.optionId, optionId);
-    if (optionId === "fail") assert.match(answer.value, /^Fail\n\nShoulder is clear/);
+    if (optionId === "request-adjustment") assert.match(answer.value, /^Needs changes\n\nShoulder is clear/);
     assert.equal(await page.getByRole("region", { name: "questionCard.label" }).count(), 0, `${label} closes the original question`);
     assert.equal(await page.locator("[data-question-reopen='visual-1']").count(), 0);
   }
   await page.reload();
-  await page.locator("[data-question-capture-previews] img").waitFor();
-  assert.deepEqual(reads.at(-1), [front, "turn-first"]);
+  await page.getByRole("button", { name: /Needs changes/ }).click();
+  assert.deepEqual(JSON.parse(await page.locator("[data-answer]").textContent()), {
+    questionId: "visual-1", optionId: "request-adjustment", value: "tool-listed-adjustment",
+  }, "a bare visual rejection sends the option's original value, not the translated button label");
+  await page.reload();
+  await page.locator("[data-question-capture-previews] img").first().waitFor();
+  const captureDeadline = Date.now() + 4000;
+  while (Date.now() < captureDeadline && ![front, observation, side].every(uri => reads.some(([loaded]) => loaded === uri))) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.ok(reads.some(([uri, clientTurnId]) => uri === front && clientTurnId === "turn-first"));
+  assert.ok(reads.some(([uri, clientTurnId]) => uri === observation && clientTurnId === "turn-first"),
+    "runtime-observation frames use the authenticated image path");
+  assert.ok(reads.some(([uri, clientTurnId]) => uri === side && clientTurnId === "turn-extra"),
+    "the unarchived reviewed capture is retained once");
   const start = reads.length;
   await page.evaluate(() => window.showPair());
   await page.getByRole("button", { name: "questionCard.next" }).click();
   await page.getByRole("img", { name: "side" }).waitFor();
   await page.getByRole("button", { name: "questionCard.previous" }).click();
   await page.getByRole("img", { name: "front" }).waitFor();
-  await page.getByRole("button", { name: "Later" }).filter({ hasText: "Later" }).first().click();
+  await page.getByRole("button", { name: /Approve/ }).click();
   await page.locator("[data-question-capture-previews] button").click();
   await preview.getByRole("img", { name: "side" }).waitFor();
   assert.deepEqual(reads.slice(start), [[side, "turn-second"]],

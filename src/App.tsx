@@ -140,6 +140,7 @@ import { projectNavigation } from "./app/navigation/project-navigation";
 import { useDashboardProjectSelection } from "./app/navigation/use-dashboard-project-selection";
 import { useChatNavigation } from "./app/navigation/use-chat-navigation";
 import { submitComposerTurn } from "./features/chat/turns/submit-composer-turn";
+import { useWardrobeCoverageFollowup } from "./features/chat/turns/use-wardrobe-coverage-followup";
 import { useFollowupReceipts, useQueueResumption } from "./features/chat/turns/use-queue-resumption";
 import { bindChatQueue } from "./features/chat/turns/chat-queue";
 import { createInteractiveStop } from "./features/chat/turns/interactive-stop";
@@ -1356,6 +1357,20 @@ export default function App() {
     setPendingQuestionReply({ chatId: displayChat.id, questionId });
     setActiveView("chat");
   };
+  const hasPendingCoverageQuestion = Boolean(pendingReplyQuestionId || scopedAgentQuestions.some(question => question.status === "pending"));
+  const requestWardrobeCoverageReview = useWardrobeCoverageFollowup({
+    activeChatId: activeChatId || "",
+    chatAvailable,
+    hasPendingQuestion: hasPendingCoverageQuestion,
+    ...providerSnapshot,
+    thinkingLevel: apiConfig?.thinking_level || "",
+    loadChatOwner,
+    getChatById,
+    submitTurn,
+    activateWorkspace,
+    reportFailure: (cause, chatId) => setChatRunError(actionErrorMessage("appActionError.sendMessage", cause), chatId),
+    reportMissingOwner: () => setError(t("chat.sessionRestoreFailed")),
+  });
   const stopObservedRuntimeTurn = createObservedTurnStop({
     endpoint, chats, updateChat, patchRuntimeRun, refreshRuntimeRuns, loadSubAgents,
     reportFailure: (cause) => setError(actionErrorMessage("appActionError.stopWork", cause)),
@@ -2494,6 +2509,8 @@ export default function App() {
                       onCopyItem={copyConversationItem}
                       onOpenDoctor={openDoctor}
                       onSaveOperationAsSkill={(summary) => void openSkillsWithCapturedPath(summary)}
+                      onRequestWardrobeCoverageReview={!previewChat && !hasPendingCoverageQuestion
+                        ? requestWardrobeCoverageReview : undefined}
                       {...historyGoalRecaps(activeChatId, backgroundGoals)}
                       handoffBusyId={sessionHandoff.busyId}
                       onAcceptHandoff={sessionHandoff.accept}

@@ -124,6 +124,7 @@ export function ChatHistory({
   onModifyApproval,
   onOpenDoctor,
   onSaveOperationAsSkill,
+  onRequestWardrobeCoverageReview,
   onAcceptHandoff,
   onDismissHandoff,
   onPauseHandoff,
@@ -168,6 +169,7 @@ export function ChatHistory({
   onCopyItem: (item: ConversationItem) => Promise<boolean>;
   onOpenDoctor: () => void;
   onSaveOperationAsSkill: (summary: PathToSkillOperationSummary) => void;
+  onRequestWardrobeCoverageReview?: (message: string) => Promise<boolean>;
   onAcceptHandoff?: (handoffId: string) => void;
   onDismissHandoff?: (handoffId: string) => void;
   onPauseHandoff?: (handoffId: string) => void;
@@ -468,6 +470,8 @@ export function ChatHistory({
             saveOperationSummary={capturedOperation?.summary}
             saveOperationTool={capturedOperation?.tool}
             onSaveOperationAsSkill={onSaveOperationAsSkill}
+            onRequestWardrobeCoverageReview={item.type === "agent" && !item.forkInherited && (!round || round.last === item) && !readOnlyHistory
+              ? onRequestWardrobeCoverageReview : undefined}
           />
           {decision ? <div className="mt-3 truncate rounded-lg bg-muted/30 px-2 py-1 text-xs text-muted-foreground" data-chat-approval-decision={approvalId}>
             {t("approval.requestTitle")} · {t(decision)}

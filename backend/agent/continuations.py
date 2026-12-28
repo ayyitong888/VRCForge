@@ -156,14 +156,6 @@ class RuntimeContinuations:
                 raise AgentGatewayError("Question project does not match the authenticated MCP project.", status_code=409)
             values["sessionId"] = trusted_session
             values["projectRoot"] = trusted_project
-        values.setdefault("kind", "decision")
-        if values["kind"] == "visual_checkpoint" and not values.get("options") and not values.get("choices"):
-            values["options"] = [
-                {"id": "pass", "label": "Pass", "value": "pass"},
-                {"id": "fail", "label": "Fail", "value": "fail"},
-                {"id": "uncertain", "label": "Uncertain", "value": "uncertain"},
-                {"id": "later", "label": "Later", "value": "later"},
-            ]
         values["sourceTool"] = "call_user"
         return self.create_runtime_question(values)
 
