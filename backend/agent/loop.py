@@ -1,7 +1,7 @@
 """Drive model planning, tools and turn events."""
 from __future__ import annotations
 
-from backend.agent import child_results, completion_feedback, settlement, tool_actions, play_rounds, write_receipts
+from backend.agent import child_results, completion_feedback, settlement, tool_actions, play_rounds, visual_review, write_receipts
 from backend.agent.action_policy import (
     TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason, waiting_for_deferred_review,
 )
@@ -3085,6 +3085,9 @@ def run_turn_body(
         params=params, native_turn=native_turn, turn_id=turn_id, model_messages=model_messages,
         iterations=iterations, budget_pause=budget_pause, vision_payload=vision_payload,
         publish_model_messages=publish_model_messages,
+        wardrobe_review=lambda: visual_review.wardrobe_review(
+            steps, session_id, project_root, client_turn_id, chat_id, self._runtime_run_ledger, self.child_turn_sessions,
+        ) if project_context_active and project_root and not is_child else {},
     )
     memory_attribution = {"memoryUsage": memory_usage} if attributed_reply and top_plan["reply"].strip() == attributed_reply else {}
     result = settlement.SettledTurn(

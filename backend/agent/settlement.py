@@ -428,7 +428,7 @@ def apply_completion_gates(
 def settle_public_reply(
     top_plan, *, handoff_terminal, task_loop, assess_task_terminal, native_binding, last_plan,
     params, native_turn, turn_id, model_messages, iterations, budget_pause, vision_payload,
-    publish_model_messages,
+    publish_model_messages, wardrobe_review=None,
 ):
     if handoff_terminal is not None:
         top_plan = {**handoff_terminal, "task": task_loop.snapshot("await_user_instruction")}
@@ -483,7 +483,18 @@ def settle_public_reply(
         top_plan["reply"] = final_message["text"] if final_message else (
             next(reversed(model_messages.values()))["text"] if model_messages else ""
         )
+    top_plan.pop("wardrobeCoverage", None)
     if not delegated_wait and not user_action_wait and top_plan.get("nextStep") == "done":
+        if wardrobe_review and (coverage := wardrobe_review()):
+            top_plan["wardrobeCoverage"] = coverage
+            if notice := coverage["notice"]:
+                top_plan["reply"] = top_plan["summary"] = (notice + "\n\n" + top_plan["reply"]).strip()
+                first = next((m for m in model_messages.values() if m.get("phase") != "commentary"), None)
+                if first:
+                    first["text"] = notice + "\n\n" + first["text"]
+                else:
+                    mid = f"{turn_id}:wardrobe"
+                    model_messages[mid] = {"id": mid, "phase": "final_answer", "text": notice}
         notices = {"unverified-menus": menu_receipts.unverified_notice(task_loop.snapshot()["actions"])}
         notices["parameter-budget"] = parameter_receipts.over_budget_notice(top_plan.get("steps"))
         if reported := ensure_dict(top_plan.get("task")).get("unconfirmedActions"):

@@ -61,13 +61,12 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
             camera = _fields(capture.get("cameraEvidence"))
             path = camera.get("targetPath") or _fields(capture.get("capture")).get("resolvedAvatarPath")
             previews = public_capture_previews(capture)
-            if previews or (verified and capture.get("imageUrl")):
-                row = {**base, "targetPath": path, "previewAvailable": True}
-                if previews:
-                    row.update(captureId=previews[0]["preview"]["captureId"],
-                               resourceUri=previews[0]["preview"]["resourceUri"], angle=previews[0]["angle"],
-                               clientTurnId=step.get("clientTurnId"))
-                observations.append(row)
+            if not previews and verified and capture.get("imageUrl"):
+                observations.append({**base, "targetPath": path, "previewAvailable": True})
+            for item in previews:
+                observations.append({**base, "targetPath": path or capture.get("avatarPath"), "previewAvailable": True,
+                                     "captureId": item["preview"]["captureId"], "angle": item["angle"],
+                                     "resourceUri": item["preview"]["resourceUri"], "clientTurnId": step.get("clientTurnId")})
     return observations
 
 

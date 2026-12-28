@@ -289,7 +289,7 @@ def attach_pointer_warning(step_payload, loop_step, warning):
 def retain_evidence_step(step, arguments, observed_at):
     """Retain selectors excluded from the public step, without copying arguments wholesale."""
     if (step["kind"] != "write" and not is_evidence_observation(step["tool"])
-            and step["tool"] not in ("vrcforge_scan_wardrobe", asset_trials.MATERIAL_READ)):
+            and step["tool"] not in ("vrcforge_scan_wardrobe", "vrcforge_capture_views", asset_trials.MATERIAL_READ)):
         return
     step["harnessObservedAt"] = datetime.fromisoformat(observed_at).astimezone(timezone.utc).isoformat()
     selectors = {key: arguments[key] for key in _RECEIPT_ARGUMENTS if isinstance(arguments.get(key), str)}
