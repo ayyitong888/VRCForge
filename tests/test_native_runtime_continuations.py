@@ -545,6 +545,90 @@ def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisit
                and "fixture-body" in message["content"] for message in request["messages"])
 
 
+def _resume_checklist(tmp_path, replies, *, before_answer=None):
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    gateway, model, reads = setup_gateway(tmp_path, [
+        call("plan", "vrcforge_progress_replace", {"items": [
+            {"id": "first", "title": "Inspect the selected file", "status": "in_progress"},
+            {"id": "second", "title": "Compare the other file", "status": "pending"},
+        ]}),
+        call("choice", "vrcforge_ask_user", {"question": "Which file first?"}),
+        *replies,
+    ])
+    for name, handler in (("vrcforge_ask_user", gateway.continuations.create_runtime_question),
+                          ("vrcforge_progress_replace", gateway.progress_writes.replace)):
+        gateway.register_tool(name, "When to use: coordinate. When NOT to use: read a file.",
+                              "plan/preview", handler, effect="session")
+    results = []
+    completed = threading.Event()
+    gateway.turns._runtime_turn_completed = lambda payload: (results.append(payload), completed.set())
+    first = gateway.turns.run_turn({**scope, "message": "Inspect and compare both files",
+                                    "clientTurnId": "origin", "maxAgenticTurns": 12})
+    assert first["plan"]["nextStep"] == "needs_user_action"
+    if before_answer:
+        before_answer(gateway, scope)
+    question, = gateway.questions.list(session_id=scope["sessionId"])["questions"]
+    gateway.questions.answer(question["questionId"], {**scope, "answer": "Start with a.txt"})
+    assert completed.wait(5)
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
+    return results[-1], model.requests, [args["path"] for args in reads]
+
+
+def test_question_answer_keeps_the_original_checklist_through_both_final_formats(tmp_path):
+    result, requests, reads = _resume_checklist(tmp_path, [
+        call("read-a", "vrcforge_read_text_file", {"path": "a.txt"}),
+        call("early", "vrcforge_runtime_action", {"action": "reply", "reply": "Only A.",
+                                                 "completion_claim": {"satisfied": True}}),
+        {"role": "assistant", "content": "Only A again."},
+        call("read-b", "vrcforge_read_text_file", {"path": "b.txt"}),
+        call("done", "vrcforge_progress_replace", {"items": [
+            {"id": "first", "title": "Inspect the selected file", "status": "completed"},
+            {"id": "second", "title": "Compare the other file", "status": "completed"},
+        ]}),
+        {"role": "assistant", "content": "Compared both files."},
+    ])
+    assert reads == ["a.txt", "b.txt"]
+    assert result["plan"]["nextStep"] == "done" and result["plan"]["reply"] == "Compared both files."
+    assert "Only A" not in str(result["plan"].get("publicMessages"))
+    correction, = [m for m in requests[4]["messages"] if m.get("tool_call_id") == "early"]
+    assert "Compare the other file" in correction["content"]
+    assert any(m["role"] == "system" and "unfinished_task_todos" in str(m["content"])
+               for m in requests[5]["messages"])
+
+
+def test_repeated_question_finals_pause_instead_of_marking_the_task_done(tmp_path):
+    result, requests, reads = _resume_checklist(tmp_path, [
+        {"role": "assistant", "content": "Early."} for _ in range(3)
+    ])
+    assert len(requests) == 5 and not reads
+    assert result["plan"]["nextStep"] == "paused"
+    notice = result["plan"]["businessStatus"]
+    assert notice["blockerReason"] == "unfinished_task_todos"
+    assert [i["status"] for i in notice["issues"]] == ["in_progress", "pending"]
+
+
+def test_question_checklist_allows_an_explicit_blocker_report(tmp_path):
+    result, requests, reads = _resume_checklist(tmp_path, [
+        call("blocked", "vrcforge_runtime_action", {"action": "reply", "reply": "The source is unavailable.",
+                                                  "completion_claim": {"satisfied": False}}),
+    ])
+    assert len(requests) == 3 and not reads
+    assert result["plan"]["reply"] == "The source is unavailable."
+    assert result["plan"]["task"]["status"] != "completed"
+
+
+def test_question_answer_does_not_resume_replaced_checklist_instances(tmp_path):
+    def replace(gateway, scope):
+        gateway.progress_writes.replace({**scope, "items": []})
+        gateway.progress_writes.replace({**scope, "items": [
+            {"id": "first", "title": "A different task", "status": "in_progress"}]})
+
+    result, requests, _ = _resume_checklist(tmp_path, [
+        {"role": "assistant", "content": "Choice recorded."},
+    ], before_answer=replace)
+    assert len(requests) == 3 and result["plan"]["nextStep"] == "done"
+
+
 def test_native_stop_cancels_only_matching_question_and_allows_same_session_new_turn(tmp_path):
     invoked = []
     gateway, model = _write_gateway(

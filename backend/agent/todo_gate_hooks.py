@@ -24,6 +24,7 @@ from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, receipt_ava
 from backend.tools.avatar_arguments import AVATAR_PATH, avatar_path_argument
 from backend.tools.contracts import resolve_catalog_tool
 from credential_redaction import redact_credential_text
+from unity_read_input_schemas import PROGRESS_MUTATION_SCHEMAS
 
 
 _RECEIPT_ARGUMENTS = (
@@ -89,6 +90,21 @@ def todo_gate_observe(observe, native_turn):
            for item in (observe.get("activeTodo") or ())):
         return {**observe, "compactionEpoch": native_turn.compaction_epoch()}
     return observe
+
+
+def unfinished_task_todos(assessment, active_todo):
+    """Match live items to this task's own progress receipts, including before a suspension."""
+    owned = set()
+    for action in ensure_dict(assessment.get("task")).get("actions", ()):
+        if action.get("status") != "completed" or action.get("tool") not in PROGRESS_MUTATION_SCHEMAS:
+            continue
+        refs = ensure_dict(action["outcome"].get("references"))
+        for ref in [*ensure_list(refs.get("items")), refs.get("progress")]:
+            if isinstance(ref, dict) and ref.get("instanceId"):
+                owned.add((ref.get("progressId"), ref["instanceId"]))
+    return [{"progressId": item["progressId"], "title": item["title"], "status": item["status"]}
+            for item in active_todo or () if item.get("status") in {"pending", *ACTIVE_STATUSES}
+            and (item.get("progressId"), item.get("instanceId")) in owned]
 
 
 def _completion_advisory(plan, assessment, active_todo, *, substantive_progress: bool):

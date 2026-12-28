@@ -1706,6 +1706,10 @@ def run_turn_body(
             terminal_assessment = assess_task_terminal(plan) if final_candidate else {}
             conflicting_writes = conflicting_write_receipts(plan, terminal_assessment)
             delegated_wait = is_sub_agent_wait(terminal_assessment)
+            unfinished_todos = todo_gate_hooks.unfinished_task_todos(
+                terminal_assessment, planner_observe.get("activeTodo"),
+            ) if (final_candidate and native_binding and not is_child and not plan_mode
+                  and (resuming_task or latest_feedback.get("questionId"))) else ()
             incomplete_reply_reason = native_incomplete_reply_reason(
                 plan, terminal_assessment,
                 native_binding=native_binding, child_read_only=child_read_only, task_loop=task_loop,
@@ -1713,7 +1717,7 @@ def run_turn_body(
                 standalone_answer=standalone_answer(), has_steps=bool(steps),
                 missing_goal_receipt=any(check["goalId"] == acceptance_goal_id for check in
                                          planner_observe.get("outstandingGoalChecks", {}).get("items", ())),
-                visual_feedback=visual_feedback, conflicting_writes=conflicting_writes,
+                visual_feedback=visual_feedback, conflicting_writes=conflicting_writes, unfinished_todos=unfinished_todos,
             )
             incomplete_reply_reason = todo_gate_hooks.final_reply_advice(
                 incomplete_reply_reason, conflicting_writes, plan, terminal_assessment, planner_observe.get("activeTodo"),
@@ -1939,7 +1943,7 @@ def run_turn_body(
                 action_kind = "write"
             elif plan.get("skillNeeded") and plan.get("skillTool"):
                 action_kind = "skill"
-            elif needs_pagination_reminder and pagination_info is not None:
+            elif needs_pagination_reminder and pagination_info is not None and incomplete_reply_reason != "unfinished_task_todos":
                 page_state = {"hasMore": True, **{key: pagination_info[key]
                               for key in ("cursor", "remainingPages", "nextRequest")
                               if pagination_info.get(key) is not None}}
@@ -1970,8 +1974,11 @@ def run_turn_body(
                 guidance = completion_feedback.correction(
                     incomplete_reply_reason, assessment=terminal_assessment, observe=planner_observe,
                     goal_id=acceptance_goal_id, task_loop=task_loop, conflicting_writes=conflicting_writes,
-                    visual_feedback=visual_feedback,
+                    visual_feedback=visual_feedback, unfinished_todos=unfinished_todos,
                 )
+                if needs_pagination_reminder and pagination_info:
+                    guidance["pagination"] = pagination_info
+                    reminded_pagination_ids.add(pagination_key)
                 if ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")).get("satisfied") is not False:
                     # A budget boundary can settle this plan before another sample.
                     # Keep the rejected tool call paired in native history only.

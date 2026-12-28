@@ -132,7 +132,8 @@ def unresolved_observation(action, requirements, matched):
     return False
 
 
-def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_writes, visual_feedback):
+def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_writes, visual_feedback,
+               unfinished_todos=()):
     """Send missing selectors back as data. They confer no permission to execute."""
     notice = ensure_dict(assessment.get("businessStatus"))
     issues = list(notice.get("issues") or ())
@@ -146,6 +147,14 @@ def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_w
     if conflicting_writes:
         guidance["outstandingWrites"] = conflicting_writes
         issues = conflicting_writes
+    elif reason == "unfinished_task_todos":
+        guidance["instruction"] += (
+            " Resume the original objective with the user's decisions. Continue the remaining authorized work. "
+            "Reconcile the listed TODOs with receipts and any change of scope before finishing. "
+            "If blocked, report the obstacle with completion_claim.satisfied=false."
+        )
+        guidance["progressIds"] = [item["progressId"] for item in unfinished_todos]
+        issues = unfinished_todos
     elif reason == "visual_review_pending":
         pending = observe.get("questionTask", {}).get("openVisualFeedback") or visual_feedback
         guidance["pendingReviews"] = pending

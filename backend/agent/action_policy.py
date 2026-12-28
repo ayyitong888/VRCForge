@@ -264,7 +264,7 @@ def native_incomplete_reply_reason(
     plan: Mapping[str, Any], assessment: Mapping[str, Any],
     *, active_todo, native_binding, child_read_only, task_loop,
     conflicting_writes=(),
-    missing_goal_receipt=False, visual_feedback=(), standalone_answer=False, has_steps=False,
+    missing_goal_receipt=False, visual_feedback=(), standalone_answer=False, has_steps=False, unfinished_todos=(),
 ) -> str:
     """Return the outstanding requirement for a premature native final."""
     if not native_binding or plan.get("outputTruncation"):
@@ -321,6 +321,8 @@ def native_incomplete_reply_reason(
     if not missing_check and not (explicit_incomplete and visual_feedback):
         # A blocker report is not a success claim. A claimed result must
         # still cover explicitly required actions, even after unrelated work.
+        if unfinished_todos and not explicit_incomplete and task_status == "completed" and not gate:
+            return "unfinished_task_todos"
         if explicit_incomplete or not task_loop.has_unmet_requirements(include_inherited=not standalone_answer):
             return ""
     return "visual_review_pending" if explicit_incomplete and not missing_check else "missing_acceptance_receipt"
