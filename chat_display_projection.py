@@ -7,7 +7,7 @@ from agent_runtime_event_projection import project_provider_failure
 from backend.approval.review import manual_import_card
 from chat_resource_image import public_capture_previews
 from backend.sessions.display_projection import (
-    timeline_fields, apply_timeline_span_metadata, history_business_status, paired_tool_calls, pick, project_tool_summary, timeline_preview_indices,
+    display_plan, timeline_fields, apply_timeline_span_metadata, history_business_status, paired_tool_calls, pick, project_tool_summary, timeline_preview_indices,
 )
 from chat_transcript_archive import MODEL_CONTEXT_FIELDS
 
@@ -262,7 +262,7 @@ def shell_summary(result):
 
 def project_response(response, *, source=None, events=None, context=False):
     owner = source or run_owner(response)
-    plan = response.get("plan") or {}
+    plan = display_plan(response.get("plan") or {})
     if events is None:
         events = response_events(response)
     steps = stored_steps(response)

@@ -9,7 +9,9 @@ from typing import Any
 
 from agent_question_service import project_user_action_summary
 from backend.providers.errors import upstream_detail
-from backend.sessions.display_projection import activity_fields, project_business_failure, project_tool_summary, timeline_preview_indices
+from backend.sessions.display_projection import (
+    activity_fields, assistant_summary, display_plan, project_business_failure, project_tool_summary, timeline_preview_indices,
+)
 from chat_resource_image import public_capture_previews
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES
 
@@ -287,7 +289,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
     if not session_id or not turn_id:
         return None
     plan = payload.get("plan")
-    plan = plan if isinstance(plan, Mapping) else {}
+    plan = display_plan(plan) if isinstance(plan, Mapping) else {}
     delegated_wait = is_sub_agent_wait(plan)
     user_action_summary = runtime_user_action_summary(plan)
     waiting = bool(delegated_wait or user_action_summary)
@@ -461,7 +463,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None, *, bound_timel
                     continue
                 item["payload"].update(extra)
                 if item["kind"] == "assistant" and isinstance(raw_payload.get("summary"), str):
-                    item["payload"]["summary"] = raw_payload["summary"]
+                    item["payload"]["summary"] = assistant_summary(raw_payload.get("messageId"), raw_payload["summary"])
                 elif item["kind"] == "tool_result":
                     project_tool_summary(raw_payload, item["payload"])
             if item["kind"] == "tool_result":

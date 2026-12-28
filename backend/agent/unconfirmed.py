@@ -54,12 +54,14 @@ def attach_report(plan, reported):
 
 
 def notice(reported, actions):
-    lines = ["以下操作未确认，不计入已验证结果。重试前请先核对实际状态。"]
+    """Keep the warning compact. Individual diagnostics belong to the tool timeline."""
+    facts = [f"有 {len(reported)} 项操作未确认，未计入已验证结果。重试前请先核对实际状态。"]
     for action in actions:
         if action["actionId"] not in reported:
             continue
         outcome = action["outcome"]
-        issue = {"tool": action["tool"], "status": action["status"], "exitCode": outcome.get("exitCode"),
-                 "summary": outcome.get("why") or outcome.get("summary"), "code": outcome.get("errorCode")}
-        lines.append("- " + completion_feedback.issue_description({"issues": [issue]}))
-    return "\n".join(lines)
+        if type(outcome.get("exitCode")) is int:
+            issue = {"tool": action["tool"], "exitCode": outcome["exitCode"],
+                     "summary": outcome.get("why") or outcome.get("summary")}
+            facts.append(completion_feedback.issue_description({"issues": [issue]}))
+    return " ".join(facts)

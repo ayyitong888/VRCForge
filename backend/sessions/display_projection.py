@@ -16,10 +16,43 @@ def pick(value, keys):
     return {key: value[key] for key in keys.split() if isinstance(value, dict) and key in value}
 
 
+def assistant_summary(message_id, text):
+    """Only the host's receipt notice is diagnostic prose. Preserve authored answers verbatim."""
+    if isinstance(message_id, str) and message_id.endswith(":unconfirmed-actions"):
+        return public_summary(text)
+    return text
+
+
+def display_plan(plan):
+    """Project the same host notice in message, copy text and bounded history summary."""
+    messages = plan.get("publicMessages")
+    if not isinstance(messages, list):
+        return plan
+    for index, message in enumerate(messages):
+        if not isinstance(message, Mapping) or not isinstance(text := message.get("text"), str):
+            continue
+        visible = assistant_summary(message.get("id"), text)
+        if visible == text:
+            continue
+        messages = list(messages)
+        messages[index] = {**message, "text": visible}
+        plan = {**plan, "publicMessages": messages}
+        reply, summary = plan.get("reply"), plan.get("summary")
+        for field in ("reply", "summary"):
+            value = plan.get(field)
+            if isinstance(value, str) and value.endswith(text):
+                plan[field] = value.removesuffix(text) + visible
+        if isinstance(reply, str) and isinstance(summary, str) and reply.startswith(summary):
+            plan["summary"] = plan["reply"][:len(summary)]
+    return plan
+
+
 def timeline_fields(kind, original):
     extra = activity_fields(kind, original)
     if kind == "reasoning":
         return extra
+    if kind == "assistant" and "summary" in original:
+        extra["summary"] = assistant_summary(original.get("messageId"), original["summary"])
     return {**pick(original, "label summary status tool phase messageId authorRole actionId callEventId correctionForActionId targetLabel projectLabel subagentStatus dispatchBatchId subagentRole subagentProvider subagentModel subagentThinkingLevel subagentReportedModel pagination"), **extra}
 
 
@@ -37,10 +70,10 @@ def activity_fields(kind, payload):
 
 def project_tool_summary(source: Mapping[str, Any], displayed: dict[str, Any]) -> None:
     """Use original receipt facts before dropping raw fields from the displayed copy."""
-    if "summary" not in displayed:
-        return
     if is_mcp_error_status(source.get("status")) or classify_runtime_step_failure(source) not in ("", "needs_user_action"):
-        displayed["summary"] = public_summary(source.get("summary"))
+        for field in ("summary", "error"):
+            if isinstance(displayed.get(field), str):
+                displayed[field] = public_summary(source.get(field, displayed[field]))
 
 
 def project_business_failure(source: Mapping[str, Any], displayed: dict[str, Any]) -> None:

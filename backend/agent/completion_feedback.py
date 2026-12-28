@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 
 from backend.common.values import ensure_dict
 from backend.providers.errors import upstream_detail
 from backend.tasks.todo_gates import open_completion_checks
 from credential_redaction import redact_credential_text
+from diagnostic_privacy import redact_public_evidence
 from planner_structured_tool_evidence import project_structured_tool_evidence
+
+
+_STACK_FRAME = re.compile(r"\s+at\s+[\w.+<>]+\.[\w<>]+\s*\(")
 
 
 def _text(value, limit=400):
@@ -37,7 +42,9 @@ def public_summary(value):
         except (ValueError, RecursionError):
             details = {}
         text = " ".join(filter(None, (prefix.strip(), details.get("providerCode"), details.get("providerMessage"))))
-    return _text(text.partition("\n")[0])
+    # Timeline summaries can already have had all their newlines folded into spaces.
+    line = _STACK_FRAME.split(text.splitlines()[0], maxsplit=1)[0] if text else ""
+    return redact_public_evidence(_text(line))
 
 
 def public_issues(rows):
@@ -46,8 +53,11 @@ def public_issues(rows):
     for row in rows if isinstance(rows, list) else ():
         if not isinstance(row, Mapping):
             continue
-        item = {key: text for key in ("tool", "title", "code", "status")
+        item = {key: redact_public_evidence(text) for key in ("tool", "title", "status")
                 if (text := _text(row.get(key)))}
+        code = _text(row.get("code"))
+        if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", code):
+            item["code"] = code
         if summary := public_summary(row.get("summary")):
             item["summary"] = summary
         if type(row.get("exitCode")) is int:

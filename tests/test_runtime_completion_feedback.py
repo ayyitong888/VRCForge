@@ -6,7 +6,7 @@ import pytest
 from agent_runtime_event_projection import project_runtime_turn_event
 from agent_task_loop import AgentTaskLoop
 from backend.agent import unconfirmed
-from backend.agent.completion_feedback import public_summary
+from backend.agent.completion_feedback import public_issues, public_summary
 from backend.agent.settlement import apply_completion_gates
 from backend.tasks.subagents import child_terminal_result
 from chat_display_projection import project_response
@@ -219,3 +219,52 @@ def test_unconfirmed_result_names_its_source_without_leaking_the_command():
     ])
     assert "unity_shell" in note and "editor stopped responding" in note and "exitCode=1" in note
     assert "private" not in note and "unrelated" not in note
+
+
+def test_unconfirmed_exception_stays_in_the_receipt_not_the_final_answer():
+    diagnostic = "Object not unique: marker\n  at Example.Lookup.Resolve (string name) in R:\\private work\\source.cs:42"
+    outcome = {"why": diagnostic, "summary": diagnostic, "errorCode": diagnostic}
+    action = {"actionId": "a", "tool": "capture_probe", "status": "unknown", "outcome": outcome}
+    note = unconfirmed.notice({"a": "write"}, [action])
+    assert "未确认" in note and "重试前" in note and "1" in note
+    assert "capture_probe" not in note and "unknown" not in note and "private" not in note
+    assert "Example.Lookup" not in note and len(note.splitlines()) == 1
+    assert outcome["errorCode"] == diagnostic
+    assert public_issues([{"code": diagnostic, "summary": diagnostic}, {"code": "target_missing"}]) == [
+        {"summary": "Object not unique: marker"}, {"code": "target_missing"},
+    ]
+
+
+@pytest.mark.parametrize("path", [r"R:\private work\source.cs", r"\\server\private work\file", "/home/private/source"])
+def test_failure_summary_keeps_the_reason_without_machine_paths(path):
+    summary = public_summary(f"Cannot open '{path}'")
+    assert "Cannot open" in summary and "private" not in summary and "source" not in summary
+
+
+def test_stored_host_diagnostics_are_private_in_live_and_history_projections():
+    reason = "Object not unique: marker"
+    diagnostic = reason + r" at Example.Lookup.Resolve (string name) in R:\private work\source.cs:42"
+    note = "有操作未确认。\n- capture_probe · unknown · " + diagnostic
+    text = "User-requested result in Assets/My Scene."
+    reply = text + "\n\n" + note
+    mid = "turn:unconfirmed-actions"
+    raw = {
+        "sessionId": "session", "turnId": "turn", "continuationSource": "foreground_completed",
+        "plan": {"reply": reply, "summary": reply[:-4], "publicMessages": [
+            {"id": "turn:model:1", "phase": "final_answer", "text": text},
+            {"id": mid, "phase": "final_answer", "text": note},
+        ]},
+        "timeline": [
+            {"id": "result", "kind": "tool_result", "sequence": 1,
+             "payload": {"status": "unknown", "tool": "capture_probe", "summary": diagnostic}},
+            {"id": "final", "kind": "assistant", "sequence": 2, "payload": {"messageId": mid, "summary": note}},
+        ],
+    }
+    for view in (project_response(raw), project_runtime_turn_event(raw)):
+        assert "private" not in json.dumps(view) and "Example.Lookup" not in json.dumps(view)
+        plan = view["plan"]
+        assert plan["reply"] == plan["summary"] == text + "\n\n有操作未确认。"
+        assert plan["publicMessages"][0]["text"] == text
+        assert plan["publicMessages"][1]["text"] == view["timeline"][1]["payload"]["summary"] == "有操作未确认。"
+        assert view["timeline"][0]["payload"]["summary"] == reason
+    assert raw["plan"]["reply"] == reply and raw["timeline"][1]["payload"]["summary"] == note
