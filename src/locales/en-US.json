@@ -223,6 +223,7 @@
     "notificationBlockedBody": "Your input is needed. Open the conversation to continue.",
     "notificationCompletedTitle": "Turn completed",
     "notificationCompletedBody": "This turn has finished. Open the conversation for the result.",
+    "notificationCompletedSaveWarningBody": "This turn is complete, but some asset saves remain unverified.",
     "notificationFailedTitle": "Turn failed",
     "notificationFailedBody": "This turn could not finish. Open the conversation for details.",
     "notificationStoppedTitle": "Task stopped",

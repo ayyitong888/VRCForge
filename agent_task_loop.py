@@ -1914,10 +1914,10 @@ class AgentTaskLoop:
             views = _mapping_views(execution)
             if current["tool"] in {import_receipts.IMPORT, import_receipts.REFRESH}:
                 import_receipts.observe_import(self._actions.values(), current, views)
-            if current["tool"] == scene_save_receipts.TOOL:
-                corrected = scene_save_receipts.observe(self._actions.values(), current, views)
-                self._supersede(corrected, current["actionId"])
             args = context.get("requestedArguments") or {}
+            if current["tool"] == scene_save_receipts.TOOL:
+                corrected = scene_save_receipts.observe(self._actions.values(), current, views, args)
+                self._supersede(corrected, current["actionId"])
             self._supersede(observe_write(self._actions.values(), current, args, views, canonical_action_id), current["actionId"])
             self._actions[current["actionId"]] = current
             self._bind_opened_core_process(current)
@@ -2355,7 +2355,7 @@ class AgentTaskLoop:
         views = _mapping_views(raw_result)
         corrected_ids = []
         if tool == scene_save_receipts.TOOL and kind == "write":
-            corrected_ids = scene_save_receipts.observe(self._actions.values(), record, views)
+            corrected_ids = scene_save_receipts.observe(self._actions.values(), record, views, arguments)
         elif kind == "shell" and correction_id and lifecycle == "completed" and effective.get("exitCode") == 0:
             prior = self._actions.get(correction_id)
             if (prior and prior["kind"] == kind and prior["tool"] == tool and prior["status"] == "failed"

@@ -67,7 +67,7 @@ from agent_runtime_input import (
 from agent_runtime_turn_identity import continuation_identity, dispatch_turn_id
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_progress_evidence import accepted_receipt, visual_receipt_id
-from backend.agent import todo_gate_hooks
+from backend.agent import scene_save_receipts, todo_gate_hooks
 from backend.sessions.queue import cross_session_wake_chain
 from agent_runtime_event_projection import is_sub_agent_wait
 from agent_runtime_skill_executor import checkpoint_restore_absence_paths
@@ -642,7 +642,16 @@ def run_turn_body(
 
     def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
         task_loop.reconcile_shell_approvals(self.approval_transactions.shell_completion_outcomes)
-        return task_loop.gate_terminal(plan, standalone_answer=standalone_answer())
+        assessment = task_loop.gate_terminal(plan, standalone_answer=standalone_answer())
+        if (plan.get("nextStep") == "done" and assessment.get("nextStep") == "paused"
+                and latest_feedback.get("questionId") and not is_child
+                and not goal_delivery_id and not visual_feedback and not task_loop.has_unmet_requirements()
+                and not planner_observe.get("outstandingGoalChecks", {}).get("items")):
+            return scene_save_receipts.settle_review(
+                assessment, question_id=latest_feedback["questionId"], active_todo=planner_observe.get("activeTodo", ()),
+                steps=steps,
+            )
+        return assessment
 
     native_incomplete_reply_continuations = 0
     native_incomplete_reply_limit = 2
@@ -947,6 +956,7 @@ def run_turn_body(
         ensure_dict(continuation.get("authenticatedQuestionAnswer")).get("answer") or ""
     )
     latest_feedback = {}
+    planner_observe = {}
     user_inputs: list[tuple[str, str]] = []
     knowledge_focus = None
     knowledge_step_count = 0

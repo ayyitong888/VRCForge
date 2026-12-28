@@ -167,6 +167,15 @@ try {
   assert.deepEqual(await detailed.evaluate(()=>window.calls.filter(c=>c.command==='show_background_goal_notification').map(c=>c.args.request).sort((a,b)=>a.title.localeCompare(b.title))),
     [{title:'工程依赖检查',body:'VRCFury 已安装。 已读取版本。',silent:true},{title:'检查包配置',body:'workspace.notificationFailedTitle · 无法读取包清单。',silent:true}]);
   await detailed.close();
+  const saveWarning=await open({sessionId:identity.sessionId,chats:{session:{id:'owner-chat',title:'资产交付'}},
+    snapshot:{runs:{runs:[{...identity,status:'completed',completionReason:'accepted_with_save_warning',
+      notificationPreview:'长预览内容'.repeat(120)}]}}});
+  await saveWarning.waitForFunction(()=>window.calls.some(c=>c.command==='show_background_goal_notification'));
+  const saveWarningRequest=await saveWarning.evaluate(()=>window.calls.find(c=>c.command==='show_background_goal_notification').args.request);
+  assert.equal(saveWarningRequest.title,'资产交付','the completed run keeps its conversation title');
+  assert.equal(saveWarningRequest.body,'workspace.notificationCompletedSaveWarningBody',
+    'the save warning stays visible even when a title and long preview are available');
+  await saveWarning.close();
   const manual = process.env.VRCFORGE_MANUAL_STOP_REPLAY
     ? JSON.parse(await readFile(process.env.VRCFORGE_MANUAL_STOP_REPLAY,'utf8'))
     : {...identity,status:'cancelled',cancellationReason:'user_stop'};

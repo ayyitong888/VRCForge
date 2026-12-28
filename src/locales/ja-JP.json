@@ -222,6 +222,7 @@
     "notificationBlockedBody": "対応が必要です。会話を開いて確認してください。",
     "notificationCompletedTitle": "このターンが完了しました",
     "notificationCompletedBody": "会話を開いて結果を確認してください。",
+    "notificationCompletedSaveWarningBody": "このターンは完了しましたが、一部のアセット保存は未確認です。",
     "notificationFailedTitle": "このターンが失敗しました",
     "notificationFailedBody": "会話を開いて原因を確認してください。",
     "notificationStoppedTitle": "タスクを停止しました",

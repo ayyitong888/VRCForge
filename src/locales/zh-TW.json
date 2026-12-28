@@ -222,6 +222,7 @@
     "notificationBlockedBody": "工作需要你的處理，請開啟對話查看。",
     "notificationCompletedTitle": "本輪已完成",
     "notificationCompletedBody": "本輪工作已結束，請開啟對話查看結果。",
+    "notificationCompletedSaveWarningBody": "本輪已完成，但有資產儲存尚未核實。",
     "notificationFailedTitle": "本輪失敗",
     "notificationFailedBody": "本輪未能完成，請開啟對話查看原因。",
     "notificationStoppedTitle": "工作已停止",

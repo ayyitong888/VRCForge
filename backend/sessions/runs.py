@@ -1316,7 +1316,7 @@ class AgentRuntimeRunLedger:
         plan = _ensure_dict(receipt.get("plan"))
         details = {}
         gate = _ensure_dict(plan.get("completionGate"))
-        if run.get("status") == "blocked" and isinstance(gate.get("reason"), str):
+        if (run.get("status") == "blocked" or gate.get("status") == "reported") and isinstance(gate.get("reason"), str):
             details["completionReason"] = gate["reason"]
         if run.get("status") == "blocked" and gate.get("reason") == "question_pending":
             question_notifications = {}

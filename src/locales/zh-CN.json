@@ -222,6 +222,7 @@
     "notificationBlockedBody": "任务需要你的处理，请打开对话查看。",
     "notificationCompletedTitle": "本轮已完成",
     "notificationCompletedBody": "本轮任务已结束，请打开对话查看结果。",
+    "notificationCompletedSaveWarningBody": "本轮已完成，但有资产保存尚未核实。",
     "notificationFailedTitle": "本轮失败",
     "notificationFailedBody": "本轮未能完成，请打开对话查看原因。",
     "notificationStoppedTitle": "任务已停止",
