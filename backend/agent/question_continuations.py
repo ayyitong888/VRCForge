@@ -120,7 +120,16 @@ def build_question_continuation_dispatch(
             parked_plan = ensure_dict(parked.get("plan"))
             if parked_plan.get("nextStep") == "waiting_for_tool" and parked_plan.get("reason") == "sub_agent_pending":
                 continuation["roundParent"] = {"turnId": origin_turn, "clientTurnId": origin_client}
-        if seed.get("_questionBlocking") and seed.get("_questionResolution") == "later":
+        if seed.get("_visualClarification"):
+            prompt = "哪一套、哪个部位需要调整？请说说哪里不对，也可以发一张标注图。"
+            continuation["terminalPlan"] = {
+                "planner": "runtime", "nextStep": "needs_user_action", "continueLoop": False,
+                "reply": prompt, "summary": prompt,
+                "publicMessages": [{"id": f"{question_id}:clarify", "phase": "final_answer", "text": prompt}],
+                "completionGate": {"status": "needs_user_action", "reason": "visual_feedback_required",
+                                   "questionId": question_id},
+            }
+        elif seed.get("_questionBlocking") and seed.get("_questionResolution") == "later":
             continuation["terminalPlan"] = deferred_review_plan(question_id)
     return {
         "params": params,

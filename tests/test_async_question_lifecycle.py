@@ -804,8 +804,9 @@ def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolu
     completed = threading.Event()
     resumed = []
     gateway.turns._runtime_turn_completed = lambda result: (resumed.append(result), completed.set())
+    detail = "Second outfit, left shoe clips" if resolution == "fail" else resolution.title()
     answer = gateway.questions.answer(question["questionId"], {
-        "sessionId": session_id, "selectedOptionId": resolution,
+        "sessionId": session_id, "selectedOptionId": resolution, "answer": detail,
     })
     assert answer["runtimeContinuation"]["status"] == "queued"
     assert answer["question"]["status"] == "answered"
@@ -814,7 +815,7 @@ def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolu
     assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     assert not gateway.turns.steering.list_runtime_followups(session_id=session_id)
     assert len(model.requests) == 2
-    assert {"role": "user", "content": resolution.title()} in model.requests[-1]["messages"]
+    assert {"role": "user", "content": detail} in model.requests[-1]["messages"]
     usage = resumed[0]["contextUsage"]
     assert usage["nativeContextGuard"]["calibrationSource"] == "provider_receipt_delta"
     assert usage["requestCount"] == 1
@@ -873,6 +874,50 @@ def test_async_delivery_receipt_cannot_settle_other_session_question(tmp_path):
     gateway.turns._settle_async_question_steers(["question-answer:" + question["questionId"]], session_id="unrelated", client_turn_id="origin-cid")
     saved = gateway.questions._project(include_answered=True)[question["questionId"]]
     assert saved["runtimeContinuationStatus"] == "queued"
+
+
+@pytest.mark.parametrize("during_tool", [False, True])
+@pytest.mark.parametrize("answer", ["不通过", "有地方需要调整"])
+def test_bare_rejection_asks_for_details_without_model_or_write(tmp_path, during_tool, answer):
+    session = "native-continuation-session"
+    options = [{"id": "pass", "label": "通过", "resolution": "pass"},
+               {"id": "fail", "label": "有地方需要调整", "resolution": "fail"}]
+    writes = []
+    gateway, model = _write_gateway(tmp_path, [
+        call("review", "vrcforge_ask_user", {"kind": "visual_checkpoint", "question": "外观如何？",
+                                               "options": options}),
+        {"role": "assistant", "content": "Started an unwarranted repair."},
+    ], writes)
+    done, finals = threading.Event(), []
+    gateway.turns._runtime_turn_completed = lambda result: (finals.append(result), done.set())
+
+    def reject(question):
+        return gateway.questions.answer(question["questionId"], {
+            "sessionId": session, "selectedOptionId": "fail", "answer": answer,
+        }, foreground_app=True)
+
+    def ask(params):
+        result = gateway.continuations.create_runtime_question(params)
+        if during_tool:
+            reject(result["question"])
+        return result
+
+    gateway.register_tool("vrcforge_ask_user", "When to use: review. When NOT to use: routine checks.",
+                          "plan/preview", ask, effect="session")
+    _run(gateway, tmp_path)
+    [question] = gateway.questions.list(session_id=session, include_answered=True)["questions"]
+    if not during_tool:
+        reject(question)
+    assert done.wait(5)
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
+    [final] = finals
+    [run] = gateway.runtime_runs.list_runs(session_id=session, client_turn_id=final["clientTurnId"])["runs"]
+    assert not writes and len(model.requests) == 1 and run["stepCount"] == 0
+    assert final["plan"]["nextStep"] == "needs_user_action"
+    assert final["plan"]["completionGate"]["questionId"] == question["questionId"]
+    assert "哪一套" in final["plan"]["reply"] and "部位" in final["plan"]["reply"]
+    assert gateway.questions.get_public(question["questionId"])["resolution"] == "fail"
+    assert gateway.questions.reconcile_runtime_continuations()["queued"] == 0
 
 
 @pytest.mark.parametrize("during_tool", [False, True])

@@ -499,7 +499,7 @@ def test_visual_fail_and_uncertain_close_question_without_acceptance(tmp_path: P
     assert duplicate["idempotent"] is True
     assert len(dispatched) == 1
     assert dispatched[0][1]["_authenticatedQuestionFeedbackPending"] is True
-    assert ("investigate the disputed result" if resolution == "fail" else "unassessed, not rejected") in dispatched[0][2]
+    assert ("Wait for details before editing" if resolution == "fail" else "unassessed, not rejected") in dispatched[0][2]
 
 
 def test_question_schema_exposes_structured_visual_resolution() -> None:
@@ -595,7 +595,8 @@ def test_reposting_an_old_pending_handoff_keeps_its_question_id(tmp_path: Path) 
     assert _service(tmp_path, threading.RLock(), []).list(session_id="s")["questions"][0]["userActionSummary"] == HANDOFF
 
 
-def test_visual_feedback_attachment_reaches_runtime_without_resolving_acceptance(tmp_path: Path) -> None:
+@pytest.mark.parametrize("verdict", [{"answer": "Please inspect this image."}, {"selectedOptionId": "fail"}])
+def test_visual_feedback_attachment_reaches_runtime_without_resolving_acceptance(tmp_path: Path, verdict) -> None:
     dispatched: list[tuple[str, dict, str]] = []
     service = AgentQuestionService(
         AgentQuestionPersistence(AgentQuestionPersistencePorts(
@@ -619,12 +620,13 @@ def test_visual_feedback_attachment_reaches_runtime_without_resolving_acceptance
         **HANDOFF,
     })
     feedback = service.answer(created["question"]["questionId"], {
-        "sessionId": "s", "projectRoot": "D:/P", "answer": "Please inspect this image.",
+        "sessionId": "s", "projectRoot": "D:/P", **verdict,
         "attachments": [{"name": "preview.png", "payloadHash": "a" * 64, "payloadKind": "vault_file"}],
     })
     assert feedback["question"]["status"] == "answered"
     assert feedback["question"]["runtimeQuestionFeedbackPending"] is True
     assert dispatched[0][1]["_authenticatedUserAttachments"][0]["payloadHash"] == "a" * 64
+    assert not dispatched[0][1]["_visualClarification"]
     assert '"event": "question_answered"' in (tmp_path / "agent-questions.jsonl").read_text(encoding="utf-8")
     replayed: list[dict] = []
     restarted = AgentQuestionService(

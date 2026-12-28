@@ -28,7 +28,11 @@ def option_resolution(option: Mapping[str, object] | None, answer: str) -> str:
     # full selected label remains valid when its leading token is explicit.
     if not answer or answer not in {label, value}:
         return ""
-    prefix = answer.partition(":")[0].partition("：")[0].strip().casefold()
+    return _legacy_verdict(answer.partition(":")[0].partition("：")[0])
+
+
+def _legacy_verdict(label):
+    prefix = label.strip().casefold()
     if prefix in {"pass", "通过"}:
         return "pass"
     if prefix in {"fail", "不通过"}:
@@ -38,6 +42,19 @@ def option_resolution(option: Mapping[str, object] | None, answer: str) -> str:
     if prefix in {"later", "稍后确认", "稍后处理"}:
         return "later"
     return ""
+
+
+def needs_clarification(question):
+    """Distinguish a verdict button from an added comment or an annotated image."""
+    if question.get("resolution") != "fail" or question.get("attachments"):
+        return False
+    answer = str(question.get("answer") or "").strip()
+    if not answer or _legacy_verdict(answer) == "fail":
+        return True
+    selected = question.get("selectedOptionId")
+    return any(answer in (choice.get("id"), choice.get("label"), choice.get("value"))
+               for choice in ensure_list(question.get("options"))
+               if isinstance(choice, Mapping) and selected and choice.get("id") == selected)
 
 
 def latest_passes(answers, normalize_path):

@@ -1096,6 +1096,7 @@ class AgentQuestionService:
         if str(question.get("kind") or "") == "visual_checkpoint":
             seed["_questionKind"] = "visual_checkpoint"
             seed["_questionResolution"] = question.get("resolution")
+            seed["_visualClarification"] = visual_feedback.needs_clarification(question)
         if seed.get("_browserClickTarget") or seed.get("_browserOpenRequest"):
             seed["_authenticatedBrowserApproved"] = question.get("selectedOptionId") == "approve"
         return seed
@@ -1362,6 +1363,8 @@ class AgentQuestionService:
                 guidance = f"Visual checkpoint response is {disposition}. It does not approve the preview. "
                 if disposition in {"later", "uncertain", "skip"}:
                     guidance += "The result remains unassessed, not rejected. Honor the user's answer and continue only independent authorized work. Do not repeat the question."
+                elif visual_feedback.needs_clarification(values):
+                    guidance += "Ask which outfit or area needs adjustment and what is wrong. Wait for details before editing."
                 else:
                     guidance += "Use the user's feedback to investigate the disputed result before requesting another review."
         answer_line = (f"Answer source: question-answer:{values['questionId']}" if answer_reference
