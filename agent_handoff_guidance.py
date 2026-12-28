@@ -101,20 +101,24 @@ def unpack_guidance_observations(transaction, *, decode_receipts=False):
     return changed
 
 
-def delivered_related_guidance(row):
+def delivered_related_guidance(row, *, slot="relatedContext"):
     """Yield only original file text attached to a host-owned request slot."""
     if row.get("runtimeObservation") is not True:
         return
     from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 
     content = row.get("content", row.get("text"))
-    if not isinstance(content, str) or not content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX) or '"relatedContext"' not in content:
+    if not isinstance(content, str) or not content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX) or f'"{slot}"' not in content:
         return
     try:
         payload = json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
     except ValueError:
         return
-    context = payload.get("relatedContext") if isinstance(payload, dict) else None
+    context = payload.get(slot) if isinstance(payload, dict) else None
+    yield from _delivered_files(context, slot)
+
+
+def _delivered_files(context, slot):
     if not isinstance(context, dict) or not isinstance(context.get("deliveries"), list):
         return
     for delivery in context["deliveries"]:
@@ -127,7 +131,8 @@ def delivered_related_guidance(row):
                 or not 0 <= start < end <= total or len(body) != end - start):
             continue
         yield {**source, "version": source.get("version"), "page": {
-            "source": "related_context", "coordinates": "file", "textOffset": start, "textEnd": end, "textTotalChars": total,
+            "source": "related_context" if slot == "relatedContext" else "skill_reattachment",
+            "coordinates": "file", "textOffset": start, "textEnd": end, "textTotalChars": total,
         }}, body, ""
 
 
@@ -295,9 +300,9 @@ def _missing_archive_offset(transaction, archive_id):
     return _first_missing(spans, 0, total) if total is not None else 0
 
 
-def guidance_continuation(prior, archived, retained_messages, page_sources, *, include_live=False, need=None):
+def guidance_continuation(prior, archived, retained_messages, page_sources=None, *, include_live=False, need=None, reattach=None):
     """Describe the available guidance using only receipts in the retained provider projection."""
-    page_sources = {**guidance_page_sources(prior), **page_sources}
+    page_sources = dict(page_sources) if page_sources else guidance_page_sources((*prior, *archived))
     transaction = [dict(row) for row in retained_messages if row.get("tool_calls") or (
         row.get("role") == "tool" and any(marker in str(row.get("content", "")) for marker in ("vrcforge_read_", "skillActivationSource")))]
     unpack_guidance_observations(transaction, decode_receipts=True)
@@ -305,6 +310,7 @@ def guidance_continuation(prior, archived, retained_messages, page_sources, *, i
     reads = list(take_delivered_guidance({"transaction": transaction}, page_sources))
     for row in retained_messages:
         reads.extend(delivered_related_guidance(row))
+        reads.extend(delivered_related_guidance(row, slot="skillReattachment"))
     for source, body, ref in reads:
         if body is not None and source.get("name"):
             visible.setdefault((source["name"], source.get("file"), source.get("version")), []).append((ref, source))
@@ -317,11 +323,19 @@ def guidance_continuation(prior, archived, retained_messages, page_sources, *, i
         # Repeated reads of the same file or page now point to the newest archive.
         key = (source.get("name") or source["archiveId"], source.get("file"), source.get("version"),
                json.dumps({key: value for key, value in (source.get("page") or {}).items() if key != "resultRef"}, sort_keys=True))
+        locators.pop(key, None)
         locators[key] = source
-    for source in locators.values():
-        reads = visible.get((source.get("name"), source.get("file"), source.get("version")), ())
-        source.update(_visible_body(reads))
     result = {"archivedGuidanceReads": list(locators.values())}
+    if reattach:
+        missing = [source for key, source in locators.items()
+                   if key[:3] not in visible or not _visible_body(visible[key[:3]])["bodyVisible"]]
+        if block := reattach(missing):
+            result["skillReattachment"] = block
+            for source, _, ref in _delivered_files(block, "skillReattachment"):
+                key = (source["name"], source["file"], source["version"])
+                visible.setdefault(key, []).append((ref, source))
+    for key, source in locators.items():
+        source.update(_visible_body(visible.get(key[:3], ())))
     if include_live:
         indexed = {key[:3] for key in locators}
         result["retainedGuidanceReads"] = [

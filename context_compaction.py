@@ -1662,20 +1662,21 @@ def compact_context(
         sources = []
         guidance_sources = []
         page_sources = guidance_page_sources(prior_guidance)
-        delivered = set()
+        delivered = {}
         for entry in entries:
             if entry["role"] == "user" and task_inputs:
                 continue
             for source, body, ref in (*entry.get("relatedGuidance", ()), *take_delivered_guidance(entry, page_sources)):
                 archive_id = entry["sourceRef"]["id"]
                 key = json.dumps([source, ref or source.get("name") or archive_id, body], sort_keys=True, ensure_ascii=False)
-                if key in delivered:
-                    continue
-                delivered.add(key)
                 source = {**source, "archiveId": archive_id}
                 guidance_sources.append(source)
-                sources.append({"role": entry["role"], "text": "Previously delivered guidance", "source": source,
-                                "guidanceBody": body})
+                if key in delivered:
+                    delivered[key]["source"] = source
+                    continue
+                delivered[key] = {"role": entry["role"], "text": "Previously delivered guidance",
+                                  "source": source, "guidanceBody": body}
+                sources.append(delivered[key])
             if projected := _narrative_source(entry):
                 sources.append({**projected, "recordIndex": entry["recordIndex"]})
         if prior_guidance or guidance_sources or retained_tail_messages:
@@ -1725,7 +1726,8 @@ def compact_context(
         todo_source=([row for row in todo_source if row.get("status") != "completed"][:16]
                      if native_narrative else todo_source),
         native_narrative=native_narrative,
-        has_archived_guidance=bool(native_narrative and (prior_guidance or guidance_sources)),
+        has_archived_guidance=bool(native_narrative and (prior_guidance or guidance_sources)
+                                   and any(not s["bodyVisible"] for s in locators["archivedGuidanceReads"])),
         memory_evidence=memory_evidence,
         pending_writes=pending_writes,
     )
@@ -2203,8 +2205,6 @@ def compact_context(
         result["handoffNarrative"] = True
         if guidance_sources:
             result["archivedGuidanceReads"] = guidance_sources
-            if page_sources:
-                result["_guidancePageSources"] = page_sources
         result["machineHandoff"] = serialize_handoff_graph(handoff_graph) if handoff_graph else ""
         result["summarizerInputComplete"] = result["completeness"]["summarizerInputComplete"]
         result["completionFactCount"] = sum(row["status"] == "completed" for row in completion_facts.compact_facts(known_facts))

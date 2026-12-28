@@ -47,7 +47,7 @@ class HandoffProjection:
             source = ensure_dict(recovery.get("source"))
             need = {**source, "textOffset": ensure_dict(source.get("page")).get("textOffset"),
                     "detail": recovery.get("detail"), "neededFor": recovery.get("neededFor")} if source else None
-            refreshed = guidance_continuation(locators, (), messages, {}, need=need)
+            refreshed = guidance_continuation(locators, (), messages, need=need)
             # A legacy locator gaining an empty version field is not new evidence.
             if recovery or any(row.get("bodyVisible") or row.get("visiblePages")
                                for row in [*locators, *refreshed["archivedGuidanceReads"]]):

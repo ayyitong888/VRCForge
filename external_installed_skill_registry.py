@@ -106,6 +106,14 @@ class ExternalInstalledSkillRegistryService:
                     skill["packageVersion"] = packages.get(skill["packageId"], {}).get("version")
             return registry
 
+    def main_instructions(self, identities: set[tuple[str, str | None]]) -> dict[tuple[str, str | None], str]:
+        """Resolve only previously read versions, without opening unrelated package archives."""
+        with self._registry.write_lock:
+            versions = self._registry.enabled_skill_versions({name for name, _ in identities})
+            current = dict(versions.items() & identities)
+            return {(s["name"], current[s["name"]]): s["instructions"] for s in self._registry.build_skill_registry()["skills"]
+                    if s["name"] in current and self._visible(s) and not s.get("disableModelInvocation")}
+
     def knowledge_sources(self, registry=None) -> list[dict[str, Any]]:
         skills = (registry if registry is not None else self.installed_snapshot("*"))["skills"]
         return [

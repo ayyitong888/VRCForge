@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping
 from backend.common import values
 from backend.common.values import ensure_dict
 from backend.compaction import handoff as compaction_handoff
+from backend.compaction.skill_reattachment import boundary_guidance
 from backend.context import budget as context_budget
 from backend.compaction.tool_retention import fit_tools, fresh_inventory, project_inventory, inventory_snapshot
 from backend.context.selection import project_definition_history
@@ -103,6 +104,7 @@ class NativeReplacement:
 class NativeBudget:
     current_turn_metadata: PlannerTurnMetadata
     work_context_budget: int
+    skill_mains: Callable | None
 
     def propose(
         self, request: dict[str, object], native_turn: NativeRuntimeTurn,
@@ -416,12 +418,9 @@ class NativeBudget:
             narrative = result.get("handoffNarrative") is True
             if not narrative:
                 continuation.pop("recentUserExchange", None)
-            if narrative and (continuation.get("archivedGuidanceReads") or result.get("archivedGuidanceReads")):
-                from agent_handoff_guidance import guidance_continuation
-                continuation.update(guidance_continuation(
-                    continuation.get("archivedGuidanceReads", ()), result.get("archivedGuidanceReads", ()),
-                    [*retained_tail, *current_context], result.get("_guidancePageSources", {}), need=result.get("_guidanceNeed"),
-                ))
+            elif continuation.get("archivedGuidanceReads") or result.get("archivedGuidanceReads"):
+                continuation.update(boundary_guidance(continuation, result, [*retained_tail, *current_context],
+                                                      self.skill_mains, guard["contextLimit"] or self.work_context_budget))
             if continuation:
                 blocks["tailObservations"] = [native_runtime_observation(
                     NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(continuation, ensure_ascii=False, separators=(",", ":")))]
