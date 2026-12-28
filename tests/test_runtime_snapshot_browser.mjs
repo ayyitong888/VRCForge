@@ -43,8 +43,8 @@ try {
     window.requests[i].reply(data);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   }, [i, data]);
-  const snapshot = (turnId, sessionId = "B") => ({ok:true, runs:{runs:[{sessionId,clientTurnId:"retry",turnId,status:"running"}]},
-    approvals:{approvals:[{id:turnId}]}, workspaceDiff:{ok:true}, activeDesktopActions:{actions:[{id:"stop",status:"running"}]}});
+  const snapshot = (turnId, sessionId = "B", questions = []) => ({ok:true, runs:{runs:[{sessionId,clientTurnId:"retry",turnId,status:"running"}]},
+    approvals:{approvals:[{id:turnId}]}, questions:{questions}, workspaceDiff:{ok:true}, activeDesktopActions:{actions:[{id:"stop",status:"running"}]}});
   assert.equal((await request(0)).searchParams.get("sessionId"), "A");
   await select("B");
   assert.equal((await request(1)).searchParams.get("projectRoot"), "/B");
@@ -100,6 +100,30 @@ try {
   await reply(14, snapshot("fresh-A", "A"));
   await reply(13, snapshot("late-B"));
   assert.equal(await page.locator("output").textContent(), "fresh-A");
+  const question = { questionId:"question-race", sessionId:"A", projectRoot:"/A", status:"pending", questionFeedbackRevision:0 };
+  const visualQuestion = { ...question, questionId:"visual-race", kind:"visual_checkpoint" };
+  const answer = { ...question, status:"answered", answer:"Confirmed", updatedAt:"2026-12-29T02:37:54+09:00" };
+  const visualAnswer = { ...visualQuestion, status:"answered", answer:"Confirmed", updatedAt:"2026-12-29T02:37:54+09:00" };
+  await page.evaluate(({question,visualQuestion,answer,visualAnswer}) => {
+    window.state.upsertAgentQuestion(question);
+    window.state.upsertAgentQuestion(answer);
+    window.state.upsertAgentQuestion(question);
+    window.state.upsertAgentQuestion(visualQuestion);
+    window.state.upsertAgentQuestion(visualAnswer);
+    window.state.upsertAgentQuestion(visualQuestion);
+  }, {question,visualQuestion,answer,visualAnswer});
+  await page.waitForFunction(() => window.state.agentQuestions.some(item => item.questionId === "question-race" && item.status === "answered"));
+  assert.deepEqual(await page.evaluate(() => window.state.agentQuestions.map(item => [item.questionId,item.status])),
+    [["visual-race","answered"],["question-race","answered"]], "same-revision realtime pending updates cannot replace answers");
+  await page.evaluate(() => void window.state.refreshRuntimeRuns());
+  await request(15);
+  await reply(15, snapshot("late-question-snapshot", "A", [question,visualQuestion]));
+  assert.deepEqual(await page.evaluate(() => window.state.agentQuestions.map(item => [item.questionId,item.status])),
+    [["question-race","answered"],["visual-race","answered"]], "a late same-revision snapshot cannot restore either pending question");
+  await page.evaluate(question => window.state.upsertAgentQuestion(question), { ...question, questionFeedbackRevision:1, status:"pending" });
+  await page.waitForFunction(() => window.state.agentQuestions.some(item => item.questionId === "question-race" && item.status === "pending" && item.questionFeedbackRevision === 1));
+  assert.equal(await page.evaluate(() => window.state.agentQuestions.find(item => item.questionId === "visual-race")?.status), "answered",
+    "a new feedback revision reopens only its own question");
   console.log("PASS scoped history, retry identity, global stop, merged refresh and diff ordering");
 } finally {
   await browser.close();

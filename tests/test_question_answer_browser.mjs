@@ -31,11 +31,18 @@ function Fixture() {
   ]);
   const [answers, setAnswers] = useState([]);
   const [calls, setCalls] = useState(0);
-  const [fail, setFail] = useState(true);
+  const [holdFirst, setHoldFirst] = useState(true);
+  const [failCustom, setFailCustom] = useState(true);
   async function answerQuestion(id, _optionId, value) {
     setCalls((count) => count + 1);
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    if (fail && id === "q-browser") { setFail(false); throw new Error("temporary answer failure"); }
+    if (holdFirst && id === "q-browser") {
+      setHoldFirst(false);
+      await new Promise((_resolve, reject) => { window.releaseFirstAnswer = () => reject(new Error("temporary answer failure")); });
+    }
+    if (failCustom && id === "q-second" && value === "Use the safe path") {
+      setFailCustom(false);
+      await new Promise((_resolve, reject) => { window.releaseCustomAnswer = () => reject(new Error("temporary custom answer failure")); });
+    }
     setAnswers((current) => [...current, { id, value, header: questions.find(item => item.questionId === id).header }]);
     setQuestions((current) => current.map((item) => item.questionId === id
       ? { ...item, status: "answered", runtimeContinuation: { status: "running", turnId: "run-" + id } } : item));
@@ -65,24 +72,35 @@ let browser;
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
   const page = await browser.newPage({ locale: "en-US" });
+  page.setDefaultTimeout(4000);
   await page.goto(`http://127.0.0.1:${server.address().port}`);
-  const answer = page.getByRole("button", { name: "Safe repair" });
-  await answer.click();
-  await page.getByRole("alert").waitFor();
-  assert.equal(await page.getByRole("region", { name: "Agent question" }).count(), 1, "failed answer must retain the selected question for retry");
-  await page.getByRole("button", { name: "Retry" }).click();
-  await page.locator("[data-answer-item]").filter({ hasText: "Repair avatar Safe repair" }).waitFor();
-  assert.equal(await page.getByRole("region", { name: "Agent question" }).count(), 1, "answering one question leaves the other question available");
-  assert.equal(await page.getByText("What should happen next?").count(), 1, "the second question remains active");
-  assert.equal(await page.locator("[data-question-continuation-status]").count(), 0, "settled answer leaves no running frame");
-  assert.equal(await page.locator("[data-answer-calls]").textContent(), "2", "retry must be the only second answer call");
+  await page.getByRole("button", { name: "Next question" }).click();
   const customReply = page.getByRole("textbox", { name: "Or write your own reply" });
   await customReply.fill("Use the safe path");
   await customReply.press("Enter");
-  await page.locator("[data-answer-item]").filter({ hasText: "Use the safe path" }).waitFor();
-  assert.equal(await page.locator("[data-answer-calls]").textContent(), "3", "the custom single-line Enter sends exactly one answer after the one explicit retry");
-  assert.equal(await page.getByRole("region", { name: "Agent question" }).count(), 0, "the remaining question closes after its own successful answer");
-  console.log("question answer browser: retry, single Enter submission, and independent question activity passed");
+  await page.getByText("Choose a repair", { exact: true }).waitFor();
+  assert.equal(await page.getByText("What should happen next?", { exact: true }).count(), 0,
+    "the selected question leaves the card while its answer request is pending");
+  await page.evaluate(() => window.releaseCustomAnswer());
+  await page.getByRole("alert").waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "Or write your own reply" }).inputValue(), "Use the safe path",
+    "a failed custom reply restores the selected question with its draft");
+  await page.getByRole("button", { name: "Retry" }).click();
+  await page.locator("[data-answer-item]").filter({ hasText: "Second question Use the safe path" }).waitFor();
+  assert.equal(await page.getByRole("region", { name: "Agent question" }).count(), 1, "answering one question leaves the other question available");
+  assert.equal(await page.getByText("Choose a repair").count(), 1, "failure returns to the original question even when another question remains");
+  assert.equal(await page.locator("[data-question-continuation-status]").count(), 0, "settled answer leaves no running frame");
+  assert.equal(await page.locator("[data-answer-calls]").textContent(), "2", "retry must be the only second answer call");
+  await page.getByRole("button", { name: "Safe repair" }).click();
+  await page.waitForFunction(() => !document.querySelector("section[aria-label='Agent question']"));
+  await page.evaluate(() => window.releaseFirstAnswer());
+  await page.getByRole("alert").waitFor();
+  await page.getByText("Choose a repair", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Retry" }).click();
+  await page.locator("[data-answer-item]").filter({ hasText: "Repair avatar Safe repair" }).waitFor();
+  assert.equal(await page.locator("[data-answer-calls]").textContent(), "4", "each answer is submitted once; retries require an explicit action");
+  assert.equal(await page.getByRole("region", { name: "Agent question" }).count(), 0, "the final question closes after its successful answer");
+  console.log("question answer browser: immediate hide, multi-question failure recovery, draft retention and retry passed");
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));

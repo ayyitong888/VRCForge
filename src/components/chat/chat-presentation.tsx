@@ -81,11 +81,14 @@ function useChatPresentation({
     (question) => questionContinuationDisplay(question) === "active",
   );
   // The transcript and the question service can refresh in either order.
-  const answeredQuestions = new Map(conversation.flatMap(item => item.type === "question_answer"
-    ? [[item.questionId, item.revision ?? 0] as const] : []));
+  const answeredQuestions = new Map<string, number>();
+  for (const item of conversation) {
+    if (item.type !== "question_answer") continue;
+    answeredQuestions.set(item.questionId, Math.max(answeredQuestions.get(item.questionId) ?? -1, item.revision ?? 0));
+  }
   const pendingQuestionPrompts = pendingAgentQuestions.filter(question =>
     questionContinuationDisplay(question) === "pending"
-    && !(isManualActionQuestion(question) && (answeredQuestions.get(question.questionId) ?? -1) >= (question.questionFeedbackRevision ?? 0)));
+    && (answeredQuestions.get(question.questionId) ?? -1) < (question.questionFeedbackRevision ?? 0));
   const pendingReplyQuestion = pendingQuestionPrompts.find((question) => question.questionId === pendingReplyQuestionId);
   const questionReveal = reviewQuestionReveal ?? undefined;
   const [questionCardVisible, setQuestionCardVisible] = useState(false);

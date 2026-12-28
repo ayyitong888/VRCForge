@@ -52,9 +52,11 @@ export function AgentQuestionCard({
   resourceImageContextForQuestion?: (question: AgentQuestion) => ChatResourceImageScope | undefined;
 }) {
   const { t } = useTranslation();
+  const [locallySettlingQuestion, setLocallySettlingQuestion] = useState("");
   const pendingQuestions = useMemo(
-    () => questions.filter((question) => (question.status || "pending").toLowerCase() === "pending"),
-    [questions],
+    () => questions.filter((question) => (question.status || "pending").toLowerCase() === "pending"
+      && locallySettlingQuestion !== `${question.questionId}:${question.questionFeedbackRevision ?? 0}`),
+    [questions, locallySettlingQuestion],
   );
   const [index, setIndex] = useState(0);
   const [customValues, setCustomValues] = useState<Record<string, string>>({});
@@ -125,6 +127,10 @@ export function AgentQuestionCard({
     setBusyChoice(optionId);
     setQuestionErrors((current) => ({ ...current, [question.questionId]: "" }));
     setRetryAnswers((current) => ({ ...current, [question.questionId]: { optionId, value } }));
+    const settlingKey = `${question.questionId}:${question.questionFeedbackRevision ?? 0}`;
+    const submittedIndex = pendingQuestions.findIndex((candidate) => candidate.questionId === question.questionId
+      && (candidate.questionFeedbackRevision ?? 0) === (question.questionFeedbackRevision ?? 0));
+    setLocallySettlingQuestion(settlingKey);
     try {
       await onAnswerQuestion(question.questionId, optionId, value);
       setAdjustingQuestionId("");
@@ -133,6 +139,8 @@ export function AgentQuestionCard({
       return true;
     } catch (cause) {
       setQuestionErrors((current) => ({ ...current, [question.questionId]: cause instanceof Error ? cause.message : String(cause) }));
+      setLocallySettlingQuestion((current) => current === settlingKey ? "" : current);
+      if (submittedIndex >= 0) setIndex(submittedIndex);
       return false;
     } finally {
       submittingRef.current = false;

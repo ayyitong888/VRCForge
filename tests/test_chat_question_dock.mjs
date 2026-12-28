@@ -37,9 +37,9 @@ import {ChatWorkspace} from ${JSON.stringify(path.join(root, "src/components/cha
 import {ChatHistory} from ${JSON.stringify(path.join(root, "src/components/chat/chat-history.tsx"))};
 import {ChatInputDock} from ${JSON.stringify(path.join(root, "src/components/chat/chat-input-dock.tsx"))};
 import {ChatAttention} from ${JSON.stringify(path.join(root, "src/components/chat/chat-attention.tsx"))};
-window.render = function render(questions=[],approvals=[],hasHistory=true,sending=false,pendingReplyQuestionId=''){
+window.render = function render(questions=[],approvals=[],hasHistory=true,sending=false,pendingReplyQuestionId='',answers=[]){
   let stoppedQuestionId=''; let ordinaryStopCount=0; globalThis.__questionDockComposerProps=undefined;
-  const conversation=hasHistory?[{id:'old',type:'user',text:'Earlier conversation'}]:[];
+  const conversation=[...(hasHistory?[{id:'old',type:'user',text:'Earlier conversation'}]:[]),...answers];
   flushSync(() => root.render(React.createElement(ChatPresentation,{
     conversation,sessionHandoffSourceChatId:"chat",runtimeRuns:[],agentQuestions:questions,editingItemId:"",
     onAnswerQuestion:()=>{},onDismissQuestion:()=>{},reviewQuestionReveal:questions[0]&&{questionId:questions[0].questionId},
@@ -138,6 +138,14 @@ try {
   const restored = await render([pending], [], true, false, "");
   assert.match(restored.html, /Reinstall/);
   assert.ok(!restored.html.includes("data-question-reply-mode"));
+  const sameRevisionAnswer = { id: "question-answer-q-0", type: "question_answer", questionId: "q", revision: 0, text: "Reinstall" };
+  for (const kind of ["decision", "visual_checkpoint"]) {
+    const stalePending = { ...pending, kind, questionFeedbackRevision: 0 };
+    const dismissed = await render([stalePending], [], true, false, "", [sameRevisionAnswer]);
+    assert.ok(!dismissed.html.includes("Choose a repair"), `${kind} answer revision 0 suppresses a stale pending card at revision 0`);
+    const newFeedback = await render([{ ...stalePending, questionFeedbackRevision: 1 }], [], true, false, "", [sameRevisionAnswer]);
+    assert.match(newFeedback.html, /Choose a repair/, `${kind} revision 1 can reopen after the revision 0 answer`);
+  }
   console.log("question dock: pending retains composer and attachments; custom reply editable; success exits; continuation uses shared Composer Stop");
 } finally {
   await browser.close();

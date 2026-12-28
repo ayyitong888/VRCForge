@@ -16,6 +16,7 @@ import {
   fetchWorkspaceDiff,
 } from "../../lib/api";
 import { isTauriRuntime } from "../../lib/app-runtime";
+import { mergeAgentQuestionUpdate } from "../../lib/agent-question-state";
 import { isProjectWorkbenchSmokeMode, markdownSmokeGoals, markdownSmokeMemories, markdownSmokeProgress, markdownSmokeRuns } from "../../lib/markdown-smoke";
 import { normalizeProjectPathKey } from "../../lib/project-path";
 import { isActiveRuntimeRunStatus } from "../../lib/runtime-run-status";
@@ -217,17 +218,19 @@ export function useRuntimeSnapshot({
       const scopedSessionId = sessionId.trim();
       const normalizeScopedRoot = (value?: string) => normalizeProjectPathKey(value).replace(/[\\]+$/, "");
       const scopedProjectRoot = normalizeScopedRoot(scope.projectRoot);
-      setAgentQuestions((current) => retainRecentAgentQuestions([
-        ...nextQuestions,
-        ...current.filter((question) => {
+      setAgentQuestions((current) => {
+        const currentById = new Map(current.map((question) => [question.questionId, question]));
+        const merged = nextQuestions.map((question) => mergeAgentQuestionUpdate(currentById.get(question.questionId), question));
+        const outOfScope = current.filter((question) => {
           const questionSessionId = String(question.sessionId || "").trim();
           const questionProjectRoot = normalizeScopedRoot(question.projectRoot);
           return (scopedSessionId && questionSessionId !== scopedSessionId)
             || (!scopedSessionId && questionSessionId)
             || (scopedProjectRoot && questionProjectRoot !== scopedProjectRoot)
             || (!scopedProjectRoot && questionProjectRoot);
-        }),
-      ]));
+        });
+        return retainRecentAgentQuestions([...merged, ...outOfScope]);
+      });
       notifyPendingAgentQuestions(nextQuestions);
       setAgentMemory(snapshot.memory?.memories ?? []);
       setMemoryReviewUnreadCount(Math.max(0, Number(snapshot.memoryReview?.unreadCount) || 0));
@@ -317,23 +320,21 @@ export function useRuntimeSnapshot({
   }
 
   const upsertAgentQuestion = useCallback((question: AgentQuestion, allowOutOfScope = false) => {
-    if (allowOutOfScope) {
-      setAgentQuestions((items) => retainRecentAgentQuestions([question, ...items.filter((item) => item.questionId !== question.questionId)]));
-      return;
+    if (!allowOutOfScope) {
+      const scope = runtimeScopeRef.current;
+      const scopedSessionId = scope.sessionId.trim();
+      const questionSessionId = String(question.sessionId || "").trim();
+      if ((scopedSessionId && questionSessionId !== scopedSessionId) || (!scopedSessionId && questionSessionId)) return;
+      const normalizeScopedRoot = (value?: string) => normalizeProjectPathKey(value).replace(/[\\]+$/, "");
+      const scopedProjectRoot = normalizeScopedRoot(scope.projectRoot);
+      const questionProjectRoot = normalizeScopedRoot(question.projectRoot);
+      if ((scopedProjectRoot && questionProjectRoot !== scopedProjectRoot) || (!scopedProjectRoot && questionProjectRoot)) return;
     }
-    const scope = runtimeScopeRef.current;
-    const scopedSessionId = scope.sessionId.trim();
-    const questionSessionId = String(question.sessionId || "").trim();
-    if ((scopedSessionId && questionSessionId !== scopedSessionId) || (!scopedSessionId && questionSessionId)) {
-      return;
-    }
-    const normalizeScopedRoot = (value?: string) => normalizeProjectPathKey(value).replace(/[\\]+$/, "");
-    const scopedProjectRoot = normalizeScopedRoot(scope.projectRoot);
-    const questionProjectRoot = normalizeScopedRoot(question.projectRoot);
-    if ((scopedProjectRoot && questionProjectRoot !== scopedProjectRoot) || (!scopedProjectRoot && questionProjectRoot)) {
-      return;
-    }
-    setAgentQuestions((items) => retainRecentAgentQuestions([question, ...items.filter((item) => item.questionId !== question.questionId)]));
+    setAgentQuestions((items) => {
+      const current = items.find((item) => item.questionId === question.questionId);
+      const merged = mergeAgentQuestionUpdate(current, question);
+      return merged === current ? items : retainRecentAgentQuestions([merged, ...items.filter((item) => item.questionId !== question.questionId)]);
+    });
   }, []);
 
   function updateAgentQuestionContinuation(
