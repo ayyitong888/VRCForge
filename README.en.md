@@ -86,6 +86,12 @@ Unity calls these sliders blend shapes. Once you find the right one, tell the AI
 - **For scene edits Unity can fully undo**, such as adjusting a blend shape or hiding an object, use **Edit → Undo**. These edits don’t create a separate backup on disk.
 - **For other writes**, such as saving a scene, VRCForge creates a checkpoint first by default. Restoring a checkpoint requires separate confirmation. If you’ve turned off **Settings → Storage → Automatic checkpoints**, create one manually before editing if you want to restore it later. [Undo and checkpoints](docs/RELEASE_NOTES_1.12.1.md)
 
+### What survived a Unity crash?
+
+The D3D11 error below forces the Unity Editor to close, so unsaved changes can be lost. In this test, we used VRCForge’s archive reader to rebuild the project in an empty folder using only a full checkpoint from before the crash and its data files. In Play Mode, we could switch between all four outfits, and the approved face shape, body proportions and both leg fixes were intact.
+
+![Unity Error dialog reporting a D3D11 device reset or removal and warning that the editor will shut down](docs/assets/unity-error-d3d11.png)
+
 ## For external agents
 
 Use VRCForge’s MCP tools to inspect the scene, read blend shape values and edit the avatar at the user’s request. Route writes through the desktop app so it can check the target project, apply the current permissions and handle backups for the operation. If blocked, read the tool’s status and reason before retrying. If confirmation is required, explain the proposed change to the user and wait for approval before following the tool’s instructions. If the project is wrong, select the correct one. Stop if the user declines. Don’t bypass the app by editing project files directly.
