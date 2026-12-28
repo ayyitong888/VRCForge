@@ -226,6 +226,10 @@ try {
   await body.waitFor({state:"hidden",timeout:3000});
   await send({itemId:"summary",regime:"summary",delta:"# First\n**Checking connection**\nDetails"});
   await liveThought.getByText("Checking connection",{exact:true}).waitFor({timeout:3000});
+  const summary = liveThought.locator('[data-reasoning="summary"]');
+  await summary.locator("button[data-activity-toggle]").click();
+  assert.deepEqual(await summary.locator("strong").allTextContents(), ["Checking connection"]);
+  assert.doesNotMatch(await summary.innerText(), /\*\*/);
   const reopened = page.locator("#reopen");
   assert.equal(await page.evaluate(()=>window.copied),"Public answer");
   const toggle=reopened.locator("[data-reasoning] button");

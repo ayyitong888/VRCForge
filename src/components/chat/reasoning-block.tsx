@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { visibleParts, type ReasoningPart } from "../../lib/chat-streaming";
 import type { ConversationItem } from "../../lib/chat-types";
 import { useRuntimeTurnValue } from "../../lib/live-chat-turn";
+import { ChatMarkdown } from "./chat-markdown";
 
 export type ReasoningView = { open: boolean; top?: number };
 export const ReasoningExpansion = createContext<Map<string, ReasoningView> | undefined>(undefined);
@@ -54,7 +55,11 @@ export function ReasoningBlock({ itemId, summary, regime, done, durationMs }: Re
           saved?.set(itemId, { open: true, top: el.scrollTop });
           if (manual !== true) setManual(true);
         }
-      }}>{summary}</div>}
+      }}>
+      {regime === "summary"
+        ? <ChatMarkdown text={summary} allowImages={false} className="whitespace-normal text-inherit [&_strong]:text-inherit" />
+        : summary}
+    </div>}
   </div>;
 }
 
