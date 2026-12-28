@@ -169,10 +169,9 @@ def _matching_chat_response(chat: Mapping[str, object], session_id: str, client_
 
 
 def avatar_view_previews(result: Mapping):
-    """Pair verified offscreen camera receipts with their original published frame."""
+    """Pair verified scene observations with their original published frames."""
     if (result.get("schema") != "vrcforge.scene_observation.v1" or result.get("status") != "completed"
-            or result.get("verified") is not True or not result.get("avatarPath")
-            or not isinstance(result.get("frames"), list)):
+            or result.get("verified") is not True or not isinstance(result.get("frames"), list)):
         return
     for index, frame in enumerate(result["frames"]):
         if not isinstance(frame, Mapping) or frame.get("mimeType") != "image/png":

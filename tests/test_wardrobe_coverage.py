@@ -413,6 +413,15 @@ def test_visual_checkpoint_attaches_wardrobe_coverage_only_for_explicit_multi_sl
     ordinary = reviewed_question_evidence([*tracked, untracked], [untracked["actionId"]], _capture_ids(untracked))
     assert "visualReview" not in ordinary
 
+    free_camera = photo(2, "full")
+    free_camera["actionId"] = "free-camera"
+    free_camera["result"].pop("avatarPath")
+    free_camera["result"].pop("parameterReadback")
+    assert _capture_ids(free_camera)
+    unbound = reviewed_question_evidence([*tracked, free_camera], [free_camera["actionId"]],
+                                         _capture_ids(free_camera))
+    assert "visualReview" not in unbound
+
 
 def test_question_persists_the_verified_triptych_and_only_the_origin_can_read_it(tmp_path):
     import threading

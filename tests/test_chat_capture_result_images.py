@@ -1,15 +1,79 @@
 from backend.sessions import handoff as session_handoff_storage
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
 
 import pytest
 from PIL import Image
+from agent_general_no_progress import visual_review_observations
 from chat_resource_image import _matching_chat_response, public_capture_previews, read_chat_scene_image_resource
 from mcp_resource_registry import McpResourceRegistry
 from scene_capture_preview import publish_scene_capture_preview
+
+
+def test_verified_scene_observation_without_avatar_identity_projects_and_reads_a_chat_preview(tmp_path):
+    from runtime_frame_resources import publish_verified_frames
+
+    job_id = "a" * 32
+    session_id = "session-free-camera"
+    client_turn_id = "turn-free-camera"
+    project = tmp_path / "project"
+    project.mkdir()
+    artifact_root = tmp_path / "runtime-observations"
+    frame_path = artifact_root / job_id / "000.png"
+    frame_path.parent.mkdir(parents=True)
+    Image.new("RGB", (8, 8), "blue").save(frame_path, format="PNG")
+    result = {
+        "schema": "vrcforge.scene_observation.v1",
+        "status": "completed",
+        "verified": True,
+        "jobId": job_id,
+        "scenePath": "Assets/Review.unity",
+        "width": 8,
+        "height": 8,
+        "readback": {},
+        "frames": [{
+            "imagePath": str(frame_path),
+            "sha256": hashlib.sha256(frame_path.read_bytes()).hexdigest(),
+            "mimeType": "image/png",
+            "sampleIndex": 0,
+            "unityFrame": 1,
+            "actualElapsedSeconds": 0.1,
+        }],
+    }
+    registry = McpResourceRegistry(tmp_path / "registry")
+    registry.context.set(f"runtime:{session_id}")
+    registry.project.set(str(project))
+    result["frames"] = publish_verified_frames(
+        registry, result, artifact_root, {"project": {"root": str(project)}},
+    )
+    uri = result["frames"][0]["resourceUri"]
+
+    previews = public_capture_previews(result)
+    assert previews == [{"angle": "", "preview": {
+        "schema": "vrcforge.runtime_observation_frame.v1",
+        "mimeType": "image/png",
+        "captureId": f"{job_id}:0",
+        "resourceUri": uri,
+    }}]
+    step = {"actionId": "free-camera", "status": "executed", "result": result}
+    observations = visual_review_observations([step])
+    preview_rows = [row for row in observations if row.get("previewAvailable")]
+    assert len(preview_rows) == 1
+    assert preview_rows[0]["resourceUri"] == uri
+    assert preview_rows[0]["targetPath"] is None
+    response = {"sessionId": session_id, "clientTurnId": client_turn_id, "steps": [step]}
+    chat = {"sessionId": session_id, "projectPath": str(project),
+            "items": [{"type": "agent", "response": response}]}
+    fetched = read_chat_scene_image_resource(
+        registry, uri=uri, session_id=session_id, client_turn_id=client_turn_id,
+        project_path=str(project), chat=chat,
+    )
+    assert fetched["sha256"] == result["frames"][0]["sha256"]
+    assert fetched["pngBase64"]
 
 
 def test_capture_result_authorizes_exact_turn_and_projects_only_safe_metadata(tmp_path):
