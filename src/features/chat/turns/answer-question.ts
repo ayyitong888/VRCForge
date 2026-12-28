@@ -74,9 +74,11 @@ export function createQuestionAnswerActions(input: {
       runtimeContinuation,
     });
     if (owner) {
+      const visualRejection = question.kind === "visual_checkpoint"
+        && question.options?.some(option => option.id === optionId && (option.resolution === "fail" || option.id === "fail"));
       input.persistAnswer(owner.id, questionAnswerItem(
         receipt.question,
-        receipt.question.answer || value,
+        visualRejection ? value : receipt.question.answer || value,
         attachments,
       ));
     }

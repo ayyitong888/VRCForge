@@ -95,6 +95,7 @@ const questionReceipt={questionId:'visual-review',question:'Review the avatar fr
 const skipped=questionAnswerItem({...questionReceipt,selectedOptionId:'skip'},'Skip');
 const typed=questionAnswerItem({...questionReceipt,selectedOptionId:'custom'},'Skipped');
 const legacy=questionAnswerItem(questionReceipt,'Skipped');
+const visualReview=questionAnswerItem({...questionReceipt,kind:'visual_checkpoint',selectedOptionId:'request-adjustment'},'Hand and lower legs need review.');
 const normal=questionAnswerItem({...questionReceipt,selectedOptionId:'custom'},'Keep the navy outfit.',[
   {id:'avatar-review',type:'image/png',name:'review.png',dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j05kAAAAASUVORK5CYII='},
 ]);
@@ -183,7 +184,7 @@ truncationRoot.id='truncated-output';
 document.getElementById('root').after(truncationRoot);
 const ready=initializeI18n();
 void ready.then(()=>createRoot(truncationRoot).render(<TruncatedTurn/>));
-void ready.then(()=>createRoot(document.getElementById('root')).render(<><section id="paginated"><PaginatedTurn/></section><section id="unknown-page-count"><ConversationCard item={{id:'unknown-page-count',type:'streaming',clientTurnId:'unknown-page-turn',text:'',timeline:[unknownPage]}}/></section><section id="transition"><RunningToTerminal/></section><section id="active-agent"><ConversationCard item={recoveredAgent} runtimeActive={true}/></section><section id="settled-stale"><ConversationCard item={settledStaleItem}/></section><HistoryFeedRegression/><section id="history"><ConversationCard item={item} developerOptionsEnabled/></section><section id="pending"><ConversationCard item={pending}/></section><section id="steps-only"><ConversationCard item={legacySteps}/></section><section id="interrupted"><ConversationCard item={interrupted}/></section><section id="question-interrupted"><ConversationCard item={questionInterrupted}/></section><section id="turn-failed"><ConversationCard item={{id:"failed",type:"agent",response:{plan:{nextStep:"failed",plannerFailure:{code:"turn_failed"},businessStatus:{code:"turn_failed",message:"The runtime turn failed before it could finish."}}}}}/></section><section id="planner-step"><ConversationCard item={withPlannerStep}/></section>{[skipped,typed,legacy,normal,longReply].map((answer,index)=><section key={index} id={'review-'+index}><ConversationCard item={answer}/></section>)}<section id="recovered"><ConversationCard item={recovered}/></section><section id="revised"><ConversationCard item={revised}/></section>
+void ready.then(()=>createRoot(document.getElementById('root')).render(<><section id="paginated"><PaginatedTurn/></section><section id="unknown-page-count"><ConversationCard item={{id:'unknown-page-count',type:'streaming',clientTurnId:'unknown-page-turn',text:'',timeline:[unknownPage]}}/></section><section id="transition"><RunningToTerminal/></section><section id="active-agent"><ConversationCard item={recoveredAgent} runtimeActive={true}/></section><section id="settled-stale"><ConversationCard item={settledStaleItem}/></section><HistoryFeedRegression/><section id="history"><ConversationCard item={item} developerOptionsEnabled/></section><section id="pending"><ConversationCard item={pending}/></section><section id="steps-only"><ConversationCard item={legacySteps}/></section><section id="interrupted"><ConversationCard item={interrupted}/></section><section id="question-interrupted"><ConversationCard item={questionInterrupted}/></section><section id="turn-failed"><ConversationCard item={{id:"failed",type:"agent",response:{plan:{nextStep:"failed",plannerFailure:{code:"turn_failed"},businessStatus:{code:"turn_failed",message:"The runtime turn failed before it could finish."}}}}}/></section><section id="planner-step"><ConversationCard item={withPlannerStep}/></section><section id="visual-review-answer"><ConversationCard item={visualReview}/></section>{[skipped,typed,legacy,normal,longReply].map((answer,index)=><section key={index} id={'review-'+index}><ConversationCard item={answer}/></section>)}<section id="recovered"><ConversationCard item={recovered}/></section><section id="revised"><ConversationCard item={revised}/></section>
 <section id="mixed-receipts"><ConversationCard item={mixedReceipts}/></section>
 <section id="edits"><ConversationCard item={edits}/></section>
 <section id="status-tools"><ConversationCard item={statusTools}/></section>
@@ -307,6 +308,12 @@ try {
     assert.notEqual(await bubble.locator('[data-question-answer-anchor] .chat-markdown').evaluate(el => getComputedStyle(el).color), await bubble.evaluate(el => getComputedStyle(el.querySelector('[data-question-answer-value] .chat-markdown')).color), 'the question reference in the answer is muted');
     assert.equal(await originalQuestion.innerText(), 'Review the avatar from the front.');
   }
+
+  const visualAnswer = page.locator('#visual-review-answer');
+  assert.equal(await visualAnswer.locator('[data-question-answer-value]').innerText(), 'Hand and lower legs need review.');
+  assert.equal(await visualAnswer.locator('[data-chat-question-prompt]').count(), 0,
+    'visual review answers keep question context out of the user bubble');
+  assert.equal(await visualAnswer.locator('[data-user-message-bubble]').innerText(), 'Hand and lower legs need review.');
 
   const longBubble = page.locator('#review-4 [data-user-message-bubble]');
   const quote = longBubble.locator('details');

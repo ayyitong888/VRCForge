@@ -17,6 +17,7 @@ from agent_question_service import (
     QUESTION_INPUT_SCHEMA,
     RuntimeQuestionResolutionPort,
 )
+from backend.tasks.visual_feedback import needs_clarification
 
 HANDOFF = {
     "completedWork": "Opened the setup window.",
@@ -515,6 +516,32 @@ def test_visual_checkpoint_rejects_inferred_or_unknown_resolution(tmp_path: Path
     feedback = service.answer(created["question"]["questionId"], {"sessionId": "s", "answer": "Looks okay"})
     assert feedback["question"]["status"] == "answered"
     assert feedback["question"]["resolution"] == ""
+
+
+@pytest.mark.parametrize(("answer", "expected_answer", "clarification"), [
+    ("", "Needs adjustment", True),
+    ("Needs adjustment", "Needs adjustment", True),
+    ("The lower body is missing", "The lower body is missing", False),
+])
+def test_visual_fail_choice_persists_feedback_and_clarification_state_across_reload(
+    tmp_path: Path, answer: str, expected_answer: str, clarification: bool,
+) -> None:
+    lock = threading.RLock()
+    service = _service(tmp_path, lock, [])
+    created = service.create({
+        "kind": "visual_checkpoint", "question": "Inspect the appearance.", "sessionId": "s",
+        "options": [
+            {"id": "pass", "label": "Pass", "resolution": "pass"},
+            {"id": "fail", "label": "Needs adjustment", "resolution": "fail"},
+        ],
+    })["question"]
+    payload = {"sessionId": "s", "selectedOptionId": "fail", "answer": answer}
+    answered = service.answer(created["questionId"], payload)["question"]
+    reloaded = _service(tmp_path, lock, []).list(session_id="s", include_answered=True)["questions"][0]
+    assert answered["resolution"] == reloaded["resolution"] == "fail"
+    assert answered["answer"] == reloaded["answer"] == expected_answer
+    assert needs_clarification(answered) is clarification
+    assert needs_clarification(reloaded) is clarification
 
 
 def test_visual_checkpoint_settle_only_records_superseded_fail_without_dispatch(tmp_path: Path) -> None:

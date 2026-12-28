@@ -858,7 +858,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     pauseStatus?: RuntimePauseStatus;
     outputTruncation?: RuntimeOutputTruncation;
     businessStatus?: RuntimeBusinessStatus;
-    wardrobeCoverage?: WardrobeCoverage;
+    visualReview?: VisualReview;
     hardError?: RuntimeHardError;
     publicMessages?: Array<{
       id: string;
@@ -1327,28 +1327,23 @@ export type AgentQuestionOption = {
   resolution?: "pass" | "fail" | "uncertain" | "later";
 };
 
-export type WardrobeCoverageCapture = {
+export type VisualReviewCapture = {
   resourceUri: string;
   clientTurnId: string;
   sessionId?: string;
   label: string;
 };
 
-export type WardrobeCoverageSlot = {
-  name: string;
-  value: number;
-  parameterName: string;
-  avatarPath: string;
-  gmVerified: boolean;
-  meshChecked: boolean;
-  stale: boolean;
-  viewCoverage: string[];
-  captures: WardrobeCoverageCapture[];
+export type VisualReviewGroup = {
+  label: string;
+  captures: VisualReviewCapture[];
+  details?: string[];
 };
 
-export type WardrobeCoverage = {
-  notice: string;
-  slots: WardrobeCoverageSlot[];
+export type VisualReview = {
+  groups?: VisualReviewGroup[];
+  notice?: string;
+  followup?: string;
 };
 
 export type AgentQuestion = {
@@ -1357,7 +1352,7 @@ export type AgentQuestion = {
   questionId: string;
   originClientTurnId?: string;
   originTurnId?: string;
-  reviewedCaptures?: Array<{ resourceUri: string; clientTurnId: string; label: string; sessionId?: string }>;
+  reviewedCaptures?: VisualReviewCapture[];
   unavailableCaptureIds?: string[];
   reviewedVisualActionIds?: string[];
   reviewedActionIds?: string[];
@@ -1374,7 +1369,7 @@ export type AgentQuestion = {
   /** Server-derived authority that this question currently blocks its agent run. */
   needsUserAction?: boolean;
   userActionSummary?: UserActionSummary;
-  wardrobeCoverage?: WardrobeCoverage;
+  visualReview?: VisualReview;
   retiredLoopPause?: boolean;
   answer?: string;
   selectedOptionId?: string;

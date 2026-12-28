@@ -2666,20 +2666,14 @@
         "uncertain": "不確定",
         "later": "稍後處理"
       },
-      "notePlaceholder": "可補充驗收說明…",
-      "coverage": {
-        "gmVerified": "檔位已切換並讀回",
-        "gmMissing": "檔位尚未驗證",
-        "meshChecked": "已檢查穿模",
-        "meshMissing": "尚未檢查穿模",
-        "stale": "寫入後需要重新驗證",
-        "viewsLabel": "實拍視角：{{views}}",
-        "views": { "full": "全身", "upper": "上半身", "lower": "下半身含足部" },
-        "noModifiedCapture": "暫無修改後實拍",
+      "notePlaceholder": "可補充驗收說明…"
+    },
+    "visualReview": {
+        "pendingGroups": "待檢查：{{groups}}",
+        "groupsLabel": "實拍分組",
         "additionalCaptures": "其他實拍",
-        "requestReview": "要",
+        "requestReview": "立即檢查",
         "reviewRequested": "已提交"
-      }
     },
     "label": "智慧體提問",
     "title": "問題",

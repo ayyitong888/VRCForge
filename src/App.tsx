@@ -140,7 +140,7 @@ import { projectNavigation } from "./app/navigation/project-navigation";
 import { useDashboardProjectSelection } from "./app/navigation/use-dashboard-project-selection";
 import { useChatNavigation } from "./app/navigation/use-chat-navigation";
 import { submitComposerTurn } from "./features/chat/turns/submit-composer-turn";
-import { useWardrobeCoverageFollowup } from "./features/chat/turns/use-wardrobe-coverage-followup";
+import { useVisualReviewFollowup } from "./features/chat/turns/use-visual-review-followup";
 import { useFollowupReceipts, useQueueResumption } from "./features/chat/turns/use-queue-resumption";
 import { bindChatQueue } from "./features/chat/turns/chat-queue";
 import { createInteractiveStop } from "./features/chat/turns/interactive-stop";
@@ -1357,11 +1357,11 @@ export default function App() {
     setPendingQuestionReply({ chatId: displayChat.id, questionId });
     setActiveView("chat");
   };
-  const hasPendingCoverageQuestion = Boolean(pendingReplyQuestionId || scopedAgentQuestions.some(question => question.status === "pending"));
-  const requestWardrobeCoverageReview = useWardrobeCoverageFollowup({
+  const hasPendingReviewQuestion = Boolean(pendingReplyQuestionId || scopedAgentQuestions.some(question => question.status === "pending"));
+  const requestVisualReview = useVisualReviewFollowup({
     activeChatId: activeChatId || "",
     chatAvailable,
-    hasPendingQuestion: hasPendingCoverageQuestion,
+    hasPendingQuestion: hasPendingReviewQuestion,
     ...providerSnapshot,
     thinkingLevel: apiConfig?.thinking_level || "",
     loadChatOwner,
@@ -2509,8 +2509,8 @@ export default function App() {
                       onCopyItem={copyConversationItem}
                       onOpenDoctor={openDoctor}
                       onSaveOperationAsSkill={(summary) => void openSkillsWithCapturedPath(summary)}
-                      onRequestWardrobeCoverageReview={!previewChat && !hasPendingCoverageQuestion
-                        ? requestWardrobeCoverageReview : undefined}
+                      onRequestVisualReview={!previewChat && !hasPendingReviewQuestion
+                        ? requestVisualReview : undefined}
                       {...historyGoalRecaps(activeChatId, backgroundGoals)}
                       handoffBusyId={sessionHandoff.busyId}
                       onAcceptHandoff={sessionHandoff.accept}

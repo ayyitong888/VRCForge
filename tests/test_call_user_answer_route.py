@@ -69,11 +69,12 @@ def test_question_answer_route_preserves_visual_verdict_and_attachment(tmp_path,
     assert result["question"]["resolution"] == "pass"
 
 
-@pytest.mark.parametrize(("choice", "resolution"), [
-    ("later", "later"), ("uncertain", "uncertain"), ("skip", ""),
-    ("fail", "fail"), ("custom", ""), ("pass", "pass"),
+@pytest.mark.parametrize(("choice", "resolution", "text"), [
+    ("later", "later", "Later"), ("uncertain", "uncertain", "Uncertain"), ("skip", "", ""),
+    ("fail", "fail", ""), ("fail", "fail", "手臂胸和腿怎么没了"),
+    ("custom", "", "请检查这件衣服的贴合情况"), ("pass", "pass", "Pass"),
 ])
-def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp_path, monkeypatch, choice, resolution):
+def test_visual_answer_route_after_origin_returns(tmp_path, monkeypatch, choice, resolution, text):
     from tests.test_agent_question_runtime_continuation import _scripted_question
     gateway, first, question, prompts, results, completed = _scripted_question(
         tmp_path, question_params={
@@ -98,7 +99,6 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
             {"tool": "vrcforge_ask_user", "result": {"resolution": "pass"}},
         ]}],
     })
-    text = "请检查这件衣服的贴合情况" if choice == "custom" else "" if choice == "skip" else choice.title()
     request = AgentQuestionAnswerRequest.model_validate({
         "answer": text, "selectedOptionId": choice, "sessionId": "runtime-session",
         "projectRoot": str(tmp_path),
@@ -108,7 +108,8 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
         assert result["question"]["status"] == "answered"
         assert result["question"]["resolution"] == resolution
         assert result["question"]["selectedOptionId"] == choice
-        assert result["question"]["answer"] == text
+        bare_rejection = choice == "fail" and not text
+        assert result["question"]["answer"] == ("Fail" if bare_rejection else text)
         if choice == "skip":
             assert result["runtimeContinuation"]["status"] == "settled_without_dispatch"
             assert not completed.is_set()
@@ -118,7 +119,10 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
             assert completed.wait(5)
             assert results[0]["sessionId"] == first["sessionId"]
             assert results[0]["turnId"] != first["turnId"]
-            if choice == "later":
+            if bare_rejection:
+                assert len(prompts) == 1
+                assert results[0]["plan"]["completionGate"]["reason"] == "visual_feedback_required"
+            elif choice == "later":
                 assert len(prompts) == 1
                 assert results[0]["plan"]["completionGate"]["reason"] == "user_deferred"
             else:

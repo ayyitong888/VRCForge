@@ -47,6 +47,24 @@ def test_old_incomplete_reply_private_guidance_is_not_a_business_message():
         assert result["plan"]["businessStatus"] == {"code": notice["code"], "blockerReason": "tool_failed"}
 
 
+def test_grouped_review_survives_delivery_and_reloading_a_clipped_turn(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.sessions import history
+
+    review = {"groups": [{"label": "East entrance", "captures": [], "details": ["Night view pending"]}],
+              "notice": "Missing night view", "followup": "Check the entrance at night."}
+    owner = {"sessionId": "session", "turnId": "turn", "clientTurnId": "client",
+             "continuationSource": "foreground_completed"}
+    event = project_runtime_turn_event({**owner, "plan": {"nextStep": "done", "visualReview": review}})
+    assert project_response(event)["plan"]["visualReview"] == review
+    monkeypatch.setattr(history, "_runtime_history", SimpleNamespace(read_terminal_continuation=lambda **_: event),
+                        raising=False)
+    item = {"type": "agent", "id": "review", "response": {**owner, "plan": {}, "timelineTruncated": True}}
+    restored = history._restore_public_chat_item(item, owner["sessionId"])
+    assert restored["response"]["plan"]["visualReview"] == review
+
+
 def test_output_truncation_stays_separate_across_terminal_reprojection() -> None:
     original = "    First fragment.\n\nSecond fragment. "
     partial = {"id": "public-final", "phase": "final_answer", "text": original}

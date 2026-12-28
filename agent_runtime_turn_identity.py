@@ -31,6 +31,11 @@ def continuation_identity(source: str, context: Mapping | None) -> dict[str, str
     return identity
 
 
+def root_client_turn_id(value: str) -> str:
+    """Return the part of a client turn ID retained across continuations."""
+    return _COMPACT_PARENT_TAG.sub("", _CONTINUATION_MARKER.split(value, maxsplit=1)[0])
+
+
 def continuation_client_turn_id(
     parent_id: str, kind: str, resource_id: str, *, feedback_revision: int = 0,
 ) -> str:
@@ -50,7 +55,6 @@ def continuation_client_turn_id(
     if len(suffix) > max_suffix:
         suffix_tag = "~e" + sha256(suffix.encode("utf-8", "surrogatepass")).hexdigest()[:24]
         suffix = suffix[:max_suffix - len(suffix_tag)] + suffix_tag
-    root = _CONTINUATION_MARKER.split(parent_id, maxsplit=1)[0]
-    root = _COMPACT_PARENT_TAG.sub("", root)
+    root = root_client_turn_id(parent_id)
     root_room = MAX_RUNTIME_CLIENT_TURN_ID_LENGTH - len(parent_tag) - len(suffix)
     return root[:root_room] + parent_tag + suffix

@@ -3,7 +3,7 @@ import type { ChatAttachment, ConversationItem } from "./chat-types";
 
 /** Keep an answer tied to its ask_user record without creating a new user turn. */
 export function questionAnswerItem(
-  question: Pick<AgentQuestion, "questionId" | "header" | "question" | "questionFeedbackRevision" | "updatedAt"
+  question: Pick<AgentQuestion, "questionId" | "kind" | "header" | "question" | "questionFeedbackRevision" | "updatedAt"
     | "answeredAt" | "createdAt" | "originClientTurnId" | "originTurnId" | "attachments" | "selectedOptionId">,
   text: string,
   attachments?: ChatAttachment[],
@@ -27,6 +27,7 @@ export function questionAnswerItem(
     ...(question.createdAt ? { askedAt: question.createdAt } : {}),
     ...(question.header?.trim() ? { header: question.header.trim() } : {}),
     ...(question.question?.trim() ? { question: question.question.trim() } : {}),
+    ...(question.kind ? { questionKind: question.kind } : {}),
     text,
     revision,
     ...(question.selectedOptionId ? { selectedOptionId: question.selectedOptionId } : {}),

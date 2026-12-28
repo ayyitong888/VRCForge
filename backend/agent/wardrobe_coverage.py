@@ -11,6 +11,7 @@ from chat_resource_image import avatar_view_previews, public_capture_previews
 
 
 _VIEWS = ("full", "upper", "lower")
+_VIEW_LABELS = dict(zip(_VIEWS, ("全身", "上半身", "下半身")))
 _WARDROBE_WRITE = "vrcforge_add_wardrobe_outfit"
 _PARAMETER_WRITE = "vrcforge_gesture_manager_set_parameter"
 
@@ -31,7 +32,7 @@ def missing_notice(slots):
     if missing:
         gaps.append(f"{_count(missing)}套还没确认切换稳定")
     views = {}
-    for region, description in zip(_VIEWS, ("全身", "上半身", "下半身")):
+    for region, description in _VIEW_LABELS.items():
         absent = tuple(i for i, slot in enumerate(slots) if region not in slot["viewCoverage"])
         if absent:
             views.setdefault(absent, []).append(description)
@@ -43,6 +44,64 @@ def missing_notice(slots):
     if not gaps:
         return ""
     return f"{_count(len(slots))}套做好了，其中" + "，".join(gaps) + "，可能有穿模。要我现在检查吗？"
+
+
+def visual_review(coverage):
+    """Project the trusted ledger into generic review groups for the current evidence surface."""
+    slots = coverage.get("slots") if isinstance(coverage, dict) else None
+    if not slots:
+        return {}
+    groups = []
+    for slot in slots:
+        views = [label for region, label in _VIEW_LABELS.items() if region in slot["viewCoverage"]]
+        details = [
+            "档位切换稳定：已验证" if slot["gmVerified"] else "档位切换稳定：待验证",
+            "已检查视角：" + ("、".join(views) if views else "暂无"),
+            "衣物交叉测量：" + ("已完成" if slot["meshChecked"] else "待完成"),
+        ]
+        if slot["stale"]:
+            details.append("本档检查结果已过期，需要重新检查。")
+        groups.append({"label": slot["name"], "captures": slot["captures"], "details": details})
+    review = {"groups": groups}
+    if notice := coverage.get("notice"):
+        review["notice"] = notice
+        review["followup"] = "请按上方缺项补查，完成后再确认交付。"
+    return review
+
+
+def reviewed_visual_evidence(steps, selected, shown):
+    """Map a checkpoint to the complete ledgers for selectors its evidence spans."""
+    capture_action_slots = {}
+    coverage = build(steps, capture_action_slots=capture_action_slots)
+    slots = coverage.get("slots") if isinstance(coverage, dict) else None
+    if not slots:
+        return {}
+    slot_by_uri = {}
+    tracked = set()
+    for slot in slots:
+        key = (slot["avatarPath"], slot["parameterName"], slot["value"])
+        tracked.add(key)
+        for capture in slot["captures"]:
+            slot_by_uri.setdefault(capture["resourceUri"], set()).add(key)
+
+    reviewed = set()
+    for row in shown:
+        if uri := row.get("resourceUri"):
+            reviewed.update(slot_by_uri.get(uri, ()))
+    available_actions = {row["actionId"] for row in selected if row.get("previewAvailable")}
+    for row in selected:
+        action_id = row.get("actionId")
+        if action_id not in available_actions:
+            reviewed.update(capture_action_slots.get(action_id, ()))
+
+    values_by_selector = {}
+    for avatar, parameter, value in reviewed & tracked:
+        values_by_selector.setdefault((avatar, parameter), set()).add(value)
+    selectors = {selector for selector, values in values_by_selector.items() if len(values) > 1}
+    if not selectors:
+        return {}
+    matched_slots = [slot for slot in slots if (slot["avatarPath"], slot["parameterName"]) in selectors]
+    return visual_review({"slots": matched_slots, "notice": missing_notice(matched_slots)})
 
 
 def _integer(value):
@@ -217,7 +276,8 @@ def _read_parameters(result, avatar):
                 yield entry.get("name"), entry.get("value")
 
 
-def build(steps):
+def build(steps, *, capture_action_slots: dict[str, set[tuple[str, str, int]]] | None = None,
+          delivery_turns: set[str] | None = None):
     """Fold ordered, scoped receipts. A parameter write selects a slot, a later observation verifies it."""
     slots: dict[tuple[str, str, int], dict[str, Any]] = {}
     targets = {}
@@ -225,7 +285,10 @@ def build(steps):
     dedicated = set()
     selected = {}
     settled = set()
+    delivered = set()
+    switches = {}
     for step in steps:
+        delivering = delivery_turns is not None and step["clientTurnId"] in delivery_turns
         tool = step.get("tool")
         result = ensure_dict(step.get("result"))
         outcome = ensure_dict(step.get("outcome"))
@@ -242,6 +305,10 @@ def build(steps):
             if (success and committed and result.get("readbackVerified") is True
                     and value == _value(result.get("requestedValue")) and (*owner, value) in slots):
                 selected[owner] = value
+                if delivering:
+                    switches.setdefault(owner, set()).add(value)
+                    if len(switches[owner]) > 1:
+                        delivered.add(owner)
             continue
         if tool in {"vrcforge_set_play_mode", "vrcforge_gesture_manager_enter_play_mode"}:
             selected.clear()
@@ -252,6 +319,8 @@ def build(steps):
                 and result.get("preview") is not True and (committed or restored or result.get("mutationApplied") is True)):
             selected.clear()
             settled.clear()
+            if capture_action_slots is not None:
+                capture_action_slots.clear()
             for slot in slots.values():
                 slot.update(stale=True, gmVerified=False, viewCoverage=[], meshChecked=False, captures=[])
             verified = result.get("readbackVerified", result.get("verified") and result.get("persistedReadback"))
@@ -261,6 +330,8 @@ def build(steps):
                 value = _value(result.get("assignedValue"))
                 if value is None:
                     continue
+                if delivering:
+                    delivered.add(owner)
                 default = _value(result.get("wardrobeDefaultValue"))
                 if default is not None:
                     names = [n for n in ensure_list(result.get("defaultWardrobeStateNames")) if isinstance(n, str) and n]
@@ -276,9 +347,13 @@ def build(steps):
                 if written.record(tool, result):
                     entries = {key: (label, paths) for key, label, paths in written.project() if key not in dedicated}
                     for key in written.keys - entries.keys() - dedicated:
+                        if delivering:
+                            delivered.add(key[:2])
                         slots.pop(key, None)
                         targets.pop(key, None)
                     for key, (label, paths) in entries.items():
+                        if delivering and (key not in slots or slots[key]["name"] != label or targets[key] != paths):
+                            delivered.add(key[:2])
                         slots.setdefault(key, _slot(*key, label))["name"] = label
                         targets[key] = paths
                     written.keys = set(entries)
@@ -300,9 +375,26 @@ def build(steps):
                     slot.update(gmVerified=True, stale=False)
             if pair not in settled:
                 continue
+            if capture_action_slots is not None and tool in CAPTURE_TOOLS | {"vrcforge_capture_views"}:
+                action_id = step.get("actionId")
+                captures = result.get("captures") if isinstance(result.get("captures"), list) else [result]
+                target_paths = {
+                    str(ensure_dict(capture.get("cameraEvidence")).get("targetPath")
+                        or capture.get("avatarPath") or avatar or "").strip("/")
+                    for capture in captures if isinstance(capture, dict)
+                }
+                if isinstance(action_id, str) and any(
+                    target == root or any(_under(target, obj) for obj in targets.get(key, ()))
+                    for target in target_paths
+                ):
+                    capture_action_slots.setdefault(action_id, set()).add(key)
             turn, source = step["clientTurnId"], step["captureSessionId"]
             if tool == "vrcforge_capture_views" and avatar == root and name in readings:
                 for frame, preview in avatar_view_previews(result):
+                    camera = ensure_dict(frame.get("cameraEvidence") or result.get("cameraEvidence"))
+                    target = camera.get("targetPath") or frame.get("avatarPath") or result.get("avatarPath")
+                    if target != root:
+                        continue
                     _record(slot, preview, turn, source)
                     region = frame.get("viewRegion")
                     if (region not in _VIEWS or frame.get("projectionVerified") is not True
@@ -314,13 +406,13 @@ def build(steps):
             elif tool in CAPTURE_TOOLS and result.get("readbackVerified") is True:
                 for capture in rows(result, "captures") if isinstance(result.get("captures"), list) else (result,):
                     target = ensure_dict(capture.get("cameraEvidence")).get("targetPath") or avatar
-                    if _under(target, root):
+                    if target == root or any(_under(target, obj) for obj in targets.get(key, ())):
                         for preview in public_capture_previews(capture):
                             _record(slot, preview, turn, source)
             elif tool == "vrcforge_inspect_skinned_mesh_deformation":
                 if _measured(ensure_dict(result.get("meshCoverage")), root, targets.get(key)):
                     slot["meshChecked"] = True
-    if not slots:
+    ordered = [slots[key] for key in sorted(slots) if delivery_turns is None or key[:2] in delivered]
+    if not ordered:
         return {}
-    ordered = [slots[key] for key in sorted(slots)]
     return {"slots": ordered, "notice": missing_notice(ordered)}

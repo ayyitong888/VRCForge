@@ -244,7 +244,7 @@ def _restore_public_chat_item(item: Mapping[str, Any], session_id: str | None) -
                 restored[key] = boundary[key]
         old_plan = {key: val for key, val in ensure_dict(response.get("plan")).items() if key != "reason"}
         restored["plan"] = {**old_plan, **boundary["plan"]}
-    dialogue = {key: boundary["plan"][key] for key in ("publicMessages", "wardrobeCoverage")
+    dialogue = {key: boundary["plan"][key] for key in ("publicMessages", "visualReview")
                 if boundary["plan"].get(key) is not None}
     if dialogue:
         restored["plan"] = {**ensure_dict(restored.get("plan")), **dialogue}

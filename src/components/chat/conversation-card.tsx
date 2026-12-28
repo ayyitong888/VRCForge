@@ -40,9 +40,8 @@ import { OutputBlock } from "../ui/output-block";
 import { ChatMarkdown } from "./chat-markdown";
 import { ChatResourceImageContext } from "../../features/chat/media/chat-resource-image";
 import { capturePreviewsForQuestion } from "../../features/chat/questions/capture-previews";
-import { QuestionCaptureGallery } from "../../features/chat/questions/question-capture-gallery";
-import { WardrobeCoverageEvidence, WardrobeCoverageNotice, WardrobeCoverageReviewButton } from "../../features/chat/questions/wardrobe-coverage";
-import { stripWardrobeCoverageNotice, wardrobeCoverageFollowupMessage } from "../../lib/wardrobe-coverage";
+import { VisualReviewEvidence } from "../../features/chat/questions/visual-review-evidence";
+import { stripVisualReviewNotice } from "../../lib/visual-review";
 import { ChatToolDetail, ToolDiagnosticsContext } from "./chat-tool-detail";
 import { concreteTitle, activityIcon, activityIcons } from "./tool-activity-summary";
 import { UserActionSummaryDetails } from "./agent-question-card";
@@ -165,7 +164,7 @@ function ConversationCardView({
   saveOperationSummary,
   saveOperationTool,
   onSaveOperationAsSkill,
-  onRequestWardrobeCoverageReview,
+  onRequestVisualReview,
   questionAlreadyShown,
   suppressedQuestionNoticeIds,
   streamingStatus,
@@ -229,7 +228,7 @@ function ConversationCardView({
   saveOperationSummary?: PathToSkillOperationSummary;
   saveOperationTool?: string;
   onSaveOperationAsSkill?: (summary: PathToSkillOperationSummary) => void;
-  onRequestWardrobeCoverageReview?: (message: string) => Promise<boolean>;
+  onRequestVisualReview?: (message: string) => Promise<boolean>;
   questionAlreadyShown?: boolean;
   suppressedQuestionNoticeIds?: ReadonlySet<string>;
   streamingStatus?: { nowMs?: number; preparing?: boolean; suppressed?: boolean; waitingForUser?: boolean };
@@ -261,23 +260,23 @@ function ConversationCardView({
   const response = useMemo(() => {
     if (!agentItem) return undefined;
     const source = responseWithItemTimeline(agentItem);
-    const notice = source.plan.wardrobeCoverage?.notice;
+    const notice = source.plan.visualReview?.notice;
     if (!notice?.trim()) return projectRuntimeResponseForDisplay(source, t, retiredLoopPause);
     let strippedFinalEvent = false;
     const withoutNotice = {
       ...source,
       plan: {
         ...source.plan,
-        reply: stripWardrobeCoverageNotice(source.plan.reply, notice),
+        reply: stripVisualReviewNotice(source.plan.reply, notice),
         publicMessages: source.plan.publicMessages?.map(message => ({
           ...message,
-          text: message.phase === "final_answer" ? stripWardrobeCoverageNotice(message.text, notice) : message.text,
+          text: message.phase === "final_answer" ? stripVisualReviewNotice(message.text, notice) : message.text,
         })),
       },
       timeline: source.timeline?.map(event => {
         if (strippedFinalEvent || event.kind !== "assistant" || event.payload?.phase !== "final_answer") return event;
         strippedFinalEvent = true;
-        return { ...event, payload: { ...event.payload, summary: stripWardrobeCoverageNotice(event.payload.summary, notice) } };
+        return { ...event, payload: { ...event.payload, summary: stripVisualReviewNotice(event.payload.summary, notice) } };
       }),
     };
     return projectRuntimeResponseForDisplay(withoutNotice, t, retiredLoopPause);
@@ -306,7 +305,7 @@ function ConversationCardView({
   ) : agentProcessSupplement, [historyTimelinePage, historyOpen, pageVersion, agentProcessSupplement]);
   const questionRows = useMemo(() => timelineQuestions?.filter(message =>
     message.kind !== "ask" || message.answer.questionId !== pendingQuestionId
-      || Boolean(message.question?.wardrobeCoverage || message.question?.reviewedCaptures?.length || message.question?.unavailableCaptureIds?.length)
+      || Boolean(message.question?.visualReview || message.question?.reviewedCaptures?.length || message.question?.unavailableCaptureIds?.length)
   ).map(({ kind, answer, timestamp, question }) => {
     if (kind === "ask") {
       const prompt = answer.question || "";
@@ -321,19 +320,16 @@ function ConversationCardView({
         ? businessStatus.userActionSummary : undefined;
       const timeline = item.type === "agent" ? item.timeline || item.response.timeline
         : item.type === "streaming" ? item.timeline : undefined;
-      const displayedPrompt = stripWardrobeCoverageNotice(prompt, question?.wardrobeCoverage?.notice);
+      const displayedPrompt = stripVisualReviewNotice(prompt, question?.visualReview?.notice);
       const promptAlreadyInProcess = !actionSummary && timeline?.some(event => event.kind === "assistant" && event.payload?.phase !== "final_answer"
         && Date.parse(event.timestamp || "") <= Date.parse(timestamp) && includesQuestionText(event.payload?.summary || "", displayedPrompt));
-      const coverage = question?.kind === "visual_checkpoint" ? question.wardrobeCoverage : undefined;
-      const hasCaptureEvidence = Boolean(coverage || capturePreviews.length || question?.unavailableCaptureIds?.length);
+      const visualReview = question?.visualReview;
+      const hasCaptureEvidence = Boolean(visualReview || capturePreviews.length || question?.unavailableCaptureIds?.length);
       return {
         id: `ask-${answer.questionId}`, timestamp, alreadyInProcess: Boolean(promptAlreadyInProcess && !hasCaptureEvidence),
         row: <div data-chat-question-prompt={answer.questionId} className="px-1 text-chat-body" data-chat-quote-content>
-          {coverage ? <WardrobeCoverageNotice notice={coverage.notice} /> : null}
           {actionSummary ? <UserActionSummaryDetails summary={actionSummary} /> : !promptAlreadyInProcess ? <ChatMarkdown text={displayedPrompt} /> : null}
-          {coverage ? <WardrobeCoverageEvidence coverage={coverage} context={captureContext}
-            extraCaptures={question?.reviewedCaptures} unavailableCaptureIds={question?.unavailableCaptureIds} />
-          : hasCaptureEvidence ? <QuestionCaptureGallery captures={capturePreviews} context={captureContext}
+          {hasCaptureEvidence ? <VisualReviewEvidence visualReview={visualReview} captures={capturePreviews} context={captureContext}
             unavailableCaptureIds={question?.unavailableCaptureIds} historyQuestionId={answer.questionId} /> : null}
         </div>,
       };
@@ -547,7 +543,7 @@ function ConversationCardView({
   }
 
   if (item.type === "question_answer") {
-    const prompt = item.question?.trim() || item.header?.trim();
+    const prompt = item.questionKind === "visual_checkpoint" ? "" : item.question?.trim() || item.header?.trim();
     if (item.selectedOptionId === "skip" && !restoredAttachments.length) {
       return (
         <div className="ml-auto w-fit min-w-0 max-w-[78%] rounded-2xl bg-primary/[0.14] px-4 py-2 text-sm text-muted-foreground dark:bg-primary/20"
@@ -739,8 +735,18 @@ function ConversationCardView({
   const hasFinalAnswer = response
     ? materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent)
     : false;
-  const finalWardrobeCoverage = !isStreaming && response && !pendingQuestionId && hasFinalAnswer
-    ? response.plan.wardrobeCoverage : undefined;
+  const finalVisualReview = !isStreaming && response && !pendingQuestionId && hasFinalAnswer
+    ? response.plan.visualReview : undefined;
+  const finalReviewCaptures = finalVisualReview ? capturePreviewsForQuestion({
+    originClientTurnId: response?.clientTurnId,
+    sessionId: response?.sessionId || response?.session_id,
+    visualReview: finalVisualReview,
+  }, []) : [];
+  const finalReviewContext = chatResourceImageContext && finalReviewCaptures[0] ? {
+    ...chatResourceImageContext,
+    sessionId: finalReviewCaptures[0].sessionId,
+    clientTurnId: finalReviewCaptures[0].clientTurnId || response?.clientTurnId || "",
+  } : resourceImageContext;
   const approvalWaitWithoutReply = response
     ? response.plan.completionGate?.reason === "approval_pending" && !hasFinalAnswer
     : false;
@@ -838,15 +844,8 @@ function ConversationCardView({
         <div className="relative flex w-full flex-col gap-3 text-sm leading-relaxed">
           {initialUserContent}
           {sharedProcess?.first && !sharedProcess.managedByContainer ? <SharedTurnProcessHeader process={sharedProcess} /> : null}
-          {finalWardrobeCoverage ? <div className="grid gap-2" data-wardrobe-coverage-final>
-            <WardrobeCoverageNotice notice={finalWardrobeCoverage.notice} />
-            <WardrobeCoverageEvidence coverage={finalWardrobeCoverage} context={resourceImageContext} />
-            {finalWardrobeCoverage.notice.trim() && onRequestWardrobeCoverageReview ? <div className="flex justify-start">
-              <WardrobeCoverageReviewButton onRequestReview={() => onRequestWardrobeCoverageReview(
-                wardrobeCoverageFollowupMessage(i18n.resolvedLanguage || i18n.language),
-              )} />
-            </div> : null}
-          </div> : null}
+          {finalVisualReview ? <VisualReviewEvidence visualReview={finalVisualReview} captures={finalReviewCaptures} context={finalReviewContext}
+            onRequestFollowup={onRequestVisualReview} /> : null}
           <div
             className="space-y-3 empty:hidden"
             data-vrcforge-turn-timeline

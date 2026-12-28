@@ -5,7 +5,8 @@ from urllib.parse import quote
 import pytest
 
 from agent_runtime_event_projection import project_runtime_turn_event
-from backend.agent import visual_review
+from agent_runtime_turn_identity import continuation_client_turn_id
+from backend.agent import visual_review, wardrobe_coverage
 from backend.agent.settlement import settle_public_reply
 from chat_display_projection import project_response
 
@@ -60,10 +61,26 @@ def measurement(value):
 def review(steps, events=()):
     def read_events(*, session_id, predicate, **_):
         return [row for row in events if row["sessionId"] == session_id and predicate(row)]
-    args = {"kind": "visual_checkpoint", "reviewedActionIds": ["invented"], "reviewedCaptureIds": []}
+    history = visual_review._history(SimpleNamespace(read_events=read_events), "parent", "Project", "chat",
+                                     lambda *_: {"task": "child"})
+    return wardrobe_coverage.build(visual_review._ordered_steps(steps, "parent", "live", history))
+
+
+def reviewed_question_evidence(steps, action_ids, capture_ids=()):
+    def read_events(*, session_id, predicate, **_):
+        return []
+
+    args = {"kind": "visual_checkpoint", "reviewedActionIds": action_ids,
+            "reviewedCaptureIds": list(capture_ids)}
     visual_review.prepare(args, "parent", "Project", steps, [], "live", "chat",
-                         SimpleNamespace(read_events=read_events), lambda *_: {"task": "child"})
-    return args["_validatedVisualEvidence"].get("wardrobeCoverage", {})
+                         SimpleNamespace(read_events=read_events), lambda *_: {})
+    return args["_validatedVisualEvidence"]
+
+
+def _capture_ids(step):
+    from chat_resource_image import public_capture_previews
+
+    return [row["preview"]["captureId"] for row in public_capture_previews(step["result"])]
 
 
 def ma_component(path, component, **fields):
@@ -114,6 +131,8 @@ def test_verified_component_and_atomic_selectors_reach_delivery_in_receipt_order
         steps.extend([select(value), photo(value, "full", "upper", "lower"), measurement(int(value))])
     coverage = review(steps)
     assert not coverage["notice"]
+    complete_review = wardrobe_coverage.visual_review(coverage)
+    assert "notice" not in complete_review and "followup" not in complete_review
     assert all(slot["gmVerified"] and slot["meshChecked"] and len(slot["captures"]) == 3
                for slot in coverage["slots"])
     stale = review(steps + [step("write_animation_curve", write=True)])
@@ -196,18 +215,20 @@ def test_actual_sparse_slots_expose_every_picture_and_exact_notice_at_both_bound
 
 def assert_notice_at_delivery(steps, coverage):
     notice = coverage["notice"]
+    evidence = wardrobe_coverage.visual_review(coverage)
     plan, _, _ = settle_public_reply(
         {"nextStep": "done", "steps": steps}, handoff_terminal=None, task_loop=SimpleNamespace(snapshot=lambda: {"actions": []}),
         assess_task_terminal=lambda plan: plan, native_binding=False, last_plan={}, params={},
         native_turn=SimpleNamespace(settle=lambda plan: None), turn_id="t",
         model_messages={"reply": {"id": "r", "phase": "final_answer", "text": "已完成。"}},
         iterations=1, budget_pause=None, vision_payload=None, publish_model_messages=lambda *a, **kw: None,
-        wardrobe_review=lambda: coverage,
+        visual_review=lambda: evidence,
     )
     assert plan["reply"].startswith(notice + "\n\n") and plan["publicMessages"][0]["text"].startswith(notice)
+    assert plan["visualReview"] == evidence
     public = project_runtime_turn_event({"continuationSource": "foreground_completed", "turnId": "t", "plan": plan, "sessionId": "parent", "clientTurnId": "live"})
-    assert public["plan"]["wardrobeCoverage"] == coverage
-    assert project_response(public)["plan"]["wardrobeCoverage"] == coverage
+    assert public["plan"]["visualReview"] == evidence
+    assert project_response(public)["plan"]["visualReview"] == evidence
 
 
 def test_write_invalidates_previous_coverage_and_stale_images_but_transient_actions_do_not():
@@ -253,6 +274,55 @@ def test_only_owned_child_receipts_join_the_original_chat_in_time_order():
     assert review([write], events)["slots"][1]["viewCoverage"] == ["full"]
 
 
+def test_final_delivery_keeps_same_root_child_evidence_and_drops_unrelated_chat_history():
+    root = "delivery-root"
+    final_turn = continuation_client_turn_id(root, "question", "final")
+    child_turn = "worker-7"
+    unrelated_turn = "independent-task"
+
+    def row(session, turn, when, actions):
+        return {"sessionId": session, "clientTurnId": turn, "projectRoot": "Project",
+                "createdAt": when, "event": "runtime_turn_completed", "steps": actions}
+
+    events = [
+        row("parent", root, "01", [step("delegate_subagent", taskId=child_turn)]),
+        row("child", child_turn, "01:10", wardrobe()),
+        row("parent", unrelated_turn, "02", [step("set_property", write=True)]),
+        row("child", child_turn, "03", [select(2), photo(2, "full", "upper", session="child")]),
+    ]
+
+    def read_events(*, session_id, predicate, **_):
+        return [event for event in events if event["sessionId"] == session_id and predicate(event)]
+
+    owners = {child_turn: "child"}
+    ledger = SimpleNamespace(read_events=read_events)
+    evidence = visual_review.delivery_evidence(
+        [step("progress_update")], "parent", "Project", final_turn, "chat", ledger, lambda *_: owners,
+    )
+    assert len(evidence["groups"]) == 4
+    assert evidence["groups"][1]["captures"]
+    assert evidence["notice"]
+
+    # The owning task must not revive images invalidated by an intervening write.
+    events.append(row("parent", unrelated_turn, "04", [step("set_property", write=True)]))
+    stale = visual_review.delivery_evidence(
+        [], "parent", "Project", final_turn, "chat", ledger, lambda *_: owners,
+    )
+    assert len(stale["groups"]) == 4 and stale["notice"]
+    assert not any(group["captures"] for group in stale["groups"])
+    unrelated = visual_review.delivery_evidence(
+        [step("progress_update")], "parent", "Project", unrelated_turn, "chat", ledger, lambda *_: owners,
+    )
+    assert unrelated == {}
+    other = atomic_selector()
+    for item in other:
+        item["harnessArguments"]["avatarPath"] = "Another model"
+    current = visual_review.delivery_evidence(
+        other, "parent", "Project", unrelated_turn, "chat", ledger, lambda *_: owners,
+    )
+    assert [g["label"] for g in current["groups"]] == ["Layer 2", "Layer 7"]
+
+
 def test_only_the_selected_slot_can_receive_current_stable_evidence():
     steps = wardrobe()
     for value in (2, 7, 16, 0):
@@ -264,6 +334,84 @@ def test_only_the_selected_slot_can_receive_current_stable_evidence():
                no_readback, photo(2, "lower"), measurement(7)]
     slot = review(steps + changes)["slots"][2]
     assert slot["viewCoverage"] == ["full"] and not slot["meshChecked"]
+
+
+def test_visual_checkpoint_attaches_wardrobe_coverage_only_for_explicit_multi_slot_review():
+    tracked = wardrobe()
+    first = select(2)
+    first["actionId"] = "selector-2"
+    first_photo = photo(2, "full", "upper")
+    first_photo["actionId"] = "capture-2"
+    second = select(7)
+    second["actionId"] = "selector-7"
+    second_photo = photo(7, "full", "upper")
+    second_photo["actionId"] = "capture-7"
+    steps = [*tracked, first, first_photo, second, second_photo]
+    cited_actions = [first_photo["actionId"], second_photo["actionId"]]
+    cited_captures = [*_capture_ids(first_photo), *_capture_ids(second_photo)]
+
+    evidence = reviewed_question_evidence(steps, cited_actions, cited_captures)
+    assert len(evidence["visualReview"]["groups"]) == 4
+    assert evidence["visualReview"]["notice"] == review(steps)["notice"]
+    assert evidence["visualReview"]["followup"]
+
+    one_slot = reviewed_question_evidence(steps, [first_photo["actionId"]], _capture_ids(first_photo))
+    assert "visualReview" not in one_slot
+    capture_id_for_one_slot = reviewed_question_evidence(
+        steps, cited_actions, _capture_ids(first_photo),
+    )
+    assert "visualReview" not in capture_id_for_one_slot
+
+    other = [step("add_wardrobe_outfit", write=True, avatarPath="Other model", parameterName="OtherSelector",
+                  assignedValue=value, outfitName=f"Other layer {value}", onObjects=[f"Other item {value}"],
+                  wardrobeDefaultValue=0, defaultWardrobeStateNames=["Source"], verified=True, preview=False)
+             for value in (2, 7)]
+    other_object = reviewed_question_evidence([*tracked, *other, first, first_photo, second, second_photo],
+                                              cited_actions, cited_captures)
+    assert [group["label"] for group in other_object["visualReview"]["groups"]] == [
+        slot["name"] for slot in review(tracked + [first, first_photo, second, second_photo])["slots"]
+    ]
+
+    local_face_steps = []
+    for value in (2, 7):
+        selection = select(value)
+        selection["actionId"] = f"face-selector-{value}"
+        capture = photo(value, "full")
+        capture["actionId"] = f"face-capture-{value}"
+        capture["tool"] = "vrcforge_capture_multi_view"
+        capture["result"]["readbackVerified"] = True
+        local_face_steps.extend([selection, capture])
+        local_face_steps[-1]["result"]["cameraEvidence"] = {"targetPath": AVATAR + "/Head"}
+    local_ids = [item["actionId"] for item in local_face_steps if item["tool"] == "vrcforge_capture_views"]
+    local_captures = [capture_id for item in local_face_steps if item["tool"] == "vrcforge_capture_views"
+                      for capture_id in _capture_ids(item)]
+    local_face = reviewed_question_evidence([*tracked, *local_face_steps], local_ids, local_captures)
+    assert "visualReview" not in local_face
+
+    missing_images = [*tracked]
+    missing_actions = []
+    for value in (2, 7):
+        selection = select(value)
+        selection["actionId"] = f"empty-selector-{value}"
+        missing_actions.append(selection)
+        capture = photo(value, "full")
+        capture["actionId"] = f"empty-capture-{value}"
+        capture["result"]["frames"] = []
+        missing_actions.append(capture)
+    missing_images.extend(missing_actions)
+    unavailable_review = reviewed_question_evidence(
+        missing_images,
+        [item["actionId"] for item in missing_actions if item["tool"] == "vrcforge_capture_views"],
+    )
+    assert len(unavailable_review["visualReview"]["groups"]) == 4
+    assert all(group["captures"] == [] for group in unavailable_review["visualReview"]["groups"])
+    assert unavailable_review["visualReview"]["notice"]
+    assert all(any("待完成" in detail for detail in group["details"])
+               for group in unavailable_review["visualReview"]["groups"])
+
+    untracked = photo(2, "full")
+    ordinary = reviewed_question_evidence([*tracked, untracked], [untracked["actionId"]], _capture_ids(untracked))
+    assert "visualReview" not in ordinary
 
 
 def test_question_persists_the_verified_triptych_and_only_the_origin_can_read_it(tmp_path):
@@ -289,11 +437,14 @@ def test_question_persists_the_verified_triptych_and_only_the_origin_can_read_it
     coverage = review(wardrobe() + [select(2), step("capture_views", **result)])
     service = _service(tmp_path, threading.RLock(), [])
     qid = service.create({"sessionId": "parent", "projectRoot": project, "question": "Check?",
-                          "kind": "visual_checkpoint", "_validatedVisualEvidence": {"wardrobeCoverage": coverage}})[
+                          "kind": "visual_checkpoint", "_validatedVisualEvidence": {
+                              "visualReview": wardrobe_coverage.visual_review(coverage)}})[
                               "question"]["questionId"]
-    slot = service.get_public(qid)["wardrobeCoverage"]["slots"][1]
+    evidence = service.get_public(qid)["visualReview"]
+    assert len(evidence["groups"]) == 4
+    slot = evidence["groups"][1]
     assert len(slot["captures"]) == 3  # Show the actual image even when it does not prove coverage.
-    assert slot["viewCoverage"] == ["upper", "lower"]  # A square view cannot prove full portrait coverage.
+    assert "已检查视角：上半身、下半身" in slot["details"]  # A square view cannot prove full portrait coverage.
     captures = public_capture_previews(result)
 
     def timeline(**_):

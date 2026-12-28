@@ -267,7 +267,7 @@ def project_response(response, *, source=None, events=None, context=False):
         events = response_events(response)
     steps = stored_steps(response)
     info = pick(response, "schema continuationSource parentTurnId parentClientTurnId sessionId session_id clientTurnId turnId turn_id ok consumedSteerInputIds deferredSteerFollowups deferredSteerFollowupOutcomes dispatchStopped unityWriteMayHaveExecuted goalDeliveryId backgroundGoalSkipped backgroundGoalDeferred status turnStatus timelineTruncated timelineFailureCount model provider providerLabel projectRoot completedAt startedAt providerWarningKey approval_id approvalId choicePrompt contextUsage memoryUsage reasoning agentMode exposureLayer planMode modelReplyCount attachments resumedApprovalId harnessJourneyReceipt error")
-    info["plan"] = pick(plan, "summary reply reason pauseStatus outputTruncation businessStatus hardError publicMessages wardrobeCoverage planner plannerLabel plannerFailed shellNeeded skillNeeded skillTool skillCategory skillReason nextStep choices plannerFailure unresolvedArgumentValidation completionGate visionStatus")
+    info["plan"] = pick(plan, "summary reply reason pauseStatus outputTruncation businessStatus hardError publicMessages visualReview planner plannerLabel plannerFailed shellNeeded skillNeeded skillTool skillCategory skillReason nextStep choices plannerFailure unresolvedArgumentValidation completionGate visionStatus")
     for key, fields in (
         ("pauseStatus", "reason limit canResume"), ("outputTruncation", "reason extensions"),
         ("hardError", "code message detail retryable"), ("completionGate", "status reason questionId modelFailureReplyPreserved"),

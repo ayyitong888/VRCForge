@@ -2679,20 +2679,14 @@
         "uncertain": "Uncertain",
         "later": "Later"
       },
-      "notePlaceholder": "Optional note for this review...",
-      "coverage": {
-        "gmVerified": "Mode switched and read back",
-        "gmMissing": "Mode not verified",
-        "meshChecked": "Clipping checked",
-        "meshMissing": "Clipping not checked",
-        "stale": "Changed since these checks",
-        "viewsLabel": "Photos: {{views}}",
-        "views": { "full": "full body", "upper": "upper body", "lower": "lower body and feet" },
-        "noModifiedCapture": "No post-change photo yet",
+      "notePlaceholder": "Optional note for this review..."
+    },
+    "visualReview": {
+        "pendingGroups": "Needs review: {{groups}}",
+        "groupsLabel": "Photo groups",
         "additionalCaptures": "Other review photos",
-        "requestReview": "Yes",
+        "requestReview": "Review now",
         "reviewRequested": "Sent"
-      }
     },
     "label": "Agent question",
     "title": "Question",

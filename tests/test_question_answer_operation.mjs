@@ -129,4 +129,14 @@ assert.equal(laterAccepted, true, "Later is still a recorded response");
 assert.equal(globalThis.answerCalls[2].payload.selectedOptionId, "later");
 assert.equal(globalThis.answerCalls[2].payload.answer, "Later");
 assert.equal(accepted.resolution, "later", "the owner keeps Later distinct from pass or fail");
+const visualQuestion = { ...question, questionId: "q-visual", kind: "visual_checkpoint", question: "Review the avatar.",
+  options: [{ id: "request-adjustment", label: "Needs changes", resolution: "fail" }] };
+questions.set(visualQuestion.questionId, visualQuestion);
+globalThis.answerRespond = () => ({ question: { questionId: "q-visual", kind: "visual_checkpoint", status: "answered",
+  question: "Review the avatar.", answer: "Needs changes\\n\\nThe ankle needs another check.", selectedOptionId: "request-adjustment" } });
+assert.equal(await actions.submitFromComposer("q-visual", "request-adjustment", "The ankle needs another check."), true);
+assert.equal(persisted.at(-1).item.text, "The ankle needs another check.",
+  "visual rejection receipts preserve only the user's typed feedback in the user message");
+assert.equal(persisted.at(-1).item.question, "Review the avatar.", "the review prompt remains structured for history");
+assert.equal(persisted.at(-1).item.questionKind, "visual_checkpoint");
 console.log("question answer operation: source session, duplicate admission, attachments, and ended-question guard passed");

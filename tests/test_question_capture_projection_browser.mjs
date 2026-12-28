@@ -70,6 +70,12 @@ const childReview = { ...current, reviewedCaptures: [
 assert.deepEqual(capturePreviewsForQuestion(childReview, []), [{
   resourceUri: childUri, label: "child front", clientTurnId: "sub_task_1", sessionId: "sub-session-task-1",
 }], "reviewed child captures retain their source session and task owner");
+const grouped = { ...current, reviewedCaptures: [comparison.reviewedCaptures[1]], visualReview: { groups: [
+  { label: "Entrance", captures: [comparison.reviewedCaptures[0], { ...comparison.reviewedCaptures[1], label: "duplicate" }] },
+  { label: "Courtyard", captures: [childReview.reviewedCaptures[0], { resourceUri: otherUri, clientTurnId: "foreign" }] },
+] } };
+assert.deepEqual(capturePreviewsForQuestion(grouped).map(({ label }) => label), ["after", "before", "child front"],
+  "the current selection leads the grouped gallery, with no repeated or foreign captures");
 assert.deepEqual(capturePreviewsForQuestion({ ...current, reviewedCaptures: [
   { ...childReview.reviewedCaptures[0], sessionId: current.sessionId },
 ] }, []), [], "capture session must match the runtime session encoded in its URI");

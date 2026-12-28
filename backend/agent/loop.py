@@ -3085,7 +3085,7 @@ def run_turn_body(
         params=params, native_turn=native_turn, turn_id=turn_id, model_messages=model_messages,
         iterations=iterations, budget_pause=budget_pause, vision_payload=vision_payload,
         publish_model_messages=publish_model_messages,
-        wardrobe_review=lambda: visual_review.wardrobe_review(
+        visual_review=lambda: visual_review.delivery_evidence(
             steps, session_id, project_root, client_turn_id, chat_id, self._runtime_run_ledger, self.child_turn_sessions,
         ) if project_context_active and project_root and not is_child else {},
     )

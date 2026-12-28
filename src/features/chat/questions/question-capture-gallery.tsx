@@ -5,11 +5,12 @@ import { ChatImagePreview, type ChatImageSource } from "../media/chat-image-prev
 import type { ChatResourceImageScope } from "../media/load-chat-resource-image";
 import type { QuestionCapturePreview } from "./capture-previews";
 
-export function QuestionCaptureGallery({ captures, context, unavailableCaptureIds = [], historyQuestionId }: {
+export function QuestionCaptureGallery({ captures, context, unavailableCaptureIds = [], historyQuestionId, featured = false }: {
   captures: QuestionCapturePreview[];
   context?: ChatResourceImageScope | null;
   unavailableCaptureIds?: string[];
   historyQuestionId?: string;
+  featured?: boolean;
 }) {
   const [preview, setPreview] = useState<ChatImageSource | null>(null);
   const { t } = useTranslation();
@@ -18,7 +19,29 @@ export function QuestionCaptureGallery({ captures, context, unavailableCaptureId
   return <>
     <div className="mt-2.5 mb-0" data-question-capture-previews={captures.length ? "" : undefined}
       data-question-history-captures={historyQuestionId}>
-      {captures.length ? <div className="flex gap-2 overflow-x-auto">
+      {captures.length ? featured ? <div className="grid gap-2">
+        <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-muted/20" data-question-capture-featured>
+          <ChatResourceImageContext.Provider value={context ? {
+            ...context,
+            sessionId: captures[0].sessionId,
+            clientTurnId: captures[0].clientTurnId || context.clientTurnId,
+          } : null}>
+            <ChatCaptureThumbnail uri={captures[0].resourceUri} alt={captures[0].label} className="h-[min(55vh,28rem)] min-h-48 w-full"
+              onOpen={setPreview} />
+          </ChatResourceImageContext.Provider>
+        </div>
+        {captures.length > 1 ? <div className="flex gap-2 overflow-x-auto pb-1" aria-label={t("questionCard.visualReview.additionalCaptures")}>
+          {captures.slice(1).map(capture => <div key={capture.resourceUri} className="w-24 shrink-0 overflow-hidden rounded-md border border-border bg-muted/20">
+            <ChatResourceImageContext.Provider value={context ? {
+              ...context,
+              sessionId: capture.sessionId,
+              clientTurnId: capture.clientTurnId || context.clientTurnId,
+            } : null}>
+              <ChatCaptureThumbnail uri={capture.resourceUri} alt={capture.label} className="h-20 w-full" onOpen={setPreview} />
+            </ChatResourceImageContext.Provider>
+          </div>)}
+        </div> : null}
+      </div> : <div className="flex gap-2 overflow-x-auto">
         {captures.map(capture => (
         <div key={capture.resourceUri} className="w-40 shrink-0">
           <ChatResourceImageContext.Provider value={context ? {

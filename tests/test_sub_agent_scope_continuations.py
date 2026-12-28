@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 
 from backend.approval.transactions import AgentApprovalTransactionService
-from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id, continuation_identity
+from agent_runtime_turn_identity import (
+    MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id, continuation_identity, root_client_turn_id,
+)
 from agent_task_loop import AgentTaskLoop, canonical_task_id, prepare_sub_agent_task_continuation
 from general_agent_tools import read_text_file
 from tests.test_native_runtime_gateway import call, setup_gateway
@@ -188,6 +190,7 @@ def test_long_continuation_chain_keeps_suffix_and_distinguishes_truncated_parent
         prior = first
         first = continuation_client_turn_id(prior, kind, f"event-{index:03d}")
         assert first.startswith(root)
+        assert root_client_turn_id(first) == root
         assert first.endswith(f":{kind}:event-{index:03d}")
         assert len(first) <= MAX_RUNTIME_CLIENT_TURN_ID_LENGTH
         assert continuation_identity("callback", {"turnId": "logical", "usageParentTurnId": "dispatch",

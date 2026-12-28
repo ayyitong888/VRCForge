@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from agent_command_safety import normalize_filesystem_path
 from agent_general_no_progress import reviewed_visual_observations, visual_review_objection, visual_review_observations
+from agent_runtime_turn_identity import root_client_turn_id
+from agent_task_loop import SUB_AGENT_TASK_TOOLS
 from backend.agent import wardrobe_coverage
-from backend.common.values import ensure_list
+from backend.common.values import ensure_dict, ensure_list
 from chat_resource_image import public_capture_previews
 
 
@@ -33,14 +35,11 @@ def _history(ledger, session_id, project_root, chat_id, child_turn_sessions):
     return history
 
 
-def wardrobe_review(steps, session_id, project_root, client_turn_id, chat_id, ledger, child_turn_sessions, *, history=None):
-    if history is None:
-        history = _history(ledger, session_id, project_root, chat_id, child_turn_sessions)
+def _ordered_steps(steps, session_id, client_turn_id, history):
     current = [{**step, "clientTurnId": client_turn_id, "captureSessionId": session_id} for step in steps
                if not step.get("historical") or step.get("harnessObservedAt")]
-    ordered = sorted([*history, *current], key=lambda step: step.get("observedAt") or step.get("harnessObservedAt")
-                     or step.get("visualObservedAt") or "latest")
-    return wardrobe_coverage.build(ordered)
+    return sorted([*history, *current], key=lambda step: step.get("observedAt") or step.get("harnessObservedAt")
+                  or step.get("visualObservedAt") or "latest")
 
 
 def resolve(arguments, session_id, project_root, steps, client_turn_id, chat_id, ledger, child_turn_sessions, *, history=None):
@@ -87,10 +86,9 @@ def prepare(arguments, session_id, project_root, steps, feedback, client_turn_id
     history = _history(ledger, session_id, project_root, chat_id, child_turn_sessions)
     selected, shown, images = resolve(arguments, session_id, project_root, steps, client_turn_id, chat_id,
                                       ledger, child_turn_sessions, history=history)
-    coverage = wardrobe_review(steps, session_id, project_root, client_turn_id, chat_id, ledger,
-                               child_turn_sessions, history=history)
-    if coverage:
-        images["wardrobeCoverage"] = coverage
+    ordered = _ordered_steps(steps, session_id, client_turn_id, history)
+    if evidence := wardrobe_coverage.reviewed_visual_evidence(ordered, selected, shown):
+        images["visualReview"] = evidence
     if rechecks := arguments.get("rechecksQuestionId"):
         issue = next((item for item in feedback if item.get("questionId") == rechecks), None)
     else:
@@ -108,3 +106,26 @@ def prepare(arguments, session_id, project_root, steps, feedback, client_turn_id
         **images,
         **({"visualEvidenceTarget": target} if target else {}),
     }
+
+
+def delivery_evidence(steps, session_id, project_root, client_turn_id, chat_id, ledger, child_turn_sessions):
+    history = _history(ledger, session_id, project_root, chat_id, child_turn_sessions)
+    ordered = _ordered_steps(steps, session_id, client_turn_id, history)
+    root = root_client_turn_id(client_turn_id or "")
+    turns = {client_turn_id}
+    children = {}
+    for step in ordered:
+        turn = step["clientTurnId"]
+        if root and turn and root_client_turn_id(turn) == root:
+            turns.add(turn)
+        if step.get("tool") in SUB_AGENT_TASK_TOOLS:
+            if task := ensure_dict(step.get("result")).get("taskId"):
+                children.setdefault(turn, set()).add(task)
+    pending = list(turns)
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if child not in turns:
+                turns.add(child)
+                pending.append(child)
+    # Every committed write can invalidate an earlier observation, regardless of its author.
+    return wardrobe_coverage.visual_review(wardrobe_coverage.build(ordered, delivery_turns=turns))

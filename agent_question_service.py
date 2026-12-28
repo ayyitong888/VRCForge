@@ -676,7 +676,7 @@ class AgentQuestionService:
         event["blocking"] = blocking
         if kind == "visual_checkpoint" and isinstance(review := values.get("_validatedVisualEvidence"), Mapping):
             event.update({key: review[key] for key in ("visualEvidenceTarget", "reviewedActionIds", "reviewedVisualActionIds",
-                                                       "reviewedVisualReceiptIds", "reviewedCaptures", "unavailableCaptureIds", "wardrobeCoverage")
+                                                       "reviewedVisualReceiptIds", "reviewedCaptures", "unavailableCaptureIds", "visualReview")
                           if key in review})
         if isinstance(runtime_seed, Mapping) and runtime_seed:
             event["runtimeTaskSeed"] = dict(runtime_seed)
@@ -716,7 +716,7 @@ class AgentQuestionService:
                         and existing.get("reviewedTodoIds", []) == event.get("reviewedTodoIds", [])
                         and existing.get("visualEvidenceTarget") == event.get("visualEvidenceTarget")
                         and all(existing.get(key, []) == event.get(key, []) for key in (
-                            "reviewedActionIds", "reviewedCaptures", "reviewedVisualReceiptIds", "wardrobeCoverage"))
+                            "reviewedActionIds", "reviewedCaptures", "reviewedVisualReceiptIds", "visualReview"))
                         and str(existing.get("sessionId") or "") == session_id
                         and self._scope.normalize_path(str(existing.get("projectRoot") or ""))
                         == self._scope.normalize_path(project_root)

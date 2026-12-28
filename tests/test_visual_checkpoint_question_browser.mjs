@@ -24,17 +24,19 @@ function Fixture() {
     originClientTurnId: "follow-up", sessionId: "session-fixture", reviewedVisualActionIds: ["same-camera"],
     reviewedCaptures: [{ resourceUri, label, clientTurnId }, ...(resourceUri === ${JSON.stringify(front)}
       ? [{ resourceUri: ${JSON.stringify(side)}, label: "extra view", clientTurnId: "turn-extra" }] : [])],
-    wardrobeCoverage: { notice: "The lower body still needs a post-change photo.", slots: [
-      { name: "Evening outfit", value: 1, parameterName: "Outfit", avatarPath: "Assets/Fixture.prefab", gmVerified: true,
-        meshChecked: true, stale: false, viewCoverage: ["full", "upper"], captures: [
-          { resourceUri, label, clientTurnId, sessionId: "session-fixture" },
-          ...(resourceUri === ${JSON.stringify(front)} ? [{ resourceUri: ${JSON.stringify(observation)}, label: "runtime lower view", clientTurnId, sessionId: "session-fixture" }] : []),
-        ] },
-      { name: "Everyday outfit", value: 2, parameterName: "Outfit", avatarPath: "Assets/Fixture.prefab", gmVerified: false,
-        meshChecked: false, stale: true, viewCoverage: ["full"], captures: [] },
+    visualReview: { notice: "The lower area still needs a closer photo.", followup: "Please review the lower area and attach a closer photo.", groups: resourceUri === ${JSON.stringify(front)} ? [
+      { label: "Side view", captures: [{ resourceUri: ${JSON.stringify(side)}, label: "side", clientTurnId: "turn-extra", sessionId: "session-fixture" }] },
+      { label: "Front view", details: ["Compare the current front view."], captures: [
+        { resourceUri, label, clientTurnId, sessionId: "session-fixture" },
+        { resourceUri: ${JSON.stringify(observation)}, label: "detail", clientTurnId, sessionId: "session-fixture" },
+      ] },
+      { label: "Top view", captures: [] },
+    ] : [
+      { label: "Side view", captures: [{ resourceUri, label, clientTurnId, sessionId: "session-fixture" }] },
+      { label: "Detail view", captures: [{ resourceUri: ${JSON.stringify(observation)}, label: "detail", clientTurnId, sessionId: "session-fixture" }] },
     ] },
   });
-  const [question, setQuestion] = useState({ ...evidence(${JSON.stringify(front)}, "front", "turn-first"), questionId: "visual-1", kind: "visual_checkpoint", status: "pending", question: "The lower body still needs a post-change photo.\\n\\nDoes the outfit look right?", userActionSummary: {
+  const [question, setQuestion] = useState({ ...evidence(${JSON.stringify(front)}, "front", "turn-first"), questionId: "visual-1", kind: "visual_checkpoint", status: "pending", question: "The lower area still needs a closer photo.\\n\\nDoes the outfit look right?", userActionSummary: {
     completedWork: "Completed", userAction: "Please operate this", afterUserAction: "Then the agent will continue",
   }, options: [
     { id: "approve-outfit", label: "Approve outfit", resolution: "pass" },
@@ -45,6 +47,11 @@ function Fixture() {
   const [replyQuestionId, setReplyQuestionId] = useState("");
   const [dismissed, setDismissed] = useState(false);
   window.markCaptureUnavailable = () => setQuestion(current => ({ ...current, unavailableCaptureIds: ["missing-capture-fixture"] }));
+  window.showGenericReview = () => setQuestion(current => {
+    const generic = { ...current };
+    delete generic.visualReview;
+    return { ...generic, reviewedCaptures: current.reviewedCaptures || [] };
+  });
   async function onAnswerQuestion(questionId, optionId, value) {
     if (window.failNextAnswer) {
       window.failNextAnswer = false;
@@ -76,13 +83,16 @@ await build({
   plugins: [{ name: "visual-checkpoint-mocks", setup(plugin) {
     plugin.onResolve({ filter: /^react-i18next$/ }, () => ({ path: "translation", namespace: "checkpoint" }));
     plugin.onLoad({ filter: /.*/, namespace: "checkpoint" }, () => ({
-    contents: 'export const initReactI18next={type:"3rdParty",init(){}}; export const useTranslation=()=>({i18n:{language:"en-US",resolvedLanguage:"en-US"},t:(key,fallback)=>({"chat.imageUnavailable":"Image unavailable","questionCard.visualCheckpoint.options.pass":"Approve","questionCard.visualCheckpoint.options.fail":"Needs changes","questionCard.visualCheckpoint.notePlaceholder":"Optional note for this review...","questionCard.visualCheckpoint.coverage.gmVerified":"Mode switched and read back","questionCard.visualCheckpoint.coverage.gmMissing":"Mode not verified","questionCard.visualCheckpoint.coverage.meshChecked":"Clipping checked","questionCard.visualCheckpoint.coverage.meshMissing":"Clipping not checked","questionCard.visualCheckpoint.coverage.stale":"Changed since these checks","questionCard.visualCheckpoint.coverage.viewsLabel":"Photos: {{views}}","questionCard.visualCheckpoint.coverage.views.full":"full body","questionCard.visualCheckpoint.coverage.views.upper":"upper body","questionCard.visualCheckpoint.coverage.noModifiedCapture":"No post-change photo yet","questionCard.visualCheckpoint.coverage.additionalCaptures":"Other review photos","questionCard.visualCheckpoint.coverage.requestReview":"Yes","questionCard.visualCheckpoint.coverage.reviewRequested":"Sent","questionCard.customPlaceholder":"Type another answer...","chat.send":"Send","questionCard.skip":"Skip","questionCard.skipAnswer":"Skipped","questionCard.replyInChat":"Reply in chat"}[key]||(typeof fallback==="string"?fallback:key))});',
+    contents: 'export const initReactI18next={type:"3rdParty",init(){}}; export const useTranslation=()=>({i18n:{language:"en-US",resolvedLanguage:"en-US"},t:(key,fallback,vars)=>String({"chat.imageUnavailable":"Image unavailable","questionCard.title":"Visual review","questionCard.label":"Agent question","questionCard.visualCheckpoint.options.pass":"Approve","questionCard.visualCheckpoint.options.fail":"Needs changes","questionCard.visualCheckpoint.notePlaceholder":"Describe what needs changing...","questionCard.visualReview.pendingGroups":"Needs review: {{groups}}","questionCard.visualReview.groupsLabel":"Photo groups","questionCard.visualReview.additionalCaptures":"Other review photos","questionCard.visualReview.requestReview":"Review now","questionCard.visualReview.reviewRequested":"Sent","questionCard.customPlaceholder":"Type another answer...","questionCard.replyInChat":"Reply in chat","common.cancel":"Cancel","common.expand":"Details","chat.send":"Send","questionCard.skip":"Skip","questionCard.skipAnswer":"Skipped"}[key]|| (typeof fallback==="string"?fallback:key)).replace(/{{(\\w+)}}/g,(_,name)=>vars?.[name]??"{{"+name+"}}")});',
       loader: "js",
     }));
   } }],
 });
 const script = await fs.readFile(bundle, "utf8");
-const server = createServer((_request, response) => { response.writeHead(200, { "content-type": "text/html" }); response.end(`<div id="root"></div><script>${script}</script>`); });
+const styleFiles = await fs.readdir(path.join(root, "dist", "assets")).catch(() => []);
+const styleName = styleFiles.find(name => /^styles-.*\.css$/.test(name));
+const css = styleName ? await fs.readFile(path.join(root, "dist", "assets", styleName), "utf8") : "";
+const server = createServer((_request, response) => { response.writeHead(200, { "content-type": "text/html" }); response.end(`<style>${css}</style><div id="root"></div><script>${script}</script>`); });
 server.listen(0, "127.0.0.1");
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
@@ -90,6 +100,45 @@ let browser;
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
   const page = await browser.newPage();
+  const pngBase64 = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 720;
+    canvas.height = 500;
+    const context = canvas.getContext("2d");
+    const sky = context.createLinearGradient(0, 0, 720, 500);
+    sky.addColorStop(0, "#7f9cad");
+    sky.addColorStop(1, "#d5bdb0");
+    context.fillStyle = sky;
+    context.fillRect(0, 0, 720, 500);
+    context.fillStyle = "#e6c6ad";
+    context.beginPath();
+    context.ellipse(366, 153, 83, 102, 0, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = "#3d3143";
+    context.beginPath();
+    context.ellipse(366, 109, 88, 80, 0, Math.PI, Math.PI * 2);
+    context.fill();
+    context.fillRect(278, 104, 26, 105);
+    context.fillRect(428, 104, 26, 105);
+    context.fillStyle = "#536b85";
+    context.beginPath();
+    context.moveTo(291, 248);
+    context.quadraticCurveTo(366, 214, 441, 248);
+    context.lineTo(545, 500);
+    context.lineTo(187, 500);
+    context.closePath();
+    context.fill();
+    context.fillStyle = "#e3d9cf";
+    context.beginPath();
+    context.moveTo(332, 239);
+    context.lineTo(366, 292);
+    context.lineTo(400, 239);
+    context.lineTo(425, 500);
+    context.lineTo(307, 500);
+    context.closePath();
+    context.fill();
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
   await page.clock.install();
   const reads = [];
   await page.route("**/api/app/agent/resource-image", async (route) => {
@@ -97,19 +146,27 @@ try {
     reads.push([uri, clientTurnId]);
     await route.fulfill({ json: {
       uri, mimeType: "image/png", sha256: "a".repeat(64),
-      pngBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5foAAAAASUVORK5CYII=",
+      pngBase64,
     } });
   });
   await page.goto(`http://127.0.0.1:${server.address().port}`);
-  await page.locator('[data-question-capture-previews] img').first().waitFor();
-  assert.equal(await page.locator('[data-question-capture-previews] img').count(), 3,
-    "slot evidence includes its linked runtime image and the unmatched reviewed image");
-  assert.equal(await page.locator("[data-question-capture-previews]").count(), 2, "the card groups slot evidence and unmatched reviewed captures");
-  assert.equal(await page.locator("[data-wardrobe-coverage-slot]").count(), 2, "every parameter档位 gets a visible evidence slot");
-  assert.equal(await page.locator("[data-wardrobe-coverage-no-capture]").count(), 1, "a missing slot says that no post-change photo exists");
-  assert.equal(await page.locator("[data-wardrobe-coverage-extra] [data-question-capture-previews]").count(), 1,
-    "reviewed captures not already linked to a slot remain visible");
-  assert.equal(await page.locator("[data-wardrobe-coverage-final]").count(), 0);
+    await page.locator('[data-question-capture-previews] img').first().waitFor();
+  const evidenceDir = process.env.VRCFORGE_UI_EVIDENCE_DIR;
+  if (evidenceDir) {
+    await fs.mkdir(evidenceDir, { recursive: true });
+    await page.locator("[data-chat-question-dock]").screenshot({ path: path.join(evidenceDir, "visual-review-wide.png") });
+  }
+  assert.equal(await page.locator('[data-question-capture-previews] img').count(), 2,
+    "the selected group shows its linked front and detail photos");
+  assert.equal(await page.locator("[data-question-capture-previews]").count(), 1, "group photos share the featured gallery");
+  const viewTabs = page.getByRole("tab");
+  assert.equal(await viewTabs.count(), 2, "the group without a photo does not create an empty tab");
+  assert.equal(await viewTabs.nth(1).getAttribute("aria-selected"), "true", "the first capture in the ordered evidence list selects its group");
+  await viewTabs.nth(0).click();
+  assert.equal(await page.getByRole("tab").count(), 2, "switching groups keeps the complete photo tab list available");
+  await page.getByRole("tab").nth(1).click();
+  await page.locator("[data-question-capture-featured]").waitFor();
+  assert.equal(await page.locator("[data-visual-review-evidence]").count(), 1);
   assert.equal(await page.getByRole("button", { name: /Approve/ }).count(), 1);
   assert.equal(await page.getByRole("button", { name: /Needs changes/ }).count(), 1);
   assert.equal(await page.getByRole("button", { name: "Uncertain", exact: true }).count(), 0);
@@ -117,6 +174,17 @@ try {
   assert.equal(await page.getByText("Completed", { exact: true }).count(), 0, "visual review omits the internal handoff summary");
   assert.equal(await page.getByText("Please operate this", { exact: true }).count(), 0);
   assert.equal(await page.getByText("Then the agent will continue", { exact: true }).count(), 0);
+  const approveBounds = await page.getByRole("button", { name: /Approve/ }).boundingBox();
+  const adjustBounds = await page.getByRole("button", { name: /Needs changes/ }).boundingBox();
+  assert.equal(approveBounds.height, adjustBounds.height, "Approve and Needs changes use the same button height");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const noticeBounds = await page.locator("[data-visual-review-notice]").boundingBox();
+  const reviewButtonBounds = await page.locator("[data-visual-review-followup]").boundingBox();
+  assert.ok(reviewButtonBounds.x > noticeBounds.x && reviewButtonBounds.y < noticeBounds.y + noticeBounds.height
+    && reviewButtonBounds.y + reviewButtonBounds.height > noticeBounds.y,
+    "the follow-up action stays beside the shortened warning on a narrow screen");
+  if (evidenceDir) await page.locator("[data-chat-question-dock]").screenshot({ path: path.join(evidenceDir, "visual-review-narrow.png") });
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.locator("[data-question-capture-previews] button").first().click({ timeout: 2500 });
   const preview = page.getByRole("dialog");
   await preview.getByRole("img", { name: "front" }).waitFor();
@@ -137,43 +205,72 @@ try {
   await page.getByRole("button", { name: "Reply in chat" }).click();
   assert.equal(await page.locator("[data-reply-question]").textContent(), "visual-1", "reply-in-chat keeps the question id");
   assert.equal(await page.getByText("Recommended", { exact: true }).count(), 0, "visual checkpoints do not recommend Pass");
-  const input = page.getByPlaceholder("Optional note for this review...");
-  assert.equal(await input.count(), 1, "visual checkpoints allow an optional note beside the decision");
-  assert.equal(await input.evaluate((element) => element.tagName), "INPUT");
-  assert.equal(await input.getAttribute("type"), "text");
-  assert.equal(await page.locator('input[type="file"]').count(), 0);
-  assert.equal(await page.getByRole("button", { name: "Send", exact: true }).count(), 0,
-    "free text is a note and cannot silently replace the pass/adjust decision");
-  await input.fill("The foot still needs a closer check.");
   await page.getByRole("button", { name: /Needs changes/ }).click();
+  const input = page.getByPlaceholder("Describe what needs changing...");
+  assert.equal(await page.locator("[data-answer]").textContent(), "", "selecting a rejection opens feedback without sending it");
+  assert.equal(await page.getByRole("button", { name: "Send", exact: true }).count(), 1, "the selected adjustment has an explicit send action");
+  assert.equal(await input.evaluate((element) => element.tagName), "TEXTAREA");
+  if (evidenceDir) await page.locator("[data-chat-question-dock]").screenshot({ path: path.join(evidenceDir, "visual-review-feedback-editor.png") });
+  await input.fill("The foot still needs a closer check.");
+  await input.press("Enter");
   assert.deepEqual(JSON.parse(await page.locator("[data-answer]").textContent()), {
-    questionId: "visual-1", optionId: "request-adjustment", value: "Needs changes\n\nThe foot still needs a closer check.",
-  }, "the visual answer keeps the original option ID and attached note");
+    questionId: "visual-1", optionId: "request-adjustment", value: "The foot still needs a closer check.",
+  }, "the answer stores only the user's feedback and keeps the original option ID");
   assert.equal(await page.getByRole("region", { name: "questionCard.label" }).count(), 0);
-  for (const [label, optionId] of [["Needs changes", "request-adjustment"], ["Approve", "approve-outfit"]]) {
-    await page.reload();
-    if (optionId === "request-adjustment") {
-      await page.getByPlaceholder("Optional note for this review...").fill("Shoulder is clear; feet still need review.");
-      await page.evaluate(() => { window.failNextAnswer = true; });
-    }
-    await page.getByRole("button", { name: new RegExp(label) }).click();
-    if (optionId === "request-adjustment") {
-      await page.getByText("Network error", { exact: true }).waitFor();
-      assert.equal(await page.locator("[data-answer]").textContent(), "");
-      await page.getByRole("button", { name: "questionCard.retry" }).click();
-    }
-    const answer = JSON.parse(await page.locator("[data-answer]").textContent());
-    assert.equal(answer.questionId, "visual-1");
-    assert.equal(answer.optionId, optionId);
-    if (optionId === "request-adjustment") assert.match(answer.value, /^Needs changes\n\nShoulder is clear/);
-    assert.equal(await page.getByRole("region", { name: "questionCard.label" }).count(), 0, `${label} closes the original question`);
-    assert.equal(await page.locator("[data-question-reopen='visual-1']").count(), 0);
-  }
+
   await page.reload();
   await page.getByRole("button", { name: /Needs changes/ }).click();
+  await input.fill("A draft that should stay unsent.");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(await page.locator("[data-answer]").textContent(), "", "Cancel exits feedback without submitting it");
+  assert.equal(await page.locator("[data-visual-adjustment-editor]").count(), 0);
+  await page.getByRole("button", { name: /Needs changes/ }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("[data-answer]").textContent()), {
-    questionId: "visual-1", optionId: "request-adjustment", value: "tool-listed-adjustment",
-  }, "a bare visual rejection sends the option's original value, not the translated button label");
+    questionId: "visual-1", optionId: "request-adjustment", value: "A draft that should stay unsent.",
+  }, "after reopening, Send submits the retained feedback");
+
+  await page.reload();
+  await page.getByRole("button", { name: /Needs changes/ }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  assert.deepEqual(JSON.parse(await page.locator("[data-answer]").textContent()), {
+    questionId: "visual-1", optionId: "request-adjustment", value: "",
+  }, "a bare visual rejection reaches the clarification handler with empty feedback");
+  await page.reload();
+  await page.getByRole("button", { name: /Needs changes/ }).click();
+  await input.fill("Shoulder is clear; feet still need review.");
+  await page.evaluate(() => { window.failNextAnswer = true; });
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByText("Network error", { exact: true }).waitFor();
+  assert.equal(await page.locator("[data-answer]").textContent(), "");
+  await page.getByRole("button", { name: "questionCard.retry" }).click();
+  const retriedAnswer = JSON.parse(await page.locator("[data-answer]").textContent());
+  assert.equal(retriedAnswer.value, "Shoulder is clear; feet still need review.", "Retry keeps the user's exact adjustment text");
+  await page.reload();
+  await page.getByRole("button", { name: /Approve/ }).click();
+  assert.equal(JSON.parse(await page.locator("[data-answer]").textContent()).optionId, "approve-outfit",
+    "approval remains a direct confirmation");
+
+  await page.reload();
+  await page.evaluate(() => window.showGenericReview());
+  await page.locator("[data-question-capture-featured]").waitFor();
+  assert.equal(await page.locator("[data-visual-review-evidence]").count(), 1,
+    "a general visual checkpoint uses the shared photo gallery");
+  assert.ok((await page.locator("[data-question-capture-featured]").boundingBox()).height > 250,
+    "the general visual review leads with a large photo");
+  const questionDock = page.locator("[data-chat-question-dock]");
+  assert.notEqual(await questionDock.evaluate(element => getComputedStyle(element).overflowY), "auto",
+    "the question card does not add a nested vertical scrollbar");
+  assert.equal(await questionDock.evaluate(element => [...element.querySelectorAll("*")].filter(child => {
+    const style = getComputedStyle(child);
+    return ["auto", "scroll"].includes(style.overflowY) && child.scrollHeight > child.clientHeight;
+  }).length), 0, "the question card has no nested vertical scroll areas");
+  if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "visual-review-general.png"), fullPage: true });
+  await page.reload();
+  await page.locator("[data-visual-review-followup]").click();
+  assert.deepEqual(JSON.parse(await page.locator("[data-answer]").textContent()), {
+    questionId: "visual-1", optionId: "custom", value: "Please review the lower area and attach a closer photo.",
+  }, "the pending-question action submits the exact backend follow-up through answer(custom, message)");
   await page.reload();
   await page.locator("[data-question-capture-previews] img").first().waitFor();
   const captureDeadline = Date.now() + 4000;
@@ -188,6 +285,8 @@ try {
   const start = reads.length;
   await page.evaluate(() => window.showPair());
   await page.getByRole("button", { name: "questionCard.next" }).click();
+  assert.equal(await page.getByRole("tab").count(), 2, "the next question has its own visual groups");
+  await page.locator("[data-question-capture-featured]").waitFor();
   await page.getByRole("img", { name: "side" }).waitFor();
   await page.getByRole("button", { name: "questionCard.previous" }).click();
   await page.getByRole("img", { name: "front" }).waitFor();

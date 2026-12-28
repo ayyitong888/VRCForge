@@ -33,15 +33,15 @@ function runtimeSessionForCapture(uri: string): string | null {
  * capture resources.  No latest-image fallback is allowed here.
  */
 export function capturePreviewsForQuestion(
-  question: Pick<AgentQuestion, "originClientTurnId" | "sessionId" | "reviewedCaptures" | "reviewedVisualActionIds" | "reviewedActionIds" | "kind" | "wardrobeCoverage">,
+  question: Pick<AgentQuestion, "originClientTurnId" | "sessionId" | "reviewedCaptures" | "reviewedVisualActionIds" | "reviewedActionIds" | "kind" | "visualReview">,
   items: readonly ConversationItem[] = [],
 ): QuestionCapturePreview[] {
   const ownerTurn = String(question.originClientTurnId || "").trim();
   const questionSession = String(question.sessionId || "").trim();
-  if (question.reviewedCaptures || question.wardrobeCoverage) {
+  if (question.reviewedCaptures || question.visualReview?.groups) {
     const captures = [
-      ...(question.wardrobeCoverage?.slots.flatMap(slot => slot.captures) || []),
       ...(question.reviewedCaptures || []),
+      ...(question.visualReview?.groups?.flatMap(group => group.captures) || []),
     ];
     const previews = new Map<string, QuestionCapturePreview>();
     for (const capture of captures) {
@@ -49,7 +49,7 @@ export function capturePreviewsForQuestion(
       const sessionId = String(capture.sessionId || questionSession).trim();
       const clientTurnId = String(capture.clientTurnId || ownerTurn).trim();
       if (!uriSession || !sessionId || uriSession !== sessionId || !clientTurnId) continue;
-      previews.set(capture.resourceUri, { ...capture, sessionId, clientTurnId });
+      if (!previews.has(capture.resourceUri)) previews.set(capture.resourceUri, { ...capture, sessionId, clientTurnId });
     }
     return [...previews.values()];
   }

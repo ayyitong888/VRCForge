@@ -877,7 +877,7 @@ def test_async_delivery_receipt_cannot_settle_other_session_question(tmp_path):
 
 
 @pytest.mark.parametrize("during_tool", [False, True])
-@pytest.mark.parametrize("answer", ["不通过", "有地方需要调整"])
+@pytest.mark.parametrize("answer", ["不通过", "有地方需要调整", ""])
 def test_bare_rejection_asks_for_details_without_model_or_write(tmp_path, during_tool, answer):
     session = "native-continuation-session"
     options = [{"id": "pass", "label": "通过", "resolution": "pass"},

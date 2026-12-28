@@ -3,7 +3,7 @@ import type { ChatThread } from "../../../lib/chat-types";
 import type { QueuedTurn, SubmitTurnOptions, SubmitTurnResult } from "./turn-types";
 import { submitComposerTurn } from "./submit-composer-turn";
 
-export async function submitWardrobeCoverageFollowup(input: {
+export async function submitVisualReviewFollowup(input: {
   ownerChatId: string;
   owner?: Pick<ChatThread, "agentMode" | "planMode" | "subAgentRoute">;
   message: string;
@@ -33,7 +33,7 @@ export async function submitWardrobeCoverageFollowup(input: {
   });
 }
 
-export function useWardrobeCoverageFollowup(input: {
+export function useVisualReviewFollowup(input: {
   activeChatId: string;
   chatAvailable: boolean;
   hasPendingQuestion: boolean;
@@ -56,7 +56,7 @@ export function useWardrobeCoverageFollowup(input: {
       return false;
     }
     input.activateWorkspace();
-    return submitWardrobeCoverageFollowup({
+    return submitVisualReviewFollowup({
       ownerChatId: input.activeChatId,
       owner,
       message,
