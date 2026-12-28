@@ -89,7 +89,7 @@ function CaptureExpandPinnedFixture() {
   return <HistoryFixture conversation={conversation} />;
 }
 
-function ReasoningFixture({scenario}) {
+function LiveActivityFixture({scenario}) {
   const live = useMemo(() => ({
     id: "stream", type: "streaming", clientTurnId: "turn", sessionId: "s1", text: "",
     createdAt: new Date().toISOString(), phase: "waiting_for_model",
@@ -112,6 +112,12 @@ function ReasoningFixture({scenario}) {
   const receipt = {id: "thought", sequence: 1, timestamp: live.createdAt, kind: "reasoning",
     payload: {...part, summary, durationMs: 3200}};
   window.flow = {
+    tools: () => {
+      for (let i = 1; i <= 14; i++) publish({timelineEvent: {
+        id: "read-" + i, sequence: i, timestamp: live.createdAt, kind: "tool_result",
+        payload: {tool: "vrcforge_read_text_file", status: "ok", summary: "Output line\\n".repeat(40)},
+      }});
+    },
     begin: () => publish({reasoningDelta: {...part, delta: summary.slice(0, 320)}}),
     grow: () => publish({reasoningDelta: {...part, delta: summary.slice(320)}}),
     longReply: () => publish({textDelta: reply}),
@@ -243,7 +249,7 @@ void initializeI18n("zh-CN").then(() => {
   const mode = new URLSearchParams(location.search).get("mode") || "tall";
   const el = mode === "tall" ? <VirtuosoTallJumpFixture />
     : mode === "capture" ? <CaptureExpandPinnedFixture />
-    : mode === "reasoning" ? <ReasoningFixture scenario={new URLSearchParams(location.search).get("scenario")} />
+    : mode === "activity" ? <LiveActivityFixture scenario={new URLSearchParams(location.search).get("scenario")} />
     : mode === "subagent" ? <SubAgentFoldPinnedFixture />
     : <RoundMergePrependFixture />;
   createRoot(document.getElementById("root")).render(el);
@@ -438,8 +444,28 @@ try {
     return frames;
   }, step);
 
+  // Keep the transcript steady when the expanded tool's title scrolls inside the list.
+  await page.goto(baseUrl + "/?mode=activity");
+  await scroller.locator('[data-vrcforge-turn-state="streaming"]').waitFor();
+  await advance("tools");
+  const tools = scroller.locator("[data-agent-tool-call-group]");
+  await tools.locator("button[data-activity-toggle]").first().click();
+  const list = tools.locator("[data-agent-process-content]").first();
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await list.locator("button[data-activity-toggle]").nth(3).click();
+  await list.locator("[data-agent-invocation-output-card]").waitFor();
+  const outer = await scroller.evaluate(el => el.scrollTop);
+  const box = await list.boundingBox();
+  await page.mouse.move(box.x + 6, box.y + 50);
+  await page.mouse.wheel(0, 140);
+  await page.waitForFunction(el => el.scrollTop > 0, await list.elementHandle());
+  const inner = await list.evaluate(el => el.scrollTop);
+  await advance("answer");
+  assert.equal(await scroller.evaluate(el => el.scrollTop), outer, "a live reply must not pull the transcript up");
+  assert.equal(await list.evaluate(el => el.scrollTop), inner, "the tool list keeps the reader's position");
+
   for (const scenario of ["pinned", "above", "reply", "manual"]) {
-    await page.goto(baseUrl + "/?mode=reasoning&scenario=" + scenario);
+    await page.goto(baseUrl + "/?mode=activity&scenario=" + scenario);
     await scroller.locator('[data-vrcforge-turn-state="streaming"]').waitFor();
     // A late reasoning part can arrive with reply text already on screen.
     if (scenario === "reply") await advance("longReply");
@@ -506,7 +532,7 @@ try {
   }
 
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join("; ")}`);
-  console.log("PASS scroll jump prevention (Virtuoso upward scrollBy, CaptureImageActivity, SubAgentWorkspaceSurface, round-merge, live reasoning)");
+  console.log("PASS scroll jump prevention (upward scrollBy, captures, subagents, round merge, nested tool details, live reasoning)");
 } finally {
   await browser?.close();
   server.close();

@@ -20,7 +20,9 @@ function visibleText(block: Element, viewport: DOMRect) {
   return { path, offset: Math.min(range.startOffset, range.startContainer.length - 1) };
 }
 
-function pointTop(block: Element, text?: TextPoint) {
+function pointTop(scope: Element, block: Element, text?: TextPoint) {
+  let target: Element | Range = block;
+  let parent = block.parentElement;
   if (text) {
     let node: Node | undefined = block;
     for (const index of text.path) node = node?.childNodes[index];
@@ -28,10 +30,14 @@ function pointTop(block: Element, text?: TextPoint) {
       const range = document.createRange();
       range.setStart(node, text.offset);
       range.setEnd(node, text.offset + 1);
-      return range.getBoundingClientRect().top;
+      target = range;
+      parent = node.parentElement;
     }
   }
-  return block.getBoundingClientRect().top;
+  // A nested pane moves its contents without shifting the transcript layout.
+  let top = target.getBoundingClientRect().top;
+  for (; parent && parent !== scope; parent = parent.parentElement) top += parent.scrollTop;
+  return top;
 }
 
 export function captureContent(item: HTMLElement, viewport: DOMRect, clicked?: HTMLElement): ReadingContent | undefined {
@@ -55,7 +61,7 @@ export function captureContent(item: HTMLElement, viewport: DOMRect, clicked?: H
     const scope = round && !item.contains(el) ? round : item;
     const index = Array.prototype.indexOf.call(scope.querySelectorAll(selector), el);
     const text = kind === ".chat-markdown" && el.getBoundingClientRect().top < viewport.top ? visibleText(el, viewport) : undefined;
-    return { selector, index, round: scope === round, text, y: pointTop(el, text) - viewport.top };
+    return { selector, index, round: scope === round, text, y: pointTop(scope, el, text) - viewport.top };
   };
   // A disappearing detail can leave its reply visible, or only its heading.
   const adjacent = !clicked && block.closest("[data-agent-process-content]")
@@ -68,10 +74,12 @@ export function contentDelta(item: HTMLElement, saved: ReadingContent, top: numb
   const round = item.closest("[data-chat-process-round]");
   for (const point of [saved.point, saved.adjacent]) {
     if (!point) continue;
-    const block = (point.round ? round : item)?.querySelectorAll(point.selector)[point.index];
+    const scope = point.round ? round : item;
+    if (!scope) continue;
+    const block = scope.querySelectorAll(point.selector)[point.index];
     if (block?.getBoundingClientRect().height) {
       const offset = point === saved.point ? point.y : Math.max(0, point.y);
-      return pointTop(block, point.text) - top - offset;
+      return pointTop(scope, block, point.text) - top - offset;
     }
   }
 }
