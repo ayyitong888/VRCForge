@@ -469,15 +469,13 @@ def build_native_plan_request(
         projected_messages.append(native_runtime_observation(stable_context_message))
         stable_position = len(projected_messages) - 1
     prior_turn = context_instructions._merged_slot_context(projected_messages, "runtimeContextTurn")
-    if observe.get("resumableSubagents") or "resumableSubagents" in prior_turn:
-        turn_context["resumableSubagents"] = observe.get("resumableSubagents", [])
     if "activeTodo" in observe:
         active_todo = values.ensure_list(observe["activeTodo"])
         if active_todo or "activeTodo" in prior_turn or any(
             model_handoff_payload(row) is not None for row in projected_messages
         ):
             turn_context["activeTodo"] = project_lean_active_todo(active_todo, compaction_epoch=observe.get("compactionEpoch", 0))
-    has_turn_context = "activeTodo" in turn_context or "resumableSubagents" in turn_context or any(turn_context.values())
+    has_turn_context = "activeTodo" in turn_context or any(turn_context.values())
     turn_context_message = ""
     turn_added = False
     turn_position = None

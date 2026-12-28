@@ -52,29 +52,30 @@ def test_restart_reconciles_only_a_finished_worker_without_live_approval(tmp_pat
     assert restart()["revision"] == restored["revision"] and not events
 
 
-def test_recent_resumable_tasks_scope_latest_turn_and_bound_context(tmp_path):
-    role = SubAgentRole("reader", "Reader", "Inspect", handler="llm_readonly")
-    registry = SubAgentTaskRegistry(tmp_path, [role], {role.id: lambda payload, _: {
-        "ok": True, "resumable": payload["task"] != "single-use", "summaryText": "Verified body bindings.",
-    }})
+def test_background_task_metadata_is_owner_scoped_without_result_sidecar_read(tmp_path, monkeypatch):
+    role = SubAgentRole("reader", "Reader", "Inspect", handler="llm_readonly", read_only=True)
+    project = str(tmp_path / "project")
+    registry = SubAgentTaskRegistry(
+        tmp_path / "registry", [role], {role.id: lambda *_: {
+            "ok": True, "summaryText": "Verified body bindings.",
+            "plannerEvidence": {"bindingCount": 3}, "rawResult": {"large": "detail" * 10000},
+        }},
+    )
+    row = registry.create_task(
+        role=role.id, task="Review the scoped body bindings.", parent_session_id="parent", project_path=project,
+        params={"_taskSeed": {"sessionId": "parent", "projectRoot": project, "_backgroundRead": True}},
+    )["task"]
+    registry._threads[row["id"]].join(2)
 
-    def create(task, session="parent", project="A"):
-        row = registry.create_task(role=role.id, task=task, parent_session_id=session, project_path=project)["task"]
-        registry._threads[row["id"]].join(2)
-        return row["id"]
+    def fail_sidecar_read(_task_id):
+        raise AssertionError("metadata lookup must not read the result sidecar")
 
-    ids = [create(f"Review {n}") for n in range(6)]
-    resumed = registry.resume_task(ids[-1], task="Follow up " + "x" * 200)["task"]
-    registry._threads[resumed["id"]].join(2)
-    create("another parent", session="other")
-    create("another project", project="B")
-    create("unbound", project="")
-    create("single-use")
-    rows = registry.recent_resumable_tasks("parent", "A")
-    assert [row["taskId"] for row in rows] == [resumed["id"], *reversed(ids[1:5])]
-    assert rows[0]["status"] == "completed"
-    assert rows[0]["task"].startswith("Follow up") and len(rows[0]["task"]) <= 100
-    assert rows[0]["summary"] == "Verified body bindings."
+    monkeypatch.setattr(registry, "_load_result_sidecar_locked", fail_sidecar_read)
+    metadata = registry.read_task_metadata(row["id"], session_id="parent", project_path=project)
+    assert metadata == {"ok": True, "taskId": row["id"], "role": "reader", "readOnly": True,
+                       "status": "completed", "canResume": False}
+    assert not registry.read_task_metadata(row["id"], session_id="other", project_path=project)["ok"]
+    assert not registry.read_task_metadata(row["id"], session_id="parent", project_path=str(tmp_path))["ok"]
 
 
 def test_sub_agent_registry_runs_records_and_retries(tmp_path):
@@ -179,6 +180,75 @@ def test_task_linked_sub_agent_notifies_once_after_terminal_state_is_durable(tmp
     assert event["taskSeed"]["taskId"] == "owner-task"
     delivered = _wait_for_parent_continuation(registry, task_id, "delivered")["task"]
     assert delivered["status"] == "completed"
+
+
+def test_background_read_stays_nonblocking_and_exposes_only_scoped_compact_status(tmp_path):
+    entered = threading.Event()
+    release = threading.Event()
+    callbacks = []
+
+    def handler(_payload, _cancel_event):
+        entered.set()
+        release.wait(3)
+        return {"ok": True, "summaryText": "The requested files agree.",
+                "plannerEvidence": {"fileCount": 2},
+                "rawResult": {"largeEvidence": "private detail" * 10000}}
+
+    project = str(tmp_path / "project")
+    registry = SubAgentTaskRegistry(
+        tmp_path / "registry",
+        roles=[SubAgentRole("reader", "Reader", "Inspect files.", handler="llm_readonly", read_only=True)],
+        handlers={"reader": handler},
+        task_finished=callbacks.append,
+    )
+    task = registry.create_task(
+        role="reader", task="Compare the files.", parent_session_id="parent-session", project_path=project,
+        params={"_taskSeed": {"sessionId": "parent-session", "projectRoot": project,
+                              "_backgroundRead": True, "_nativeSnapshot": "private" * 10000}},
+    )["task"]
+    assert entered.wait(1)
+    assert registry.parent_delivery_pending("parent-session") is False
+
+    running = registry.read_background_task(task["id"], session_id="parent-session", project_path=project)
+    assert running["ok"] and running["status"] in {"queued", "running"}
+    assert running["taskId"] == task["id"]
+    assert "result" not in running
+    assert not registry.read_background_task(task["id"], session_id="other-session", project_path=project)["ok"]
+    assert not registry.read_background_task(task["id"], session_id="parent-session", project_path=str(tmp_path))["ok"]
+
+    release.set()
+    registry._threads[task["id"]].join(3)
+    terminal = registry.read_background_task(task["id"], session_id="parent-session", project_path=project)
+    assert terminal["status"] == "completed"
+    assert terminal["summary"] == "The requested files agree."
+    assert terminal["plannerEvidence"] == {"fileCount": 2}
+    assert terminal["canResume"] is False
+    assert "_taskSeed" not in registry._tasks[task["id"]].params
+    assert callbacks == []
+
+
+def test_background_read_requires_explicit_keepalive_for_resume(tmp_path):
+    role = SubAgentRole("reader", "Reader", "Inspect files.", handler="llm_readonly", read_only=True)
+    registry = SubAgentTaskRegistry(
+        tmp_path, roles=[role], handlers={role.id: lambda *_: {"ok": True, "resumable": True}},
+    )
+
+    def completed(keep_alive):
+        row = registry.create_task(
+            role=role.id, task="Inspect one bounded question.", parent_session_id="parent-session",
+            project_path=str(tmp_path / "project"), params={
+                "keepAlive": keep_alive,
+                "_taskSeed": {"sessionId": "parent-session", "projectRoot": str(tmp_path / "project"),
+                              "_backgroundRead": True, "keepAlive": keep_alive},
+            },
+        )["task"]
+        registry._threads[row["id"]].join(2)
+        return registry.get_task(row["id"])["task"]
+
+    one_shot = completed(False)
+    assert one_shot["canResume"] is False
+    assert registry.resume_task(one_shot["id"], task="Continue a one-shot task.")["ok"] is False
+    assert completed(True)["canResume"] is True
 
 
 def test_parent_continuation_callback_failure_is_not_replayed_after_restart(tmp_path):

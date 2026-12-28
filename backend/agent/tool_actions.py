@@ -1,6 +1,7 @@
 """Bind, validate and execute scoped tool actions for a runtime turn."""
 from __future__ import annotations
 
+from backend.agent.child_results import PENDING_READ
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.tools.contracts import AgentTool, resolve_catalog_tool
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL
@@ -482,7 +483,7 @@ class TurnToolDispatch:
 
     def execute_skill(
         self, skills, step_tool, step_params, *, action_arguments, planned_definition,
-        read_continuation_allowed, wait_for_retry, job_poll_state, observation_timeout,
+        read_continuation_allowed, wait_for_retry, job_poll_state,
         run_read_batch, call_trace, refresh_visual_checkpoint, restored_absent_paths, read_scope,
     ) -> SkillDispatch:
         tool_wait_timed_out = False
@@ -499,7 +500,12 @@ class TurnToolDispatch:
                 restored_absent_paths=restored_absent_paths, read_scope=read_scope,
             )
 
-        if (planned_definition and planned_definition.await_observation
+        if step_tool == "vrcforge_read_subagent":
+            step_payload, _ = agent_tool_wait.await_tool_observation(
+                execute_scoped_skill, wait_for_retry, timeout=step_params.get("waitSeconds", 0), interval=0.2,
+                is_pending=lambda payload: ensure_dict(payload.get("result")).get("status") in PENDING_READ,
+            )
+        elif (planned_definition and planned_definition.await_observation
                 and read_continuation_allowed(step_tool)):
             step_payload, tool_wait_timed_out = planned_definition.await_observation(
                 execute_scoped_skill, wait_for_retry,
@@ -508,11 +514,9 @@ class TurnToolDispatch:
         elif (planned_definition and planned_definition.polling
               and (job_id := step_params.get("jobId", step_params.get("job_id")))
               and read_continuation_allowed(step_tool)):
-            step_payload, tool_wait_timed_out = agent_tool_wait.await_tool_observation(
-                execute_scoped_skill, wait_for_retry,
-                is_pending=lambda payload: job_poll_state(payload, job_id) == "pending",
-                timeout=observation_timeout, interval=1.0,
-            )
+            # The query is complete even when the job is not. The original
+            # write stays pending until its own verified readback arrives.
+            step_payload = execute_scoped_skill()
             tool_wait_target = {"tool": step_tool, "arguments": action_arguments}
             if job_receipt(step_payload) and not job_poll_state(step_payload, job_id):
                 return SkillDispatch(step_payload, tool_wait_timed_out, tool_wait_target, unconfirmed=True)

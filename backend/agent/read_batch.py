@@ -122,7 +122,7 @@ def prepare_read_batch(
             and tool_name not in MEMORY_TOOL_NAMES and tool_name not in CONVERSATION_TOOL_NAMES
             and tool_name not in {
                 "vrcforge_inspect_chat_attachment", "vrcforge_tool_registry",
-                "vrcforge_get_goal", "vrcforge_progress_list",
+                "vrcforge_get_goal", "vrcforge_progress_list", "vrcforge_read_subagent",
                 "vrcforge_vision_audit", "vrcforge_vision_audit_multi", "vrcforge_shell_process",
                 # These wrappers are visible in General but invoke Unity.
                 "vrcforge_list_user_unity_tools", "vrcforge_capture_status",

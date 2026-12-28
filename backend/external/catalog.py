@@ -21,6 +21,7 @@ EXTERNAL_MCP_INTERNAL_LOOP_TOOLS = EXTERNAL_AGENT_INTERNAL_TOOLS | {
     "vrcforge_classify_shell",
     "vrcforge_create_goal",
     "vrcforge_delegate_subagent",
+    "vrcforge_read_subagent",
     "vrcforge_execute_shell",
     "vrcforge_get_goal",
     "vrcforge_request_apply",

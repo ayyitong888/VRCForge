@@ -41,6 +41,12 @@ class TurnScope:
             self._runtime_subagent_read_scope.reset(scope_token)
             self._runtime_skill_scope.reset(token)
 
+    def subagent_read_owner(self) -> tuple[str, str]:
+        loop = self._runtime_skill_scope.get()
+        if loop is None:
+            raise ValueError("Reading a sub-agent requires its parent turn.")
+        return loop.session_id, loop.project_root
+
     def runtime_subagent_read_roots(self) -> tuple[str, ...]:
         return self._runtime_subagent_read_scope.get()
 

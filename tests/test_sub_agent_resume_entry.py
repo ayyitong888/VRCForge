@@ -82,17 +82,17 @@ def test_dashboard_resume_post_keeps_production_child_runtime_and_drops_old_seed
             params={
                 "model": "fixture-child-model",
                 "provider": "fixture-provider",
-                "_taskSeed": {"sessionId": "parent-session", "clientTurnId": "old-parent-turn"},
+                "_taskSeed": {"sessionId": "parent-session", "clientTurnId": "old-parent-turn",
+                              "_backgroundRead": True, "keepAlive": True},
             },
         )["task"]
         source_task = _wait_completed(service, source["id"])
         assert source_task["status"] == "completed"
         assert source_task["canResume"] is True
-        deadline = time.monotonic() + 2
-        while len(events) < 1 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert len(events) == 1
-        assert events[0]["taskSeed"]["clientTurnId"] == "old-parent-turn"
+        assert service.read_background_task(
+            source["id"], session_id="parent-session", project_path="",
+        )["status"] == "completed"
+        assert events == []
 
         with TestClient(server.app) as client:
             response = client.post(
@@ -110,7 +110,10 @@ def test_dashboard_resume_post_keeps_production_child_runtime_and_drops_old_seed
         deadline = time.monotonic() + 2
         while len(events) < 1 and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert len(events) == 1, "HTTP resume must not replay the previous parent continuation seed"
+        assert len(events) == 0, "HTTP resume must not replay the previous parent continuation seed"
+        assert service.read_background_task(
+            resumed["id"], session_id="parent-session", project_path="",
+        )["status"] == "completed"
     finally:
         service.shutdown(timeout_seconds=5)
 
@@ -149,24 +152,19 @@ class NativeResumeToolModel:
 
 
 @pytest.mark.parametrize("plan_mode", [False, True])
-def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(tmp_path, monkeypatch, plan_mode):
+def test_native_resume_uses_explicit_task_without_advertising_prior_inquiries(tmp_path, monkeypatch, plan_mode):
     gateway, _initial_model, _invoked = setup_gateway(tmp_path, [
         {"role": "assistant", "content": "Initial child report."},
     ])
     gateway.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     events = []
-    continuation_results = []
-
-    def finish_task(event):
-        events.append(event)
-        continuation_results.append(gateway.continuations.resume_runtime_task_after_sub_agent(event))
-
-    service = _build_service(gateway, tmp_path / "sub-agents", finish_task)
+    service = _build_service(gateway, tmp_path / "sub-agents", events.append)
     source = service.create_task(
         role="llm_readonly", task="Original child task", display_name="Manuka",
         parent_session_id="parent-session",
         project_path=str(tmp_path),
-        params={"model": "fixture-child-model", "provider": "fixture-provider"},
+        params={"model": "fixture-child-model", "provider": "fixture-provider",
+                "_taskSeed": {"_backgroundRead": True, "keepAlive": True, "sessionId": "parent-session"}},
     )["task"]
     source_task = _wait_completed(service, source["id"])
     assert source_task["status"] == "completed"
@@ -179,7 +177,7 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
 
     gateway.bind_runtime_subagent_control(
         active_parent_task_ids=service.active_parent_task_ids, cancel_task=service.cancel_task,
-        recent_resumable_tasks=service.recent_resumable_tasks,
+        read_background_task=service.read_background_task,
     )
     model = NativeResumeToolModel(source["id"])
     gateway.turns.runtime_planner._model = model
@@ -206,8 +204,8 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
         })
         assert parent_result["ok"] is True
         first_request = json.dumps(model._messages(model.requests[0]))
-        assert "resumableSubagents" in first_request
-        assert source["id"] in first_request and "Original child task" in first_request
+        assert "resumableSubagents" not in first_request
+        assert source["id"] not in first_request and "Original child task" not in first_request
         deadline = time.monotonic() + 6
         resumed_task = None
         while time.monotonic() < deadline:
@@ -220,20 +218,13 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
         assert resumed_task["status"] == "completed", resumed_task
         assert resumed_task["childSessionId"] == source_task["childSessionId"]
         assert resumed_task["thinkingLevel"] == "low"
-        deadline = time.monotonic() + 3
-        while not continuation_results and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert len(events) == 1
-        seed = events[0]["taskSeed"]
-        assert seed["sessionId"] == "parent-session"
-        assert seed["requestedTool"] == "vrcforge_resume_subagent"
-        assert seed["requestedArguments"]["taskId"] == source["id"]
-        assert continuation_results and continuation_results[0]
-        assert continuation_results[0]["sessionId"] == "parent-session"
-        assert continuation_results[0]["planMode"] is plan_mode
-        assert continuation_results[0]["plan"]["nextStep"] == "done"
-        durable = service.get_task(resumed_task["id"])["task"]
-        assert durable["parentContinuationStatus"] == "delivered"
+        assert not events
+        assert parent_result["sessionId"] == "parent-session"
+        assert parent_result["planMode"] is plan_mode
+        assert parent_result["plan"]["nextStep"] == "done"
+        assert resumed_task["parentClientTurnId"] == "parent-resume-turn"
+        report = service.read_background_task(resumed_task["id"], session_id="parent-session", project_path=str(tmp_path))
+        assert report["status"] == "completed" and "Resumed child report" in report["summary"]
     finally:
         service.shutdown(timeout_seconds=6)
         server.AGENT_GATEWAY = old_gateway

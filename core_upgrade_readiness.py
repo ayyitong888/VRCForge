@@ -30,7 +30,7 @@ def core_update_action(project_path: str) -> dict:
     return {"tool": "unity_install_unity_core", "arguments": {"projectPath": project_path}}
 
 
-def await_core_upgrade_snapshot(read, wait, *, timeout=180.0, clock=monotonic):
+def await_core_upgrade_snapshot(read, wait, *, timeout=0.0, clock=monotonic):
     """Keep the owned runtime call open while its read receipt requests this same observation."""
     def is_pending(payload):
         receipt = payload.get("result") or {}

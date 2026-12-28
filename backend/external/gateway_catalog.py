@@ -18,6 +18,7 @@ from backend.external.config import AgentGatewayConfig, ExternalConfigStore, ros
 from backend.tools import catalog as tool_catalog
 from backend.tools.catalog import ToolCatalog
 from backend.tools.schemas import build_sub_agent_input_schema
+from sub_agent_roles import ORCHESTRATOR_ROLE_NOTE
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema, canonical_unity_write_tool_input_schema
 from backend.tools.contracts import (
     AgentGatewayError, AgentTool, AgentWriteHandler, EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING,
@@ -372,14 +373,14 @@ class ExternalMcpGatewayCatalog(ToolCatalog):
     def serialize_tool(self, tool: AgentTool, config: AgentGatewayConfig) -> dict[str, Any]:
         model_invocable = not tool.requires_user_activation or self.desktop.computer_use_model_invocable(config)
         available = self.tool_available(tool, config)
-        schema = (
-            build_sub_agent_input_schema(
-                self.roles,
-                read_only_roles_only=self.profile_scope is not None and self.profile_scope.get() == "plan",
-            )
-            if tool.name == "vrcforge_delegate_subagent" else canonical_unity_read_tool_input_schema(tool.name)
-        )
-        return tool_catalog.serialize_tool(tool, schema, available=available, model_invocable=model_invocable)
+        delegate = tool.name == "vrcforge_delegate_subagent"
+        read_only = delegate and (self.profile_scope is None or self.profile_scope.get() != "orchestrator")
+        schema = (build_sub_agent_input_schema(self.roles, read_only_roles_only=read_only)
+                  if delegate else canonical_unity_read_tool_input_schema(tool.name))
+        descriptor = tool_catalog.serialize_tool(tool, schema, available=available, model_invocable=model_invocable)
+        if read_only:
+            descriptor["description"] = descriptor["description"].replace(ORCHESTRATOR_ROLE_NOTE, "")
+        return descriptor
 
     def registry_tool_entry(self, tool: AgentTool, config: AgentGatewayConfig) -> dict[str, Any]:
         available = self.tool_available(tool, config)

@@ -66,7 +66,7 @@ def select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context
             continue
         if read_only and (tool.effective_effect is ToolEffect.WRITE or tool.runtime_name in CONVERSATION_HANDOFF_TOOLS):
             continue
-        if observe.get("childReadOnly") is True and tool.runtime_name in SUB_AGENT_TASK_TOOLS:
+        if observe.get("childReadOnly") is True and tool.runtime_name in SUB_AGENT_TASK_TOOLS | {"vrcforge_read_subagent"}:
             continue
         if tool.requires_user_activation and not catalog.computer_use_model_invocable:
             continue

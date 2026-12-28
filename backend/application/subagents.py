@@ -12,6 +12,7 @@ from dashboard_api_models import SubAgentCreateRequest, SubAgentHandoffAckReques
 from general_agent_tools import extract_explicit_local_roots
 from provider_protocol_negotiation import normalize_reasoning_effort
 from sub_agent_collaboration_service import SubAgentCollaborationService
+from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE, SubAgentRole
 
 
 if TYPE_CHECKING:
@@ -112,6 +113,14 @@ async def acknowledge_handoff(
 class SubAgentActions:
     tasks: SubAgentCollaborationService
     scope: TurnScope
+    role_catalog: tuple[SubAgentRole, ...]
+
+    def _role(self, role_id: str) -> SubAgentRole | None:
+        return next((role for role in self.role_catalog if role.id == role_id), None)
+
+    @staticmethod
+    def _orchestrator_turn(task_seed: dict[str, Any]) -> bool:
+        return task_seed.get("agentMode") == "orchestrator"
 
     @staticmethod
     def capabilities(task: dict[str, Any]) -> dict[str, Any]:
@@ -136,9 +145,22 @@ class SubAgentActions:
                     "systemPrompt", "maxSteps", "selectedMaterials"):
             if key in arguments:
                 worker_params[key] = arguments[key]
-        role = str(arguments.get("role") or "").strip()
+        role = str(arguments.get("role") or DEFAULT_SUB_AGENT_ROLE).strip()
+        role_spec = self._role(role)
+        orchestrator = self._orchestrator_turn(task_seed)
+        if not orchestrator and (role_spec is None or not role_spec.read_only):
+            return {
+                "ok": False,
+                "status": "not_executed",
+                "error": "This turn can delegate read-only roles only. Use Orchestrator mode for execution roles.",
+                "mutationStarted": False,
+            }
         if error := _package_input_error(role, worker_params, read_roots):
             return {"ok": False, "status": "not_executed", "error": error, "mutationStarted": False}
+        if "keepAlive" in arguments:
+            task_seed["keepAlive"] = arguments["keepAlive"]
+        if role_spec is not None and role_spec.read_only:
+            task_seed["_backgroundRead"] = True
         worker_params["_taskSeed"] = task_seed
         created = self.tasks.create_task(
             role=role,
@@ -155,10 +177,17 @@ class SubAgentActions:
             "ok": True,
             "status": "running",
             "taskId": str(task.get("id") or ""),
+            **({"background": True} if task_seed.get("_backgroundRead") else {}),
             "task": task,
             "capabilities": self.capabilities(task),
             "summary": "The delegated sub-agent task is running.",
         }
+
+    def read(self, params: dict[str, Any]) -> dict[str, Any]:
+        session_id, project = self.scope.subagent_read_owner()
+        return self.tasks.read_background_task(
+            str(params.get("taskId") or ""), session_id=session_id, project_path=project,
+        )
 
     def resume(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         arguments = dict(params or {})
@@ -166,14 +195,41 @@ class SubAgentActions:
         if not task_seed or not runtime_session_id:
             return {"ok": False, "status": "failed", "error": "Resuming a sub-agent requires its owning Agent turn."}
         read_roots = self.scope.runtime_subagent_read_roots()
+        task_id = str(arguments.get("taskId") or "")
+        existing = self.tasks.read_task_metadata(
+            task_id, session_id=runtime_session_id, project_path=str(task_seed.get("projectRoot") or ""),
+        )
+        existing_task = existing if existing.get("ok") else {}
+        orchestrator = self._orchestrator_turn(task_seed)
+        if not orchestrator and existing_task and existing_task.get("readOnly") is not True:
+            return {
+                "ok": False,
+                "status": "not_executed",
+                "error": "This turn can resume read-only roles only. Use Orchestrator mode for execution roles.",
+                "mutationStarted": False,
+            }
+        if existing_task.get("readOnly") is True:
+            task_seed["_backgroundRead"] = True
+            active_read = existing_task.get("status") in {"queued", "running"}
+            resumable = existing_task.get("canResume") is True
+            if not orchestrator and not active_read and not resumable:
+                return {
+                    "ok": False,
+                    "status": "not_executed",
+                    "error": "This read-only task is not resumable. Keep it alive when delegating to allow a later continuation.",
+                    "mutationStarted": False,
+                }
+            if resumable:
+                task_seed["keepAlive"] = True
         result = self.tasks.resume_task(
-            str(arguments.get("taskId") or ""), task=str(arguments.get("task") or ""),
+            task_id, task=str(arguments.get("task") or ""),
             display_name=arguments.get("displayName"), task_seed=task_seed, thinking_level=arguments.get("thinkingLevel"),
             general_read_roots=read_roots)
         if not result.get("ok") or result.get("mode") in {"steer", "followup"}:
             return result
         task = result["task"]
         return {"ok": True, "status": "running", "taskId": task["id"], "task": task,
+                **({"background": True} if task_seed.get("_backgroundRead") else {}),
                 "capabilities": self.capabilities(task),
                 "summary": "The existing sub-agent session is continuing with the new question."}
 

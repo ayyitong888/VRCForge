@@ -127,8 +127,11 @@ class SubAgentCollaborationService:
     ) -> dict[str, Any]:
         return self._registry.list_tasks(include_events=include_events, limit=limit, parent_chat_id=parent_chat_id)
 
-    def recent_resumable_tasks(self, session_id: str, project_path: str) -> list[dict[str, str]]:
-        return self._registry.recent_resumable_tasks(session_id, project_path)
+    def read_background_task(self, task_id: str, *, session_id: str, project_path: str) -> dict[str, Any]:
+        return self._registry.read_background_task(task_id, session_id=session_id, project_path=project_path)
+
+    def read_task_metadata(self, task_id: str, *, session_id: str, project_path: str) -> dict[str, Any]:
+        return self._registry.read_task_metadata(task_id, session_id=session_id, project_path=project_path)
 
     def has_unfinished_tasks(self, project_path: str) -> bool:
         return self._registry.has_unfinished_tasks(project_path)

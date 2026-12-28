@@ -286,6 +286,9 @@ def test_orchestrator_provider_directory_and_control_schema():
     with planner.bind_tool_profile("plan"):
         delegate = next(t for t in planner.catalog_view.read("planning").visible_tools if t.runtime_name == "vrcforge_delegate_subagent")
         assert "llm_worker" not in delegate.input_schema["properties"]["role"]["enum"]
+    with planner.bind_tool_profile("execute"):
+        delegate = next(t for t in planner.catalog_view.read("execution").visible_tools if t.runtime_name == "vrcforge_delegate_subagent")
+        assert "llm_worker" not in delegate.input_schema["properties"]["role"]["enum"]
 
 
 def test_completed_worker_keeps_report_after_recovered_probe():

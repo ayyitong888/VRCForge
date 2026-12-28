@@ -77,6 +77,8 @@ class ChildResume:
                 return {"ok": False, "error": "this child has no resumable native history."}
             if source.child_session_id in self._active_child_sessions:
                 return {"ok": False, "error": "this child session already has an active turn."}
+            if not self._can_resume(source):
+                return {"ok": False, "error": "this child has no resumable native history."}
             if not self._is_resumable_tip_locked(source):
                 return {"ok": False, "error": "this turn has been replaced; resume the latest child turn."}
             role = self.roles.get(source.role)

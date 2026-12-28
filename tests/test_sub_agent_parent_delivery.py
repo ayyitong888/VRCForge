@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from copy import deepcopy
 
 import pytest
@@ -118,7 +117,15 @@ class ParentChildFixtureModel:
                     "selectedMaterials": [{"content": {"text": "selected context survives"}}],
                 })
             else:
-                receipt = {"role": "assistant", "content": "Delegation is running; I will wait for its result."}
+                dispatch = next(
+                    item for item in messages
+                    if item.get("role") == "tool" and item.get("tool_call_id") == "parent-delegate"
+                )
+                observation = json.loads(dispatch["content"])["observations"][0]["observation"]
+                evidence_text = observation.split("structuredEvidence=", 1)[1]
+                evidence, _ = json.JSONDecoder().raw_decode(evidence_text)
+                task_id = evidence["data"]["taskId"]
+                receipt = call("parent-read", "vrcforge_read_subagent", {"taskId": task_id, "waitSeconds": 4})
         return PlannerModelResult(
             "",
             assistant_message=receipt,
@@ -135,6 +142,7 @@ def _serialized_message_bytes(request) -> int:
 def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(tmp_path, monkeypatch, early_child):
     gateway, _original_model, invoked = setup_gateway(tmp_path, [])
     large_scan = "RAW_CHILD_SCAN_SENTINEL_" + ("detailed scan row; " * 12000)
+    parent_returned = threading.Event()
     gateway.register_tool(
         "vrcforge_read_text_file",
         "When to use: read fixture content. When NOT to use: write files.",
@@ -143,7 +151,6 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
         write=False,
     )
 
-    parent_returned = threading.Event()
     if early_child:
         parent_returned.set()
     model = ParentChildFixtureModel(parent_returned)
@@ -170,6 +177,21 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
     monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", gateway.turns.scope)
+    gateway.bind_runtime_subagent_control(
+        active_parent_task_ids=service.active_parent_task_ids,
+        cancel_task=service.cancel_task,
+        parent_delivery_pending=service.parent_delivery_pending,
+        read_background_task=service.read_background_task,
+    )
+    def read_background(params):
+        parent_returned.set()
+        return server.SUB_AGENT_ACTIONS.read(params)
+
+    gateway.register_tool(
+        "vrcforge_read_subagent",
+        "When to use: read a delegated task. When NOT to use: write or resume it.",
+        "read/debug", read_background, write=False,
+    )
     continuation_runtime_params = []
     original_runtime_message_impl = gateway.turns.execute
 
@@ -179,24 +201,11 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
         return original_runtime_message_impl(params, *args, **kwargs)
 
     monkeypatch.setattr(gateway.turns, "execute", capture_continuation_runtime_params)
-    def delegate(params):
-        result = server.SUB_AGENT_ACTIONS.delegate(params)
-        if early_child:
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                task = service.list_tasks()["tasks"][0]
-                if task["status"] == "completed":
-                    break
-                time.sleep(0.01)
-            assert task["status"] == "completed", task
-            assert task["parentContinuationStatus"] == "pending", task
-        return result
-
     gateway.register_tool(
         "vrcforge_delegate_subagent",
         "When to use: delegate one bounded read-only review. When NOT to use: delegate writes.",
         "plan/preview",
-        delegate,
+        server.SUB_AGENT_ACTIONS.delegate,
         effect="session",
     )
 
@@ -210,8 +219,6 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
             "model": "fixture-parent-model",
             "maxAgenticTurns": 5,
         })
-        parent_returned.set()
-
         tasks = service.list_tasks(include_events=True)["tasks"]
         assert len(tasks) == 1, tasks
         task_id = tasks[0]["id"]
@@ -221,7 +228,7 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
 
         task = service.get_task(task_id, include_events=True)["task"]
         assert task["status"] == "completed", task.get("error")
-        assert task["parentContinuationStatus"] == "delivered"
+        assert task["parentContinuationStatus"] == ""
         assert task["parentChatId"] == "parent-chat-fixture"
         assert task["childSessionId"] != "fixture-parent-session"
         assert [item["path"] for item in invoked] == ["scan-a.txt", "scan-b.txt"], (task, model.requests)
@@ -241,21 +248,17 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
         assert parent_added_bytes > 0
         assert parent_added_bytes < len(large_scan.encode("utf-8"))
         assert "RAW_CHILD_SCAN_SENTINEL_" not in json.dumps(parent_requests, ensure_ascii=False)
-        assert "SPECIALIST_REPORT:" in json.dumps(parent_requests[-1], ensure_ascii=False)
-        report = next(item for item in model._messages(parent_requests[-1])
-                      if item["role"] == "tool" and "SPECIALIST_REPORT:" in item["content"])
-        assert report["tool_call_id"] == "parent-delegate"
+        parent_wire = json.dumps(parent_requests, ensure_ascii=False)
+        assert "SPECIALIST_REPORT:" in parent_wire, parent_wire[-5000:]
+        assert "parent-read" in parent_wire or "subagent-result:" in parent_wire
 
         parent_instructions = json.dumps([model._instructions(item) for item in parent_requests], ensure_ascii=False)
         child_instructions = json.dumps([model._instructions(item) for item in child_requests], ensure_ascii=False)
         assert "Child-only instructions" not in parent_instructions
         assert "Child-only instructions" in child_instructions
-        assert continuation_results and continuation_results[0]
-        assert continuation_runtime_params
-        assert continuation_runtime_params[0]["chatId"] == "parent-chat-fixture"
-        assert "Parent final: SPECIALIST_REPORT confirms the two scans agree." in json.dumps(
-            continuation_results[0], ensure_ascii=False
-        )
+        assert not continuation_results
+        assert not continuation_runtime_params
+        assert parent_result["plan"]["reply"] == "Parent final: SPECIALIST_REPORT confirms the two scans agree."
     finally:
         parent_returned.set()
         service.shutdown(timeout_seconds=8)
@@ -263,6 +266,9 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
 
 def test_blocked_worker_full_report_tail_reaches_parent_model(tmp_path, monkeypatch):
     gateway, _original_model, _invoked = setup_gateway(tmp_path / "parent", [])
+    project = tmp_path / "UnityProject"
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        (project / marker).mkdir(parents=True)
     report_tail = "PARENT_TAKEOVER_TAIL_MARKER: select the avatar and apply the prepared add-on."
     report = "BLOCKED_WORKER_REPORT_START: " + ("verified fixture detail; " * 120) + report_tail
     model_requests = []
@@ -278,7 +284,7 @@ def test_blocked_worker_full_report_tail_reaches_parent_model(tmp_path, monkeypa
                 )
             if len(model_requests) == 1:
                 return PlannerModelResult(
-                    "", assistant_message=call("delegate-blocked-worker", "vrcforge_delegate_subagent", {
+                    "", assistant_message=call("delegate-blocked-worker", "delegate_subagent", {
                         "role": "llm_worker", "task": "Apply the prepared fixture add-on.",
                     }), finish_reason="tool_calls",
                 )
@@ -326,23 +332,31 @@ def test_blocked_worker_full_report_tail_reaches_parent_model(tmp_path, monkeypa
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
     monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", gateway.turns.scope)
+    gateway.bind_runtime_subagent_control(
+        active_parent_task_ids=service.active_parent_task_ids,
+        cancel_task=service.cancel_task,
+        parent_delivery_pending=service.parent_delivery_pending,
+        read_background_task=service.read_background_task,
+    )
     gateway.register_tool(
         "vrcforge_delegate_subagent", "When to use: delegate one bounded task. When NOT to use: delegate an unrelated task.",
-        "plan/preview", server.SUB_AGENT_ACTIONS.delegate, effect="session",
+        "plan/preview", server.SUB_AGENT_ACTIONS.delegate, effect="session", capabilities=("delegate",),
     )
+    gateway.turns.runtime_planner._catalog = server.create_runtime_planner_catalog()
     try:
         parent_turn = gateway.turns.run_turn({
             "message": "Apply the fixture add-on and report the result.",
             "sessionId": "blocked-report-parent-session",
             "clientTurnId": "blocked-report-parent-turn",
             "chatId": "blocked-report-parent-chat",
-            "projectRoot": str(tmp_path),
+            "projectRoot": str(project),
             "model": "fixture-parent-model",
+            "agentMode": "orchestrator",
             "maxAgenticTurns": 5,
         })
         parent_returned.set()
         tasks = service.list_tasks()["tasks"]
-        assert len(tasks) == 1, (tasks, parent_turn.get("plan"), model_requests)
+        assert len(tasks) == 1, json.dumps(parent_turn.get("steps", []), ensure_ascii=False)
         task_id = tasks[0]["id"]
         service._registry._threads[task_id].join(8)
         assert completed_parent.wait(8), "parent continuation did not consume the blocked result"
@@ -358,55 +372,28 @@ def test_blocked_worker_full_report_tail_reaches_parent_model(tmp_path, monkeypa
         parent_returned.set()
         service.shutdown(timeout_seconds=8)
 
-@pytest.mark.parametrize("stop_position", ["before_entry", "waiting", "after_admission"])
-def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monkeypatch, stop_position):
+
+def test_fastapi_stop_cancels_background_child_and_preserves_history(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from unittest.mock import AsyncMock, Mock
 
-    gateway, model, _ = setup_gateway(tmp_path, [
+    gateway, _model, _ = setup_gateway(tmp_path, [
         call("delegated-read", "vrcforge_delegate_subagent", {
             "role": "llm_readonly", "task": "Inspect the fixture.",
         }),
         {"role": "assistant", "content": "A distinct parent turn finished."},
+        {"role": "assistant", "content": "A distinct later turn finished after Stop."},
     ])
-    worker_release = threading.Event()
-    dispatching = threading.Event()
-    resume = threading.Event()
-    results = []
-    admission_reached = threading.Event()
-    admission_release = threading.Event()
-    blocked_identity = {"session_id": "parent", "turn_id": "competing", "client_turn_id": "competing"}
-    state = gateway._runtime_session_state
+    child_started = threading.Event()
+    child_cancelled = threading.Event()
+    delivered = []
 
-    if stop_position == "waiting":
-        queue_turn = type(state).queue_turn
-
-        def observed_queue_turn(self, **kwargs):
-            result = queue_turn(self, **kwargs)
-            if str(kwargs["client_turn_id"]).startswith("original:subagent:"):
-                admission_reached.set()
-            return result
-
-        monkeypatch.setattr(type(state), "queue_turn", observed_queue_turn)
-    elif stop_position == "after_admission":
-        admit_turn = gateway.turns._admit_runtime_turn
-
-        def hold_admitted_turn(**kwargs):
-            admit_turn(**kwargs)
-            if kwargs["is_continuation"]:
-                admission_reached.set()
-                assert admission_release.wait(5)
-
-        monkeypatch.setattr(gateway.turns, "_admit_runtime_turn", hold_admitted_turn)
-
-    def worker(_params, _cancel):
-        assert worker_release.wait(5)
+    def worker(_params, cancellation):
+        child_started.set()
+        if cancellation.wait(5):
+            child_cancelled.set()
+            return {"ok": False, "status": "cancelled", "summaryText": "Stopped by user."}
         return {"ok": True, "summaryText": "Durable child finding."}
-
-    def deliver(event):
-        dispatching.set()
-        assert resume.wait(5)
-        results.append(gateway.continuations.resume_runtime_task_after_sub_agent(event))
 
     roles = build_sub_agent_roles()
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
@@ -419,7 +406,7 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
         lane_budget=RuntimeLaneBudget(),
         build_roles=lambda: roles,
         build_handlers=lambda _ports: {"llm_readonly": worker},
-        task_finished=deliver,
+        task_finished=delivered.append,
     ))
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
@@ -428,8 +415,10 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
     monkeypatch.setattr(server.APP_TURNS, "events", Mock(broadcast=AsyncMock()))
     registry = service._registry
     gateway.bind_runtime_subagent_control(
-        active_parent_task_ids=registry.active_parent_task_ids, cancel_task=registry.cancel_task,
+        active_parent_task_ids=registry.active_parent_task_ids,
+        cancel_task=registry.cancel_task,
         parent_delivery_pending=registry.parent_delivery_pending,
+        read_background_task=registry.read_background_task,
     )
     gateway.register_tool(
         "vrcforge_delegate_subagent",
@@ -441,61 +430,33 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
         parent = gateway.turns.run_turn({
             "sessionId": "parent", "clientTurnId": "original", "message": "Delegate a read.",
         })
-        assert parent["plan"]["reason"] == "sub_agent_pending"
-        worker_release.set()
-        assert dispatching.wait(5)
-        task_id = registry.list_tasks()["tasks"][0]["id"]
-        task = registry.get_task(task_id)["task"]
-        assert task["status"] == "completed" and task["parentContinuationStatus"] == "dispatching"
+        assert parent["plan"]["nextStep"] == "done"
+        assert child_started.wait(5)
+        task_id, = [task["id"] for task in registry.list_tasks()["tasks"]]
         worker_thread = registry._threads[task_id]
-        if stop_position == "waiting":
-            assert state.begin_turn(**blocked_identity)
-        if stop_position != "before_entry":
-            resume.set()
-            assert admission_reached.wait(5)
         response = TestClient(server.app).post("/api/app/agent/runs/cancel", json={
             "sessionId": parent["sessionId"], "turnId": parent["turnId"],
             "clientTurnId": parent["clientTurnId"],
         })
         assert response.status_code == 200, response.text
         assert response.json()["ok"] is True
-        assert response.json()["status"] == "interrupted"
-
-        if stop_position == "waiting":
-            with gateway._runtime_continuation_condition:
-                state.finish_turn(**blocked_identity)
-                state.clear_finalizing_turn(session_id="parent", client_turn_id="competing")
-                gateway._runtime_continuation_condition.notify_all()
-        resume.set()
-        admission_release.set()
+        assert response.json()["cancelledSubAgentTaskIds"] == [task_id]
         worker_thread.join(5)
-        assert len(model.requests) == 1
-        if stop_position != "after_admission":
-            assert results == [{
-                "dispatchStopped": True,
-                "plan": {
-                    "businessStatus": {"code": "cancelled", "message": "Request cancelled."},
-                    "planner": "runtime",
-                    "shellNeeded": False,
-                    "nextStep": "cancelled",
-                },
-            }]
-        else:
-            assert results[0]["plan"]["nextStep"] == "cancelled"
-            assert results[0]["parentClientTurnId"] == parent["clientTurnId"]
-            assert results[0]["parentTurnId"] == parent["turnId"]
-        run = gateway.runtime_runs.read_run_detail(
-            session_id=parent["sessionId"], turn_id=parent["turnId"], client_turn_id=parent["clientTurnId"],
-        )["run"]
-        assert run["status"] == "interrupted"
-        assert run["dispatchStopped"] is True
-        assert "Durable child finding." in json.dumps(registry.get_task(task_id))
+        assert child_cancelled.is_set()
+        assert not worker_thread.is_alive()
+        assert not delivered
+        task = registry.get_task(task_id)["task"]
+        assert task["status"] == "cancelled"
+        assert task["parentContinuationStatus"] == ""
+        assert task["task"] == "Inspect the fixture."
+        assert task["cancelRequested"] is True
+        events = task["events"]
+        assert [item["event"] for item in events][-2:] == ["cancel_requested", "cancelled"], events
+        assert events[-1]["taskId"] == task_id
+        assert task["status"] == "cancelled"
         other = gateway.turns.run_turn({
             "sessionId": "parent", "clientTurnId": "other", "message": "New turn.",
         })
-        assert other["plan"]["reply"] == "A distinct parent turn finished."
+        assert other["plan"]["reply"] == "A distinct later turn finished after Stop."
     finally:
-        worker_release.set()
-        resume.set()
-        admission_release.set()
         service.shutdown(timeout_seconds=5)

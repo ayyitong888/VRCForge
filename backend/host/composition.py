@@ -799,7 +799,7 @@ SUB_AGENT_COLLABORATION = build_collaboration(
     SUB_AGENT_COMPLETION, EVENT_BUS, _parent_delivery_settled, PROVIDER_CONFIGURATION,
 )
 SUB_AGENT_ACTIONS = subagent_application.SubAgentActions(
-    SUB_AGENT_COLLABORATION, AGENT_GATEWAY.turns.scope,
+    SUB_AGENT_COLLABORATION, AGENT_GATEWAY.turns.scope, tuple(_SUB_AGENT_ROLES),
 )
 AGENT_GATEWAY.bind_runtime_subagent_control(
     active_parent_task_ids=SUB_AGENT_COLLABORATION.active_parent_task_ids,
@@ -807,7 +807,7 @@ AGENT_GATEWAY.bind_runtime_subagent_control(
     role_catalog=_SUB_AGENT_ROLES,
     worker_turn_settled=SUB_AGENT_COLLABORATION.settle_worker_turn,
     parent_delivery_pending=SUB_AGENT_COLLABORATION.parent_delivery_pending,
-    recent_resumable_tasks=SUB_AGENT_COLLABORATION.recent_resumable_tasks,
+    read_background_task=SUB_AGENT_COLLABORATION.read_background_task,
     child_turn_sessions=SUB_AGENT_COLLABORATION.child_turn_sessions,
 )
 AGENT_GATEWAY.bind_runtime_subagent_adoption(

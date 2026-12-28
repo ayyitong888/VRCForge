@@ -345,6 +345,7 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
     request = {
         "role": "outfit_package_inspection",
         "displayName": "素材复核",
+        "keepAlive": request_case in {"verified", "no_scan"},
         "task": "只读检查指定素材目录，统计 UnityPackage、Prefab 候选和纹理数量。",
         "model": "fixture-child-model",
         "params": {**arguments, "_generalReadRoots": ["must-not-be-used"]},
@@ -352,30 +353,25 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
     expected = {"unityPackageCount": 14, "prefabCandidateCount": 86, "textureCount": 232}
     parent_deliveries = []
     parent_observations = []
-    parent_ready = threading.Event()
 
     def finish_parent(request):
-        observation_text = "\n".join(message["content"] for message in request["messages"]
-                                     if message["role"] == "tool")
+        observation_text = "\n".join(str(message.get("content")) for message in request["messages"])
         parent_observations.append(observation_text)
         return {"role": "assistant", "content": final_report}
 
+    def read_child(_request):
+        task_id = service.list_tasks()["tasks"][0]["id"]
+        return call("read", "vrcforge_read_subagent", {"taskId": task_id, "waitSeconds": 5})
+
     parent, _model, _ = _child_gateway(tmp_path / "parent", [
         call("delegate", "vrcforge_delegate_subagent", request),
+        *([read_child] if request_case == "verified" else []),
         finish_parent,
     ])
 
-    def handoff(event):
-        try:
-            parent_deliveries.append(
-                parent.continuations.resume_runtime_task_after_sub_agent(event) if request_case == "verified" else event
-            )
-        finally:
-            parent_ready.set()
-
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
         artifact_dir=tmp_path / "children", gateway=subagent_execution(child), lane_budget=RuntimeLaneBudget(),
-        build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers, task_finished=handoff,
+        build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers, task_finished=parent_deliveries.append,
     ))
     monkeypatch.setattr(server, "AGENT_GATEWAY", parent)
     bind_app_turns(monkeypatch, server, parent)
@@ -385,8 +381,12 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
         "vrcforge_delegate_subagent", "Delegate a read.", "plan/preview", server.SUB_AGENT_ACTIONS.delegate,
         effect="session",
     )
+    parent.register_tool("vrcforge_read_subagent", "Read a background task.", "read/debug",
+                         server.SUB_AGENT_ACTIONS.read, write=False)
+    parent.bind_runtime_subagent_control(active_parent_task_ids=service.active_parent_task_ids,
+        cancel_task=service.cancel_task, read_background_task=service.read_background_task)
     try:
-        parent.turns.run_turn({
+        parent_result = parent.turns.run_turn({
             "message": request["task"], "sessionId": "outfit-parent-session",
             "projectRoot": str(project), "model": "fixture-parent-model",
         })
@@ -406,8 +406,9 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
         assert len(inspected) == (0 if request_case == "no_scan" else 1)
         if inspected:
             assert inspected == [arguments]
-        assert parent_ready.wait(8)
-        assert len(parent_deliveries) == 1
+        assert not parent_deliveries
+        report = service.read_background_task(task_id, session_id="outfit-parent-session", project_path=str(project))
+        assert report["status"] == detail["status"]
         if request_case == "verified":
             assert detail["status"] == "completed", detail
             assert detail["result"]["finalReport"] == final_report
@@ -415,16 +416,15 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
             assert detail["result"]["providerRoute"]["model"] == "fixture-child-model"
             assert {key: detail["result"]["plannerEvidence"][key] for key in expected} == expected
             assert detail["result"]["rawResult"]["steps"][1]["result"]["summary"]["textureCount"] == 232
-            assert parent_deliveries[0]["plan"]["reply"] == final_report
+            assert parent_result["plan"]["reply"] == final_report
             assert parent_observations and all(key in parent_observations[0] for key in expected), ascii(parent_observations)
             assert final_report in parent_observations[0], ascii(parent_observations)
         elif request_case == "cancelled":
             assert detail["status"] == "cancelled", detail
-            assert parent_deliveries[0]["status"] == "cancelled"
-            assert parent_deliveries[0]["result"] is None
+            assert report.get("result") is None
         else:
             assert detail["status"] == "failed", detail
-            assert parent_deliveries[0]["status"] == "failed"
+            assert report["error"]
             assert final_report not in detail["summary"]
             assert "finalReport" not in detail["result"]
             assert ("Unreadable fixture package" if request_case == "scan_failed" else

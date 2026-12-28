@@ -100,7 +100,8 @@ def test_child_effort_is_per_turn_unless_user_configured(tmp_path):
     role = SubAgentRole("reader", "Reader", "Inspect.", handler="llm_readonly")
     registry = SubAgentTaskRegistry(tmp_path, [role], {role.id: lambda *_: {"ok": True, "resumable": True}})
     for configured in ("", "medium"):
-        seed = {"thinkingLevel": "high", "subAgentRoute": {"thinkingLevel": configured}}
+        seed = {"thinkingLevel": "high", "subAgentRoute": {"thinkingLevel": configured},
+                "_backgroundRead": True, "keepAlive": True}
         task = registry.create_task(role=role.id, task="Find package ID", params={
             "_taskSeed": seed, "thinkingLevel": "low",
         })["task"]
@@ -108,7 +109,9 @@ def test_child_effort_is_per_turn_unless_user_configured(tmp_path):
         assert task["thinkingLevel"] == (configured or "low")
         for requested, parent in [("high", "low"), (None, "medium"), ("low", "high")]:
             resumed = registry.resume_task(
-                task["id"], task="Continue", task_seed={"thinkingLevel": parent}, thinking_level=requested,
+                task["id"], task="Continue", task_seed={"thinkingLevel": parent,
+                                                          "_backgroundRead": True, "keepAlive": True},
+                thinking_level=requested,
             )["task"]
             registry._threads[resumed["id"]].join(5)
             assert resumed["childSessionId"] == task["childSessionId"]

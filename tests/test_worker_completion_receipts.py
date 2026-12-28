@@ -61,18 +61,31 @@ def test_play_reservations_are_shared_by_parent_and_child(tmp_path):
 
 @pytest.mark.parametrize("foreground", [True, False])
 def test_delegate_request_separates_parent_desktop_from_child_roles(foreground):
-    with host.AGENT_GATEWAY.desktop.runtime_turn_context({"_projectType": "general"}, desktop_foreground=foreground):
-        request, _ = native.build_native_plan_request(
-            host.RUNTIME_PLANNER.projection, [], observe={}, exposure_layer="execution",
-            project_context_active=False, project_path="", internal_tool_blocks=["core"],
-            global_instructions="", project_instructions="",
-        )
+    with host.RUNTIME_PLANNER.bind_tool_profile("execute"):
+        with host.AGENT_GATEWAY.desktop.runtime_turn_context({"_projectType": "general"}, desktop_foreground=foreground):
+            request, _ = native.build_native_plan_request(
+                host.RUNTIME_PLANNER.projection, [], observe={"agentMode": "execute"}, exposure_layer="execution",
+                project_context_active=False, project_path="", internal_tool_blocks=["core"],
+                global_instructions="", project_instructions="",
+            )
     assert ("agent_desktop_action" in runtime_state(request)["availableToolNames"]) is foreground
     delegate = next(t for t in resident_definitions(request) if t["name"] == "delegate_subagent")
     role = delegate["parameters"]["properties"]["role"]
-    assert "llm_worker" in role["enum"]
+    assert "llm_worker" not in str(request)
     assert "desktop=available" not in role["description"]
     assert "No child role can use the desktop" in role["description"]
+
+
+def test_empty_history_orchestrator_native_request_keeps_execution_subagent_role():
+    with host.RUNTIME_PLANNER.bind_tool_profile("orchestrator"):
+        request, _ = native.build_native_plan_request(
+            host.RUNTIME_PLANNER.projection, [], observe={"agentMode": "orchestrator"}, exposure_layer="execution",
+            project_context_active=False, project_path="", internal_tool_blocks=["core"],
+            global_instructions="", project_instructions="",
+        )
+
+    delegate = next(t for t in resident_definitions(request) if t["name"] == "delegate_subagent")
+    assert "llm_worker" in delegate["parameters"]["properties"]["role"]["enum"]
 
 
 def test_child_receipts_keep_profiles_and_tool_limits_without_inheriting_foreground():

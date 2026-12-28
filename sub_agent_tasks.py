@@ -15,7 +15,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
-from backend.tasks.subagents import RUNNING_STATUSES, SubAgentTaskReads, child_terminal_result
+from backend.tasks.subagents import (RUNNING_STATUSES, WAITING_STATUSES as _WORKER_WAIT_STATES,
+                                     SubAgentTaskReads,
+                                     child_terminal_result, compact_background_read_seed,
+                                     configure_background_read,
+                                     is_background_read)
 from backend.common.values import public_runtime_payload
 from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE, SubAgentRole
 from backend.tasks.child_resume import ChildResume, RETRYABLE_STATUSES as _RETRYABLE_STATUSES
@@ -44,7 +48,6 @@ _RECOVERY_CHECKPOINT_SCHEMA = "vrcforge.sub_agent_recovery.v1"
 _RECOVERY_BOUNDARY_BYTES = 64
 logger = logging.getLogger(__name__)
 SUB_AGENT_MAX_CONCURRENT_HARD_LIMIT = 5
-_WORKER_WAIT_STATES = {"waiting_for_approval", "waiting_for_continuation"}
 _PARENT_CONTINUATION_TERMINAL_STATUSES = _RETRYABLE_STATUSES
 _SETTLED_PARENT_DELIVERY = {"delivered", "cancelled"}
 # Handler watchdog: a hung sub-agent must eventually produce a terminal event
@@ -116,6 +119,7 @@ class SubAgentTask:
     def task_source(self) -> str:
         delegated = (
             isinstance(self.params.get("_taskSeed"), dict)
+            or self.params.get("_backgroundRead") is True
             or self.params.get("_parentSteer") is True
             or self.parent_continuation_status in _SETTLED_PARENT_DELIVERY
         )
@@ -407,44 +411,6 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
     def list_roles(self) -> list[dict[str, Any]]:
         return [self._serialize_role(role) for role in self.roles.values()]
 
-    def active_parent_task_ids(
-        self,
-        parent_session_id: str,
-        *,
-        parent_turn_id: str = "",
-        parent_client_turn_id: str = "",
-    ) -> list[str]:
-        if not parent_session_id:
-            return []
-        with self._lock:
-            active_ids = []
-            for task in self._tasks.values():
-                if task.parent_session_id != parent_session_id or (
-                    task.status not in (RUNNING_STATUSES | _WORKER_WAIT_STATES) and task.parent_continuation_status != "pending"
-                ):
-                    continue
-                seed = task.params.get("_taskSeed")
-                seed = seed if isinstance(seed, dict) else {}
-                if parent_turn_id and str(seed.get("usageParentTurnId") or seed.get("turnId") or "") != parent_turn_id:
-                    continue
-                if parent_client_turn_id and str(seed.get("clientTurnId") or "") != parent_client_turn_id:
-                    continue
-                active_ids.append(task.id)
-            return active_ids
-
-    def parent_delivery_pending(self, session_id: str) -> bool:
-        with self._lock:
-            for task in self._tasks.values():
-                if task.parent_session_id != session_id or not isinstance(task.params.get("_taskSeed"), dict):
-                    continue
-                if task.status in RUNNING_STATUSES or task.parent_continuation_status == "dispatching":
-                    return True
-                if task.parent_continuation_status == "pending":
-                    batch = self._parent_batch_locked(task)
-                    if not batch or batch[-1].parent_continuation_status not in {"delivered", "interrupted"}:
-                        return True
-            return False
-
     @staticmethod
     def _entry_timestamp(record: Any) -> datetime | None:
         ts = record_timestamp(record, "updatedAt", "stoppedAt", "createdAt", "timestamp", "at")
@@ -590,7 +556,8 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         role_spec = self.roles[role_id]
         task_params = copy.deepcopy(params or {})
         task_params.pop("_generalReadRoots", None)
-        parent = task_params.get("_taskSeed") or {}
+        parent_seed = task_params.get("_taskSeed")
+        parent = parent_seed if isinstance(parent_seed, dict) else {}
         defaults = parent.get("subAgentRoute") or {}
         conversational = role_spec.handler in {"llm_readonly", "llm_worker"}
         # A configured executor follows the planner for omitted fields. A model's
@@ -669,6 +636,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
                 child_session_id = f"sub-session-{task_id}"
             resume_of = str(_resume_of or "").strip()
             source = self._tasks.get(resume_of)
+            configure_background_read(task_params, role_spec, parent, source)
             sub_task = SubAgentTask(
                 id=task_id,
                 role=role_id,
@@ -981,12 +949,15 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
             if (sibling.parent_session_id == task.parent_session_id
                     and sibling.parent_client_turn_id == task.parent_client_turn_id
                     and sibling.parent_batch_call_ids == call_ids
+                    and not is_background_read(sibling, self.roles)
                     and (call_id := sibling.parent_call_id) in call_ids):
                 siblings[call_id] = sibling
         return [siblings[call_id] for call_id in call_ids if call_id in siblings]
 
     def _can_resume(self, task: SubAgentTask) -> bool:
         with self._lock:
+            if is_background_read(task, self.roles) and task.params.get("_keepAlive") is not True:
+                return False
             return bool(task.handler in {"llm_readonly", "llm_worker"} and task.child_session_id and task.resumable
                         and task.status in _RETRYABLE_STATUSES
                         and task.child_session_id not in self._active_child_sessions
@@ -1047,6 +1018,8 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
         with self._child_input_boundary(), self._lock:
             task = self._tasks.get(task_id)
             if task and self._continue_pending_steer_locked(task):
+                return
+            if task and is_background_read(task, self.roles):
                 return
             if task is None or task.parent_continuation_status != "pending":
                 return
@@ -1671,6 +1644,8 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
                 and seed.get("parentChatId") == task.parent_chat_id
                 and task.parent_turn_id and task.parent_client_turn_id):
             task.parent_model = model.strip()[:300]
+        if compact_background_read_seed(task):
+            return
         if task.parent_continuation_status in _SETTLED_PARENT_DELIVERY:
             # The batch owner keeps its routing identity for any sibling whose
             # own delivery acknowledgement was interrupted after dispatch.
@@ -1700,6 +1675,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
             next_task.status in _PARENT_CONTINUATION_TERMINAL_STATUSES
             and isinstance(next_task.params.get("_taskSeed"), dict)
             and not next_task.parent_continuation_status
+            and not is_background_read(next_task, self.roles)
         ):
             next_task.parent_continuation_status = "pending"
         next_task.revision = (current.revision if current else 0) + 1
@@ -2134,6 +2110,7 @@ class SubAgentTaskRegistry(SubAgentTaskReads, ChildResume):
             if (
                 task.status not in _PARENT_CONTINUATION_TERMINAL_STATUSES
                 or task.parent_continuation_status
+                or is_background_read(task, self.roles)
                 or not isinstance(task.params.get("_taskSeed"), dict)
             ):
                 continue

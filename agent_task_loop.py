@@ -2178,7 +2178,9 @@ class AgentTaskLoop:
             running_state = "polling"
         # An attributed send completes when the target mailbox accepts it.
         # Reading a follow-up reports its state without itself becoming a job.
-        if tool in {"vrcforge_send_message", "vrcforge_read_conversation"}:
+        if tool in {"vrcforge_send_message", "vrcforge_read_conversation", "vrcforge_read_subagent"} or (
+            tool in SUB_AGENT_TASK_TOOLS and _field_value(raw_result, "background") is True
+        ):
             running_state = ""
         elif tool == "vrcforge_followup_task" and running_state:
             running_state = "polling"

@@ -24,7 +24,7 @@ def test_delegate_subagent_registry_schema_discovers_and_validates_catalog_roles
         if tool["name"] == "vrcforge_delegate_subagent"
     )
     schema = entry["inputsSchema"]
-    expected_role_ids = [role.id for role in build_sub_agent_roles()]
+    expected_role_ids = [role.id for role in build_sub_agent_roles() if role.read_only]
 
     assert "role" not in schema.get("required", [])
     assert schema["properties"]["role"]["enum"] == expected_role_ids
@@ -83,6 +83,88 @@ def test_delegate_registration_exposes_declared_capabilities(tmp_path):
     assert entry["capabilities"] == ["delegate"]
 
 
+def test_execute_delegation_rejects_execution_role_and_marks_read_only_seed(tmp_path):
+    from unittest.mock import Mock
+    from backend.application.subagents import SubAgentActions
+
+    tasks, scope = Mock(), Mock()
+    scope.consume_runtime_task_link.return_value = ({"agentMode": "execute", "parentChatId": "parent"}, "session")
+    scope.runtime_subagent_read_roots.return_value = (str(tmp_path),)
+    roles = tuple(build_sub_agent_roles())
+    actions = SubAgentActions(tasks, scope, roles)
+
+    denied = actions.delegate({"role": "llm_worker", "task": "Apply the requested changes."})
+    assert denied["status"] == "not_executed" and denied["mutationStarted"] is False
+    tasks.create_task.assert_not_called()
+
+    tasks.create_task.return_value = {"task": {"id": "readonly-task", "readOnly": True}}
+    accepted = actions.delegate({"task": "Inspect the source files.", "keepAlive": True})
+    assert accepted["status"] == "running"
+    assert tasks.create_task.call_args.kwargs["role"] == "llm_readonly"
+    params = tasks.create_task.call_args.kwargs["params"]
+    assert params["_taskSeed"]["keepAlive"] is True
+    assert params["_taskSeed"]["_backgroundRead"] is True
+
+
+def test_orchestrator_delegation_keeps_worker_available_without_background_read():
+    from unittest.mock import Mock
+    from backend.application.subagents import SubAgentActions
+
+    tasks, scope = Mock(), Mock()
+    scope.consume_runtime_task_link.return_value = ({"agentMode": "orchestrator", "parentChatId": "parent"}, "session")
+    scope.runtime_subagent_read_roots.return_value = ()
+    tasks.create_task.return_value = {"task": {"id": "worker-task", "readOnly": False}}
+    actions = SubAgentActions(tasks, scope, tuple(build_sub_agent_roles()))
+
+    result = actions.delegate({"role": "llm_worker", "task": "Apply the requested changes."})
+
+    assert result["status"] == "running"
+    seed = tasks.create_task.call_args.kwargs["params"]["_taskSeed"]
+    assert "_backgroundRead" not in seed
+
+
+def test_execute_resume_rejects_worker_and_marks_read_only_seed():
+    from unittest.mock import Mock
+    from backend.application.subagents import SubAgentActions
+
+    tasks, scope = Mock(), Mock()
+    scope.consume_runtime_task_link.return_value = ({"agentMode": "execute"}, "session")
+    scope.runtime_subagent_read_roots.return_value = ()
+    actions = SubAgentActions(tasks, scope, tuple(build_sub_agent_roles()))
+
+    tasks.read_task_metadata.return_value = {"ok": True, "taskId": "worker-task", "readOnly": False}
+    denied = actions.resume({"taskId": "worker-task", "task": "Continue."})
+    assert denied["status"] == "not_executed" and denied["mutationStarted"] is False
+    tasks.resume_task.assert_not_called()
+
+    tasks.read_task_metadata.return_value = {
+        "ok": True, "taskId": "readonly-task", "readOnly": True, "status": "completed", "canResume": True,
+    }
+    tasks.resume_task.return_value = {"ok": True, "task": {"id": "readonly-task"}}
+    result = actions.resume({"taskId": "readonly-task", "task": "Continue inspection."})
+    assert result["status"] == "running"
+    seed = tasks.resume_task.call_args.kwargs["task_seed"]
+    assert seed["_backgroundRead"] is True and seed["keepAlive"] is True
+
+
+def test_execute_resume_rejects_read_only_task_without_explicit_keep_alive():
+    from unittest.mock import Mock
+    from backend.application.subagents import SubAgentActions
+
+    tasks, scope = Mock(), Mock()
+    scope.consume_runtime_task_link.return_value = ({"agentMode": "execute"}, "session")
+    scope.runtime_subagent_read_roots.return_value = ()
+    tasks.read_task_metadata.return_value = {
+        "ok": True, "taskId": "readonly-task", "readOnly": True, "status": "completed", "canResume": False,
+    }
+    actions = SubAgentActions(tasks, scope, tuple(build_sub_agent_roles()))
+
+    result = actions.resume({"taskId": "readonly-task", "task": "Continue inspection."})
+
+    assert result["status"] == "not_executed" and "not resumable" in result["error"]
+    tasks.resume_task.assert_not_called()
+
+
 @pytest.mark.parametrize("role", ["outfit_package_inspection", "outfit_import_plan_review"])
 def test_package_delegation_validates_input_before_worker_creation(role, tmp_path):
     from unittest.mock import Mock
@@ -91,7 +173,7 @@ def test_package_delegation_validates_input_before_worker_creation(role, tmp_pat
     tasks, scope = Mock(), Mock()
     scope.consume_runtime_task_link.return_value = ({"parentChatId": "parent"}, "session")
     scope.runtime_subagent_read_roots.return_value = (str(tmp_path),)
-    actions = SubAgentActions(tasks, scope)
+    actions = SubAgentActions(tasks, scope, tuple(build_sub_agent_roles()))
     request = {"role": role, "task": "Inspect two packages mentioned in this description"}
     result = actions.delegate(request)
     tasks.create_task.assert_not_called()

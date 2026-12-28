@@ -142,7 +142,8 @@ def test_native_pending_start_without_route_can_use_registered_status_read(tmp_p
     gateway, model, _ = setup_gateway(tmp_path, [
         call('start', start, {'projectPath':str(project), 'avatarPath':'Avatar'}),
         *([{"role": "assistant", "content": "The job is complete."}] * premature_replies),
-        call('poll', poll, {'jobId':'a'*32}), finish])
+        call('poll', poll, {'jobId':'a'*32}),
+        call('verify', poll, {'jobId':'a'*32}), finish])
     _set_mode(gateway, 'roslyn_full_auto')
     calls=[]
     def begin(args): calls.append('start'); return receipt()
@@ -164,7 +165,7 @@ def test_native_pending_start_without_route_can_use_registered_status_read(tmp_p
         return
     assert calls==['start','poll','poll'], str({k: result['plan'].get(k) for k in ('summary','reply','plannerFailure')})
     assert result['plan']['nextStep']=='done', str((result['plan'].get('completionGate'), result['task']['actions'], result['task']['requirements']))
-    assert len(model.requests)==3 + premature_replies
+    assert len(model.requests)==4 + premature_replies
 
 
 

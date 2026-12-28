@@ -738,6 +738,8 @@ class NativeRuntimeTurn:
                     if isinstance(outcome, Mapping)
                     else ""
                 )
+                if item.get("tool") == "vrcforge_read_subagent":
+                    return False
                 if item.get("ownsInteraction"):
                     return True
                 # A write wrapper may retain approval_pending at the transport
@@ -786,11 +788,8 @@ class NativeRuntimeTurn:
                     item.get("tool") in SUB_AGENT_TASK_TOOLS and isinstance(result, Mapping)
                     and str(result.get("status") or "") == "running"
                 ):
-                    # Delegation tools return an executed dispatch envelope
-                    # whose nested task is still running. Keep the native call
-                    # pending until its terminal callback resumes this turn;
-                    # otherwise the callback races a second settlement.
-                    return True
+                    # Only a supervised worker owns a terminal continuation.
+                    return result.get("background") is not True
                 if status in waiting_statuses or outcome_status in waiting_statuses:
                     return True
                 if (status == "awaiting_approval" or outcome_status == "awaiting_approval") and (

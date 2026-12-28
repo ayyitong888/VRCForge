@@ -13,6 +13,7 @@ from backend.tools.general import general_web_fetch_tool, general_web_search_too
 from backend.unity import checkpoint_io as unity_checkpoint_io
 from cross_session_conversation_service import CrossSessionConversationService
 from general_agent_tools import GENERAL_AGENT_WEB_TOOL_METADATA
+from sub_agent_roles import ORCHESTRATOR_ROLE_NOTE
 
 
 _CHILD_EFFORT = (
@@ -229,13 +230,19 @@ def register_runtime_controls(
     )
     register_tool(
         "vrcforge_delegate_subagent",
-        "When to use: delegate bounded read-only research, next-step prep, or independent verification (or llm_worker execution in Orchestrator mode). The child inherits this turn's project scope; pass small excerpts in selectedMaterials if needed. "
+        f"When to use: delegate bounded read-only research, next-step prep, or independent verification{ORCHESTRATOR_ROLE_NOTE}. The child inherits this turn's project scope; pass small excerpts in selectedMaterials if needed. "
         + _CHILD_EFFORT
         + "When NOT to use: primary Execute-mode work, multi-step tasks or bulky receipts, trivial lookups, direct Unity writes outside Orchestrator mode, or parent resultRef values. Negative example: do not delegate importing, tuning, or wardrobe work just to keep receipts out of the main chat.",
         "plan/preview",
         sub_agents.delegate,
         effect="session",
         capabilities=("delegate",),
+    )
+    register_tool(
+        "vrcforge_read_subagent",
+        "When to use: read a delegated background task by taskId. Optionally wait up to 25 seconds when dependent. "
+        "When NOT to use: independent work can proceed. Negative example: do not poll after every dispatch.",
+        "read/debug", sub_agents.read, write=False,
     )
     register_tool(
         "vrcforge_resume_subagent",

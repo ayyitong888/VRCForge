@@ -27,6 +27,7 @@ _PLANNER_SCHEMA_ANNOTATION_KEYS = frozenset({"description", "title", "examples"}
 
 
 _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
+    "vrcforge_read_subagent": ("taskId:string", "waitSeconds?:integer"),
     "vrcforge_list_conversations": ("offset?:integer", "limit?:integer"),
     "vrcforge_read_conversation": ("chatId:string", "mode?:string", "offset?:integer", "limit?:integer", "textOffset?:integer", "clientTurnId?:string", "waitSeconds?:integer"),
     "vrcforge_create_conversation": ("title?:string", "projectPath?:string", "handoff?:object"),
@@ -246,6 +247,8 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
         schema["properties"].update(write_properties)
     if name == "vrcforge_create_gameobject":
         schema["properties"]["primitiveType"]["enum"] = ["Cube", "Sphere", "Capsule", "Cylinder", "Plane", "Quad"]
+    if name == "vrcforge_read_subagent":
+        schema["properties"]["waitSeconds"].update(minimum=0, maximum=25)
     if name == "vrcforge_read_conversation":
         schema["properties"]["mode"].update(
             enum=["messages", "overview"],
@@ -372,6 +375,7 @@ def build_sub_agent_input_schema(
                     for role in roles
                 ),
             },
+            "keepAlive": {"type": "boolean", "description": "Optional. Keep a completed read-only task resumable for explicit follow-up."},
             "task": {"type": "string", "description": "Bounded task for the selected role. Use actual line breaks for multiline instructions."},
             "provider": {"type": "string", "description": "Optional provider override; takes precedence over legacy params.provider."},
             "model": {"type": "string", "description": "Optional provider model override; defaults to the configured provider model."},

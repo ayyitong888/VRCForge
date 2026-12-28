@@ -69,6 +69,16 @@ def test_delegate_schema_can_scope_legacy_plan_to_read_only_role_metadata():
     assert schema["properties"]["role"]["enum"] == ["safe_role"]
 
 
+def test_delegate_schema_exposes_keep_alive_only_as_optional_boolean():
+    schema = build_sub_agent_input_schema([])
+
+    assert schema["properties"]["keepAlive"] == {
+        "type": "boolean",
+        "description": "Optional. Keep a completed read-only task resumable for explicit follow-up.",
+    }
+    assert "keepAlive" not in schema.get("required", [])
+
+
 def test_user_role_files_add_generic_readonly_agent_with_declared_defaults(tmp_path):
     role_dir = tmp_path / "sub-agents" / "roles"
     _write_role(role_dir, "shader_research.json", {

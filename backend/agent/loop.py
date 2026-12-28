@@ -1,7 +1,7 @@
 """Drive model planning, tools and turn events."""
 from __future__ import annotations
 
-from backend.agent import completion_feedback, settlement, tool_actions, play_rounds, write_receipts
+from backend.agent import child_results, completion_feedback, settlement, tool_actions, play_rounds, write_receipts
 from backend.agent.action_policy import (
     TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason, waiting_for_deferred_review,
 )
@@ -112,11 +112,9 @@ from backend.approval.checkpoints import is_unity_project_root
 from backend.agent.tool_actions import GENERAL_READ_TOOLS as _EXTERNAL_GENERAL_READ_TOOLS
 
 
-RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS = 180.0
+REPEATED_JOB_POLL_WINDOW_SECONDS = 180.0
 
 
-_TERMINAL_CHILD_STATUSES = frozenset({"completed", "failed", "paused", "interrupted"})
-_PENDING_CHILD_DELIVERY = frozenset({"pending", "dispatching"})
 _NO_EFFECT_STATUSES = frozenset({"not_executed", "unknown", "denied", "failed", "rolled_back", "rollback_failed"})
 
 
@@ -126,39 +124,7 @@ def _restored_actions(actions, session_id, get_task, runs):
         if isinstance(action, Mapping) and action.get("kind") == "write" and action.get("status") in ("partial", "rolled_back"):
             action = write_receipts.restore_write_action(action, session_id, runs)
         if isinstance(action, Mapping) and action.get("status") == "running" and action.get("tool") in SUB_AGENT_TASK_TOOLS:
-            outcome = ensure_dict(action.get("outcome"))
-            refs = ensure_dict(outcome.get("references"))
-            ref = ensure_dict(refs.get("task"))
-            task_id = ref.get("id") or refs.get("taskId")
-            if task_id and ref.get("parentSessionId") == session_id:
-                # Stop ends the parent's wait even when the child finished
-                # before cancellation reached it. Never infer child success.
-                parent, client = ref.get("parentTurnId"), ref.get("parentClientTurnId")
-                if parent and client and runs.read_events(
-                    session_id=session_id, client_turn_id=client, limit=1,
-                    predicate=lambda row: row.get("turnId") == parent and row.get("dispatchStopped")
-                    and row.get("event") == "runtime_turn_completed" and row.get("status") == "interrupted",
-                ):
-                    yield {**action, "status": "superseded", "outcome": {
-                        **outcome, "status": "interrupted", "summary": "The parent stopped waiting for this child."}}
-                    continue
-                task = ensure_dict(get_task(task_id).get("task")) if get_task else {}
-                task_status = str(task.get("status") or "").strip().lower()
-                delivery_status = str(task.get("parentContinuationStatus") or "").strip().lower()
-                if task.get("parentSessionId") == session_id and (
-                    task_status == "cancelled"
-                    or (task_status in _TERMINAL_CHILD_STATUSES and delivery_status not in _PENDING_CHILD_DELIVERY)
-                ):
-                    # Retain the settled child as history, never as proof of success or a live wait.
-                    summary = (
-                        (task.get("error") or "Child task cancelled.")
-                        if task_status == "cancelled"
-                        else (task.get("error") or task.get("summary") or f"Child task {task_status}.")
-                    )
-                    action = {**action, "status": "superseded", "outcome": {
-                        **outcome, "status": task_status, "summary": summarize_text(str(summary), 600),
-                        "references": {**refs, "task": {**ref, "status": task_status}},
-                    }}
+            action = child_results.restore_child(action, session_id, get_task, runs)
         yield action
 
 
@@ -781,8 +747,6 @@ def run_turn_body(
     observe["compactionRecoveryInformation"] = timed_preparation(turn_id, "compaction_restore", turn_recovery.restore,
         params.get("compactionRecovery", []), params.get("compactionRecoveryRefs"),
     )
-    if self.recent_resumable_tasks and not child_read_only:
-        observe["resumableSubagents"] = self.recent_resumable_tasks(session_id, project_root)
     if is_child and params.get("_subAgentSelectedMaterials"):
         observe["turn"] = {**ensure_dict(observe.get("turn")),
                            "childSelectedMaterials": params["_subAgentSelectedMaterials"]}
@@ -1019,8 +983,12 @@ def run_turn_body(
             "runtimeTaskId": continuation_context.get("taskId"),
         }
 
+    pending_reads: set[str] = set()
+
     def drain_inputs(*, take_siblings: bool) -> list[dict[str, Any]]:
         items = self.steering._drain_runtime_steers(session_id, turn_id, client_turn_id)
+        if take_siblings and self.read_background_task:
+            items.extend(child_results.drain(pending_reads, self.read_background_task, session_id, project_root))
         if take_siblings and (answer_owner or returning_parent):
             items.extend(self.questions.claim_related_answers(
                 answer_owner or "", parent=returning_parent, session_id=session_id, project_root=project_root,
@@ -1799,7 +1767,7 @@ def run_turn_body(
 
                 observed, expired = agent_tool_wait.await_tool_observation(
                     read_owned_poll, wait_for_retry, is_pending=lambda payload: own_poll_state(payload) == "pending",
-                    timeout=None if shell_poll else RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS, interval=1.0,
+                    timeout=None if shell_poll else 3.0, interval=1.0,
                 )
                 if stop.take():
                     last_plan = runtime_stop.cancelled_runtime_plan()
@@ -2178,7 +2146,7 @@ def run_turn_body(
                 now = time.monotonic()
                 started, previous = poll_times.get(poll_key, (now, now - 1.0))
                 delay = max(0.0, previous + 1.0 - now)
-                if not process_poll and now + delay - started >= RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS:
+                if not process_poll and now + delay - started >= REPEATED_JOB_POLL_WINDOW_SECONDS:
                     poll_times.pop(poll_key, None)
                     timed_out_owned_polls.add(canonical_action_id("skill", planned_tool, execution_arguments))
                     row = {"kind": action_kind, "tool": planned_tool, "status": "not_executed",
@@ -2442,7 +2410,7 @@ def run_turn_body(
                             self._runtime_skill_executor, step_tool, step_params, action_arguments=action_arguments,
                             planned_definition=planned_definition, read_continuation_allowed=read_continuation_allowed,
                             wait_for_retry=wait_for_retry, job_poll_state=job_poll_state,
-                            observation_timeout=RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS, run_read_batch=read_batch.run,
+                            run_read_batch=read_batch.run,
                             call_trace=call_trace, refresh_visual_checkpoint=refresh_visual_checkpoint,
                             restored_absent_paths=restored_absent_paths, read_scope=read_scope,
                         )
@@ -2457,8 +2425,12 @@ def run_turn_body(
                         self.tool_results.material_capture.reset(material_capture_token)
                 skill_payload = step_payload
                 if stop.returned_tool(step_payload, kind=action_kind, tool=step_tool):
+                    if step_tool in SUB_AGENT_TASK_TOOLS:
+                        # Stop may have signalled just before the registry admitted the child.
+                        self.cancellation.cancel_runtime_subagents(**stop.identity)
                     last_plan = runtime_stop.cancelled_runtime_plan()
                     break
+                child_results.track(pending_reads, step_tool, step_payload)
                 if dispatched.unconfirmed:
                     last_plan = settlement.observation_unconfirmed(plan, "tool_observation_unavailable", tool_wait_target)
                     break
@@ -3038,7 +3010,7 @@ def run_turn_body(
                     if native_turn.has_queued_calls:
                         native_turn.park_subagent_call()
                         continue
-                # Background Shell and sub-agent tasks own the next decision
+                # Background Shell and supervised workers own the next decision
                 # after their durable terminal event.  Never continue against
                 # a seed that predates later tool calls.
                 break

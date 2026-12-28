@@ -12,6 +12,7 @@ from typing import Any
 
 
 DEFAULT_SUB_AGENT_ROLE = "llm_readonly"
+ORCHESTRATOR_ROLE_NOTE = " (or llm_worker execution in Orchestrator mode)"
 
 
 @dataclass

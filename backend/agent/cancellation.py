@@ -351,10 +351,9 @@ class TurnCancellation:
                 self._lock, self._runtime_session_state, self._runtime_run_ledger,
                 session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
             )
-            if terminal is not None:
-                return terminal
-            interrupted = self._interrupt_waiting_turn(session_id, turn_id, client_turn_id, reason)
-            if interrupted is None:
+            if terminal is None:
+                interrupted = self._interrupt_waiting_turn(session_id, turn_id, client_turn_id, reason)
+            if terminal is None and interrupted is None:
                 target, exact_turn, unity_write_may_have_executed, already_stopped = mark_runtime_stop(
                     self._lock, self._runtime_session_state, self.approval_transactions, self._runtime_followup_queue,
                     session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, reason=reason,
@@ -370,6 +369,14 @@ class TurnCancellation:
                         session_id, turn_id, client_turn_id, reason, write_admitted=unity_write_may_have_executed,
                     ))
             self._runtime_continuation_condition.notify_all()
+        if terminal is not None:
+            # A background read can outlive a successful reply. Stop only
+            # descendants of the resolved turn, outside the admission lock.
+            if session_id and terminal["turnId"] and client_turn_id:
+                terminal.update(self.cancel_runtime_subagents(
+                    session_id=session_id, turn_id=terminal["turnId"], client_turn_id=client_turn_id,
+                ))
+            return terminal
         if interrupted is not None:
             continuation = ensure_dict(interrupted.get("continuationEvent"))
             project_root = continuation.get("projectRoot")
@@ -514,14 +521,11 @@ class TurnCancellation:
                 cancelled_desktop_action_ids.append(action_id)
             except AgentGatewayError:
                 continue
-        subagent_cancel_result = self._cancel_runtime_subagents(
+        subagent_cancel_result = self.cancel_runtime_subagents(
             session_id=resolved_session_id if runtime_scope_known else "",
             turn_id=resolved_turn_id,
             client_turn_id=resolved_client_turn_id,
         )
-        cancelled_subagent_task_ids = subagent_cancel_result["requestedTaskIds"]
-        failed_subagent_task_ids = subagent_cancel_result["failedTaskIds"]
-        subagent_lookup_failed = subagent_cancel_result["lookupFailed"]
         # An idle browser can wait for its owned process to exit. Signal the
         # rest of the turn's work before doing that synchronous teardown.
         if runtime_scope_known and resolved_session_id and resolved_client_turn_id:
@@ -530,15 +534,8 @@ class TurnCancellation:
             event["cancelledDesktopActionIds"] = cancelled_desktop_action_ids
         if cancelled_shell_session_ids:
             event["cancelledShellSessionIds"] = cancelled_shell_session_ids
-        if cancelled_subagent_task_ids:
-            event["cancelledSubAgentTaskIds"] = cancelled_subagent_task_ids
-        if failed_subagent_task_ids:
-            event["failedSubAgentTaskIds"] = failed_subagent_task_ids
-        if subagent_lookup_failed:
-            event["subAgentLookupFailed"] = True
-        if failed_subagent_task_ids or subagent_lookup_failed:
-            event["subAgentCancelPartialFailure"] = True
-        elif cancelled_subagent_task_ids:
+        event.update({key: value for key, value in subagent_cancel_result.items() if value})
+        if subagent_cancel_result["cancelledSubAgentTaskIds"] and not subagent_cancel_result["subAgentCancelPartialFailure"]:
             event.setdefault("dispatchStopped", True)
         if stop_event is None or any(key.endswith("Ids") or key.startswith("subAgent") for key in event):
             self._runtime_run_ledger.append(event)
@@ -549,13 +546,10 @@ class TurnCancellation:
             **{key: event[key] for key in ("dispatchStopped", "unityWriteMayHaveExecuted") if key in event},
             "cancelledDesktopActionIds": cancelled_desktop_action_ids,
             "cancelledShellSessionIds": cancelled_shell_session_ids,
-            "cancelledSubAgentTaskIds": cancelled_subagent_task_ids,
-            "failedSubAgentTaskIds": failed_subagent_task_ids,
-            "subAgentLookupFailed": subagent_lookup_failed,
-            "subAgentCancelPartialFailure": bool(failed_subagent_task_ids or subagent_lookup_failed),
+            **subagent_cancel_result,
         }
 
-    def _cancel_runtime_subagents(
+    def cancel_runtime_subagents(
         self,
         *,
         session_id: str,
@@ -565,9 +559,9 @@ class TurnCancellation:
         active_parent_task_ids = self._runtime_subagent_active_parent_task_ids
         cancel_task = self._runtime_subagent_cancel_task
         result: dict[str, Any] = {
-            "requestedTaskIds": [],
-            "failedTaskIds": [],
-            "lookupFailed": False,
+            "cancelledSubAgentTaskIds": [],
+            "failedSubAgentTaskIds": [],
+            "subAgentLookupFailed": False, "subAgentCancelPartialFailure": False,
         }
         if not session_id or not callable(active_parent_task_ids) or not callable(cancel_task):
             return result
@@ -576,19 +570,20 @@ class TurnCancellation:
                 session_id, parent_turn_id=turn_id, parent_client_turn_id=client_turn_id,
             )
         except Exception:
-            result["lookupFailed"] = True
+            result["subAgentLookupFailed"] = result["subAgentCancelPartialFailure"] = True
             return result
         if not isinstance(task_ids, list):
-            result["lookupFailed"] = True
+            result["subAgentLookupFailed"] = result["subAgentCancelPartialFailure"] = True
             return result
         for task_id in task_ids:
             try:
                 cancel_result = cancel_task(task_id)
             except Exception:
-                result["failedTaskIds"].append(task_id)
+                result["failedSubAgentTaskIds"].append(task_id)
                 continue
             if isinstance(cancel_result, dict) and cancel_result.get("ok") is False:
-                result["failedTaskIds"].append(task_id)
+                result["failedSubAgentTaskIds"].append(task_id)
                 continue
-            result["requestedTaskIds"].append(task_id)
+            result["cancelledSubAgentTaskIds"].append(task_id)
+        result["subAgentCancelPartialFailure"] = bool(result["failedSubAgentTaskIds"])
         return result

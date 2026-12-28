@@ -1,6 +1,7 @@
 """Read-only projections of the durable sub-agent registry."""
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from agent_command_safety import normalize_filesystem_path
@@ -14,11 +15,75 @@ from runtime_error_schema import runtime_error
 
 
 RUNNING_STATUSES = {"queued", "running", "cancelling"}
+WAITING_STATUSES = {"waiting_for_approval", "waiting_for_continuation"}
 SUB_AGENT_LIST_SCHEMA = "vrcforge.sub_agent_tasks.v2"
+
+
+def configure_background_read(params: dict[str, Any], role: Any, seed: dict, source: Any) -> None:
+    """Only the admitted parent or a resumed child lineage can set these flags."""
+    params.pop("_backgroundRead", None)
+    params.pop("_keepAlive", None)
+    if not role.read_only or role.handler == "llm_worker":
+        return
+    prior = source.params if source is not None else {}
+    if seed.get("_backgroundRead") is True or prior.get("_backgroundRead") is True:
+        params["_backgroundRead"] = True
+        if seed.get("keepAlive") is True or prior.get("_keepAlive") is True:
+            params["_keepAlive"] = True
+
+
+def is_background_read(task: Any, roles: dict[str, Any]) -> bool:
+    role = roles.get(task.role)
+    return bool(task.params.get("_backgroundRead") is True and role and role.read_only and task.handler != "llm_worker")
+
+
+def compact_background_read_seed(task: Any) -> bool:
+    if task.params.get("_backgroundRead") is not True or task.status not in {
+        "completed", "failed", "paused", "cancelled", "interrupted",
+    }:
+        return False
+    task.params.pop("_taskSeed", None)
+    return True
 
 
 class SubAgentTaskReads:
     """Reads share the registry's lock, live records and archive readers."""
+
+    def active_parent_task_ids(
+        self, parent_session_id: str, *, parent_turn_id: str = "", parent_client_turn_id: str = "",
+    ) -> list[str]:
+        if not parent_session_id:
+            return []
+        with self._lock:
+            active_ids = []
+            for task in self._tasks.values():
+                if task.parent_session_id != parent_session_id or (
+                    task.status not in (RUNNING_STATUSES | WAITING_STATUSES)
+                    and task.parent_continuation_status != "pending"
+                ):
+                    continue
+                seed = task.params.get("_taskSeed")
+                seed = seed if isinstance(seed, dict) else {}
+                if parent_turn_id and str(seed.get("usageParentTurnId") or seed.get("turnId") or "") != parent_turn_id:
+                    continue
+                if parent_client_turn_id and str(seed.get("clientTurnId") or "") != parent_client_turn_id:
+                    continue
+                active_ids.append(task.id)
+            return active_ids
+
+    def parent_delivery_pending(self, session_id: str) -> bool:
+        with self._lock:
+            for task in self._tasks.values():
+                if (task.parent_session_id != session_id or is_background_read(task, self.roles)
+                        or not isinstance(task.params.get("_taskSeed"), dict)):
+                    continue
+                if task.status in RUNNING_STATUSES or task.parent_continuation_status == "dispatching":
+                    return True
+                if task.parent_continuation_status == "pending":
+                    batch = self._parent_batch_locked(task)
+                    if not batch or batch[-1].parent_continuation_status not in {"delivered", "interrupted"}:
+                        return True
+            return False
 
     def has_unfinished_tasks(self, project_path: str) -> bool:
         project = normalize_filesystem_path(project_path)
@@ -81,26 +146,57 @@ class SubAgentTaskReads:
         return {turn: child for turn, child, path in candidates
                 if path == project_path or normalize_filesystem_path(path) == project}
 
-    def recent_resumable_tasks(self, session_id: str, project_path: str) -> list[dict[str, str]]:
-        """Project only live lineage tips the parent can address, without loading reports."""
-        if not session_id:
-            return []
+    def _owned_task_locked(self, task_id: str, session_id: str, project_path: str):
+        task = self._tasks.get(str(task_id or "").strip())
+        if task is None or task.parent_session_id != session_id:
+            return None
+        if task.project_path == project_path or (
+            project_path and task.project_path
+            and normalize_filesystem_path(task.project_path) == normalize_filesystem_path(project_path)
+        ):
+            return task
+        return None
+
+    def read_background_task(
+        self, task_id: str, *, session_id: str, project_path: str,
+    ) -> dict[str, Any]:
+        """Read a compact status receipt for one background read-only task."""
         with self._lock:
-            candidates = [task for task in self._tasks.values()
-                          if task.parent_session_id == session_id and self._can_resume(task)
-                          and task.role in self.handlers and task.role in self.roles]
-        rows = []
-        for task in sorted(candidates, key=lambda item: item.created_at, reverse=True):
-            if task.project_path != project_path and (
-                not task.project_path or not project_path
-                or normalize_filesystem_path(task.project_path) != normalize_filesystem_path(project_path)
-            ):
-                continue
-            rows.append({"taskId": task.id, "status": task.status, "role": task.role,
-                         "task": summarize_text(task.task, 100), "summary": summarize_text(task.summary, 100)})
-            if len(rows) == 5:
-                break
-        return rows
+            task = self._owned_task_locked(task_id, session_id, project_path)
+            if task is None or not is_background_read(task, self.roles):
+                return {"ok": False, "error": "Background task was not found."}
+            result = task.result if isinstance(task.result, dict) else {}
+            planner_evidence = result.get("plannerEvidence")
+            return {
+                "ok": True,
+                "taskId": task.id,
+                "status": task.status,
+                "summary": redact_persistence_text(task.summary)[:1000],
+                "plannerEvidence": copy.deepcopy(planner_evidence) if isinstance(planner_evidence, dict) else {},
+                "error": redact_persistence_text(task.error)[:500],
+                "errorCode": task.error_code,
+                "reason": task.reason,
+                "canResume": self._can_resume(task),
+                "updatedAt": task.updated_at,
+            }
+
+    def read_task_metadata(
+        self, task_id: str, *, session_id: str, project_path: str,
+    ) -> dict[str, Any]:
+        """Read owner-scoped resume metadata without loading a result sidecar."""
+        with self._lock:
+            task = self._owned_task_locked(task_id, session_id, project_path)
+            if task is None:
+                return {"ok": False, "error": "Sub-agent task was not found."}
+            role = self.roles.get(task.role)
+            return {
+                "ok": True,
+                "taskId": task.id,
+                "role": task.role,
+                "readOnly": bool(role and role.read_only and task.handler != "llm_worker"),
+                "status": task.status,
+                "canResume": self._can_resume(task),
+            }
 
     def list_tasks(
         self,

@@ -43,7 +43,7 @@ def classify_steer(input_id: str) -> RuntimeInputSource:
         return RuntimeInputSource.PARENT_AGENT
     if input_id.startswith(AGENT_RELAY_INPUT_PREFIX):
         return RuntimeInputSource.AGENT_RELAY
-    if input_id.startswith("question-answer:"):
+    if input_id.startswith(("question-answer:", "subagent-result:")):
         return RuntimeInputSource.RUNTIME
     return RuntimeInputSource.USER
 
