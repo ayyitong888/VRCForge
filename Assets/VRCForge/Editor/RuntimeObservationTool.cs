@@ -17,6 +17,8 @@ namespace VRCForge.Editor
     internal static class RuntimeObservation
     {
         internal const int MaxFrames = 32;
+        internal const int MaxObservationEdge = 2048;
+        internal const long MaxObservationPixelSamples = 24L * 1024 * 1024 / 3;
         internal static readonly Dictionary<string, Job> Jobs = new Dictionary<string, Job>();
         private static volatile Job active;
         internal static bool HasActiveWrite => active != null;
@@ -69,8 +71,9 @@ namespace VRCForge.Editor
         internal static void ValidateLimits(double duration, int frames, int width, int height, bool batch = false)
         {
             if (double.IsNaN(duration) || double.IsInfinity(duration) || duration < .1 || duration > 10 || frames < (batch ? 1 : 2) || frames > MaxFrames
-                || width < 128 || height < 128 || width > 512 || height > 512 || (long)(frames + 1) * width * height * 3 > 24 * 1024 * 1024)
-                throw new ArgumentException("Observation requires 0.1–10 seconds, 2–32 frames, 128–512 pixels, at most 24 MiB raw pixels.");
+                || width < 128 || height < 128 || width > MaxObservationEdge || height > MaxObservationEdge
+                || (long)(frames + 1) * width * height > MaxObservationPixelSamples)
+                throw new ArgumentException("Observation requires 0.1–10 seconds, 2–32 frames, 128–2048 pixels per edge, and at most 24 MiB raw pixels.");
         }
         internal static int DueIndex(double elapsed, double duration, int frames)
         {
@@ -995,8 +998,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Finite requested value.")] public float value { get; set; }
             [VRCForgeInput("0.1–10 seconds.")] public double durationSeconds { get; set; }
             [VRCForgeInput("Required for timed sampling (2–32). Ignored with stateBatch, which captures once per trigger.", IsRequired = false)] public int frameCount { get; set; }
-            [VRCForgeInput("128–512 pixels.")] public int width { get; set; }
-            [VRCForgeInput("128–512 pixels.")] public int height { get; set; }
+            [VRCForgeInput("128–2048 pixels. The total raw frame budget is 24 MiB.")] public int width { get; set; }
+            [VRCForgeInput("128–2048 pixels. The total raw frame budget is 24 MiB.")] public int height { get; set; }
             [VRCForgeInput("Explicit camera position.")] public JObject cameraPosition { get; set; }
             [VRCForgeInput("Explicit look target.")] public JObject targetPosition { get; set; }
             [VRCForgeInput("Explicit camera up.")] public JObject upVector { get; set; }

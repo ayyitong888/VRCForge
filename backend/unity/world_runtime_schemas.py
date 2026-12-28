@@ -45,12 +45,19 @@ def _scene(required=(), **properties):
 
 
 _VIEWS = {"type": "array", "minItems": 1, "maxItems": 16, "items": _object(
-    ("position", "target"), position=_VECTOR, target=_VECTOR, diagnostic={"type": "string", "enum": ["colliders", "lighting"]})}
+    ("position", "target"), position=_VECTOR, target=_VECTOR,
+    fieldOfView={"type": "number", "minimum": 1, "maximum": 179, "description": "Vertical field of view in degrees."},
+    diagnostic={"type": "string", "enum": ["colliders", "lighting"]})}
+
+_CAPTURE_EDGE = {"type": "integer", "minimum": 128, "maximum": 2048}
 
 SCENE_DIAGNOSTIC_READ_SCHEMAS = {
     "vrcforge_capture_views": {
-        **_scene(views=_VIEWS, innerPath=_PATH, outerPath=_PATH),
-        "anyOf": [{"required": ["views"]}, {"required": ["innerPath", "outerPath"]}],
+        **_object(("projectPath",), projectPath=_PROJECT_PATH_PROPERTY, scenePath=_PATH,
+                  avatarPath={**_PATH, "description": "Exact active avatar. Omit views for full, upper and lower (including feet) portraits in one call. Defaults to 640 x 1280."},
+                  views=_VIEWS, innerPath=_PATH, outerPath=_PATH, width=_CAPTURE_EDGE, height=_CAPTURE_EDGE),
+        "anyOf": [{"required": ["avatarPath"]}, {"required": ["scenePath", "views"]},
+                  {"required": ["scenePath", "innerPath", "outerPath"]}],
         "dependentRequired": {"innerPath": ["outerPath"], "outerPath": ["innerPath"]},
     },
     "vrcforge_solve_mesh_fit": _scene(

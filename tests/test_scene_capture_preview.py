@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
-from backend.common.media import MAX_PREVIEW_BYTES
+from backend.common.media import MAX_PREVIEW_BYTES, MAX_PREVIEW_EDGE
 from mcp_resource_registry import McpResourceRegistry
 from scene_capture_preview import publish_scene_capture_preview, read_scene_capture_preview
 
@@ -37,7 +37,7 @@ def test_publish_and_read_approved_scene_capture_uses_registry_identity(tmp_path
 
     assert published["schema"] == "vrcforge.scene_capture_preview.v1"
     assert published["sourceSha256"] == hashlib.sha256(raw).hexdigest()
-    assert published["width"] == 1024 and published["height"] == 576
+    assert published["width"] == 1280 and published["height"] == 720
     assert published["mimeType"] == "image/png"
     resource = registry.read(published["resourceUri"])
     content = resource["contents"][0]
@@ -72,7 +72,7 @@ def test_publish_and_read_approved_scene_capture_uses_registry_identity(tmp_path
     assert content["_meta"]["sourceSha256"] == hashlib.sha256(raw).hexdigest()
     assert content["_meta"]["sha256"] == hashlib.sha256(png).hexdigest() == published["sha256"]
     with Image.open(io.BytesIO(png)) as image:
-        assert image.size == (1024, 576)
+        assert image.size == (1280, 720)
         assert image.getpixel((0, 0)) == (30, 120, 220, 255)
     assert image_path.read_bytes() == raw
 
@@ -200,7 +200,7 @@ def test_capture_already_within_budget_keeps_existing_png_encoding(tmp_path):
     raw = _source(image_path, size=(1280, 720), color=(30, 120, 220, 150))
     with Image.open(io.BytesIO(raw)) as original:
         image = original.convert("RGBA")
-    image.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+    image.thumbnail((MAX_PREVIEW_EDGE, MAX_PREVIEW_EDGE), Image.Resampling.LANCZOS)
     expected = io.BytesIO()
     image.save(expected, format="PNG")
     registry = McpResourceRegistry(tmp_path / "registry")

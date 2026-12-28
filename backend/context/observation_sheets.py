@@ -39,6 +39,7 @@ def groups(result, limit):
                               "avatarPath": result.get("avatarPath"),
                               "outfitClipping": "confirm_settled_target_first" if sample in followups else "diagnostic_only"}),
                           "fileIndex": len(cells),
+                          **({"viewRegion": view["viewRegion"]} if scene and view.get("viewRegion") else {}),
                           "width": result.get("width"), "height": result.get("height"),
                           "sampleIndex": sample, "viewIndex": view["viewIndex"] if scene else index, "resourceUri": view.get("resourceUri")})
     width, height = result.get("width"), result.get("height")
@@ -50,7 +51,13 @@ def groups(result, limit):
     if size > max_columns * max_rows:
         yield {"error": f"{len(cells)} views exceed {limit} native-resolution sheets of {MAX_PREVIEW_EDGE}px."}
         return
-    columns = min(max_columns, max(math.ceil(math.sqrt(size)), math.ceil(size / max_rows)))
+    if height > width:
+        # Keep side-by-side portraits at native resolution, including short triptychs.
+        size = max(size, min(len(cells), max_columns))
+        columns = min(range(math.ceil(size / max_rows), min(size, max_columns) + 1),
+                      key=lambda n: (max(width * n, height * math.ceil(size / n)), n * math.ceil(size / n)))
+    else:
+        columns = min(max_columns, max(math.ceil(math.sqrt(size)), math.ceil(size / max_rows)))
     for start in range(0, len(cells), size):
         yield {"cells": cells[start:start + size], "columns": columns}
 
@@ -62,6 +69,8 @@ def render(group, reader, project, cache, limit):
     labels, images = [], []
     for cell in cells:
         label = f"sample {cell['sampleIndex']}, view {cell['viewIndex']}"
+        if cell.get("viewRegion"):
+            label += " " + cell["viewRegion"]
         labels.append(label)
         try:
             images.append(reader(cell, project))

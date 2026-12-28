@@ -9,10 +9,13 @@ namespace VRCForge.Editor
     {
         private const float Contact = 0.0005f;
         private const float OpeningGuard = 0.001f;
-        private const float Reach = 0.060f;
+        internal const float Reach = 0.060f;
         private const float Facing = 0.25f;
         private const float PositionEpsilon = 1e-7f;
         private const int EvidenceSamples = 12;
+
+        internal static int RendererComponentIndex(Renderer renderer) =>
+            Array.IndexOf(renderer.GetComponents<Renderer>(), renderer);
 
         internal static object Measure(Renderer inner, IReadOnlyList<Renderer> orderedOuter,
             Func<int, bool> firstLayerScope = null, Vector3[] firstLayerBakedVertices = null,
@@ -21,7 +24,9 @@ namespace VRCForge.Editor
         {
             var layers = new[] { inner }.Concat(orderedOuter).ToArray();
             var paths = layers.Select(renderer => ComponentCrudCore.GetHierarchyPath(renderer.transform)).ToArray();
-            var active = layers.Select(renderer => renderer.enabled && renderer.gameObject.activeInHierarchy).ToArray();
+            var componentIndices = layers.Select(RendererComponentIndex).ToArray();
+            var active = layers.Select(renderer => renderer.enabled && renderer.gameObject.activeInHierarchy
+                && !renderer.forceRenderingOff && renderer.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly).ToArray();
             var measured = new List<PairResult>();
             var missing = new List<object>();
             var previous = -1;
@@ -30,12 +35,15 @@ namespace VRCForge.Editor
             {
                 var declaredInner = compareEachOuterToInner ? 0 : i - 1;
                 if (i > 0 && (!active[declaredInner] || !active[i]))
-                    missing.Add(new { innerPath = paths[declaredInner], outerPath = paths[i], status = "not_tested" });
+                    missing.Add(new { innerPath = paths[declaredInner], outerPath = paths[i],
+                        innerRendererComponentIndex = componentIndices[declaredInner],
+                        outerRendererComponentIndex = componentIndices[i], status = "not_tested" });
                 if (!active[i]) continue;
                 if (compareEachOuterToInner && i > 0 && !active[0]) continue;
                 var surface = Surface.Read(layers[i], i == 0 ? firstLayerBakedVertices : null, i == 0 ? firstLayerBakedNormals : null, sample);
                 if (previous >= 0)
-                    measured.Add(MeasurePair(paths[previous], previousSurface, paths[i], surface,
+                    measured.Add(MeasurePair(paths[previous], previousSurface, componentIndices[previous],
+                        paths[i], surface, componentIndices[i],
                         previous == 0 ? firstLayerScope : null, layers[previous].transform.rotation,
                         (upDirection ?? Vector3.up).normalized));
                 if (!compareEachOuterToInner || i == 0)
@@ -51,7 +59,8 @@ namespace VRCForge.Editor
             return new
             {
                 status,
-                declaredLayers = paths.Select((path, index) => new { path, active = active[index] }).ToArray(),
+                declaredLayers = paths.Select((path, index) => new { path,
+                    rendererComponentIndex = componentIndices[index], active = active[index] }).ToArray(),
                 activeLayerPairs = measured,
                 unmeasuredDeclaredPairs = missing,
                 comparesEachOuterToInner = compareEachOuterToInner,
@@ -61,7 +70,8 @@ namespace VRCForge.Editor
             };
         }
 
-        private static PairResult MeasurePair(string innerPath, Surface inner, string outerPath, Surface outer,
+        private static PairResult MeasurePair(string innerPath, Surface inner, int innerRendererComponentIndex,
+            string outerPath, Surface outer, int outerRendererComponentIndex,
             Func<int, bool> scope, Quaternion orientation, Vector3 up, List<Witness> all = null)
         {
             var directions = Directions(orientation);
@@ -98,7 +108,9 @@ namespace VRCForge.Editor
             // without crossing any edge of the latter.
             DetectCrossings(inner, outer, observations, directions, false);
             DetectCrossings(outer, inner, observations, directions, true);
-            var result = new PairResult { innerPath = innerPath, outerPath = outerPath };
+            var result = new PairResult { innerPath = innerPath, outerPath = outerPath,
+                innerRendererComponentIndex = innerRendererComponentIndex,
+                outerRendererComponentIndex = outerRendererComponentIndex };
             var gaps = new List<float>();
             var witnesses = new List<Witness>();
             for (var i = 0; i < observations.Length; i++)
@@ -174,6 +186,8 @@ namespace VRCForge.Editor
         {
             public string innerPath;
             public string outerPath;
+            public int innerRendererComponentIndex;
+            public int outerRendererComponentIndex;
             public string status;
             public int candidateVertexCount;
             public int confirmedClearCount;

@@ -61,12 +61,14 @@ namespace VRCForge.Editor
             public object[] aaoMeshRemovers;
             public bool driverScanComplete;
             public object[] unreadableDriverSources;
+            public object sameNamedShapeDriverCoverage;
         }
 
         [Serializable]
         private sealed class RendererResult
         {
             public string rendererPath;
+            public int componentIndex;
             public string meshName;
             public int totalBlendshapeCount;
         }
@@ -95,13 +97,17 @@ namespace VRCForge.Editor
                 var root = roots[0];
                 var renderers = root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
                     .Where(item => item != null && item.sharedMesh != null)
-                    .Select(item => new SelectedRenderer { Renderer = item, Path = ComponentCrudCore.GetHierarchyPath(item.transform) })
+                    .Select(SelectRenderer)
                     .Where(item => rendererFilter.Count == 0 || rendererFilter.Contains(item.Path)).ToArray();
                 if (rendererFilter.Count > 0 && renderers.Length != rendererFilter.Count)
                     return VRCForgeToolResult.Failed("Every requested rendererPath must identify a SkinnedMeshRenderer with a shared mesh under the avatarPath.");
                 var unreadable = new List<object>();
                 var unresolved = new HashSet<(string rendererPath, string blendshapeName)>();
                 var clipDrivers = ScanClips(root, renderers, rendererFilter, shapeFilter, clipPaths, fxClipOffset, unreadable, unresolved, out var clipsTruncated);
+                var fxCoverageComplete = clipPaths.Count == 0 && fxClipOffset == 0 && !clipsTruncated && unreadable.Count == 0;
+                var syncUnreadableCount = unreadable.Count;
+                var syncRows = ScanComponents(root, "ModularAvatarBlendshapeSync", shapeFilter, renderers, unreadable);
+                var syncCoverageComplete = unreadable.Count == syncUnreadableCount;
                 var isPlaying = EditorApplication.isPlaying;
                 var poseRows = ReadPoseWeights(renderers, shapeFilter);
                 var poseIdentity = new JObject
@@ -119,6 +125,7 @@ namespace VRCForge.Editor
                     renderers = renderers.Select(item => new RendererResult
                     {
                         rendererPath = item.Path,
+                        componentIndex = item.ComponentIndex,
                         meshName = item.Renderer.sharedMesh.name,
                         totalBlendshapeCount = item.Renderer.sharedMesh.blendShapeCount
                     }).ToArray(),
@@ -139,9 +146,11 @@ namespace VRCForge.Editor
                     nextFxClipOffset = clipsTruncated ? (int?)(fxClipOffset + clipDrivers.Length) : null,
                     clipPaths = clipPaths.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
                     maShapeChangers = ScanComponents(root, "ModularAvatarShapeChanger", shapeFilter, renderers, unreadable),
-                    maBlendshapeSyncs = ScanComponents(root, "ModularAvatarBlendshapeSync", shapeFilter, renderers, unreadable),
+                    maBlendshapeSyncs = syncRows,
                     aaoMeshRemovers = ScanComponents(root, "RemoveMesh", shapeFilter, renderers, unreadable)
                 };
+                result.sameNamedShapeDriverCoverage = BuildSameNamedShapeDriverCoverage(renderers, clipDrivers, syncRows, shapeFilter,
+                    fxCoverageComplete, syncCoverageComplete);
                 result.unreadableDriverSources = unreadable.ToArray();
                 // This receipt alone can only prove a whole scan from zero. The host joins paged receipts.
                 result.driverScanComplete = fxClipOffset == 0 && !clipsTruncated && unreadable.Count == 0;
@@ -156,8 +165,113 @@ namespace VRCForge.Editor
             }
         }
 
-        private sealed class SelectedRenderer { public SkinnedMeshRenderer Renderer; public string Path; }
+        private sealed class SelectedRenderer { public SkinnedMeshRenderer Renderer; public string Path; public int ComponentIndex; }
         private sealed class ControllerSource { public RuntimeAnimatorController Controller; public string BindingBasePath; }
+
+        private static SelectedRenderer SelectRenderer(SkinnedMeshRenderer renderer) => new SelectedRenderer
+        {
+            Renderer = renderer, Path = ComponentCrudCore.GetHierarchyPath(renderer.transform),
+            ComponentIndex = Array.IndexOf(renderer.GetComponents<SkinnedMeshRenderer>(), renderer)
+        };
+
+        private static IEnumerable<string> ShapeNames(SelectedRenderer selected)
+        {
+            var mesh = selected.Renderer.sharedMesh;
+            for (int i = 0; i < mesh.blendShapeCount; i++) yield return mesh.GetBlendShapeName(i);
+        }
+
+        private static bool Visible(SkinnedMeshRenderer renderer) =>
+            renderer.enabled && renderer.gameObject.activeInHierarchy && !renderer.forceRenderingOff
+                && renderer.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
+
+        internal static object InspectSameNamedShapeDriverCoverage(SkinnedMeshRenderer subject)
+        {
+            var avatar = subject.GetComponentInParent<Animator>(true);
+            return avatar ? InspectSameNamedShapeDriverCoverage(avatar.transform, subject,
+                avatar.GetComponentsInChildren<SkinnedMeshRenderer>().Where(Visible)) : null;
+        }
+
+        internal static object InspectSameNamedShapeDriverCoverage(Transform root, SkinnedMeshRenderer body,
+            IEnumerable<SkinnedMeshRenderer> outerRenderers)
+        {
+            var selected = new[] { body }.Concat(outerRenderers)
+                .Where(renderer => renderer != null && renderer.sharedMesh != null)
+                .Distinct().Select(SelectRenderer).ToArray();
+            var sharedNames = new HashSet<string>(ShapeNames(selected[0]), StringComparer.Ordinal);
+            sharedNames.IntersectWith(selected.Skip(1).SelectMany(ShapeNames));
+            if (sharedNames.Count == 0)
+                return new { schema = "vrcforge.same_named_shape_driver_coverage.v1", complete = true,
+                    evidenceScope = "Supplied renderers share no BlendShape names.", rendererPairCount = 0, pairs = Array.Empty<object>() };
+            var unreadable = new List<object>();
+            var unresolved = new HashSet<(string rendererPath, string blendshapeName)>();
+            var rendererFilter = new HashSet<string>(selected.Select(item => item.Path), StringComparer.Ordinal);
+            var fxDrivers = ScanClips(root, selected, rendererFilter, sharedNames, new HashSet<string>(StringComparer.Ordinal),
+                0, unreadable, unresolved, out var truncated);
+            var fxCoverageComplete = !truncated && unreadable.Count == 0;
+            var syncUnreadableCount = unreadable.Count;
+            var syncRows = ScanComponents(root, "ModularAvatarBlendshapeSync", sharedNames, selected, unreadable);
+            return BuildSameNamedShapeDriverCoverage(selected, fxDrivers, syncRows, sharedNames, fxCoverageComplete,
+                unreadable.Count == syncUnreadableCount, firstOnly: true);
+        }
+
+        private static object BuildSameNamedShapeDriverCoverage(SelectedRenderer[] renderers, object[] fxDrivers,
+            object[] syncRows, HashSet<string> shapeFilter, bool fxComplete, bool syncComplete, bool firstOnly = false)
+        {
+            var fx = (fxDrivers ?? Array.Empty<object>()).Select(value => JObject.FromObject(value)).ToArray();
+            var sync = (syncRows ?? Array.Empty<object>()).Select(value => JObject.FromObject(value)).ToArray();
+            var rendererPathsUnique = renderers.Select(item => item.Path).Distinct(StringComparer.Ordinal).Count() == renderers.Length;
+            var pairs = new List<object>();
+            for (var left = 0; left < renderers.Length && (!firstOnly || left == 0); left++)
+            for (var right = left + 1; right < renderers.Length; right++)
+            {
+                var first = renderers[left];
+                var second = renderers[right];
+                var commonNames = ShapeNames(first).Intersect(ShapeNames(second), StringComparer.Ordinal);
+                foreach (var name in commonNames.Where(name => Matches(shapeFilter, name)).OrderBy(value => value, StringComparer.Ordinal))
+                {
+                    var firstSync = sync.Where(row => (string)row["sourceRendererPath"] == second.Path
+                        && (string)row["targetRendererPath"] == first.Path
+                        && ((string)row["sourceBlendshapeName"] == name || (string)row["targetBlendshapeName"] == name)).ToArray();
+                    var secondSync = sync.Where(row => (string)row["sourceRendererPath"] == first.Path
+                        && (string)row["targetRendererPath"] == second.Path
+                        && ((string)row["sourceBlendshapeName"] == name || (string)row["targetBlendshapeName"] == name)).ToArray();
+                    var firstFx = fx.Where(row => (string)row["rendererPath"] == first.Path && (string)row["blendshapeName"] == name).ToArray();
+                    var secondFx = fx.Where(row => (string)row["rendererPath"] == second.Path && (string)row["blendshapeName"] == name).ToArray();
+                    var firstHasEvidence = firstSync.Any(row => (bool?)row["unresolved"] != true
+                            && (string)row["sourceBlendshapeName"] == name && (string)row["targetBlendshapeName"] == name
+                            && (bool?)row["activeInHierarchy"] == true && (bool?)row["componentEnabled"] == true) || firstFx.Length > 0;
+                    var secondHasEvidence = secondSync.Any(row => (bool?)row["unresolved"] != true
+                            && (string)row["sourceBlendshapeName"] == name && (string)row["targetBlendshapeName"] == name
+                            && (bool?)row["activeInHierarchy"] == true && (bool?)row["componentEnabled"] == true) || secondFx.Length > 0;
+                    var firstEvidenceComplete = fxComplete && syncComplete && rendererPathsUnique
+                        && !firstSync.Any(row => (bool?)row["unresolved"] == true);
+                    var secondEvidenceComplete = fxComplete && syncComplete && rendererPathsUnique
+                        && !secondSync.Any(row => (bool?)row["unresolved"] == true);
+                    var firstActive = Visible(first.Renderer);
+                    var secondActive = Visible(second.Renderer);
+                    pairs.Add(new
+                    {
+                        firstRendererPath = first.Path,
+                        firstRendererComponentIndex = first.ComponentIndex,
+                        secondRendererPath = second.Path,
+                        secondRendererComponentIndex = second.ComponentIndex,
+                        blendshapeName = name,
+                        sourceEvidenceComplete = fxComplete && syncComplete && rendererPathsUnique,
+                        firstRendererActive = firstActive,
+                        secondRendererActive = secondActive,
+                        firstRenderer = new { maBlendshapeSync = firstSync, authoredFxBindings = firstFx,
+                            sourceEvidenceComplete = firstEvidenceComplete,
+                            driverEvidenceMissing = firstActive && firstEvidenceComplete && !firstHasEvidence },
+                        secondRenderer = new { maBlendshapeSync = secondSync, authoredFxBindings = secondFx,
+                            sourceEvidenceComplete = secondEvidenceComplete,
+                            driverEvidenceMissing = secondActive && secondEvidenceComplete && !secondHasEvidence }
+                    });
+                }
+            }
+            return new { schema = "vrcforge.same_named_shape_driver_coverage.v1", complete = fxComplete && syncComplete && rendererPathsUnique,
+                evidenceScope = "Modular Avatar BlendshapeSync declarations with active/enabled state and authored FX animation bindings; an FX binding is not proof of a currently playing state.",
+                rendererPairCount = pairs.Count, pairs = pairs.ToArray() };
+        }
 
         private static JArray ReadPoseWeights(IEnumerable<SelectedRenderer> renderers, HashSet<string> shapeFilter)
         {
@@ -542,7 +656,8 @@ namespace VRCForge.Editor
                         }
                         rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy,
                             sourceRendererPath = sourcePath, targetRendererPath = componentPath,
-                            sourceBlendshapeName = sourceName, targetBlendshapeName = targetName, remapValid, remapKeys });
+                            sourceBlendshapeName = sourceName, targetBlendshapeName = targetName, remapValid, remapKeys,
+                            componentEnabled = (component as Behaviour)?.enabled ?? false });
                     }
                 }
                 else

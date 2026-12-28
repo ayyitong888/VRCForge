@@ -12,7 +12,7 @@ from unity_mcp_core_client import runtime_stop_requested
 from vrchat_blendshape_agent import UnityMcpError, invoke_unity_mcp
 
 READS = {
-    "capture_views": ("Capture ordered offscreen views in one call or frame measured skin crossings", "use to change visibility or establish geometry by eye."),
+    "capture_views": ("Capture full, upper and lower portraits from avatarPath, ordered offscreen views or measured crossings", "use to change visibility or establish geometry by eye."),
     "solve_mesh_fit": ("Evaluate shape weights with baked crossings on an exact inner and outer renderer", "use for changing source weights or proving all poses."),
     "inspect_ndmf_dry_run": ("Inspect preview availability or run passes in a dedicated isolated preview Editor", "execute build passes on a working project."),
     "inspect_world_lighting": ("Inspect static GI, UV, light, triangle, texture and collision facts before a bake", "repair layers or start baking."),
@@ -22,7 +22,7 @@ READS = {
 
 def core_args(arguments):
     return {k: v for k, v in arguments.items() if k in {
-        "scenePath", "innerPath", "outerPath", "poses", "views", "avatarPath", "full", "objects", "steps", "jobId", "budgets"
+        "scenePath", "innerPath", "outerPath", "poses", "views", "avatarPath", "width", "height", "full", "objects", "steps", "jobId", "budgets"
     }}
 
 
@@ -53,7 +53,8 @@ def invoke(name, arguments):
     result.setdefault("ok", True)
     if name not in {"capture_views", "get_world_observation"}:
         return result
-    if result.get("scenePath") != arguments["scenePath"] or not result.get("jobId"):
+    if (not result.get("jobId") or not result.get("scenePath")
+            or arguments.get("scenePath") and result["scenePath"] != arguments["scenePath"]):
         raise ValueError("Scene observation identity mismatch.")
     if name == "get_world_observation":
         if result["jobId"] != arguments["jobId"]:
@@ -65,10 +66,16 @@ def invoke(name, arguments):
     frames = result["frames"]
     if name == "capture_views":
         requested = arguments.get("views", [])
+        if any(result.get(key) != arguments[key] for key in ("avatarPath", "width", "height") if key in arguments):
+            raise ValueError("Wrong avatar or capture dimensions.")
+        triptych = arguments.get("avatarPath") and not requested
+        if triptych and [frame.get("viewRegion") for frame in frames[:3]] != ["full", "upper", "lower"]:
+            raise ValueError("Missing or reordered avatar triptych.")
         clusters = result.get("clusterCount") if arguments.get("innerPath") else 0
-        if (type(clusters) is not int or clusters < 0 or len(frames) != min(16, len(requested) + clusters)
-                or result.get("omittedClusters", 0) != len(requested) + clusters - len(frames)
-                or bool(result.get("truncated")) != (len(requested) + clusters > len(frames))
+        count = 3 if triptych else len(requested)
+        if (type(clusters) is not int or clusters < 0 or len(frames) != min(16, count + clusters)
+                or result.get("omittedClusters", 0) != count + clusters - len(frames)
+                or bool(result.get("truncated")) != (count + clusters > len(frames))
                 or [frame.get("camera") for frame in frames[:len(requested)]] != requested):
             raise ValueError("Missing or mismatched requested cameras or cluster coverage.")
     if not frames:

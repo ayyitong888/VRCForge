@@ -112,6 +112,20 @@ namespace VRCForge.Tests.EditMode
             Assert.AreEqual("not_tested", (string)missing[0]["status"]);
         }
 
+        [Test]
+        public void ForceRenderingOffLayerIsNotReportedAsMeasuredOrClear()
+        {
+            var inner = Sheet("Body", 0, 0.015f);
+            var hidden = Sheet("Hidden", 0.012f, 0.05f);
+            hidden.forceRenderingOff = true;
+
+            var receipt = Measure(inner, hidden);
+            Assert.AreEqual("indeterminate", (string)receipt["status"]);
+            Assert.That(receipt["activeLayerPairs"], Is.Empty);
+            Assert.AreEqual(1, (int)receipt["unmeasuredDeclaredPairs"].Count());
+            Assert.AreEqual("not_tested", (string)receipt["unmeasuredDeclaredPairs"][0]["status"]);
+        }
+
         [TestCase(1)]
         [TestCase(-1)]
         public void ShoeDirectionsFollowTheSuppliedUpAxis(int axis)

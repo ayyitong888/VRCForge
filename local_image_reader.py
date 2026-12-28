@@ -16,7 +16,7 @@ from chat_attachment_vault import (
     guard_vault_archive,
 )
 from backend.common.media import (
-    MAX_IMAGE_SOURCE_BYTES, MAX_PREVIEW_EDGE, MIN_PREVIEW_EDGE, LocalImageReadError,
+    MAX_IMAGE_SOURCE_BYTES, MAX_PREVIEW_BYTES, MAX_PREVIEW_EDGE, MIN_PREVIEW_EDGE, LocalImageReadError,
     make_image_content, read_image_source,
 )
 from backend.common.paths import authorized_path, is_sensitive_file
@@ -26,8 +26,8 @@ TOOL_DESCRIPTION = (
     "when-to-use: read a user-authorized local image file, or one image member of an explicitly selected ZIP or "
     "UnityPackage, so its pixels can inform this task. For an archive, provide path and entryPath; for a normal "
     "image, provide path only. The tool creates an in-memory "
-    "PNG preview with a maximum edge of 1024 pixels and a 1 MiB transport limit. Optionally set previewMaxSize "
-    "from 16 to 1024 to request a smaller preview. when-NOT-to-use: do not read unrelated files, expand an archive to disk, inspect "
+    f"PNG preview with a maximum edge of {MAX_PREVIEW_EDGE} pixels and a {MAX_PREVIEW_BYTES // 2**20} MiB transport limit. Optionally set previewMaxSize "
+    f"from {MIN_PREVIEW_EDGE} to {MAX_PREVIEW_EDGE} to request a smaller preview. when-NOT-to-use: do not read unrelated files, expand an archive to disk, inspect "
     "Unity assets, or use this for text; use read_text_file for text and Unity texture preview tools for project "
     "assets. Negative example: do not search the whole drive for an image when the user named one package path."
 )
@@ -39,7 +39,8 @@ INPUT_SCHEMA: dict[str, Any] = {
         "path": {"type": "string", "minLength": 1, "description": "One image file path, or an authorized ZIP/UnityPackage path when entryPath is supplied."},
         "entryPath": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Exact relative member path inside a ZIP or UnityPackage; omit for a direct image file."},
         "projectPath": {"type": "string", "description": "Absolute existing source root required by external MCP callers; internal calls use a server-minted read scope."},
-        "previewMaxSize": {"type": "integer", "minimum": 16, "maximum": 1024, "default": 1024, "description": "Maximum edge in pixels for the in-memory provider PNG preview. Oversized previews are reduced until they fit the 1 MiB image transport limit."},
+        "previewMaxSize": {"type": "integer", "minimum": MIN_PREVIEW_EDGE, "maximum": MAX_PREVIEW_EDGE,
+                           "default": MAX_PREVIEW_EDGE, "description": "Longest PNG edge. Oversized previews shrink to fit the byte limit."},
     },
 }
 
@@ -60,7 +61,7 @@ def read_local_image(params: Mapping[str, Any], *, allowed_roots: list[str] | tu
         raise LocalImageReadError("entryPath exceeds the inspection limit.", reason="entry_path_too_long")
     preview_max_size = params.get("previewMaxSize", MAX_PREVIEW_EDGE)
     if type(preview_max_size) is not int or not MIN_PREVIEW_EDGE <= preview_max_size <= MAX_PREVIEW_EDGE:
-        raise LocalImageReadError("previewMaxSize must be an integer from 16 to 1024.", reason="preview_size_invalid")
+        raise LocalImageReadError(f"previewMaxSize must be an integer from {MIN_PREVIEW_EDGE} to {MAX_PREVIEW_EDGE}.", reason="preview_size_invalid")
     try:
         source = authorized_path(raw_path, allowed_roots)
     except PermissionError:

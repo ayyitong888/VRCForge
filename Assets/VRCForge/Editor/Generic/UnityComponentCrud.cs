@@ -2049,6 +2049,7 @@ namespace VRCForge.Editor
                         componentIndex,
                         meshName = renderer.sharedMesh.name,
                         currentPlayMode = Application.isPlaying,
+                        blendshapeSyncCoverage = BlendshapeDriverScanner.InspectSameNamedShapeDriverCoverage(renderer),
                         blendshapeGroup = SkinnedMeshGeometryPrimitives.MeasureBlendshapeGroup(
                             renderer, p.blendshapeNames, p.exclusiveBlendshapeNames),
                         rest = new { vertexCount = restVertices.Length, finiteVertexCount = restFiniteCount, aabb = restAabb, distanceSummary = DistanceSummary(restDistances) },

@@ -242,6 +242,49 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void MeshCoverageAutoFindsVisibleWeightedCandidatesAndMeasuresThemAgainstOuterLayers()
+        {
+            WithChestSource(body =>
+            {
+                SkinnedMeshRenderer AddLayer(string name, bool forceOff = false)
+                {
+                    var go = new GameObject(name);
+                    go.transform.SetParent(body.transform, false);
+                    var layer = go.AddComponent<SkinnedMeshRenderer>();
+                    layer.sharedMesh = body.sharedMesh;
+                    layer.rootBone = body.rootBone;
+                    layer.bones = body.bones;
+                    layer.forceRenderingOff = forceOff;
+                    return layer;
+                }
+                var retained = AddLayer("Candidate retained layer");
+                var hidden = AddLayer("Hidden sibling", true);
+                var outer = AddLayer("Outer layer");
+                var result = SkinnedMeshRegionInspection.Measure(body, 0,
+                    new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
+                    {
+                        boneRegion = ComponentCrudCore.GetHierarchyPath(body.rootBone),
+                        orderedLayerRendererPaths = new[] { ComponentCrudCore.GetHierarchyPath(outer.transform) },
+                        includeSuspectBlendshapes = false
+                    }, body.sharedMesh.vertices, body.sharedMesh.vertices, body.sharedMesh.normals);
+
+                Assert.That(result.IsSuccessful, Is.True, result.Message);
+                var payload = JObject.FromObject(result.Payload);
+                var coverage = payload["meshCoverage"];
+                Assert.That((string)coverage["schema"], Is.EqualTo("vrcforge.mesh_coverage.v1"));
+                Assert.That(coverage["retainedPaths"].Values<string>(), Does.Contain(ComponentCrudCore.GetHierarchyPath(retained.transform)));
+                Assert.That((bool)coverage["complete"], Is.True);
+                Assert.That((int)coverage["expectedPairCount"], Is.EqualTo(3));
+                Assert.That(((JArray)coverage["pairs"]).Count, Is.EqualTo(3));
+                Assert.That(((JArray)coverage["pairs"]).Any(pair => (string)pair["relationship"]
+                    == "candidate_retained_layer_to_outer"), Is.True);
+                Assert.That(((JArray)coverage["excludedPaths"]).Any(item => (string)item["path"]
+                    == ComponentCrudCore.GetHierarchyPath(hidden.transform) && (string)item["reason"] == "inactive_or_hidden"), Is.True);
+                Assert.That(payload["blendshapeSyncCoverage"], Is.Not.Null);
+            });
+        }
+
+        [Test]
         public void GeometryFindingsLocateCollapsedOrphanedAndRemovedSurfaceInWorldSpace()
         {
             WithChestSource(renderer =>

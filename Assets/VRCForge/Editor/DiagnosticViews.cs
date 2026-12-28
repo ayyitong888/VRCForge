@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
@@ -15,8 +16,11 @@ namespace VRCForge.Editor
     {
         public class Parameters
         {
-            [VRCForgeInput("Exact active scene asset path.")] public string scenePath { get; set; }
-            [VRCForgeInput("Ordered position/target vectors in world metres. Optional diagnostic: colliders or lighting.", IsRequired = false)] public JArray views { get; set; }
+            [VRCForgeInput("Exact active scene asset path. Defaults to the active scene.", IsRequired = false)] public string scenePath { get; set; }
+            [VRCForgeInput("Exact avatar hierarchy path for automatic full, upper and lower captures.", IsRequired = false)] public string avatarPath { get; set; }
+            [VRCForgeInput("Capture width; avatar triptychs default to 640 and manual/mesh views to 512.", IsRequired = false)] public int? width { get; set; }
+            [VRCForgeInput("Capture height; avatar triptychs default to 1280 and manual/mesh views to 512.", IsRequired = false)] public int? height { get; set; }
+            [VRCForgeInput("Ordered position/target vectors in world metres. Optional fieldOfView (1–179 vertical degrees) and diagnostic (colliders or lighting).", IsRequired = false)] public JArray views { get; set; }
             [VRCForgeInput("Exact inner skin for automatic measured close-ups.", IsRequired = false)] public string innerPath { get; set; }
             [VRCForgeInput("Exact outer surface for automatic close-ups.", IsRequired = false)] public string outerPath { get; set; }
         }
@@ -49,20 +53,41 @@ namespace VRCForge.Editor
 
         internal static JArray XYZ(Vector3 v) => new JArray(v.x, v.y, v.z);
 
-        internal static JObject Begin(string scenePath, string id)
+        private sealed class ProjectionEvidence
+        {
+            internal string Region;
+            internal Quaternion Rotation;
+            internal Bounds Bounds;
+            internal bool IncludesFeet;
+        }
+
+        internal static void ValidateDimensions(int width, int height)
+        {
+            if (width < 128 || height < 128 || width > RuntimeObservation.MaxObservationEdge || height > RuntimeObservation.MaxObservationEdge)
+                throw new ArgumentException("Capture dimensions must be 128–2048 pixels per edge.");
+        }
+
+        internal static JObject Begin(string scenePath, string id, int width = 512, int height = 512)
         {
             Scene(scenePath);
             if (!Guid.TryParseExact(id, "N", out _)) throw new ArgumentException("Invalid observation id.");
+            ValidateDimensions(width, height);
             return new JObject { ["jobId"] = id, ["scenePath"] = scenePath, ["frames"] = new JArray(),
-                ["width"] = 512, ["height"] = 512, ["truncated"] = false };
+                ["width"] = width, ["height"] = height, ["truncated"] = false };
         }
 
         internal static void Capture(JObject result, JObject view, int sample, int viewIndex, Action<Camera,Texture2D> overlay = null)
+            => Capture(result, view, sample, viewIndex, overlay, null);
+
+        private static void Capture(JObject result, JObject view, int sample, int viewIndex,
+            Action<Camera,Texture2D> overlay, ProjectionEvidence evidence)
         {
             var scene = Scene((string)result["scenePath"]);
             var position = Vector(view["position"]);
             var direction = Vector(view["target"]) - position;
             if (direction.sqrMagnitude < 1e-10f) throw new ArgumentException("Camera and target coincide.");
+            var width = (int)result["width"];
+            var height = (int)result["height"];
             var frames = (JArray)result["frames"];
             var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "VRCForge/agentic-app/artifacts/dashboard/latest/runtime-observations", (string)result["jobId"]);
@@ -79,22 +104,41 @@ namespace VRCForge.Editor
                 var camera = go.AddComponent<Camera>();
                 camera.enabled = false;
                 camera.scene = scene;
-                camera.transform.SetPositionAndRotation(position, Quaternion.LookRotation(direction,
+                camera.transform.SetPositionAndRotation(position, evidence != null ? evidence.Rotation : Quaternion.LookRotation(direction,
                     Vector3.Cross(direction.normalized, Vector3.up).sqrMagnitude < 1e-6f ? Vector3.forward : Vector3.up));
                 camera.nearClipPlane = .001f;
-                camera.fieldOfView = 50;
+                camera.aspect = width / (float)height;
+                if (evidence != null)
+                {
+                    camera.orthographic = true;
+                    camera.orthographicSize = view.Value<float>("orthographicSize");
+                    camera.farClipPlane = evidence.Bounds.size.z + 2f;
+                }
+                else
+                {
+                    var fov = view.Value<float?>("fieldOfView") ?? 50f;
+                    if (!(fov >= 1f && fov <= 179f)) throw new ArgumentException("Expected a vertical field of view of 1–179 degrees.");
+                    camera.fieldOfView = fov;
+                }
                 camera.clearFlags = CameraClearFlags.SolidColor;
                 camera.backgroundColor = Color.gray;
-                rt = RenderTexture.GetTemporary(512, 512, 24);
+                rt = RenderTexture.GetTemporary(width, height, 24);
                 camera.targetTexture = rt;
                 camera.Render();
                 RenderTexture.active = rt;
-                image = new Texture2D(512, 512, TextureFormat.RGB24, false);
-                image.ReadPixels(new Rect(0,0,512,512),0,0);
+                image = new Texture2D(width, height, TextureFormat.RGB24, false);
+                image.ReadPixels(new Rect(0,0,width,height),0,0);
                 var frame = new JObject { ["sampleIndex"] = sample, ["viewIndex"] = viewIndex,
-                    ["camera"] = view, ["unityFrame"] = Time.frameCount, ["actualElapsedSeconds"] = EditorApplication.timeSinceStartup };
+                    ["camera"] = view.DeepClone(), ["unityFrame"] = Time.frameCount, ["actualElapsedSeconds"] = EditorApplication.timeSinceStartup };
+                if (evidence != null)
+                {
+                    var verified = ProjectionFits(camera, evidence);
+                    frame["viewRegion"] = evidence.Region;
+                    frame["projectionVerified"] = verified;
+                    if (evidence.Region == "lower") frame["includesFeet"] = verified && evidence.IncludesFeet;
+                }
                 if ((string)view["diagnostic"] == "colliders" || (string)view["diagnostic"] == "lighting")
-                    Annotate(scene, camera, image, frame, (string)view["diagnostic"] == "colliders");
+                    Annotate(scene, camera, image, frame, (string)view["diagnostic"] == "colliders", width, height);
                 overlay?.Invoke(camera, image);
                 image.Apply();
                 var bytes = image.EncodeToPNG();
@@ -115,7 +159,104 @@ namespace VRCForge.Editor
             }
         }
 
-        private static void Annotate(Scene scene, Camera camera, Texture2D image, JObject frame, bool collision)
+        private static void ReadRuntimeEvidence(JObject result, string avatarPath)
+        {
+            if (!EditorApplication.isPlaying) return;
+            result["poseStable"] = false;
+            var values = new JObject();
+            result["parameterReadback"] = values;
+            try
+            {
+                GestureManagerRuntimeBridge.ReadBindings(avatarPath, new GestureManagerRuntimeBridge.BindingFacts(), out var matches);
+                if (matches.Length != 1) return;
+                var binding = matches[0];
+                var animator = RuntimeObservation.PublicMember(binding.Module, "AvatarAnimator") as Animator;
+                if (!animator || !animator.isActiveAndEnabled || animator.gameObject != binding.Avatar) return;
+                // Controllers returns only valid non-empty layers for this animator.
+                // All three renders run in the same synchronous editor callback.
+                var controllers = RuntimeObservation.Controllers(animator);
+                foreach (var controller in controllers)
+                    for (int i = 0; i < controller.GetLayerCount(); i++)
+                        if (controller.IsInTransition(i)) return;
+                foreach (var name in GestureManagerRuntimeBridge.UserParameterNames(binding))
+                    if (GestureManagerRuntimeBridge.TryReadParameter(binding, name, out _, out var value, out _)
+                        && !float.IsNaN(value) && !float.IsInfinity(value))
+                        values[name] = value;
+                result["poseStable"] = true;
+            }
+            catch (Exception ex)
+            {
+                // The pictures remain useful even when a runtime pose cannot be certified.
+                result["parameterReadbackError"] = ex.GetType().Name;
+            }
+        }
+
+        private static void CaptureAvatar(JObject result, Transform avatar, int width, int height)
+        {
+            // Bake once. Measure each region in the camera's own axes so arms need not
+            // make the lower-body picture as wide as the full pose.
+            var points = new List<Vector3>();
+            foreach (var renderer in avatar.GetComponentsInChildren<Renderer>())
+                if (renderer is MeshRenderer || renderer is SkinnedMeshRenderer)
+                    SceneViewCaptureTool.TryFramingBounds(renderer, out _, points);
+            if (points.Count == 0) throw new ArgumentException("The requested avatar has no visible mesh geometry.");
+            var rotation = SceneViewCaptureTool.CaptureRotation(avatar);
+            var inverse = Quaternion.Inverse(rotation);
+            var full = new Bounds(inverse * points[0], Vector3.zero);
+            for (int i = 0; i < points.Count; i++)
+            {
+                points[i] = inverse * points[i];
+                full.Encapsulate(points[i]);
+            }
+            var animator = avatar.GetComponent<Animator>();
+            Transform Bone(HumanBodyBones bone) => animator && animator.avatar && animator.avatar.isValid && animator.isHuman
+                ? animator.GetBoneTransform(bone) : null;
+            var hips = Bone(HumanBodyBones.Hips);
+            var left = Bone(HumanBodyBones.LeftFoot);
+            var right = Bone(HumanBodyBones.RightFoot);
+            var waist = hips ? (inverse * hips.position).y : full.center.y;
+            var overlap = full.size.y * .05f;
+            var center = new Vector3(full.center.x, Mathf.Clamp(waist, full.min.y, full.max.y), full.center.z);
+            var upper = new Bounds(center, Vector3.zero);
+            var lower = new Bounds(center, Vector3.zero);
+            foreach (var point in points)
+            {
+                if (point.y >= center.y - overlap) upper.Encapsulate(point);
+                if (point.y <= center.y + overlap) lower.Encapsulate(point);
+            }
+            bool feet = left && right && lower.Contains(inverse * left.position) && lower.Contains(inverse * right.position);
+            Take("full", full);
+            Take("upper", upper);
+            Take("lower", lower);
+
+            void Take(string region, Bounds bounds)
+            {
+                var target = rotation * bounds.center;
+                var distance = bounds.extents.z + 1f;
+                var position = target - rotation * Vector3.forward * distance;
+                var size = Mathf.Max(bounds.extents.y, bounds.extents.x * height / width) / .90f;
+                if (!(size > 0) || float.IsInfinity(size))
+                    throw new ArgumentException("The projected subject has no finite extent.");
+                var view = new JObject { ["position"] = XYZ(position), ["target"] = XYZ(target),
+                    ["orthographicSize"] = size };
+                Capture(result, view, 0, ((JArray)result["frames"]).Count, null, new ProjectionEvidence
+                {
+                    Region = region, Rotation = rotation, Bounds = bounds, IncludesFeet = feet
+                });
+            }
+        }
+
+        private static bool ProjectionFits(Camera camera, ProjectionEvidence evidence)
+        {
+            // For this aligned orthographic projection the two opposite corners give
+            // the complete viewport and depth extrema, including shoe geometry.
+            var a = camera.WorldToViewportPoint(evidence.Rotation * evidence.Bounds.min);
+            var b = camera.WorldToViewportPoint(evidence.Rotation * evidence.Bounds.max);
+            return a.z >= camera.nearClipPlane && b.z <= camera.farClipPlane
+                && a.x >= .049f && a.y >= .049f && b.x <= .951f && b.y <= .951f;
+        }
+
+        private static void Annotate(Scene scene, Camera camera, Texture2D image, JObject frame, bool collision, int width, int height)
         {
             int total = 0, drawn = 0;
             foreach (var root in scene.GetRootGameObjects())
@@ -139,7 +280,7 @@ namespace VRCForge.Editor
             frame["notDrawn"] = total - drawn;
             bool Box(Bounds b, Color color)
             {
-                var lo = new Vector2(512,512);
+                var lo = new Vector2(width,height);
                 var hi = Vector2.zero;
                 for (int i=0; i<8; i++)
                 {
@@ -150,7 +291,8 @@ namespace VRCForge.Editor
                     hi = Vector2.Max(hi,v);
                 }
                 if (lo.x > hi.x || lo.y > hi.y) return false;
-                int l=(int)lo.x, r=Math.Min(511,(int)hi.x), t=Math.Min(511,(int)hi.y), bottom=(int)lo.y;
+                int l=Math.Max(0,(int)lo.x), r=Math.Min(width-1,(int)hi.x), t=Math.Min(height-1,(int)hi.y), bottom=Math.Max(0,(int)lo.y);
+                if (l > r || bottom > t) return false;
                 for (int x=l;x<=r;x++) { image.SetPixel(x,bottom,color); image.SetPixel(x,t,color); }
                 for (int y=bottom;y<=t;y++) { image.SetPixel(l,y,color); image.SetPixel(r,y,color); }
                 return true;
@@ -159,12 +301,27 @@ namespace VRCForge.Editor
 
         public static object HandleCommand(JObject args)
         {
-            var result = Begin((string)args["scenePath"], Guid.NewGuid().ToString("N"));
             var views = args["views"] as JArray ?? new JArray();
-            if (views.Count > 16 || (views.Count == 0 && args["innerPath"] == null)) throw new ArgumentException("Supply 1–16 cameras or a mesh pair.");
+            var avatarPath = args.Value<string>("avatarPath") ?? string.Empty;
+            var automaticTriptych = views.Count == 0 && !string.IsNullOrWhiteSpace(avatarPath);
+            var scenePath = args.Value<string>("scenePath");
+            if (string.IsNullOrWhiteSpace(scenePath)) scenePath = SceneManager.GetActiveScene().path;
+            var width = args["width"] == null ? automaticTriptych ? 640 : 512 : args.Value<int>("width");
+            var height = args["height"] == null ? automaticTriptych ? 1280 : 512 : args.Value<int>("height");
+            var result = Begin(scenePath, Guid.NewGuid().ToString("N"), width, height);
+            if (!string.IsNullOrWhiteSpace(avatarPath))
+            {
+                var avatar = Resolve(Scene(scenePath), avatarPath).transform;
+                result["avatarPath"] = avatarPath;
+                ReadRuntimeEvidence(result, avatarPath);
+                if (automaticTriptych) CaptureAvatar(result, avatar, width, height);
+            }
+            if (views.Count > 16 || (views.Count == 0 && !automaticTriptych && args["innerPath"] == null))
+                throw new ArgumentException("Supply 1–16 cameras, an avatar path for automatic full/upper/lower captures, or a mesh pair.");
             int index = 0;
-            foreach (JObject view in views) Capture(result,view,0,index++);
-            if (args["innerPath"] != null) SkinnedMeshLayerFit.Closeups(result,args,16-index);
+            foreach (JObject view in views) Capture(result, view, 0, index++);
+            if (args["innerPath"] != null)
+                SkinnedMeshLayerFit.Closeups(result, args, 16 - ((JArray)result["frames"]).Count);
             result["coverage"] = "Requested frusta only. Projected annotations do not establish visibility or clearance.";
             return VRCForgeToolResult.Completed("Offscreen observations.",result);
         }

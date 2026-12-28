@@ -384,6 +384,12 @@ namespace VRCForge.Editor
             return true;
         }
 
+        internal static IReadOnlyList<string> UserParameterNames(ManagerBinding binding)
+        {
+            return DictionaryKeys(ReadMember(binding?.Module, "UserFilteredParams"))
+                .OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        }
+
         internal static void SetParameter(ManagerBinding binding, object parameter, float value)
         {
             var method = parameter.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public)

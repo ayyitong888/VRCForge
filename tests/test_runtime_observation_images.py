@@ -137,7 +137,7 @@ def test_four_ordered_sheets_reuse_only_current_owned_pixels(tmp_path, monkeypat
 def test_incomplete_or_oversized_observation_is_not_a_complete_image(tmp_path):
     step, _, reader = observation(tmp_path)
     result = step["result"]
-    result["frames"] *= 2
+    result["frames"] *= 5  # 70 tiles exceed four 2048px sheets at 512px per tile.
     result["sampledFrameCount"] = len(result["frames"]) - 1
     parts = collect_tool_images([step], reader, str(tmp_path))
     assert not pixels(parts) and "exceed" in parts[0]["text"]
@@ -152,11 +152,12 @@ def test_incomplete_or_oversized_observation_is_not_a_complete_image(tmp_path):
 def test_noisy_sheet_uses_full_chroma_jpeg_or_reports_byte_limit(mode):
     from backend.context.observation_sheets import render
     buf = io.BytesIO()
-    noise = Image.frombytes(mode, (512, 512), random.Random(4).randbytes(512 * 512 * len(mode)))
+    edge = 1024
+    noise = Image.frombytes(mode, (edge, edge), random.Random(4).randbytes(edge * edge * len(mode)))
     if mode == "L":
-        noise.paste(0, (0, 0, 512, 96))
+        noise.paste(0, (0, 0, edge, 192))
     noise.save(buf, "PNG")
-    group = dict(columns=2, cells=[dict(width=512, height=512, sampleIndex=i, viewIndex=0) for i in range(4)])
+    group = dict(columns=2, cells=[dict(width=edge, height=edge, sampleIndex=i, viewIndex=0) for i in range(4)])
     def read(*_):
         return dict(png=buf.getvalue(), contextId="owner", sha256="source")
     if mode == "RGB":

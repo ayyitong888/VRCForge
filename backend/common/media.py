@@ -15,9 +15,9 @@ from backend.common.paths import stat_identity
 PDF_MAGIC = b"%PDF-"
 PDF_MAX_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_SOURCE_BYTES = 32 * 1024 * 1024
-MAX_PREVIEW_BYTES = 1024 * 1024
+MAX_PREVIEW_BYTES = 4 * 1024 * 1024
 MIN_PREVIEW_EDGE = 16
-MAX_PREVIEW_EDGE = 1024
+MAX_PREVIEW_EDGE = 2048
 _MIME_BY_SIGNATURE = (
     (b"\x89PNG\r\n\x1a\n", "image/png"),
     (b"\xff\xd8\xff", "image/jpeg"),
@@ -54,7 +54,7 @@ def read_image_source(path: Path, maximum: int | None = None) -> bytes:
     return content
 
 
-def make_image_content(data: bytes, preview_max_size: int) -> tuple[dict[str, Any], str, int, int]:
+def make_image_content(data: bytes, preview_max_size: int, *, source_sha256: str = "") -> tuple[dict[str, Any], str, int, int]:
     """Validate bounded source bytes and normalize one still image for tool transport.
 
     File/archive and HTTP callers enforce their own source-byte limits before
@@ -103,12 +103,12 @@ def make_image_content(data: bytes, preview_max_size: int) -> tuple[dict[str, An
     except (OSError, Image.DecompressionBombError, ValueError) as exc:
         raise LocalImageReadError("Image failed format, size, dimension, or animation validation.", reason="invalid_image") from exc
     if not preview_bytes:
-        raise LocalImageReadError("Image preview cannot fit the 1 MiB provider image transport limit.", reason="preview_too_large")
+        raise LocalImageReadError(f"Image preview exceeds the {MAX_PREVIEW_BYTES}-byte transport limit.", reason="preview_too_large")
     return {
         "type": "image",
         "data": base64.b64encode(preview_bytes).decode("ascii"),
         "mimeType": "image/png",
-        "sha256": hashlib.sha256(preview_bytes).hexdigest(),
+        "sha256": source_sha256 if source_sha256 and preview_bytes == data else hashlib.sha256(preview_bytes).hexdigest(),
         "width": preview_width,
         "height": preview_height,
         "sourceWidth": width,

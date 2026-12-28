@@ -55,7 +55,8 @@ namespace VRCForge.Editor
                     !skin.enabled || !shell.enabled) throw new ArgumentException("Expected distinct active layers.");
                 inner=Surface.Read(skin);
                 outer=Surface.Read(shell);
-                measured=MeasurePair(a,inner,b,outer,null,skin.transform.rotation,Vector3.up,hits);
+                measured=MeasurePair(a,inner,RendererComponentIndex(skin),b,outer,RendererComponentIndex(shell),
+                    null,skin.transform.rotation,Vector3.up,hits);
                 var bones=skin.bones;
                 var ids=DominantIndices(skin.sharedMesh);
                 var parent=hits.ToDictionary(w=>w.innerVertexIndex,w=>w.innerVertexIndex);
@@ -99,7 +100,7 @@ namespace VRCForge.Editor
                         var v=camera.WorldToScreenPoint(fit.inner.points[p.innerVertexIndex]);
                         var color=Color.Lerp(Color.yellow,Color.red,p.normalDepthMm/points[0].normalDepthMm);
                         for (int x=-3;x<=3;x++) for (int y=-3;y<=3;y++)
-                            if (v.z>0 && x*x+y*y<=9 && v.x+x>=0 && v.y+y>=0 && v.x+x<512 && v.y+y<512)
+                            if (v.z>0 && x*x+y*y<=9 && v.x+x>=0 && v.y+y>=0 && v.x+x<image.width && v.y+y<image.height)
                                 image.SetPixel((int)v.x+x,(int)v.y+y,color);
                     }
                 });
@@ -279,14 +280,16 @@ namespace VRCForge.Editor
                     var a=inner.Read();
                     var b=outer.Read();
                     residual=new List<Witness>();
-                    after=MeasurePair(before.innerPath,a,before.outerPath,b,null,fit.skin.transform.rotation,Vector3.up,residual);
+                    after=MeasurePair(before.innerPath,a,before.innerRendererComponentIndex,
+                        before.outerPath,b,before.outerRendererComponentIndex,null,fit.skin.transform.rotation,Vector3.up,residual);
                     foreach (var pose in poses)
                     {
                         var joint=DiagnosticViews.Resolve(fit.skin.gameObject.scene,(string)pose["bonePath"]).transform;
                         if (!rig.bones.TryGetValue(joint,out var copy))
                             throw new ArgumentException("Pose bone is outside the two skin hierarchies.");
                         copy.localRotation=joint.localRotation*Quaternion.Euler(DiagnosticViews.Vector(pose["deltaEuler"]));
-                        var check=MeasurePair(before.innerPath,inner.Read(),before.outerPath,outer.Read(),null,fit.skin.transform.rotation,Vector3.up);
+                        var check=MeasurePair(before.innerPath,inner.Read(),before.innerRendererComponentIndex,
+                            before.outerPath,outer.Read(),before.outerRendererComponentIndex,null,fit.skin.transform.rotation,Vector3.up);
                         copy.localRotation=joint.localRotation;
                         tests.Add(JObject.FromObject(new { pose, check.status, check.confirmedProtrudingCount,
                             check.maximumConfirmedDepthMm, check.indeterminateCount }));

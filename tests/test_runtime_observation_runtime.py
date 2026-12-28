@@ -24,7 +24,7 @@ static class EditorApplication {public static double timeSinceStartup;public sta
 static class Application {public static bool isFocused=true;}
 static class Time {public static int frameCount;}
 '''
-    body=r'''internal const int MaxFrames=32;static Job active;static void ReleaseOwner(){active=null;}
+    body=r'''internal const int MaxFrames=32;internal const int MaxObservationEdge=2048;internal const long MaxObservationPixelSamples=8388608L;static Job active;static void ReleaseOwner(){active=null;}
     class ParameterStep {internal double TimeSeconds;internal string Name,Type;internal float Value;internal object Parameter;}
     static class GestureManagerRuntimeBridge {internal static object Param=new object();internal static bool Mismatch;internal static bool TryReadParameter(object m,string n,out object p,out float v,out string t){p=Param;v=Mismatch?2:0;t="Float";return true;} internal static void SetParameter(object m,object p,float v){} }
     class ManagerStub {internal string AvatarPath="avatar",ManagerPath="manager";}
@@ -43,6 +43,9 @@ static Job Make(){return new Job{Output=Path.Combine(Path.GetTempPath(),Guid.New
 public static int Main(){
 Check(DueIndex(.31,.5,6)==3,"late frame skips missed deadlines rather than bursts");
 bool rejected=false;try{ValidateLimits(.5,32,512,512);}catch(ArgumentException){rejected=true;}Check(rejected,"baseline counts against raw pixel budget");
+bool portraitAccepted=true;try{ValidateLimits(.5,3,640,1280);}catch(ArgumentException){portraitAccepted=false;}Check(portraitAccepted,"portrait capture fits while preserving the aggregate raw pixel budget");
+bool longEdgeAccepted=true;try{ValidateLimits(.5,2,2048,128);}catch(ArgumentException){longEdgeAccepted=false;}Check(longEdgeAccepted,"custom observation dimensions allow a 2048-pixel long edge");
+bool overBudgetRejected=false;try{ValidateLimits(.5,32,1280,720);}catch(ArgumentException){overBudgetRejected=true;}Check(overBudgetRejected,"large frame batches remain bounded by 24 MiB raw pixels");
 var j=Make();active=j;Time.frameCount=1;EditorApplication.timeSinceStartup=.1;j.Tick();j.Tick();Check(j.Captures==1,"duplicate frame does not sample twice");
 Time.frameCount=2;EditorApplication.timeSinceStartup=.5;j.Tick();Check(j.Done&&j.Captures==2&&active==null,"finite job ends and releases owner");
 Check(j.Pixels.Count==0&&j.Pump.Tick==null&&j.Pump.Lost==null,"buffer and callback cleanup");
@@ -69,4 +72,4 @@ j=Make();Directory.CreateDirectory(j.Output);var user=Path.Combine(j.Output,"use
     (tmp_path/"Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}),encoding="utf-8")
     result=subprocess.run([dotnet,str(dll)],capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
-    assert result.stdout.count("PASS ")==15
+    assert result.stdout.count("PASS ")==18

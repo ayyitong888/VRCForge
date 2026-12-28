@@ -100,12 +100,13 @@ def publish_scene_capture_preview(registry, image_path, project_path, binding, c
     raw = read_image_source(source)
     for identity in ancestors:
         verify_directory(identity, label="Approved scene capture ancestor")
-    image, mime, _preview_width, _preview_height = make_image_content(raw, MAX_PREVIEW_EDGE)
+    source_hash = hashlib.sha256(raw).hexdigest()
+    image, mime, _, _ = make_image_content(raw, MAX_PREVIEW_EDGE, source_sha256=source_hash)
     if mime != "image/png":
         raise ValueError("Approved scene capture requires PNG image data.")
 
     return _publish_png_preview_record(
-        registry, image=image, source_hash=hashlib.sha256(raw).hexdigest(),
+        registry, image=image, source_hash=source_hash,
         project_path=project_path, session_id=session_id, approval_id=approval_id, context_id=context,
         name="Approved scene capture preview", source_mode="approved_scene_capture",
         refresh_rule="Immutable approved capture; recapture through the supervised screenshot tool for new evidence.",

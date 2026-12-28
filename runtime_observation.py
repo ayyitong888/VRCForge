@@ -243,7 +243,7 @@ def prepare_request(arguments, artifact_root):
         if not isinstance(batch, dict):
             raise ValueError("stateBatch must be an object.")
         values.update(stateBatch=batch, frameCount=len(normalized_steps) + 1)
-    for key, low, high in (("frameCount", 1 if batch is not None else 2, 32), ("width", 128, 512), ("height", 128, 512)):
+    for key, low, high in (("frameCount", 1 if batch is not None else 2, 32), ("width", 128, 2048), ("height", 128, 2048)):
         if type(values[key]) is not int or not low <= values[key] <= high:
             raise ValueError(key + " outside bounded range.")
     images = (values["frameCount"] + 1) * (1 + len((batch or {}).get("additionalViews", [])))

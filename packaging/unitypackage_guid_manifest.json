@@ -346,6 +346,10 @@
       "guid": "66de43e2b1824e51b88d24f54d7c54f3"
     },
     {
+      "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshCoverage.cs",
+      "guid": "615ea54b1fce4faca2c6150d8a996f3c"
+    },
+    {
       "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshLayerFit.cs",
       "guid": "3483e46633564305800020a6ee03a9ee"
     },

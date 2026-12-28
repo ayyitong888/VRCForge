@@ -92,6 +92,12 @@ namespace VRCForge.Tests.EditMode
                 var mapping = drivers["maBlendshapeSyncs"][0];
                 Assert.AreEqual("A", (string)mapping["sourceBlendshapeName"]);
                 Assert.AreEqual("LocalA", (string)mapping["targetBlendshapeName"]);
+                var sameNamePair = drivers["sameNamedShapeDriverCoverage"]["pairs"]
+                    .Single(pair => (string)pair["blendshapeName"] == "A");
+                Assert.That((bool)sameNamePair["sourceEvidenceComplete"], Is.True);
+                Assert.AreEqual("LocalA", (string)sameNamePair["secondRenderer"]["maBlendshapeSync"][0]["targetBlendshapeName"]);
+                Assert.That((bool)sameNamePair["secondRenderer"]["driverEvidenceMissing"], Is.True,
+                    "A renamed MA target does not establish a driver for the garment's same-named shape.");
                 if (remap != null) Assert.AreEqual(90, (float)mapping["remapKeys"][1]["value"]);
             }
             finally

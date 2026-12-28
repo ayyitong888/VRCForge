@@ -11,7 +11,7 @@ from PIL import Image
 
 import chat_attachment_vault
 from backend.host import composition
-from backend.common.media import MAX_IMAGE_SOURCE_BYTES, LocalImageReadError
+from backend.common.media import MAX_IMAGE_SOURCE_BYTES, MAX_PREVIEW_BYTES, MAX_PREVIEW_EDGE, LocalImageReadError
 from local_image_reader import (
     INPUT_SCHEMA,
     TOOL_DESCRIPTION,
@@ -104,7 +104,7 @@ def test_source_over_native_transport_limit_is_previewed_and_bound_to_provider(t
     stream = io.BytesIO()
     Image.frombytes("RGB", (width, height), pixels).save(stream, format="PNG")
     source = stream.getvalue()
-    assert 1024 * 1024 < len(source) <= MAX_IMAGE_SOURCE_BYTES
+    assert MAX_PREVIEW_BYTES < len(source) <= MAX_IMAGE_SOURCE_BYTES
     image_path = tmp_path / "large-source.png"
     image_path.write_bytes(source)
 
@@ -112,9 +112,9 @@ def test_source_over_native_transport_limit_is_previewed_and_bound_to_provider(t
 
     assert result["sourceBytes"] == len(source)
     assert result["sourceMimeType"] == "image/png"
-    assert max(result["previewWidth"], result["previewHeight"]) <= 1024
+    assert max(result["previewWidth"], result["previewHeight"]) <= MAX_PREVIEW_EDGE
     preview = base64.b64decode(result["content"][0]["data"], validate=True)
-    assert len(preview) <= 1024 * 1024
+    assert len(preview) <= MAX_PREVIEW_BYTES
     with Image.open(io.BytesIO(preview), formats=["PNG"]) as decoded:
         assert decoded.size == (result["previewWidth"], result["previewHeight"])
         decoded.verify()
@@ -130,7 +130,7 @@ def test_source_limit_is_distinct_from_preview_transport_limit(tmp_path):
         handle.truncate(MAX_IMAGE_SOURCE_BYTES + 1)
     result = read_local_image({"path": str(oversized)}, allowed_roots=[str(tmp_path)])
     assert result["sourceBytes"] == oversized.stat().st_size
-    assert len(base64.b64decode(result["content"][0]["data"])) <= 1024 * 1024
+    assert len(base64.b64decode(result["content"][0]["data"])) <= MAX_PREVIEW_BYTES
 
 
 
@@ -147,8 +147,8 @@ def test_empty_source_keeps_its_specific_error(tmp_path):
 def test_preview_max_size_schema_is_explicit_and_bounded():
     preview_property = INPUT_SCHEMA["properties"]["previewMaxSize"]
     assert preview_property["minimum"] == 16
-    assert preview_property["maximum"] == 1024
-    assert "1 MiB transport limit" in TOOL_DESCRIPTION
+    assert preview_property["maximum"] == 2048
+    assert "4 MiB transport limit" in TOOL_DESCRIPTION
 
 
 def test_unitypackage_image_member_is_read_without_materialization(tmp_path):

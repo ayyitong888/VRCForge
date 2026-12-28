@@ -724,11 +724,12 @@ def _responses_content(value: Any) -> Any:
             converted.append({"type": "input_text", "text": str(item.get("text") or "")})
         elif kind == "image_url":
             image_url = item.get("image_url")
+            detail = image_url.get("detail") if isinstance(image_url, Mapping) else None
             if isinstance(image_url, Mapping):
                 image_url = image_url.get("url")
             if not isinstance(image_url, str) or not image_url:
                 raise ValueError("Native Responses image content is invalid.")
-            converted.append({"type": "input_image", "image_url": image_url})
+            converted.append({"type": "input_image", "image_url": image_url, **({"detail": detail} if detail else {})})
         elif kind == "input_image":
             converted.append(copy.deepcopy(dict(item)))
         elif kind == "file":

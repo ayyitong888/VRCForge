@@ -71,6 +71,11 @@ namespace VRCForge.Editor
                 new Dictionary<SkinnedMeshRenderer, (Vector3[], Vector3[])>();
             private readonly Dictionary<Mesh, Vector3[]> rest = new Dictionary<Mesh, Vector3[]>();
             internal int BakeCount { get; private set; }
+            internal void Remember(SkinnedMeshRenderer renderer, Vector3[] vertices, Vector3[] normals)
+            {
+                if (renderer != null && vertices != null && !results.ContainsKey(renderer))
+                    results[renderer] = (vertices, normals ?? Array.Empty<Vector3>());
+            }
             internal Vector3[] Rest(Mesh source) =>
                 rest.TryGetValue(source, out var vertices) ? vertices : rest[source] = SourceVectors(source);
 
@@ -314,7 +319,8 @@ namespace VRCForge.Editor
                 footRegion ? Enumerable.Range(0, regionMask.Length).Where(index => regionMask[index] && covered[index]).ToArray() :
                 selected.Where(index => covered[index]).ToArray();
             var layers = InspectSkinnedMeshDeformationTool.ResolveLayers(renderer, options.orderedLayerRendererPaths ?? options.footwearRendererPaths);
-            var layerSamples = sample ?? (layers == null ? null : new SampleMeshes());
+            var layerSamples = sample ?? new SampleMeshes();
+            layerSamples.Remember(renderer, baked, bakedNormals);
             var plane = options.referencePlane == null ? default : SkinnedMeshPlaneMeasurement.ReadPlane(options.referencePlane);
             var layerFit = layers == null ? null : SkinnedMeshLayerFit.Measure(renderer, layers,
                 new HashSet<int>(fitSample).Contains, baked, bakedNormals,
@@ -326,6 +332,10 @@ namespace VRCForge.Editor
                 layerFit = SkinnedMeshLayerFit.Measure(renderer, limbCovers, fitScope.Contains, baked, bakedNormals,
                     compareEachOuterToInner: true, sample: sample);
             }
+            var coverageOuters = (layers ?? Enumerable.Empty<Renderer>())
+                .Concat(limbCovers ?? Array.Empty<SkinnedMeshRenderer>()).Distinct().ToArray();
+            var coverage = SkinnedMeshCoverage.Measure(renderer, animator, axes, humanoidBones, regionMask, covered,
+                coverageOuters, layerSamples);
             var hasLocalAnomaly = collapsed > 0 || abnormalOrphans > 0 || reference?.removedTriangleCount > 0 || chest?.coActive == true;
             var suspectBlendshapes = SkinnedMeshBlendshapeSuspects.Measure(renderer,
                 fitSample.Where(index => index < rest.Length && index < baked.Length && Finite(rest[index]) && Finite(baked[index])),
@@ -355,6 +365,8 @@ namespace VRCForge.Editor
                 referenceGeometry = reference,
                 chestGeometry = chest,
                 layerFit,
+                meshCoverage = coverage.MeshCoverage,
+                blendshapeSyncCoverage = coverage.BlendshapeSyncCoverage,
                 blendshapeGroup,
                 regionPlaneGeometry = genericPlane,
                 footGeometry = explicitFoot,
@@ -561,7 +573,7 @@ namespace VRCForge.Editor
             return bones;
         }
 
-        private static bool[] RegionScopeMask(SkinnedMeshRenderer renderer, Animator avatar,
+        internal static bool[] RegionScopeMask(SkinnedMeshRenderer renderer, Animator avatar,
             (Transform bone, Transform end)[] axes, HashSet<Transform> humanoidBones)
         {
             var regionBones = new HashSet<Transform>();

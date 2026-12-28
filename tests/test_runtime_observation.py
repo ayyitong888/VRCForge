@@ -15,6 +15,15 @@ def args():
 def test_invalid_limits_reject_before_job(patch,tmp_path):
     with pytest.raises(ValueError): domain.prepare_request({**args(),**patch},tmp_path)
 
+def test_portrait_observation_preserves_aggregate_rgb_budget(tmp_path):
+    request = domain.prepare_request({**args(), "width": 640, "height": 1280}, tmp_path)
+    assert request["width"] == 640 and request["height"] == 1280
+    with pytest.raises(ValueError):
+        domain.prepare_request({**args(), "width": 640, "height": 1280, "frameCount": 10}, tmp_path)
+    with pytest.raises(ValueError):
+        domain.prepare_request({**args(), "width": 128, "height": 2049}, tmp_path)
+
+
 def test_prepared_job_paths_are_unique_and_managed(tmp_path):
     a=domain.prepare_request(args(),tmp_path);b=domain.prepare_request(args(),tmp_path)
     assert a["jobId"] != b["jobId"]

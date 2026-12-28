@@ -8,9 +8,10 @@ import re
 import stat
 from pathlib import Path
 from PIL import Image
+from backend.common.media import MAX_IMAGE_SOURCE_BYTES
 
 RESOURCE_TYPE = "runtime_observation_frame"
-MAX_FRAME_BYTES = 1024 * 1024
+MAX_FRAME_BYTES = MAX_IMAGE_SOURCE_BYTES
 
 
 def _checked_bytes(data):

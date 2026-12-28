@@ -870,7 +870,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_start_runtime_observation"] = {
         "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"},
         "durationSeconds": {"type": "number", "minimum": 0.1, "maximum": 10},
         "frameCount": {"type": "integer", "description": "Required for timed sampling (2–32). Omit with stateBatch. The initial write and each parameter step are sampled once regardless of this value."},
-        "width": {"type": "integer", "minimum": 128, "maximum": 512}, "height": {"type": "integer", "minimum": 128, "maximum": 512},
+        "width": {"type": "integer", "minimum": 128, "maximum": 2048}, "height": {"type": "integer", "minimum": 128, "maximum": 2048},
         **_OBSERVATION_VIEW,
         "stateBatch": {
             "type": "object", "additionalProperties": False,

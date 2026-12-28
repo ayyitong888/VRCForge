@@ -102,7 +102,7 @@ def test_parallel_reply_keeps_earlier_images_and_all_new_angles():
 
 def test_full_size_batch_names_the_frame_omitted_for_payload_size():
     output = io.BytesIO()
-    Image.new("RGB", (550, 550)).save(output, "PNG", compress_level=0)
+    Image.new("RGB", (1100, 1100)).save(output, "PNG", compress_level=0)
     frames = [_image_content(output.getvalue(), uri=f"vrcforge://preview/{i}") for i in range(5)]
     parts = collect_tool_images([_successful_step("capture", {"content": frames})], None, "")
     assert len([p for p in parts if p["type"] == "image_url"]) == 4
@@ -346,7 +346,8 @@ def test_rejects_bad_bytes_mime_dimensions_and_oversized_mcp_images():
         )
         assert len(content) == 1 and "image unavailable" in content[0]["text"].lower()
 
-    oversized = b"x" * (1024 * 1024 + 1)
+    from backend.common.media import MAX_PREVIEW_BYTES
+    oversized = b"x" * (MAX_PREVIEW_BYTES + 1)
     content = collect_tool_images(
         [_successful_step("capture", {"content": [_image_content(oversized)]})], None, "D:/Project"
     )

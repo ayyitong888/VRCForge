@@ -1344,7 +1344,7 @@ namespace VRCForge.Editor
             return true;
         }
 
-        private static bool TryFramingBounds(Renderer renderer, out Bounds bounds)
+        internal static bool TryFramingBounds(Renderer renderer, out Bounds bounds, List<Vector3> worldPoints = null)
         {
             bounds = default;
             if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy
@@ -1353,6 +1353,10 @@ namespace VRCForge.Editor
             if (!(renderer is SkinnedMeshRenderer skin))
             {
                 bounds = renderer.bounds;
+                if (worldPoints != null)
+                    for (int i = 0; i < 8; i++)
+                        worldPoints.Add(bounds.center + Vector3.Scale(bounds.extents,
+                            new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1)));
                 return true;
             }
 
@@ -1364,7 +1368,10 @@ namespace VRCForge.Editor
                 skin.BakeMesh(baked, false);
                 var vertices = baked.vertices.Where(v => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z)).ToArray();
                 if (vertices.Length == 0) return false;
-                bounds = GeometryUtility.CalculateBounds(vertices, skin.localToWorldMatrix);
+                var matrix = skin.localToWorldMatrix;
+                bounds = GeometryUtility.CalculateBounds(vertices, matrix);
+                if (worldPoints != null)
+                    foreach (var vertex in vertices) worldPoints.Add(matrix.MultiplyPoint3x4(vertex));
                 return true;
             }
             finally { UnityEngine.Object.DestroyImmediate(baked); }
@@ -1411,7 +1418,7 @@ namespace VRCForge.Editor
             return BuildFaceFocusBounds(bounds);
         }
 
-        private static Quaternion CaptureRotation(Transform target)
+        internal static Quaternion CaptureRotation(Transform target)
         {
             // Named captures must be deterministic under Gesture Manager animation:
             // use the avatar root's horizontal heading, never an animated Neck/Head

@@ -9,7 +9,7 @@ from PIL import Image
 
 from backend.external.resource_contract import McpResourceError
 from mcp_resource_registry import McpResourceRegistry
-from runtime_frame_resources import publish_verified_frames
+from runtime_frame_resources import MAX_FRAME_BYTES, publish_verified_frames
 
 
 def fixture(tmp_path):
@@ -75,6 +75,7 @@ def test_unknown_job_uri_cannot_select_another_captured_job(tmp_path):
 def test_source_size_growth_is_bounded_before_read(tmp_path):
     root, receipt, target, registry = fixture(tmp_path)
     frames = publish_verified_frames(registry, receipt, root, target)
-    Path(receipt["frames"][0]["imagePath"]).write_bytes(b"x" * (1024 * 1024 + 1))
+    with Path(receipt["frames"][0]["imagePath"]).open("r+b") as frame:
+        frame.truncate(MAX_FRAME_BYTES + 1)
     with pytest.raises(ValueError, match="bound"):
         registry.read(frames[0]["resourceUri"])

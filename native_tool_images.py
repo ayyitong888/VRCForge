@@ -17,7 +17,7 @@ from typing import Any
 
 from PIL import Image
 
-from backend.common.media import MAX_PREVIEW_BYTES as _MAX_IMAGE_BYTES
+from backend.common.media import MAX_PREVIEW_BYTES as _MAX_IMAGE_BYTES, MAX_PREVIEW_EDGE as _MAX_IMAGE_EDGE
 from backend.context import observation_sheets
 from backend.context.resources import native_mcp_attachments
 from backend.context.tool_images import (
@@ -27,7 +27,6 @@ from backend.context.tool_images import (
 from native_request_composition import copy_native_request
 
 
-_MAX_IMAGE_EDGE = 1024
 _SUPPORTED_FORMATS = {
     "image/png": "PNG",
     "image/jpeg": "JPEG",
@@ -313,7 +312,7 @@ def _provider_content(
     if uri:
         provenance["sourceUri"] = uri
     if cells:
-        provenance["views"] = [{key: cell[key] for key in ("sampleIndex", "viewIndex", "outfitClipping") if key in cell}
+        provenance["views"] = [{key: cell[key] for key in ("sampleIndex", "viewIndex", "viewRegion", "outfitClipping") if key in cell}
                                for cell in cells]
     if frame is not None:
         camera = frame.get("cameraEvidence")
@@ -332,9 +331,12 @@ def _provider_content(
             provenance["windowHandle"] = frame["windowHandle"]
             provenance["windowTitle"] = str(frame.get("title") or "")[:512]
             provenance["windowClass"] = str(frame.get("className") or "")[:256]
+    image_url = {"url": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"}
+    if cells or frame and frame.get("preview"):
+        image_url["detail"] = "high"
     return [
         {"type": "text", "text": _MESSAGE_MARKER + " " + json.dumps(provenance, ensure_ascii=False, separators=(",", ":"))},
-        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"}},
+        {"type": "image_url", "image_url": image_url},
     ]
 
 
