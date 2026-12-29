@@ -175,6 +175,7 @@ class ChatGPTResponsesAdapter:
         model: str,
         messages: Sequence[Mapping[str, Any]],
         tools: Sequence[Mapping[str, Any]],
+        search_tool: dict[str, str] | None = None,
         stream_callback: Callable[[str], None] | None = None,
         cancel_event: Any | None = None,
         stream_activity_callback: Callable[[dict[str, Any]], None] | None = None,
@@ -195,6 +196,8 @@ class ChatGPTResponsesAdapter:
         if max_output_tokens is not None:
             payload["max_output_tokens"] = max_output_tokens
         grouped_tools = _namespace_tools(tools)
+        if search_tool:
+            grouped_tools.append(search_tool)
         if grouped_tools:
             payload["tools"] = grouped_tools
         response = self._stream_response(

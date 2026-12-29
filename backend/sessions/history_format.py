@@ -17,6 +17,18 @@ NATIVE_TRANSACTION_PREFIX = "Historical tool transaction (data): "
 COMPACTION_RECOVERY_SCHEMA = "vrcforge.context_compaction_recovery.v1"
 
 
+def validate_provider_blocks(message: dict) -> None:
+    """Preserve structured, route-private provider receipts for the next request."""
+    for field in ("gemini_parts", "anthropic_content", "reasoning_details", "server_tool_calls", "annotations"):
+        if field in message and (not isinstance(message[field], list) or any(not isinstance(item, dict) for item in message[field])):
+            raise ValueError("native provider blocks must be object lists")
+    if "grounding_metadata" in message and not isinstance(message["grounding_metadata"], dict):
+        raise ValueError("native grounding metadata must be an object")
+    if "pause_turn" in message and (message["pause_turn"] is not True or not message.get("anthropic_content")
+                                    or message.get("tool_calls")):
+        raise ValueError("native server tool continuation must carry the paused assistant blocks")
+
+
 class NativeSnapshotChanged(ValueError):
     """The source history or its binding changed during compaction."""
 

@@ -34,7 +34,7 @@ from backend.agent.native_snapshot_ops import (
     is_native_runtime_state_message,
     native_messages_size_ok,
 )
-from backend.sessions.history_format import NativeSelectionChanged, NativeSnapshotChanged
+from backend.sessions.history_format import NativeSelectionChanged, NativeSnapshotChanged, validate_provider_blocks
 from backend.sessions.history_format import merge_native_recoveries, native_window_fields, record_native_input, recovery_identity
 from backend.sessions.task_records import SessionTaskRecords
 from backend.sessions.turn_signals import ProviderRequestScope, RuntimeTurnControl, RuntimeTurnSignals
@@ -977,7 +977,9 @@ class AgentRuntimeSessionState(SessionTaskRecords):
     def _validate_native_assistant(cls, message: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(message, dict):
             raise ValueError("native assistant message must be an object")
-        allowed = {"role", "content", "tool_calls", "reasoning_content", "reasoning", "thinking", "reasoning_details", "responses_output", "gemini_parts", "anthropic_content", "provider_protocol", "providerRoute"}
+        allowed = {"role", "content", "tool_calls", "reasoning_content", "reasoning", "thinking", "reasoning_details",
+                   "responses_output", "gemini_parts", "anthropic_content", "provider_protocol", "providerRoute",
+                   "server_tool_calls", "annotations", "grounding_metadata", "pause_turn"}
         if set(message) - allowed:
             raise ValueError("native assistant message has unsupported fields")
         if message.get("role") != "assistant":
@@ -986,9 +988,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
             raise ValueError("native assistant content must be string or null")
         if "reasoning_content" in message and message["reasoning_content"] is not None and not isinstance(message["reasoning_content"], str):
             raise ValueError("native reasoning_content must be string or null")
-        for field in ("gemini_parts", "anthropic_content", "reasoning_details"):
-            if field in message and (not isinstance(message[field], list) or any(not isinstance(item, dict) for item in message[field])):
-                raise ValueError("native provider blocks must be object lists")
+        validate_provider_blocks(message)
         if "providerRoute" in message and not (
             isinstance(message["providerRoute"], str) and len(message["providerRoute"]) == 64
             and all(ch in "0123456789abcdef" for ch in message["providerRoute"])
@@ -1070,6 +1070,9 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                         if not isinstance(text, str):
                             raise ValueError("native Responses assistant content text is invalid")
                         output_text.append(text)
+                elif item_type == "web_search_call":
+                    if "action" in item and not isinstance(item["action"], dict):
+                        raise ValueError("native Responses web search action is invalid")
                 elif item_type == "function_call":
                     item_allowed = {"id", "type", "call_id", "name", "arguments", "namespace", "status", "created_by"}
                     if set(item) - item_allowed or ("namespace" in item and item["namespace"] != "vrcforge"):

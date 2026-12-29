@@ -78,6 +78,27 @@ function boundedTimelineText(value: unknown, limit: number): string | undefined 
   return bounded || undefined;
 }
 
+export function normalizeTimelineWebSearch(value: unknown): NonNullable<ChatTimelineEvent["payload"]["webSearch"]> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const source = value as Record<string, unknown>;
+  if (typeof source.provider !== "string" || !Array.isArray(source.sources)) return undefined;
+  const sources = source.sources.flatMap(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const record = item as Record<string, unknown>;
+    if (typeof record.url !== "string") return [];
+    try {
+      const url = new URL(record.url);
+      if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return [];
+    } catch { return []; }
+    return [{ title: typeof record.title === "string" ? record.title.slice(0, 300) : "", url: record.url }];
+  });
+  return {
+    provider: source.provider.slice(0, 80),
+    ...(typeof source.count === "number" && Number.isSafeInteger(source.count) && source.count >= 0 ? { count: source.count } : {}),
+    sources,
+  };
+}
+
 export function timelineCallFields(payload: ChatTimelineEvent["payload"]) {
   const callEventId = boundedTimelineText(payload.callEventId, 180);
   const correctionForActionId = boundedTimelineText(payload.correctionForActionId, 96);
@@ -206,6 +227,8 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown, archived = fa
     ? rawPayload.summary
     : boundedTimelineText(rawPayload.summary, 1000);
   const captures = kind === "tool_result" ? normalizeTimelineCaptures(rawPayload.captures) : [];
+  const webSearch = kind === "tool_result" && rawPayload.tool === "vrcforge_web_search"
+    ? normalizeTimelineWebSearch(rawPayload.webSearch) : undefined;
   const pagination = kind === "tool_result" ? normalizeRuntimeToolPagination(rawPayload.pagination) : undefined;
   return {
     id,
@@ -227,6 +250,7 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown, archived = fa
       } } : {}),
       ...(pagination ? { pagination } : {}),
       ...(captures.length ? { captures } : {}),
+      ...(webSearch ? { webSearch } : {}),
       ...(subagentStatus && SUBAGENT_STATUSES.has(subagentStatus as "created" | "started" | "completed" | "failed")
         ? { subagentStatus: subagentStatus as "created" | "started" | "completed" | "failed" }
         : {}),

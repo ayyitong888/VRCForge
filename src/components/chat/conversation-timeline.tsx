@@ -48,6 +48,7 @@ import { ChatCaptureThumbnail } from "../../features/chat/media/chat-resource-im
 import { ChatImagePreview, type ChatImageSource } from "../../features/chat/media/chat-image-preview";
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { asAgentShellResult, outcomeLabel, LoadedInvocationOutput, ToolInvocationOutput, ToolInput, ToolDiagnostics, ToolFailure, OUTFIT_INSPECTION_TOOL } from "./chat-tool-detail";
+import { ExternalChatLink } from "./chat-markdown";
 import { ReasoningBlock } from "./reasoning-block";
 import { concreteTitle, activityIcon, activityIcons, summarizeMultipleTools, type ActivityIcon } from "./tool-activity-summary";
 import { isStepKindError, normalizeAgentSteps, stepInvocation, type OrderedAgentStep } from "./agent-timeline-steps";
@@ -634,7 +635,20 @@ export function buildDurableTimelineRows(
         >
           {() => <>
             {immediate.length ? <CaptureImageActivity compact={compactCaptures} receipts={immediate} /> : null}
-            {calls.map(({ invocation, detail }) => renderDirectTimelineInvocation(invocation, detail, options))}
+            {calls.map(({ invocation, detail }) => <Fragment key={invocation.id}>
+              {renderDirectTimelineInvocation(invocation, detail, options)}
+              {invocation.webSearch ? <div data-native-web-search className="mb-2 ml-7 space-y-1 text-xs">
+                <p>{i18n.t(["failed", "error"].includes(invocation.status.toLowerCase()) ? "agent.timeline.nativeWebSearchFailed"
+                  : invocation.webSearch.count === undefined ? "agent.timeline.nativeWebSearch"
+                    : invocation.webSearch.count === 1 ? "agent.timeline.nativeWebSearchCount_one" : "agent.timeline.nativeWebSearchCount", {
+                  provider: invocation.webSearch.provider, count: invocation.webSearch.count,
+                })}</p>
+                {invocation.webSearch.sources.map((source, sourceIndex) => <ExternalChatLink key={`${source.url}-${sourceIndex}`}
+                  href={source.url} className="block truncate text-primary underline underline-offset-2" title={source.title || source.url}>
+                  {source.title || source.url}
+                </ExternalChatLink>)}
+              </div> : null}
+            </Fragment>)}
           </>}
         </WorkSegmentRow>
       </div>,

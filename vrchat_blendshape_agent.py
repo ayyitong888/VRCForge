@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from backend.providers.reasoning_stream import merge_chat_reasoning
+from backend.providers.web_search import native_search_tool, search_unsupported
 from backend.diagnostics.request_details import RequestDetails, observe
 
 from backend.providers.errors import raise_for_reported_error, reported_error
@@ -157,6 +158,7 @@ class Settings:
     unity_project_path: str = ""
     chatgpt_fast_mode: bool = False
     gateway: Gateway = Gateway()
+    native_web_search: bool = False
 
 
 @dataclass
@@ -254,7 +256,7 @@ def _native_system_instruction_history(messages: Sequence[Mapping[str, Any]]):
             else:
                 trailing_runtime_context = True
         else:
-            last_role = role
+            last_role = "pause_turn" if role == "assistant" and message.get("pause_turn") else role
             trailing_runtime_context = False
     if trailing_runtime_context and last_role in {"", "assistant"}:
         # Messages/contents need a conversational turn after the previous
@@ -373,7 +375,8 @@ def _native_anthropic_response(
                     ),
                 }})
             retained.append(dict(block) if isinstance(block, Mapping) else block.model_dump(exclude_none=True))
-        elif block_type in {"thinking", "redacted_thinking", "text"}:
+        elif block_type in {"thinking", "redacted_thinking", "text", "server_tool_use",
+                             "web_search_tool_result", "web_fetch_tool_result"}:
             if index in completed or block_type == "text":
                 retained.append(dict(block) if isinstance(block, Mapping) else block.model_dump(exclude_none=True))
             if block_type == "text":
@@ -391,6 +394,8 @@ def _native_anthropic_response(
                                "tool_calls": calls}
     if retained:
         receipt["anthropic_content"] = retained
+        if finish == "pause_turn":
+            receipt["pause_turn"] = True
     return LlmPlanResponse(
         text=streamed_text or "".join(visible_text),
         reasoning=extract_llm_reasoning_trace(response, settings, source=source),
@@ -553,7 +558,9 @@ def _native_gemini_response(settings: Settings, response: Any, *, source: str = 
         if text and get_value(part, "thought") is not True:
             visible_text.append(text)
             replay_parts.append(dict(part) if isinstance(part, Mapping) else part.model_dump(mode="json", exclude_none=True))
-        elif get_value(part, "thought_signature") or get_value(part, "thoughtSignature"):
+        elif any(get_value(part, field) for field in (
+            "thought_signature", "thoughtSignature", "tool_call", "toolCall", "tool_response", "toolResponse",
+        )):
             replay_parts.append(dict(part) if isinstance(part, Mapping) else part.model_dump(mode="json", exclude_none=True))
     finish_raw = get_value(candidate, "finish_reason") or get_value(candidate, "finishReason")
     finish = _provider_finish_reason(finish_raw)
@@ -563,6 +570,11 @@ def _native_gemini_response(settings: Settings, response: Any, *, source: str = 
         raise reported_error("GenerateContent", {"code": str(getattr(finish_raw, "value", finish_raw))})
     receipt: dict[str, Any] = {"role": "assistant", "content": "".join(visible_text) or None,
                                "tool_calls": calls}
+    grounding = (get_value(candidate, "grounding_metadata") or get_value(candidate, "groundingMetadata")
+                 or get_value(response, "grounding_metadata") or get_value(response, "groundingMetadata"))
+    if grounding:
+        receipt["grounding_metadata"] = (dict(grounding) if isinstance(grounding, Mapping) else
+                                          grounding.model_dump(mode="json", exclude_none=True))
     if calls or replay_parts:
         receipt["gemini_parts"] = replay_parts
     is_truncated = finish == "max_tokens" or finish == "length"
@@ -2059,21 +2071,47 @@ def request_llm_plan_with_metadata(
         )
         if candidate.api_type != "responses" and any("responses_output" in message for message in (native_messages or ())):
             raise ValueError("ChatGPT Responses history cannot be sent through a legacy chat route.")
-        try:
-            response = _request_llm_protocol_with_metadata(
-                candidate_settings,
+        output_seen = False
+
+        def on_output(delta: str) -> None:
+            nonlocal output_seen
+            output_seen = output_seen or bool(delta)
+            candidate_stream_callback(delta)
+
+        def on_activity(activity: dict[str, Any]) -> None:
+            nonlocal output_seen
+            if activity.get("kind") != "provider_request_metrics":
+                output_seen = True
+            if stream_activity_callback:
+                stream_activity_callback(activity)
+
+        def send(route: Settings) -> LlmPlanResponse:
+            return _request_llm_protocol_with_metadata(
+                route,
                 candidate.api_type,
                 prompt,
                 image_paths,
-                candidate_stream_callback,
+                on_output if candidate_stream_callback else None,
                 cancel_event,
-                stream_activity_callback,
+                on_activity if route.native_web_search else stream_activity_callback,
                 native_messages,
                 native_tools,
                 session_id,
                 native_turn_state,
             )
 
+        if (native_turn_state or {}).get("unsupportedSearchProtocol") == candidate.api_type:
+            candidate_settings = replace(candidate_settings, native_web_search=False)
+        try:
+            try:
+                response = send(candidate_settings)
+            except Exception as exc:
+                if (output_seen or (cancel_event is not None and cancel_event.is_set())
+                        or not search_unsupported(exc, candidate_settings)):
+                    raise
+                if native_turn_state is not None:
+                    native_turn_state["unsupportedSearchProtocol"] = candidate.api_type
+                response = send(replace(candidate_settings, native_web_search=False))
         except ProviderNativeToolRejection as exc:
             if native_auto:
                 exc.rejected_native_receipt["provider_protocol"] = candidate.api_type
@@ -2196,6 +2234,7 @@ def request_responses_plan_with_metadata(
                 model=settings.llm_model,
                 messages=native_messages or (),
                 tools=native_tools or (),
+                **({"search_tool": search_tool} if (search_tool := native_search_tool(settings)) else {}),
                 stream_callback=stream_callback,
                 cancel_event=cancel_event,
                 stream_activity_callback=stream_activity_callback,
@@ -2351,6 +2390,10 @@ def _google_native_config(
     if llm_max_output_tokens(settings) is not None:
         config_fields["max_output_tokens"] = llm_max_output_tokens(settings)
     declarations = _native_tools_to_gemini(native_tools)
+    if search_tool := native_search_tool(settings):
+        if declarations and settings.llm_provider == "gemini":
+            config_fields["tool_config"] = {"include_server_side_tool_invocations": True}
+        declarations.append(search_tool)
     if declarations:
         config_fields["tools"] = declarations
     return genai_types.GenerateContentConfig(**config_fields)
@@ -2376,6 +2419,7 @@ def _request_google_native_plan(
         final_parts: list[Any] = []
         finish_reason: Any = None
         last_chunk: Any = None
+        grounding_metadata: Any = None
         for chunk in client.models.generate_content_stream(
             model=settings.llm_model, contents=contents, config=generate_config,
         ):
@@ -2385,6 +2429,8 @@ def _request_google_native_plan(
             last_chunk = chunk
             candidates = as_list(get_value(chunk, "candidates"))
             candidate = candidates[0] if candidates else {}
+            grounding_metadata = (get_value(candidate, "grounding_metadata") or get_value(candidate, "groundingMetadata")
+                                  or grounding_metadata)
             parts = as_list(get_value(get_value(candidate, "content") or {}, "parts"))
             # Each chunk contains more parts, starting at its own local index zero.
             final_parts.extend(parts)
@@ -2404,6 +2450,7 @@ def _request_google_native_plan(
                 content=SimpleNamespace(role="model", parts=final_parts),
             )],
             usage_metadata=get_value(last_chunk, "usage_metadata") or get_value(last_chunk, "usageMetadata") or {},
+            grounding_metadata=grounding_metadata or get_value(last_chunk, "grounding_metadata") or get_value(last_chunk, "groundingMetadata"),
             model_version=actual_response_model(last_chunk),
         )
     return _native_gemini_response(settings, response, source=source)
@@ -2797,13 +2844,15 @@ def build_openai_compatible_request_payload(
     payload: dict[str, Any] = {
         "model": settings.llm_model,
     }
+    provider = normalize_provider_name(settings.llm_provider)
     if native_messages is not None or native_tools is not None:
         if native_tools:
             payload["tools"] = [dict(tool) for tool in native_tools]
+        if settings.llm_api_type == "chat_completions" and (search_tool := native_search_tool(settings)):
+            payload.setdefault("tools", []).append(search_tool)
     else:
         payload["response_format"] = {"type": "json_object"}
     active_level = normalize_reasoning_effort(settings.gemini_thinking_level)
-    provider = normalize_provider_name(settings.llm_provider)
     if not model_rejects_fixed_temperature(settings.llm_model) and not (provider == "deepseek" and active_level):
         payload["temperature"] = 0.1
     if native_messages:
@@ -3041,7 +3090,7 @@ def request_openai_compatible_plan_with_metadata(
                     delta = get_value(choices[0], "delta")
                     if native_mode:
                         call_deltas = get_value(delta, "tool_calls") or []
-                        if call_deltas and stream_activity_callback is not None:
+                        if (call_deltas or get_value(choices[0], "server_tool_event")) and stream_activity_callback is not None:
                             stream_activity_callback({"kind": "tool_call_activity"})
                         for call in call_deltas:
                             index = get_value(call, "index")
@@ -3058,6 +3107,14 @@ def request_openai_compatible_plan_with_metadata(
                                 assembled["function"]["name"] += str(get_value(function, "name"))
                             if get_value(function, "arguments"):
                                 assembled["function"]["arguments"] += str(get_value(function, "arguments"))
+                        for field in ("server_tool_calls", "annotations"):
+                            value = get_value(delta, field)
+                            if value:
+                                current = native_reasoning.setdefault(field, [])
+                                if isinstance(value, (list, tuple)):
+                                    current.extend(value)
+                                else:
+                                    current.append(value)
                     if native_mode:
                         merge_chat_reasoning(native_reasoning, delta)
                     for field in ("reasoning_content", "reasoning", "thinking", "reasoning_details"):
@@ -3276,6 +3333,8 @@ def request_anthropic_plan_with_metadata(
                 )
             request_payload["messages"] = _native_messages_to_anthropic(native_messages or ())
             declarations = _native_tools_to_anthropic(native_tools or ())
+            if search_tool := native_search_tool(settings):
+                declarations.append(search_tool)
             if declarations:
                 request_payload["tools"] = declarations
         if cancel_event is not None and cancel_event.is_set():
@@ -3302,10 +3361,11 @@ def request_anthropic_plan_with_metadata(
                         observe(RequestDetails.thinking_delta, index, delta)
                     if native_mode and event_type == "content_block_start":
                         block = get_value(event, "content_block") or {}
-                        if str(get_value(block, "type") or "") == "tool_use":
+                        if str(get_value(block, "type") or "") in {"tool_use", "server_tool_use"}:
                             active_blocks[index] = {
                                 "id": str(get_value(block, "id") or ""),
                                 "name": str(get_value(block, "name") or ""),
+                                "type": str(get_value(block, "type") or ""),
                                 "arguments": "",
                             }
                         elif index >= 0:
@@ -3339,7 +3399,7 @@ def request_anthropic_plan_with_metadata(
                 for index, block in enumerate(all_blocks):
                     if index not in completed_blocks:
                         active = active_blocks.get(index)
-                        if isinstance(active, dict) and active.get("name"):
+                        if isinstance(active, dict) and active.get("name") and active.get("type") == "tool_use":
                             partial_calls.append({"id": active.get("id", ""), "function": {
                                 "name": active.get("name", ""), "arguments": active.get("arguments", ""),
                             }})
@@ -3565,6 +3625,11 @@ def _native_chat_response(settings: Settings, response: Any, *, source: str, res
         "tool_calls": tool_calls,
     }
     merge_chat_reasoning(receipt, message)
+    for field in ("server_tool_calls", "annotations"):
+        value = get_value(message, field)
+        if value:
+            receipt[field] = [item.model_dump() if callable(getattr(item, "model_dump", None)) else item
+                              for item in value] if isinstance(value, (list, tuple)) else value
     responses_output = get_value(message, "responses_output")
     if source.endswith("-responses") and responses_output is not None:
         receipt["responses_output"] = responses_output
@@ -3798,6 +3863,13 @@ def extract_llm_token_usage(response: Any, settings: Settings, source: str = "")
         payload["cacheReadTokens"] = cache_read_tokens
     if cache_write_tokens is not None:
         payload["cacheWriteTokens"] = cache_write_tokens
+    server_usage = get_value(usage, "server_tool_use") or get_value(usage, "server_tool_use_details")
+    if server_usage:
+        counters = {name: value for name in ("tool_search", "tool_fetch", "tool_image_search",
+                                              "web_search_requests", "web_fetch_requests")
+                    if (value := first_nonnegative_usage_int(server_usage, (name,))) is not None}
+        if counters:
+            payload["server_tool_use"] = counters
     if not exact:
         payload["unavailableReason"] = "provider_usage_missing"
     return payload

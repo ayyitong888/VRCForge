@@ -784,6 +784,13 @@ export type RuntimeBusinessStatus = {
   userActionSummary?: UserActionSummary;
 };
 
+/** Public provider attribution, without raw server tool blocks. */
+export type RuntimeWebSearch = {
+  provider: string;
+  count?: number;
+  sources: Array<{ title: string; url: string }>;
+};
+
 /** User-visible page coverage without the model's continuation arguments. */
 export type RuntimeToolPagination = {
   hasMore: boolean;
@@ -996,6 +1003,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
       fileTargetId?: number;
       actionId?: string;
       pagination?: RuntimeToolPagination;
+      webSearch?: RuntimeWebSearch;
       captures?: Array<{ angle?: string; preview: { schema: string; mimeType: string; captureId: string; resourceUri: string } }>;
       subagentStatus?: "created" | "started" | "completed" | "failed";
       dispatchBatchId?: string;

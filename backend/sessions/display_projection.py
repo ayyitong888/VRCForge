@@ -64,6 +64,14 @@ def activity_fields(kind, payload):
         if not isinstance(text, str) or not text.strip():
             return None
         return {**pick(payload, "itemId regime durationMs providerRequestIndex status"), "summary": text[:16384]}
+    search = payload.get("webSearch")
+    if (kind == "tool_result" and payload.get("tool") == "vrcforge_web_search" and isinstance(search, Mapping)
+            and isinstance(search.get("provider"), str) and isinstance(search.get("sources"), list)):
+        sources = [{"title": row["title"], "url": row["url"]} for row in search["sources"]
+                   if isinstance(row, Mapping) and isinstance(row.get("title"), str) and isinstance(row.get("url"), str)]
+        count = search.get("count")
+        return {"webSearch": {"provider": search["provider"], "sources": sources,
+                              **({"count": count} if type(count) is int and count > 0 else {})}}
     count = payload.get("targetCount")
     return {"targetCount": count} if type(count) is int and 0 < count <= 1_000_000 else {}
 

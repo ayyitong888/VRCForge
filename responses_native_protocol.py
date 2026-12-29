@@ -212,6 +212,11 @@ def parse_native_response(
     )
     for item in output:
         kind = str(_value(item, "type") or "")
+        if kind == "web_search_call":
+            # The provider already ran this operation. Keep its signed result in
+            # the ordered history, outside the queue of local function calls.
+            response_items.append(_model_mapping(item))
+            continue
         if kind == "reasoning":
             summary = _value(item, "summary")
             if summary:
@@ -335,7 +340,8 @@ def stream_activity_kind(event_type: str, event: Any) -> str:
     item_type = _value(item, "type")
     if "reasoning" in event_type or "summary" in event_type or item_type == "reasoning":
         return "reasoning_activity"
-    if event_type.startswith("response.function_call_arguments.") or item_type == "function_call":
+    if (event_type.startswith(("response.function_call_arguments.", "response.web_search_call."))
+            or item_type in {"function_call", "web_search_call"}):
         return "tool_call_activity"
     if (event_type.startswith("response.refusal.") or (event_type == "response.output_text.done" and _value(event, "text"))
             or (item_type == "message" and _message_text(item))):
@@ -627,7 +633,8 @@ def _normalized_usage(response: Any) -> dict[str, Any]:
         "total_tokens": _value(usage, "total_tokens"),
         "reasoning_tokens": reasoning if reasoning is not None else _value(output_details, "reasoning_tokens"),
     }
-    for key in ("prompt_tokens_details", "input_tokens_details", "output_tokens_details"):
+    for key in ("prompt_tokens_details", "input_tokens_details", "output_tokens_details",
+                "server_tool_use", "server_tool_use_details"):
         details = _value(usage, key)
         if details is not None:
             normalized[key] = _usage_detail_mapping(details)
@@ -674,6 +681,9 @@ def _decode_responses_output(
             has_assistant_output = True
             _validate_message_output(item)
             output_text.append(_message_text(item))
+        elif kind == "web_search_call":
+            if "action" in item and not isinstance(item["action"], dict):
+                raise ValueError("Native Responses web search history is invalid.")
         elif kind == "function_call":
             if not all(isinstance(item.get(key), str) and item[key] for key in ("call_id", "name", "arguments")):
                 raise ValueError("Native Responses tool output history is invalid.")
@@ -806,6 +816,7 @@ def _model_mapping(item: Any) -> dict[str, Any]:
     keys = (
         "id", "type", "role", "content", "call_id", "name", "arguments", "namespace",
         "status", "summary", "encrypted_content", "phase", "metadata",
+        "action", "kind", "page", "signature", "error",
         "input_tokens", "output_tokens", "total_tokens", "reasoning_tokens", "cached_tokens",
         "audio_tokens", "text_tokens", "accepted_prediction_tokens", "rejected_prediction_tokens",
     )

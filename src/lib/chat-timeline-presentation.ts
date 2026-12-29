@@ -3,7 +3,7 @@ import { correctedActionId, terminalIssueText, type RuntimePresentationTranslato
 import type { SubAgentTask } from "./api/sub-agents";
 import type { AgentApproval, AgentRuntimeResponse, RuntimeBusinessStatus, RuntimeProviderDetail, RuntimeToolPagination } from "./api/types";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
-import { normalizeAgentRuntimeTimelineEvent, timelineCallFields, normalizeRuntimeToolPagination, normalizeSubAgentTimelineMetadata, normalizeTimelineAuthorRole, normalizeTimelineCaptures } from "./chat-streaming";
+import { normalizeAgentRuntimeTimelineEvent, timelineCallFields, normalizeRuntimeToolPagination, normalizeSubAgentTimelineMetadata, normalizeTimelineAuthorRole, normalizeTimelineCaptures, normalizeTimelineWebSearch } from "./chat-streaming";
 
 export type TimelineBatchKind = "command" | "tool" | "file_edit" | "subagent" | "process";
 
@@ -24,6 +24,7 @@ export type TimelineInvocation = {
   summary: string;
   status: string;
   pagination?: RuntimeToolPagination;
+  webSearch?: ChatTimelineEvent["payload"]["webSearch"];
   startedAt: string;
   completedAt: string;
 };
@@ -841,6 +842,7 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
         ...((firstPayload.tool === "shell" || firstPayload.tool === "unity_shell") && first.kind === "tool_call"
           ? { commandTitle: firstPayload.summary?.trim() } : {}),
         summary: lastPayload.summary || firstPayload.summary || "",
+        ...(lastPayload.webSearch ? { webSearch: lastPayload.webSearch } : {}),
         status: lastPayload.status || firstPayload.status || last.kind,
         ...(page ? { pagination: { ...page, hasMore: page.hasMore
           && (!page.sourceKey || latestPageBySource.get(page.sourceKey) === last) } } : {}),
@@ -976,6 +978,8 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
     }
     const payload = raw.payload && typeof raw.payload === "object" ? raw.payload : {};
     const captures = kind === "tool_result" ? normalizeTimelineCaptures(payload.captures) : [];
+    const webSearch = kind === "tool_result" && payload.tool === "vrcforge_web_search"
+      ? normalizeTimelineWebSearch(payload.webSearch) : undefined;
     const pagination = kind === "tool_result" ? normalizeRuntimeToolPagination(payload.pagination) : undefined;
     const authorRole = normalizeTimelineAuthorRole(payload.authorRole)
       || (legacyRuntimeAssistantEcho(response, raw, approvalEcho) ? "runtime" : undefined);
@@ -1006,6 +1010,7 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
         ...(payload.detailRef ? { detailRef: payload.detailRef } : {}),
         ...(pagination ? { pagination } : {}),
         ...(captures.length ? { captures } : {}),
+        ...(webSearch ? { webSearch } : {}),
         ...(payload.subagentStatus ? { subagentStatus: payload.subagentStatus } : {}),
         ...(kind === "subagent" && payload.dispatchBatchId ? { dispatchBatchId: payload.dispatchBatchId } : {}),
         ...timelineCallFields(payload),

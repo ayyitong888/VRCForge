@@ -18,6 +18,7 @@ from backend.providers.configuration_service import ProviderApiConfig, ProviderC
 from backend.providers.model_catalog_service import ProviderModelCatalogService
 from backend.providers.reasoning_stream import ReasoningStream, request_progress
 from backend.providers.request_context import provider_request_context
+from backend.providers.web_search import publish_search_result
 from backend.providers.errors import (
     PlannerProviderNotConfiguredError, RuntimePlannerProviderCancelledError, RuntimePlannerProviderTimeoutError,
 )
@@ -328,6 +329,9 @@ class ProviderWorkers:
 
         preparation.mark("worker.context")
         settings = self.probe.probe_settings(config)
+        if (ordinary_request and native_request and "web_search" in request_context.get("toolMetadata", {})
+                and native_request["_requestMetadata"].get("webSearchAllowed") is True):
+            settings = replace(settings, native_web_search=True)
         if native_request is not None and isinstance(native_request.get("_maxOutputTokens"), int):
             settings = replace(settings, llm_max_output_tokens=native_request["_maxOutputTokens"])
 
@@ -459,6 +463,9 @@ class ProviderWorkers:
                 if not str((response.assistant_message or {}).get("content") or "").strip() and not (response.assistant_message or {}).get("tool_calls") and not truncation.get("discardedToolCalls"):
                     truncation["modelMaxOutputTokens"] = self.catalog.resolve_output_limit(config)
             usage = dict(response.usage or {})
+            if details.timeline and getattr(settings, "native_web_search", False):
+                publish_search_result(details.timeline, provider_display_name(config.provider),
+                                      response.assistant_message or {}, usage)
             if ordinary_request and request_ledger is not None:
                 if stats := request_ledger.cache_stats(request_context):
                     usage["cacheStats"] = stats

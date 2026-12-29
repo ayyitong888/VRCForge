@@ -22,7 +22,9 @@ from backend.context import instructions as context_instructions
 from backend.context import observations
 from backend.context import selection as tool_selection
 from backend.skills.scope import ACTIVATION_SCHEMA, tool_block_reason
-from backend.context.directory import request_tool_metadata, directory_at_turn_start, resident_definition, native_definition, share_resident_inputs
+from backend.context.directory import (
+    request_tool_metadata, directory_at_turn_start, resident_definition, native_definition, share_resident_inputs, web_research_tools,
+)
 from backend.tasks.todo_gates import project_lean_active_todo
 from backend.tools import contracts as tool_contracts
 from backend.tools import schemas as planner_schemas
@@ -45,21 +47,6 @@ def _latest_native_state_index(messages: Sequence[dict[str, Any]], *, start: int
         if native_runtime_state_content(messages[index]):
             return index
     raise turn_contracts.NativeRuntimeStateMissing("Native runtime state snapshot is missing.")
-
-
-def _native_web_research_guidance(catalog, selected, navigation) -> str:
-    block = "research/web_research"
-    active = sorted({tool.name for tool in selected if tool.block == block})
-    if active:
-        return "External query tools available now: " + ", ".join(active) + ". Use them as needed within the current task scope."
-    if (any(tool.name == "load_internal_tool_block" for tool in navigation)
-            and tool_contracts.resolve_catalog_tool(catalog.visible_tools, "vrcforge_load_internal_tool_block")):
-        loadable = sorted({tool.name for tool in catalog.visible_tools if tool.block == block
-                           and (not tool.requires_user_activation or catalog.computer_use_model_invocable)})
-        if loadable:
-            arguments = json.dumps({"block": block, "tools": loadable}, separators=(",", ":"))
-            return "If external evidence is needed, call load_internal_tool_block with " + arguments + ", then call the loaded tool."
-    return "External query tools are unavailable. Use available read-only evidence and state any remaining uncertainty."
 
 
 def loaded_native_tool_definitions(selected: Iterable[tool_contracts.PlannerTool]) -> list[dict[str, object]]:
@@ -400,8 +387,14 @@ def build_native_plan_request(
     stable_context = ({"runtimeContextInformation": stable_context_text, **memory_projection, **skill_scope}
                       if stable_context_text or skill_scope else {})
     active_navigation = [tool for tool in navigation if not tool_block_reason(policy, tool.runtime_name)]
-    turn_context: dict[str, Any] = {"runtimeContextTurn": turn_context_text,
-                                    "webResearch": _native_web_research_guidance(catalog, selected, active_navigation)}
+    web_guidance, search_allowed = web_research_tools(catalog, selected, active_navigation, dispatch_tools)
+    turn_context: dict[str, Any] = {"runtimeContextTurn": turn_context_text, "webResearch": web_guidance}
+    if search_allowed:
+        instructions += (
+            "\nFor public evidence, prefer the provider's built-in web search when offered. Otherwise use the client "
+            "web_search tool. Verify uncertain names and sources before guessing URLs or declaring a source unreachable. "
+            "Cite the supporting links. Keep private data out of searches."
+        )
     if changes:
         turn_context["directoryChanges"] = changes
     if session_handoff := observe.get("sessionHandoff"):
@@ -562,6 +555,7 @@ def build_native_plan_request(
     # the provider.  The transport still receives only the existing
     # messages/tools payload above.
     request["_requestMetadata"] = request_tool_metadata([*dispatch_tools, *navigation, dispatcher, control])
+    request["_requestMetadata"]["webSearchAllowed"] = search_allowed
     return request, [*dispatch_tools, dispatcher, control]
 
 

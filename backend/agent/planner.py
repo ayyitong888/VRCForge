@@ -607,6 +607,11 @@ class RuntimePlannerService:
                         if queued_receipt is None and metadata.provider_route:
                             receipt["providerRoute"] = metadata.provider_route
                         truncated = raw_response.finish_reason == "length"
+                        if (raw_response.finish_reason == "pause_turn" and receipt.get("pause_turn") is True
+                                and receipt.get("role") == "assistant" and receipt.get("anthropic_content") and not receipt.get("tool_calls")):
+                            native_turn.admit(receipt)
+                            return {"planner": "llm", "model": actual_model, "reply": "", "summary": "",
+                                    "_outputContinuation": True, "continueLoop": True, "nextStep": "continue"}
                         if raw_response.finish_reason not in {"stop", "tool_calls", "length"} or receipt.get("role") != "assistant":
                             raise ValueError("Invalid native assistant response finish state.")
                         if truncated and queued_receipt is None:

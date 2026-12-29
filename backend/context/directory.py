@@ -5,6 +5,7 @@ import json
 from copy import deepcopy
 
 from agent_question_service import QUESTION_CONFIRMATION_INSTRUCTION, QUESTION_LANGUAGE_INSTRUCTION
+from backend.tools.contracts import resolve_catalog_tool
 from backend.tools.modes import mode_schema
 from internal_tool_blocks import CANONICAL_TOOL_BLOCKS
 from tool_effect import ToolEffect
@@ -34,6 +35,23 @@ class SessionDirectory:
                 return current
             self._initial[scope] = rows
         return self._initial[scope]
+
+
+def web_research_tools(catalog, selected, navigation, directory) -> tuple[str, bool]:
+    """Use the same permitted tools for client guidance and hosted search."""
+    block = "research/web_research"
+    active = {tool.name for tool in selected if tool.block == block}
+    loadable = set()
+    if (any(tool.name == "load_internal_tool_block" for tool in navigation)
+            and resolve_catalog_tool(catalog.visible_tools, "vrcforge_load_internal_tool_block")):
+        loadable = {tool.name for tool in directory if tool.block == block} - active
+    if not active and not loadable:
+        return "External query tools are unavailable. Use available read-only evidence and state any remaining uncertainty.", False
+    guidance = "External query tools available now: " + ", ".join(sorted(active)) + "." if active else ""
+    if loadable:
+        arguments = json.dumps({"block": block, "tools": sorted(loadable)}, separators=(",", ":"))
+        guidance += " For client-side web tools, call load_internal_tool_block with " + arguments + ", then call the loaded tool."
+    return guidance.strip(), "web_search" in active | loadable
 
 
 def request_tool_metadata(tools):

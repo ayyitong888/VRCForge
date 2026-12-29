@@ -252,7 +252,7 @@ function remarkChatDeepLinks() {
   };
 }
 
-function ExternalChatLink({ children, href, codex = false, ...props }: ComponentPropsWithoutRef<"a"> & { href: string; codex?: boolean; "data-app-tooltip"?: string }) {
+export function ExternalChatLink({ children, href, codex = false, ...props }: ComponentPropsWithoutRef<"a"> & { href: string; codex?: boolean; "data-app-tooltip"?: string }) {
   const { t } = useTranslation();
   const [failed, setFailed] = useState(false);
   const desktop = hasTauriInternals();

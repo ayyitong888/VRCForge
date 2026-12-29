@@ -376,6 +376,7 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
         model: str,
         messages: Sequence[Mapping[str, Any]],
         tools: Sequence[Mapping[str, Any]],
+        search_tool: dict[str, str] | None = None,
         stream_callback: Callable[[str], None] | None = None,
         cancel_event: Any | None = None,
         stream_activity_callback: Callable[[dict[str, Any]], None] | None = None,
@@ -402,6 +403,10 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
             "stream": True,
         }
         functions = flat_function_tools(tools)
+        if search_tool:
+            functions.append(search_tool)
+            if search_tool["type"] == "web_search":
+                payload["include"] = ["web_search_call.action.sources"]
         if functions:
             payload["tools"] = functions
         if reasoning_effort:
