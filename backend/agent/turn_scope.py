@@ -32,6 +32,7 @@ class TurnScope:
         graph_token = self._runtime_legacy_progress_graph.set(legacy_progress_graph)
         progress_token = self.progress.turn.set(ProgressTurn(
             loop.session_id, loop.project_root, progress_binding, legacy_progress_graph, progress_steps, progress_epoch,
+            task_id=loop.task_id,
         ))
         try:
             yield

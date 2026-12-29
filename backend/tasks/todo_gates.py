@@ -23,7 +23,7 @@ _POINTER_FIELDS = ("pointerId", "pointerReadCall", "readEpoch")
 ACTIVE_STATUSES = frozenset({"in_progress", "running"})
 UNCHECKED_TODO_STATUSES = ACTIVE_STATUSES | {"pending", "blocked"}
 _SYSTEM_OWNED_FIELDS = {
-    *_POINTER_FIELDS, "userAcceptance", "harnessChecks", "milestones", "pendingTrial", "completionCheckSources",
+    *_POINTER_FIELDS, "ownerTaskId", "userAcceptance", "harnessChecks", "milestones", "pendingTrial", "completionCheckSources",
 }
 
 
@@ -68,7 +68,7 @@ def require_model_editable(values: Mapping[str, Any]) -> None:
 
 
 def retain_progress_state(entry: dict[str, Any], previous: Mapping[str, Any]) -> None:
-    entry.update({key: previous[key] for key in (*_POINTER_FIELDS, "userAcceptance", "pendingTrial", "harnessChecks") if key in previous})
+    entry.update({key: previous[key] for key in (*_POINTER_FIELDS, "ownerTaskId", "userAcceptance", "pendingTrial", "harnessChecks") if key in previous})
 
 
 def revoke_harness_visual_checks(entry, rejected: set[str]):

@@ -92,10 +92,13 @@ def todo_gate_observe(observe, native_turn):
     return observe
 
 
-def unfinished_task_todos(assessment, active_todo):
-    """Match live items to this task's own progress receipts, including before a suspension."""
+def unfinished_task_todos(assessment, active_todo, *, resumed, substantive_progress, claim):
+    """A task owns the instances it created. An explicit resume also carries its progress receipts."""
+    if not (resumed or substantive_progress or claim.get("satisfied") is not None):
+        return []
+    task = ensure_dict(assessment.get("task"))
     owned = set()
-    for action in ensure_dict(assessment.get("task")).get("actions", ()):
+    for action in task.get("actions", ()) if resumed else ():
         if action.get("status") != "completed" or action.get("tool") not in PROGRESS_MUTATION_SCHEMAS:
             continue
         refs = ensure_dict(action["outcome"].get("references"))
@@ -104,7 +107,8 @@ def unfinished_task_todos(assessment, active_todo):
                 owned.add((ref.get("progressId"), ref["instanceId"]))
     return [{"progressId": item["progressId"], "title": item["title"], "status": item["status"]}
             for item in active_todo or () if item.get("status") in {"pending", *ACTIVE_STATUSES}
-            and (item.get("progressId"), item.get("instanceId")) in owned]
+            and (item.get("ownerTaskId") == task.get("taskId") if item.get("ownerTaskId") else
+                 (item.get("progressId"), item.get("instanceId")) in owned)]
 
 
 def _completion_advisory(plan, assessment, active_todo, *, substantive_progress: bool):

@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Mapping
-from backend.common.values import ensure_dict
+from backend.common.values import ensure_dict, ensure_list
 from agent_task_loop import reportable_pre_mutation_write_failure
+from external_tool_result_contract import INCOMPLETE_OPERATION_STATES
 from checkpoint_user_policy import bind_session_checkpoint_skip, bind_checkpoint_skip_for_correction, bind_continued_checkpoint_skip, bind_user_checkpoint_skip, checkpoint_skip_authority_from_policy
 
 
@@ -260,6 +261,20 @@ def conflicting_write_receipts(plan: Mapping[str, Any], assessment: Mapping[str,
     ]
 
 
+def _cites_blocker(claim, task):
+    cited = ensure_list(claim.get("evidenceActionIds") or claim.get("evidence_action_ids"))
+    for action in task.get("actions", ()):
+        if action["actionId"] not in cited:
+            continue
+        status = action["status"]
+        if status == "failed" or status in INCOMPLETE_OPERATION_STATES:
+            return True
+        outcome = ensure_dict(action.get("outcome"))
+        if status == "completed" and outcome.get("ready") is False and outcome.get("blockingReasons"):
+            return True
+    return False
+
+
 def native_incomplete_reply_reason(
     plan: Mapping[str, Any], assessment: Mapping[str, Any],
     *, active_todo, native_binding, child_read_only, task_loop,
@@ -296,7 +311,8 @@ def native_incomplete_reply_reason(
     missing_check = missing_goal_receipt or any(_missing_todo_receipt(item) for item in active_todo or ())
     if conflicting_writes:
         return "unresolved_write"
-    if standalone_answer and not has_steps and claim.get("satisfied") is None and str(plan.get("reply") or "").strip():
+    if (standalone_answer and not has_steps and not unfinished_todos
+            and claim.get("satisfied") is None and str(plan.get("reply") or "").strip()):
         # A new question can be answered without certifying or cancelling earlier work.
         return ""
     if reason == "unresolved_write":
@@ -321,9 +337,9 @@ def native_incomplete_reply_reason(
     if task_status in {"needs_user_action", "running"}:
         return ""
     if not missing_check and not (explicit_incomplete and visual_feedback):
-        # A blocker report is not a success claim. A claimed result must
-        # still cover explicitly required actions, even after unrelated work.
-        if unfinished_todos and not explicit_incomplete and task_status == "completed" and not gate:
+        if unfinished_todos and not gate and assessment.get("nextStep") == "done":
+            if explicit_incomplete and _cites_blocker(claim, task_snapshot):
+                return ""
             return "unfinished_task_todos"
         if explicit_incomplete or not task_loop.has_unmet_requirements(include_inherited=not standalone_answer):
             return ""

@@ -655,6 +655,7 @@ def run_turn_body(
 
     native_incomplete_reply_continuations = 0
     native_incomplete_reply_limit = 2
+    previous_unfinished = set()
 
 
     if native_binding and question_reply_turn and continuation_observation:
@@ -1718,8 +1719,10 @@ def run_turn_body(
             delegated_wait = is_sub_agent_wait(terminal_assessment)
             unfinished_todos = todo_gate_hooks.unfinished_task_todos(
                 terminal_assessment, planner_observe.get("activeTodo"),
-            ) if (final_candidate and native_binding and not is_child and not plan_mode
-                  and (resuming_task or latest_feedback.get("questionId"))) else ()
+                resumed=resuming_task or latest_feedback.get("questionId"),
+                substantive_progress=substantive_progress or bool(previous_unfinished),
+                claim=ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")),
+            ) if final_candidate and native_binding and not is_child and not plan_mode else ()
             incomplete_reply_reason = native_incomplete_reply_reason(
                 plan, terminal_assessment,
                 native_binding=native_binding, child_read_only=child_read_only, task_loop=task_loop,
@@ -1871,18 +1874,14 @@ def run_turn_body(
                 or (terminal_assessment.get("nextStep") == "done"
                     and ensure_dict(terminal_assessment.get("task")).get("status") == "failed")
             )
-            exhausted_incomplete = bool(incomplete_reply_reason) and (
-                native_incomplete_reply_continuations >= native_incomplete_reply_limit
-            )
-            if not delegated_wait and not needs_pagination_reminder and (not incomplete_reply_reason or exhausted_incomplete and
-                    ensure_dict(plan.get("completionClaim")).get("satisfied") is False):
+            if not delegated_wait and not needs_pagination_reminder and not incomplete_reply_reason:
                 runtime_events.remember_model_messages(
                     model_messages, plan, turn_id=turn_id, iteration=iterations,
                     from_planner=True,
                 )
                 publish_model_messages(
                     model_messages.values(),
-                    final_status="output_length_limit" if plan.get("outputTruncation") else "failed" if failed_final or exhausted_incomplete else "done",
+                    final_status="output_length_limit" if plan.get("outputTruncation") else "failed" if failed_final else "done",
                 )
             else:
                 publish_model_messages(
@@ -1980,7 +1979,15 @@ def run_turn_body(
                                                planner_observe.get("activeTodo", []), task_loop, terminal_assessment):
                     last_plan = {**plan, **deferred_review_plan(latest_feedback["questionId"])}
                     break
+                if incomplete_reply_reason == "unfinished_task_todos":
+                    remaining = {item["progressId"] for item in unfinished_todos}
+                    if not previous_unfinished:
+                        previous_unfinished = remaining
+                    elif remaining < previous_unfinished:
+                        previous_unfinished = remaining
+                        native_incomplete_reply_continuations = 0
                 native_incomplete_reply_continuations += 1
+                exhausted_incomplete = native_incomplete_reply_continuations > native_incomplete_reply_limit
                 guidance = completion_feedback.correction(
                     incomplete_reply_reason, assessment=terminal_assessment, observe=planner_observe,
                     goal_id=acceptance_goal_id, task_loop=task_loop, conflicting_writes=conflicting_writes,
@@ -1989,10 +1996,9 @@ def run_turn_body(
                 if needs_pagination_reminder and pagination_info:
                     guidance["pagination"] = pagination_info
                     reminded_pagination_ids.add(pagination_key)
-                if ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")).get("satisfied") is not False:
-                    # A budget boundary can settle this plan before another sample.
-                    # Keep the rejected tool call paired in native history only.
-                    plan.update(reply="", summary="", publicMessages=[], completionClaim={"satisfied": False})
+                # A budget boundary can settle this plan before another sample.
+                # Keep the rejected tool call paired in native history only.
+                plan.update(reply="", summary="", publicMessages=[], completionClaim={"satisfied": False})
                 loop_state.append({
                     "kind": "runtime_completion_feedback",
                     "tool": "vrcforge_runtime_action",
@@ -2008,9 +2014,6 @@ def run_turn_body(
                 if exhausted_incomplete:
                     last_plan = {
                         **plan,
-                        "reply": str(plan.get("reply") or plan.get("summary") or "").strip(),
-                        "summary": str(plan.get("summary") or plan.get("reply") or "").strip(),
-                        "completionClaim": {"satisfied": False},
                         "completionGate": {
                             "status": "pending",
                             "reason": "native_incomplete_reply_limit",

@@ -4,7 +4,7 @@ import pytest
 from agent_progress_evidence import accepted_receipt
 from agent_receipt_facts import extract_receipt_facts
 from backend.agent.todo_gate_hooks import after_tool_result
-from backend.tasks.progress import ProgressEvidence
+from backend.tasks.progress import ProgressEvidence, ProgressTurn
 from backend.tasks.todo_gates import mark_pointer_stale_on_compaction
 from backend.tools.contracts import AgentGatewayError
 from backend.tools.schemas import validate_planner_tool_arguments
@@ -158,10 +158,7 @@ def test_lean_projection_exposes_open_tool_checks_and_409_reports_index_and_quot
     domain = _domain(tmp_path)
     user_tool = {"tool": "capture_screenshot", "arguments": {"angle": "front"}, "userQuote": "正面截图"}
     self_tool = {"tool": "capture_multi_screenshot", "arguments": {"requirePlayMode": True}}
-    turn = domain.turn.set(type("Turn", (), {
-        "session_id": SCOPE["sessionId"], "project_root": SCOPE["projectRoot"],
-        "user_inputs": [("msg-1", "请提供正面截图")], "completion_receipts": (), "compaction_epoch": 0,
-    })())
+    turn = domain.turn.set(ProgressTurn(*SCOPE.values(), "", None, (), user_inputs=(("msg-1", "请提供正面截图"),)))
     try:
         _seed(domain, [
             {"id": "blocked-tools", "title": "Inspect captures", "status": "blocked",
@@ -207,10 +204,7 @@ def test_lean_projection_exposes_open_tool_checks_and_409_reports_index_and_quot
     assert user_exc_info.value.status_code == 409
 
     # User-sourced check reports userSourced=True and revisableWithoutUserQuote=False.
-    turn2 = domain.turn.set(type("Turn", (), {
-        "session_id": SCOPE["sessionId"], "project_root": SCOPE["projectRoot"],
-        "user_inputs": [("msg-2", "请提供正面截图")], "completion_receipts": (), "compaction_epoch": 0,
-    })())
+    turn2 = domain.turn.set(ProgressTurn(*SCOPE.values(), "", None, (), user_inputs=(("msg-2", "请提供正面截图"),)))
     try:
         domain.update("pending-tools", {**SCOPE, "completionChecks": [user_tool]}, ProgressEvidence())
     finally:

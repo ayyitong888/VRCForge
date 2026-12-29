@@ -6,6 +6,7 @@ import pytest
 from agent_runtime_event_projection import project_runtime_turn_event
 from agent_task_loop import AgentTaskLoop
 from backend.agent import unconfirmed
+from backend.agent.action_policy import native_incomplete_reply_reason
 from backend.agent.completion_feedback import public_issues, public_summary
 from backend.agent.settlement import apply_completion_gates
 from backend.tasks.subagents import child_terminal_result
@@ -27,6 +28,90 @@ def _todo(gateway, root):
 def _feedback(request):
     return [m for m in request["messages"]
             if "runtime_completion_feedback" in str(m) or "Runtime completion feedback" in str(m)]
+
+
+def _checklist_gateway(tmp_path, replies):
+    gateway, model, reads = setup_gateway(tmp_path, replies)
+    for name, handler in (("vrcforge_progress_replace", gateway.progress_writes.replace),
+                          ("vrcforge_progress_create", gateway.progress_writes.create)):
+        gateway.register_tool(name, "When to use: record progress. When NOT to use: read files.",
+                              "plan/preview", handler, effect="session")
+    return gateway, model, reads
+
+
+def test_ordinary_finals_follow_the_current_checklist_across_a_pause(tmp_path):
+    early = {"role": "assistant", "content": "A progress report."}
+    gateway, model, reads = _checklist_gateway(tmp_path, [
+        call("inspect", READER, {"path": "first.txt"}),
+        call("add", "vrcforge_progress_create", {"title": "Compare both files"}),
+        early, early, early,
+    ])
+    first = run(gateway, tmp_path, message="Compare two files.", maxAgenticTurns=10)
+    assert first["plan"]["nextStep"] == "paused"
+    assert first["plan"]["businessStatus"]["blockerReason"] == "unfinished_task_todos"
+    assert "A progress report." not in str(first["plan"].get("publicMessages"))
+    pending, = gateway.progress.model_context("native-session", str(tmp_path))["activeTodo"]
+    model.replies = iter([
+        call("look", READER, {"path": "second.txt"}), early, finish,
+        call("resolved", "vrcforge_progress_replace", {"items": [
+            {"id": pending["progressId"], "title": pending["title"], "status": "completed"}]}),
+        {"role": "assistant", "content": "Compared."},
+    ])
+    second = run(gateway, tmp_path, clientTurnId="followup", message="Continue the comparison.")
+    assert first["task"]["taskId"] == second["task"]["taskId"]
+    assert [item["path"] for item in reads] == ["first.txt", "second.txt"]
+    assert second["plan"]["reply"] == "Compared."
+    assert second["plan"]["nextStep"] == "done"
+    assert "Compare both files" in str(_feedback(model.requests[7]))
+    assert "A progress report." not in str(second["plan"].get("publicMessages"))
+
+
+def test_corrections_count_stalls_and_allow_a_shrinking_checklist(tmp_path):
+    items = [{"id": key, "title": f"Inspect {key}"} for key in ("one", "two")]
+    first = {**items[0], "status": "completed"}
+    early = {"role": "assistant", "content": "Partway through."}
+    gateway, _, reads = _checklist_gateway(tmp_path, [
+        call("start", "vrcforge_progress_replace", {"items": items}),
+        call("read-one", READER, {"path": "one"}), early, early,
+        call("one", "vrcforge_progress_replace", {"items": [first, items[1]]}), early,
+        call("read-two", READER, {"path": "two"}),
+        call("both", "vrcforge_progress_replace", {"items": [first, {**items[1], "status": "completed"}]}),
+        {"role": "assistant", "content": "Inspected both."},
+    ])
+    result = run(gateway, tmp_path, maxAgenticTurns=10)
+    assert [item["path"] for item in reads] == ["one", "two"]
+    assert result["plan"]["reply"] == "Inspected both."
+
+
+@pytest.mark.parametrize("citation,status,blocked", [
+    ("missing", "failed", False), ("inspect", "superseded", False), ("inspect", "completed", True),
+])
+def test_incomplete_claim_needs_a_current_obstacle(citation, status, blocked):
+    loop = AgentTaskLoop("Inspect a resource")
+    claim = {"satisfied": False, "evidenceActionIds": [citation]}
+    plan = {"nextStep": "done", "completionClaim": claim}
+    task = {"status": "failed", "actions": [{"actionId": "inspect", "status": status,
+            "outcome": {"ready": False, "blockingReasons": ["Unavailable"]}}]}
+    reason = native_incomplete_reply_reason(
+        plan, {**plan, "task": task}, native_binding=True, child_read_only=False, task_loop=loop,
+        active_todo=[], unfinished_todos=[{"progressId": "unfinished"}],
+    )
+    assert reason == ("" if blocked else "unfinished_task_todos")
+
+
+def test_only_the_task_that_created_a_live_item_can_resume_it(tmp_path):
+    existing = {"id": "prior", "title": "Previous request", "status": "pending"}
+    gateway, model, reads = _checklist_gateway(tmp_path, [
+        call("retain", "vrcforge_progress_replace", {"items": [existing,
+             {"id": "new", "title": "Cannot proceed", "status": "blocked"}]}),
+        call("read", READER, {"path": "status.txt"}),
+        {"role": "assistant", "content": "Here is the status."},
+    ])
+    gateway.progress_writes.replace({"sessionId": "native-session", "projectRoot": str(tmp_path),
+                                     "items": [existing]})
+    result = run(gateway, tmp_path, message="Read the status.")
+    assert result["plan"]["reply"] == "Here is the status."
+    assert len(model.requests) == 3 and len(reads) == 1
 
 
 @pytest.mark.parametrize("text", [True, False])

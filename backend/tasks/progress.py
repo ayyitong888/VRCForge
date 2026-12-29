@@ -40,6 +40,7 @@ class ProgressTurn:
     compaction_epoch: int = 0
     completion_receipts: tuple[dict[str, Any], ...] = ()
     user_inputs: tuple[tuple[str, str], ...] = ()
+    task_id: str = ""
 
     def binding_for(self, session_id: str, project_root: str) -> str:
         if bool(project_root) != bool(self.project_root):
@@ -213,6 +214,8 @@ class AgentProgressDomain:
             if progress_id in inputs:
                 raise AgentGatewayError(f"Progress replacement contains duplicate progressId: {progress_id}.", status_code=400)
             inputs[progress_id] = item
+            if not previous and turn and turn.task_id:
+                entry["ownerTaskId"] = turn.task_id
             todo_gates.retain_progress_state(entry, previous)
             self._bind_todo_investigation(entry, item, evidence, previous, scope=(session_id, project_root))
             todo_progress_state.bind_checks(entry, item, previous, turn, evidence.graph)
@@ -285,6 +288,8 @@ class AgentProgressDomain:
         }
         self._bind_todo_investigation(event, params, evidence, {})
         turn = self._completion_turn(event["sessionId"], event["projectRoot"])
+        if turn and turn.task_id:
+            event["ownerTaskId"] = turn.task_id
         pending = self._bind_completion(event, params, {}, evidence, turn)
         requested_requirements = todo_progress_state.bind_requirements(event, params, {})
         if requested_requirements:
