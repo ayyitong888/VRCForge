@@ -245,6 +245,22 @@ def test_web_search_normalizes_public_html_results_without_network() -> None:
     assert "q=vrcforge" in client.calls[0][0]
 
 
+@pytest.mark.parametrize("status", [202, 200, 403])
+def test_web_search_reports_duckduckgo_human_verification(status: int) -> None:
+    html = b'<form id="challenge-form" action="//duckduckgo.com/anomaly.js?sv=html" method="POST"></form>'
+    client = FakeClient(FakeResponse(html, status_code=status, headers={"content-type": "text/html"}))
+
+    with pytest.raises(RuntimeError, match=rf"DuckDuckGo.*human verification.*HTTP {status}"):
+        web_search("example", client=client)
+
+
+def test_web_search_preserves_an_empty_result_page() -> None:
+    html = b'<form action="/html/"></form><div class="no-results">No results found for human verification</div>'
+    result = web_search("human verification", client=FakeClient(FakeResponse(html)))
+
+    assert result["results"] == [] and result["totalCount"] == 0
+
+
 def test_web_search_unwraps_duckduckgo_tracking_urls_before_snapshotting() -> None:
     html = b"<a class='result__a' href='//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.test%2Fitem&rut=unstable'>Source</a>"
     result = web_search(

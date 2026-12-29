@@ -675,14 +675,19 @@ def web_search(
         except Exception as exc:
             raise RuntimeError(f"web_search request failed: {exc}") from exc
         status = int(getattr(response, "status_code", 0) or 0)
+        content_type = _content_type(response)
+        if not content_type or "html" in content_type:
+            raw, truncated = _response_bytes(response, WEB_MAX_RESPONSE_BYTES)
+            parser = _WebPageParser()
+            parser.feed(raw.decode("utf-8", errors="replace"))
+            # DuckDuckGo can return its verification form with a successful HTTP status.
+            if any(urlsplit(form["action"]).path == "/anomaly.js" for form in parser.forms):
+                raise RuntimeError(f"DuckDuckGo requires human verification (HTTP {status}). Search results are unavailable.")
+            rows = tuple(parser.results)
+        elif status < 400:
+            raise ValueError("web_search provider returned non-HTML content")
         if status >= 400:
             raise RuntimeError(f"web_search returned HTTP {status}")
-        if _content_type(response) and "html" not in _content_type(response):
-            raise ValueError("web_search provider returned non-HTML content")
-        raw, truncated = _response_bytes(response, WEB_MAX_RESPONSE_BYTES)
-        parser = _WebPageParser()
-        parser.feed(raw.decode("utf-8", errors="replace"))
-        rows = tuple(parser.results)
     finally:
         if owned:
             http.close()  # type: ignore[attr-defined]
