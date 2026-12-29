@@ -156,6 +156,11 @@ class Runner {
   case "permanent":
    WriteFixtureAsset();Call("OnImportCompleted","fixture");Exhaust(j);var r=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
    Check(r!=null,"completed import with permanent missing asset must terminate");Check(!(bool)r["ok"]&&!(bool)r["pending"],"failure must be terminal");Check((string)r["commitState"]=="unknown"&&(bool)r["checkpointRecoveryRequired"]&&!(bool)r["retryable"],"failure must preserve unknown recovery");Check(r["committed"].Type==Newtonsoft.Json.Linq.JTokenType.Null,"commit must not be fabricated");Check(Active=="","matching active lock must release");Check(UnityEditor.AssetDatabase.Reads==3,"exactly three failed idle reads");break;
+  case "timing_reload":
+   WriteFixtureAsset();Call("OnImportCompleted","fixture");string timedId=Id(j);Reload();j=Jobs[timedId];
+   UnityEditor.AssetDatabase.Available=true;var timed=Poll(j);var detail=timed["importTimingMs"];
+   Check((bool)timed["ok"]&&detail?["callbackAt"]!=null&&detail["callbackRefresh"]!=null&&detail["assetReadback"]!=null,"callback and readback times must survive reload");
+   Check((double)detail["callbackAt"]<=(double)detail["terminalAt"]&&detail["archivePreparation"]==null,"only observed phases can be reported");break;
   case "transient":
    WriteFixtureAsset();Call("OnImportCompleted","fixture");UnityEditor.AssetDatabase.Available=true;var success=Poll(j);Check((bool)success["ok"]&&!(bool)success["pending"]&&Active=="","transient asset must complete");break;
   case "running":
@@ -304,7 +309,7 @@ def importer_probe(tmp_path_factory):
     return base / "dotnet.exe", dll
 
 
-@pytest.mark.parametrize("case", ["permanent", "transient", "running", "busy", "reload_budget", "legacy_completed", "legacy_ambiguous", "wrong_job", "completed_before_refresh", "completed_no_global_save", "completed_without_expected_assets", "completed_without_expected_assets_null", "restored_without_expected_assets", "asset_database_entry_without_file", "texture_file_exists", "script_guid_readback", "long_unity_load_output", "directory_without_asset_file", "registered_directory_and_file_exist", "empty_inventory_rejected", "running_reload", "event_failure", "event_cancel", "selected_unobserved", "selected_empty", "selected_raw_reload", "selected_not_started_or_terminal"])
+@pytest.mark.parametrize("case", ["permanent", "timing_reload", "transient", "running", "busy", "reload_budget", "legacy_completed", "legacy_ambiguous", "wrong_job", "completed_before_refresh", "completed_no_global_save", "completed_without_expected_assets", "completed_without_expected_assets_null", "restored_without_expected_assets", "asset_database_entry_without_file", "texture_file_exists", "script_guid_readback", "long_unity_load_output", "directory_without_asset_file", "registered_directory_and_file_exist", "empty_inventory_rejected", "running_reload", "event_failure", "event_cancel", "selected_unobserved", "selected_empty", "selected_raw_reload", "selected_not_started_or_terminal"])
 def test_import_readback_lifecycle(importer_probe, case):
     dotnet, dll = importer_probe
     result = subprocess.run([str(dotnet), str(dll), case], capture_output=True, text=True, timeout=30, env=os.environ.copy())

@@ -48,9 +48,28 @@ namespace VRCForge.Tests.EditMode
             }
         }
 
-        [TestCase("propertyPath")]
-        [TestCase("serializedPropertyPath")]
-        public void MissingTransformMemberReportsTheAttemptAndTheActualCause(string key)
+        [Test]
+        public void NativeSerializedLeafCanBeReadWithoutAClrField()
+        {
+            var go = new GameObject("NativeSerializedRead");
+            try
+            {
+                var skin = go.AddComponent<SkinnedMeshRenderer>();
+                skin.updateWhenOffscreen = true;
+                var request = new JObject {
+                    ["gameObjectPath"] = go.name, ["componentType"] = skin.GetType().FullName,
+                    ["serializedPropertyPath"] = "m_UpdateWhenOffscreen"
+                };
+                var read = (VRCForgeToolResult)GetPropertyTool.HandleCommand(request);
+                Assert.IsTrue(read.IsSuccessful, read.Message);
+                Assert.AreEqual(skin.updateWhenOffscreen, (bool)JObject.FromObject(read.Payload)["propertyValue"]);
+            }
+            finally { Object.DestroyImmediate(go); }
+        }
+
+        [TestCase("propertyPath", "m_LocalPosition")]
+        [TestCase("serializedPropertyPath", "m_LocalPositionMissing")]
+        public void MissingTransformMemberReportsTheAttemptAndTheActualCause(string key, string name)
         {
             var go = new GameObject("PropertyReadDiagnosticTarget");
             try
@@ -58,13 +77,13 @@ namespace VRCForge.Tests.EditMode
                 var request = new JObject
                 {
                     ["gameObjectPath"] = go.name, ["componentType"] = "UnityEngine.Transform",
-                    [key] = "m_LocalPosition",
+                    [key] = name,
                 };
                 var failure = ((VRCForgeToolResult)GetPropertyTool.HandleCommand(request)).ToStructuredContent();
                 Debug.Log($"Property read {key}: {failure["code"]}, {failure["what"]}, {failure["why"]}");
                 Assert.AreEqual("component_property_read_failed", (string)failure["code"]);
-                StringAssert.Contains("m_LocalPosition", (string)failure["what"]);
-                StringAssert.Contains("m_LocalPosition", (string)failure["why"]);
+                StringAssert.Contains(name, (string)failure["what"]);
+                StringAssert.Contains(name, (string)failure["why"]);
                 Assert.IsNotEmpty((string)failure["next"]?["action"]);
                 request.Remove(key);
                 request["propertyPath"] = "localPosition";

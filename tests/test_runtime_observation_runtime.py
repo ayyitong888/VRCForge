@@ -12,7 +12,7 @@ def test_actual_schedule_and_cleanup_faults(tmp_path):
     compiler=compilers[-1];newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
     source=(ROOT/"Assets/VRCForge/Editor/RuntimeObservationTool.cs").read_text(encoding="utf-8")
     top="\n".join(method(source,s) for s in ("internal static void PageDetails", "internal static void ValidateLimits", "internal static int DueIndex", "internal static string Digest"))
-    actual="\n".join(method(source,s) for s in ("internal void RecordWatch", "internal void Tick", "internal void Cleanup", "internal void Finish", "internal JObject Result"))
+    actual="\n".join(method(source,s) for s in ("internal void RecordWatch", "internal void Tick", "internal void Cleanup", "internal void Finish", "private void DescribeSeries", "internal JObject Result"))
     seams=r'''using System;using System.IO;using System.Linq;using System.Collections.Generic;using System.Security.Cryptography;using Newtonsoft.Json.Linq;
 namespace UnityEngine {class Object {public static int Destroyed; public static void DestroyImmediate(object o){Destroyed++;}}}
     class Obj {public static implicit operator bool(Obj o)=>o!=null;public int GetInstanceID()=>0;}
@@ -29,13 +29,20 @@ static class Time {public static int frameCount;}
     static class GestureManagerRuntimeBridge {internal static object Param=new object();internal static bool Mismatch;internal static bool TryReadParameter(object m,string n,out object p,out float v,out string t){p=Param;v=Mismatch?2:0;t="Float";return true;} internal static void SetParameter(object m,object p,float v){} }
     class ManagerStub {internal string AvatarPath="avatar",ManagerPath="manager";}
     class RendererProbe {internal JObject Request=new JObject();}
-    class StateBatch {public bool Cancelled;public int AppliedFrame;public void Restore(){} public void Describe(JObject result){} public void Applying(string name){ AppliedFrame=Time.frameCount; }}
+    class StateBatch {
+        public JArray StateIndices=new JArray(0), Restoration=new JArray();
+        public JObject Request=new JObject{["viewIndices"]=new JArray(0)};
+        public double TriggerTime;
+        public bool Cancelled;public int AppliedFrame;public void Restore(){} public void Describe(JObject result){} public void Applying(string name){ AppliedFrame=Time.frameCount; TriggerTime=EditorApplication.timeSinceStartup; }}
     class Controller {public int GetLayerCount()=>1; public bool IsInTransition(int i)=>false;}
-    class Job {internal StateBatch Batch;internal List<Controller> Controllers=new List<Controller>();internal List<JObject> Images=new List<JObject>();internal bool Done,Started=true,FailIdentity;internal string Id="job",Error="",Output,ParameterName="param",Identity="identity";internal double Deadline,StartTime,Duration=.5;internal double LastWatchTime,LastTickTime,LastCaptureStartTime,LastCaptureEndTime,DeadlineElapsed,LastProbeElapsedMs,LastRenderElapsedMs,LastReadPixelsElapsedMs;internal int LastWatchFrame=-1,LastTickFrame=-1,LastCaptureStartFrame=-1,LastCaptureEndFrame=-1;internal string LastPhase="created",LastCapturePhase="none";internal bool DiagnosticFrozen,DiagnosticIsPlaying,DiagnosticIsPaused,DiagnosticIsFocused;internal int DiagnosticFrame=-1;internal int LastFrame=-1,Count=6,Next,Captures,Width=128,Height=128;internal float Requested;internal object Before=0f;internal Obj Avatar=new Obj(),Animator=new Obj();internal ManagerStub Manager=new ManagerStub();internal List<RendererProbe> Probes=new List<RendererProbe>();internal List<ParameterStep> Steps=new List<ParameterStep>();internal int NextStep;internal JArray StepReceipts=new JArray();
+    class Job {
+        internal Job[] Series; internal double ArtifactElapsedMs; internal int TaskIndex,AvatarId,AnimatorId; internal string ScenePath="scene";
+        internal bool Waiting; internal void Begin(){Waiting=false;Started=true;StartTime=EditorApplication.timeSinceStartup;}
+        internal StateBatch Batch;internal List<Controller> Controllers=new List<Controller>();internal List<JObject> Images=new List<JObject>();internal bool Done,Started=true,FailIdentity;internal string Id="job",Error="",Output,ParameterName="param",Identity="identity";internal double Deadline,StartTime,Duration=.5;internal double LastWatchTime,LastTickTime,LastCaptureStartTime,LastCaptureEndTime,DeadlineElapsed,LastProbeElapsedMs,LastRenderElapsedMs,LastReadPixelsElapsedMs;internal int LastWatchFrame=-1,LastTickFrame=-1,LastCaptureStartFrame=-1,LastCaptureEndFrame=-1;internal string LastPhase="created",LastCapturePhase="none";internal bool DiagnosticFrozen,DiagnosticIsPlaying,DiagnosticIsPaused,DiagnosticIsFocused;internal int DiagnosticFrame=-1;internal int LastFrame=-1,Count=6,Next,Captures,Width=128,Height=128;internal float Requested;internal object Before=0f;internal Obj Avatar=new Obj(),Animator=new Obj();internal ManagerStub Manager=new ManagerStub();internal List<RendererProbe> Probes=new List<RendererProbe>();internal List<ParameterStep> Steps=new List<ParameterStep>();internal int NextStep;internal JArray StepReceipts=new JArray();
 internal Pump Pump=new Pump();internal Camera Camera=new Camera();internal Target Target=new Target();internal Obj CameraObject=new Obj();
 internal List<Texture2D> Pixels=new List<Texture2D>();internal JArray Frames=new JArray();
 internal void AssertIdentity(){if(FailIdentity)throw new Exception("identity changed");}
-internal void Capture(int i,double e){Captures++;Pixels.Add(new Texture2D());Frames.Add(new JObject{["sampleIndex"]=i});Images.Add((JObject)Frames.Last);}
+internal double CaptureDelay; internal void Capture(int i,double e){EditorApplication.timeSinceStartup+=CaptureDelay;Captures++;Pixels.Add(new Texture2D());Frames.Add(new JObject{["sampleIndex"]=i});Images.Add((JObject)Frames.Last);}
 '''
     runner=r'''
 static void Check(bool value,string name){if(!value)throw new Exception(name);Console.WriteLine("PASS "+name);}
@@ -61,6 +68,21 @@ j=Make();Directory.CreateDirectory(j.Output);var user=Path.Combine(j.Output,"use
     Time.frameCount=31;j.Tick();Check(j.NextStep==1&&j.Captures==1,"batch observes the first state before overdue steps");
     Time.frameCount=32;j.Tick();Time.frameCount=33;j.Tick();Check(j.Done&&j.Captures==3&&j.NextStep==2,"batch does not skip or merge overdue states");
     j=Make();j.Batch=new StateBatch{Cancelled=true};j.RecordWatch();Check(j.Done&&j.Error=="cancelled_by_user","watch cancellation works without a frame");
+    j=Make();var next=Make();next.Started=false;next.Id="second";j.Duration=next.Duration=10;
+    j.Batch=new StateBatch();next.Batch=new StateBatch();j.Count=4;next.Count=2;next.TaskIndex=1;
+    j.Series=next.Series=new[]{j,next};active=j;
+    j.Steps.Add(new ParameterStep{TimeSeconds=1.1,Name="param",Type="Float",Parameter=GestureManagerRuntimeBridge.Param});
+    void Sample(double t){Time.frameCount++;EditorApplication.timeSinceStartup=t;j.Tick();}
+    Sample(.05);Sample(.9);Check(j.Captures==1&&j.NextStep==0,"no early follow-up or extra write");
+    Sample(1.5);Sample(1.55);Sample(2.61);
+    Check(j.Captures==4&&j.NextStep==1&&active==next&&next.Waiting&&(string)j.Result()["status"]=="pending","both pairs preserved and owner transferred");
+    next.Batch.Cancelled=true;next.RecordWatch();
+    Check(active==null&&!next.Started&&(string)j.Result()["runStatus"]=="partial"&&!(bool)j.Result()["verified"],"between-task cancellation stops run before next mutation");
+    j=Make();j.Batch=new StateBatch();j.Count=2;j.Duration=10;j.Series=new[]{j};active=j;
+    Sample(.1);Sample(1.2);Check(j.Done&&active==null&&(string)j.Result()["runStatus"]=="completed","paired task completes");
+    j=Make();j.Batch=new StateBatch();j.Count=2;j.Duration=10;j.Series=new[]{j};j.CaptureDelay=8;active=j;
+    Sample(.006);Sample(8.185);
+    Check(j.Done&&j.Captures==2&&j.Error=="sampling_deadline_expired"&&(string)j.Result()["runStatus"]=="partial"&&!(bool)j.Result()["verified"],"final paired capture crossing the sampling deadline cannot be certified");
     return 0;}
 '''
     program=seams+"class Probe {"+top+body+actual+"}"+runner+"}"
@@ -72,4 +94,4 @@ j=Make();Directory.CreateDirectory(j.Output);var user=Path.Combine(j.Output,"use
     (tmp_path/"Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}),encoding="utf-8")
     result=subprocess.run([dotnet,str(dll)],capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
-    assert result.stdout.count("PASS ")==18
+    assert result.stdout.count("PASS ")==23

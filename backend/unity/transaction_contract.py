@@ -45,6 +45,7 @@ OPERATIONS = {
 }
 DESCRIPTION = " ".join(f"{name}({spec});" for name, (_, spec) in OPERATIONS.items())
 SCHEMA = {
+    "x-vrcforge-directory": "Group compatible saved edits in one checkpoint. Load op specs. Steps {id,op,args}; properties: edits:[{target:component GlobalObjectId,values:{exactSerializedPath:value}}].",
     "type": "object", "additionalProperties": False, "required": ["steps"],
     "properties": {
         "projectPath": {"type": "string"},

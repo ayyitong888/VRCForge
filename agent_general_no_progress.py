@@ -49,6 +49,10 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
             continue
         base = {"actionId": step["actionId"], "occurrence": index,
                 "receiptId": step.get("receiptId") or step["actionId"]}
+        if step.get("tool") == "vrcforge_get_runtime_observation":
+            base["runtimeObservation"] = True
+        elif step.get("tool") == "vrcforge_capture_views":
+            base["sceneObservation"] = True
         observations.append(base)
         if result.get("captureEvidenceVerified") and result.get("verificationQuestion"):
             base["auditQuestion"] = result["verificationQuestion"]
@@ -65,6 +69,8 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
                 observations.append({**base, "targetPath": path, "previewAvailable": True})
             for item in previews:
                 observations.append({**base, "targetPath": path or capture.get("avatarPath"), "previewAvailable": True,
+                                     "temporaryHidden": bool(capture.get("temporaryHiddenRenderers")
+                                                             or _fields(capture.get("capture")).get("temporaryHiddenRenderers")),
                                      "captureId": item["preview"]["captureId"], "angle": item["angle"],
                                      "resourceUri": item["preview"]["resourceUri"], "clientTurnId": step.get("clientTurnId")})
     return observations

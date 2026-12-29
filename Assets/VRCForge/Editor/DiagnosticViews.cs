@@ -70,7 +70,7 @@ namespace VRCForge.Editor
 
         internal static JArray XYZ(Vector3 v) => new JArray(v.x, v.y, v.z);
 
-        private sealed class ProjectionEvidence
+        internal sealed class ProjectionEvidence
         {
             internal string Region;
             internal Quaternion Rotation;
@@ -210,6 +210,12 @@ namespace VRCForge.Editor
 
         private static void CaptureAvatar(JObject result, Transform avatar, int width, int height)
         {
+            AvatarViews(avatar, width, height, (view, evidence) =>
+                Capture(result, view, 0, ((JArray)result["frames"]).Count, null, evidence));
+        }
+
+        internal static void AvatarViews(Transform avatar, int width, int height, Action<JObject, ProjectionEvidence> take)
+        {
             // Bake once. Measure each region in the camera's own axes so arms need not
             // make the lower-body picture as wide as the full pose.
             var points = new List<Vector3>();
@@ -271,7 +277,7 @@ namespace VRCForge.Editor
                     throw new ArgumentException("The projected subject has no finite extent.");
                 var view = new JObject { ["position"] = XYZ(position), ["target"] = XYZ(target),
                     ["orthographicSize"] = size };
-                Capture(result, view, 0, ((JArray)result["frames"]).Count, null, new ProjectionEvidence
+                take(view, new ProjectionEvidence
                 {
                     Region = region, Rotation = rotation, Bounds = bounds, IncludesFeet = feet
                 });
@@ -286,7 +292,7 @@ namespace VRCForge.Editor
             return distance;
         }
 
-        private static bool ProjectionFits(Camera camera, ProjectionEvidence evidence)
+        internal static bool ProjectionFits(Camera camera, ProjectionEvidence evidence)
         {
             // For this aligned orthographic projection the two opposite corners give
             // the complete viewport and depth extrema, including shoe geometry.

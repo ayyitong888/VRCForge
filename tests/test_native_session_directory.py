@@ -34,6 +34,29 @@ def project(turn, **kwargs):
     return wire(request), {tool.name for tool in tools}, changes
 
 
+def test_unloaded_unity_groups_expose_inputs_without_granting_writes():
+    def entries(layer):
+        request, tools = build_native_plan_request(
+            composition.RUNTIME_PLANNER.projection, [{"role": "user", "content": "Inspect the current scene."}],
+            observe={"agentMode": "execute" if layer == "execution" else "plan"},
+            exposure_layer=layer, project_context_active=True, project_path=None,
+            internal_tool_blocks=["core"], global_instructions="", project_instructions="",
+        )
+        return {tool.name: (tool, line) for tool in tools for line in request["instructions"].splitlines()
+                if line.startswith(("W " + tool.name + "(", "R " + tool.name + "(", "RW " + tool.name + "("))}
+
+    execution = entries("execution")
+    transaction, row = execution["unity_execute_transaction"]
+    assert "steps:array" in row and "properties" in row
+    assert "properties" in transaction.input_schema["properties"]["steps"]["items"]["properties"]["op"]["enum"]
+    observation, row = execution["unity_start_runtime_observation"]
+    assert "stateBatch" in row and "states" in row
+    assert "states" in observation.input_schema["properties"]["stateBatch"]["properties"]
+    planning = entries("planning")
+    assert "unity_start_runtime_observation" not in planning
+    assert planning["unity_execute_transaction"][0].input_schema["properties"]["mode"]["enum"] == ["preview"]
+
+
 def test_unadmitted_projection_does_not_seed_the_directory_for_a_retry():
     state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock()))
     turn = NativeRuntimeTurn(state, None, "s", "user", "b", "Inspect.", [], None, None, None)

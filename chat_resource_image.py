@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from urllib.parse import parse_qs, urlsplit
 
 from scene_capture_preview import read_scene_capture_preview
-from runtime_frame_resources import RESOURCE_TYPE as FRAME_RESOURCE, read_published_frame
+from runtime_frame_resources import RESOURCE_TYPE as FRAME_RESOURCE, published_views, read_published_frame
 
 
 _CAPTURE_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
@@ -169,11 +169,13 @@ def _matching_chat_response(chat: Mapping[str, object], session_id: str, client_
 
 
 def avatar_view_previews(result: Mapping):
-    """Pair verified scene observations with their original published frames."""
-    if (result.get("schema") != "vrcforge.scene_observation.v1" or result.get("status") != "completed"
+    """Keep the publisher's flat file index even for omitted or unreadable views."""
+    runtime = result.get("schema") == "vrcforge.runtime_observation.v1"
+    if ((not runtime and result.get("schema") != "vrcforge.scene_observation.v1") or result.get("status") != "completed"
             or result.get("verified") is not True or not isinstance(result.get("frames"), list)):
         return
-    for index, frame in enumerate(result["frames"]):
+    frames = published_views(result["frames"]) if runtime else result["frames"]
+    for index, frame in enumerate(frames):
         if not isinstance(frame, Mapping) or frame.get("mimeType") != "image/png":
             continue
         uri = frame.get("resourceUri")

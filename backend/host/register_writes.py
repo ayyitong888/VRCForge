@@ -408,7 +408,8 @@ def register_writes(
     )
     registry.register_tool(
         "vrcforge_get_runtime_observation",
-        "When to use: query one existing finite observation job on its exact Avatar and Editor, including partial status and actual frame cadence. The native planner receives verified frames in capture order on up to four sheets labelled by sampleIndex and viewIndex. Check omission notices before drawing visual conclusions. "
+        "When to use: read the existing observation job on its bound Avatar and Editor. Check status, timing and omissions. "
+        "After completion, read other taskReceipts jobIds together or follow nextTaskRequest. Each task returns baseline and all samples on up to four native-resolution sheets labelled by sampleIndex and viewIndex. "
         + outfit_review + "When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
         "runtime/observation", unity_observation.runtime_observation_status_sync,
         polling=True,
@@ -416,8 +417,9 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_start_runtime_observation",
-        "When to use: observe GM parameters, playable states and PNGs on one Avatar. Use stateBatch for ordered switches, multi-angle screenshots, regional deformation and layer fit with automatic parameter restoration. Omit frameCount with stateBatch. The initial write and each parameter step trigger one sample. Timed sampling requires frameCount and leaves parameters changed. Requires one active binding to avatarPath. The dedicated Gesture Manager Play Mode entry can establish it. Generic Play alone does not confirm a binding. "
-        "For a fit check, sample again at least 1.1 s after each change before switching back (repeat the same value in stateBatch). "
+        "When to use: capture multiple GM states and views in one Play. Requires one active Gesture Manager binding to avatarPath. Generic Play alone does not confirm a binding. "
+        "Supply projectPath, avatarPath and stateBatch:{states:[{parameterName,value},...]} for independent settings, two samples per state with a delayed follow-up, automatic full/upper/lower at 960x1280, capacity splitting and parameter restoration. Keep Play open and query the returned job. "
+        "For cumulative switches use stateBatch with top-level parameterSteps and camera fields. Omit frameCount. Each trigger samples once, so repeat the value after at least 1.1 s for a fit check. Timed mode without stateBatch requires frameCount and leaves parameters changed. "
         + outfit_review + "When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
         "medium", unity_observation.runtime_observation_start_sync,
         request_preparer=unity_observation.prepare_runtime_observation_request,

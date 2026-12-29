@@ -6,7 +6,8 @@ from agent_general_no_progress import reviewed_visual_observations, visual_revie
 from agent_runtime_turn_identity import root_client_turn_id
 from agent_task_loop import SUB_AGENT_TASK_TOOLS
 from backend.agent import wardrobe_coverage
-from backend.common.values import ensure_dict, ensure_list
+from backend.agent.runtime_review import diagnostic, record_seen
+from backend.common.values import ensure_dict, ensure_list, parse_iso_datetime
 from chat_resource_image import public_capture_previews
 
 
@@ -33,6 +34,13 @@ def _history(ledger, session_id, project_root, chat_id, child_turn_sessions):
                 stamp = step.get("harnessObservedAt") or step.get("visualObservedAt") or row.get("createdAt") or ""
                 history.append({**step, "clientTurnId": turn, "captureSessionId": source, "observedAt": stamp})
     return history
+
+
+def current(question, ledger, child_turn_sessions):
+    chat_id = ensure_dict(question.get("runtimeTaskSeed")).get("parentChatId")
+    history = _history(ledger, question["sessionId"], question["projectRoot"], chat_id, child_turn_sessions)
+    return not any(step["observedAt"] > question["createdAt"] and wardrobe_coverage.invalidates_views(step)
+                   for step in history)
 
 
 def _ordered_steps(steps, session_id, client_turn_id, history):
@@ -87,7 +95,11 @@ def prepare(arguments, session_id, project_root, steps, feedback, client_turn_id
     selected, shown, images = resolve(arguments, session_id, project_root, steps, client_turn_id, chat_id,
                                       ledger, child_turn_sessions, history=history)
     ordered = _ordered_steps(steps, session_id, client_turn_id, history)
-    if evidence := wardrobe_coverage.reviewed_visual_evidence(ordered, selected, shown):
+    runtime = (any(row.get("runtimeObservation") for row in selected + shown) or "modelReview" in arguments
+               or (not shown and any(step.get("tool") == "vrcforge_get_runtime_observation"
+                                     and ensure_dict(step.get("result")).get("observationRunId") for step in steps)))
+    runtime_frames = {} if runtime else None
+    if evidence := wardrobe_coverage.reviewed_visual_evidence(ordered, selected, shown, runtime_frames=runtime_frames):
         images["visualReview"] = evidence
     if rechecks := arguments.get("rechecksQuestionId"):
         issue = next((item for item in feedback if item.get("questionId") == rechecks), None)
@@ -96,8 +108,54 @@ def prepare(arguments, session_id, project_root, steps, feedback, client_turn_id
     if issue:
         arguments["rechecksQuestionId"] = issue["questionId"]
     target = str(arguments.get("visualEvidenceTarget") or "").strip()
-    if not any(row.get("targetPath") == target and row.get("previewAvailable") for row in shown):
+    if not runtime and not any(row.get("targetPath") == target and row.get("previewAvailable") for row in shown):
         target = (issue or {}).get("visualEvidenceTarget", "")
+    if any(row.get("temporaryHidden") for row in shown):
+        images["reviewError"] = "A temporarily hidden renderer makes this a diagnostic image."
+    uris = {image["resourceUri"] for image in images["reviewedCaptures"]}
+    scene_uris = {row.get("resourceUri") for row in shown if row.get("sceneObservation")}
+    if not runtime and scene_uris:
+        images["requiresCaptureDisplay"] = True
+        for step in reversed(ordered):
+            if wardrobe_coverage.invalidates_views(step):
+                break
+            if step.get("tool") != "vrcforge_capture_views":
+                continue
+            result = ensure_dict(step.get("result"))
+            if result.get("poseStable") is False or diagnostic(result):
+                continue
+            scene_uris.difference_update(frame["preview"]["resourceUri"] for frame in public_capture_previews(result))
+            if not scene_uris:
+                break
+        if scene_uris:
+            images["reviewError"] = "Use settled, non-diagnostic views captured after the latest project change."
+    if runtime:
+        bindings = {runtime_frames.get(uri) for uri in uris}
+        runs = {(run, stamp) for run, stamp, _, _ in bindings - {None}}
+        binding = next(iter(runs)) if len(runs) == 1 else None
+        started = parse_iso_datetime(binding[1]) if binding else None
+        answered = parse_iso_datetime(issue.get("answeredAt")) if issue else None
+        if any(protruding for _, _, _, protruding in bindings - {None}):
+            images["reviewError"] = "A measured region of the requested state reports protrusion. Use a decision."
+        elif (not target or not arguments.get("reviewedTodoIds") or not arguments.get("reviewedCaptureIds")
+                or not binding or None in bindings or images.get("unavailableCaptureIds")
+                or any(row.get("targetPath") != target for row in shown)
+                or (answered and (not started or started <= answered))):
+            images["reviewError"] = ("Use current model-viewed, restored, stable observations of one target and run "
+                                     "with measured mesh coverage, explicit frame IDs and the reviewed TODOs.")
+        elif not all(measured for _, _, measured, _ in bindings):
+            images["reviewError"] = "The requested state lacks complete mesh coverage of the target layers."
+        elif arguments.get("modelReview") != "settled_normal_clear":
+            images["reviewError"] = "Review the actual pose and normal visibility. Report remaining issues as a decision."
+        elif issue and (target != issue.get("visualEvidenceTarget", target)
+                        or any(image.get("resourceUri") in uris for image in issue.get("reviewedCaptures", ()))
+                        or (issue.get("reviewedTodoIds") and not set(arguments["reviewedTodoIds"]).issubset(issue["reviewedTodoIds"]))):
+            images["reviewError"] = "The recheck must show fresh evidence for the disputed target and TODOs."
+        elif rechecks and not issue:
+            images["reviewError"] = "The cited visual issue is no longer open."
+        else:
+            images["observationRunId"] = binding[0]
+            selected = [row for row in selected if not row.get("runtimeObservation")] + shown
     arguments["_validatedVisualEvidence"] = {
         "reviewedActionIds": list(dict.fromkeys(row["actionId"] for row in selected)),
         "reviewedVisualActionIds": list(dict.fromkeys(row["actionId"] for row in selected + shown

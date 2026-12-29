@@ -78,7 +78,7 @@ def runtime_observation_status_sync(arguments):
     detail = state_detail(arguments)
     selection = state_selection(arguments)
     result = runtime_observation_status_raw(arguments)
-    if result.get("schema") == BLENDSHAPE_REPAIR_SCHEMA:
+    if result.get("schema") == BLENDSHAPE_REPAIR_SCHEMA or result.get("framesDeferred"):
         return result
     # Preserve a terminal Core read error before projection.  A selector cannot
     # be applied when the Editor no longer has the observation job's frames;
@@ -88,10 +88,15 @@ def runtime_observation_status_sync(arguments):
     frames = result.get("frames")
     if result.get("ok") is False and (not isinstance(frames, list) or not frames):
         return result
-    if isinstance(result.get("nextRequest"), dict):
-        continuation = result["nextRequest"]["arguments"]
-        continuation["stateDetail"] = detail
-        continuation.update({key: arguments[key] for key in ("projectPath", "executionTarget", "stateSelection") if key in arguments})
+    if result.get("runStatus") == "completed" and result["taskIndex"] + 1 < result["taskCount"]:
+        following = result["taskReceipts"][result["taskIndex"] + 1]
+        result["nextTaskRequest"] = {"tool": "vrcforge_get_runtime_observation", "arguments": {
+            "jobId": following["jobId"], "avatarPath": result["avatarPath"]}}
+    for key in ("nextRequest", "nextTaskRequest"):
+        if isinstance(result.get(key), dict):
+            continuation = result[key]["arguments"]
+            continuation["stateDetail"] = detail
+            continuation.update({k: arguments[k] for k in ("projectPath", "executionTarget", "stateSelection") if k in arguments})
     return project_receipt(resource_registry, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
 
 

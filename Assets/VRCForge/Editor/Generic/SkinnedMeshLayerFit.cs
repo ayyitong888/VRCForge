@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Diagnostics;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace VRCForge.Editor
@@ -17,10 +19,15 @@ namespace VRCForge.Editor
         internal static int RendererComponentIndex(Renderer renderer) =>
             Array.IndexOf(renderer.GetComponents<Renderer>(), renderer);
 
+        internal sealed class Timing
+        {
+            internal double SurfaceMs, RayMs, CrossingMs;
+        }
+
         internal static object Measure(Renderer inner, IReadOnlyList<Renderer> orderedOuter,
             Func<int, bool> firstLayerScope = null, Vector3[] firstLayerBakedVertices = null,
             Vector3[] firstLayerBakedNormals = null, bool compareEachOuterToInner = false, Vector3? upDirection = null,
-            SkinnedMeshRegionInspection.SampleMeshes sample = null)
+            SkinnedMeshRegionInspection.SampleMeshes sample = null, Timing timing = null)
         {
             var layers = new[] { inner }.Concat(orderedOuter).ToArray();
             var paths = layers.Select(renderer => ComponentCrudCore.GetHierarchyPath(renderer.transform)).ToArray();
@@ -31,6 +38,9 @@ namespace VRCForge.Editor
             var missing = new List<object>();
             var previous = -1;
             Surface previousSurface = null;
+            // Valid only within this call, with a single inner surface and a fixed orientation.
+            uint?[] visible = null;
+            var timer = timing == null ? null : new Stopwatch();
             for (var i = 0; i < layers.Length; i++)
             {
                 var declaredInner = compareEachOuterToInner ? 0 : i - 1;
@@ -40,12 +50,24 @@ namespace VRCForge.Editor
                         outerRendererComponentIndex = componentIndices[i], status = "not_tested" });
                 if (!active[i]) continue;
                 if (compareEachOuterToInner && i > 0 && !active[0]) continue;
-                var surface = Surface.Read(layers[i], i == 0 ? firstLayerBakedVertices : null, i == 0 ? firstLayerBakedNormals : null, sample);
+                timer?.Restart();
+                Surface surface;
+                if (i == 0 && (firstLayerBakedVertices != null || firstLayerBakedNormals != null))
+                    surface = Surface.Read(layers[i], firstLayerBakedVertices, firstLayerBakedNormals, sample);
+                else if (sample == null)
+                    surface = Surface.Read(layers[i]);
+                else if (!sample.Surfaces.TryGetValue(layers[i], out surface))
+                    sample.Surfaces[layers[i]] = surface = Surface.Read(layers[i], sample: sample);
+                if (timing != null) timing.SurfaceMs += timer.Elapsed.TotalMilliseconds;
                 if (previous >= 0)
+                {
+                    if (compareEachOuterToInner && orderedOuter.Count > 1 && visible == null)
+                        visible = new uint?[previousSurface.points.Length];
                     measured.Add(MeasurePair(paths[previous], previousSurface, componentIndices[previous],
                         paths[i], surface, componentIndices[i],
                         previous == 0 ? firstLayerScope : null, layers[previous].transform.rotation,
-                        (upDirection ?? Vector3.up).normalized));
+                        (upDirection ?? Vector3.up).normalized, visible: visible, timing: timing));
+                }
                 if (!compareEachOuterToInner || i == 0)
                 {
                     previous = i;
@@ -72,23 +94,40 @@ namespace VRCForge.Editor
 
         private static PairResult MeasurePair(string innerPath, Surface inner, int innerRendererComponentIndex,
             string outerPath, Surface outer, int outerRendererComponentIndex,
-            Func<int, bool> scope, Quaternion orientation, Vector3 up, List<Witness> all = null)
+            Func<int, bool> scope, Quaternion orientation, Vector3 up, List<Witness> all = null,
+            uint?[] visible = null, Timing timing = null)
         {
+            var timer = timing == null ? null : Stopwatch.StartNew();
             var directions = Directions(orientation);
             var observations = new Sample[inner.points.Length];
+            // Scope may read Unity objects. Evaluate it on the Editor thread before
+            // handing only immutable geometry and disjoint result slots to workers.
             for (var i = 0; i < observations.Length; i++)
+                if (inner.covered[i] && (scope == null || scope(i))) observations[i] = new Sample();
+            Parallel.For(0, observations.Length, i =>
             {
-                if (!inner.covered[i] || (scope != null && !scope(i))) continue;
-                var sample = new Sample();
-                observations[i] = sample;
+                var sample = observations[i];
+                if (sample == null) return;
                 var point = inner.points[i];
-                var normal = inner.normals[i];
+                var mask = visible?[i];
+                if (!mask.HasValue)
+                {
+                    uint clear = 0;
+                    for (var view = 0; view < directions.Length; view++)
+                    {
+                        var direction = directions[view];
+                        if (Vector3.Dot(inner.normals[i], direction) < Facing) continue;
+                        var self = InnerOrOuterHit(inner, point, direction, false);
+                        if (self.face >= 0 && self.offset > Contact) continue;
+                        clear |= 1u << view;
+                    }
+                    mask = clear;
+                    if (visible != null) visible[i] = clear;
+                }
                 for (var view = 0; view < directions.Length; view++)
                 {
+                    if ((mask.Value & (1u << view)) == 0) continue;
                     var direction = directions[view];
-                    if (Vector3.Dot(normal, direction) < Facing) continue;
-                    var self = InnerOrOuterHit(inner, point, direction, false);
-                    if (self.face >= 0 && self.offset > Contact) continue;
                     var cover = InnerOrOuterHit(outer, point, direction, true);
                     if (cover.face < 0) continue;
                     if (outer.NearOpening(point + cover.offset * direction))
@@ -102,12 +141,18 @@ namespace VRCForge.Editor
                     if (cover.offset > Contact)
                         sample.gap = Mathf.Min(sample.gap, cover.offset * Vector3.Dot(direction, outer.faces[cover.face].normal));
                 }
+            });
+            if (timing != null)
+            {
+                timing.RayMs += timer.Elapsed.TotalMilliseconds;
+                timer.Restart();
             }
 
             // Both directions matter: a narrow outer triangle may cross the interior of an inner triangle
             // without crossing any edge of the latter.
             DetectCrossings(inner, outer, observations, directions, false);
             DetectCrossings(outer, inner, observations, directions, true);
+            if (timing != null) timing.CrossingMs += timer.Elapsed.TotalMilliseconds;
             var result = new PairResult { innerPath = innerPath, outerPath = outerPath,
                 innerRendererComponentIndex = innerRendererComponentIndex,
                 outerRendererComponentIndex = outerRendererComponentIndex };
@@ -321,7 +366,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private sealed class Surface
+        internal sealed class Surface
         {
             internal Vector3[] points, normals;
             internal Face[] faces;
@@ -459,7 +504,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private sealed class Edge
+        internal sealed class Edge
         {
             internal readonly int a, b;
             internal readonly List<int> faces = new(2);
@@ -472,7 +517,7 @@ namespace VRCForge.Editor
             internal Line(Vector3 a, Vector3 b) { this.a = a; this.b = b; }
         }
 
-        private sealed class Face
+        internal sealed class Face
         {
             internal readonly int originalId, a, b, c;
             internal readonly Vector3 start, edge1, edge2, areaNormal;
@@ -533,18 +578,17 @@ namespace VRCForge.Editor
             }
         }
 
-        private readonly struct Box
+        internal readonly struct Box
         {
             internal readonly Vector3 min, max;
             internal Box(Vector3 a, Vector3 b) { min = Vector3.Min(a, b); max = Vector3.Max(a, b); }
             internal Vector3 Center => (min + max) * 0.5f;
-            internal Box Union(Box other) => new(Vector3.Min(min, other.min), Vector3.Max(max, other.max));
             internal bool Overlaps(Box other) =>
                 min.x <= other.max.x && max.x >= other.min.x && min.y <= other.max.y && max.y >= other.min.y &&
                 min.z <= other.max.z && max.z >= other.min.z;
         }
 
-        private readonly struct Segment
+        internal readonly struct Segment
         {
             private readonly Vector3 start, delta;
             internal Segment(Vector3 a, Vector3 b) { start = a; delta = b - a; }
@@ -553,27 +597,25 @@ namespace VRCForge.Editor
             {
                 var low = 0f;
                 var high = 1f;
-                for (var i = 0; i < 3; i++)
-                {
-                    var axis = delta[i];
-                    var min = box.min[i] - PositionEpsilon - start[i];
-                    var max = box.max[i] + PositionEpsilon - start[i];
-                    if (Mathf.Abs(axis) <= PositionEpsilon)
-                    {
-                        if (min > 0f || max < 0f) return false;
-                        continue;
-                    }
-                    var a = min / axis;
-                    var b = max / axis;
-                    low = Mathf.Max(low, Mathf.Min(a, b));
-                    high = Mathf.Min(high, Mathf.Max(a, b));
-                    if (low > high) return false;
-                }
-                return true;
+                return Clip(delta.x, start.x, box.min.x, box.max.x, ref low, ref high)
+                    && Clip(delta.y, start.y, box.min.y, box.max.y, ref low, ref high)
+                    && Clip(delta.z, start.z, box.min.z, box.max.z, ref low, ref high);
+            }
+
+            private static bool Clip(float axis, float origin, float lower, float upper, ref float low, ref float high)
+            {
+                var min = lower - PositionEpsilon - origin;
+                var max = upper + PositionEpsilon - origin;
+                if (Mathf.Abs(axis) <= PositionEpsilon) return !(min > 0f || max < 0f);
+                var a = min / axis;
+                var b = max / axis;
+                low = Mathf.Max(low, Mathf.Min(a, b));
+                high = Mathf.Min(high, Mathf.Max(a, b));
+                return !(low > high);
             }
         }
 
-        private sealed class SpatialIndex
+        internal sealed class SpatialIndex
         {
             private readonly int[] order;
             private readonly Box[] boxes;
@@ -589,21 +631,37 @@ namespace VRCForge.Editor
             {
                 this.boxes = boxes;
                 order = Enumerable.Range(0, boxes.Length).ToArray();
-                if (boxes.Length != 0) root = Build(0, boxes.Length);
+                if (boxes.Length == 0) return;
+                var centers = boxes.Select(box => box.Center).ToArray();
+                var axes = new[]
+                {
+                    Comparer<int>.Create((a, b) => centers[a].x.CompareTo(centers[b].x)),
+                    Comparer<int>.Create((a, b) => centers[a].y.CompareTo(centers[b].y)),
+                    Comparer<int>.Create((a, b) => centers[a].z.CompareTo(centers[b].z))
+                };
+                root = Build(0, boxes.Length, axes);
             }
 
-            private Node Build(int start, int count)
+            private Node Build(int start, int count, Comparer<int>[] axes)
             {
-                var bounds = boxes[order[start]];
-                for (var i = start + 1; i < start + count; i++) bounds = bounds.Union(boxes[order[i]]);
+                var first = boxes[order[start]];
+                var min = first.min;
+                var max = first.max;
+                for (var i = start + 1; i < start + count; i++)
+                {
+                    var box = boxes[order[i]];
+                    min = Vector3.Min(min, box.min);
+                    max = Vector3.Max(max, box.max);
+                }
+                var bounds = new Box(min, max);
                 var node = new Node { box = bounds, start = start, count = count };
                 if (count <= 8) return node;
                 var size = bounds.max - bounds.min;
                 var axis = size.x >= size.y ? (size.x >= size.z ? 0 : 2) : (size.y >= size.z ? 1 : 2);
-                Array.Sort(order, start, count, Comparer<int>.Create((a, b) => boxes[a].Center[axis].CompareTo(boxes[b].Center[axis])));
+                Array.Sort(order, start, count, axes[axis]);
                 var half = count / 2;
-                node.left = Build(start, half);
-                node.right = Build(start + half, count - half);
+                node.left = Build(start, half, axes);
+                node.right = Build(start + half, count - half, axes);
                 return node;
             }
 

@@ -1721,9 +1721,13 @@ namespace VRCForge.Editor
                 var component = ComponentCrudCore.ResolveComponent(go, type, p.componentIndex ?? 0);
                 var propertyPath = ComponentCrudCore.ResolvePropertyPath(p.propertyPath, p.serializedPropertyPath);
                 var serializedPath = !string.IsNullOrWhiteSpace(p.serializedPropertyPath);
-                var member = serializedPath
-                    ? (MemberInfo)ComponentCrudCore.ResolveSerializedRootField(component.GetType(), propertyPath)
-                    : ComponentCrudCore.ResolveMember(component.GetType(), propertyPath);
+                // Native components expose serialized leaves without CLR backing fields.
+                // Keep the existing member requirement for managed scripts and write scopes.
+                MemberInfo member = null;
+                if (!serializedPath)
+                    member = ComponentCrudCore.ResolveMember(component.GetType(), propertyPath);
+                else if (component is MonoBehaviour || p.includeCheckpointScope == true)
+                    member = ComponentCrudCore.ResolveSerializedRootField(component.GetType(), propertyPath);
                 if (p.includeCheckpointScope == true)
                 {
                     var scene = ComponentCrudCore.ResolveSavedSceneFor(component.gameObject, p.includeSceneDigest != false);

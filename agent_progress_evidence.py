@@ -58,7 +58,8 @@ def visual_receipt_id(result: Any, turn_id: str, call_id: str) -> str:
     if not turn_id or not call_id or not isinstance(result, Mapping):
         return ""
     has_preview = result.get("readbackVerified") and (result.get("captures") or result.get("preview") or result.get("imageUrl"))
-    return f"{turn_id}:{call_id}" if has_preview or result.get("captureEvidenceVerified") else ""
+    observed = result.get("observationRunId") and result.get("verified") is True and result.get("frames")
+    return f"{turn_id}:{call_id}" if has_preview or observed or result.get("captureEvidenceVerified") else ""
 
 
 def accepted_receipt(

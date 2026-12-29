@@ -177,6 +177,19 @@ try {
     const gallery = historyGalleries.nth(index);
     await gallery.scrollIntoViewIfNeeded();
     await gallery.locator("img").first().waitFor({ timeout: 10_000 });
+    if (rawReplay) {
+      const id = await gallery.getAttribute("data-question-history-captures");
+      const question = questions.find(q => q.questionId === id);
+      if (question.reviewedCaptures?.length && !question.visualReview?.groups?.length) {
+        const count = new Set(question.reviewedCaptures.map(frame => frame.resourceUri)).size;
+        await gallery.locator("img").nth(count - 1).waitFor({ timeout: 10_000 });
+        await gallery.evaluate(async element => {
+          const images = [...element.querySelectorAll("img")];
+          await Promise.all(images.map(image => image.decode()));
+          if (images.some(image => !image.naturalWidth)) throw new Error("Incomplete review gallery");
+        });
+      }
+    }
     await gallery.locator("button").first().click();
     await page.getByRole("dialog").waitFor();
     await page.getByRole("button", { name: "Close image preview" }).click();

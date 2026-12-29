@@ -5,6 +5,7 @@ import type { ChatImageSource } from "./chat-image-preview";
 import { evictChatResourceImageCache, loadChatResourceImage, peekChatResourceImageCache, type ChatResourceImageScope } from "./load-chat-resource-image";
 
 export const ChatResourceImageContext = createContext<ChatResourceImageScope | null>(null);
+export const ReviewImageDisplayContext = createContext<((uri: string, displayed: boolean) => void) | null>(null);
 
 export function isChatResourceImageUri(value: string): boolean {
   const sceneCapture = /^vrcforge:\/\/scene-capture-preview\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\?context=runtime%3A(?:[A-Za-z0-9._~+-]|%[0-9a-f]{2})+(?:&projectStore=[0-9a-f]{32})?&revision=[1-9][0-9]*&store=[0-9a-f]{32}$/i;
@@ -48,6 +49,7 @@ export function AuthenticatedChatResourceImage({
   thumbnail?: { className: string; onOpen: (image: ChatImageSource) => void };
 }) {
   const [retryCount, setRetryCount] = useState(0);
+  const reportDisplay = useContext(ReviewImageDisplayContext);
   const initialCached = peekChatResourceImageCache(context, uri) || "";
   const [src, setSrc] = useState(initialCached);
   const [status, setStatus] = useState<"loading" | "loaded" | "unavailable">(initialCached ? "loaded" : "loading");
@@ -118,8 +120,12 @@ export function AuthenticatedChatResourceImage({
   // in one DOM update, so the transcript can follow the new last line.
   const image = <img className={className} src={src} alt={alt} data-app-tooltip={tooltip}
     style={thumbnail || status === "loaded" ? undefined : { display: "none" }}
-    onLoad={thumbnail ? undefined : () => setStatus("loaded")}
+    onLoad={event => {
+      if (thumbnail) reportDisplay?.(uri, event.currentTarget.naturalWidth > 0);
+      else setStatus("loaded");
+    }}
     onError={() => {
+      if (thumbnail) reportDisplay?.(uri, false);
       evictChatResourceImageCache(context, uri);
       setStatus("unavailable");
     }} />;

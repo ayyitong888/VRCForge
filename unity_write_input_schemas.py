@@ -6,6 +6,7 @@ from typing import Any
 from backend.unity.transaction_contract import NAME as TRANSACTION_TOOL, SCHEMA as TRANSACTION_SCHEMA
 from backend.unity.udon_contract import SCHEMAS as UDON_SCHEMAS
 from backend.unity.world_runtime_schemas import WORLD_RUNTIME_WRITE_SCHEMAS
+from backend.unity.observation_schema import OBSERVATION_SCHEMA
 from backend.unity.model_import_schemas import MODEL_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA
 
 from path_to_skill_controller import PATH_TO_SKILL_WRITE_INPUT_SCHEMA
@@ -25,7 +26,6 @@ from unity_shared_input_schemas import (
     MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA,
     MATERIAL_SHADER_ASSIGNMENT_PUBLIC_INPUT_SCHEMA,
     RENDERER_MATERIAL_SLOT_PUBLIC_INPUT_SCHEMA,
-    SKINNED_DEFORMATION_INPUT_SCHEMA,
     SCENE_ASSET_DUPLICATE_PUBLIC_INPUT_SCHEMA,
     SCENE_OBJECT_DUPLICATE_PUBLIC_INPUT_SCHEMA,
     SHADER_CATEGORY_OVERRIDES_SCHEMA,
@@ -856,47 +856,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     },
 }
 
-_OBSERVATION_VIEW = {
-    "fieldOfView": {"type": "number", "minimum": 1, "maximum": 179},
-    **{key: {"type": "object", "properties": {axis: {"type": "number"} for axis in ("x", "y", "z")},
-             "required": ["x", "y", "z"], "additionalProperties": False}
-       for key in ("cameraPosition", "targetPosition", "upVector")},
-}
-
-EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_start_runtime_observation"] = {
-    "type": "object", "properties": {
-        "stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."},
-        "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1},
-        "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"},
-        "durationSeconds": {"type": "number", "minimum": 0.1, "maximum": 10},
-        "frameCount": {"type": "integer", "description": "Required for timed sampling (2–32). Omit with stateBatch. The initial write and each parameter step are sampled once regardless of this value."},
-        "width": {"type": "integer", "minimum": 128, "maximum": 2048}, "height": {"type": "integer", "minimum": 128, "maximum": 2048},
-        **_OBSERVATION_VIEW,
-        "stateBatch": {
-            "type": "object", "additionalProperties": False,
-            "description": "Opt in to an initial baseline and one evaluated sample per trigger, including each parameterStep in order. Step times are earliest offsets, not a fixed cadence. Each sample includes the primary view and every additional view at the same resolution. Budget including baseline: 33 PNGs and 24 MiB raw. Restores touched GM parameters on finish or cancellation while still bound. Check stability, omissions, actual values and restoration separately.",
-            "properties": {
-                "additionalViews": {"type": "array", "items": {"type": "object", "additionalProperties": False,
-                    "required": list(_OBSERVATION_VIEW), "properties": _OBSERVATION_VIEW}},
-                "regions": {"type": "array", "description": "Per-state skinned deformation and layer fit on exact Avatar paths.",
-                    "items": {**SKINNED_DEFORMATION_INPUT_SCHEMA, "required": ["gameObjectPath", "componentIndex", "boneRegion"],
-                              "properties": {k: v for k, v in SKINNED_DEFORMATION_INPUT_SCHEMA["properties"].items() if k != "projectPath"}}},
-            },
-        },
-        "parameterSteps": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["timeSeconds", "parameterName", "value"], "properties": {"timeSeconds": {"type": "number", "minimum": 0}, "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"}}}},
-        "rendererProbes": {"type": "array", "description": "Optional exact Avatar descendant renderer/material probes captured with each frame; read-only shared material and effective property block values. A SkinnedMeshRenderer may also request exact blendShapeNames for per-frame weights. *_ST may refer to a declared texture's scale/offset.", "items": {
-            "type": "object", "additionalProperties": False, "required": ["rendererPath", "materialIndex", "propertyNames"], "properties": {
-                "rendererPath": {**_GAME_OBJECT_PATH_PROPERTY, "minLength": 1, "maxLength": 2048},
-                "materialIndex": {"type": "integer", "minimum": 0},
-                "rendererComponentIndex": {"type": "integer", "minimum": 0, "description": "Required if multiple Renderer components exist on the exact object."},
-                "propertyNames": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"}},
-                "blendShapeNames": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 128}}
-            }}},
-    },
-    "required": ["projectPath", "avatarPath", "parameterName", "value", "durationSeconds", "width", "height", "cameraPosition", "targetPosition", "upVector", "fieldOfView"],
-    "if": {"required": ["stateBatch"]},
-    "else": {"required": ["frameCount"], "properties": {"frameCount": {"minimum": 2, "maximum": 32}}},
-}
+EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_start_runtime_observation"] = OBSERVATION_SCHEMA
 
 _SAFE_BACKUP_WHEN_TO_USE = "when-to-use: create or restore a project-owned safe backup for an explicit approved file protection or recovery operation."
 _SAFE_BACKUP_WHEN_NOT_TO_USE = "when-NOT-to-use: do not call for a general explanation, hypothetical request, unapproved write, or as a substitute for reading current project state."

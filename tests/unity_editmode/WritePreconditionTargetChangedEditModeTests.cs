@@ -547,7 +547,8 @@ ENDCG } } }");
                 var method = typeof(UnityPackageImporterTool).GetMethod("PrepareImportArchive",
                     System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
                 Assert.IsNotNull(method);
-                method.Invoke(null, new object[] { source, verified, new[] {path} });
+                method.Invoke(null, new object[] { source, verified, new[] { path },
+                    new UnityPackageImporterTool.ImportUnityPackageParameters(), _projectRoot });
                 File.Delete(source);
                 Assert.IsTrue(AssetDatabase.DeleteAsset(path));
                 AssetDatabase.ImportPackage(verified, false);

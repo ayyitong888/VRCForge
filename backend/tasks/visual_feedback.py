@@ -57,6 +57,34 @@ def needs_clarification(question):
                if isinstance(choice, Mapping) and selected and choice.get("id") == selected)
 
 
+def already_reviewed(question, questions, normalize_path):
+    for prior in questions:
+        if (prior.get("observationRunId") == question["observationRunId"]
+                and prior.get("sessionId") == question.get("sessionId") and prior.get("status") in {"pending", "answered"}
+                and {c["resourceUri"] for c in prior["reviewedCaptures"]} == {c["resourceUri"] for c in question["reviewedCaptures"]}
+                and normalize_path(prior.get("projectRoot") or "") == normalize_path(question.get("projectRoot") or "")
+                and set(prior.get("reviewedTodoIds", ())).intersection(question["reviewedTodoIds"])):
+            return True
+    return False
+
+
+def acceptance_error(question, displayed, questions, normalize_path, runtime):
+    expected = {frame["resourceUri"] for frame in question["reviewedCaptures"]}
+    if (not expected or question.get("unavailableCaptureIds")
+            or expected != {uri for uri in ensure_list(displayed) if isinstance(uri, str)}):
+        return "All reviewed images must display on this card before acceptance."
+    for other in questions:
+        if (other.get("sessionId") == question.get("sessionId")
+                and normalize_path(other.get("projectRoot") or "") == normalize_path(question.get("projectRoot") or "")
+                and other.get("kind") == "visual_checkpoint" and other.get("status") == "answered"
+                and other.get("answeredAt", "") > question.get("createdAt", "")
+                and set(other.get("reviewedTodoIds", ())).intersection(question.get("reviewedTodoIds", ()))):
+            return "A newer visual answer superseded this card."
+    if runtime and runtime.review_current and not runtime.review_current(question):
+        return "The project changed after these images were captured. Review current images before acceptance."
+    return ""
+
+
 def latest_passes(answers, normalize_path):
     latest = {}
     for answer in answers:

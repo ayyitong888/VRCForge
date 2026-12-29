@@ -24,6 +24,7 @@ class QuestionAnswers:
             {
                 "answer": request.answer,
                 "resolution": request.resolution,
+                "displayedCaptureUris": request.displayed_capture_uris,
                 "settleOnly": request.settle_only,
                 "attachments": request.attachments,
                 "value": request.value,

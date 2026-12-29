@@ -5,7 +5,7 @@ import type { AgentQuestion, UserActionSummary } from "../../lib/api";
 import { cn, formatCount } from "../../lib/utils";
 import { questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { ChatMarkdown } from "./chat-markdown";
-import { ChatResourceImageContext } from "../../features/chat/media/chat-resource-image";
+import { ChatResourceImageContext, ReviewImageDisplayContext } from "../../features/chat/media/chat-resource-image";
 import type { ChatResourceImageScope } from "../../features/chat/media/load-chat-resource-image";
 import type { QuestionCapturePreview } from "../../features/chat/questions/capture-previews";
 import { VisualReviewEvidence } from "../../features/chat/questions/visual-review-evidence";
@@ -42,7 +42,7 @@ export function AgentQuestionCard({
   questions: AgentQuestion[];
   inlineAction?: boolean;
   reveal?: { questionId: string };
-  onAnswerQuestion: (questionId: string, optionId: string, value: string) => void | Promise<void>;
+  onAnswerQuestion: (questionId: string, optionId: string, value: string, displayedCaptureUris?: string[]) => void | Promise<void>;
   onDismissQuestion: (questionId: string) => void;
   onVisibilityChange?: (visible: boolean) => void;
   onStopContinuation?: (question: AgentQuestion) => void | Promise<void>;
@@ -80,6 +80,11 @@ export function AgentQuestionCard({
   }, [reveal, revealIndex]);
 
   const question = pendingQuestions[Math.min(index, pendingQuestions.length - 1)];
+  const [displayed, setDisplayed] = useState<{ key: string; uris: Set<string> }>({ key: "", uris: new Set() });
+  const displayKey = question ? `${question.questionId}:${question.questionFeedbackRevision ?? 0}` : "";
+  useLayoutEffect(() => {
+    setDisplayed({ key: displayKey, uris: new Set() });
+  }, [displayKey]);
   const visible = Boolean(question);
   useLayoutEffect(() => {
     onVisibilityChange?.(visible);
@@ -113,12 +118,24 @@ export function AgentQuestionCard({
   const capturePreviews = capturePreviewsForQuestion?.(question) || [];
   const resourceImageContext = resourceImageContextForQuestion?.(question);
   const visualReview = question.visualReview;
+  const required = question.requiresCaptureDisplay ? question.reviewedCaptures?.map(frame => frame.resourceUri) || [] : undefined;
+  const canPass = !question.unavailableCaptureIds?.length && (!required || (required.length > 0
+    && displayed.key === displayKey && required.every(uri => displayed.uris.has(uri))));
+  const reportDisplay = (uri: string, loaded: boolean) => setDisplayed(previous => {
+    if (previous.key !== displayKey || previous.uris.has(uri) === loaded) return previous;
+    const uris = new Set(previous.uris);
+    if (loaded) uris.add(uri);
+    else uris.delete(uri);
+    return { key: displayKey, uris };
+  });
   const displayedQuestion = stripVisualReviewNotice(question.question || question.questionId, visualReview?.notice);
   const optionLabel = (option: NonNullable<AgentQuestion["options"]>[number]) => isVisualCheckpoint
     ? t(`questionCard.visualCheckpoint.options.${visualResolution(option) || option.id.toLowerCase()}`, option.label)
     : option.label;
   const answer = async (optionId: string, value: string): Promise<boolean> => {
     if (submittingRef.current) return false;
+    const accepting = isVisualCheckpoint && optionId === pass?.id;
+    if (accepting && !canPass) return false;
     const emptyVisualRejection = Boolean(isVisualCheckpoint && fail && optionId === fail.id);
     if (!value.trim() && optionId !== "skip" && !emptyVisualRejection) {
       return false;
@@ -132,7 +149,7 @@ export function AgentQuestionCard({
       && (candidate.questionFeedbackRevision ?? 0) === (question.questionFeedbackRevision ?? 0));
     setLocallySettlingQuestion(settlingKey);
     try {
-      await onAnswerQuestion(question.questionId, optionId, value);
+      await onAnswerQuestion(question.questionId, optionId, value, accepting ? required : undefined);
       setAdjustingQuestionId("");
       setCustomValues((current) => ({ ...current, [question.questionId]: "" }));
       setRetryAnswers((current) => { const next = { ...current }; delete next[question.questionId]; return next; });
@@ -184,9 +201,11 @@ export function AgentQuestionCard({
       </div>
 
       {!continuationActive && !continuationSettled && (visualReview || capturePreviews.length || question.unavailableCaptureIds?.length) ? (
-        <VisualReviewEvidence key={question.questionId} visualReview={visualReview} captures={capturePreviews} context={resourceImageContext}
+        <ReviewImageDisplayContext.Provider value={required ? reportDisplay : null}>
+        <VisualReviewEvidence key={displayKey} visualReview={visualReview} captures={capturePreviews} context={resourceImageContext}
           unavailableCaptureIds={question.unavailableCaptureIds}
           onRequestFollowup={visualReview?.followup ? message => answer("custom", message) : undefined} />
+        </ReviewImageDisplayContext.Provider>
       ) : null}
 
       {!continuationActive && !continuationSettled && actionSummary ? (
@@ -268,7 +287,7 @@ export function AgentQuestionCard({
                 setAdjustingQuestionId("");
                 void answer(option.id, value);
               }}
-              disabled={Boolean(busyChoice) || continuationActive || continuationSettled}
+              disabled={Boolean(busyChoice) || continuationActive || continuationSettled || (isVisualCheckpoint && option === pass && !canPass)}
               aria-pressed={isVisualCheckpoint && visualResolution(option) === "fail" ? adjustmentSelected : undefined}
               data-app-tooltip={option.description || option.label}
             >

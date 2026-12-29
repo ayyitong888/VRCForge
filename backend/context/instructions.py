@@ -65,7 +65,8 @@ RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION = (
 )
 RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "Use ask_user for a missing decision only the user can supply. Set blocking=false and continue independent work. "
-    "Leave only the dependent work pending by finishing other authorized work before waiting. If progress needs the "
+    "When ready, issue an independent read or authorized request alongside the question as a separate call in the same response. "
+    "Leave only the dependent work pending. If progress needs the "
     "answer or the user asks to wait, set blocking=true and stop this turn. "
     "For action requests, do every step an available tool can perform. If it needs approval, submit the tool request. "
     "Never hand a tool-supported step back as manual instructions. Use call_user only for the specific action or judgment that requires the user. "
@@ -165,7 +166,9 @@ RUNTIME_TROUBLESHOOTING_INSTRUCTION = (
 )
 _UNITY_SCOPE = "A Unity project is explicitly bound to this turn. Use its exact projectPath. "
 _UNITY_WORKFLOW = (
-    "The host serializes Unity writes. Check installed user tools for missing operations. Distinguish unloaded tools, mode "
+    "Prefer one supported Unity transaction for compatible saved edits and one bound GM observation for multiple states "
+    "or views. Load their definitions together with the required writers. The host serializes Unity writes. "
+    "Check installed user tools for missing operations. Distinguish unloaded tools, mode "
     "restrictions, pending approval, errors and missing capabilities. Continue authorized work and report gaps. "
     "Write source when explicitly requested, never as a workaround for missing avatar tools. "
     "Inspect the current scene, component bindings, or Avatar behavior with relevant Unity tools. Use filesystem readers "

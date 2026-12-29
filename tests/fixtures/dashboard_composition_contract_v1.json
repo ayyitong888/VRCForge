@@ -11373,6 +11373,11 @@
         },
         "AgentQuestionAnswerRequest": {
           "properties": {
+            "displayedCaptureUris": {
+              "items": {"type": "string"},
+              "title": "Displayedcaptureuris",
+              "type": "array"
+            },
             "answer": {"type": "string", "title": "Answer", "default": ""},
             "resolution": {
               "type": "string",

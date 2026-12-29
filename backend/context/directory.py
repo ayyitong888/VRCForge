@@ -83,6 +83,10 @@ def _signature(tool, *, full=False):
     schema = tool.input_schema
     fields = schema.get("properties", {})
     required = set(schema.get("required", ()))
+    if tool.mode_targets:
+        # mode_schema places required inputs inside each alternative when apply
+        # has extra fields. Common inputs are still required in every mode.
+        required.update(set.intersection(*(set(t.input_schema.get("required", ())) for t in tool.mode_targets)))
     parts = []
     for name, spec in fields.items():
         if name not in required and not full:
@@ -149,6 +153,9 @@ def _rows(tools):
         effect = "RW" if len(tool.mode_targets) == 2 else (
             "W" if tool.write else "R" if tool.effective_effect is ToolEffect.READ else "S")
         rows[tool.name] = [tool.block, effect + " " + tool.name + _signature(tool)]
+        hint = tool.input_schema.get("x-vrcforge-directory")
+        if hint and not tool.server_id and tool.runtime_name.startswith("vrcforge_"):
+            rows[tool.name][1] += " " + hint
     return rows
 
 

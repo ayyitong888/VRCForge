@@ -1,11 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
-using UnityEditor.Animations;
 using VRCForge.Core.MCP;
 
 namespace VRCForge.Editor
@@ -13,8 +11,8 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_scan_blendshape_drivers",
         Access = VRCForgeCommandAccess.ReadOnly,
-        Summary = "when-to-use: record non-zero blendshape weights on one exact avatar before entering Play Mode, then repeat the same scan in Play Mode to compare the retained edit sample with live weights and active animation bindings. Read author-declared sync alongside these facts. when-NOT-to-use: do not change assets or infer a mapping from names. Negative example: use vrc_inspect_blendshape_impact for bone and vertex evidence.")]
-    public static class BlendshapeDriverScanner
+        Summary = "when-to-use: inspect exact prefab and edit weights, FX conditions, shared bindings and curves. Repeat the same query in Play Mode to compare the retained edit sample with live weights and mesh topology. when-NOT-to-use: do not change assets or infer a mapping from names. Negative example: use vrc_inspect_blendshape_impact for bone and vertex evidence.")]
+    public static partial class BlendshapeDriverScanner
     {
         public const string ToolName = "vrc_scan_blendshape_drivers";
         private const int FxClipPageSize = 2000;
@@ -52,6 +50,8 @@ namespace VRCForge.Editor
             public JObject playPose;
             public object[] fxClipDrivers;
             public object[] unresolvedFxTargets;
+            public List<object> fxClipSources;
+            public object evidenceScope;
             public bool fxClipDriversTruncated;
             public int fxClipOffset;
             public int? nextFxClipOffset;
@@ -95,28 +95,45 @@ namespace VRCForge.Editor
                 var clipPaths = new HashSet<string>(parameters.clipPaths ?? Array.Empty<string>(), StringComparer.Ordinal);
                 var fxClipOffset = Math.Max(0, parameters.fxClipOffset ?? 0);
                 var root = roots[0];
-                var renderers = root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
-                    .Where(item => item != null && item.sharedMesh != null)
+                var unreadable = new List<object>();
+                var selected = root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                    .Where(item => item != null)
                     .Select(SelectRenderer)
                     .Where(item => rendererFilter.Count == 0 || rendererFilter.Contains(item.Path)).ToArray();
-                if (rendererFilter.Count > 0 && renderers.Length != rendererFilter.Count)
-                    return VRCForgeToolResult.Failed("Every requested rendererPath must identify a SkinnedMeshRenderer with a shared mesh under the avatarPath.");
-                var unreadable = new List<object>();
+                var renderers = selected.Where(item => item.Renderer.sharedMesh != null).ToArray();
+                foreach (var path in rendererFilter.Except(selected.Select(item => item.Path), StringComparer.Ordinal))
+                    Unreadable(unreadable, "renderer", path, "exact path not found");
+                foreach (var item in selected.Where(item => item.Renderer.sharedMesh == null))
+                    Unreadable(unreadable, "renderer", item.Path, "sharedMesh");
+                foreach (var group in selected.GroupBy(item => item.Path).Where(group => group.Count() > 1))
+                    Unreadable(unreadable, "renderer", group.Key, "ambiguous hierarchy path or component");
+                foreach (var name in shapeFilter.Except(renderers.SelectMany(ShapeNames), StringComparer.Ordinal))
+                    Unreadable(unreadable, "blendShape", avatarPath, name);
+                var sources = new List<object>();
                 var unresolved = new HashSet<(string rendererPath, string blendshapeName)>();
-                var clipDrivers = ScanClips(root, renderers, rendererFilter, shapeFilter, clipPaths, fxClipOffset, unreadable, unresolved, out var clipsTruncated);
+                var clipDrivers = ScanClips(root, renderers, rendererFilter, shapeFilter, clipPaths, fxClipOffset, unreadable, unresolved, out var clipsTruncated, sources);
                 var fxCoverageComplete = clipPaths.Count == 0 && fxClipOffset == 0 && !clipsTruncated && unreadable.Count == 0;
                 var syncUnreadableCount = unreadable.Count;
                 var syncRows = ScanComponents(root, "ModularAvatarBlendshapeSync", shapeFilter, renderers, unreadable);
                 var syncCoverageComplete = unreadable.Count == syncUnreadableCount;
                 var isPlaying = EditorApplication.isPlaying;
                 var poseRows = ReadPoseWeights(renderers, shapeFilter);
+                foreach (var row in poseRows.Where(row => !(bool)row["observed"]))
+                    Unreadable(unreadable, "weight", (string)row["rendererPath"], (string)row["blendshapeName"]);
                 var poseIdentity = new JObject
                 {
                     ["avatarPath"] = avatarPath, ["scenePath"] = root.gameObject.scene.path,
                     ["rendererPaths"] = new JArray(rendererFilter.OrderBy(path => path, StringComparer.Ordinal)),
                     ["blendshapeNames"] = new JArray(shapeFilter.OrderBy(name => name, StringComparer.Ordinal)),
                 };
-                var defaultPose = isPlaying ? ReadDefaultPose(poseIdentity) : RecordDefaultPose(poseIdentity, poseRows);
+                var snapshot = ReadSample(renderers, shapeFilter, poseRows);
+                if (isPlaying)
+                {
+                    snapshot["ndmfProcessing"] = ProcessingObservation(root);
+                    snapshot["animationBindings"] = ObservePlayBindings(root, renderers, poseRows, unreadable);
+                }
+                var defaultPose = isPlaying ? ReadDefaultPose(poseIdentity)
+                    : RecordDefaultPose(poseIdentity, snapshot, renderers, shapeFilter);
                 var result = new ScanResult
                 {
                     avatarPath = avatarPath,
@@ -132,11 +149,15 @@ namespace VRCForge.Editor
                     observationMode = isPlaying ? "play" : "edit",
                     defaultPose = defaultPose,
                     staticNonZero = (defaultPose["nonZero"] as JArray)?.Cast<object>().ToArray() ?? Array.Empty<object>(),
-                    playPose = isPlaying ? new JObject
+                    playPose = isPlaying ? snapshot : new JObject { ["observed"] = false, ["reason"] = "edit_mode" },
+                    fxClipSources = sources,
+                    evidenceScope = new
                     {
-                        ["observed"] = true, ["nonZero"] = poseRows,
-                        ["animationBindings"] = ObservePlayBindings(root, renderers, poseRows, unreadable),
-                    } : new JObject { ["observed"] = false },
+                        driverScan = "Requested scene drivers only. Prefab availability, retained edit sample and live observations are separate.",
+                        animation = "Direct transition conditions and authored curves do not prove runtime activation.",
+                        mesh = "Observed sharedMesh topology counts only. Build provenance, regional removal and cause are unverified.",
+                        buildVerified = false
+                    },
                     fxClipDrivers = clipDrivers,
                     unresolvedFxTargets = unresolved.OrderBy(item => item.rendererPath, StringComparer.Ordinal)
                         .ThenBy(item => item.blendshapeName, StringComparer.Ordinal)
@@ -166,7 +187,7 @@ namespace VRCForge.Editor
         }
 
         private sealed class SelectedRenderer { public SkinnedMeshRenderer Renderer; public string Path; public int ComponentIndex; }
-        private sealed class ControllerSource { public RuntimeAnimatorController Controller; public string BindingBasePath; }
+        private sealed class ControllerSource { public RuntimeAnimatorController Controller; public Component Owner; public string BindingBasePath; }
 
         private static SelectedRenderer SelectRenderer(SkinnedMeshRenderer renderer) => new SelectedRenderer
         {
@@ -218,6 +239,8 @@ namespace VRCForge.Editor
             object[] syncRows, HashSet<string> shapeFilter, bool fxComplete, bool syncComplete, bool firstOnly = false)
         {
             var fx = (fxDrivers ?? Array.Empty<object>()).Select(value => JObject.FromObject(value)).ToArray();
+            // Pair summaries refer to the paged binding rows and need not duplicate all keyframes.
+            foreach (var row in fx) row.Remove("curveKeys");
             var sync = (syncRows ?? Array.Empty<object>()).Select(value => JObject.FromObject(value)).ToArray();
             var rendererPathsUnique = renderers.Select(item => item.Path).Distinct(StringComparer.Ordinal).Count() == renderers.Length;
             var pairs = new List<object>();
@@ -273,280 +296,6 @@ namespace VRCForge.Editor
                 rendererPairCount = pairs.Count, pairs = pairs.ToArray() };
         }
 
-        private static JArray ReadPoseWeights(IEnumerable<SelectedRenderer> renderers, HashSet<string> shapeFilter)
-        {
-            var rows = renderers.SelectMany(item => Enumerable.Range(0, item.Renderer.sharedMesh.blendShapeCount)
-                .Select(index => new { item.Path, Index = index, Name = item.Renderer.sharedMesh.GetBlendShapeName(index),
-                    Weight = item.Renderer.GetBlendShapeWeight(index) }))
-                .Where(item => item.Weight != 0f && Matches(shapeFilter, item.Name))
-                .Select(item => new { rendererPath = item.Path, blendshapeIndex = item.Index,
-                    blendshapeName = item.Name, currentWeight = item.Weight });
-            return JArray.FromObject(rows);
-        }
-
-        private static JObject RecordDefaultPose(JObject identity, JArray rows)
-        {
-            var snapshot = new JObject
-            {
-                ["identity"] = identity, ["observed"] = true, ["nonZero"] = rows,
-                ["capturedAt"] = DateTimeOffset.UtcNow.ToString("o"),
-            };
-            SessionState.SetString(DefaultPoseKey, snapshot.ToString(Newtonsoft.Json.Formatting.None));
-            return snapshot;
-        }
-
-        private static JObject ReadDefaultPose(JObject identity)
-        {
-            var prior = SessionState.GetString(DefaultPoseKey, "");
-            if (!string.IsNullOrEmpty(prior))
-            {
-                var snapshot = JObject.Parse(prior);
-                if (JToken.DeepEquals(snapshot["identity"], identity)) return snapshot;
-            }
-            return new JObject { ["observed"] = false, ["reason"] = "matching_edit_sample_unavailable" };
-        }
-
-        private static JArray ObservePlayBindings(Transform root, SelectedRenderer[] renderers, JArray pose, List<object> unreadable)
-        {
-            var targets = renderers.ToDictionary(item => item.Renderer, item => item.Path);
-            var active = new HashSet<(string path, string shape)>(pose.Select(row =>
-                ((string)row["rendererPath"], (string)row["blendshapeName"])));
-            var result = new JArray();
-            foreach (var animator in root.GetComponentsInChildren<Animator>(false))
-            {
-                if (!animator.isActiveAndEnabled || !animator.isInitialized) continue;
-                var animatorPath = ComponentCrudCore.GetHierarchyPath(animator.transform);
-                List<UnityEngine.Animations.AnimatorControllerPlayable> controllers;
-                try { controllers = RuntimeObservation.Controllers(animator); }
-                catch (InvalidOperationException) { controllers = null; }
-                if (controllers == null)
-                {
-                    for (var layer = 0; layer < animator.layerCount; layer++)
-                        AddPlayLayer(animator, animatorPath, null, animator.GetLayerName(layer), animator.GetLayerWeight(layer),
-                            animator.GetCurrentAnimatorClipInfo(layer), animator.GetNextAnimatorClipInfo(layer), targets, active, result);
-                    if (animator.layerCount == 0)
-                        Unreadable(unreadable, "playAnimator", animatorPath, "controller layers");
-                    continue;
-                }
-                for (var slot = 0; slot < controllers.Count; slot++)
-                {
-                    var controller = controllers[slot];
-                    for (var layer = 0; layer < controller.GetLayerCount(); layer++)
-                        AddPlayLayer(animator, animatorPath, slot, controller.GetLayerName(layer), controller.GetLayerWeight(layer),
-                            controller.GetCurrentAnimatorClipInfo(layer), controller.GetNextAnimatorClipInfo(layer), targets, active, result);
-                }
-            }
-            return result;
-        }
-
-        internal static void AddPlayLayer(Animator animator, string animatorPath, int? controllerIndex,
-            string layerName, float layerWeight, AnimatorClipInfo[] current, AnimatorClipInfo[] next,
-            Dictionary<SkinnedMeshRenderer, string> targets, HashSet<(string path, string shape)> active, JArray result, bool includeCurve = false)
-        {
-            foreach (var sample in current.Select(value => (value, phase: "current"))
-                .Concat(next.Select(value => (value, phase: "transition"))))
-            {
-                var clip = sample.value.clip;
-                if (clip == null || sample.value.weight <= 0) continue;
-                foreach (var binding in AnimationUtility.GetCurveBindings(clip))
-                {
-                    if (binding.type != typeof(SkinnedMeshRenderer) || !binding.propertyName.StartsWith("blendShape.", StringComparison.Ordinal)) continue;
-                    var renderer = AnimationUtility.GetAnimatedObject(animator.gameObject, binding) as SkinnedMeshRenderer;
-                    var shape = binding.propertyName.Substring("blendShape.".Length);
-                    if (renderer == null || !targets.TryGetValue(renderer, out var path) || !active.Contains((path, shape))) continue;
-                    result.Add(JObject.FromObject(new { rendererPath = path, blendshapeName = shape, animatorPath,
-                        controllerIndex, layerName, layerWeight, sample.phase, clipName = clip.name,
-                        clipPath = AssetDatabase.GetAssetPath(clip), clipWeight = sample.value.weight }));
-                    if (includeCurve)
-                    {
-                        var curve = AnimationUtility.GetEditorCurve(clip, binding);
-                        if (curve != null && curve.length > 0)
-                        {
-                            var keys = curve.keys;
-                            result.Last["curveKeys"] = JObject.FromObject(new { count = keys.Length,
-                                minValue = keys.Min(key => key.value), maxValue = keys.Max(key => key.value) });
-                        }
-                    }
-                }
-            }
-        }
-
-        private static object[] ScanClips(Transform root, IEnumerable<SelectedRenderer> selectedRenderers,
-            HashSet<string> rendererFilter, HashSet<string> shapeFilter, HashSet<string> clipPaths, int offset,
-            List<object> unreadable, HashSet<(string rendererPath, string blendshapeName)> unresolved, out bool truncated)
-        {
-            var renderers = selectedRenderers.ToLookup(item => item.Path, StringComparer.Ordinal);
-            var controllers = new List<ControllerSource>();
-            var hasAvatarDescriptor = false;
-            foreach (var descriptor in ComponentsByName(root, "VRCAvatarDescriptor"))
-            {
-                hasAvatarDescriptor = true;
-                var serialized = new SerializedObject(descriptor);
-                var layers = serialized.FindProperty("baseAnimationLayers");
-                if (layers?.isArray != true)
-                {
-                    Unreadable(unreadable, "FX", ComponentCrudCore.GetHierarchyPath(descriptor.transform), "baseAnimationLayers");
-                    continue;
-                }
-                for (var i = 0; i < layers.arraySize; i++)
-                {
-                    var layer = layers.GetArrayElementAtIndex(i);
-                    var type = ReadEnum(layer.FindPropertyRelative("type"));
-                    if (type == null)
-                    {
-                        Unreadable(unreadable, "FX", ComponentCrudCore.GetHierarchyPath(descriptor.transform), "baseAnimationLayers.type");
-                        continue;
-                    }
-                    if (!string.Equals(type, "FX", StringComparison.OrdinalIgnoreCase)) continue;
-                    var animation = layer.FindPropertyRelative("animatorController");
-                    if (animation?.propertyType != SerializedPropertyType.ObjectReference)
-                        Unreadable(unreadable, "FX", ComponentCrudCore.GetHierarchyPath(descriptor.transform), "baseAnimationLayers.animatorController");
-                    else if (animation.objectReferenceValue is RuntimeAnimatorController controller)
-                        controllers.Add(new ControllerSource { Controller = controller, BindingBasePath = "" });
-                }
-            }
-            if (!hasAvatarDescriptor)
-                foreach (var animator in root.GetComponentsInChildren<Animator>(true))
-                    if (animator.runtimeAnimatorController != null)
-                        controllers.Add(new ControllerSource { Controller = animator.runtimeAnimatorController,
-                            BindingBasePath = RelativePath(root, animator.transform) });
-            foreach (var component in ComponentsByName(root, "ModularAvatarMergeAnimator"))
-            {
-                var serialized = new SerializedObject(component);
-                var property = serialized.FindProperty("animator");
-                var layer = ReadEnum(serialized.FindProperty("layerType"));
-                var componentPath = ComponentCrudCore.GetHierarchyPath(component.transform);
-                if (layer == null || property?.propertyType != SerializedPropertyType.ObjectReference)
-                {
-                    Unreadable(unreadable, "ModularAvatarMergeAnimator", componentPath, "layerType or animator");
-                    continue;
-                }
-                if (!string.Equals(layer, "FX", StringComparison.OrdinalIgnoreCase)
-                    || !(property.objectReferenceValue is RuntimeAnimatorController controller)) continue;
-                var mode = ReadEnum(serialized.FindProperty("pathMode"));
-                var relativeRootProperty = mode == "Relative" ? serialized.FindProperty("relativePathRoot.referencePath") : null;
-                if (mode != "Absolute" && relativeRootProperty?.propertyType != SerializedPropertyType.String)
-                {
-                    Unreadable(unreadable, "ModularAvatarMergeAnimator", componentPath, "pathMode or relativePathRoot");
-                    continue;
-                }
-                var relativeRoot = relativeRootProperty?.stringValue ?? "";
-                var bindingBasePath = mode == "Absolute"
-                    ? "" : (string.IsNullOrEmpty(relativeRoot) ? RelativePath(root, component.transform)
-                        : relativeRoot == "$$$AVATAR_ROOT$$$" ? "" : relativeRoot);
-                controllers.Add(new ControllerSource { Controller = controller, BindingBasePath = bindingBasePath });
-            }
-
-            var output = new List<object>();
-            var matched = 0;
-            foreach (var source in controllers.GroupBy(item => item.Controller.GetInstanceID() + ":" + item.BindingBasePath, StringComparer.Ordinal)
-                .Select(group => group.First()))
-            {
-                var layers = ControllerLayers(source.Controller);
-                if (layers == null)
-                {
-                    Unreadable(unreadable, "FX", AssetDatabase.GetAssetPath(source.Controller), "controller layers");
-                    continue;
-                }
-                foreach (var layer in layers)
-                foreach (var state in States(layer.stateMachine))
-                foreach (var clip in Clips(state.motion))
-                {
-                    var effectiveClip = EffectiveClip(source.Controller, clip);
-                    if (effectiveClip == null) continue;
-                    var clipPath = AssetDatabase.GetAssetPath(effectiveClip);
-                    if (!Matches(clipPaths, clipPath)) continue;
-                    foreach (var binding in AnimationUtility.GetCurveBindings(effectiveClip))
-                    {
-                        if (binding.type != typeof(SkinnedMeshRenderer) || !binding.propertyName.StartsWith("blendShape.", StringComparison.OrdinalIgnoreCase)) continue;
-                        var rendererPath = JoinPath(root, CombineRelativePath(source.BindingBasePath, binding.path));
-                        var name = binding.propertyName.Substring("blendShape.".Length);
-                        if (!Matches(rendererFilter, rendererPath) || !Matches(shapeFilter, name)) continue;
-                        if (!renderers[rendererPath].Any(item => item.Renderer.sharedMesh.GetBlendShapeIndex(name) >= 0))
-                        {
-                            unresolved.Add((rendererPath, name));
-                            continue;
-                        }
-                        var curve = AnimationUtility.GetEditorCurve(effectiveClip, binding);
-                        if (curve == null)
-                        {
-                            Unreadable(unreadable, "FX", clipPath, binding.path + ":" + binding.propertyName);
-                            continue;
-                        }
-                        if (curve.length == 0) continue;
-                        if (matched++ < offset) continue;
-                        if (output.Count == FxClipPageSize) { truncated = true; return output.ToArray(); }
-                        var values = SampleCurve(curve);
-                        output.Add(new { layerName = layer.name, stateName = state.name, motionTimeParameter = TimeParameter(state),
-                            clipPath, clipName = effectiveClip.name, rendererPath, blendshapeName = name,
-                            minValue = values.Min(), maxValue = values.Max(), rangeBasis = "sampled_curve_at_key_times_and_16_subdivisions_per_segment" });
-                    }
-                }
-            }
-            truncated = false;
-            return output.ToArray();
-        }
-
-        private static AnimationClip EffectiveClip(RuntimeAnimatorController controller, AnimationClip clip)
-        {
-            var chain = new List<AnimatorOverrideController>();
-            while (controller is AnimatorOverrideController overrides)
-            {
-                chain.Add(overrides);
-                controller = overrides.runtimeAnimatorController;
-            }
-            var effective = clip;
-            for (var i = chain.Count - 1; i >= 0; i--)
-            {
-                var replacements = new List<KeyValuePair<AnimationClip, AnimationClip>>();
-                chain[i].GetOverrides(replacements);
-                var replacement = replacements.FirstOrDefault(pair => pair.Key == effective);
-                if (replacement.Key != null && replacement.Value != null) effective = replacement.Value;
-            }
-            return effective;
-        }
-
-        private static float[] SampleCurve(AnimationCurve curve)
-        {
-            var values = new List<float>();
-            var keys = curve.keys;
-            values.AddRange(keys.Select(key => key.value));
-            for (var segment = 0; segment + 1 < keys.Length; segment++)
-                for (var step = 1; step < 16; step++)
-                    values.Add(curve.Evaluate(Mathf.Lerp(keys[segment].time, keys[segment + 1].time, step / 16f)));
-            return values.ToArray();
-        }
-
-        private static IEnumerable<AnimatorControllerLayer> ControllerLayers(RuntimeAnimatorController controller)
-        {
-            if (controller is AnimatorController animatorController) return animatorController.layers;
-            if (controller is AnimatorOverrideController overrides) return ControllerLayers(overrides.runtimeAnimatorController);
-            return null;
-        }
-
-        private static IEnumerable<AnimatorState> States(AnimatorStateMachine machine)
-        {
-            if (machine == null) yield break;
-            foreach (var child in machine.states) yield return child.state;
-            foreach (var child in machine.stateMachines)
-                foreach (var state in States(child.stateMachine)) yield return state;
-        }
-
-        private static IEnumerable<AnimationClip> Clips(Motion motion)
-        {
-            if (motion is AnimationClip clip) { yield return clip; yield break; }
-            if (!(motion is BlendTree tree)) yield break;
-            foreach (var child in tree.children)
-                foreach (var nested in Clips(child.motion)) yield return nested;
-        }
-
-        private static string TimeParameter(AnimatorState state)
-        {
-            var property = state.GetType().GetProperty("timeParameter", BindingFlags.Instance | BindingFlags.Public);
-            var active = state.GetType().GetProperty("timeParameterActive", BindingFlags.Instance | BindingFlags.Public);
-            return active?.GetValue(state, null) is bool enabled && enabled ? property?.GetValue(state, null) as string : "";
-        }
-
         private static object[] ScanComponents(Transform root, string typeNamePart, HashSet<string> shapeFilter,
             IEnumerable<SelectedRenderer> selectedRenderers, List<object> unreadable)
         {
@@ -554,8 +303,9 @@ namespace VRCForge.Editor
             var rows = new List<object>();
             foreach (var component in ComponentsByName(root, typeNamePart))
             {
-                var serialized = new SerializedObject(component);
+                using var serialized = new SerializedObject(component);
                 var componentPath = ComponentCrudCore.GetHierarchyPath(component.transform);
+                var componentKey = EngramFacts.Key(component);
                 if (typeNamePart == "ModularAvatarShapeChanger")
                 {
                     var shapes = serialized.FindProperty("m_shapes");
@@ -587,16 +337,17 @@ namespace VRCForge.Editor
                         if (targetRenderer == null || targetRenderer.sharedMesh == null
                             || targetRenderer.sharedMesh.GetBlendShapeIndex(name) < 0)
                         {
-                            rows.Add(new { componentPath, unresolved = true, reason = "target_renderer_or_blendshape_not_found",
+                            Unreadable(unreadable, typeNamePart, componentPath, target + ":" + name);
+                            rows.Add(new { componentPath, componentKey, unresolved = true, reason = "target_renderer_or_blendshape_not_found",
                                 requestedRendererPath = target, blendshapeName = name, changeAction = change ?? "unreadable", activeInHierarchy = component.gameObject.activeInHierarchy });
                             continue;
                         }
-                        if (validPaths.Count > 0 && !validPaths.Contains(target)) continue;
+                        if (!validPaths.Contains(target)) continue;
                         if (change == "Delete")
                         {
                             // MA can build a permanent removal or a conditional hide. The declaration alone
                             // cannot establish which topology is present on the built avatar.
-                            rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy,
+                            rows.Add(new { componentPath, componentKey, activeInHierarchy = component.gameObject.activeInHierarchy,
                                 rendererPath = target, blendshapeName = name, changeAction = change,
                                 targetWeightReadStatus = "not_applicable", meshEffect = "declared_section_removal",
                                 builtMeshEffectVerified = false });
@@ -606,7 +357,7 @@ namespace VRCForge.Editor
                         float? weight = value?.propertyType == SerializedPropertyType.Float ? value.floatValue : (float?)null;
                         if (weight.HasValue && (float.IsNaN(weight.Value) || float.IsInfinity(weight.Value))) weight = null;
                         if (!weight.HasValue) Unreadable(unreadable, typeNamePart, componentPath, "m_shapes.Value");
-                        rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy, rendererPath = target,
+                        rows.Add(new { componentPath, componentKey, activeInHierarchy = component.gameObject.activeInHierarchy, rendererPath = target,
                             blendshapeName = name, changeAction = change ?? "unreadable", targetWeight = weight,
                             targetWeightReadStatus = weight.HasValue ? "observed" : "unreadable", disablesWhenGameObjectInactive = true });
                     }
@@ -648,13 +399,14 @@ namespace VRCForge.Editor
                         if (targetRenderer == null || targetRenderer.sharedMesh == null || targetRenderer.sharedMesh.GetBlendShapeIndex(targetName) < 0
                             || sourceRenderer == null || sourceRenderer.sharedMesh == null || sourceRenderer.sharedMesh.GetBlendShapeIndex(sourceName) < 0)
                         {
-                            rows.Add(new { componentPath, unresolved = true, reason = "sync_source_or_target_renderer_blendshape_not_found",
+                            Unreadable(unreadable, typeNamePart, componentPath, sourcePath + ":" + sourceName + " -> " + targetName);
+                            rows.Add(new { componentPath, componentKey, unresolved = true, reason = "sync_source_or_target_renderer_blendshape_not_found",
                                 sourceRendererPath = sourcePath, targetRendererPath = componentPath,
                                 sourceBlendshapeName = sourceName, targetBlendshapeName = targetName, remapValid, remapKeys,
                                 activeInHierarchy = component.gameObject.activeInHierarchy });
                             continue;
                         }
-                        rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy,
+                        rows.Add(new { componentPath, componentKey, activeInHierarchy = component.gameObject.activeInHierarchy,
                             sourceRendererPath = sourcePath, targetRendererPath = componentPath,
                             sourceBlendshapeName = sourceName, targetBlendshapeName = targetName, remapValid, remapKeys,
                             componentEnabled = (component as Behaviour)?.enabled ?? false });
@@ -663,7 +415,7 @@ namespace VRCForge.Editor
                 else
                 {
                     var rendererPath = componentPath;
-                    if (validPaths.Count > 0 && !validPaths.Contains(rendererPath)) continue;
+                    if (!validPaths.Contains(rendererPath)) continue;
                     var selectedShapes = new List<string>();
                     var keys = serialized.FindProperty("shapeKeysSet");
                     var keyIterator = keys?.Copy();
@@ -679,11 +431,13 @@ namespace VRCForge.Editor
                         if (keys == null)
                             Unreadable(unreadable, componentKind, componentPath, "shapeKeysSet");
                         if (selectedShapes.Count == 0 && shapeFilter.Count > 0) continue;
+                        if (keys != null && selectedShapes.Count == 0)
+                            Unreadable(unreadable, componentKind, componentPath, "no shape keys resolved");
                         var tolerance = serialized.FindProperty("tolerance");
                         var invert = serialized.FindProperty("invertSelection");
                         if (tolerance?.propertyType != SerializedPropertyType.Float || invert?.propertyType != SerializedPropertyType.Boolean)
                             Unreadable(unreadable, componentKind, componentPath, "tolerance or invertSelection");
-                        rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy, rendererPath,
+                        rows.Add(new { componentPath, componentKey, activeInHierarchy = component.gameObject.activeInHierarchy, rendererPath,
                             blendshapeNames = selectedShapes.Distinct().ToArray(),
                             tolerance = tolerance?.propertyType == SerializedPropertyType.Float ? tolerance.doubleValue : (double?)null,
                             invertSelection = invert?.propertyType == SerializedPropertyType.Boolean ? invert.boolValue : (bool?)null,
@@ -719,7 +473,7 @@ namespace VRCForge.Editor
                                 rotation = new { rotation.x, rotation.y, rotation.z, rotation.w }
                             });
                         }
-                        rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy, rendererPath,
+                        rows.Add(new { componentPath, componentKey, activeInHierarchy = component.gameObject.activeInHierarchy, rendererPath,
                             removeInBox = removeInBox?.propertyType == SerializedPropertyType.Boolean ? removeInBox.boolValue : (bool?)null,
                             boxes = boxRows.ToArray(), componentKind });
                     }

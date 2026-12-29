@@ -26,6 +26,7 @@ namespace VRCForge.Editor
             bool[] bodyRegionScope, bool[] bodyTriangleCoverage, Renderer[] explicitOuters,
             SkinnedMeshRegionInspection.SampleMeshes sample)
         {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
             var bodyPath = ComponentCrudCore.GetHierarchyPath(body.transform);
             var avatarPath = ComponentCrudCore.GetHierarchyPath(avatar.transform);
             var bodyBounds = RegionBounds(body, bodyRegionScope, bodyTriangleCoverage, sample);
@@ -103,6 +104,9 @@ namespace VRCForge.Editor
                 }
             }
 
+            var discoveryMs = timer.Elapsed.TotalMilliseconds;
+            var fitTiming = new SkinnedMeshLayerFit.Timing();
+            timer.Restart();
             var pairRows = new JArray();
             var unmeasured = new JArray();
             var bodyOuters = explicitOuters.Concat(candidates.Select(item => item.Renderer)).ToArray();
@@ -115,7 +119,7 @@ namespace VRCForge.Editor
             {
                 if (outers.Length == 0) return;
                 var receipt = JObject.FromObject(SkinnedMeshLayerFit.Measure(inner, outers, scope,
-                    compareEachOuterToInner: true, sample: sample));
+                    compareEachOuterToInner: true, sample: sample, timing: fitTiming));
                 foreach (var pair in receipt["activeLayerPairs"].Concat(receipt["unmeasuredDeclaredPairs"]))
                 {
                     var key = ((string)pair["outerPath"], (int)pair["outerRendererComponentIndex"]);
@@ -128,6 +132,7 @@ namespace VRCForge.Editor
             MeasurePairs(body, bodyOuters, index => bodyRegionScope[index] && bodyTriangleCoverage[index]);
             foreach (var candidate in candidates)
                 MeasurePairs(candidate.Renderer, explicitOuters, candidate.Surface.Contains);
+            var pairMs = timer.Elapsed.TotalMilliseconds;
             var received = pairRows.Count + unmeasured.Count;
 
             var meshCoverage = new JObject
@@ -146,7 +151,9 @@ namespace VRCForge.Editor
                 ["expectedPairCount"] = expected,
                 ["receivedPairReceiptCount"] = received,
                 ["complete"] = discoveryComplete && expected > 0 && unmeasured.Count == 0 && pairRows.Count == expected,
-                ["searchReachMm"] = SkinnedMeshLayerFit.Reach * 1000f
+                ["searchReachMm"] = SkinnedMeshLayerFit.Reach * 1000f,
+                ["timingMs"] = new JObject { ["candidateDiscovery"] = discoveryMs, ["pairs"] = pairMs,
+                    ["surfaceBuild"] = fitTiming.SurfaceMs, ["rays"] = fitTiming.RayMs, ["crossings"] = fitTiming.CrossingMs }
             };
             var driverRenderers = candidates.Select(item => item.Renderer)
                 .Concat(explicitOuters.OfType<SkinnedMeshRenderer>()).Distinct().ToArray();

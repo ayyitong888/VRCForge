@@ -100,6 +100,11 @@ QUESTION_INPUT_SCHEMA = {
                                "description": "For a visual_checkpoint, cite the actual observation action IDs being shown, when available."},
         "reviewedCaptureIds": {"type": "array", "maxItems": 32, "items": {"type": "string"},
                               "description": "Exact capture IDs to show, including an earlier comparison frame or a specific view from a repeated or multi-view capture."},
+        "modelReview": {"type": "string", "enum": ["settled_normal_clear", "needs_adjustment"],
+                        "description": "For runtime observation acceptance, only after inspecting the actual images and mesh, "
+                                       "confirm a settled target, normal visibility and no known issues with settled_normal_clear. "
+                                       "Cite reviewedCaptureIds as jobId:fileIndex from one observation run, visualEvidenceTarget "
+                                       "as the avatar path and reviewedTodoIds. Use a decision instead if adjustment is needed."},
         "reviewedTodoIds": {"type": "array", "maxItems": 16, "uniqueItems": True,
                             "items": {"type": "string", "minLength": 1, "maxLength": 120},
                             "description": "For a visual_checkpoint, identify the current conversation's TODO items whose result the user is being asked to review."},
@@ -205,6 +210,7 @@ class RuntimeQuestionResolutionPort:
     separate_user_message: bool = False
     accepted_reviews: Callable[[str, str], set[tuple[str, str]]] | None = None
     review_captures: Callable[[Mapping[str, object]], dict[str, object]] | None = None
+    review_current: Callable[[Mapping[str, object]], bool] | None = None
 
 
 class AgentQuestionPersistence:
@@ -675,6 +681,12 @@ class AgentQuestionService:
             event["userActionSummary"] = action_summary
         event["blocking"] = blocking
         if kind == "visual_checkpoint" and isinstance(review := values.get("_validatedVisualEvidence"), Mapping):
+            if review.get("reviewError"):
+                raise AgentQuestionServiceError(f"Invalid visual evidence: {review['reviewError']}", status_code=400)
+            if review.get("observationRunId"):
+                event["observationRunId"] = review["observationRunId"]
+            if review.get("observationRunId") or review.get("requiresCaptureDisplay"):
+                event["requiresCaptureDisplay"] = True
             event.update({key: review[key] for key in ("visualEvidenceTarget", "reviewedActionIds", "reviewedVisualActionIds",
                                                        "reviewedVisualReceiptIds", "reviewedCaptures", "unavailableCaptureIds", "visualReview")
                           if key in review})
@@ -728,6 +740,9 @@ class AgentQuestionService:
                             })
                             existing = self._project(include_answered=False)[str(existing["questionId"])]
                         return {"ok": True, "question": self._redact(existing), "deduplicated": True}
+            if event.get("observationRunId") and visual_feedback.already_reviewed(
+                    event, self._project(include_answered=True).values(), self._scope.normalize_path):
+                raise AgentQuestionServiceError("This visual observation has already been reviewed.", status_code=409)
             self._persistence.append(event)
             created = self._project(include_answered=True).get(question_id)
         if created is None:
@@ -834,6 +849,11 @@ class AgentQuestionService:
                             raise AgentQuestionServiceError("Selected Question option does not match the visual resolution.", status_code=400)
                         if not declared_resolution and not option_resolution:
                             raise AgentQuestionServiceError("Selected Question option has no declared visual resolution.", status_code=400)
+                    if resolution == "pass" and existing.get("requiresCaptureDisplay"):
+                        error = visual_feedback.acceptance_error(existing, values.get("displayedCaptureUris"),
+                                                                 current.values(), self._scope.normalize_path, self._runtime_resolution)
+                        if error:
+                            raise AgentQuestionServiceError(error, status_code=409)
                     # Keep a new continuation identity when an older app saved
                     # non-terminal feedback for this same question.
                     try:

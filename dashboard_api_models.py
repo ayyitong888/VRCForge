@@ -849,6 +849,7 @@ class AgentQuestionCreateRequest(BaseModel):
 
 
 class AgentQuestionAnswerRequest(BaseModel):
+    displayed_capture_uris: list[str] = Field(default_factory=list, alias="displayedCaptureUris")
     answer: str = ""
     resolution: Literal["", "pass", "fail", "uncertain", "later"] = ""
     settle_only: bool = Field(

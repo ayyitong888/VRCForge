@@ -5,7 +5,7 @@ import { serializeChatAttachments } from "../../../lib/conversation-utils";
 
 type AnswerOwner = { id: string; sessionId?: string; projectPath?: string };
 type AnswerReceipt = Awaited<ReturnType<typeof answerAgentQuestion>>;
-type AnswerOperation = (questionId: string, optionId: string, value: string, attachments?: ChatAttachment[]) => Promise<boolean>;
+type AnswerOperation = (questionId: string, optionId: string, value: string, attachments?: ChatAttachment[], displayedCaptureUris?: string[]) => Promise<boolean>;
 
 export function createQuestionAnswerActions(input: {
   endpoint: string;
@@ -18,8 +18,8 @@ export function createQuestionAnswerActions(input: {
   refreshContinuations(): void;
   unavailableMessage(): string;
   reportFailure(cause: unknown): string;
-}): { answerFromCard: (questionId: string, optionId: string, value: string) => Promise<void>; submitFromComposer: AnswerOperation } {
-  const submitAnswer: AnswerOperation = async (questionId, optionId, value, attachments = []) => {
+}): { answerFromCard: (questionId: string, optionId: string, value: string, displayedCaptureUris?: string[]) => Promise<void>; submitFromComposer: AnswerOperation } {
+  const submitAnswer: AnswerOperation = async (questionId, optionId, value, attachments = [], displayedCaptureUris) => {
     input.activateChat();
     const question = input.getQuestion(questionId);
     if (!question || question.status !== "pending") return false;
@@ -28,7 +28,7 @@ export function createQuestionAnswerActions(input: {
 
     input.inFlight.add(key);
     try {
-      return await answerQuestion(question, optionId, value, attachments);
+      return await answerQuestion(question, optionId, value, attachments, displayedCaptureUris);
     } catch (cause) {
       throw new Error(input.reportFailure(cause));
     } finally {
@@ -36,8 +36,8 @@ export function createQuestionAnswerActions(input: {
     }
   };
 
-  const answerFromCard = async (questionId: string, optionId: string, value: string) => {
-    if (!await submitAnswer(questionId, optionId, value)) {
+  const answerFromCard = async (questionId: string, optionId: string, value: string, displayedCaptureUris?: string[]) => {
+    if (!await submitAnswer(questionId, optionId, value, [], displayedCaptureUris)) {
       throw new Error(input.unavailableMessage());
     }
   };
@@ -47,6 +47,7 @@ export function createQuestionAnswerActions(input: {
     optionId: string,
     value: string,
     attachments: ChatAttachment[],
+    displayedCaptureUris?: string[],
   ): Promise<boolean> {
     const owner = await input.loadOwner(question);
     const latest = input.getQuestion(question.questionId);
@@ -55,6 +56,7 @@ export function createQuestionAnswerActions(input: {
     const receipt: AnswerReceipt = await answerAgentQuestion(input.endpoint, question.questionId, {
       answer: value,
       selectedOptionId: optionId,
+      ...(displayedCaptureUris ? { displayedCaptureUris } : {}),
       ...(attachments.length ? { attachments: serializeChatAttachments(attachments) } : {}),
       sessionId: question.sessionId || owner?.sessionId,
       projectRoot: question.projectRoot || owner?.projectPath || undefined,

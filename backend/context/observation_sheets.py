@@ -39,7 +39,7 @@ def groups(result, limit):
                               "avatarPath": result.get("avatarPath"),
                               "outfitClipping": "confirm_settled_target_first" if sample in followups else "diagnostic_only"}),
                           "fileIndex": len(cells),
-                          **({"viewRegion": view["viewRegion"]} if scene and view.get("viewRegion") else {}),
+                          **({"viewRegion": view["viewRegion"]} if view.get("viewRegion") else {}),
                           "width": result.get("width"), "height": result.get("height"),
                           "sampleIndex": sample, "viewIndex": view["viewIndex"] if scene else index, "resourceUri": view.get("resourceUri")})
     width, height = result.get("width"), result.get("height")

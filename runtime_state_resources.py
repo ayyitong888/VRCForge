@@ -115,6 +115,9 @@ def _select_inline_states(result, selection):
 
 def _outfit_clipping_samples(result):
     """Keep every image. Only a delayed follow-up can be checked for a settled outfit."""
+    if "stateIndices" in (result.get("stateBatch") or {}):
+        from backend.unity.observation_series import review_pairs
+        return review_pairs(result)
     steps = result.get("stepReceipts", [])
     batch = result.get("stateBatch") is not None
     expected = result.get("requestedValue")

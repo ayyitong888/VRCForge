@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.PackageManager;
@@ -52,6 +53,20 @@ namespace VRCForge.Editor
             public string importEventPackageName { get; set; } = "";
             public string status { get; set; } = "pending";
             public DateTime createdUtc { get; set; } = DateTime.UtcNow;
+            // SessionState survives a domain reload in the same Editor process.
+            public long timingOrigin { get; set; } = Stopwatch.GetTimestamp();
+            public JObject importTimingMs { get; set; } = new JObject();
+            internal double ElapsedMs => (Stopwatch.GetTimestamp() - timingOrigin) * 1000d / Stopwatch.Frequency;
+
+            internal void Measure(string phase, Action work)
+            {
+                var start = ElapsedMs;
+                try { work(); }
+                finally
+                {
+                    importTimingMs[phase] = ((double?)importTimingMs[phase] ?? 0d) + (ElapsedMs - start);
+                }
+            }
             public DateTime? completedUtc { get; set; }
             public JObject result { get; set; }
             public bool restoredAfterDomainReload { get; set; }
@@ -163,7 +178,11 @@ namespace VRCForge.Editor
                     {
                         var staged = ImportArchivePath(job);
                         Directory.CreateDirectory(Path.GetDirectoryName(staged));
-                        try { PrepareImportArchive(packagePath, staged, expectedAssetPaths, parameters, job.projectPath); }
+                        try
+                        {
+                            job.Measure("archivePreparation", () =>
+                                PrepareImportArchive(packagePath, staged, expectedAssetPaths, parameters, job.projectPath));
+                        }
                         catch (Exception exception)
                         {
                             var cleanupError = exception.Data["temporaryArchiveCleanupError"] as string;
@@ -191,7 +210,12 @@ namespace VRCForge.Editor
                         {
                             importInvocationJobId = job.jobId;
                         }
-                        AssetDatabase.ImportPackage(staged, parameters.interactive ?? false);
+                        job.importTimingMs["invokeAt"] = job.ElapsedMs;
+                        job.Measure("importPackageCall", () => AssetDatabase.ImportPackage(staged, parameters.interactive ?? false));
+                        // A synchronous callback can finish inside ImportPackage. Call time
+                        // includes such callbacks and must not be added to their durations.
+                        if (job.result != null) job.result["importTimingMs"] = job.importTimingMs.DeepClone();
+                        PersistJob(job);
                     }
                     catch (Exception exception)
                     {
@@ -259,6 +283,7 @@ namespace VRCForge.Editor
                 ["completedReadbackFailureCount"] = job.completedReadbackFailureCount,
                 ["selectedItemsEvidence"] = BuildSelectedItemsEvidence(job),
                 ["createdUtc"] = job.createdUtc.ToString("O"),
+                ["importTimingMs"] = job.importTimingMs.DeepClone(),
             };
             if (job.readbackDiagnostic != null) payload.Merge(job.readbackDiagnostic);
             return payload;
@@ -363,6 +388,7 @@ namespace VRCForge.Editor
                     // on the stack, then require that exact event identity for
                     // every later terminal callback.
                     job.startedForThisJob = true;
+                    job.importTimingMs["startedAt"] = job.ElapsedMs;
                     job.importEventPackageName = packageName ?? "";
                     job.status = "running";
                     PersistJob(job);
@@ -412,6 +438,7 @@ namespace VRCForge.Editor
                 return;
             }
             // Persist the matched Unity terminal event before refresh can reload Core.
+            job.importTimingMs["callbackAt"] = job.ElapsedMs;
             job.importCompletedObserved = true;
             job.importCompletedObservedUtc = job.importCompletedObservedUtc ?? DateTime.UtcNow;
             job.importCompletionEvidence = "matched_import_package_completed_event";
@@ -420,7 +447,8 @@ namespace VRCForge.Editor
             PersistJob(job);
             try
             {
-                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                job.Measure("callbackRefresh", () =>
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate));
                 if (EditorApplication.isCompiling || EditorApplication.isUpdating)
                 {
                     return;
@@ -494,6 +522,8 @@ namespace VRCForge.Editor
             {
                 job.status = status;
                 job.completedUtc = DateTime.UtcNow;
+                job.importTimingMs["terminalAt"] = job.ElapsedMs;
+                result["importTimingMs"] = job.importTimingMs.DeepClone();
                 result["createdUtc"] = job.createdUtc.ToString("O");
                 result["completedUtc"] = job.completedUtc.Value.ToString("O");
                 result["importCompletedObserved"] = job.importCompletedObserved;
@@ -526,6 +556,8 @@ namespace VRCForge.Editor
 
         private static void CompleteExpectedReadback(ImportJob job, string source = null, bool cleanupArchive = true)
         {
+            JArray assets = null;
+            job.Measure("assetReadback", () => assets = JArray.FromObject(ReadExpectedAssets(job.expectedAssetPaths)));
             var result = new JObject
             {
                 ["ok"] = true,
@@ -535,7 +567,7 @@ namespace VRCForge.Editor
                 ["projectPath"] = job.projectPath,
                 ["unityPackagePath"] = job.unityPackagePath,
                 ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
-                ["expectedAssets"] = JArray.FromObject(ReadExpectedAssets(job.expectedAssetPaths)),
+                ["expectedAssets"] = assets,
                 ["mutationStarted"] = true,
                 ["committed"] = true,
                 ["commitState"] = "complete",
@@ -687,6 +719,8 @@ namespace VRCForge.Editor
             var payload = new JObject
             {
                 ["schema"] = "vrcforge.unitypackage-import-job.v1",
+                ["timingOrigin"] = job.timingOrigin,
+                ["importTimingMs"] = job.importTimingMs.DeepClone(),
                 ["jobId"] = job.jobId,
                 ["projectPath"] = job.projectPath,
                 ["unityPackagePath"] = job.unityPackagePath,

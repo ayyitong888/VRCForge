@@ -1,12 +1,9 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import os
-import re
 import stat
-import tarfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -16,7 +13,10 @@ from backend.approval.import_scope import require_single_package
 from backend.unity.import_receipts import matched_completion, require_matching_observation
 from backend.tools.contracts import AgentGatewayError
 from backend.diagnostics.tool_receipt import diagnostic_receipt
-from backend.diagnostics.dispatch_timing import included_cost, job_wait
+from backend.diagnostics.dispatch_timing import included_cost, job_wait, tool_interval
+from backend.unity.import_readback import (
+    PackageReadback, finish_source_read, import_meta_guid, package_assets, start_source_read,
+)
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     build_prepared_execution_plan,
@@ -26,7 +26,6 @@ from prepared_unity_execution import (
 )
 from backend.unity.package_inventory import (
     direct_unitypackage_preview, embedded_package_roots, is_import_destination, prepared_import_summary,
-    unitypackage_member_parts,
 )
 from outfit_package_inspector import TEXTURE_EXTENSIONS
 from outfit_import_planner import loose_outfit_inventory, select_loose_avatar_texture_assets
@@ -111,14 +110,8 @@ def _core_failure_diagnostics(exc: BaseException) -> dict[str, Any]:
     }
 
 
-def _import_meta_guid(data: bytes) -> str:
-    # Only the top-level identity counts. Importers can also store nested GUID references.
-    match = re.search(rb"(?m)^guid:[ \t]*([0-9a-fA-F]{32})[ \t]*\r?$", data.removeprefix(b"\xef\xbb\xbf"))
-    return match[1].decode("ascii").lower() if match else ""
-
-
 def verify_unitypackage_asset_content(
-    package_path: str | Path,
+    package_path: str | Path | PackageReadback,
     project_path: str | Path,
     expected_asset_paths: list[str],
     capture_regular_file: Callable[[Path, str], tuple[dict[str, Any], str]],
@@ -131,40 +124,26 @@ def verify_unitypackage_asset_content(
     if not expected:
         return {"verified": True, "checked": 0, "assets": [], "packageBytesMatch": True, "rewrittenOnImport": []}
     roots = embedded_package_roots(expected)
-    package_assets: dict[str, dict[str, Any]] = {}
-    guid_assets: dict[str, dict[str, Any]] = {}
-    with tarfile.open(Path(package_path), mode="r|*") as archive:
-        for member in archive:
-            if not member.isfile():
-                continue
-            parts = unitypackage_member_parts(member.name)
-            if parts is None or parts[1] not in {"pathname", "asset", "asset.meta"}:
-                continue
-            guid, leaf = parts
-            record = guid_assets.setdefault(guid, {"group": guid})
-            extracted = archive.extractfile(member)
-            if extracted is None:
-                raise RuntimeError(f"UnityPackage member is unreadable: {member.name}")
-            if leaf == "pathname":
-                asset_path = extracted.read(32768).decode("utf-8", errors="replace").strip().replace("\\", "/")
-                if asset_path in expected:
-                    # Retain the same record as later members arrive in any archive order.
-                    package_assets[asset_path] = record
-            elif leaf == "asset.meta":
-                meta = extracted.read(32768)
-                record["folderAsset"] = b"folderAsset: yes" in meta
-                if completed_guids is not None:
-                    record["guid"] = _import_meta_guid(meta)
-            else:
-                record["assetSha256"] = hashlib.file_digest(extracted, "sha256").hexdigest()
+    if isinstance(package_path, PackageReadback):
+        source_assets = package_path.current_assets()
+    else:
+        with tool_interval("importSourceRead"), Path(package_path).open("rb") as source:
+            source_assets = package_assets(source, expected)
 
-    missing = sorted(expected - package_assets.keys())
+    with tool_interval("importDiskReadback"):
+        return _verify_import_targets(project_path, expected, roots, source_assets, completed_guids,
+                                      capture_regular_file, capture_directory)
+
+
+def _verify_import_targets(project_path, expected, roots, source_assets, completed_guids,
+                           capture_regular_file, capture_directory):
+    missing = sorted(expected - source_assets.keys())
     if missing:
         raise RuntimeError(f"UnityPackage content readback is incomplete for: {missing}")
     project_root = Path(project_path).expanduser().resolve()
     checked: list[dict[str, Any]] = []
     rewritten: list[str] = []
-    for asset_path, record in package_assets.items():
+    for asset_path, record in source_assets.items():
         package_sha256 = record.get("assetSha256")
         if package_sha256 is None and not record.get("folderAsset") and asset_path not in roots:
             raise RuntimeError(f"UnityPackage asset payload is missing for file {asset_path}.")
@@ -184,7 +163,7 @@ def verify_unitypackage_asset_content(
                 if metadata.resolve() != metadata or not metadata.is_file():
                     raise RuntimeError(f"Imported asset metadata is missing or linked: {asset_path}")
                 with metadata.open("rb") as handle:
-                    guid = _import_meta_guid(handle.read(32768))
+                    guid = import_meta_guid(handle.read(32768))
                 if guid != completed_guids[asset_path]:
                     raise RuntimeError(f"Persisted asset GUID differs from Unity: {asset_path}")
         if package_sha256 is None:
@@ -678,7 +657,7 @@ class PreparedOutfitImportApprovedWritePorts:
     log: Callable[[str, str, str, dict[str, Any]], None]
     map_error: Callable[[Exception], Exception]
     handled_errors: tuple[type[BaseException], ...]
-    verify_imported_asset_content: Callable[[str | Path, str | Path, dict[str, str]], dict[str, Any]] | None = None
+    verify_imported_asset_content: Callable[[str | Path | PackageReadback, str | Path, dict[str, str]], dict[str, Any]] | None = None
     read_model_renderers: Callable[[Any, str, int], dict[str, Any]] | None = None
     supports_avatar_texture_refresh: Callable[[Any], bool] | None = None
 
@@ -929,7 +908,8 @@ class PreparedOutfitImportApprovedWriteService:
 
 
     def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        result = self._execute(arguments)
+        with ExitStack() as scope:
+            result = self._execute(arguments, scope)
         if result.get("ok") is False:
             if result.get("temporaryCleanupRequired"):
                 route = "Inspect the reported temporary cleanup failure and release the temporary source once its consumer has finished."
@@ -941,7 +921,7 @@ class PreparedOutfitImportApprovedWriteService:
                 why=result["error"], default_next=instruction(route)))
         return result
 
-    def _execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def _execute(self, arguments: dict[str, Any], scope: ExitStack) -> dict[str, Any]:
         imports: list[dict[str, Any]] = []
         write_started = False
         import_readback_pending = False
@@ -1134,6 +1114,7 @@ class PreparedOutfitImportApprovedWriteService:
             settings.unity_mcp_timeout_seconds = max(
                 int(settings.unity_mcp_timeout_seconds or 30), 300
             )
+            source_read = None
             for index, item in enumerate(queue):
                 failure_layer = "project_identity_verification"
                 self._ports.verify_project_identity(project_identity)
@@ -1200,7 +1181,8 @@ class PreparedOutfitImportApprovedWriteService:
                 write_started = True
                 failure_layer = "unity_core_transport"
                 _journal_import_progress(activeImportIndex=index, importDispatched=True)
-                payload = self._ports.start_import(settings, tool_arguments)
+                with tool_interval("importSubmit"):
+                    payload = self._ports.start_import(settings, tool_arguments)
                 _journal_import_progress(jobReceipt=payload)
                 import_readback_pending = (
                     payload.get("mutationStarted") is True
@@ -1249,6 +1231,10 @@ class PreparedOutfitImportApprovedWriteService:
                 )
                 if payload.get("pending") is True:
                     failure_layer = "unity_core_job_polling"
+                    digest = (receipt_identity.get("sha256") if materialization_index is not None
+                              else expected.get("expectedSha256"))
+                    if digest and self._ports.verify_imported_asset_content is not None:
+                        source_read = start_source_read(scope, identity["path"], expected_asset_paths, digest)
                     with job_wait("unityImport", job_id):
                         payload = self._wait_for_job(settings, payload)
                 if (
@@ -1331,7 +1317,8 @@ class PreparedOutfitImportApprovedWriteService:
                 for item in imports
             )
             failure_layer = "unity_asset_database_refresh"
-            refresh = self._ports.refresh_assets(settings, refresh_arguments)
+            with tool_interval("importRefresh"):
+                refresh = self._ports.refresh_assets(settings, refresh_arguments)
             if refresh.get("ok") is not True:
                 return {
                     "ok": False,
@@ -1360,9 +1347,8 @@ class PreparedOutfitImportApprovedWriteService:
                 for item in imports:
                     job = item["unityImport"]
                     guids = {row["assetPath"]: row["guid"] for row in item["expectedAssets"]}
-                    readback = self._ports.verify_imported_asset_content(
-                        item["path"], str(project_root), guids,
-                    )
+                    source = finish_source_read(source_read) if source_read else item["path"]
+                    readback = self._ports.verify_imported_asset_content(source, str(project_root), guids)
                     if not isinstance(readback, dict) or readback.get("verified") is not True:
                         raise RuntimeError(f"UnityPackage content readback failed for job {job['jobId']}.")
                     if readback["rewrittenOnImport"] and not matched_completion(job):

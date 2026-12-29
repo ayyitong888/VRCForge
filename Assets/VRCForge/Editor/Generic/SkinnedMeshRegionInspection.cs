@@ -70,6 +70,7 @@ namespace VRCForge.Editor
             private readonly Dictionary<SkinnedMeshRenderer, (Vector3[] vertices, Vector3[] normals)> results =
                 new Dictionary<SkinnedMeshRenderer, (Vector3[], Vector3[])>();
             private readonly Dictionary<Mesh, Vector3[]> rest = new Dictionary<Mesh, Vector3[]>();
+            internal readonly Dictionary<Renderer, SkinnedMeshLayerFit.Surface> Surfaces = new();
             internal int BakeCount { get; private set; }
             internal void Remember(SkinnedMeshRenderer renderer, Vector3[] vertices, Vector3[] normals)
             {

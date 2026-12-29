@@ -39,6 +39,33 @@ namespace VRCForge.Tests.EditMode
 
         private static JObject Measure(Renderer inner, params Renderer[] outer) => JObject.FromObject(SkinnedMeshLayerFit.Measure(inner, outer));
 
+        [Test]
+        public void SurfaceReuseIsLocalToOneSampleAndRendererAndBypassesExplicitVertices()
+        {
+            var inner = Sheet("Body", 0, 0.015f);
+            var outer = Sheet("Shell", 0.012f, 0.05f);
+            var other = Sheet("Shell", 0.020f, 0.05f);
+            var sample = new SkinnedMeshRegionInspection.SampleMeshes();
+            double Gap(Renderer shell, Vector3[] vertices = null)
+            {
+                var receipt = JObject.FromObject(SkinnedMeshLayerFit.Measure(inner, new[] { shell },
+                    firstLayerBakedVertices: vertices, sample: sample));
+                return (double)receipt["activeLayerPairs"][0]["gapMm"]["median"];
+            }
+
+            Assert.That(Gap(outer), Is.EqualTo(12).Within(0.01));
+            var surface = sample.Surfaces[inner];
+            Assert.That(Gap(other), Is.EqualTo(20).Within(0.01));
+            Assert.AreSame(surface, sample.Surfaces[inner]);
+            var posed = inner.GetComponent<MeshFilter>().sharedMesh.vertices;
+            for (var i = 0; i < posed.Length; i++) posed[i].z += 0.004f;
+            Assert.That(Gap(outer, posed), Is.EqualTo(8).Within(0.01));
+            Assert.That(Gap(outer), Is.EqualTo(12).Within(0.01));
+            sample = new SkinnedMeshRegionInspection.SampleMeshes();
+            inner.transform.position = Vector3.forward * 0.003f;
+            Assert.That(Gap(outer), Is.EqualTo(9).Within(0.01));
+        }
+
         [TestCase(1f, 40f)]
         [TestCase(3f, 120f)]
         public void LimbDiameterUsesMedianRadialThicknessAndScalesWithAvatar(float scale, float expectedMm)
@@ -124,6 +151,29 @@ namespace VRCForge.Tests.EditMode
             Assert.That(receipt["activeLayerPairs"], Is.Empty);
             Assert.AreEqual(1, ((JArray)receipt["unmeasuredDeclaredPairs"]).Count);
             Assert.AreEqual("not_tested", (string)receipt["unmeasuredDeclaredPairs"][0]["status"]);
+        }
+
+        [Test]
+        public void SameInnerVisibilityMatchesIndependentPairsAndIsRecomputedOnNewPoses()
+        {
+            var inner = Surface("Inner", new[] { new Vector3(-0.01f, -0.01f, -0.005f),
+                new Vector3(0.01f, -0.01f, 0.005f), new Vector3(0, 0.012f, 0.005f) }, 0, 1, 2);
+            var layers = new[] { Sheet("Near", 0, 0.050f), Sheet("Far", 0.01f, 0.075f) };
+            var owner = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            bool Scope(int index)
+            {
+                Assert.AreEqual(owner, System.Threading.Thread.CurrentThread.ManagedThreadId);
+                return index != 1;
+            }
+            JToken Pairs(params Renderer[] outer) => JObject.FromObject(
+                SkinnedMeshLayerFit.Measure(inner, outer, Scope, compareEachOuterToInner: true))["activeLayerPairs"];
+
+            var original = Pairs(layers);
+            Assert.IsTrue(JToken.DeepEquals(original, new JArray(Pairs(layers[0])[0], Pairs(layers[1])[0])));
+            inner.transform.position = Vector3.forward * 0.02f;
+            var moved = Pairs(layers);
+            Assert.IsFalse(JToken.DeepEquals(original, moved));
+            Assert.IsTrue(JToken.DeepEquals(moved, new JArray(Pairs(layers[0])[0], Pairs(layers[1])[0])));
         }
 
         [TestCase(1)]

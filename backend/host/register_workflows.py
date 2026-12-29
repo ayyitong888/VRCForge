@@ -92,7 +92,9 @@ def register_avatar_workflows(
     )
     registry.register_tool(
         "vrcforge_scan_blendshape_drivers",
-        "When to use: record nonzero weights in Edit Mode and repeat the same avatar and filters in Play Mode for actual weights and live clip bindings. "
+        "When to use: inspect exact renderer paths and shape names in Edit Mode, then repeat the same query in Play. "
+        "Separate prefab source, instance, FX conditions and curves, live bindings, weights including zero and observed mesh topology. "
+        "Check evidenceScope and omissions. Observed topology alone does not verify the final build. "
         "Follow nextFxClipOffset as fxClipOffset with unchanged filters until null. Only continuous readable pages from zero complete a scan. "
         "unresolvedFxTargets lists targets not visible under the current root. Multiple drivers do not prove a conflict. Reports FX, Merge Animator, MA Shape Changer and Sync, and Avatar Optimizer mesh removal as separate authored facts. "
         "When NOT to use: do not assume authored drivers are evaluating live, switch wardrobe settings, or edit assets. "

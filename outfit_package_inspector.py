@@ -11,7 +11,7 @@ import threading
 import tarfile
 import zipfile
 from collections import Counter
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -66,13 +66,16 @@ class _BoundedArchiveReader:
         return self.bytes_read
 
 
-class _UnityPackagePreviewReader(_BoundedArchiveReader):
-    def __init__(self, reader: Any, source_stat: os.stat_result) -> None:
+class UnityPackageSourceReader(_BoundedArchiveReader):
+    def __init__(self, reader: Any, source_stat: os.stat_result, *, cancelled: Callable[[], bool] | None = None) -> None:
         super().__init__(reader, MAX_UNITYPACKAGE_SCAN_INPUT_BYTES)
+        self._cancelled = cancelled
         self._source_stat = source_stat
         self._digest = hashlib.sha256()
 
     def read(self, size: int = -1) -> bytes:
+        if self._cancelled and self._cancelled():
+            raise RuntimeError("UnityPackage source readback cancelled.")
         data = super().read(size)
         self._digest.update(data)
         return data
@@ -355,7 +358,7 @@ def _archive_cursor_error():
 def _page_unitypackage(path, max_entries, *, page_size=None):
     with path.open("rb") as package_file:
         source_stat = os.fstat(package_file.fileno())
-        bounded = _UnityPackagePreviewReader(package_file, source_stat)
+        bounded = UnityPackageSourceReader(package_file, source_stat)
         with tarfile.open(fileobj=bounded, mode="r|*") as archive:
             with closing(_page_unitypackage_members(archive, archive, max_entries, path.name, page_size=page_size)) as pages:
                 for parsed in pages:
@@ -696,7 +699,7 @@ def _page_zip(path: Path, max_entries: int, *, page_size: int | None = None) -> 
             ))
             try:
                 with archive.open(info, "r") as nested_file:
-                    bounded = _UnityPackagePreviewReader(nested_file, source_stat)
+                    bounded = UnityPackageSourceReader(nested_file, source_stat)
                     with tarfile.open(fileobj=bounded, mode="r|*") as nested_archive:
                         with closing(_page_unitypackage_members(
                             nested_archive, nested_archive, remaining, normalized, page_size=pathname_page_size,
@@ -790,15 +793,8 @@ def _build_zip_result(
 
 
 def inspect_unitypackage(path: Path, max_entries: int) -> dict[str, Any]:
-    with path.open("rb") as package_file:
-        bounded = _UnityPackagePreviewReader(package_file, os.fstat(package_file.fileno()))
-        parsed = inspect_unitypackage_stream(
-            bounded,
-            max_entries=max_entries,
-            package_path=path.name,
-        )
-        bounded.finish(parsed)
-    return _build_unitypackage_result(path, parsed)
+    with closing(_page_unitypackage(path, max_entries)) as pages:
+        return next(pages)[0]
 
 
 def _build_unitypackage_result(path: Path, parsed: dict[str, Any]) -> dict[str, Any]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any
 
+from backend.agent import runtime_review
 from backend.common.values import ensure_dict, ensure_list
 from backend.tasks.todo_gates import CAPTURE_TOOLS
 from backend.tasks.todo_wardrobe_evidence import PARAMETER_READ, receipt_avatar_path, rows
@@ -69,10 +70,10 @@ def visual_review(coverage):
     return review
 
 
-def reviewed_visual_evidence(steps, selected, shown):
+def reviewed_visual_evidence(steps, selected, shown, *, runtime_frames=None):
     """Map a checkpoint to the complete ledgers for selectors its evidence spans."""
     capture_action_slots = {}
-    coverage = build(steps, capture_action_slots=capture_action_slots)
+    coverage = build(steps, capture_action_slots=capture_action_slots, runtime_frames=runtime_frames)
     slots = coverage.get("slots") if isinstance(coverage, dict) else None
     if not slots:
         return {}
@@ -101,6 +102,10 @@ def reviewed_visual_evidence(steps, selected, shown):
     if not selectors:
         return {}
     matched_slots = [slot for slot in slots if (slot["avatarPath"], slot["parameterName"]) in selectors]
+    if runtime_frames is not None:
+        requested = {row.get("resourceUri") for row in shown}
+        for slot in matched_slots:
+            slot["captures"] = [image for image in slot["captures"] if image["resourceUri"] in requested]
     return visual_review({"slots": matched_slots, "notice": missing_notice(matched_slots)})
 
 
@@ -276,8 +281,36 @@ def _read_parameters(result, avatar):
                 yield entry.get("name"), entry.get("value")
 
 
+def _record_view(slot, result, frame, preview, step):
+    _record(slot, preview, step["clientTurnId"], step["captureSessionId"])
+    region = frame.get("viewRegion")
+    if (region not in _VIEWS or frame.get("projectionVerified") is not True
+            or (region == "lower" and frame.get("includesFeet") is not True)
+            or (region == "full" and (_integer(result.get("height")) or 0) <= (_integer(result.get("width")) or 0))):
+        return
+    if region not in slot["viewCoverage"]:
+        slot["viewCoverage"].append(region)
+
+
+def _committed(step, result):
+    outcome = ensure_dict(step.get("outcome"))
+    return result.get("committed", outcome.get("committed", result.get("commitState") == "committed")) is True
+
+
+def invalidates_views(step):
+    tool = step.get("tool")
+    if step.get("kind") != "write" or tool in CAPTURE_TOOLS or tool in {
+        _PARAMETER_WRITE, runtime_review.START, "vrcforge_set_play_mode", "vrcforge_gesture_manager_enter_play_mode",
+    }:
+        return False
+    result = ensure_dict(step.get("result"))
+    restored = tool == "vrcforge_restore_checkpoint" and result.get("restored") is True
+    return (result.get("persistent") is not False and result.get("preview") is not True
+            and (_committed(step, result) or restored or result.get("mutationApplied") is True))
+
+
 def build(steps, *, capture_action_slots: dict[str, set[tuple[str, str, int]]] | None = None,
-          delivery_turns: set[str] | None = None):
+          delivery_turns: set[str] | None = None, runtime_frames=None):
     """Fold ordered, scoped receipts. A parameter write selects a slot, a later observation verifies it."""
     slots: dict[tuple[str, str, int], dict[str, Any]] = {}
     targets = {}
@@ -287,17 +320,59 @@ def build(steps, *, capture_action_slots: dict[str, set[tuple[str, str, int]]] |
     settled = set()
     delivered = set()
     switches = {}
+    starts = {}
+    affected_states = set()
+    candidates = {}
     for step in steps:
         delivering = delivery_turns is not None and step["clientTurnId"] in delivery_turns
         tool = step.get("tool")
         result = ensure_dict(step.get("result"))
-        outcome = ensure_dict(step.get("outcome"))
         avatar = receipt_avatar_path({"result": result, "arguments": ensure_dict(step.get("harnessArguments"))})
         parameter = str(result.get("parameterName") or "")
         owner = (avatar, parameter)
         success = (step.get("status") in {"done", "executed", "applied", "completed"}
                    and result.get("ok") is True and result.get("preview") is not True)
-        committed = result.get("committed", outcome.get("committed", result.get("commitState") == "committed")) is True
+        committed = _committed(step, result)
+        if tool == runtime_review.START:
+            # An approved asynchronous start is pending until get returns the terminal receipt.
+            pending = (step.get("status") in {"pending", "running"} and result.get("ok") is True
+                       and result.get("status") == "pending" and result.get("preview") is not True)
+            if (pending or success) and result.get("jobId") and (committed or result.get("mutationStarted") is True):
+                starts[result["jobId"]] = step
+            continue
+        if tool == runtime_review.READ:
+            run = result.get("observationRunId")
+            if not success or not run or run not in starts:
+                continue
+            start = starts[run]
+            for sample, views in runtime_review.samples(step, start["result"]):
+                measurements = [ensure_dict(row.get("measurement")) for row in rows(sample, "regions") if not row.get("omitted")]
+                reports = [ensure_dict(m.get("meshCoverage")) for m in measurements]
+                state = (run, sample["stateIndex"])
+                if (any(ensure_dict(m.get("layerFit")).get("status") == "protrusion" for m in measurements)
+                        or any((_integer(pair.get("confirmedProtrudingCount")) or 0) > 0
+                               for report in reports for pair in rows(report, "pairs"))):
+                    affected_states.add(state)
+                if not views:
+                    continue
+                measured = not any(root == avatar for root, _, _ in slots) and any(
+                    _measured(report, avatar, ()) for report in reports)
+                for reading in rows(sample, "parameters"):
+                    pair = (avatar, reading["parameterName"])
+                    key = (*pair, _value(reading["actual"]))
+                    if key not in slots:
+                        continue
+                    slot = slots[key]
+                    if delivering:
+                        delivered.add(pair)
+                    measured = any(_measured(report, avatar, targets.get(key)) for report in reports)
+                    slot.update(gmVerified=True, stale=False, meshChecked=slot["meshChecked"] or measured)
+                    for view, preview in views:
+                        _record_view(slot, result, view, preview, step)
+                if runtime_frames is not None:
+                    for _, preview in views:
+                        candidates[preview["preview"]["resourceUri"]] = (state, measured)
+            continue
         if tool == _PARAMETER_WRITE:
             selected.pop(owner, None)
             settled.discard(owner)
@@ -314,9 +389,9 @@ def build(steps, *, capture_action_slots: dict[str, set[tuple[str, str, int]]] |
             selected.clear()
             settled.clear()
             continue
-        restored = tool == "vrcforge_restore_checkpoint" and result.get("restored") is True
-        if (step.get("kind") == "write" and tool not in CAPTURE_TOOLS and result.get("persistent") is not False
-                and result.get("preview") is not True and (committed or restored or result.get("mutationApplied") is True)):
+        if invalidates_views(step):
+            starts.clear()
+            candidates.clear()
             selected.clear()
             settled.clear()
             if capture_action_slots is not None:
@@ -395,23 +470,21 @@ def build(steps, *, capture_action_slots: dict[str, set[tuple[str, str, int]]] |
                     target = camera.get("targetPath") or frame.get("avatarPath") or result.get("avatarPath")
                     if target != root:
                         continue
-                    _record(slot, preview, turn, source)
-                    region = frame.get("viewRegion")
-                    if (region not in _VIEWS or frame.get("projectionVerified") is not True
-                            or (region == "lower" and frame.get("includesFeet") is not True)
-                            or (region == "full" and (_integer(result.get("height")) or 0) <= (_integer(result.get("width")) or 0))):
-                        continue
-                    if region not in slot["viewCoverage"]:
-                        slot["viewCoverage"].append(region)
+                    _record_view(slot, result, frame, preview, step)
             elif tool in CAPTURE_TOOLS and result.get("readbackVerified") is True:
                 for capture in rows(result, "captures") if isinstance(result.get("captures"), list) else (result,):
                     target = ensure_dict(capture.get("cameraEvidence")).get("targetPath") or avatar
-                    if target == root or any(_under(target, obj) for obj in targets.get(key, ())):
+                    if not runtime_review.diagnostic(capture) and (target == root or any(_under(target, obj) for obj in targets.get(key, ()))):
                         for preview in public_capture_previews(capture):
                             _record(slot, preview, turn, source)
             elif tool == "vrcforge_inspect_skinned_mesh_deformation":
                 if _measured(ensure_dict(result.get("meshCoverage")), root, targets.get(key)):
                     slot["meshChecked"] = True
+    for uri, (state, measured) in candidates.items():
+        run = state[0]
+        start = starts[run]
+        runtime_frames[uri] = (run, start.get("harnessObservedAt") or start.get("observedAt"),
+                               measured, state in affected_states)
     ordered = [slots[key] for key in sorted(slots) if delivery_turns is None or key[:2] in delivered]
     if not ordered:
         return {}

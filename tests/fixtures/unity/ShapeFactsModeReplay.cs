@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.Animations;
@@ -17,6 +18,7 @@ public static class ShapeFactsModeReplay
     private const string CoatShapeKey = ReplayKey + ".CoatShape";
     private const string ClipPathKey = ReplayKey + ".ClipPath";
     private const string SharedShape = "SharedShapeName";
+    private const string ZeroShape = "DrivenToZero";
     private const string ChestBonePath = AvatarName + "/Chest";
 
     static ShapeFactsModeReplay()
@@ -44,6 +46,8 @@ public static class ShapeFactsModeReplay
             var clip = new AnimationClip { name = "Coat weighs 66" };
             AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(
                 "Coat", typeof(SkinnedMeshRenderer), "blendShape." + coatShape), AnimationCurve.Constant(0, 1, 66));
+            AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(
+                "Coat", typeof(SkinnedMeshRenderer), "blendShape." + ZeroShape), AnimationCurve.Constant(0, 1, 0));
             var clipPath = assetFolder + "/CoatShapeReplay.anim";
             AssetDatabase.CreateAsset(clip, clipPath);
             var animator = avatar.AddComponent<Animator>();
@@ -80,12 +84,15 @@ public static class ShapeFactsModeReplay
         var skin = new BoneWeight { boneIndex0 = 0, weight0 = 1 };
         mesh.boneWeights = new[] { skin, skin, skin };
         mesh.AddBlendShapeFrame(shapeName, 100, new[] { Vector3.right, Vector3.zero, Vector3.zero }, null, null);
+        if (name == "Coat")
+            mesh.AddBlendShapeFrame(ZeroShape, 100, new[] { Vector3.zero, Vector3.up, Vector3.zero }, null, null);
         AssetDatabase.CreateAsset(mesh, assetFolder + "/" + name + "ShapeReplay.asset");
         renderer.sharedMesh = mesh;
         renderer.rootBone = bone;
         renderer.bones = new[] { bone };
         renderer.updateWhenOffscreen = true;
         renderer.SetBlendShapeWeight(0, weight);
+        if (name == "Coat") renderer.SetBlendShapeWeight(1, 13);
     }
 
     private static void OnPlayMode(PlayModeStateChange state)
@@ -111,11 +118,15 @@ public static class ShapeFactsModeReplay
                     CheckWeight(play["defaultPose"]["nonZero"], "Coat", coatShape, 21);
                     CheckWeight(play["playPose"]["nonZero"], "Body", bodyShape, 12);
                     CheckWeight(play["playPose"]["nonZero"], "Coat", coatShape, 66);
+                    CheckWeight(play["defaultPose"]["weights"], "Coat", ZeroShape, 13);
+                    CheckWeight(play["playPose"]["weights"], "Coat", ZeroShape, 0);
+                    Require(!play["playPose"]["nonZero"].Any(row => (string)row["blendshapeName"] == ZeroShape),
+                        "Zero weights must not change the existing nonZero list.");
                     var bindings = (JArray)play["playPose"]["animationBindings"];
-                    Require(bindings.Count == 1 && (string)bindings[0]["rendererPath"] == AvatarName + "/Coat"
-                        && (string)bindings[0]["blendshapeName"] == coatShape
-                        && (string)bindings[0]["clipPath"] == clipPath,
-                        "The Play receipt must report only the exact shape bound by the coat clip.");
+                    Require(bindings.Count == 2 && new[] { coatShape, ZeroShape }.All(shape => bindings.Any(row =>
+                        (string)row["rendererPath"] == AvatarName + "/Coat" && (int)row["componentIndex"] == 0
+                        && (string)row["blendshapeName"] == shape && (string)row["clipPath"] == clipPath)),
+                        "Both animated shapes must be reported, including the one driven to zero.");
                     var impact = (VRCForgeToolResult)BlendshapeImpactInspector.HandleCommand(
                         new JObject { ["avatarPath"] = AvatarName });
                     Require(impact.IsSuccessful, impact.Message);

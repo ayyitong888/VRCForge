@@ -14,6 +14,14 @@ RESOURCE_TYPE = "runtime_observation_frame"
 MAX_FRAME_BYTES = MAX_IMAGE_SOURCE_BYTES
 
 
+def published_views(frames):
+    """Use the publisher's file order without discarding positions of malformed images."""
+    for sample in frames:
+        yield sample
+        if isinstance(sample, dict) and isinstance(sample.get("additionalViews"), list):
+            yield from sample["additionalViews"]
+
+
 def _checked_bytes(data):
     if data.get("mimeType") != "image/png" or not re.fullmatch(r"[0-9a-f]{32}", str(data.get("jobId", ""))):
         raise ValueError("Invalid published frame identity.")

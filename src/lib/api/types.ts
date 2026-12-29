@@ -1386,6 +1386,7 @@ export type AgentQuestion = {
   originClientTurnId?: string;
   originTurnId?: string;
   reviewedCaptures?: VisualReviewCapture[];
+  requiresCaptureDisplay?: boolean;
   unavailableCaptureIds?: string[];
   reviewedVisualActionIds?: string[];
   reviewedActionIds?: string[];

@@ -9,7 +9,7 @@ import stat
 from runtime_frame_resources import _checked_bytes
 
 PUBLIC_KEYS = ("avatarPath", "parameterName", "value", "durationSeconds", "frameCount", "width", "height", "cameraPosition", "targetPosition", "upVector", "fieldOfView")
-OPTIONAL_KEYS = ("parameterSteps", "rendererProbes", "stateBatch")
+OPTIONAL_KEYS = ("parameterSteps", "rendererProbes", "stateBatch", "observationTasks")
 
 
 def core_artifact_root():
@@ -201,9 +201,19 @@ def state_detail(arguments):
 
 
 def prepare_request(arguments, artifact_root):
-    if any(key in arguments for key in ("jobId", "outputDirectory")):
+    if any(key in arguments for key in ("jobId", "outputDirectory", "observationTasks")):
         raise ValueError("Observation job identity and artifacts are App-owned.")
     detail = state_detail(arguments)
+    batch = arguments.get("stateBatch")
+    if isinstance(batch, dict) and set(batch) - {"states", "additionalViews", "regions"}:
+        raise ValueError("Unexpected stateBatch fields.")
+    if isinstance(batch, dict) and "states" in batch:
+        from backend.unity.observation_series import prepare_series
+        avatar = arguments.get("avatarPath")
+        if not isinstance(avatar, str) or not avatar.strip():
+            raise ValueError("Exact Avatar path required.")
+        validate_renderer_probes(arguments.get("rendererProbes", []), avatar)
+        return prepare_series(arguments, artifact_root, detail)
     values = {key: arguments[key] for key in PUBLIC_KEYS if key in arguments}
     values["parameterSteps"] = arguments.get("parameterSteps", [])
     for key in PUBLIC_KEYS:
@@ -238,7 +248,6 @@ def prepare_request(arguments, artifact_root):
     values["parameterSteps"] = normalized_steps
     if "rendererProbes" in arguments:
         values["rendererProbes"] = validate_renderer_probes(arguments["rendererProbes"], values["avatarPath"])
-    batch = arguments.get("stateBatch")
     if "stateBatch" in arguments:
         if not isinstance(batch, dict):
             raise ValueError("stateBatch must be an object.")
@@ -315,8 +324,12 @@ def validate_result(payload, request, *, read_png=_checked_bytes):
     if payload.get("stateBatch") != batch:
         raise ValueError("Observation batch identity mismatch.")
     if batch is not None:
-        if len(frames) != request["frameCount"] + 1 or request["frameCount"] != len(requested_steps) + 1:
+        paired = "stateIndices" in batch
+        if len(frames) != request["frameCount"] + 1 or request["frameCount"] != (len(requested_steps) + 1) * (2 if paired else 1):
             raise ValueError("Observation batch state coverage is incomplete.")
+        if paired:
+            from backend.unity.observation_series import validate_pairs
+            validate_pairs(payload)
         names = {payload["parameterName"], *(step["parameterName"] for step in requested_steps)}
         restored = payload.get("restoration", [])
         if {row["parameterName"] for row in restored if row.get("restored") is True and row["initialValue"] == row["actualValue"]} != names:

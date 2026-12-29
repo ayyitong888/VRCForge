@@ -110,7 +110,9 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object", "additionalProperties": False, "required": ["scriptPath"],
         "properties": {key: {"type": "string"} for key in ("projectPath", "scriptPath", "operationId")},
     },
-    "vrcforge_scan_blendshape_drivers": {**_BLENDSHAPE_DRIVER_INPUT_SCHEMA, "properties": {
+    "vrcforge_scan_blendshape_drivers": {**_BLENDSHAPE_DRIVER_INPUT_SCHEMA,
+        "x-vrcforge-directory": "Compare author, scene, FX curves/conditions and actual Play mesh/weights. Repeat exact filters in both modes.",
+        "properties": {
         **_BLENDSHAPE_DRIVER_INPUT_SCHEMA["properties"],
         "clipPaths": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Exact AnimationClip asset paths for FX curves only."},
         "fxClipOffset": {"type": "integer", "minimum": 0, "description": "Use nextFxClipOffset with the same selectors."},

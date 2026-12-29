@@ -6,6 +6,8 @@ import { createRequire } from "node:module";
 import { build } from "esbuild";
 
 const root = process.cwd();
+const replay = process.env.VRCFORGE_OBSERVATION_REPLAY
+  ? JSON.parse(await fs.readFile(process.env.VRCFORGE_OBSERVATION_REPLAY, "utf8")) : null;
 const temp = await fs.mkdtemp(path.join(root, "tests", ".visual-checkpoint-question-"));
 const bundle = path.join(temp, "bundle.mjs");
 const front = "vrcforge://scene-capture-preview/8d886299-9be1-4baf-8e1f-e205f3a8e5fc?context=runtime%3Asession-fixture&revision=1&store=11111111111111111111111111111111";
@@ -47,17 +49,25 @@ function Fixture() {
   const [replyQuestionId, setReplyQuestionId] = useState("");
   const [dismissed, setDismissed] = useState(false);
   window.markCaptureUnavailable = () => setQuestion(current => ({ ...current, unavailableCaptureIds: ["missing-capture-fixture"] }));
+  window.requireDisplay = () => setQuestion(current => ({
+    ...current, questionId: "observed", requiresCaptureDisplay: true,
+    reviewedCaptures: [...current.reviewedCaptures, ...current.visualReview.groups[1].captures.slice(1)],
+  }));
   window.showGenericReview = () => setQuestion(current => {
     const generic = { ...current };
     delete generic.visualReview;
     return { ...generic, reviewedCaptures: current.reviewedCaptures || [] };
   });
-  async function onAnswerQuestion(questionId, optionId, value) {
+  window.showReplay = evidence => setQuestion(current => evidence.questionId ? evidence : ({
+    ...current, ...evidence, questionId: "diagnostic", question: "Diagnostic image display test",
+    visualReview: undefined, requiresCaptureDisplay: true,
+  }));
+  async function onAnswerQuestion(questionId, optionId, value, displayedCaptureUris) {
     if (window.failNextAnswer) {
       window.failNextAnswer = false;
       throw new Error("Network error");
     }
-    setAnswer({ questionId, optionId, value });
+    setAnswer({ questionId, optionId, value, displayedCaptureUris });
     setQuestion((current) => ({ ...current, status: "answered" }));
   }
   return React.createElement("main", null,
@@ -141,9 +151,12 @@ try {
   });
   await page.clock.install();
   const reads = [];
+  let expired = "";
   await page.route("**/api/app/agent/resource-image", async (route) => {
     const { uri, clientTurnId } = route.request().postDataJSON();
     reads.push([uri, clientTurnId]);
+    if (expired === uri) return route.fulfill({ status: 404 });
+    if (replay?.images[uri]) return route.fulfill({ json: replay.images[uri] });
     await route.fulfill({ json: {
       uri, mimeType: "image/png", sha256: "a".repeat(64),
       pngBase64,
@@ -195,6 +208,7 @@ try {
   await preview.waitFor({ state: "detached" });
   await page.evaluate(() => window.markCaptureUnavailable());
   await page.locator("[data-question-capture-unavailable]").waitFor();
+  assert.equal(await page.getByRole("button", { name: /Approve/ }).isDisabled(), true, "a missing requested capture cannot pass");
   assert.equal(await page.locator("[data-question-capture-unavailable]").count(), 1, "unavailable source ids appear once beside the preview gallery");
   assert.match(await page.locator("[data-question-capture-unavailable]").innerText(), /Image unavailable.*missing-capture-fixture/);
   await page.getByRole("button", { name: "common.close", exact: true }).click();
@@ -252,6 +266,16 @@ try {
     "approval remains a direct confirmation");
 
   await page.reload();
+  await page.evaluate(() => window.requireDisplay());
+  const approve = page.getByRole("button", { name: /Approve/ });
+  await page.getByRole("img", { name: "detail" }).waitFor();
+  assert.equal(await approve.isDisabled(), true, "the side group has not displayed on this card");
+  await page.getByRole("tab").first().click();
+  await approve.click({ timeout: 4000 });
+  assert.deepEqual(JSON.parse(await page.locator("[data-answer]").textContent()).displayedCaptureUris,
+    [front, side, observation], "all displayed resources belong to this exact card");
+
+  await page.reload();
   await page.evaluate(() => window.showGenericReview());
   await page.locator("[data-question-capture-featured]").waitFor();
   assert.equal(await page.locator("[data-visual-review-evidence]").count(), 1,
@@ -295,6 +319,27 @@ try {
   await preview.getByRole("img", { name: "side" }).waitFor();
   assert.deepEqual(reads.slice(start), [[side, "turn-second"]],
     "two questions sharing an action show only their own frame, and a frame that was already loaded is not fetched again");
+  if (replay) {
+    const { sessionId, reviewedCaptures } = replay;
+    assert.ok(reviewedCaptures.length);
+    expired = reviewedCaptures[0].resourceUri;
+    await page.reload();
+    await page.evaluate(evidence => window.showReplay(evidence), replay.pendingQuestion || { sessionId, reviewedCaptures });
+    const retry = page.locator("[data-chat-image-retry]").first();
+    await retry.waitFor({ timeout: 6000 });
+    assert.ok(await approve.isDisabled());
+    if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "diagnostic-unavailable.png"), fullPage: true });
+    expired = "";
+    await retry.click();
+    await page.waitForFunction(() => document.querySelector("[data-question-capture-previews] img") &&
+      Array.from(document.querySelectorAll("[data-question-capture-previews] img")).every(img => img.naturalWidth > 0));
+    await page.waitForFunction(() => Array.from(document.querySelectorAll("button")).some(b => b.textContent.includes("Approve") && !b.disabled));
+    assert.ok(reviewedCaptures.every(c => reads.some(([uri]) => uri === c.resourceUri)));
+    assert.equal(await page.locator("[data-answer]").textContent(), "", "display replay never submits an answer");
+    if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "diagnostic-restored.png"), fullPage: true });
+    console.log(replay.pendingQuestion ? "Pending card" : "Diagnostic replay", "loaded", reviewedCaptures.length,
+      "original images after 404 and retry, no verdict");
+  }
   console.log("visual checkpoint question UI: dismissal/reopen without answer, every choice closes the question, retry preserves answer, image preview passed");
 } finally {
   await browser?.close();

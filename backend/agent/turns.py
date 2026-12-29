@@ -770,6 +770,17 @@ class TurnEngine:
         if project_root and is_visual_checkpoint(arguments):
             visual_review.prepare(arguments, session_id, project_root, steps, feedback,
                                   client_turn_id, chat_id, self._runtime_run_ledger, self.child_turn_sessions)
+            evidence = arguments["_validatedVisualEvidence"]
+            if evidence.get("observationRunId"):
+                from backend.tasks.todo_pointer import todo_avatar_path
+                owners = {item["progressId"] for item in self.progress.scoped_todos(session_id, project_root)
+                          if item.get("status") not in {"deleted", "cancelled"}
+                          and todo_avatar_path(item) in ("", evidence["visualEvidenceTarget"])}
+                if not owners.issuperset(arguments["reviewedTodoIds"]):
+                    evidence["reviewError"] = "Use only this target's TODOs in the current session."
+
+    def review_current(self, question):
+        return visual_review.current(question, self._runtime_run_ledger, self.child_turn_sessions)
 
     @cached_property
     def _restored_frames(self) -> dict[str, tuple[Mapping[str, Any], dict[str, Any]]]:

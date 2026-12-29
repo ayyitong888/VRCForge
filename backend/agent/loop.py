@@ -1218,6 +1218,8 @@ def run_turn_body(
         nonlocal reply_received_ms
         reply_received_ms = clock.offset(time.perf_counter())
         task_loop.model_turns_used += 1
+        if native_binding:
+            visual_review.record_seen(steps, native_turn.tool_media)
         if entry := sent_knowledge.pop("history", None):
             history.append(entry)
         limit = task_loop.budget_policy.max_model_turns
