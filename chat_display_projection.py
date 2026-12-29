@@ -4,7 +4,8 @@ from datetime import datetime
 import ntpath
 
 from agent_runtime_event_projection import project_provider_failure
-from backend.approval.review import manual_import_card
+from backend.approval.review import manual_approval_card
+from backend.unity.transaction_contract import public_transaction_receipt
 from chat_resource_image import public_capture_previews
 from backend.sessions.display_projection import (
     display_plan, timeline_fields, apply_timeline_span_metadata, history_business_status, paired_tool_calls, pick, project_tool_summary, timeline_preview_indices,
@@ -51,9 +52,7 @@ def display_approval(approval: dict) -> dict:
     if projected.get("status") not in ("pending", "approved", "applying", "partial"):
         for key in ("arguments", "resultSummary", "paramsSummary", "preview"):
             projected.pop(key, None)
-    if approval.get("targetTool") == "vrcforge_import_outfit_package":
-        return manual_import_card(projected, approval.get("taskContext"))
-    return projected
+    return manual_approval_card(projected, approval.get("taskContext"))
 
 
 def public_tool_input(value):
@@ -70,7 +69,7 @@ def public_tool_input(value):
 
 def public_result(value):
     info = pick(value, "ok status restored checkpointId checkpoint_id restoreSafetyCheckpointId afterStateSkippedFiles "
-                       "approvalId approval_id exitCode timedOut durationSeconds")
+                       "approvalId approval_id exitCode timedOut durationSeconds diskRestored diskVerified unityReloadPending")
     if isinstance(value, dict):
         for key in ("approval", "question"):
             if isinstance(value.get(key), dict):
@@ -117,7 +116,7 @@ def detail_step(response, index):
     for field in ("arguments", "params", "paramsSummary", "input"):
         if field in detail:
             detail[field] = public_tool_input(detail[field])
-    return detail
+    return public_transaction_receipt(detail)
 
 
 def is_tool_step(step):

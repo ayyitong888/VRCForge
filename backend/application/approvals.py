@@ -14,6 +14,7 @@ from backend.common.values import ensure_dict, public_runtime_payload
 from backend.sessions import timeline as run_timeline
 from backend.tasks.goals import AgentGoalServiceError
 from backend.tools.contracts import AgentGatewayError
+from backend.unity.transaction_contract import public_transaction_receipt
 from chat_display_projection import display_approval, pick, public_result, shell_summary
 from runtime_error_schema import runtime_error, runtime_error_from_exception
 
@@ -69,11 +70,13 @@ def public_approval_http_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
             brief["taskCompletion"] = pick(task, "taskId status")
         if isinstance(result, dict):
             brief["result"] = shell_summary(result) if "exitCode" in result and "command" in result else public_result(result)
+            if result.get("unityReloadPending"):
+                brief["result"].update(pick(result, "message recoveryId"))
             if "resolvedApplyRecoveries" in result:
                 brief["result"]["resolvedApplyRecoveries"] = [pick(row, "id") for row in result["resolvedApplyRecoveries"] if isinstance(row, dict)]
             if approval_id:
                 brief["detailRef"] = {"approvalId": approval_id}
-        projected["execution"] = brief
+        projected["execution"] = public_transaction_receipt(brief)
     if isinstance(projected, dict) and isinstance(projected.get("approval"), dict):
         projected["approval"] = display_approval(projected["approval"])
     return dict(projected) if isinstance(projected, Mapping) else {}

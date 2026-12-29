@@ -2446,6 +2446,7 @@
     "undoCanBeUndone": "如果撤错了，可以从检查点列表里的「恢复前自动备份」撤回来。",
     "restorePending": "恢复审批正在等待确认。",
     "restorePartial": "检查点已部分恢复。",
+    "restoreDiskPending": "磁盘文件已按检查点恢复并核对。请启动 Unity 打开工程，待重载后再确认。",
     "restoreFailed": "恢复请求失败。",
     "restoreHistory": "完整恢复",
     "historyWarning": "完整恢复会覆盖所选范围内的后续修改，并删除检查点之后新增的文件。",

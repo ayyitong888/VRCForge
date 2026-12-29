@@ -10,7 +10,7 @@ def register_authoring_reads(registry):
     registry.register_tool(
         PREVIEW, "When to use: inspect a grouped Unity transaction diff without mutation. "
         "When NOT to use: never execute arbitrary commands. Negative example: no shell or package import.",
-        "plan/preview", transaction.preview, write=False, preview_for=NAME,
+        "plan/preview", transaction.public_preview, write=False, preview_for=NAME,
     )
     registry.register_tool(
         "vrcforge_get_render_settings",

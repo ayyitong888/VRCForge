@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping
 import agent_command_safety as command_safety
 from agent_mcp_2026 import CLIENT_CAPABILITIES_META_KEY, Mcp2026Error, Mcp2026Router
 from backend.tools.results import capture_tool_receipt_resources
+from backend.unity.transaction_contract import public_transaction_receipt
 from backend.workspace.projects import extract_project_root
 from agent_tool_result_contract import normalize_agent_tool_result
 from credential_redaction import redact_credential_text
@@ -88,7 +89,7 @@ class ExternalMcpApproval:
             "tool": record["targetTool"],
             "riskLevel": str(prepared.get("riskLevel") or ""),
             "reason": str(prepared.get("confirmationReason") or ""),
-            "preview": redact_sensitive(prepared.get("preview")),
+            "preview": public_transaction_receipt(redact_sensitive(prepared.get("preview"))),
             **({
                 "checkpointWarning": checkpoint_warning,
                 "rollbackAvailable": False,
@@ -220,7 +221,7 @@ class ExternalMcpApproval:
         arguments = ensure_dict(prepared.get("arguments"))
         root = extract_project_root(arguments)
         checkpoint_policy = prepared.get("checkpointUserPolicy")
-        return redact_sensitive({
+        return public_transaction_receipt(redact_sensitive({
             "id": record["operationId"],
             "status": {"approve": "approved", "reject": "rejected"}.get(record.get("desktopDecision"), "pending"),
             "approvalChannel": "external_mcp_confirmation",
@@ -232,7 +233,7 @@ class ExternalMcpApproval:
             "preview": prepared.get("preview"),
             **({"taskContext": {"checkpointUserPolicy": checkpoint_policy}} if checkpoint_policy else {}),
             "createdAt": record["createdAt"],
-        })
+        }))
 
     def list_external_mcp_pending_confirmations(self) -> list[dict[str, Any]]:
         with self._lock:

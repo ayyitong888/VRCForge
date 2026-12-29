@@ -5,6 +5,7 @@ from typing import Any, Mapping
 
 from backend.tools.catalog import EXTERNAL_AGENT_INTERNAL_TOOLS
 from backend.tools.contracts import AgentWriteHandler
+from backend.unity.transaction_contract import public_scope
 from backend.workspace.guard import PROJECT_PATH_KEYS
 from external_tool_result_contract import build_external_tool_error, tool_argument_recovery
 
@@ -111,7 +112,7 @@ def external_mcp_visible_value(value: Any) -> Any:
     }
     if isinstance(value, Mapping):
         return {
-            str(key): external_mcp_visible_value(item)
+            str(key): external_mcp_visible_value(public_scope(item) if key == "scope" else item)
             for key, item in value.items()
             if str(key) not in forbidden
         }

@@ -3,6 +3,27 @@ NAME = "vrcforge_execute_transaction"
 PREVIEW = "vrcforge_preview_execute_transaction"
 CORE = "vrc_execute_transaction"
 
+
+def public_scope(scope):
+    """Keep the scene identity and digest, never its host-only reload witness."""
+    memory = scope.get("memory") if isinstance(scope, dict) else None
+    scene = memory.get("scene") if isinstance(memory, dict) else None
+    if not isinstance(scene, dict) or "transformState" not in scene:
+        return scope
+    visible = {key: value for key, value in scene.items() if key != "transformState"}
+    return {**scope, "memory": {**memory, "scene": visible}}
+
+
+def public_transaction_receipt(value):
+    """A plan can occur in the preview, prepared arguments and approved calls."""
+    if isinstance(value, list):
+        return [public_transaction_receipt(item) for item in value]
+    if isinstance(value, dict):
+        return {key: public_scope(item) if key == "scope" else public_transaction_receipt(item)
+                for key, item in value.items()}
+    return value
+
+
 # Only operations with a matching Core planner and a supervised writer can be composed.
 MATERIAL_VALUES = "{Color?,Vector?,Texture?,Keyword?,Float?,Range?,Int?,RenderQueue?,GlobalIlluminationFlags?:integer MaterialGlobalIlluminationFlags bitmask; scalar names must be declared by the current shader}"
 OPERATIONS = {

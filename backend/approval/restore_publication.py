@@ -4,15 +4,50 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
 
-from backend.approval import restore_safety
+from backend.approval import offline_restore, restore_authorization, restore_safety
 from backend.approval.checkpoints import checkpoint_file_path
 from backend.approval.operation_undo import publish_new, remove_created_directories
 from backend.approval.snapshot_store import SnapshotArchive
+from backend.common.atomic_io import flush_and_fsync, fsync_directory_best_effort
 from backend.common.values import ensure_dict
 from backend.unity.footprint import cleanup_absent_directories, is_asset_footprint
 from shell_operation_checkpoint import shell_current_file
+
+
+_EMPTY = hashlib.sha256(b"").hexdigest()
+
+
+def reserve(parent, scratch, *, placeholder=False):
+    fd, name = tempfile.mkstemp(prefix=".vrcforge-restore-", suffix=".tmp", dir=parent)
+    path = Path(name)
+    scratch.append(path)
+    try:
+        if placeholder:
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+    return path
+
+
+def stage_record(target, name, archive, info, scratch):
+    stage = None
+    if info is not None:
+        stage = reserve(target.parent, scratch)
+        with archive.open(info, "r") as source, stage.open("wb") as destination:
+            shutil.copyfileobj(source, destination, length=1024 * 1024)
+            flush_and_fsync(destination)
+    backup = reserve(target.parent, scratch, placeholder=True)
+    return {"name": name, "target": target, "stage": stage, "backup": backup,
+            "moved": False, "published": False}
+
+
+def sync_parents(paths):
+    for parent in {path.parent for path in paths}:
+        fsync_directory_best_effort(parent)
 
 
 def _identity(path):
@@ -65,7 +100,8 @@ def _inspect(root, name, row, before, *, returned=False):
     if done and saved is None:
         return None  # Interrupted during cleanup.
     moved = before is not None and saved == before and backup_id == row["original"]
-    if not moved and (saved != hashlib.sha256(b"").hexdigest() or backup_id != row["placeholder"]):
+    replace = not moved and (saved != _EMPTY or backup_id != row["placeholder"])
+    if replace and (done or (current, identity) != (before, row["original"])):
         raise ValueError(f"Backup content or identity changed: {backup.name}")
     if done and (moved or before is None):
         return None
@@ -74,7 +110,21 @@ def _inspect(root, name, row, before, *, returned=False):
     if stage and staged is None:
         raise ValueError("Staged file is missing.")
     return {"name": name, "target": target, "backup": backup, "stage": stage,
-            "moved": moved, "published": False}
+            "moved": moved, "published": False, "replacePlaceholder": replace}
+
+
+def _renew_placeholders(owner, source, records):
+    # The original is still in place. Never overwrite a foreign reservation.
+    pending = source["restorePublication"]
+    allocated = []
+    for item in records:
+        if item["replacePlaceholder"]:
+            path = reserve(item["target"].parent, allocated, placeholder=True)
+            item["backup"] = path
+            pending["files"][item["name"]].update(backup=path.name, placeholder=_identity(path))
+    if allocated:
+        sync_parents(allocated)
+        owner._append_checkpoint(source)
 
 
 def _plan(owner, source):
@@ -127,8 +177,71 @@ def _plan(owner, source):
     return preview, remaining, safety
 
 
+def temporary(name):
+    leaf = Path(name).name
+    return leaf.startswith(".vrcforge-restore-") and leaf.endswith(".tmp")
+
+
+def history_changes(changes):
+    """A temporary name alone never authorizes deletion of an unarchived file."""
+    return [row for row in changes if not (row.startswith("A\t") and temporary(row[2:]))]
+
+
+def _history_preview(owner, source):
+    summary = owner._preview_archive_checkpoint(source)
+    if not summary["ok"]:
+        return summary
+    root = Path(source["projectRoot"])
+    changes = history_changes(summary["changedFiles"])
+    summary.update(changedFiles=changes, workingTreeStatus=changes)
+    summary["restoreResume"] = {
+        "mode": "history", "changedFiles": changes,
+        "expected": {row[2:]: shell_current_file(root, row[2:])[1] for row in changes},
+    }
+    if "interruptedPublication" in source:
+        summary["restoreResume"]["safetyCheckpointId"] = ensure_dict(source["interruptedPublication"]).get("safetyCheckpointId")
+    return summary
+
+
+def finish_history(owner, source):
+    """Retire the old intent only after publishing from the independent archive."""
+    original = owner._load_checkpoint(source["id"])
+    pending = source["interruptedPublication"]
+    if not original or original.get("restorePublication") != pending:
+        raise ValueError("Interrupted restore changed during history replacement.")
+    root = Path(source["projectRoot"])
+    preserved = []
+    for name, row in ensure_dict(ensure_dict(pending).get("files")).items():
+        if not checkpoint_file_path(name) or not isinstance(row, dict):
+            continue
+        before = ensure_dict(pending.get("expected")).get(name)
+        for key, witnesses in (
+            ("backup", [(row.get("placeholder"), _EMPTY), (row.get("original"), before)]),
+            ("stage", [(row.get("staged"), row.get("destination"))]),
+        ):
+            if not row.get(key):
+                continue
+            try:
+                path, digest, identity = _scratch(root, root / name, row[key])
+                if digest is None:
+                    continue
+                if (identity, digest) not in witnesses:
+                    preserved.append(path.relative_to(root).as_posix())
+                    continue
+                path.unlink()
+                fsync_directory_best_effort(path.parent)
+            except (ValueError, OSError):
+                preserved.append(str(row[key]))
+    original.pop("restorePublication")
+    owner._append_checkpoint(original)
+    source.pop("interruptedPublication")
+    return preserved
+
+
 def preview(owner, source):
     try:
+        if source.get("restoreMode") == "history":
+            return _history_preview(owner, source)
         return _plan(owner, source)[0]
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         return {"ok": False, "error": str(exc), "errorCode": "checkpoint_restore_unavailable",
@@ -141,7 +254,13 @@ def check_request(owner, source, params):
         if ensure_dict((parent or {}).get("restorePublication")).get("safetyCheckpointId") == source["id"]:
             return {"ok": False, "errorCode": "checkpoint_restore_pending", "mutationStarted": False,
                     "error": "This safety checkpoint belongs to an unfinished restore.", "committed": False}
-    if "restorePublication" in source:
+    if "interruptedPublication" in source or (source.get("restoreMode") == "history" and "restoreResume" in params):
+        selected = ensure_dict(params.get("restoreResume"))
+        if (selected.get("mode") == "history" and restore_authorization.approved(source, params)
+                and selected == preview(owner, source).get("restoreResume")):
+            source["historyExpected"] = selected["expected"]
+            return None
+    elif "restorePublication" in source:
         selected = ensure_dict(params.get("restoreResume"))
         if (not params.get("_vrcforge_incident_restore_auto") and not params.get("_vrcforge_owned_rollback")
                 and selected.get("safetyCheckpointId") and selected["safetyCheckpointId"]
@@ -156,11 +275,13 @@ def check_request(owner, source, params):
 
 def publish(records, expected):
     """Share the no-overwrite publish path for fresh and interrupted restores."""
+    offline_restore.check_publication()
     for item in records:
         target, name, backup = item["target"], item["name"], item["backup"]
         if not item["moved"] and (target.exists() if expected is None else expected[name] is not None):
             os.replace(target, backup)
             item["moved"] = True
+            fsync_directory_best_effort(target.parent)
             try:
                 if expected is not None and shell_current_file(backup.parent, backup.name)[1] != expected[name]:
                     raise ValueError(f"File changed during undo: {target}")
@@ -170,10 +291,12 @@ def publish(records, expected):
                 publish_new(backup, target)
                 item["moved"] = False
                 item["returned"] = True
+                fsync_directory_best_effort(target.parent)
                 raise
         if item["stage"] is not None:
             publish_new(item["stage"], target)
             item["published"] = True
+            fsync_directory_best_effort(target.parent)
 
 
 def revert(records, error, pending, root):
@@ -182,12 +305,16 @@ def revert(records, error, pending, root):
         try:
             if pending:
                 name = item["name"]
-                _inspect(root, name, pending["files"][name], pending["expected"][name],
-                         returned=item.get("returned", False))
+                state = _inspect(root, name, pending["files"][name], pending["expected"][name],
+                                 returned=item.get("returned", False))
+                if state and state["replacePlaceholder"]:
+                    raise ValueError("Restore reservation changed.")
             if item["published"]:
                 publish_new(item["target"], item["stage"])
             if item["moved"]:
                 publish_new(item["backup"], item["target"])
+            if item["published"] or item["moved"]:
+                fsync_directory_best_effort(item["target"].parent)
         except Exception as exc:
             failures.append(f"{item['target']}: {exc}; backup={item['backup']}")
     if failures:
@@ -202,6 +329,7 @@ def finish(owner, source, pending):
         if _inspect(root, name, row, pending["expected"][name]) is not None:
             raise ValueError(f"File publication incomplete: {name}")
         (root / name).with_name(row["backup"]).unlink(missing_ok=True)
+        fsync_directory_best_effort((root / name).parent)
     settled = {key: value for key, value in source.items() if key != "restorePublication"}
     owner._append_checkpoint(settled)
     return settled
@@ -218,6 +346,7 @@ def resume(owner, source, params, safety):
             raise ValueError("Interrupted restore changed after approval.")
         safety.update(original)
         started = bool(records)
+        _renew_placeholders(owner, source, records)
         publish(records, pending["expected"])
         if safety.get("status") == "pending_operation":
             reverse = {name: {"before": pending["expected"][name], "after": row["destination"]}

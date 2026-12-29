@@ -53,12 +53,25 @@ namespace VRCForge.Editor
                 }
                 if (!sceneChanged) return;
                 Need(Scene.IsValid() && Scene.isLoaded && Scene == SceneManager.GetActiveScene(), "Active scene changed.");
-                var hierarchy = Scene.GetRootGameObjects().OrderBy(go => go.transform.GetSiblingIndex())
-                    .SelectMany(go => go.GetComponentsInChildren<Transform>(true))
-                    .SelectMany(t => t.GetComponents<Component>().Cast<Object>().Prepend(t.gameObject)).ToArray();
+                var hierarchy = new List<Object>();
+                var missing = new List<(int owner, int slot)>();
+                foreach (var root in Scene.GetRootGameObjects().OrderBy(go => go.transform.GetSiblingIndex()))
+                foreach (var transform in root.GetComponentsInChildren<Transform>(true))
+                {
+                    if (ExcludedFromScene(transform)) continue;
+                    int owner = hierarchy.Count;
+                    hierarchy.Add(transform.gameObject);
+                    var components = transform.GetComponents<Component>();
+                    for (var slot = 0; slot < components.Length; ++slot)
+                    {
+                        var component = components[slot];
+                        if (!component) missing.Add((owner, slot));
+                        else if (!DontSaveInEditor(component)) hierarchy.Add(component);
+                    }
+                }
                 using var buffer = new MemoryStream();
                 using var transforms = new BinaryWriter(buffer);
-                var digest = MemoryDigest(hierarchy, live, transforms);
+                var digest = MemoryDigest(hierarchy.ToArray(), live, transforms, missing);
                 var transformState = buffer.ToArray();
                 live.Write(digest);
                 live.Write(transformState);
@@ -107,19 +120,53 @@ namespace VRCForge.Editor
             }
         });
 
+        static bool DontSaveInEditor(Object item) => (item.hideFlags & HideFlags.DontSaveInEditor) != 0;
+
+        static bool ExcludedFromScene(Transform transform)
+        {
+            for (var current = transform; current; current = current.parent)
+                if (DontSaveInEditor(current) || DontSaveInEditor(current.gameObject)) return true;
+            return false;
+        }
+
+        static string TransactionId(Object item)
+        {
+            var transform = item is Component component ? component.transform : (item as GameObject)?.transform;
+            if (transform && !EditorUtility.IsPersistent(item))
+                Need(!DontSaveInEditor(item) && !ExcludedFromScene(transform), "Transient scene object cannot be a transaction target or output.");
+            return DurableId(GlobalObjectId.GetGlobalObjectIdSlow(item), item.GetType().FullName);
+        }
+
+        static bool HasIdentity(GlobalObjectId id) =>
+            id.identifierType != 0 && id.targetObjectId != 0 && !id.assetGUID.Empty();
+
         static string DurableId(GlobalObjectId id, string context)
         {
-            Need(id.identifierType != 0 && id.targetObjectId != 0 && !id.assetGUID.Empty(),
+            Need(HasIdentity(id),
                 "Transaction object or reference has no persistent identity: " + context);
             return id.ToString();
         }
 
-        static string MemoryDigest(Object[] objects, BinaryWriter live, BinaryWriter transforms)
+        static string MemoryDigest(Object[] objects, BinaryWriter live, BinaryWriter transforms,
+            List<(int owner, int slot)> missing = null)
         {
             Need(objects.All(item => item), "Missing object in transaction memory scope.");
             var ids = new GlobalObjectId[objects.Length];
             GlobalObjectId.GetGlobalObjectIdsSlow(objects, ids);
-            var keys = ids.Select((id, i) => DurableId(id, objects[i].GetType().FullName + " #" + objects[i].GetInstanceID())).ToArray();
+            // Unresolved scene components retain their position, type, fields and live identity.
+            // These markers never participate in target or output resolution.
+            var unresolved = new Dictionary<int, string>();
+            var keys = new string[objects.Length];
+            for (var i = 0; i < objects.Length; ++i)
+            {
+                var item = objects[i];
+                if (transforms != null && item is Component && ids[i].identifierType == 0)
+                {
+                    keys[i] = "unresolved-component:" + i + ":" + ids[i];
+                    unresolved.Add(item.GetInstanceID(), keys[i]);
+                }
+                else keys[i] = DurableId(ids[i], item.GetType().FullName + " #" + item.GetInstanceID());
+            }
             Need(keys.Distinct(StringComparer.Ordinal).Count() == objects.Length, "Duplicate persistent object identity.");
             IEnumerable<int> order = Enumerable.Range(0, objects.Length);
             if (transforms == null) order = order.OrderBy(index => keys[index], StringComparer.Ordinal);
@@ -176,8 +223,25 @@ namespace VRCForge.Editor
                 for (var i = 0; i < targets.Length; ++i)
                 {
                     var reference = references[i];
-                    writer.Write(DurableId(targets[i], keys[reference.owner] + "." + reference.field + " #" + reference.id));
+                    if (transforms != null && !HasIdentity(targets[i]))
+                    {
+                        if (unresolved.TryGetValue(reference.id, out var key)) writer.Write(key);
+                        else
+                        {
+                            var target = EditorUtility.InstanceIDToObject(reference.id);
+                            writer.Write(target ? "unresolved-reference:" + target.GetType().FullName : "missing-reference");
+                            writer.Write(targets[i].ToString());
+                        }
+                    }
+                    else writer.Write(DurableId(targets[i], keys[reference.owner] + "." + reference.field + " #" + reference.id));
                 }
+                if (missing != null)
+                    foreach (var entry in missing)
+                    {
+                        writer.Write("missing-component");
+                        writer.Write(keys[entry.owner]);
+                        writer.Write(entry.slot);
+                    }
             });
         }
 

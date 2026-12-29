@@ -78,7 +78,7 @@ from apply_recovery_recheck import is_scene_save_recovery, scene_save_receipt
 from backend.approval.recovery_targets import (
     _build_recovery_readback_hint, _extract_recovery_affected_targets, _extract_target_buckets_and_display, _norm_target_token,
 )
-from backend.approval import transaction_recovery as groups
+from backend.approval import restore_authorization, transaction_recovery as groups
 from backend.workspace.projects import extract_project_root
 from backend.external.catalog import external_mcp_typed_wrapper_allowed
 from tool_usage_contract import tool_usage_description
@@ -1207,6 +1207,7 @@ class AgentApprovalTransactionService:
     @contextmanager
     def _project_write_lane(self, project_root: Path | None, parent_id: str = "", *,
                             operation_id: str, target_tool: str, session: Mapping[str, Any],
+                            arguments: Mapping[str, Any], approval: Mapping[str, Any] | None = None,
                             external: bool = False) -> Iterator[ProjectWriteReservation]:
         if not project_root:
             yield ProjectWriteReservation()
@@ -1264,6 +1265,10 @@ class AgentApprovalTransactionService:
                          **({"operationId": operation_id} if external else {"approvalId": operation_id})}
         reservation = ProjectWriteReservation(key if acquired or joined else "", acquired, cancelled)
         try:
+            # An earlier writer can leave an incident while this ticket is waiting.
+            # Reject before transferring the lane or marking an approval as applying.
+            if reservation.key and not cancelled:
+                self._check_transaction_conflict(target_tool, arguments, project_root, approval=approval)
             yield reservation
         finally:
             if acquired and not reservation.transferred:
@@ -2000,11 +2005,14 @@ class AgentApprovalTransactionService:
         user_constraints = self._ports.read_user_constraints()
         arguments = self._inject_user_constraints_for_apply(arguments, user_constraints)
         settled_recoveries: list[dict[str, Any]] = []
+        dry_run = write_handler.request_preparer is not None and (
+            arguments.get("dry_run") is True or arguments.get("dryRun") is True)
         if target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
             settled_recoveries = self.reconcile_apply_recoveries_for_target(
                 project_root=extract_project_root(arguments),
                 target_tool=target_tool,
                 arguments=arguments,
+                defer_transaction_check=dry_run,
             )
         steps = None
         if target_tool == "vrcforge_execute_transaction":
@@ -2015,6 +2023,8 @@ class AgentApprovalTransactionService:
             if isinstance(preview, PreparedWritePreview):
                 self._ports.append_audit({"event": "write_preview_completed", "targetTool": target_tool})
                 return {**preview.receipt(), **({"settledRecoveries": settled_recoveries} if settled_recoveries else {})}
+            if dry_run:
+                self._check_transaction_conflict(target_tool, arguments, extract_project_root(arguments))
             from renderer_material_slot_assignment import observed_no_change
 
             unchanged = observed_no_change(target_tool, arguments, preview)
@@ -2691,6 +2701,7 @@ class AgentApprovalTransactionService:
         parent_id = str(source.get("sourceApprovalId") or "")
         with self._project_write_lane(
             lane_root, parent_id, operation_id=approval_id, target_tool=pre_target_tool, session=pre_session,
+            arguments=pre_arguments, approval=peek,
         ) as reservation, self._ports.state.shared_state_lock:
             if reservation.cancelled:
                 return reservation.cancelled
@@ -2848,7 +2859,8 @@ class AgentApprovalTransactionService:
                 ensure_dict(approval.get("arguments") or {}),
                 user_constraints,
             )
-            self._check_transaction_conflict(target_tool, arguments, project_root)
+            if not lane_root:
+                self._check_transaction_conflict(target_tool, arguments, project_root, approval=approval)
             current_config = self._ports.ensure_config()
             if automatic_mode:
                 self._check_automatic_dispatch(target_tool, arguments, approval, automatic_mode, current_config)
@@ -3239,6 +3251,8 @@ class AgentApprovalTransactionService:
                 "result": result,
                 "outcome": completion_outcome,
             }
+            if target_tool == "vrcforge_restore_checkpoint" and ensure_dict(result).get("unityReloadPending") and result.get("recoveryId"):
+                payload["recoveryId"] = result["recoveryId"]
             if settled_recoveries:
                 payload["settledRecoveries"] = settled_recoveries
             if observation_pending:
@@ -3880,7 +3894,7 @@ class AgentApprovalTransactionService:
                 extract_project_root(handler_arguments), target_tool, recovery
             ) as mutation:
                 if target_tool == "vrcforge_restore_checkpoint":
-                    with groups.restore_approval(approval):
+                    with restore_authorization.applying(approval):
                         result = write_handler.handler(handler_arguments)
                 else:
                     result = write_handler.handler(handler_arguments)
@@ -3918,6 +3932,7 @@ class AgentApprovalTransactionService:
         check_import_scope(target_tool, frozen_execution_plan)
         execution_context = {
             "lane": "approved_write",
+            **groups.core_binding(target_tool, project_root),
             "approvalId": str(approval_id),
             "checkpointId": checkpoint_id,
             "checkpointRequired": checkpoint_required,
@@ -4808,6 +4823,13 @@ class AgentApprovalTransactionService:
         if result_summary is not None:
             record["resultSummary"] = result_summary
         unsettled = self._is_unsettled_apply_recovery(record)
+        if not unsettled and recovery.get("unityReloadPending"):
+            record["unityReloadPending"] = False
+        if not unsettled and groups.is_transaction(record) and record.get("transactionOperation"):
+            record["transactionOperation"] = dict(record["transactionOperation"])
+            record["transactionOperation"].pop("restoreReadbackPending", None)
+            if record.get("lastRecheck"):
+                record["transactionObservation"] = record["lastRecheck"]
         record["resolvedAt"] = "" if unsettled else utc_now_iso()
         if needs_user_attention is not None:
             record["needsUserAttention"] = bool(needs_user_attention)
@@ -4991,6 +5013,11 @@ class AgentApprovalTransactionService:
         if not matching and checkpoint.get("id") == checkpoint_id and checkpoint.get("transactionOperation"):
             matching.append(None)
         for recovery in matching:
+            if payload.get("unityReloadPending") and recovery and not groups.is_transaction(recovery):
+                pending = groups.pending_disk_restore(recovery, payload)
+                self._ports.checkpoint.append_apply_recovery_entry(pending, expected=recovery)
+                self._notify_recovery_changed()
+                continue
             if recovery is None or groups.is_transaction(recovery):
                 observation = groups.restore_observation(checkpoint, recovery, payload)
                 if not payload.get("recoveryVerified"):
@@ -5162,10 +5189,15 @@ class AgentApprovalTransactionService:
             resolved.append(settled_gm)
         return resolved
 
-    def _check_transaction_conflict(self, tool, arguments, project):
+    def _transaction_conflicts(self, entry, tool, arguments, key, approval=None):
+        owner = self._entry_project_key(entry)
+        overlap = "__global__" in (key, owner) and self._recovery_matches_write_target(entry, key, tool, arguments)
+        return groups.conflict(entry, tool, arguments, key, owner, overlap=overlap, approval=approval)
+
+    def _check_transaction_conflict(self, tool, arguments, project, *, approval=None):
         key = self._project_lock_key(project or extract_project_root(arguments))
         for entry in self._ports.checkpoint.active_apply_recoveries():
-            if groups.is_transaction(entry) and groups.conflict(entry, tool, arguments, key, self._entry_project_key(entry)):
+            if groups.is_transaction(entry) and self._transaction_conflicts(entry, tool, arguments, key, approval):
                 raise _write_rejection(tool, groups.block_reason(entry), 409)
 
     def _recheck_transaction(self, recovery, *, manual=False):
@@ -5176,7 +5208,7 @@ class AgentApprovalTransactionService:
         check = {"status": "unavailable", "reason": "The project is busy."}
         try:
             if acquired and not self._recovery_in_flight(recovery):
-                proof = groups.readback(recovery, ports=self._ports.checkpoint)
+                proof = groups.readback(recovery, ports=self._ports.checkpoint, manual=manual)
                 checkpoint = proof.pop("checkpoint", recovery["checkpoint"])
                 status = proof["status"]
                 check = {"checkedAt": utc_now_iso(), **proof}
@@ -5231,6 +5263,8 @@ class AgentApprovalTransactionService:
             merged["avatarPath"] = recovery["avatarPath"]
         if recovery.get("jobId") and "jobId" not in merged:
             merged["jobId"] = recovery["jobId"]
+        if groups.is_transaction(recovery):
+            merged["transactionOperation"] = recovery.get("transactionOperation")
         buckets, _ = _extract_target_buckets_and_display(merged)
         checkpoint = recovery.get("checkpoint")
         if isinstance(checkpoint, Mapping):
@@ -5274,7 +5308,7 @@ class AgentApprovalTransactionService:
         if not isinstance(recovery, Mapping) or not recovery.get("id"):
             return None
         recovery = dict(recovery)
-        if not self._is_unsettled_apply_recovery(recovery):
+        if not self._is_unsettled_apply_recovery(recovery) or recovery.get("unityReloadPending"):
             return None
         if import_readback_job_unavailable(recovery):
             return None
@@ -5529,19 +5563,20 @@ class AgentApprovalTransactionService:
         target_tool: str,
         arguments: Mapping[str, Any],
         exclude_approval_id: str = "",
+        defer_transaction_check: bool = False,
     ) -> list[dict[str, Any]]:
-        project_key = self._project_lock_key(project_root)
+        project_key = self._project_lock_key(project_root or extract_project_root(arguments))
         settled: list[dict[str, Any]] = []
         for recovery in self._ports.checkpoint.active_apply_recoveries():
-            if exclude_approval_id and str(recovery.get("approvalId") or "") == exclude_approval_id:
-                continue
             if groups.is_transaction(recovery):
-                if groups.conflict(recovery, target_tool, arguments, project_key, self._entry_project_key(recovery)):
-                    observed = self.reconcile_apply_recovery(recovery)
+                if not defer_transaction_check and self._transaction_conflicts(recovery, target_tool, arguments, project_key):
+                    observed = None if groups.terminal(recovery) else self.reconcile_apply_recovery(recovery)
                     if observed and observed.get("status") == "not_executed":
                         settled.append(observed)
                         continue
                     raise _write_rejection(target_tool, groups.block_reason(observed or recovery), 409)
+                continue
+            if exclude_approval_id and str(recovery.get("approvalId") or "") == exclude_approval_id:
                 continue
             if not self._recovery_matches_write_target(recovery, project_key, target_tool, arguments):
                 continue
@@ -6206,6 +6241,8 @@ class AgentApprovalTransactionService:
         arguments.pop(OWNED_ROLLBACK_ARGUMENT, None)
         arguments.pop("_restorePrepareForRecovery", None)
         caller_requested_preview = arguments.get("preview") is True
+        preview_candidate = write_handler.request_preparer is not None and (
+            caller_requested_preview or arguments.get("dry_run") is True or arguments.get("dryRun") is True)
         user_constraints = self._ports.read_user_constraints()
         arguments = self._inject_user_constraints_for_apply(arguments, user_constraints)
         settled_recoveries: list[dict[str, Any]] = []
@@ -6214,6 +6251,7 @@ class AgentApprovalTransactionService:
                 project_root=extract_project_root(arguments),
                 target_tool=normalized_target,
                 arguments=arguments,
+                defer_transaction_check=preview_candidate,
             )
         steps = None
         if normalized_target == "vrcforge_execute_transaction":
@@ -6229,6 +6267,8 @@ class AgentApprovalTransactionService:
 
         authoritative_no_change = None if authoritative_preview_only else observed_no_change(normalized_target, arguments, preview)
         observation_only = authoritative_preview_only or authoritative_no_change is not None
+        if preview_candidate and not observation_only:
+            self._check_transaction_conflict(normalized_target, arguments, extract_project_root(arguments))
 
         execution_mode = normalize_execution_mode(config.execution_mode)
         full_permission = execution_mode == "roslyn_full_auto"
@@ -6426,6 +6466,7 @@ class AgentApprovalTransactionService:
         execution_plan = create_approved_unity_execution_plan(
             {
                 "lane": "external_mcp_write",
+                **groups.core_binding(target_tool, project_root),
                 "operationId": operation_id,
                 "targetTool": target_tool,
                 "projectRoot": str(project_root),
@@ -6565,7 +6606,7 @@ class AgentApprovalTransactionService:
         lane_root = self._write_lane_root(target_tool, arguments)
         with self._project_write_lane(
             lane_root, operation_id=operation_id, target_tool=target_tool,
-            session={"sessionId": external_session_id}, external=True,
+            session={"sessionId": external_session_id}, arguments=arguments, external=True,
         ) as reservation, self._ports.state.shared_state_lock:
             if reservation.cancelled:
                 return reservation.cancelled
@@ -6611,7 +6652,7 @@ class AgentApprovalTransactionService:
         checkpoint: dict[str, Any] | None = None
         recovery: dict[str, Any] | None = None
         try:
-            if arguments.get("preview") is not True:
+            if not lane_root:
                 self._check_transaction_conflict(target_tool, arguments, project_root)
             if not write_handler.effect_declared and (
                 project_root is None or not is_unity_project_root(project_root)

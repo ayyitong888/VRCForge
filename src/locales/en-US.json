@@ -2459,6 +2459,7 @@
     "undoCanBeUndone": "If you undid the wrong step, restore “Automatic pre-restore backup” from the checkpoint list.",
     "restorePending": "Restore approval is pending.",
     "restorePartial": "The checkpoint was partially restored.",
+    "restoreDiskPending": "Files have been restored and verified on disk. Open the project in Unity and confirm after it reloads.",
     "restoreFailed": "Restore request failed.",
     "restoreHistory": "Full restore",
     "historyWarning": "A full restore replaces later edits and deletes files added after the checkpoint within the selected scope.",

@@ -93,7 +93,7 @@ try {
     document.querySelector("#error").textContent]), [[], "", ""], "late A receipt must not refresh or notify B");
   await switched.close();
 
-  for (const mode of ["partial", "wrong-project", "repair", "applied", "pending", "other-approval", "lookup-unavailable", "global", "external", "checkpoint-undo", "checkpoint-undo-no-backup"]) {
+  for (const mode of ["partial", "wrong-project", "repair", "applied", "pending", "other-approval", "lookup-unavailable", "global", "external", "checkpoint-undo", "checkpoint-undo-no-backup", "checkpoint-undo-offline"]) {
     const submitted = mode === "global" || mode === "external"
       ? { ...receipt, projectRoot: undefined }
       : mode === "repair" ? { ...receipt, targetTool: "vrcforge_repair_project_chat_store" }
@@ -121,6 +121,8 @@ try {
                 result: { resolvedApplyRecoveries: ["transaction"] },
               },
             });
+            if (mode === "checkpoint-undo-offline") return Promise.resolve({ ok: true, execution: { status: "pending",
+              result: { restored: false, diskRestored: true, diskVerified: true, unityReloadPending: true } } });
             if (mode.startsWith("checkpoint-undo")) return Promise.resolve({ ok: true, execution: { status: "executed",
               result: { restored: true, afterStateSkippedFiles: ["Assets/Unknown.cs"],
                 ...(mode === "checkpoint-undo" ? { restoreSafetyCheckpointId: "safety-1" } : {}) } } });
@@ -154,6 +156,8 @@ try {
       assert.deepEqual(refreshes, ["workspace", "runtime", "checkpoints"]);
       assert.equal(await page.locator("#notice").textContent(), "");
       assert.equal(await page.locator("#error").textContent(), "");
+    } else if (mode === "checkpoint-undo-offline") {
+      assert.equal(await page.locator("#notice").textContent(), "磁盘文件已按检查点恢复并核对。请启动 Unity 打开工程，待重载后再确认。");
     } else if (mode === "checkpoint-undo" || mode === "checkpoint-undo-no-backup") {
       const notice = await page.locator("#notice").textContent();
       assert.match(notice, /^已撤销这一步操作。/);

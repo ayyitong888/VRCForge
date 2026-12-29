@@ -182,7 +182,7 @@ namespace VRCForge.Editor
             {
                 var renderer = ResolveRenderer();
                 Need(index < renderer.sharedMaterials.Length, "Missing renderer slot.");
-                Unique(Id(renderer) + "/slot/" + index);
+                Unique(TransactionId(renderer) + "/slot/" + index);
                 Before("material", Describe(renderer.sharedMaterials[index]));
             }
             else

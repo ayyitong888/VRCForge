@@ -28,12 +28,19 @@ def write_poll_delay(hint_ms: Any) -> float:
 
 def write_operation_result(
     snapshot: Any, *, execution_id: str, tool_name: str,
+    observation: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     if (not isinstance(snapshot, dict) or snapshot.get("schema") != SCHEMA
             or snapshot.get("executionId") != execution_id):
         raise UnityMcpCoreError("The write-operation receipt does not match the submitted execution.")
     status = snapshot.get("status")
     if status in IN_FLIGHT_STATUSES:
+        if observation is not None and snapshot.get("toolName") in (None, tool_name):
+            observation["status"] = status
+            error = snapshot.get("error")
+            if (status == "unknown" and snapshot.get("toolName") == tool_name
+                    and isinstance(error, dict) and error.get("code") == "editor_restarted"):
+                observation["editorRestarted"] = True
         # In-flight or unknown means no authoritative receipt is available;
         # it never proves failure.
         return None

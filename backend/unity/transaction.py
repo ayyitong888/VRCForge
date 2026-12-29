@@ -5,7 +5,7 @@ from backend.tools.contracts import AgentGatewayError
 from backend.unity import asset_previews, checkpoint_io
 from backend.unity.footprint import validate_asset_footprint
 
-from backend.unity.transaction_contract import CORE, OPERATIONS
+from backend.unity.transaction_contract import CORE, OPERATIONS, public_transaction_receipt
 
 
 def policies(steps):
@@ -22,8 +22,14 @@ def preview(params):
     list(policies(params.get("steps")))
     result = asset_previews._invoke_authoritative_unity_preview(params, CORE, {"steps": params["steps"], "preview": True})
     if not isinstance(result, dict) or not result.get("ok") or not result.get("scope"):
-        raise AgentGatewayError(f"Transaction preview failed: {result}", status_code=409)
+        # Prefer the structured Core error over its duplicate serialized MCP text.
+        error = result.get("structuredContent", result) if isinstance(result, dict) else result
+        raise AgentGatewayError(f"Transaction preview failed: {public_transaction_receipt(error)}", status_code=409)
     return result
+
+
+def public_preview(params):
+    return public_transaction_receipt(preview(params))
 
 
 def prepare(params, _caller_preview):

@@ -115,7 +115,7 @@ namespace VRCForge.Editor
             if (token is JObject identity) { Fields(identity, "globalObjectId"); token = identity["globalObjectId"]; }
             Need(GlobalObjectId.TryParse((string)token, out var id), "Expected exact GlobalObjectId.");
             var obj = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id);
-            Need(obj && Id(obj) == (string)token && expected.IsInstanceOfType(obj), "Target missing or wrong type: " + token);
+            Need(obj && TransactionId(obj) == (string)token && expected.IsInstanceOfType(obj), "Target missing or wrong type: " + token);
             var go = obj is Component component ? component.gameObject : obj as GameObject;
             if (go) Need(go.scene == Scene && !EditorUtility.IsPersistent(go), "Target outside the active scene.");
             else Need(EditorUtility.IsPersistent(obj) && AssetDatabase.Contains(obj), "Expected a project asset.");
@@ -272,7 +272,7 @@ namespace VRCForge.Editor
                 {
                     var obj = pair.Value.get();
                     Need(obj, "Output missing: " + pair.Key);
-                    values[pair.Key] = new JObject { ["type"] = obj.GetType().FullName, ["globalObjectId"] = Id(obj) };
+                    values[pair.Key] = new JObject { ["type"] = obj.GetType().FullName, ["globalObjectId"] = TransactionId(obj) };
                 }
                 var persisted = PersistedFiles();
                 Stopped();

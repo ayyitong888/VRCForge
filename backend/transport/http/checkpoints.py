@@ -7,6 +7,7 @@ from fastapi import APIRouter
 
 from backend.tools.contracts import AgentGatewayError
 from backend.transport.errors import runtime_http_error
+from backend.unity.transaction_contract import public_transaction_receipt
 
 
 def build_router(*, list_checkpoints, preview_restore_checkpoint, request_restore_checkpoint) -> APIRouter:
@@ -14,16 +15,18 @@ def build_router(*, list_checkpoints, preview_restore_checkpoint, request_restor
 
     @router.get("/api/app/checkpoints")
     def app_list_checkpoints(projectRoot: str = "", limit: int = 50) -> dict[str, Any]:
-        return list_checkpoints({"projectRoot": projectRoot, "limit": limit})
+        return public_transaction_receipt(list_checkpoints({"projectRoot": projectRoot, "limit": limit}))
 
     @router.post("/api/app/checkpoints/{checkpoint_id}/preview")
     def app_preview_restore_checkpoint(checkpoint_id: str, history: bool = False) -> dict[str, Any]:
-        return preview_restore_checkpoint({"checkpointId": checkpoint_id, **({"restoreMode": "history"} if history else {})})
+        params = {"checkpointId": checkpoint_id, **({"restoreMode": "history"} if history else {})}
+        return public_transaction_receipt(preview_restore_checkpoint(params))
 
     @router.post("/api/app/checkpoints/{checkpoint_id}/restore")
     async def app_request_restore_checkpoint(checkpoint_id: str, history: bool = False) -> dict[str, Any]:
         try:
-            return await request_restore_checkpoint(checkpoint_id, history=True) if history else await request_restore_checkpoint(checkpoint_id)
+            payload = await request_restore_checkpoint(checkpoint_id, **({"history": True} if history else {}))
+            return public_transaction_receipt(payload)
         except AgentGatewayError as exc:
             raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
         except ValueError as exc:

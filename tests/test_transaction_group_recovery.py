@@ -5,6 +5,7 @@ from approved_unity_execution import current_approved_unity_execution
 from backend.unity import scene_authoring, transaction
 from backend.unity.footprint import created_asset_hashes
 from backend.unity.transaction_contract import CORE
+from backend.workspace import processes
 from tests.test_batch_writes import group, transaction_service
 from unity_mcp_core_client import UnityMcpCoreClient
 
@@ -28,7 +29,7 @@ def test_disconnected_execution_cannot_be_replayed_or_settled_by_generic_probe(g
     active, core_id = _lost(group, monkeypatch)
     owner = group["owner"]
     reads = []
-    def read(self, tool_name, *, execution_context):
+    def read(self, tool_name, *, execution_context, observation=None):
         reads.append((tool_name, execution_context["executionId"]))
     monkeypatch.setattr(UnityMcpCoreClient, "__init__", lambda self, *a, **kw: None)
     monkeypatch.setattr(UnityMcpCoreClient, "recover_write_operation", read)
@@ -116,7 +117,7 @@ def test_late_receipt_binds_original_id_and_post_state_without_replay(group, mon
         receipt["status"] = "unknown"
     monkeypatch.setattr(UnityMcpCoreClient, "__init__", lambda self, *a, **kw: None)
 
-    def read(self, tool_name, *, execution_context):
+    def read(self, tool_name, *, execution_context, observation=None):
         assert tool_name == CORE and execution_context == {"executionId": core_id}
         return {"structuredContent": {"success": True, "data": receipt}}
 
@@ -166,6 +167,7 @@ def test_public_card_has_read_sources_without_payloads(group):
 @pytest.mark.parametrize("drift", [False, True])
 def test_completed_group_undo_needs_independent_readback_even_without_active_entry(group, monkeypatch, drift):
     from tests.test_checkpoint_restore_resume import _apply, _request
+    monkeypatch.setattr(processes, "project_editor_state", lambda path: "running")
     gateway = group["gateway"]
     service = gateway.checkpoint_recovery
     owner = group["owner"]
@@ -216,6 +218,7 @@ def test_restore_cannot_overtake_disconnected_execution(group, monkeypatch):
 @pytest.mark.parametrize("fault", [None, "legacy", "reference", "packages", "meta", "reload"])
 def test_separate_approved_scene_reload_needs_stable_identity(group, monkeypatch, fault):
     from tests.test_checkpoint_restore_resume import _apply, _request
+    monkeypatch.setattr(processes, "project_editor_state", lambda path: "running")
     owner, gateway, project = group["owner"], group["gateway"], group["project"]
     service = gateway.checkpoint_recovery
     owner.register_write_handler("vrcforge_restore_checkpoint", "Restore", "high", service.restore_checkpoint,
@@ -294,7 +297,7 @@ def test_existing_asset_missing_meta_identity_is_not_a_recovery_baseline(tmp_pat
 ])
 def test_exact_asset_refresh_preserves_every_memory_identity(fault, tmp_path):
     from copy import deepcopy
-    from backend.approval import transaction_recovery as groups
+    from backend.approval import restore_authorization, transaction_recovery as groups
     project = str(tmp_path)
     scene, asset = "Assets/Room.unity", "Assets/Folder/Sub/new.mat"
     directories = ["Assets/Folder", "Assets/Folder/Sub"] if fault in {
@@ -340,7 +343,7 @@ def test_exact_asset_refresh_preserves_every_memory_identity(fault, tmp_path):
                                        "checkpointFiles": [] if fault == "prepare" else targets},
                "unityReload": {"ok": True, "phase": "reload", "projectPath": project,
                                "transaction": {"items": [item]}}}
-    with groups.restore_approval(approval):
+    with restore_authorization.applying(approval):
         assert groups._approved_reopen(recovery, payload, current) == ("restore" if fault in (None, "nested") else None)
     assert groups._approved_reopen(recovery, payload, current) is None
 
@@ -356,7 +359,7 @@ def test_rotation_noise_only_after_verified_reopen(case, allowed, tmp_path):
     import base64
     import struct
     from copy import deepcopy
-    from backend.approval import transaction_recovery as groups
+    from backend.approval import restore_authorization, transaction_recovery as groups
 
     project, scene = str(tmp_path), "Assets/S.unity"
     def row(bit=0, x=0.0):
@@ -406,5 +409,153 @@ def test_rotation_noise_only_after_verified_reopen(case, allowed, tmp_path):
         after["dirty"] = True
     if case == "noncanonical":
         after["transformState"] = encode(raw)[:-3] + "x=="
-    with groups.restore_approval(approval):
+    with restore_authorization.applying(approval):
         assert groups._approved_reopen(recovery, payload, current) == ("undo" if allowed else None)
+
+
+@pytest.fixture
+def unsettled_group(transaction_service):
+    from backend.unity.transaction_contract import NAME
+    gateway, project = transaction_service
+    owner = gateway.approval_transactions
+    row = {"id": "unfinished", "approvalId": "original", "checkpointId": "original-checkpoint",
+           "targetTool": NAME, "status": "rollback_failed", "resolution": "restore_readback_pending",
+           "projectRoot": str(project), "transactionOperation": {
+               "terminal": True, "restoreReadbackPending": True,
+               "scope": {"absent": ["Assets/a.mat", "Assets/a.mat.meta"], "existing": [],
+                         "directories": [], "objects": {"object-id": {}}}}}
+    return owner, project, row
+
+
+def test_terminal_incident_blocks_ordinary_writers_before_and_after_admission(unsettled_group, monkeypatch):
+    from backend.tools.contracts import AgentGatewayError
+    from backend.unity.transaction_contract import NAME, OPERATIONS
+    owner, project, row = unsettled_group
+    def no_probe(*args, **kwargs):
+        pytest.fail("A write request cannot clear an active terminal transaction.")
+    monkeypatch.setattr(type(owner), "reconcile_apply_recovery", no_probe)
+    for status, pending in (("rollback_failed", False), ("unknown", False), ("unknown", True)):
+        operation = {**row["transactionOperation"], "restoreReadbackPending": pending}
+        owner._ports.checkpoint.append_apply_recovery_entry({
+            **row, "status": status, "transactionOperation": operation,
+            "resolution": "restore_readback_pending" if pending else "",
+        })
+        for tool, args in ((OPERATIONS["material"][0], {"materialPath": "Assets/a.mat"}),
+                           (OPERATIONS["curve"][0], {"clipPath": "Assets/new.anim"}),
+                           ("vrcforge_save_scene", {}), ("vrcforge_shell_execute", {"classification_snapshot": {"readOnly": False}}),
+                           (NAME, {})):
+            with pytest.raises(AgentGatewayError, match=row["id"]) as exc:
+                owner.reconcile_apply_recoveries_for_target(project_root=project, target_tool=tool, arguments=args)
+            assert exc.value.status_code == 409 and exc.value.external_error["mutationStarted"] is False
+            with pytest.raises(AgentGatewayError, match=row["id"]) as exc:
+                owner._check_transaction_conflict(tool, args, project)
+            assert exc.value.status_code == 409
+    owner._ports.checkpoint.append_apply_recovery_entry({**row, "status": "restored"})
+    owner._check_transaction_conflict(NAME, {}, project)
+
+
+def test_terminal_incident_project_scope_and_exact_selectors(unsettled_group):
+    from backend.tools.contracts import AgentGatewayError
+    owner, project, row = unsettled_group
+    owner._ports.checkpoint.append_apply_recovery_entry(row)
+    check = owner._check_transaction_conflict
+    for tool in ("vrcforge_restore_checkpoint", "vrcforge_resolve_interrupted_apply_recovery"):
+        check(tool, {"checkpointId": row["checkpointId"]}, project)
+        check(tool, {"recovery_id": row["id"]}, project)
+        check(tool, {"id": row["id"], "checkpoint_id": row["checkpointId"]}, project)
+        for args in ({}, {"checkpointId": "other"}, {"recoveryId": "other"},
+                     {"recoveryId": row["id"], "checkpointId": "other"},
+                     {"checkpointId": row["checkpointId"], "checkpoint_id": "other"}):
+            with pytest.raises(AgentGatewayError, match=row["id"]) as exc:
+                check(tool, args, project)
+            assert exc.value.status_code == 409
+    check("vrcforge_shell_execute", {"classification_snapshot": {"readOnly": True}}, project)
+    for args in ({"assetPath": "Assets/a.mat"}, {"materialPath": "assets/A.MAT"},
+                 {"arguments": {"material_path": "Assets/a.mat"}}, {"globalObjectId": "object-id"}):
+        with pytest.raises(AgentGatewayError, match=row["id"]):
+            check("writer", args, None)
+        check("writer", args, project.parent / "Different")
+    check("writer", {"assetPath": "Assets/no-match.mat"}, None)
+
+
+def test_terminal_incident_blocks_existing_internal_and_external_approvals(unsettled_group):
+    from backend.tools.contracts import AgentGatewayError
+    from backend.unity.transaction_contract import OPERATIONS
+    owner, project, row = unsettled_group
+    tool = OPERATIONS["material"][0]
+    owner.register_write_handler(tool, "Material", "medium", lambda _: pytest.fail("handler ran"),
+                                 requires_approved_execution_context=True, pre_write_checkpoint_required=True,
+                                 approved_execution_plan_builder=lambda args: [("vrc_test_write", {})])
+    args = {"projectPath": str(project), "materialPath": "Assets/a.mat"}
+    request = {"target_tool": tool, "arguments": args, "reason": "test"}
+    approval = owner.create_apply_request(request, internal_wrapper=True)["approval"]["id"]
+    owner.approve(approval)
+    prepared = owner.prepare_external_mcp_write(tool, args)
+    owner._ports.checkpoint.append_apply_recovery_entry(row)
+    for action in (lambda: owner.create_apply_request(request, internal_wrapper=True),
+                   lambda: owner.prepare_external_mcp_write(tool, args),
+                   lambda: owner.apply_approved({"approval_id": approval}),
+                   lambda: owner.execute_prepared_external_mcp_write(prepared)):
+        with pytest.raises(AgentGatewayError, match=row["id"]) as exc:
+            action()
+        assert exc.value.status_code == 409
+    assert len(owner._ports.state.approvals) == 1
+
+
+def test_active_transaction_allows_authoritative_previews_only(unsettled_group):
+    from backend.tools.contracts import AgentGatewayError, PreparedWritePreview
+    owner, project, row = unsettled_group
+    owner._ports.checkpoint.append_apply_recovery_entry(row)
+    tool = "vrcforge_test_readonly_preview"
+    def prepare(args, _):
+        return args, PreparedWritePreview({"ok": True}) if args.get("dry_run") else None
+    owner.register_write_handler(tool, "Preview", "medium", lambda _: pytest.fail("handler ran"),
+                                 request_preparer=prepare, requires_approved_execution_context=False,
+                                 pre_write_checkpoint_required=False)
+    args = {"projectRoot": str(project), "dry_run": True}
+    preview = owner.create_apply_request({"target_tool": tool, "arguments": args})
+    assert preview["nonWrite"] and not preview["mutationStarted"]
+    prepared = owner.prepare_external_mcp_write(tool, args)
+    assert owner.execute_prepared_external_mcp_write(prepared)["nonWrite"]
+    with pytest.raises(AgentGatewayError, match=row["id"]):
+        owner.prepare_external_mcp_write(tool, {"projectRoot": str(project), "preview": True})
+
+
+@pytest.mark.parametrize("admission", ["approved", "approving", "external"])
+def test_incident_appearing_in_queue_rejects_before_approval_transition(unsettled_group, monkeypatch, admission):
+    from backend.tools.contracts import AgentGatewayError
+    from backend.unity.transaction_contract import OPERATIONS
+    owner, project, row = unsettled_group
+    tool = OPERATIONS["material"][0]
+    owner.register_write_handler(tool, "Material", "medium", lambda _: pytest.fail("handler ran"),
+                                 requires_approved_execution_context=True, pre_write_checkpoint_required=True,
+                                 approved_execution_plan_builder=lambda args: [("vrc_test_write", {})])
+    args = {"projectPath": str(project), "materialPath": "Assets/a.mat"}
+    if admission == "external":
+        prepared = owner.prepare_external_mcp_write(tool, args)
+        action = lambda: owner.execute_prepared_external_mcp_write(prepared)
+    else:
+        request = owner.create_apply_request({"target_tool": tool, "arguments": args, "reason": "test"},
+                                             internal_wrapper=True)
+        approval = request["approval"]["id"]
+        if admission == "approved":
+            owner.approve(approval)
+        action = lambda: owner.apply_approved({"approval_id": approval})
+
+    reserve = type(owner)._project_write_lane
+    def arrive(service, *args, **kwargs):
+        if admission == "approving":
+            owner.approve(approval)
+        service._ports.checkpoint.append_apply_recovery_entry(row)
+        return reserve(service, *args, **kwargs)
+
+    monkeypatch.setattr(type(owner), "_project_write_lane", arrive)
+    with pytest.raises(AgentGatewayError, match=row["id"]) as exc:
+        action()
+    assert exc.value.status_code == 409 and exc.value.external_error["mutationStarted"] is False
+    assert not owner._ports.state.in_flight_apply_writes
+    if admission != "external":
+        assert owner._ports.state.approvals[approval]["status"] == "approved"
+    key, acquired = owner._try_acquire_project_write(project)
+    assert acquired
+    owner._release_project_write(key)

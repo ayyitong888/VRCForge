@@ -8,6 +8,7 @@ from backend.common.redaction import redact_sensitive
 
 _ASSET_PATH_KEYS = (
     "assetPath", "asset_path",
+    "materialPath", "material_path",
     "materialAssetPath", "material_asset_path",
     "controllerPath", "controller_path",
     "clipPath", "clip_path",
@@ -98,9 +99,10 @@ def _extract_target_buckets_and_display(
             if isinstance(obj, Mapping):
                 _add("objects", obj.get("hierarchyPath"))
                 _add("objects", obj.get("globalObjectId"))
-    scope = (args.get("_authoring") or {}).get("scope") if isinstance(args.get("_authoring"), Mapping) else None
-    if isinstance(scope, Mapping) and "steps" in args:
-        for path in (*scope.get("existing", []), *scope.get("absent", [])):
+    plan = args.get("transactionOperation") or (args.get("_authoring") if "steps" in args else None)
+    scope = plan.get("scope") if isinstance(plan, Mapping) else None
+    if isinstance(scope, Mapping):
+        for path in (*scope.get("existing", []), *scope.get("absent", []), *scope.get("directories", [])):
             _add("assets", path)
         for identity in scope.get("objects", {}):
             _add("objects", identity)

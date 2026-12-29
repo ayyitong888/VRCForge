@@ -722,3 +722,40 @@ def _unity_editor_process_state(project_root: Path) -> str:
     if any(not extract_unity_project_path_from_command_line(str(process.get("commandLine") or "")) for process in processes):
         return "unknown"
     return "closed"
+
+
+def project_editor_state(project_root: Path) -> str:
+    """Fresh occupancy snapshot. Only 'absent' permits offline work; this is not a lease."""
+    from backend.workspace.editor_occupancy import check_editor_lock, editor_project
+
+    try:
+        if os.name != "nt" or psutil is None or not project_root.is_absolute() or not project_root.is_dir():
+            return "unknown"
+        rows = _enumerate_windows_process_names(require_discovery_evidence=True)
+        uncertain = not rows
+        for row in rows:
+            name = row.get("name")
+            if not name:
+                uncertain = True
+                continue
+            if name.casefold() != "unity.exe":
+                continue
+            pid = row.get("pid")
+            if type(pid) is not int or pid <= 0:
+                uncertain = True
+                continue
+            try:
+                # Read raw argv for every Editor, including import workers, without a cached process list.
+                path = editor_project(psutil.Process(pid).cmdline())
+                if path is None:
+                    uncertain = True
+                elif path.samefile(project_root):
+                    return "running"
+            except (OSError, ValueError, psutil.Error):
+                uncertain = True
+        if uncertain:
+            return "unknown"
+        check_editor_lock(project_root)
+    except Exception:  # A failed snapshot or an unattributed lock cannot authorize disk-only recovery.
+        return "unknown"
+    return "absent"

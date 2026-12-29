@@ -2,14 +2,14 @@
 import base64
 import math
 import struct
-from contextlib import contextmanager
-from contextvars import ContextVar
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
 
+from backend.approval import restore_authorization
 from backend.approval.checkpoints import capture_created_asset_post_state
 from backend.approval.operation_undo import capture_operation
+from backend.approval.recovery_values import APPLY_RECOVERY_EXEMPT_WRITE_TARGETS
 from backend.approval.snapshot_store import SnapshotArchive
 from backend.approval.write_preparation import _write_rejection
 from backend.common.values import McpResult, extract_tool_result_payload
@@ -17,20 +17,9 @@ from backend.diagnostics.dispatch_timing import included_cost
 from backend.unity import transaction
 from backend.unity.batch_writes import write_owners
 from backend.unity.transaction_contract import CORE, NAME
+from backend.workspace import processes
+from unity_mcp_core_auth import UnityMcpCoreConnectionError, UnityMcpCoreError, load_unity_mcp_core_connection
 from unity_mcp_core_client import UnityMcpCoreClient
-
-
-_restore = ContextVar("transaction_restore_approval", default=None)
-
-
-@contextmanager
-def restore_approval(approval):
-    """Carry the actual applying approval, never a caller-supplied restore flag."""
-    token = _restore.set(approval)
-    try:
-        yield
-    finally:
-        _restore.reset(token)
 
 
 def _same_reloaded_transforms(before, after):
@@ -62,7 +51,7 @@ def _same_reloaded_transforms(before, after):
 
 
 def _approved_reopen(recovery, payload, current):
-    approval = _restore.get() or {}
+    approval = restore_authorization.current()
     args = approval.get("arguments") or {}
     checkpoint = payload.get("checkpoint") or {}
     cid = recovery["checkpointId"]
@@ -118,27 +107,36 @@ def _approved_reopen(recovery, payload, current):
                 and current.get("sceneHandle") is not None and {**current, "sceneHandle": scope["sceneHandle"]} == scope):
             return approval["id"]
         return None
+    return approval["id"] if _same_reopened_scope(scope, current) else None
+
+
+def _same_reopened_scope(scope, current):
     # Only these process-local identities may be replaced by a witnessed scene reload.
     # Both previews must also identify persistent objects, references and packages.
+    scene = scope.get("scene")
+    scene_write = scene in scope["files"]
+    if not scene_write and (scope.get("objects") or scope.get("saveCallbacksMayAffectOtherAssets") is not False):
+        return False
     stable = []
     transforms = []
     for value in (scope, current):
         item = deepcopy(value)
         memory = item.get("memory") or {}
         witness = memory.get("scene") or {}
-        if not (memory.get("live") and memory.get("packages") and witness.get("digest")
-                and witness.get("dirty") is False and witness.get("path") == scene
-                and witness.get("handle") is not None and witness.get("handle") == item.get("sceneHandle")):
-            return None
-        del item["sceneHandle"], witness["handle"], memory["live"]
+        if not (memory.get("live") and memory.get("packages") and item.get("sceneHandle") is not None):
+            return False
+        if scene_write:
+            if not (witness.get("digest") and witness.get("dirty") is False and witness.get("path") == scene
+                    and witness.get("handle") == item["sceneHandle"]):
+                return False
+            del witness["handle"]
+        elif "scene" in memory:
+            return False
+        del item["sceneHandle"], memory["live"]
         if "transformState" in witness:
             transforms.append(witness.pop("transformState"))
         stable.append(item)
-    if stable[0] != stable[1]:
-        return None
-    if transforms and (len(transforms) != 2 or not _same_reloaded_transforms(*transforms)):
-        return None
-    return approval["id"]
+    return stable[0] == stable[1] and (not transforms or len(transforms) == 2 and _same_reloaded_transforms(*transforms))
 
 
 def is_transaction(entry):
@@ -149,21 +147,40 @@ def terminal(entry):
     return (entry.get("transactionOperation") or {}).get("terminal") is True
 
 
-def conflict(entry, tool, args, key, owner_key):
-    restore = tool in {"vrcforge_restore_checkpoint", "vrcforge_resolve_interrupted_apply_recovery"}
-    if restore and (args.get("checkpointId", args.get("checkpoint_id")) == entry.get("checkpointId")
-                    or args.get("recoveryId", args.get("recovery_id")) == entry["id"]):
-        return not terminal(entry)
-    if owner_key != key or key == "__global__":
+def conflict(entry, tool, args, key, owner_key, *, overlap=False, approval=None):
+    """The active ledger owns the write exclusion, even after Core stopped executing."""
+    if tool == "vrcforge_shell_execute" and (args.get("classification_snapshot") or {}).get("readOnly") is True:
         return False
-    if terminal(entry):
-        return tool == NAME
-    return not (tool == "vrcforge_shell_execute" and (args.get("classification_snapshot") or {}).get("readOnly"))
+    if tool in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
+        checkpoints = {str(args[k]).strip() for k in ("checkpointId", "checkpoint_id") if args.get(k)}
+        recoveries = {str(args[k]).strip() for k in ("recoveryId", "recovery_id", "id") if args.get(k)}
+        if (tool == "vrcforge_restore_checkpoint" and args.get("restoreMode") == "history"
+                and key == owner_key != "__global__"):
+            if not terminal(entry) or not restore_authorization.reviewed_history(approval, args):
+                return True
+            if not recoveries:
+                return False  # A separately reviewed snapshot does not resolve other incidents.
+        if entry.get("checkpointId") in checkpoints or entry["id"] in recoveries:
+            return (not terminal(entry) or not checkpoints <= {entry.get("checkpointId")}
+                    or not recoveries <= {entry["id"]} or (key != owner_key and "__global__" not in (key, owner_key)))
+    return overlap or key == owner_key != "__global__"
 
 
 def block_reason(entry):
     return (f"Transaction {entry['id']} has status {entry['status']}. "
             "Do not repeat the write. Recheck the original execution and checkpoint first.")
+
+
+def core_binding(tool, root):
+    """Pin the submitted transport identity, not the scene mutation journal's session token."""
+    if tool != NAME:
+        return {}
+    try:
+        connection = load_unity_mcp_core_connection(root)
+    except (UnityMcpCoreError, OSError, ValueError):
+        # No authenticated descriptor means no instance-replacement inference later.
+        return {}
+    return {"instanceId": connection.instance_id, "projectId": connection.project_id}
 
 
 @included_cost("transactionBind")
@@ -186,8 +203,11 @@ def bind_operation(ports, recovery, execution, arguments, context):
             or checkpoint.get("executionId") != recovery.get("executionId")
             or checkpoint["id"] != recovery["checkpointId"] or checkpoint["approvalId"] != recovery["approvalId"]):
         raise _write_rejection(NAME, "Transaction execution, approval and checkpoint do not agree.", 409)
-    operation = {"executionId": execution.diagnostic_context()["executionId"], "terminal": False,
+    binding = execution.diagnostic_context()
+    operation = {"executionId": binding["executionId"], "terminal": False,
                  "steps": plan["steps"], "scope": plan["scope"]}
+    if binding.get("instanceId") and binding.get("projectId"):
+        operation.update(coreInstanceId=binding["instanceId"], projectId=binding["projectId"])
     if context.get("_batchWrites"):
         operation["sourceStepIds"] = write_owners(context["_batchWrites"])
     recovery["transactionOperation"] = operation
@@ -276,12 +296,43 @@ def observe(ports, recovery, result, consumed):
     return {**checked, "transactionReadback": facts}
 
 
-def _terminal_receipt(recovery, operation):
+def _current_core(client, operation, root):
+    info = client.core_info()  # Client verifies the authenticated descriptor and project binding.
+    if (not info.get("instanceId") or not info.get("projectId")
+            or Path(info.get("projectPath") or "") != root
+            or operation.get("projectId") and operation["projectId"] != info["projectId"]):
+        raise ValueError("Unity Core no longer matches the original transaction project.")
+    return info["instanceId"]
+
+
+def _terminal_receipt(recovery, operation, facts, manual):
     if terminal(recovery) and "failure" in operation:
         return {"ok": False, "mutationStarted": True, **operation["failure"]}
-    client = UnityMcpCoreClient(recovery["projectRoot"], timeout_seconds=5)
-    envelope = client.recover_write_operation(CORE, execution_context={"executionId": operation["executionId"]})
+    root = Path(recovery["projectRoot"])
+    observation = {}
+    try:
+        client = UnityMcpCoreClient(root, timeout_seconds=5)
+        envelope = client.recover_write_operation(
+            CORE, execution_context={"executionId": operation["executionId"]},
+            **({"observation": observation} if manual else {}),
+        )
+    except (UnityMcpCoreConnectionError, OSError):
+        envelope = None
+        observation["disconnected"] = True
     if not envelope:
+        if manual and not terminal(recovery):
+            status = observation.get("status")
+            if observation.get("editorRestarted"):
+                facts["interruption"] = "editor_restarted"
+            elif observation.get("disconnected"):
+                if processes.project_editor_state(root) == "absent":
+                    facts["interruption"] = "editor_absent"
+            elif status in {"unknown", "not_found", "expired"} and operation.get("coreInstanceId") and operation.get("projectId"):
+                current = _current_core(client, operation, root)
+                if current != operation["coreInstanceId"]:
+                    facts.update(interruption="core_instance_replaced", currentInstanceId=current)
+            if status:
+                facts["operationStatus"] = status
         return None
     result = extract_tool_result_payload(McpResult(0, "", "", envelope))
     if not _is_final(result):
@@ -291,7 +342,7 @@ def _terminal_receipt(recovery, operation):
     return result
 
 
-def readback(recovery, *, restoring=False, ports=None, restore_payload=None):
+def readback(recovery, *, restoring=False, ports=None, restore_payload=None, manual=False):
     """Only verified, same-execution terminal facts may close this incident."""
     operation = recovery.get("transactionOperation") or {}
     restoring = restoring or operation.get("restoreReadbackPending") is True
@@ -307,8 +358,28 @@ def readback(recovery, *, restoring=False, ports=None, restore_payload=None):
         root = Path(recovery["projectRoot"])
         if root != Path(scope["project"]) or root != Path(recovery["checkpoint"]["projectRoot"]):
             return {**unknown, "reason": "Transaction project no longer matches."}
-        result = {"ok": True} if restoring and terminal(recovery) else _terminal_receipt(recovery, operation)
+        prior = recovery.get("transactionObservation") or {}
+        if terminal(recovery) and not restoring and prior.get("status") == "interrupted_unknown":
+            return prior
+        offline = restoring and recovery.get("unityReloadPending") and not restore_payload
+        if offline:
+            witness = operation.get("offlineRestore") or {}
+            if not manual:
+                return {**unknown, "reason": "Unity verification requires a manual recheck after reopening."}
+            if not (witness.get("approvalId") and witness.get("executionId") and recovery.get("diskRestored") is True
+                    and witness.get("checkpointId") == recovery["checkpointId"] == recovery["checkpoint"]["id"]
+                    and Path(witness.get("projectRoot") or "") == root):
+                return {**unknown, "reason": "The offline recovery approval is not bound to this checkpoint."}
+            current_id = _current_core(UnityMcpCoreClient(root, timeout_seconds=5), operation, root)
+            if current_id == operation.get("coreInstanceId"):
+                return {**unknown, "reason": "Unity has not reopened the project in a new instance."}
+            facts.update(restoreApprovalId=witness["approvalId"], currentInstanceId=current_id, editorRestartVerified=True)
+        result = {"ok": True} if restoring and terminal(recovery) else _terminal_receipt(recovery, operation, facts, manual)
         if not result:
+            if facts.get("interruption"):
+                facts["terminal"] = True
+                return {"status": "interrupted_unknown", "recoveryRequired": True, "readback": facts,
+                        "reason": "The original Unity execution stopped. Its write outcome remains unknown."}
             return {**unknown, "reason": "No terminal receipt for the submitted Unity execution."}
         facts["terminal"] = True
         if result.get("ok") is True and not restoring:
@@ -332,6 +403,8 @@ def readback(recovery, *, restoring=False, ports=None, restore_payload=None):
         transaction.validate_baseline(steps, scope, root)
         current = transaction.preview({"steps": steps, "projectPath": str(root)})["scope"]
         facts["scopeMatched"] = current == scope
+        if offline and not facts["scopeMatched"]:
+            facts["scopeMatched"] = _same_reopened_scope(scope, current)
         if not facts["scopeMatched"] and restoring and restore_payload:
             approval_id = _approved_reopen(recovery, restore_payload, current)
             if approval_id:
@@ -344,6 +417,13 @@ def readback(recovery, *, restoring=False, ports=None, restore_payload=None):
         return {**unknown, "reason": str(exc)[:1000] or "Transaction evidence unavailable."}
 
 
+def pending_disk_restore(recovery, payload):
+    payload.setdefault("recoveryId", recovery["id"])
+    return {**recovery, "status": "unknown", "resolution": "restore_readback_pending",
+            "needsUserAttention": True, "resolvedAt": "", "unityReloadPending": True,
+            "diskRestored": payload.get("diskRestored") is True, "diskVerified": payload.get("diskVerified") is True}
+
+
 @included_cost("transactionRestoreVerify")
 def restore_observation(checkpoint, recovery, payload):
     """Verify both a separately approved recovery and a later undo of a completed group."""
@@ -353,7 +433,31 @@ def restore_observation(checkpoint, recovery, payload):
                     "approvalId": checkpoint["approvalId"], "executionId": checkpoint["executionId"],
                     "projectRoot": checkpoint["projectRoot"], "targetTool": NAME,
                     "transactionOperation": operation, "checkpoint": checkpoint}
-    proof = readback(recovery, restoring=True, restore_payload=payload)
+    if payload.get("unityReloadPending"):
+        approval = restore_authorization.current()
+        recovery = pending_disk_restore(recovery, payload)
+        operation = dict(recovery.get("transactionOperation") or {})
+        operation.pop("offlineRestore", None)
+        recovery["transactionOperation"] = operation
+        if (terminal(recovery) and payload.get("ok") is True and recovery["diskRestored"] and recovery["diskVerified"]
+                and (payload.get("unityReload") or {}).get("reason") == "editor_offline"
+                and checkpoint.get("id") == payload.get("checkpointId") == recovery["checkpointId"]
+                and checkpoint.get("approvalId") == recovery["approvalId"] != approval.get("id")
+                and checkpoint.get("executionId") == recovery["executionId"] != approval.get("executionId")
+                and Path(checkpoint["projectRoot"]) == Path(recovery["projectRoot"])
+                and restore_authorization.approved(checkpoint, approval.get("arguments") or {})):
+            operation.update(restoreReadbackPending=True, offlineRestore={
+                "approvalId": approval["id"], "executionId": approval["executionId"],
+                "projectRoot": checkpoint["projectRoot"], "checkpointId": checkpoint["id"],
+                "restoreMode": checkpoint.get("restoreMode") or "operation",
+            })
+            proof = {"status": "pending", "readback": {"terminal": True, "diskVerified": True,
+                                                        "executionId": operation["executionId"]}}
+            payload.update(transactionReadback=proof, verified=False, recoveryVerified=False)
+            return {**recovery, "lastRecheck": proof, "transactionObservation": proof}
+        proof = {"status": "unverified", "reason": "No matching approved offline transaction restore."}
+    else:
+        proof = readback(recovery, restoring=True, restore_payload=payload)
     payload["transactionReadback"] = proof
     if proof["status"] == "rolled_back":
         changed = bool(payload.get("restoredFiles") or payload.get("deletedFiles"))

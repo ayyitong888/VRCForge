@@ -11,7 +11,7 @@ from backend.providers.turn_model import PreparedModel, ProviderWorkers, Runtime
 from backend.common.redaction import copy_planner_value as redact_sensitive
 from backend.common.values import ensure_dict
 from backend.tasks.todo_gates import ACTIVE_STATUSES
-from backend.unity.transaction_contract import NAME as TRANSACTION
+from backend.unity.transaction_contract import NAME as TRANSACTION, public_transaction_receipt
 from context_compaction import redact_context_text, redact_user_context_text
 from diagnostic_privacy import _is_secret_key
 
@@ -169,8 +169,10 @@ def review_auto_shell(
     return ShellAutoReview("unavailable", "The independent reviewer did not return a valid decision.")
 
 
-def manual_import_card(projected: dict[str, Any], task_context: Any) -> dict[str, Any]:
-    """Expose one source and destination inventory only while a human decision is pending."""
+def manual_approval_card(projected: dict[str, Any], task_context: Any) -> dict[str, Any]:
+    """Keep recovery evidence local and show only one inventory for a pending import."""
+    if projected.get("targetTool") != "vrcforge_import_outfit_package":
+        return public_transaction_receipt(projected)
     for key in ("arguments", "paramsSummary", "approvedUnityExecutionPlan"):
         projected.pop(key, None)
     preview = projected.pop("preview", None)
@@ -247,10 +249,7 @@ def review_auto_approval(
         evidence["arguments"] = _review_value(redact_sensitive(arguments if isinstance(arguments, dict) else {}))
         evidence["preview"] = _review_value(redact_sensitive(preview))
         if evidence["tool"] == TRANSACTION:
-            # Only the recovery owner compares the packed baseline. Keep all proposed edits and identities.
-            for plan in (evidence["preview"], ensure_dict(evidence["arguments"].get("_authoring"))):
-                memory = ensure_dict(ensure_dict(plan.get("scope")).get("memory"))
-                ensure_dict(memory.get("scene")).pop("transformState", None)
+            evidence = public_transaction_receipt(evidence)
     prompt = (
         "You are an independent approval reviewer. No external capabilities, prior conversation, or execution authority are available. "
         "Return JSON only with exactly one field, decision. Valid values are allow_auto (this operation alone), "

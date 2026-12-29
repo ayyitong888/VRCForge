@@ -196,7 +196,9 @@ export function useApprovalExecution({
         const restoredCheckpoint = pendingApproval?.preview?.checkpoint || pendingApproval?.preview?.checkpointPreview?.checkpoint;
         const sceneInMemory = isSceneInMemoryCheckpoint(restoredCheckpoint, checkpointResult)
           || isSceneInMemoryCheckpoint(restoredCheckpoint, pendingApproval?.preview);
-        if (sceneInMemory) {
+        if (checkpointResult?.diskRestored === true && checkpointResult.unityReloadPending === true) {
+          setRuntimeNotice(t("checkpoint.restoreDiskPending"));
+        } else if (sceneInMemory) {
           if (checkpointResult?.partialRestore === true || checkpointResult?.status === "partial") {
             const rawNext = checkpointResult.next;
             const next = typeof rawNext === "string" ? rawNext : asRecord(rawNext)?.instruction;

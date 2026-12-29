@@ -943,6 +943,7 @@ class UnityMcpCoreClient:
     @tool_interval("recoverWriteReceipt")
     def recover_write_operation(
         self, tool_name: str, *, execution_context: dict[str, Any],
+        observation: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """One read-only reconciliation of a lost receipt, without replaying a write."""
         from unity_write_operation_polling import write_operation_result
@@ -951,11 +952,16 @@ class UnityMcpCoreClient:
             return None
         try:
             snapshot = self._query_write_operation(execution_id)
-            result = write_operation_result(snapshot, execution_id=execution_id, tool_name=tool_name)
+            result = write_operation_result(snapshot, execution_id=execution_id, tool_name=tool_name,
+                                            observation=observation)
             if result is not None:
                 _validate_tool_result(result)
             return result
-        except (UnityMcpCoreError, OSError, ValueError):
+        except (UnityMcpCoreConnectionError, OSError):
+            if observation is not None:
+                observation["disconnected"] = True
+            return None
+        except (UnityMcpCoreError, ValueError):
             return None
 
     @staticmethod

@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 from backend.context.receipt_lookup import archive_record, batch_member, child_selector
 from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, removed_check_page_root
 from backend.tools.scan_weight_receipts import scan_weight_fields
+from backend.unity.transaction_contract import public_scope
 from planner_structured_tool_evidence import _identity_key, _key, _private_or_opaque, project_structured_tool_evidence
 
 TOOL_NAME = "vrcforge_read_tool_result"
@@ -674,7 +675,7 @@ def select_result_field(root: object, pointer: str, sanitize: Callable[[object, 
                 raise _ResultFieldUnavailable(pointer, parent_pointer, list(value.items()))
             if not _safe_key(key, value[key], sanitize):
                 raise PermissionError("Requested result field is unavailable")
-            value = value[key]
+            value = public_scope(value[key]) if key == "scope" else value[key]
         elif isinstance(value, list) and re.fullmatch(r"0|[1-9][0-9]*", key):
             index = int(key)
             if index >= len(value):

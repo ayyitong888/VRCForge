@@ -12,6 +12,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from backend.unity.transaction_contract import public_scope
 from external_tool_result_contract import page_progress
 
 
@@ -254,6 +255,8 @@ def project_structured_tool_evidence(
         selected_dict: dict[str, object] = {}
         entries = sorted(value.items(), key=priority)
         for index, (name, item) in enumerate(entries):
+            if name == "scope":
+                item = public_scope(item)
             normalized = _key(name)
             if _private_or_opaque(name, item):
                 stats["redactedFields"] += 1

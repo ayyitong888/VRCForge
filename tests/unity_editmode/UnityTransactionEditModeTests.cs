@@ -201,6 +201,104 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void MissingScriptKeepsItsOwnerAndSlotInTheApprovedScene()
+        {
+            var path = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionMissing.unity");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var target = new GameObject("Target");
+            var observer = new GameObject("Observer");
+            var light = observer.AddComponent<Light>();
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+                var steps = JArray.Parse("[{id:'edit',op:'active',args:{active:false,target:'" +
+                    GlobalObjectId.GetGlobalObjectIdSlow(target) + "'}}]");
+                var owner = GlobalObjectId.GetGlobalObjectIdSlow(observer).targetObjectId;
+                var lightId = GlobalObjectId.GetGlobalObjectIdSlow(light).targetObjectId;
+                var original = File.ReadAllText(path).Replace("\r\n", "\n");
+                var lightSlot = "  - component: {fileID: " + lightId + "}\n";
+                StringAssert.Contains(lightSlot, original);
+                // Add a serialized MonoBehaviour whose script is absent, as in a project missing a package.
+                long missingId = DateTime.UtcNow.Ticks;
+                var missingSlot = "  - component: {fileID: " + missingId + "}\n";
+                var script = "--- !u!114 &" + missingId + "\nMonoBehaviour:\n  m_ObjectHideFlags: 0\n" +
+                    "  m_GameObject: {fileID: " + owner + "}\n  m_Enabled: 1\n" +
+                    "  m_Script: {fileID: 11500000, guid: " + Guid.NewGuid().ToString("N") + ", type: 3}\n";
+                var sceneRoots = original.IndexOf("--- !u!1660057539", StringComparison.Ordinal);
+                var withScript = original.Insert(sceneRoots < 0 ? original.Length : sceneRoots, script);
+                JObject Read(string yaml, int slot)
+                {
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    File.WriteAllText(path, yaml);
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                    EditorSceneManager.OpenScene(path);
+                    var go = GameObject.Find("Observer");
+                    Assert.AreEqual(slot < 0 ? 0 : 1, GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(go));
+                    if (slot >= 0) Assert.IsTrue(go.GetComponents<Component>()[slot] == null);
+                    var preview = Preview(steps);
+                    Assert.IsTrue((bool)preview["ok"], preview.ToString());
+                    return preview;
+                }
+                var added = Read(withScript.Replace(lightSlot, lightSlot + missingSlot), 2);
+                var moved = Read(withScript.Replace(lightSlot, missingSlot + lightSlot), 1);
+                var removed = Read(original, -1);
+                string DigestOf(JObject value) => (string)value["scope"]["memory"]["scene"]["digest"];
+                Assert.AreNotEqual(DigestOf(added), DigestOf(moved));
+                Assert.AreNotEqual(DigestOf(removed), DigestOf(added));
+                Assert.AreNotEqual(DigestOf(removed), DigestOf(moved));
+                removed["scope"]["memory"]["scene"]["digest"] = DigestOf(moved);
+                var refusal = Execute(steps, removed);
+                Assert.IsFalse((bool)refusal["mutationStarted"], refusal.ToString());
+                Assert.IsTrue(GameObject.Find("Target").activeSelf);
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
+        public void EphemeralObserversAreExcludedButCannotBecomeTransactionTargets()
+        {
+            var path = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionObservers.unity");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var target = new GameObject("Target");
+            var observer = new GameObject("Observer");
+            var child = new GameObject("Child");
+            child.transform.SetParent(observer.transform);
+            var light = target.AddComponent<Light>();
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+                var childId = GlobalObjectId.GetGlobalObjectIdSlow(child).ToString();
+                var plan = new UnityEditPlan(new JObject());
+                Assert.AreSame(child, plan.Resolve(childId, typeof(GameObject), out _)());
+                light.hideFlags = HideFlags.DontSaveInEditor;
+                observer.hideFlags = HideFlags.DontSave;
+                Assert.Throws<InvalidOperationException>(() => plan.Resolve(childId, typeof(GameObject), out _));
+                const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                typeof(UnityEditPlan).GetField("sceneChanged", flags).SetValue(plan, true);
+                var capture = typeof(UnityEditPlan).GetMethod("CaptureMemory", flags);
+                string DigestOfScene() => (string)((JObject)capture.Invoke(plan, null))["scene"]["digest"];
+                var before = DigestOfScene();
+                light.intensity += 1;
+                child.transform.localScale = Vector3.one * 2;
+                Assert.AreEqual(before, DigestOfScene());
+                light.hideFlags = HideFlags.DontSaveInBuild;
+                var authored = DigestOfScene();
+                light.intensity += 1;
+                Assert.AreNotEqual(authored, DigestOfScene());
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+
+        [Test]
         public void ReloadKeepsPersistentSceneValuesAndReferencesWhileLiveIdsChange()
         {
             var path = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionReload.unity");
