@@ -6,7 +6,7 @@ from agent_tool_result_reader import TOOL_NAME
 from backend.common.values import ensure_dict
 
 
-def _shorten(row):
+def shorten_receipt(row):
     content = row.get("content")
     if not isinstance(content, str) or len(content) < 1024:
         return None
@@ -144,7 +144,7 @@ def project_tool_history(messages, budget, measure):
         if {row.get("tool_call_id") for row in results if row.get("role") == "tool"} != {call["id"] for call in group}:
             continue
         for i, row in enumerate(results, start + 1):
-            if short := _shorten(row):
+            if short := shorten_receipt(row):
                 batch[i] = short
                 saved += measure(row["content"]) - measure(short["content"])
         if saved >= batch_tokens:

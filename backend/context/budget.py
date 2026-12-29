@@ -88,14 +88,12 @@ def project_native_history(metadata, work_budget, messages, *, session_id, **opt
     # A scoped receipt can be recovered even when the window itself is
     # smaller than the separate large-window working limit.
     shortened = 0
-    if session_id:
-        messages, shortened = project_tool_history(messages, work_budget, estimate_runtime_context_tokens)
     projected = context_instructions.project_provider_history(metadata, messages, **options)
     if session_id:
         settled, retired = project_settled_history(projected, work_budget, estimate_runtime_context_tokens)
         if settled is not projected and metadata.provider == "deepseek" and metadata.thinking_level != "none":
             settled = context_instructions.quote_tool_history_without_reasoning(settled)
-        projected = settled
+        projected, shortened = project_tool_history(settled, work_budget, estimate_runtime_context_tokens)
         shortened += retired
     return projected, shortened
 

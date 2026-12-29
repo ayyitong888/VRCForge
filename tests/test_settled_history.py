@@ -73,6 +73,74 @@ def test_orphan_and_multiple_calls_are_never_split():
     assert all("record-0" not in r["content"] for r in actual if (r.get("content") or "").startswith(PREFIX))
 
 
+def test_appending_calls_never_changes_a_sealed_prefix_or_splits_the_live_tail():
+    raw = example()
+    # Consecutive tool-only calls share a message within a bucket. Include
+    # plain reads so the lighter page projection also seals during the replay.
+    for i in range(1, len(raw), 2):
+        raw[i]["content"] = None
+        if i % 6 == 5:
+            item = json.loads(raw[i + 1]["content"])["observations"][0]
+            item.update(kind="skill", status="executed", outcome={"status": "ok"}, handoffReceipt={})
+            item.pop("skillReadLoads", None)
+            raw[i + 1]["content"] = json.dumps({"observations": [item]})
+    sealed = []
+    changed = 0
+    for end in range(7, len(raw) + 1, 2):
+        window = raw[:end]
+        sent = project(window)
+        assert sent[-4:] == project(window, session="")[-4:]
+        encoded = [json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode() for row in sent]
+        assert encoded[:len(sealed)] == sealed
+        fence = max((i + 1 for i, row in enumerate(sent)
+                     if row["role"] == "assistant" and (row.get("content") or "").startswith(PREFIX)), default=0)
+        if fence > len(sealed):
+            changed += 1
+            sealed = encoded[:fence]
+    assert 1 < changed < len(raw) // 4
+
+
+def test_sealed_duplicate_evidence_has_a_visible_source_and_preserves_each_execution():
+    raw = example()
+    for i in (0, 5, 6, 7):
+        row = raw[2 + i * 2]
+        item = json.loads(row["content"])["observations"][0]
+        item.update(summary="Verified the resulting value on the original object",
+                    readback={"weight": 10.0 if i == 6 else 10}, readbackEvidence={"verified": True})
+        if i == 7:
+            item["runtimeTool"] = "other"
+        row["content"] = json.dumps({"observations": [item]})
+    entries = {event["callId"]: event["observations"][0] for message in project(raw)
+               if (message.get("content") or "").startswith(PREFIX)
+               for event in json.loads(message["content"][len(PREFIX):])["priorToolEvents"]}
+    first, repeated = entries["record-0"], entries["record-5"]
+    assert repeated["sameFactsAs"] == first["factsId"]
+    assert first["readback"] == {"weight": 10} and first["readbackEvidence"]["verified"]
+    assert repeated["executionId"] == "executed-5" and repeated["checkpointId"] == "checkpoint-5"
+    assert repeated["outcome"]["persistenceState"] == "persisted"
+    assert isinstance(entries["record-6"]["readback"]["weight"], float)
+    assert entries["record-7"]["readback"] == {"weight": 10}
+    # A cropped history cannot retain a pointer to an absent earlier receipt.
+    assert '"sameFactsAs"' not in project(raw[11:])[0]["content"]
+
+
+def test_provider_copies_cannot_move_a_bucket_after_initial_pressure():
+    raw = example()
+    for message in raw[1::2]:
+        message["providerRoute"] = "local"
+    plain = deepcopy(raw)
+    for message in plain[21:]:
+        message.pop("responses_output", None)
+
+    def closures(messages):
+        return [[event["callId"] for m in project(messages[:end])
+                 if (m.get("content") or "").startswith(PREFIX)
+                 for event in json.loads(m["content"][len(PREFIX):])["priorToolEvents"]]
+                for end in range(25, len(messages) + 1, 2)]
+
+    assert closures(raw) == closures(plain)
+
+
 def test_reattached_text_must_be_complete_equal_and_visible_in_this_request():
     from backend.context.knowledge import scope_skill_receipts
 
