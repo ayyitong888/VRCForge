@@ -1,7 +1,7 @@
 import type { AgentRuntimeResponse, RuntimeBusinessIssue, RuntimeBusinessStatus } from "./api/types";
 import { asRecord } from "./runtime-parsing";
 
-export type RuntimePresentationTranslator = (key: string, values?: { code: number }) => string;
+export type RuntimePresentationTranslator = (key: string, values?: { code: number } | { completed?: string; remaining: string }) => string;
 
 /** Keep public explanations intact. A raw diagnostic or old response envelope only supplies the HTTP status. */
 export function legacyHttpStatus(value: unknown, source: "summary" | "diagnostic" = "diagnostic"): string {
@@ -54,8 +54,15 @@ export function terminalIssueText(response: AgentRuntimeResponse, status: Runtim
     ? [legacyToolIssue(response, status.code === "tool_failed" ? status.message : undefined)] : [];
   const lines: string[] = [];
   if (status.code === "native_incomplete_reply_limit") {
+    if (status.blockerReason === "missing_acceptance_receipt") {
+      const checks = issues.flatMap(issue => [issue?.title, issue?.summary]).filter(Boolean);
+      const completed = status.completedWork;
+      if (!checks.length && !completed) return t("chat.runtimeTerminal.incompleteAcceptance");
+      const remaining = [...new Set(checks)].join(" · ") || t("chat.runtimeTerminal.finalResult");
+      return t(completed ? "chat.runtimeTerminal.completedWithGap" : "chat.runtimeTerminal.pendingConfirmation",
+        { completed, remaining });
+    }
     lines.push(t(status.blockerReason === "unresolved_write" ? "chat.runtimeTerminal.incompleteWrite"
-      : status.blockerReason === "missing_acceptance_receipt" ? "chat.runtimeTerminal.incompleteAcceptance"
       : status.blockerReason === "visual_review_pending" ? "chat.runtimeTerminal.incompleteReview"
       : status.blockerReason === "tool_failed" ? "chat.runtimeTerminal.incompleteTool"
       : "chat.runtimeTerminal.incompleteReplyLimit"));
@@ -63,8 +70,7 @@ export function terminalIssueText(response: AgentRuntimeResponse, status: Runtim
   for (const issue of issues) {
     if (!issue) continue;
     const key = toolOutcomeKey(issue.status);
-    const outcome = key ? t(key) : issue.status === "missing"
-      ? status.blockerReason === "missing_acceptance_receipt" ? "" : t("chat.runtimeTerminal.missingCheck")
+    const outcome = key ? t(key) : issue.status === "missing" ? t("chat.runtimeTerminal.missingCheck")
       : issue.status === "pending" ? t("approval.pending") : !issue.status && failed ? t("skillStatus.failed") : issue.status;
     const exit = typeof issue.exitCode === "number" ? t("shell.exitCode", { code: issue.exitCode }) : "";
     const facts = [issue.title, issue.tool, outcome, issue.code, issue.summary?.includes(exit) ? "" : exit, issue.summary]

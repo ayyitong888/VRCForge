@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import os
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
 from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event, runtime_user_action_summary
 from agent_task_loop import AgentTaskLoop, merge_provider_usage, pending_question_plan
 from agent_tool_result_contract import completion_gate_plan
 from backend.agent import completion_feedback, events as runtime_events, menu_receipts, parameter_receipts, unconfirmed
+from backend.agent.cancellation import cancelled_runtime_plan
+from backend.sessions.turn_history import without_dialogue
 from backend.common import values as backend_values
 from backend.common.redaction import summarize_params
 from backend.common.values import ensure_dict, summarize_text, utc_now_iso
@@ -430,6 +432,9 @@ def settle_public_reply(
     params, native_turn, turn_id, model_messages, iterations, budget_pause, vision_payload,
     publish_model_messages, visual_review=None,
 ):
+    if top_plan.get("nextStep") == "cancelled":
+        native_turn.settle(top_plan)
+        return cancelled_runtime_plan(task_id=task_loop.task_id), False, False
     if handoff_terminal is not None:
         top_plan = {**handoff_terminal, "task": task_loop.snapshot("await_user_instruction")}
     elif isinstance(top_plan, dict):
@@ -519,9 +524,6 @@ def settle_public_reply(
         and str(vision_payload.get("status") or "") != "analyzed"
         and isinstance(top_plan, dict)
     ):
-        # The transcript renders vision availability as a structured step.
-        # Keep fallback notices out of assistant text to avoid duplicate
-        # "image not analyzed" messaging in the user-facing chat flow.
         top_plan["visionStatus"] = vision_payload.get("status")
 
     publish_model_messages(
@@ -568,6 +570,9 @@ class SettledTurn:
         delegated_wait, user_action_wait, native_binding, native_turn, consumed_steer_input_ids,
         child_read_only, usage_reconciliation, cancellation_reason,
     ) -> dict[str, Any]:
+        if self.top_plan.get("nextStep") == "cancelled":
+            self = replace(self, message="", attachments=[], vision_payload=None, observe={},
+                           timeline=without_dialogue(self.timeline))
         turn = self._history_entry(task_loop)
         state.append_turn(
             self.session_id,

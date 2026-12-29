@@ -390,6 +390,7 @@ export async function requestAgentRunCancel(
   clientTurnId?: string;
   cancelledSubAgentTaskIds?: string[];
   unityWriteMayHaveExecuted?: boolean;
+  waitingForStep?: boolean;
 }> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("request_agent_run_cancel", { request: { ...payload, timeoutMs: 30000 } });

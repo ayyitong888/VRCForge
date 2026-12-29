@@ -37,6 +37,7 @@ from backend.agent.native_snapshot_ops import (
 from backend.sessions.history_format import NativeSelectionChanged, NativeSnapshotChanged, validate_provider_blocks
 from backend.sessions.history_format import merge_native_recoveries, native_window_fields, record_native_input, recovery_identity
 from backend.sessions.task_records import SessionTaskRecords
+from backend.sessions.turn_history import SessionTurnHistory, cancelled, closed_native_turn
 from backend.sessions.turn_signals import ProviderRequestScope, RuntimeTurnControl, RuntimeTurnSignals
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
 from agent_renderer_correction_history import retained_renderer_corrections
@@ -543,10 +544,11 @@ class AgentRuntimeSessionStatePorts:
     shared_state_lock: AbstractContextManager[Any]
     native_history_store: NativeHistoryStore | None = None
     discard_result_snapshots: Callable[[str], None] | None = None
+    cancelled_turns: Callable[[str], dict[str, str]] | None = None
     recover_native_results: Callable[[str, dict[str, Any], set[str]], dict[str, str]] | None = None
 
 
-class AgentRuntimeSessionState(SessionTaskRecords):
+class AgentRuntimeSessionState(SessionTaskRecords, SessionTurnHistory):
     """Own runtime sessions, cancellation markers, steer mailboxes, and stream identity."""
 
     MAX_STEER_MAILBOX = 20
@@ -636,6 +638,9 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                 for block, names in selections.items()
             ):
                 raise ValueError("Saved native tool selections are invalid")
+            if (not normalized.get("turnClosed") and self._ports.cancelled_turns
+                    and normalized["turnId"] in self._ports.cancelled_turns(session_id).values()):
+                normalized = closed_native_turn(normalized, NATIVE_RUNTIME_CONTEXT_PREFIX)
             self._native_conversations[session_id] = normalized
             session = self._sessions.setdefault(session_id, {"id": session_id, "turns": []})
             session["internalToolBlocks"] = sorted({"core", *selections})
@@ -1111,10 +1116,10 @@ class AgentRuntimeSessionState(SessionTaskRecords):
         required = {"binding", "turnId", "messages", "activeTurnStart"}
         if not isinstance(snapshot, dict) or not required <= set(snapshot) or set(snapshot) - required - {
             "toolOrder", "compactionRecovery", "compactionPressureLimit", "handoffMessageSources", "unloadedToolBlocks", "toolBlockIds", "bindingToolDefinition",
-            "toolDirectories",
+            "toolDirectories", "turnClosed",
             "compactionRecoveryIndex", "compactionEpoch", "inputMeasurement",
             "humanUserMessageIndices", "activeDispatchCallId", "activeParallelReadIds", "adoptedSubAgentTaskIds", "relayInputIds",
-            "handoffArchive", "handoffLastReplyId", "handoffLastReplyIndex",
+            "handoffArchive", "handoffLastReplyId", "handoffLastReplyIndex", "handoffPriorReply",
         }:
             raise ValueError("native snapshot fields are invalid")
         if "activeDispatchCallId" in snapshot and not isinstance(snapshot["activeDispatchCallId"], str):
@@ -1136,7 +1141,8 @@ class AgentRuntimeSessionState(SessionTaskRecords):
         active_turn_start = snapshot["activeTurnStart"]
         if not isinstance(active_turn_start, int) or isinstance(active_turn_start, bool):
             raise ValueError("native active turn boundary is invalid")
-        if not messages or active_turn_start < 0 or active_turn_start >= len(messages):
+        closed = snapshot.get("turnClosed") is True
+        if active_turn_start < 0 or (active_turn_start != len(messages) if closed else active_turn_start >= len(messages)):
             raise ValueError("native active turn boundary is invalid")
         calls: set[str] = set()
         pending: set[str] = set()
@@ -1296,6 +1302,8 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                 raise ValueError("native handoff last reply is invalid")
             normalized["handoffLastReplyId"] = reply_id
             normalized["handoffLastReplyIndex"] = reply_index
+            if snapshot.get("handoffPriorReply") is True:
+                normalized["handoffPriorReply"] = True
         if "activeDispatchCallId" in snapshot:
             normalized["activeDispatchCallId"] = snapshot["activeDispatchCallId"]
         if "activeParallelReadIds" in snapshot:
@@ -1303,7 +1311,9 @@ class AgentRuntimeSessionState(SessionTaskRecords):
             if not set(parallel_reads) <= cls._native_pending(normalized):
                 raise ValueError("native parallel dispatch markers are not pending")
             normalized["activeParallelReadIds"] = list(parallel_reads)
-        if normalized_messages[active_turn_start].get("role") != "user":
+        if closed:
+            normalized["turnClosed"] = True
+        elif normalized_messages[active_turn_start].get("role") != "user":
             raise ValueError("native active turn must begin with user message")
         cls._native_size_ok(normalized)
         return normalized
@@ -1436,6 +1446,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                     if adopted_ids:
                         candidate["adoptedSubAgentTaskIds"] = adopted_ids
                     candidate["turnId"] = turn_id
+                    candidate.pop("turnClosed", None)
                     candidate["activeTurnStart"] = len(candidate["messages"])
                     if input_source.is_human:
                         candidate["humanUserMessageIndices"].append(len(candidate["messages"]))
@@ -1679,6 +1690,8 @@ class AgentRuntimeSessionState(SessionTaskRecords):
             existing = self._native_conversations.get(session_id)
             if existing is None or existing["binding"] != binding:
                 return copy.deepcopy(self._save_native(session_id, normalized))
+            if existing.get("turnClosed") and normalized["turnId"] == existing["turnId"]:
+                return copy.deepcopy(existing)
             current_messages = existing["messages"]
             incoming_messages = normalized["messages"]
             indexes = self._merge_native_recovery_indexes(
@@ -1792,7 +1805,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
         user_sources = {index: (messages[index].get("messageId") or f"native:{snapshot['turnId']}:{revision}:{index}")
                         for index in humans}
         task_indices = set()
-        if active not in user_sources:
+        if active not in user_sources and active < len(messages):
             task_indices.add(active)
         for index, item in enumerate(messages[:pending_from]):
             if item.get("runtimeInputSource") == RuntimeInputSource.PARENT_AGENT:
@@ -1964,6 +1977,8 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                 if handoff_blocks["lastReplyId"]:
                     candidate["handoffLastReplyId"] = handoff_blocks["lastReplyId"]
                     candidate["handoffLastReplyIndex"] = handoff_blocks["lastReplyIndex"] + offset + 1
+                    if handoff_blocks.get("lastReplyPrecedesLatestUser"):
+                        candidate["handoffPriorReply"] = True
             for key in ("toolOrder", "toolBlockIds", "unloadedToolBlocks", "bindingToolDefinition", "toolDirectories",
                         "adoptedSubAgentTaskIds", "relayInputIds", "activeDispatchCallId", "activeParallelReadIds"):
                 if key in current:
@@ -2375,57 +2390,6 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                 self._save_native_selection(session_id)
             return result
 
-    def append_turn(self, session_id: str, *, now: str, updated_at: str, turn: dict[str, Any]) -> None:
-        with self._session_lock(session_id):
-            session = self._sessions.setdefault(
-                session_id,
-                {
-                    "id": session_id,
-                    "createdAt": now,
-                    "updatedAt": now,
-                    "turns": [],
-                },
-            )
-            session["updatedAt"] = updated_at
-            session["turns"].append(turn)
-
-    def restore_session(self, session_id: str, history: list[dict[str, Any]], now: str) -> int:
-        """Restore a missing in-memory session from the client transcript once."""
-
-        if not session_id:
-            return 0
-        with self._session_lock(session_id):
-            self._load_native(session_id)
-            session = self._sessions.get(session_id)
-            if session and session.get("turns"):
-                return 0
-            turns: list[dict[str, Any]] = []
-            for index, entry in enumerate(history):
-                text = str(entry.get("text") or entry.get("message") or "")
-                if not text.strip():
-                    continue
-                role = canonical_history_role(entry) or "runtime"
-                turns.append(
-                    {
-                        "id": f"restored_{index:04d}",
-                        "createdAt": str(entry.get("createdAt") or now),
-                        "restored": True,
-                        "role": role,
-                        "message": text,
-                    }
-                )
-            if not turns:
-                return 0
-            self._sessions[session_id] = {
-                **(session or {}),
-                "id": session_id,
-                "createdAt": now,
-                "updatedAt": now,
-                "restoredFromTranscript": True,
-                "turns": turns,
-            }
-            return len(turns)
-
     def mark_cancel_requested(
         self,
         *,
@@ -2521,12 +2485,13 @@ class AgentRuntimeSessionState(SessionTaskRecords):
         return control is not None and control.stop(reason) is not None
 
     def signal_owned_stop(self, *, session_id: str, turn_id: str, client_turn_id: str,
-                          reason: str) -> tuple[str, bool, bool] | None:
+                          reason: str) -> tuple[str, bool, bool, bool] | None:
         control = self._control(session_id, turn_id, client_turn_id)
         if control is None or (stopped := control.stop(reason)) is None:
             return None
         first, write_admitted = stopped
-        return control.turn_id, first, write_admitted
+        pending = control.write_settlement
+        return control.turn_id, first, write_admitted, bool(pending and pending.is_set())
 
     def close_turn_dispatch(self, *, session_id: str, turn_id: str, client_turn_id: str) -> str:
         control = self._control(session_id, turn_id, client_turn_id)
@@ -2537,6 +2502,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
 
     def admit_core_dispatch(
         self, *, session_id: str, turn_id: str, client_turn_id: str, write: bool, settlement_read: bool,
+        write_settlement: threading.Event | None = None,
     ) -> bool:
         control = self._control(session_id, turn_id, client_turn_id)
         if control is None:
@@ -2550,6 +2516,7 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                 return settlement_read
             if write:
                 control.write_admitted = True
+                control.write_settlement = write_settlement
             return True
 
     def stop_child_continuations(self, parent: tuple[str, str, str], reason: str) -> None:
@@ -2739,6 +2706,17 @@ class AgentRuntimeSessionState(SessionTaskRecords):
                     return True
         return False
 
+    def discard_cancelled_turn(self, session_id: str, turn_id: str) -> None:
+        if not turn_id or not session_id:
+            return
+        with self._session_lock(session_id):
+            session = self._sessions.get(session_id)
+            if session:
+                session["turns"] = [row for row in session["turns"] if row.get("id") != turn_id]
+            current = self._native_conversations.get(session_id)
+            if current and current["turnId"] == turn_id and not current.get("turnClosed"):
+                self._save_native(session_id, closed_native_turn(current, NATIVE_RUNTIME_CONTEXT_PREFIX))
+
     def record_final_response(
         self,
         *,
@@ -2754,6 +2732,8 @@ class AgentRuntimeSessionState(SessionTaskRecords):
         client_turn_id = str(client_turn_id or "").strip()
         if not session_id or not client_turn_id or not isinstance(response, dict):
             return
+        if cancelled(response):
+            self.discard_cancelled_turn(session_id, response.get("turnId") or response.get("turn_id"))
         normalized_status = "failed" if str(status).strip().lower() == "failed" else "completed"
         item: dict[str, Any] = {
             "clientTurnId": client_turn_id,
@@ -2767,6 +2747,9 @@ class AgentRuntimeSessionState(SessionTaskRecords):
             self._finalizing_turns.discard(key)
             self._exclusive_turns.discard(key)
             entries = self._final_responses.setdefault(session_id, [])
+            if any(entry["clientTurnId"] == client_turn_id and cancelled(entry["response"])
+                   and entry["response"].get("turnId") == response.get("turnId") for entry in entries):
+                return
             entries[:] = [entry for entry in entries if entry.get("clientTurnId") != client_turn_id]
             entries.append(item)
             if len(entries) > self.MAX_FINAL_RESPONSES:

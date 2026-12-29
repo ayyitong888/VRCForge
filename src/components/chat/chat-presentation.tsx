@@ -8,6 +8,7 @@ import { AgentQuestionCard, isManualActionQuestion } from "./agent-question-card
 import { projectAgentQuestionContinuation, questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { ChatMarkdown } from "./chat-markdown";
 import { mergeConversationTimelineItems } from "../../lib/chat-thread";
+import { withoutCancelledTurns } from "../../lib/chat-cancellations";
 import { projectSubAgentRegistry } from "../../lib/subagent-ui";
 import type { SubAgentTask } from "../../lib/api/sub-agents";
 import { projectConversationSteeringMessages } from "../../lib/chat-steering-projection";
@@ -24,7 +25,7 @@ const NO_APPROVALS: AgentApproval[] = [];
 const NO_QUESTIONS: AgentQuestion[] = [];
 
 function useChatPresentation({
-  conversation,
+  conversation: sourceItems,
   sessionHandoffSourceChatId,
   runtimeRuns,
   agentQuestions,
@@ -68,6 +69,7 @@ function useChatPresentation({
   pendingReplyQuestionId?: string;
 }) {
   const { t } = useTranslation();
+  const conversation = useMemo(() => withoutCancelledTurns(sourceItems), [sourceItems]);
   const projectedAgentQuestions = useMemo(
     () =>
       agentQuestions.length ? agentQuestions.map((question) => projectAgentQuestionContinuation(question, runtimeRuns)) : NO_QUESTIONS,
@@ -100,7 +102,6 @@ function useChatPresentation({
   const itemProjections = useMemo(() => new WeakMap<ConversationItem, ConversationItem>(), [sessionHandoffSourceChatId]);
   const steeringProjection = useMemo(() => projectConversationSteeringMessages(mergeConversationTimelineItems(conversation.filter(
     (item) => item.type !== "user" || item.id === editingItemId
-      || (item.queueStatus === "cancelled" && item.queueEnvelope?.queueId)
       || !(item.composerQueued || (
       item.queuedFrom && (item.queueStatus === "queued" || item.queueStatus === "waiting_for_resources"
         || item.queueStatus === "paused" || item.queueStatus === "cancelled")

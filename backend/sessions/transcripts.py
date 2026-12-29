@@ -665,7 +665,8 @@ def read_single_chat(
     unavailable = {}
     already_projected = False
     try:
-        if display_projected and any(CHAT_ARCHIVE_REF_FIELD in item for item in page["items"]):
+        archived = any(CHAT_ARCHIVE_REF_FIELD in item for item in (chat if owner else page)["items"])
+        if display_projected and archived:
             # Decode and project one archived item at a time so multi-megabyte shards never accumulate in memory.
             projected_items = []
             for item in page["items"]:
@@ -675,7 +676,7 @@ def read_single_chat(
                 if not is_valid_chat_record(decoded):
                     raise ValueError("Invalid archived chat")
                 projected_items.append(display_chat_item(decoded["items"][0], page, context=False))
-            page = {**page, "items": projected_items}
+            page = sanitize_chat_transcript({**page, "items": projected_items})
             already_projected = True
         else:
             # Owner CAS hashes the decoded record. Decode once and select the tail
@@ -686,6 +687,9 @@ def read_single_chat(
             )
             if not is_valid_chat_record(raw):
                 raise ValueError("Invalid archived chat")
+            if archived:
+                # Packed responses have no turn identity until the selected shards are decoded.
+                raw = sanitize_chat_transcript(raw)
             if owner and not full:
                 included = {item["id"] for item in page["items"]} | set(owner_items)
                 page["items"] = [item for item in raw["items"] if item["id"] in included or (
@@ -912,7 +916,7 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                     raise HTTPException(status_code=409, detail={"code": "chat_store_recovery_required", "recovery": marker}) from exc
                 try:
                     updated = materialize_chat_patch(
-                        records[0], request.chat_patch.model_dump(by_alias=True), current_is_owned=True,
+                        sanitize_chat_transcript(records[0]), request.chat_patch.model_dump(by_alias=True), current_is_owned=True,
                         display_patch=request.display_patch,
                     )
                     if request.restore_branch and undo and undo["turn"] == request.branch_edit_id:
@@ -944,10 +948,9 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
 
         destination_target, destination_scope, destination_root = origin_target, origin_scope, origin_root
         if updated is not None:
-            updated = history._restore_new_display_turns(updated, _archived_display_item)
+            updated = history._restore_new_display_turns(sanitize_chat_transcript(updated), _archived_display_item)
             if updated.get("id") != chat_id or not is_valid_chat_record(updated):
                 raise HTTPException(status_code=422, detail={"code": "chat_record_invalid"})
-            updated = sanitize_chat_transcript(updated)
             if is_empty_chat_transcript(updated):
                 raise HTTPException(status_code=422, detail={"code": "chat_record_empty"})
             destination_target, destination_scope, destination_root = _chat_scope_target(updated.get("projectPath", ""))
@@ -1627,9 +1630,4 @@ def sanitize_chat_transcript(chat: dict[str, Any]) -> dict[str, Any]:
     items = chat.get("items")
     if not isinstance(items, list):
         return chat
-    durable_items = [
-        item
-        for item in items
-        if not isinstance(item, dict) or str(item.get("type") or "") != "streaming"
-    ]
-    return chat if len(durable_items) == len(items) else {**chat, "items": durable_items}
+    return history.visible_transcript(chat)

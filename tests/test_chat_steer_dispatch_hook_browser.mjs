@@ -347,10 +347,10 @@ try {
   queueState = await page.evaluate(() => ({
     request: window.__queueRequests.at(-1),
     queued: window.__queuedTurns().map((turn) => turn.id),
-    cancelled: window.__chat.items.find((item) => item.clientTurnId === "console-queued-fixture")?.queueStatus,
+    retained: window.__chat.items.some((item) => item.clientTurnId === "console-queued-fixture"),
   }));
   assert.equal(queueState.request.message, "edited queued fixture");
-  assert.equal(queueState.cancelled, "cancelled");
+  assert.equal(queueState.retained, false, "editing withdraws the old input completely");
   assert.ok(queueState.queued.includes(edited.id));
   assert.equal(await page.evaluate(() => window.__queueFixture("console-remove-fixture", "remove fixture")), "queued");
   const removalId = await page.evaluate(() => window.__queuedTurns().find((turn) => turn.id === "console-remove-fixture")?.id);

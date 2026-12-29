@@ -3,6 +3,7 @@ import type { AgentContextUsage } from "./api";
 import type { ChatThread, ConversationItem } from "./chat-types";
 import { latestContextWindowUsage } from "./context-compaction";
 import { isExternalRuntimeStream } from "./runtime-stream-owner";
+import { withoutCancelledTurns } from "./chat-cancellations";
 import {
   materializeRuntimeTimeline,
   mergeConversationTimelineItems,
@@ -96,7 +97,7 @@ export function cacheChatContextUsageFast(chat: ChatThread): ChatThread {
 export function filterPersistableChats(list: ChatThread[]): ChatThread[] {
   return list
     .map((chat) => {
-      const items = stripTransientConversationItems(chat.items);
+      const items = stripTransientConversationItems(withoutCancelledTurns(chat.items));
       const vault: AttachmentPayloadVault = { ...(chat.attachmentPayloads || {}) };
       const referencedItems = items.map((item) => {
         const runtimePlan = item.type === "agent"

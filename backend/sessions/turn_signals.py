@@ -19,6 +19,7 @@ class RuntimeTurnControl:
     reason_consumed: bool = False
     steer_pending: bool = False
     write_admitted: bool = False
+    write_settlement: threading.Event | None = None
 
     def stop(self, reason: str) -> tuple[bool, bool] | None:
         with self.lock:

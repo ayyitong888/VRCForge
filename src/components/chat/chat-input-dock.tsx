@@ -1,8 +1,9 @@
 import type { ComponentProps, FormEvent, ReactNode } from "react";
-import type { AgentApproval, AgentQuestion } from "../../lib/api";
+import type { AgentApproval, AgentQuestion, AgentRuntimeRun } from "../../lib/api";
 import { useChatInputPrediction, type PredictionOptions } from "../../hooks/use-chat-input-prediction";
 import { useComposerDraftSubscription, type ComposerDraftStore } from "../../hooks/use-composer-draft";
 import { Composer } from "./composer";
+import { PendingQueue } from "./pending-queue";
 import { ChatApproval, type ApprovalDecisions } from "./chat-approval";
 import type { DockView } from "./chat-presentation";
 import { questionContinuationCancelTarget } from "../../hooks/use-runtime-turn-continuation";
@@ -23,18 +24,23 @@ export function draftInput(
   };
 }
 
-export function deliveryControls({ sending, foreground, activeChat, pendingParentWork, submitMessage, stopInteractiveActivity }: {
+export function deliveryControls({ sending, foreground, activeChat, runtimeRuns, pendingParentWork, submitMessage, stopInteractiveActivity }: {
   sending: boolean;
-  foreground?: { stopRequested?: boolean };
-  activeChat?: Pick<ChatThread, "items"> | null;
+  foreground?: { stopRequested?: boolean; waitingForStep?: boolean };
+  activeChat?: Pick<ChatThread, "items" | "sessionId"> | null;
+  runtimeRuns?: readonly AgentRuntimeRun[];
   pendingParentWork: boolean;
   submitMessage: (event?: FormEvent, deliveryMode?: "steer" | "queue") => void;
   stopInteractiveActivity: () => void;
 }) {
+  const waitingForStep = foreground ? foreground.waitingForStep : Boolean(activeChat?.sessionId && runtimeRuns?.some(
+    run => run.sessionId === activeChat.sessionId && run.status === "cancel_requested" && run.waitingForStep,
+  ));
+  const stopRequested = foreground ? foreground.stopRequested
+    : waitingForStep || activeChat?.items.some(item => item.type === "streaming" && item.stopRequested);
   return {
-    sending,
-    stopRequested: Boolean(foreground?.stopRequested) || activeChat?.items.some(item => item.type === "streaming" && item.stopRequested),
-    queueAllowed: (Boolean(foreground) || pendingParentWork) && !foreground?.stopRequested,
+    sending: sending || Boolean(waitingForStep), stopRequested, waitingForStep,
+    queueAllowed: (Boolean(foreground) || pendingParentWork) && !stopRequested,
     onSubmit: submitMessage,
     onQueue: () => void submitMessage(undefined, "queue"),
     onSteerNow: () => void submitMessage(undefined, "steer"),
@@ -55,7 +61,7 @@ function PredictiveComposer({ prediction, ...props }: ComponentProps<typeof Comp
 export function ChatInputDock({
   view, attention, queue, composerDraftStore: draftStore, composerDraftScope: draftScope = "", prediction,
   scopedPendingApprovals: approvalBlocks, approvalActions, approvalReveal, onApprove, onReject, onModifyApproval,
-  sending, stopRequested, onStop, onStopQuestionContinuation, input = "", ...props
+  sending, stopRequested, waitingForStep, onStop, onStopQuestionContinuation, input = "", ...props
 }: ApprovalDecisions & Omit<ComponentProps<typeof Composer>, "input" | "compact" | "questionPromptVisible" | "submissionBlocked" | "stopDisabled"> & {
   view: DockView;
   attention?: ReactNode;
@@ -67,15 +73,15 @@ export function ChatInputDock({
   scopedPendingApprovals: AgentApproval[];
   approvalReveal?: { approvalId: string } | null;
   stopRequested?: boolean;
+  waitingForStep?: boolean;
   onStopQuestionContinuation?: (question: AgentQuestion) => void | Promise<void>;
 }) {
   const { activeQuestionContinuation, questionDock, pendingReplyQuestion, questionCardVisible, hasHistory, isLiveApproval } = view;
   const questionContinuationCanStop = Boolean(activeQuestionContinuation && onStopQuestionContinuation);
   const composerSending = sending || questionContinuationCanStop;
-  const composerStopDisabled = Boolean(stopRequested || (!sending && activeQuestionContinuation && (
-    String(activeQuestionContinuation.runtimeContinuation?.status || "").toLowerCase() === "cancelling"
-    || !questionContinuationCancelTarget(activeQuestionContinuation)
-  )));
+  const stopping = stopRequested || (!sending && String(activeQuestionContinuation?.runtimeContinuation?.status || "").toLowerCase() === "cancelling");
+  const composerStopDisabled = Boolean(stopping || (!sending && activeQuestionContinuation
+    && !questionContinuationCancelTarget(activeQuestionContinuation)));
   const composerStop = !sending && activeQuestionContinuation && onStopQuestionContinuation
     ? () => void onStopQuestionContinuation(activeQuestionContinuation)
     : onStop;
@@ -90,6 +96,7 @@ export function ChatInputDock({
           onApprove={onApprove} onReject={onReject} onModifyApproval={onModifyApproval} />}
         <DraftComposer {...props} input={input} draftStore={draftStore} draftScope={draftScope} prediction={prediction}
           sending={composerSending} stopDisabled={composerStopDisabled} onStop={composerStop}
+          stopState={stopping ? (waitingForStep ? "after_step" : "stopping") : undefined}
           compact={hasHistory} questionPromptVisible={questionCardVisible}
           submissionBlocked={!pendingReplyQuestion && approvalBlocks.some(approval => approval.status === "pending")} />
       </div>
@@ -106,5 +113,13 @@ function DraftComposer({ draftStore, draftScope, prediction, ...props }: Compone
   const composer = { ...props, input: draft.input, attachments: draft.attachments,
     onRemoveUnityCapture: draftStore && !draft.unityCaptureRequested ? undefined : props.onRemoveUnityCapture,
   };
-  return prediction ? <PredictiveComposer {...composer} prediction={prediction} /> : <Composer {...composer} />;
+  return <>
+    {draftStore && draft.waiting?.length ? <PendingQueue
+      queued={draft.waiting.map(({ draftId, input, attachments }) => ({ id: draftId, text: input, attachments }))}
+      drafts sending={false}
+      onEditQueuedTurn={id => draftStore.select(draftScope, id)}
+      onRemoveQueuedTurn={id => draftStore.select(draftScope, id, true)}
+    /> : null}
+    {prediction ? <PredictiveComposer {...composer} prediction={prediction} /> : <Composer {...composer} />}
+  </>;
 }

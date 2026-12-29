@@ -992,6 +992,7 @@ app.include_router(question_routes.router)
 
 project_index.bind_state_root(lambda: AGENT_GATEWAY.instructions.path.parent)
 session_history.bind_runtime_history(session_history.RuntimeHistoryReads(
+    cancelled_inputs=lambda *args: AGENT_GATEWAY.turns.cancelled_inputs(*args),
     read_chat_turn=lambda *args, **kwargs: AGENT_GATEWAY.runtime_runs.read_chat_turn(*args, **kwargs),
     read_terminal_continuation=lambda **kwargs: AGENT_GATEWAY.runtime_runs.read_terminal_continuation(**kwargs),
     read_approval_step=lambda approval_id: AGENT_GATEWAY.runtime_runs.read_approval_step(approval_id),

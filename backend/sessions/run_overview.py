@@ -51,6 +51,7 @@ class RuntimeRunOverview:
     writeTool: str | None = None
     dispatchStopped: bool | None = None
     unityWriteMayHaveExecuted: bool | None = None
+    waitingForStep: bool | None = None
     error: str | None = None
     startedAt: str | None = None
     completedAt: str | None = None
@@ -77,6 +78,7 @@ class RuntimeRunOverview:
             targetTool=run.get("targetTool"), shellStatus=run.get("shellStatus"), skillStatus=run.get("skillStatus"),
             skillTool=run.get("skillTool"), writeStatus=run.get("writeStatus"), writeTool=run.get("writeTool"),
             dispatchStopped=run.get("dispatchStopped"), unityWriteMayHaveExecuted=run.get("unityWriteMayHaveExecuted"),
+            waitingForStep=run.get("waitingForStep") if run.get("status") == "cancel_requested" else None,
             error=run.get("error"), startedAt=run.get("startedAt"), completedAt=run.get("completedAt"),
             createdAt=run.get("createdAt"), updatedAt=run.get("updatedAt"),
         )

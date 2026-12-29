@@ -14,7 +14,6 @@ import time
 from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -64,12 +63,7 @@ _RUNTIME_CORE_DISPATCH: ContextVar[Callable[..., bool] | None] = ContextVar(
 )
 
 
-@dataclass
-class _RuntimeCoreWriteSettlement:
-    write_admitted: bool = False
-
-
-_RUNTIME_CORE_WRITE_SETTLEMENT: ContextVar[_RuntimeCoreWriteSettlement | None] = ContextVar(
+_RUNTIME_CORE_WRITE_SETTLEMENT: ContextVar[threading.Event | None] = ContextVar(
     "vrcforge_runtime_core_write_settlement", default=None,
 )
 
@@ -86,11 +80,17 @@ def bind_runtime_core_dispatch(admit: Callable[..., bool] | None) -> Iterator[No
 @contextmanager
 def bind_runtime_core_write_settlement() -> Iterator[None]:
     """Permit readback for the same approved handler that already sent a write."""
-    token = _RUNTIME_CORE_WRITE_SETTLEMENT.set(_RuntimeCoreWriteSettlement())
+    pending = threading.Event()
+    token = _RUNTIME_CORE_WRITE_SETTLEMENT.set(pending)
     try:
         yield
     finally:
+        pending.clear()
         _RUNTIME_CORE_WRITE_SETTLEMENT.reset(token)
+
+
+def runtime_core_write_settlement() -> threading.Event | None:
+    return _RUNTIME_CORE_WRITE_SETTLEMENT.get()
 
 
 def runtime_stop_requested() -> bool:
@@ -1340,12 +1340,12 @@ class UnityMcpCoreClient:
             if lane != "app_safety_control":
                 read = method == "server/wait-build-test" or is_direct_read_call(name, arguments) or is_readonly_job_poll(name, arguments, execution_context)
                 write = lane in {"approved_write", "external_mcp_write"} and not read
-                settlement = _RUNTIME_CORE_WRITE_SETTLEMENT.get()
-                settlement_read = bool(read and settlement and settlement.write_admitted)
+                settlement = runtime_core_write_settlement()
+                settlement_read = bool(read and settlement and settlement.is_set())
                 if not admit(write=write, settlement_read=settlement_read):
                     raise UnityMcpRuntimeStopped("The runtime turn stopped before sending this Unity tool call.")
                 if settlement is not None and write:
-                    settlement.write_admitted = True
+                    settlement.set()
         self._write_line(connection.socket, frame)
         if mark_sent is not None:
             mark_sent()
@@ -1375,9 +1375,9 @@ class UnityMcpCoreClient:
         def after_idle() -> None:
             nonlocal next_editor_probe
             current_admit = _RUNTIME_CORE_DISPATCH.get()
-            settlement = _RUNTIME_CORE_WRITE_SETTLEMENT.get()
+            settlement = runtime_core_write_settlement()
             if current_admit is not None and not current_admit(
-                write=False, settlement_read=bool(settlement and settlement.write_admitted),
+                write=False, settlement_read=bool(settlement and settlement.is_set()),
             ):
                 failure = UnityMcpCoreError("The runtime turn stopped while waiting for this Unity read.")
                 failure.cause_code = UnityMcpRuntimeStopped.cause_code

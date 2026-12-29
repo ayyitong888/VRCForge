@@ -214,6 +214,11 @@ class AgentRuntimeFollowupQueue:
         with self._ports.lock:
             return copy.deepcopy([x for x in self._entries if (not session_id or x.get("sessionId") == session_id) and (include_terminal or x.get("status") not in {"acked", "cancelled"})])
 
+    def cancelled_ids(self, lane: str) -> set[str]:
+        with self._ports.lock:
+            return {row["clientTurnId"] for row in self._entries
+                    if row.get("sessionId") == lane and row.get("status") == "cancelled" and row.get("clientTurnId")}
+
     def claim(self, *, session_id: str, owner_id: str, limit: int = 8, queue_id: str = "") -> list[dict[str, Any]]:
         _ = limit  # retained for wire compatibility; a session lane claims one item at a time
         now = self._ports.now()

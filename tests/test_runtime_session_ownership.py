@@ -149,6 +149,47 @@ def test_stop_before_admission_is_consumed_without_starting_provider(tmp_path, s
     assert not state.cancel_requested(session_id="s", client_turn_id="ca")
 
 
+def test_stop_during_observation_skips_restore_and_releases_the_turn(tmp_path, monkeypatch, capsys):
+    from tests.test_native_runtime_gateway import run, setup_gateway
+
+    gateway, model, invoked = setup_gateway(tmp_path, [])
+    owner = {"session_id": "s", "client_turn_id": "ca"}
+
+    def observe(**kwargs):
+        result = gateway.turns.cancellation.try_signal_owned_stop(owner, defer_cleanup=lambda fn, event: fn(event))
+        assert result["dispatchStopped"]
+        return {}
+
+    monkeypatch.setattr(gateway.turns, "runtime_observe", observe)
+    result = run(gateway, tmp_path, sessionId="s", clientTurnId="ca")
+    assert result["plan"]["nextStep"] == "cancelled"
+    assert result["task"]["status"] == "cancelled"
+    assert not model.requests and not invoked
+    assert not gateway.runtime_sessions.session_busy("s")
+    assert gateway.runtime_sessions.final_response(**owner)["status"] == "completed"
+    events = [row["event"] for row in gateway.runtime_runs.read_events(limit=0)]
+    assert events.count("runtime_turn_completed") == 1
+    assert events.count("runtime_turn_cancel_requested") == 1
+    stages = capsys.readouterr().err
+    assert "stage=native_restore" not in stages
+    assert "stage=tool_binding" not in stages
+
+
+def test_reloaded_stop_only_waits_for_an_unsettled_write(tmp_path):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    owner = dict(session_id="s", turn_id="t", client_turn_id="c")
+    assert gateway.runtime_sessions.begin_turn(**owner)
+    pending = threading.Event()
+    pending.set()
+    assert gateway.runtime_sessions.admit_core_dispatch(**owner, write=True, settlement_read=False, write_settlement=pending)
+    gateway.turns.cancellation.try_signal_owned_stop(owner, defer_cleanup=lambda fn, event: fn(event))
+    assert gateway.runtime_runs.list_runs(include_details=False)["runs"][0]["waitingForStep"]
+    pending.clear()
+    gateway.runtime_runs.append({"event": "runtime_turn_completed", "status": "cancelled",
+                                 "sessionId": "s", "turnId": "t", "clientTurnId": "c"})
+    assert not gateway.runtime_runs.list_runs(include_details=False)["runs"][0].get("waitingForStep")
+
+
 @pytest.mark.parametrize("waiting", [False, True])
 def test_desktop_stop_acknowledges_next_turn_without_cancelling_current_owner(tmp_path, waiting):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")

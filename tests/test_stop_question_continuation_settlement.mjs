@@ -210,6 +210,7 @@ const bundle = await build({
           workspace.upsertAgentQuestion(initialQuestion, true);
         };
         const stopObserved = createObservedTurnStop({
+          cancelQueuedTurns: async (chatId) => { window.stoppedQueueOwner = chatId; },
           endpoint: "http://isolated-fixture", chats, updateChat, patchRuntimeRun: workspace.patchRuntimeRun,
           refreshRuntimeRuns: workspace.refreshRuntimeRuns, loadSubAgents: () => {}, reportFailure: cause => { throw cause; },
         });
@@ -338,6 +339,7 @@ try {
   await page.waitForFunction(() => window.snapshotFetches.length === 2);
 
   await page.evaluate(() => window.stopQuestion());
+  assert.equal(await page.evaluate(() => window.stoppedQueueOwner), "chat-1");
   assert.deepEqual(await page.evaluate(() => window.cancellations), [{
     endpoint: "http://isolated-fixture", sessionId: "session-live-replay",
     clientTurnId: "turn-root:question:q-live:feedback:1", turnId: "turn_20261206_120732_449415_64ca99",

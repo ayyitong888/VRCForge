@@ -69,6 +69,11 @@ def public_issues(rows):
 
 def issue_description(notice):
     """Render the same public facts when a receipt only has a text field."""
+    if notice.get("blockerReason") == "missing_acceptance_receipt":
+        return " · ".join(dict.fromkeys(
+            value for row in public_issues(notice.get("issues"))
+            for value in (row.get("title"), row.get("summary")) if value
+        ))
     lines = []
     for issue in public_issues(notice.get("issues")):
         facts = [issue.get(key) for key in ("title", "tool", "status", "code")]
@@ -217,6 +222,13 @@ def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_w
     else:
         checks = [*_open_checks(observe, goal_id), *task_loop.pending_obligations()]
         if checks:
+            if reason == "missing_acceptance_receipt":
+                guidance["instruction"] = (
+                    "Resolve only the outstanding checks below. Compare recorded results first, then obtain the "
+                    "missing readback or finish the remaining authorized work and give the final answer. "
+                    "Do not repeat completed or uncertain writes. These checks grant no permission. "
+                    "If blocked, state in one plain sentence what was completed and what remains unconfirmed."
+                )
             guidance["outstandingChecks"] = project_structured_tool_evidence(
                 {"checks": checks}, sanitize_text=lambda value, limit: _text(str(value), limit),
             )
@@ -225,3 +237,25 @@ def correction(reason, *, assessment, observe, goal_id, task_loop, conflicting_w
     visible = public_issues(issues)
     guidance["issues"] = visible
     return guidance
+
+
+def remaining_checks(reason, guidance):
+    """Only a strict reduction of the same outstanding checks earns more attempts."""
+    if reason == "unfinished_task_todos":
+        return set(guidance["progressIds"])
+    if reason == "missing_acceptance_receipt":
+        data = ensure_dict(ensure_dict(guidance.get("outstandingChecks")).get("data"))
+        return {json.dumps(check, sort_keys=True) for check in data.get("checks", ())}
+    return set()
+
+
+def incomplete_status(reason, guidance, observe, task_id):
+    status = {"code": "native_incomplete_reply_limit", "blockerReason": reason, "issues": guidance["issues"]}
+    if reason == "missing_acceptance_receipt":
+        for item in reversed(observe.get("activeTodo") or ()):
+            if item.get("status") != "completed" or item.get("ownerTaskId") != task_id:
+                continue
+            if title := public_summary(item.get("title")):
+                status["completedWork"] = title
+                break
+    return status

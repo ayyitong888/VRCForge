@@ -32,6 +32,7 @@ export const sendAgentMessage = (_endpoint, message, _session, history, _agent, 
 });
 export const recordAgentRunQueued = async (endpoint, payload) => {
   window.__queueRequests.push(payload);
+  if (window.__holdAdmission) await new Promise(resolve => { window.__admit = resolve; });
   window.__queueObserved = { sessionId: payload.sessionId, clientTurnId: payload.clientTurnId, targetClientTurnId: payload.targetClientTurnId };
   const result = payload.targetClientTurnId
     ? { ok: true, accepted: true, mode: "steer" }
@@ -55,6 +56,9 @@ import { useState } from "react";
 import { ApiError } from "./src/lib/api/http";
 import { useChatRunController } from "./src/features/chat/turns/use-chat-run-controller";
 import { materializeLiveTurns } from "./src/lib/live-chat-turn";
+import { useComposerDraft } from "./src/hooks/use-composer-draft";
+import { useWithdrawnInputs } from "./src/features/chat/turns/use-withdrawn-inputs";
+import { buildChatHistory } from "./src/lib/conversation-utils";
 
 const chat = { id: "chat-fixture", sessionId: "session-fixture", items: [], title: "Existing chat" };
 window.__makeTimeoutError = () => new ApiError("timed out",0,undefined,"runtime_transport_timeout","hardError");
@@ -72,11 +76,20 @@ const persist = () => {
 };
 function Harness({ initialItems = [] }) {
   const [chatState, setChatState] = useState([{ ...chat, items: initialItems }]);
+  const draft = useComposerDraft(chat.id, "", true);
+  const updateChat = (id, update) => {
+    if (id !== chat.id) return;
+    Object.assign(chat, update(materializeLiveTurns(chat)));
+    setChatState([{ ...chat }]);
+  };
+  useWithdrawnInputs(chatState, "fixture", draft.returnQueuedDraft, updateChat, error => { throw error; });
+  window.__draft = draft.read;
+  window.__history = () => buildChatHistory(chat.items, key => key);
   const controller = useChatRunController({
     endpoint: "http://127.0.0.1:8757", runtimeConnected: true, sessionId: "session-fixture",
     activeRuntimeProjectPath: "", getChatById: (id) => id === chat.id ? chat : undefined,
     ensureActiveChat: () => chat.id,
-    updateChat: (id, update) => { if (id === chat.id) Object.assign(chat, update(materializeLiveTurns(chat))); },
+    updateChat,
     appendToChat: (id, item) => { if (id === chat.id) chat.items = [...chat.items, item]; },
     touchChat: (value) => value,
     startRuntime: async () => "http://127.0.0.1:8757", refresh: async () => {},
@@ -231,4 +244,71 @@ try {
   });
   await page.waitForFunction(() => !window.__chat.items.some(item => item.type === 'streaming'));
   console.log('PASS failed and claimed cancel receipts preserve queue; confirmed cancel removes; no extra dispatch');
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.waitForFunction(() => window.__controller);
+  await page.evaluate(() => window.__startFixture());
+  await page.waitForFunction(() => window.__persistCalls() === 1);
+  await page.evaluate(() => window.__releasePersist());
+  await page.waitForFunction(() => window.__providerStarted);
+  await page.evaluate(() => window.__queueFixture("one", "first distinct message"));
+  await page.evaluate(() => {
+    window.__holdAdmission = true;
+    window.__inflight = window.__queueFixture("two", "second distinct message");
+  });
+  await page.waitForFunction(() => window.__admit !== undefined);
+  await page.evaluate(() => window.__controller.stopCurrentRun());
+  await page.waitForFunction(() => window.__draft().input === "first distinct message");
+  await page.evaluate(() => {
+    window.__resolveStop({ ok: true });
+    window.__resolveProvider({ ok: true, status: "cancelled", sessionId: "session-fixture", turnId: "stopped",
+      clientTurnId: "active-turn-fixture", plan: { nextStep: "cancelled", reply: "discard" } });
+  });
+  await page.waitForFunction(() => !window.__controller.isRunning());
+  await page.evaluate(async () => { window.__admit(); await window.__inflight; });
+  await page.waitForFunction(() => window.__draft().waiting?.length === 1);
+  assert.deepEqual(await page.evaluate(() => ({
+    first: window.__draft().input,
+    rest: window.__draft().waiting.map(item => item.input),
+    cancellations: window.__cancelCalls, pending: window.__controller.queued.length, sent: window.__providerRequests.length,
+    history: window.__history(), stored: window.__chat.items.length,
+  })), {
+    first: "first distinct message", rest: ["second distinct message"],
+    cancellations: ["queue-one", "queue-two"], pending: 0, sent: 1, history: [], stored: 0,
+  });
+  console.log("PASS Stop withdraws both queued and late-admitted messages, retaining them only as separate editable drafts");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.waitForFunction(() => window.__controller);
+  await page.evaluate(() => window.__startFixture());
+  await page.waitForFunction(() => window.__persistCalls() === 1);
+  await page.evaluate(() => window.__releasePersist());
+  await page.waitForFunction(() => window.__providerStarted);
+  await page.evaluate(async () => {
+    window.__submitFixtureSteer();
+    await window.__steerPromise;
+    window.__controller.stopCurrentRun();
+    window.__resolveStop({ ok: true });
+    window.__resolveProvider({ ok: true, status: "cancelled", sessionId: "session-fixture", turnId: "late-steer",
+      clientTurnId: "active-turn-fixture", plan: { nextStep: "cancelled" },
+      deferredSteerFollowups: [{ inputId: "console-steer-fixture", queueId: "paused-steer", sequence: 3, status: "paused" }] });
+  });
+  await page.waitForFunction(() => window.__draft().draftId === "console-steer-fixture");
+  assert.deepEqual(await page.evaluate(() => window.__cancelCalls), ["paused-steer"]);
+  assert.equal(await page.evaluate(() => window.__providerRequests.length), 1);
+  console.log("PASS Stop restores an unconsumed steer reported only by the terminal receipt");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.waitForFunction(() => window.__controller);
+  await page.evaluate(() => {
+    window.__recoveryQueue = [{
+      clientTurnId: "recovered", sessionId: "chat-fixture", runtimeSessionId: "session-fixture",
+      targetClientTurnId: "old-owner", queueId: "paused-after-reload", sequence: 1, status: "paused", message: "recover only",
+    }];
+    window.__mountRestoredController([]);
+  });
+  await page.waitForFunction(() => window.__draft().input === "recover only");
+  assert.deepEqual(await page.evaluate(() => window.__cancelCalls), ["paused-after-reload"]);
+  assert.equal(await page.evaluate(() => window.__providerRequests.length), 0);
+  console.log("PASS reload recovers an unconsumed paused steer without starting a new turn");
 } finally {await browser?.close();await new Promise(r=>server.close(r));}

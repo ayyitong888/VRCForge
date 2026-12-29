@@ -11,10 +11,11 @@ from fastapi import HTTPException
 
 from agent_native_history_store import project_native_binding
 from agent_runtime_event_projection import (
-    RUNTIME_TURN_EVENT_SCHEMA, is_stopped_runtime_interruption, is_sub_agent_wait, runtime_user_action_summary,
+    RUNTIME_TURN_EVENT_SCHEMA, is_sub_agent_wait, runtime_user_action_summary,
 )
 from backend.common.values import ensure_dict
 from backend.sessions import project_index
+from backend.sessions.turn_history import cancelled, clean_chat
 from backend.tools.contracts import AgentGatewayError
 from chat_display_projection import display_chat_item, merged_events, restore_display_edit, run_owner
 from chat_transcript_archive import REF_FIELD as CHAT_ARCHIVE_REF_FIELD, read_archived_item
@@ -22,6 +23,7 @@ from chat_transcript_archive import REF_FIELD as CHAT_ARCHIVE_REF_FIELD, read_ar
 
 @dataclass(frozen=True)
 class RuntimeHistoryReads:
+    cancelled_inputs: Callable[[str, str], dict[str, str]]
     read_chat_turn: Callable[..., dict[str, Any]]
     read_terminal_continuation: Callable[..., dict[str, Any] | None]
     read_approval_step: Callable[..., dict[str, Any]]
@@ -29,12 +31,17 @@ class RuntimeHistoryReads:
     native_recovery_index: Callable[..., list[dict[str, Any]]]
 
 
-_runtime_history: RuntimeHistoryReads
+_runtime_history: RuntimeHistoryReads | None = None
 
 
 def bind_runtime_history(reads: RuntimeHistoryReads) -> None:
     global _runtime_history
     _runtime_history = reads
+
+
+def visible_transcript(chat: dict[str, Any]) -> dict[str, Any]:
+    stopped = _runtime_history.cancelled_inputs(chat.get("sessionId") or "", chat.get("id") or "") if _runtime_history else {}
+    return clean_chat(chat, stopped)
 
 
 def _chat_recovery_entries(item: Mapping[str, Any]):
@@ -89,7 +96,8 @@ def _chat_with_recovery_index(packed, hydrated, unavailable, previous):
             items.append(original)
         else:
             items.append(item)
-            if CHAT_ARCHIVE_REF_FIELD in item and _has_compaction_recovery(source[item_id]):
+            # The decoded page omits cancelled messages, even when an old packed index still names them.
+            if CHAT_ARCHIVE_REF_FIELD in item and item_id in source and _has_compaction_recovery(source[item_id]):
                 refs.append(_indexed_recovery_ref(item[CHAT_ARCHIVE_REF_FIELD], source[item_id]))
     result = {**packed, "items": items}
     result.pop("compactionRecoveryRefsIncomplete", None)
@@ -162,6 +170,10 @@ def _recover_chat_compaction(
                 body = read_archived_item(alternate, store_path)
             except (OSError, ValueError):
                 continue
+        if body.get("type") == "agent" and not visible_transcript({
+            "id": chat_id, "sessionId": packed.get("sessionId") or session_id, "items": [body],
+        })["items"]:
+            continue
         found = False
         for entry in _chat_recovery_entries(body):
             key = _chat_recovery_key(entry)
@@ -227,8 +239,9 @@ def _restore_public_chat_item(item: Mapping[str, Any], session_id: str | None) -
         except AgentGatewayError as exc:
             if needs_public_receipt:
                 raise HTTPException(status_code=exc.status_code, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]}) from exc
-    stopped = is_stopped_runtime_interruption(boundary)
-    if not needs_public_receipt and not stopped:
+    if cancelled(boundary):
+        return {"id": item["id"], "type": "agent", "response": boundary}
+    if not needs_public_receipt:
         return item
     if boundary is None:
         raise HTTPException(status_code=409, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]})
@@ -238,12 +251,6 @@ def _restore_public_chat_item(item: Mapping[str, Any], session_id: str | None) -
     restored = {key: val for key, val in response.items() if key not in ("timeline", "displayTurn", "timelineSource", "timelineTruncated")}
     if boundary.get("timelineTruncated"):
         restored["timelineTruncated"] = True
-    if stopped:
-        for key in ("continuationSource", "status", "dispatchStopped", "unityWriteMayHaveExecuted", "completedAt"):
-            if key in boundary:
-                restored[key] = boundary[key]
-        old_plan = {key: val for key, val in ensure_dict(response.get("plan")).items() if key != "reason"}
-        restored["plan"] = {**old_plan, **boundary["plan"]}
     dialogue = {key: boundary["plan"][key] for key in ("publicMessages", "visualReview")
                 if boundary["plan"].get(key) is not None}
     if dialogue:

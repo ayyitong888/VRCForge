@@ -1,0 +1,207 @@
+"""Turn history shared by chat storage, session recovery and model requests."""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from agent_runtime_input import canonical_history_role
+from agent_user_path_context import human_indices
+from backend.common.values import ensure_dict
+from context_compaction import handoff_text_payload
+
+
+def cancelled(record: dict[str, Any] | None) -> bool:
+    if not record:
+        return False
+    return (record.get("status") == "cancelled" or ensure_dict(record.get("plan")).get("nextStep") == "cancelled"
+            or (record.get("status") == "interrupted" and record.get("dispatchStopped") is True))
+
+
+def without_dialogue(events):
+    return [event for event in events if event.get("kind") not in {"assistant", "reasoning"}]
+
+
+def clean_chat(chat: dict[str, Any], stopped: dict[str, str]) -> dict[str, Any]:
+    """Remove dialogue by owner identity, never by message content or position."""
+    items = chat["items"]
+    session = chat.get("sessionId")
+    for row in items:
+        if not isinstance(row, dict):
+            return chat
+        reply = ensure_dict(row.get("response"))
+        if (not row.get("forkInherited") and cancelled(reply) and reply.get("clientTurnId")
+                and (not reply.get("sessionId") or not session or reply["sessionId"] == session)):
+            stopped[reply["clientTurnId"]] = reply.get("turnId") or reply.get("turn_id") or ""
+
+    def keep(row):
+        kind = row.get("type")
+        if kind == "streaming":
+            return False
+        if kind not in ("user", "agent") or row.get("forkInherited"):
+            return True
+        if kind == "user" and row.get("queueStatus") == "cancelled":
+            return False
+        owner = row if kind == "user" else ensure_dict(row.get("response"))
+        if owner.get("sessionId") and session and owner["sessionId"] != session:
+            return True
+        if cancelled(owner):
+            return False
+        key = owner.get("clientTurnId")
+        turn = owner.get("turnId") or owner.get("turn_id")
+        return key not in stopped or bool(turn and stopped[key] and stopped[key] != turn)
+
+    kept = [row for row in items if keep(row)]
+    if len(kept) == len(items):
+        return chat
+    result = {**chat, "items": kept}
+    if chat.get("compactionRecoveryRefs") or chat.get("attachmentPayloads"):
+        dropped = {row.get("id") for row in items}.difference(row.get("id") for row in kept)
+    if chat.get("compactionRecoveryRefs"):
+        result["compactionRecoveryRefs"] = [ref for ref in chat["compactionRecoveryRefs"] if ref.get("itemId") not in dropped]
+    if chat.get("attachmentPayloads"):
+        removed = {ref["payloadHash"] for row in items if row.get("id") in dropped
+                   for ref in row.get("attachments", []) if "payloadHash" in ref}
+        removed.difference_update(ref.get("payloadHash") for row in kept for ref in row.get("attachments", []))
+        result["attachmentPayloads"] = {key: value for key, value in chat["attachmentPayloads"].items() if key not in removed}
+    if not kept and chat.get("titleSource") == "auto":
+        result["title"] = ""
+    return result
+
+
+def _without_feedback(row, removed, prefix):
+    """A compaction can move the active request's feedback into the frozen prefix."""
+    text = row.get("content")
+    if not (row.get("runtimeObservation") and isinstance(text, str) and text.startswith(prefix)):
+        return row
+    try:
+        payload = ensure_dict(json.loads(text[len(prefix):]))
+    except ValueError:
+        return row
+    investigation = ensure_dict(payload.get("investigationContext"))
+    feedback = ensure_dict(investigation.get("latestFeedback"))
+    source = feedback.get("clientTurnId") or feedback.get("inputId")
+    exchange = ensure_dict(payload.get("recentUserExchange"))
+    if source not in removed and exchange.get("messageId") not in removed:
+        return row
+    if source in removed:
+        investigation.pop("latestFeedback")
+    if exchange.get("messageId") in removed:
+        payload.pop("recentUserExchange")
+    return {**row, "content": prefix + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
+
+
+def closed_native_turn(snapshot: dict[str, Any], context_prefix: str) -> dict[str, Any]:
+    """Drop the stopped request and replies. Keep matched tool receipts as facts."""
+    start = snapshot["activeTurnStart"]
+    tail = snapshot["messages"][start:]
+    messages = snapshot["messages"][:start]
+    discarded = {row["messageId"] for row in tail if row.get("messageId")}
+    if discarded and snapshot.get("compactionEpoch"):
+        messages = [_without_feedback(row, discarded, context_prefix) for row in messages]
+    results = {row["tool_call_id"]: row for row in tail if row["role"] == "tool"}
+    prior_reply_index = None
+    for index, row in enumerate(tail, start):
+        if row["role"] != "assistant":
+            continue
+        if snapshot.get("handoffPriorReply") and index == snapshot.get("handoffLastReplyIndex"):
+            prior_reply_index = len(messages)
+            messages.append(row)
+            continue
+        if snapshot.get("compactionEpoch") and handoff_text_payload(row.get("content") or ""):
+            messages.append(row)
+            continue
+        calls = []
+        for call in row.get("tool_calls", []):
+            result = results.get(call["id"])
+            if result is None:
+                continue
+            try:
+                receipt = json.loads(result["content"])
+            except ValueError:
+                receipt = None
+            if ensure_dict(receipt).get("status") in ("cancelled", "not_executed"):
+                call = {**call, "function": {**call["function"], "arguments": "{}"}}
+            calls.append(call)
+        if calls:
+            messages.append({"role": "assistant", "content": None, "tool_calls": calls})
+            messages.extend(results[call["id"]] for call in calls)
+
+    closed = {**snapshot, "messages": messages, "turnClosed": True, "activeTurnStart": len(messages),
+              "humanUserMessageIndices": [i for i in human_indices(snapshot) if i < start]}
+    for field in ("inputMeasurement", "activeDispatchCallId", "activeParallelReadIds"):
+        closed.pop(field, None)
+    closed.pop("handoffPriorReply", None)
+    if prior_reply_index is not None:
+        closed["handoffLastReplyIndex"] = prior_reply_index
+    elif closed.get("handoffLastReplyIndex", -1) >= start:
+        discarded.add(closed.pop("handoffLastReplyId"))
+        closed.pop("handoffLastReplyIndex")
+    archive = snapshot.get("handoffArchive", {})
+    discarded.update(attachment["messageId"] for key in tuple(discarded)
+                     for attachment in archive.get(key, {}).get("attachments", []) if attachment.get("messageId"))
+    for field in ("handoffArchive", "handoffMessageSources"):
+        if field in closed:
+            closed[field] = {key: row for key, row in closed[field].items() if key not in discarded}
+    return closed
+
+
+class SessionTurnHistory:
+    """Use the session owner's lock and history store to close just one invocation."""
+
+    __slots__ = ()
+
+    def append_turn(self, session_id: str, *, now: str, updated_at: str, turn: dict[str, Any]) -> None:
+        with self._session_lock(session_id):
+            session = self._sessions.setdefault(
+                session_id,
+                {
+                    "id": session_id,
+                    "createdAt": now,
+                    "updatedAt": now,
+                    "turns": [],
+                },
+            )
+            session["updatedAt"] = updated_at
+            if cancelled(turn):
+                self.discard_cancelled_turn(session_id, turn["id"])
+            else:
+                current = self._native_conversations.get(session_id)
+                if not (current and current.get("turnClosed") and current["turnId"] == turn.get("id")):
+                    session["turns"].append(turn)
+
+    def restore_session(self, session_id: str, history: list[dict[str, Any]], now: str) -> int:
+        """Restore a missing in-memory session from the client transcript once."""
+
+        if not session_id:
+            return 0
+        with self._session_lock(session_id):
+            self._load_native(session_id)
+            session = self._sessions.get(session_id)
+            if session and session.get("turns"):
+                return 0
+            turns: list[dict[str, Any]] = []
+            for index, entry in enumerate(history):
+                text = str(entry.get("text") or entry.get("message") or "")
+                if not text.strip():
+                    continue
+                role = canonical_history_role(entry) or "runtime"
+                turns.append(
+                    {
+                        "id": f"restored_{index:04d}",
+                        "createdAt": str(entry.get("createdAt") or now),
+                        "restored": True,
+                        "role": role,
+                        "message": text,
+                    }
+                )
+            if not turns:
+                return 0
+            self._sessions[session_id] = {
+                **(session or {}),
+                "id": session_id,
+                "createdAt": now,
+                "updatedAt": now,
+                "restoredFromTranscript": True,
+                "turns": turns,
+            }
+            return len(turns)

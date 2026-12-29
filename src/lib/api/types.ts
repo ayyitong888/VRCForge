@@ -773,6 +773,7 @@ export type RuntimeBusinessIssue = {
 };
 
 export type RuntimeBusinessStatus = {
+  completedWork?: string;
   blockerReason?: "unresolved_write" | "missing_acceptance_receipt" | "visual_review_pending" | "tool_failed";
   issues?: RuntimeBusinessIssue[];
   code: string;
@@ -1040,6 +1041,7 @@ export type AgentTurnResponseRecovery = {
 export type AgentRuntimeRunOverview = RuntimeTurnLineage & {
   dispatchStopped?: boolean;
   unityWriteMayHaveExecuted?: boolean;
+  waitingForStep?: boolean;
   id?: string;
   schema?: string;
   event?: string;

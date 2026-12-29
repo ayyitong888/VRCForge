@@ -7,6 +7,8 @@ import type {
   ChatHistoryEntry,
   ProviderModelInfo,
 } from "./api";
+import { isStoppedRuntimeResponse, withoutCancelledTurns } from "./chat-cancellations";
+export { isCancelledRuntimeResponse, isStoppedRuntimeResponse } from "./chat-cancellations";
 import { formatAttachmentSize } from "./chat-format";
 import { agentRelaySource, goalTriggerFromLegacy, userMessageTextForHistory } from "./chat-relay-presentation";
 import type { ChatAttachment, ChatThread, ContextUsage, ConversationItem } from "./chat-types";
@@ -24,7 +26,7 @@ import { automaticTurnWaitStage, matchesParentTurn, isActiveRuntimeRunStatus, is
 import { projectProcessRounds } from "./chat-process-rounds";
 import { formatCount } from "./utils";
 import type { CompactionRecoveryEntry } from "./api/types";
-import { responseWithItemTimeline, buildTimelinePresentation, isFinalAssistantPresentationEntry, isRuntimeAssistantEvent, isStepKindAnswer, legacyCancelledPlanPlaceholder, materializeRuntimeTimeline, timelineInvocationDisplayLabel, publicFinalDialogue, type RuntimeDisplayResponse, type TimelinePresentationEntry } from "./chat-timeline-presentation";
+import { responseWithItemTimeline, buildTimelinePresentation, isFinalAssistantPresentationEntry, isRuntimeAssistantEvent, isStepKindAnswer, materializeRuntimeTimeline, publicFinalDialogue, type RuntimeDisplayResponse, type TimelinePresentationEntry } from "./chat-timeline-presentation";
 
 export const MAX_FILES_PER_MESSAGE = 10;
 export const MAX_QUOTES_PER_MESSAGE = 5;
@@ -229,6 +231,7 @@ export function legacyGoalInputIds(items: ConversationItem[]) {
 }
 
 export function buildChatHistory(items: ConversationItem[], t: TFunction, sourceItems = items, keepUserStatements = false): ChatHistoryEntry[] {
+  items = withoutCancelledTurns(items, sourceItems);
   const history: ChatHistoryEntry[] = [];
   let boundary = items.length - 1;
   while (boundary >= 0) {
@@ -251,7 +254,6 @@ export function buildChatHistory(items: ConversationItem[], t: TFunction, source
     ...before.filter((item) => !isUser(item) && item !== lastPublic), ...items.slice(boundary + 1),
   ];
   for (const item of orderedItems) {
-    if (item.type === "user" && item.queueStatus === "cancelled") continue;
     if (summarizedItemIds.has(item.id) && !(keepUserStatements && isUser(item))) {
       continue;
     }
@@ -291,7 +293,7 @@ export function buildChatHistory(items: ConversationItem[], t: TFunction, source
     } else if (item.type === "agent") {
       const text = visibleAgentDialogueText(responseWithItemTimeline(item));
       if (text.trim()) {
-        history.push({ role: "agent", text });
+        history.push({ role: "agent", text, ...(item.response.clientTurnId ? { clientTurnId: item.response.clientTurnId } : {}) });
       }
     } else if (item.type === "compact") {
       const text = (item.detail || item.text).trim();
@@ -311,7 +313,7 @@ export function buildChatHistory(items: ConversationItem[], t: TFunction, source
 
 /** Recovery is sent through its dedicated request field, never ordinary history. */
 export function collectCompactionRecovery(items: ConversationItem[]): CompactionRecoveryEntry[] {
-  return mergeCompactionRecovery(...items.map((item) => (
+  return mergeCompactionRecovery(...withoutCancelledTurns(items).map((item) => (
     (item.type === "agent" || item.type === "compact") ? item.compactionRecovery : undefined
   )));
 }
@@ -334,70 +336,10 @@ function assistantDialogueEntries(response: AgentRuntimeResponse) {
 }
 
 export function visibleAgentDialogueText(response: AgentRuntimeResponse): string {
+  if (isStoppedRuntimeResponse(response)) return "";
   const final = publicFinalDialogue(response);
   if (final) return final.text;
-  // Keep recovery context separate from the transcript and copy action.
-  if (isCancelledRuntimeResponse(response)) return cancelledAgentDialogueText(response);
   return assistantDialogueEntries(response).reverse().find(isFinalAssistantPresentationEntry)?.text || "";
-}
-
-export function isCancelledRuntimeResponse(response: AgentRuntimeResponse): boolean {
-  return String(response?.status || "").trim().toLowerCase() === "cancelled"
-    || String(response?.plan?.nextStep || "").trim().toLowerCase() === "cancelled";
-}
-
-/** A confirmed Stop can arrive as an interruption before the final cancellation receipt. */
-export function isStoppedRuntimeResponse(response: AgentRuntimeResponse): boolean {
-  return isCancelledRuntimeResponse(response) || (response.dispatchStopped === true && isInterruptedRuntimeTurn(response));
-}
-
-/**
- * Compose the durable dialogue text for a cancelled turn: the cancellation
- * marker, whatever the model had already said, and a bounded list of the work
- * that completed before cancellation. Next-turn history uses the full text;
- * this is model context, never the transcript's visible reply.
- */
-export function cancelledAgentDialogueText(
-  response: AgentRuntimeResponse,
-  { includeSpoken = true }: { includeSpoken?: boolean } = {},
-): string {
-  const presentation = buildTimelinePresentation(materializeRuntimeTimeline(response));
-  const assistantEntries = presentation.entries.filter((entry) => entry.type === "assistant");
-  const sections: string[] = [];
-  const marker = String(response?.plan?.summary || "").trim();
-  if (marker) sections.push(marker);
-  const reply = String(response?.plan?.reply || "").trim();
-  if (reply && !legacyCancelledPlanPlaceholder(response)
-    && !response.timeline?.some(event => isRuntimeAssistantEvent(event) && event.payload?.summary?.trim() === reply)) sections.push(reply);
-  if (includeSpoken) {
-    // The model's own words before cancellation. Native protocols tag them
-    // phase="commentary"; the legacy JSON planner projects them as unphased
-    // progress events. Phased finals and cancellation markers never reappear here.
-    const spoken = assistantEntries
-      .filter((entry) => entry.phase !== "final_answer")
-      .map((entry) => entry.text.trim().slice(0, 2_000))
-      .filter(Boolean);
-    const unseenSpoken = spoken.filter((text) => !sections.some((section) => section.includes(text)));
-    if (unseenSpoken.length) sections.push(unseenSpoken.join("\n\n"));
-  }
-  const invocations = presentation.entries
-    .flatMap((entry) => entry.type === "batch" ? entry.invocations : [])
-    .map((invocation) => `- ${timelineInvocationDisplayLabel(invocation.label)} (${invocation.status})`);
-  // Legacy responses persisted execution as steps instead of timeline items.
-  // Use that evidence only when the timeline has no execution to avoid repeats.
-  if (!invocations.length) {
-    for (const step of response.steps || []) {
-      if (("historical" in step && step.historical === true)
-        || !(step.tool || /shell|command|write|skill|tool/.test(step.kind || ""))) continue;
-      invocations.push(`- ${timelineInvocationDisplayLabel(step.tool || step.kind || "tool")} (${step.status || "unknown"})`);
-    }
-  }
-  if (invocations.length) {
-    const bounded = invocations.slice(0, 12).join("\n");
-    const overflow = invocations.length > 12 ? `\n… ${invocations.length - 12} more` : "";
-    sections.push(`Completed or in flight before cancellation:\n${bounded}${overflow}`);
-  }
-  return sections.join("\n\n");
 }
 
 export function appendAttachmentSummary(text: string, attachments: ChatAttachment[], t: TFunction): string {

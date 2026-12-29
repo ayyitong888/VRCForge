@@ -7,7 +7,7 @@ import { finalizeInterruptedStreamingTurn } from "../../../lib/chat-streaming";
 import { isExternalRuntimeStream, markRuntimeStreamStopping } from "../../../lib/runtime-stream-owner";
 
 export function createObservedTurnStop({
-  endpoint, chats, updateChat, patchRuntimeRun, refreshRuntimeRuns, loadSubAgents, reportFailure,
+  endpoint, chats, updateChat, patchRuntimeRun, refreshRuntimeRuns, loadSubAgents, reportFailure, cancelQueuedTurns,
 }: {
   endpoint: string;
   chats: ChatThread[];
@@ -16,6 +16,7 @@ export function createObservedTurnStop({
   refreshRuntimeRuns: (includeEvents: boolean) => void;
   loadSubAgents: (includeEvents: boolean) => void;
   reportFailure: (cause: unknown) => void;
+  cancelQueuedTurns: (chatId: string) => Promise<void>;
 }) {
   return async function stopObservedRuntimeTurn(
     target: { sessionId?: string; clientTurnId?: string; turnId?: string },
@@ -33,7 +34,10 @@ export function createObservedTurnStop({
     if (owner?.items.some((item) => item.type === "streaming" && item.clientTurnId === clientTurnId && item.stopRequested)) {
       return { ok: false };
     }
-    if (owner && clientTurnId) updateChat(owner.id, (chat) => markRuntimeStreamStopping(chat, clientTurnId, true));
+    if (owner && clientTurnId) {
+      updateChat(owner.id, (chat) => markRuntimeStreamStopping(chat, clientTurnId, true));
+      void cancelQueuedTurns(owner.id);
+    }
     let result: Awaited<ReturnType<typeof requestAgentRunCancel>>;
     try {
       result = await requestAgentRunCancel(endpoint, { sessionId, clientTurnId, turnId, reason });
@@ -57,6 +61,7 @@ export function createObservedTurnStop({
           status: result.status === "interrupted" || result.alreadyTerminal && result.status ? result.status : "cancel_requested",
           dispatchStopped: true,
           unityWriteMayHaveExecuted: writeExecuted,
+          waitingForStep: result.waitingForStep,
         });
       }
       if (owner && resolvedClientTurnId) {
@@ -104,7 +109,7 @@ export function createObservedTurnStop({
         });
       }
     }
-    void refreshRuntimeRuns(false);
+    if (!result.waitingForStep) void refreshRuntimeRuns(false);
     if (result.cancelledSubAgentTaskIds?.length) void loadSubAgents(false);
     return {
       ok: true,

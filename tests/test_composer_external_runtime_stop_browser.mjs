@@ -14,7 +14,7 @@ const bundled = await build({
       import { initReactI18next } from 'react-i18next';
       import i18n from './src/i18n';
       import messages from './src/locales/en-US.json';
-      import { Composer } from './src/components/chat/composer';
+      import { ChatInputDock, deliveryControls } from './src/components/chat/chat-input-dock';
       import { ConversationCard, StreamingPhaseStatus } from './src/components/chat/conversation-card';
       import { applyRuntimeActivityDelta, projectRuntimeTurnActivity, runtimeActivityCancelTarget } from './src/hooks/use-runtime-turn-activity';
       import { runtimeTurnActivityStatus } from './src/lib/runtime-run-status';
@@ -53,7 +53,7 @@ const bundled = await build({
         );
         const stream = transcript.items.find(item => item.id === externalStream.id);
         const visibleStream = modelActivity ? { ...stream, phase: 'waiting_for_model', createdAt: '2026-11-19T14:42:34Z', ...modelActivity } : stream;
-        window.setRunStatus = status => setRuns([{ ...currentRun, status }]);
+        window.setRunStatus = (status, flags) => setRuns([{ ...currentRun, status, ...flags }]);
         window.setLegacyPlaceholder = () => setChat({ ...activeChat, items: [...activeChat.items, {
           id: 'legacy-placeholder', type: 'agent', response: { sessionId: activeChat.sessionId, clientTurnId: 'external-cid',
             turnId: 'external-cid', status: 'interrupted', continuationSource: 'foreground_interrupted' },
@@ -68,14 +68,16 @@ const bundled = await build({
           <div data-testid='user-transcript'>{chat.items.filter(item => item.type === 'user').map(item => item.text).join('\\n')}</div>
           <div data-testid='agent-replies'>{chat.items.filter(item => item.type === 'agent').length}</div>
           <div data-testid='sidebar-activity'>{chatSidebarActivity(transcript, '', runs) || 'none'}</div>
-          <ConversationCard item={visibleStream} runtimeActive={runtimeActive} initialUserContent={<div>Keep this accepted user message</div>} />
-          <StreamingPhaseStatus item={visibleStream}
-            nowMs={Date.parse('2026-11-19T14:42:50Z')} runtimeActive={runtimeActive} />
-          <Composer
-            input='' setInput={() => {}} sending={Boolean(cancelTarget)} queueAllowed={false} stopDisabled={stream.stopRequested}
-            onSubmit={event => event?.preventDefault()} onStop={() => {
-              if (cancelTarget) window.mockRequestAgentRunCancel('http://fixture', { ...cancelTarget, reason: 'user_stop' });
-            }}
+          {visibleStream && <ConversationCard item={visibleStream} runtimeActive={runtimeActive} initialUserContent={<div>Keep this accepted user message</div>} />}
+          {visibleStream && <StreamingPhaseStatus item={visibleStream}
+            nowMs={Date.parse('2026-11-19T14:42:50Z')} runtimeActive={runtimeActive} />}
+          <ChatInputDock
+            input='' setInput={() => {}} scopedPendingApprovals={[]}
+            view={{hasHistory: true, attachedApprovalIds: new Set(), isLiveApproval: () => false}}
+            {...deliveryControls({ sending: Boolean(cancelTarget), activeChat: transcript, runtimeRuns: runs, pendingParentWork: false,
+              submitMessage: event => event?.preventDefault(), stopInteractiveActivity: () => {
+                if (cancelTarget) window.mockRequestAgentRunCancel('http://fixture', { ...cancelTarget, reason: 'user_stop' });
+              } })}
             onSwitchMode={() => {}} actions={[]} commands={[]}
           />
         </>;
@@ -121,7 +123,7 @@ try {
 
   assert.equal(await primary.getAttribute("data-composer-primary-action"), "stop",
     "a uniquely owned active external runtime turn exposes Stop");
-  assert.equal(await page.locator("[data-chat-current-activity]").textContent(), "Verifying result", "an active external turn keeps its real phase label");
+  assert.equal(await page.locator("[data-chat-current-activity]").getByRole("status").textContent(), "Verifying result", "an active external turn keeps its real phase label");
   assert.equal(await page.locator("[data-testid=sidebar-activity]").textContent(), "running", "an active external turn keeps the sidebar running marker");
   const status = page.locator("[data-chat-current-activity]");
   await page.evaluate(() => window.setModelActivity({ providerLastActivityAt: '2026-11-19T14:42:34Z' }));
@@ -130,7 +132,7 @@ try {
   assert.equal(await status.locator("time").count(), 0, "the status contains only the phase");
   assert.match(await status.getByRole("status").innerText(), /Waiting for model/i);
   await page.evaluate(() => window.setModelActivity({ providerResponding: true, providerLastActivityAt: '2026-11-19T14:42:49Z' }));
-  await status.getByText("Thinking", { exact: true }).waitFor();
+  assert.equal(await status.getByRole("status").innerText(), "Waiting for model", "activity alone is not a reasoning event");
   await page.evaluate(() => window.setModelActivity({createdAt:'2026-11-19T14:40:00Z', providerLastActivityAt:'2026-11-19T14:40:00Z'}));
   await status.locator("summary").click();
   assert.equal(await status.getByRole("status").innerText(), "Still waiting for a model response");
@@ -165,8 +167,18 @@ try {
   const stopping = page.locator('[data-vrcforge-streaming-phase="stopping"]');
   await stopping.waitFor();
   assert.equal(await stopping.textContent(), "Stopping");
+  assert.equal(await primary.innerText(), "Stopping");
   assert.equal(await primary.isDisabled(), true);
   assert.doesNotMatch(await page.locator("#root").innerText(), /late text must be dropped/);
+  await page.evaluate(() => window.setRunStatus("cancel_requested", {
+    dispatchStopped: true, unityWriteMayHaveExecuted: true, waitingForStep: true,
+  }));
+  await primary.getByText("Stopping after this step", {exact:true}).waitFor({timeout:2500});
+  assert.equal(await primary.isDisabled(), true);
+  await page.evaluate(() => window.setRunStatus("cancelled", {
+    dispatchStopped: true, unityWriteMayHaveExecuted: true, waitingForStep: true,
+  }));
+  await page.locator("[data-composer-send]").waitFor({timeout:2500});
 
   await page.evaluate(() => window.setRunStatus("blocked"));
   await page.waitForFunction(() => document.querySelector("[data-composer-primary-action]")?.getAttribute("data-composer-primary-action") === "send");

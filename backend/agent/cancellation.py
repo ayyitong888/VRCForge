@@ -14,6 +14,7 @@ from desktop_computer_use_service import DesktopComputerUseService
 from agent_runtime_session_state import AgentRuntimeSessionState
 from backend.sessions.queue import AgentRuntimeFollowupQueue
 from backend.sessions.runs import AgentRuntimeRunLedger
+from backend.sessions.turn_history import without_dialogue
 from typing import Any
 
 from agent_runtime_native_turn import NativeRuntimeTurn
@@ -143,13 +144,16 @@ def cancel_turn_questions_at_pause(questions, sessions, session_id: str, turn_id
             continue
 
 
-def cancelled_runtime_plan() -> dict[str, Any]:
-    return {
+def cancelled_runtime_plan(*, task_id: str = "") -> dict[str, Any]:
+    plan = {
         "businessStatus": {"code": "cancelled", "message": "Request cancelled."},
         "planner": "runtime",
         "shellNeeded": False,
         "nextStep": "cancelled",
     }
+    if task_id:
+        plan.update(reply="", summary="", task={"taskId": task_id, "status": "cancelled"})
+    return plan
 
 
 @dataclass
@@ -214,22 +218,23 @@ class TurnCancellation:
                 cause_code="runtime_parent_interrupted",
             )
 
-    def settle_cancelled_queue_entry(
-        self, *, session_id: str, turn_id: str, client_turn_id: str, lineage: dict[str, str],
-    ) -> None:
+    def settle_before_execution(
+        self, session_id: str, turn_id: str, client_turn_id: str, lineage: dict[str, str],
+        reason: str = "", task_id: str = "",
+    ) -> dict[str, Any]:
+        plan = cancelled_runtime_plan(task_id=task_id)
         response = {
             "sessionId": session_id, "clientTurnId": client_turn_id, "turnId": turn_id,
             "continuationSource": "foreground_completed", **lineage,
             "status": "cancelled", "dispatchStopped": True, "unityWriteMayHaveExecuted": False,
-            "plan": cancelled_runtime_plan(),
+            **({"cancellationReason": reason} if reason else {}),
+            "plan": plan, **({"task": plan["task"]} if task_id else {}),
         }
         self._runtime_run_ledger.append({
             **response, "event": "runtime_turn_completed", "stepCount": 0,
             "continuationEvent": project_runtime_turn_event(response),
         })
-        self._runtime_session_state.record_final_response(
-            session_id=session_id, client_turn_id=client_turn_id, status="completed", response=response,
-        )
+        return {"ok": True, "observe": {}, "steps": [], "timeline": [], **response}
 
     def _interrupt_waiting_turn(
         self, session_id: str, turn_id: str, client_turn_id: str, reason: str,
@@ -260,6 +265,7 @@ class TurnCancellation:
         response = {
             **receipt, "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
             "continuationSource": "foreground_interrupted", "status": "interrupted",
+            "timeline": without_dialogue(receipt.get("timeline") or []),
             "dispatchStopped": True, "unityWriteMayHaveExecuted": write_may_have_executed,
             "plan": {
                 "planner": "runtime", "nextStep": "interrupted",
@@ -289,14 +295,17 @@ class TurnCancellation:
         )
         if stopped is None:
             return None
-        turn_id, first, write_may_have_executed = stopped
+        turn_id, first, write_may_have_executed, waiting_for_step = stopped
         event = cancel_requested_event(session_id, turn_id, client_turn_id, reason, write_admitted=write_may_have_executed)
+        if waiting_for_step:
+            event["waitingForStep"] = True
         if first:
             defer_cleanup(self._finish_owned_stop, event)
         return {
             "ok": True, "status": "cancel_requested", "dispatchStopped": True,
             "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
             "unityWriteMayHaveExecuted": write_may_have_executed,
+            "waitingForStep": waiting_for_step,
         }
 
     def _finish_owned_stop(self, event: dict[str, Any]) -> None:

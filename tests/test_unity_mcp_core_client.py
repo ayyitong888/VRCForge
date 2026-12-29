@@ -65,7 +65,10 @@ def test_invalid_request_frame_preserves_serialization_error_before_send(invalid
 
 
 def test_internal_stop_ack_keeps_live_receipt_and_blocks_next_core_dispatch(core_files, tmp_path):
-    from unity_mcp_core_client import UnityMcpRuntimeStopped, bind_runtime_core_dispatch, bind_runtime_core_write_settlement
+    from unity_mcp_core_client import (
+        UnityMcpRuntimeStopped, bind_runtime_core_dispatch, bind_runtime_core_write_settlement,
+        runtime_core_write_settlement,
+    )
 
     project, descriptor_path, descriptor = core_files
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
@@ -103,7 +106,9 @@ def test_internal_stop_ack_keeps_live_receipt_and_blocks_next_core_dispatch(core
 
     def run():
         try:
-            with bind_runtime_core_dispatch(lambda **kwargs: state.admit_core_dispatch(**owner, **kwargs)):
+            with bind_runtime_core_dispatch(lambda **kwargs: state.admit_core_dispatch(
+                **owner, **kwargs, write_settlement=runtime_core_write_settlement(),
+            )):
                 client = UnityMcpCoreClient(project, timeout_seconds=5)
                 context = {"lane": "approved_write", "executionId": "submitted"}
                 with bind_runtime_core_write_settlement():
@@ -153,6 +158,8 @@ def test_internal_stop_ack_keeps_live_receipt_and_blocks_next_core_dispatch(core
         notified = gateway.runtime_runs.list_runs(notification_only=True)["runs"][0]
         assert notified["dispatchStopped"] is True
         assert notified["unityWriteMayHaveExecuted"] is True
+        live = gateway.turns.cancellation.try_signal_owned_stop(owner, defer_cleanup=lambda *args: None)
+        assert live["waitingForStep"] is True
     finally:
         release.set()
         worker.join(5)
@@ -166,6 +173,8 @@ def test_internal_stop_ack_keeps_live_receipt_and_blocks_next_core_dispatch(core
     ]
     assert len(errors) == 1
     assert errors[0].cause_code == "runtime_core_dispatch_stopped"
+    settled = gateway.turns.cancellation.try_signal_owned_stop(owner, defer_cleanup=lambda *args: None)
+    assert settled["unityWriteMayHaveExecuted"] and not settled.get("waitingForStep")
 
 
 def test_project_core_rw_lock_allows_concurrent_reads_and_times_out_queued_write(tmp_path: Path) -> None:

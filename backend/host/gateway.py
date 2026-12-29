@@ -219,6 +219,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         self._runtime_session_state = AgentRuntimeSessionState(
             AgentRuntimeSessionStatePorts(shared_state_lock=self._lock,
                 native_history_store=NativeHistoryStore(self.audit_dir / "native-history"),
+                cancelled_turns=lambda session_id: self._runtime_run_ledger.cancelled_turns(session_id),
                 recover_native_results=lambda session_id, snapshot, pending: self.approval_transactions.recover_native_results(
                     session_id, snapshot, pending
                 ),

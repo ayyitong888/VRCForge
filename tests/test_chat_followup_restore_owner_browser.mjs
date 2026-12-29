@@ -63,7 +63,7 @@ try{await new Promise(r=>server.listen(0,'127.0.0.1',r));browser=await chromium.
  assert.equal(await page.evaluate(()=>window.controller.removeQueuedTurn('opaque-input','opaque-owner')),true);
  assert.deepEqual(await page.evaluate(()=>window.cancels),[{queueId:'queued-answer',sessionId:'opaque-owner'}],'withdrawal is scoped to the old durable lane item');
  if(s.independentLane){
-  assert.equal(await page.evaluate(()=>window.chats.find(c=>c.id==='opaque-owner').items.find(i=>i.id==='user-opaque-input').queueStatus),'cancelled','the withdrawn local envelope cannot be restored after restart');
+  assert.equal(await page.evaluate(()=>window.chats.find(c=>c.id==='opaque-owner').items.some(i=>i.id==='user-opaque-input')),false,'the withdrawn local envelope cannot be restored after restart');
   await page.evaluate(()=>window.resolveSend());
   await page.waitForFunction(()=>window.sends.length===2);
   assert.deepEqual(await page.evaluate(()=>window.sends[1]),{sessionId:'new-runtime',clientTurnId:'new-input',queueId:'queued-new'},'only explicit withdrawal releases the new turn on the same lane');

@@ -15,6 +15,7 @@ const bundle = await build({
 import React, {useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {useComposerDraft} from "./src/hooks/use-composer-draft";
+import {useConversationScroll} from "./src/hooks/use-conversation-scroll";
 import {isUnstartedChat} from "./src/lib/chat-thread";
 import {buildChatHistory} from "./src/lib/conversation-utils";
 import {useComposerAttachments} from "./src/hooks/use-composer-attachments";
@@ -23,6 +24,9 @@ import {useChatRunController} from "./src/features/chat/turns/use-chat-run-contr
 function Fixture() {
   const initial = new URLSearchParams(location.search).get("chat") ?? "a";
   const [activeChatId,setChatId] = useState(initial);
+  const endRef = useRef(null);
+  const conversationScroll = useConversationScroll({chatKey:activeChatId, endRef});
+  const [posted,setPosted] = useState(null);
   const [activeProjectPath,setProject] = useState("D:/project/a");
   const [pendingReplyQuestionId,setQuestion] = useState("");
   const chats = useRef(new Map(["a","b"].map(id=>[id,{id,sessionId:id,items:[]}]))).current;
@@ -74,6 +78,7 @@ function Fixture() {
   });
   function submitTurn(turn) {
     window.lastTurn = turn;
+    setPosted(turn);
     if (window.captureRequest) return runTurnNow(turn.chatId, turn).then(ok => ok ? "started" : "not_accepted");
     return new Promise(resolve=>{
       window.start = ()=>{getChatById(turn.chatId).sessionId="runtime-session";setProject("D:/project/A");};
@@ -85,7 +90,13 @@ function Fixture() {
   window.submit = ()=>void submitMessage();
   window.attach = id=>setAttachments([{id}]);
   window.questionMode = setQuestion;
-  return <><textarea aria-label="Draft" value={input} onChange={e=>setInput(e.target.value)}/>
+  return <><div data-chat-history-scroll data-pinned={conversationScroll.pinned} style={{height:120,overflowY:"auto"}}
+      onScroll={event=>conversationScroll.onScroll(event.currentTarget)}>
+      <div data-conversation-item-id="previous" style={{height:3000}}/>
+      {posted?.chatId === activeChatId && <div id="sent">{posted.text}</div>}
+      <div ref={endRef}/>
+    </div>
+    <textarea aria-label="Draft" value={input} onChange={e=>setInput(e.target.value)}/>
     <output id="attachments">{attachments.map(a=>a.id).join(",")}</output></>;
 }
 createRoot(document.getElementById("root")).render(<Fixture/>);
@@ -129,9 +140,13 @@ try {
   await page.evaluate(()=>{window.questionMode("");window.select("a");});
   await expectDraft("A 继续改模");
   assert.equal(await page.locator("#attachments").textContent(), "a");
+  const history = page.locator("[data-chat-history-scroll]");
+  await history.evaluate(node=>{node.scrollTop=100;});
+  await page.waitForSelector('[data-pinned="false"]');
   await page.evaluate(()=>window.submit());
   await expectDraft("");
-  await page.waitForFunction(()=>window.lastTurn);
+  assert.ok(await page.locator("#sent").evaluate(row=>row.getBoundingClientRect().bottom <= row.parentElement.getBoundingClientRect().bottom + 1),
+    "a manual send reveals the outgoing message even while reading a long previous turn");
   assert.equal(await page.evaluate(()=>window.lastTurn.text), "A 继续改模", "handoff data does not enter the submitted composer text");
   await page.evaluate(()=>window.select("b"));
   await expectDraft("B 的输入");

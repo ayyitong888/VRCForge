@@ -360,6 +360,7 @@ export function useRuntimeSnapshot({
     nextStep?: string;
     dispatchStopped?: boolean;
     unityWriteMayHaveExecuted?: boolean;
+    waitingForStep?: boolean;
     completedAt?: string;
   }) => {
     const patchSessionId = String(patch.sessionId || "").trim();
@@ -388,6 +389,7 @@ export function useRuntimeSnapshot({
         const nextWriteExecuted = patch.unityWriteMayHaveExecuted !== undefined
           ? (run.unityWriteMayHaveExecuted || patch.unityWriteMayHaveExecuted)
           : run.unityWriteMayHaveExecuted;
+        const waitingForStep = nextStatus === "cancel_requested" ? patch.waitingForStep ?? run.waitingForStep : undefined;
         const resolvedTurnId = runTurnId || patchTurnId || run.turnId;
         const nextStep = patch.nextStep || run.nextStep;
         const completedAt = patch.completedAt || run.completedAt;
@@ -395,6 +397,7 @@ export function useRuntimeSnapshot({
           nextStatus === run.status
           && nextDispatchStopped === run.dispatchStopped
           && nextWriteExecuted === run.unityWriteMayHaveExecuted
+          && waitingForStep === run.waitingForStep
           && resolvedTurnId === run.turnId
           && nextStep === run.nextStep
           && completedAt === run.completedAt
@@ -409,6 +412,7 @@ export function useRuntimeSnapshot({
           ...(nextStep ? { nextStep } : {}),
           ...(nextDispatchStopped !== undefined ? { dispatchStopped: nextDispatchStopped } : {}),
           ...(nextWriteExecuted !== undefined ? { unityWriteMayHaveExecuted: nextWriteExecuted } : {}),
+          waitingForStep,
           ...(completedAt ? { completedAt } : {}),
         };
       });

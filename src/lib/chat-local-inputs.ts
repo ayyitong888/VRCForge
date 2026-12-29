@@ -106,6 +106,10 @@ export function removeLocalChatInputs(endpoint: string, chatId: string): Promise
   return deleteMatchingLocalInputs(endpoint, (input) => input.owner.id === chatId);
 }
 
+export function forgetLocalChatInputs(endpoint: string, chat: ChatThread, ids: ReadonlySet<string>): Promise<void> {
+  return deleteMatchingLocalInputs(endpoint, input => ownsInput(chat, input) && ids.has(input.item.clientTurnId || ""));
+}
+
 function deleteMatchingLocalInputs(endpoint: string, matches: (input: LocalInput) => boolean): Promise<void> {
   return inputTransaction("readwrite", (store) => {
     const request = store.index("endpoint").openCursor(endpoint);

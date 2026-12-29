@@ -78,59 +78,38 @@ const cancelledResponse = {
   timeline: cancelledWorkTimeline,
 };
 
-test('cancelled turn history keeps the marker, model words, and completed work instead of the placeholder', () => {
-  const entries = history(cancelledResponse);
-  assert.equal(entries.length, 1);
-  assert.equal(entries[0].role, 'agent');
-  assert.match(entries[0].text, /Runtime turn was cancelled by the user\./);
-  assert.match(entries[0].text, /已读取 fixture，正在核对调参块。/);
-  assert.match(entries[0].text, /read_text_file \(ok\)/);
-  assert.ok(!entries[0].text.includes('Request cancelled.'), 'the content-free placeholder must not reach the next model turn');
+test('stopped messages leave no user text, partial output or tool record in the next request', () => {
+  const kept = { id: 'kept', type: 'user', text: 'same text', clientTurnId: 'kept' };
+  const items = [
+    kept,
+    { id: 'waiting', type: 'user', text: 'unconsumed', clientTurnId: 'waiting', composerQueued: true, queueStatus: 'cancelled' },
+    { id: 'withdrawn', type: 'user', text: kept.text, clientTurnId: 'stopped' },
+    { id: 'response', type: 'agent', response: { ...cancelledResponse, clientTurnId: 'stopped' } },
+  ];
+  const expected = buildChatHistory([kept], key => key);
+  assert.deepEqual(buildChatHistory(items, key => key), expected);
+  assert.deepEqual(buildChatHistory(items.slice(0, -1), key => key, items), expected, 'subset knows which user message was stopped');
+  assert.equal(visibleAgentDialogueText(cancelledResponse), '');
 });
 
-test('cancelled turn keeps intermediate commentary and completed work without promoting placeholder text', () => {
-  const commentary = event('comment-only', 0, 'commentary', 'Intermediate check.');
-  const response = { ...cancelledResponse, timeline: [
-    commentary,
-    runtimeEvent('call-1', 1, 'tool_call', { actionId: 'action-1', tool: 'vrcforge_read_text_file', status: 'dispatched' }),
-    runtimeEvent('result-1', 2, 'tool_result', { actionId: 'action-1', tool: 'vrcforge_read_text_file', status: 'ok', summary: 'read fixture' }),
-  ] };
-  const text = visibleAgentDialogueText(response);
-  assert.match(text, /Intermediate check\./);
-  assert.match(text, /Runtime turn was cancelled by the user\./);
-  assert.match(text, /read_text_file \(ok\)/);
+test('an acknowledged interruption is withdrawn while an unknown transport outcome stays recoverable', () => {
+  const sent = { id: 'user', type: 'user', text: 'input', clientTurnId: 'owner' };
+  const terminal = { id: 'end', type: 'agent', response: {
+    clientTurnId: 'owner', status: 'interrupted', plan: { nextStep: 'interrupted', reply: '' },
+  } };
+  assert.equal(buildChatHistory([sent, terminal], key => key)[0].text, sent.text);
+  terminal.response.dispatchStopped = true;
+  assert.deepEqual(buildChatHistory([sent, terminal], key => key), []);
 });
 
-test('a turn that finished its accepted final before cancellation keeps that final answer', () => {
-  const response = { ...cancelledResponse, timeline: [
-    ...cancelledWorkTimeline,
-    event('final', 3, 'final_answer', '检查完成，调参块保持原样。'),
-  ] };
-  assert.equal(visibleAgentDialogueText(response), '检查完成，调参块保持原样。');
-});
-
-test('frontend-aborted cancelled turns keep partial dialogue as the reply', () => {
-  const response = { plan: { summary: '已取消', reply: '已定位到调参块，准备写入。', nextStep: 'cancelled' }, timeline: [] };
-  const text = visibleAgentDialogueText(response);
-  assert.match(text, /已取消/);
-  assert.match(text, /已定位到调参块，准备写入。/);
-});
-
-test('cancelled legacy turn keeps unphased progress narration in history', () => {
-  const response = {
-    plan: { summary: 'Runtime turn was cancelled by the user.', reply: 'Request cancelled.', nextStep: 'cancelled' },
-    timeline: [
-      runtimeEvent('update-1', 0, 'assistant', { label: 'Assistant update', summary: '正在检查材质配置。', status: 'progress' }),
-      runtimeEvent('call-1', 1, 'tool_call', { actionId: 'action-1', tool: 'vrcforge_search_text', status: 'dispatched' }),
-      runtimeEvent('result-1', 2, 'tool_result', { actionId: 'action-1', tool: 'vrcforge_search_text', status: 'ok', summary: 'found' }),
-    ],
-  };
-  const entries = history(response);
-  assert.equal(entries.length, 1);
-  assert.match(entries[0].text, /Runtime turn was cancelled by the user\./);
-  assert.match(entries[0].text, /正在检查材质配置。/);
-  assert.match(entries[0].text, /search_text \(ok\)/);
-  assert.ok(!entries[0].text.includes('Request cancelled.'));
+test('a cancelled result cannot supply a final or partial message', () => {
+  for (const phase of ['commentary', 'final_answer', undefined]) {
+    const response = { ...cancelledResponse, timeline: [
+      ...cancelledWorkTimeline, event('spoken', 3, phase, 'partial result'),
+    ] };
+    assert.equal(visibleAgentDialogueText(response), '');
+    assert.deepEqual(history(response), []);
+  }
 });
 
 // The gateway projects its cancellation placeholder as an assistant timeline
@@ -149,10 +128,6 @@ for (const [id, placeholderPayload] of [
         runtimeEvent('result-1', 2, 'tool_result', { actionId: 'action-1', tool: 'vrcforge_read_text_file', status: 'ok', summary: 'read fixture' }),
       ],
     };
-    const entries = history(response);
-    assert.equal(entries.length, 1);
-    assert.match(entries[0].text, /Runtime turn was cancelled by the user\./);
-    assert.match(entries[0].text, /read_text_file \(ok\)/);
-    assert.ok(!entries[0].text.includes('Request cancelled.'), 'the placeholder event must not reappear as model words');
+    assert.deepEqual(history(response), []);
   });
 }

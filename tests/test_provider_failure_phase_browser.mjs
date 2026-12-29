@@ -164,6 +164,14 @@ const acceptanceFailure = { ...response, timeline: [], steps: [], plan: { nextSt
     { status: "missing", title: "Inspect compiler errors" }],
 } } };
 const factRows = [
+  ["missing-unnamed", { ...acceptanceFailure, plan: { nextStep: "paused", businessStatus: {
+    code: "native_incomplete_reply_limit", blockerReason: "missing_acceptance_receipt",
+    issues: [{ tool: "private_operation", status: "missing" }],
+  } } }, [messages.chat.runtimeTerminal.incompleteAcceptance]],
+  ["missing-named", { ...acceptanceFailure, plan: { nextStep: "paused", businessStatus: {
+    code: "native_incomplete_reply_limit", blockerReason: "missing_acceptance_receipt",
+    completedWork: "调整灯光", issues: [{ title: "夜间效果", tool: "private_operation", status: "missing" }],
+  } } }, ["调整灯光", "夜间效果"]],
   ["failed-legacy", legacyFailure, ["unity_shell", "Process exited unsuccessfully.", "退出码 1"]],
   ["failed-typed", { ...legacyFailure, plan: { ...legacyFailure.plan, businessStatus: {
     ...legacyFailure.plan.businessStatus, issues: [{ tool: "read_assets", status: "not_executed",
@@ -286,6 +294,7 @@ try{
    const text = await section.locator("[data-vrcforge-terminal-status]").innerText();
    for (const fact of facts) assert.ok(text.includes(fact), id + " should render " + fact);
    assert.doesNotMatch(text, /private |other_tool|vrcforge_doctor_report/);
+   if (id.startsWith("missing-")) assert.doesNotMatch(text, /private_operation|已暂停|\n/);
    if (id === "paused-tool") assert.equal(text.match(/退出码 7/g).length, 1);
    if (id.startsWith("failed")) {
      await section.getByRole("button", { name: messages.chat.copyMessage, exact: true }).click();

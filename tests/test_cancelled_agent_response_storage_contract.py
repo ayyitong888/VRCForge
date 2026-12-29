@@ -20,14 +20,12 @@ def cancelled_response(tmp_path, monkeypatch, boundary):
     ])
     state = gateway.runtime_sessions
     consume = type(state).consume_cancel_reason
-    consumed_boundaries = 0
+    injected = False
 
     def stop_at_boundary(owner, **identity):
-        nonlocal consumed_boundaries
-        if owner is not state or not state.owns_turn(**identity):
-            return consume(owner, **identity)
-        consumed_boundaries += 1
-        if consumed_boundaries == boundary:
+        nonlocal injected
+        if owner is state and state.owns_turn(**identity) and not injected and boundary == (len(model.requests), len(invoked)):
+            injected = True
             assert state.mark_cancel_requested(**identity)
         return consume(owner, **identity)
 
@@ -35,21 +33,21 @@ def cancelled_response(tmp_path, monkeypatch, boundary):
     # cancellation consumption through the complete native Gateway loop.
     monkeypatch.setattr(type(state), "consume_cancel_reason", stop_at_boundary)
     response = run(gateway, tmp_path)
-    assert consumed_boundaries == boundary
+    assert injected
     assert response["plan"]["nextStep"] == "cancelled"
     assert response["task"]["status"] == "cancelled"
     return response, model, invoked
 
 
-@pytest.mark.parametrize("boundary,model_calls,tool_calls", [
-    pytest.param(1, 0, 0, id="before-model"),
-    pytest.param(3, 1, 0, id="after-model-before-dispatch"),
-    pytest.param(5, 1, 1, id="between-iterations-after-compaction-check"),
+@pytest.mark.parametrize("model_calls,tool_calls", [
+    pytest.param(0, 0, id="before-model"),
+    pytest.param(1, 0, id="after-model-before-dispatch"),
+    pytest.param(1, 1, id="between-iterations-after-compaction-check"),
 ])
 def test_cancelled_native_response_is_valid_for_saved_chat(
-    tmp_path, monkeypatch, boundary, model_calls, tool_calls,
+    tmp_path, monkeypatch, model_calls, tool_calls,
 ):
-    response, model, invoked = cancelled_response(tmp_path, monkeypatch, boundary)
+    response, model, invoked = cancelled_response(tmp_path, monkeypatch, (model_calls, tool_calls))
 
     assert len(model.requests) == model_calls
     assert len(invoked) == tool_calls
@@ -70,42 +68,44 @@ def test_cancelled_native_response_is_valid_for_saved_chat(
         assert not _is_valid_agent_response(broken)
 
 
-def test_cancelled_after_model_reply_preserves_model_text(tmp_path, monkeypatch):
-    """Cancellation at the post-provider seam keeps the arrived model text."""
-    gateway, model, invoked = setup_gateway(tmp_path, [
-        call("stop-1", "vrcforge_runtime_action", {
-            "action": "reply", "reply": "Checked the fixture before cancellation.",
-        }),
-    ])
+def test_cancelled_after_model_reply_drops_dialogue_before_reconnect(tmp_path):
+    """A late public reply and a stale client history cannot restore a stopped turn."""
+    old_reply = "Checked the fixture before cancellation."
+
+    def stop_after_model(_request):
+        assert state.mark_cancel_requested(session_id="native-session", client_turn_id="native-turn")
+        return call("stop-1", "vrcforge_runtime_action", {"action": "reply", "reply": old_reply})
+
+    gateway, _, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": "Noted."}, stop_after_model])
     state = gateway.runtime_sessions
-    consume = type(state).consume_cancel_reason
-    consumed_boundaries = 0
-
-    def stop_at_boundary(owner, **identity):
-        nonlocal consumed_boundaries
-        if owner is not state or not state.owns_turn(**identity):
-            return consume(owner, **identity)
-        consumed_boundaries += 1
-        if consumed_boundaries == 3:
-            assert state.mark_cancel_requested(**identity)
-        return consume(owner, **identity)
-
-    monkeypatch.setattr(type(state), "consume_cancel_reason", stop_at_boundary)
+    run(gateway, tmp_path, clientTurnId="retained", message="Another instruction")
     response = run(gateway, tmp_path)
-    assert consumed_boundaries == 3
     assert response["plan"]["nextStep"] == "cancelled"
     assert response["task"]["status"] == "cancelled"
-    assert response["plan"]["reply"] == "Checked the fixture before cancellation."
+    assert not response["plan"].get("reply")
     assert response["plan"]["businessStatus"]["code"] == "cancelled"
     assert response["plan"]["summary"] != "Runtime turn was cancelled by the user."
-    assert any(msg.get("id") and msg.get("text") == response["plan"]["reply"]
-               for msg in response["plan"].get("publicMessages", []))
+    assert not response["plan"].get("publicMessages")
     assert not response.get("timeline")
     assert _is_valid_agent_response(response)
     assert is_valid_chat_record({
         "id": "cancelled-replied-chat", "sessionId": "native-session",
         "items": [{"id": "cancelled-replied-agent", "type": "agent", "response": response}],
     })
+    assert [row["clientTurnId"] for row in state.get_session("native-session")["turns"]] == ["retained"]
+    receipt = state.final_response(session_id="native-session", client_turn_id="native-turn")
+    assert old_reply not in str(receipt) and "Read this file" not in str(receipt)
+    log = gateway.turns._runtime_run_ledger.log_path.read_text(encoding="utf-8")
+    assert "Another instruction" in log and old_reply not in log and "Read this file" not in log
+    restarted, planner, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": "Ready."}])
+    run(restarted, tmp_path, clientTurnId="next", message="New request", history=[
+        {"role": "user", "messageId": "native-turn", "text": "Read this file"},
+        {"role": "agent", "clientTurnId": "native-turn", "text": old_reply},
+        {"role": "user", "messageId": "retained", "text": "Another instruction"},
+    ])
+    context = json.dumps(planner.requests[0]["messages"])
+    assert "Read this file" not in context and old_reply not in context
+    assert "New request" in context and "Another instruction" in context
 
 
 def test_stop_after_native_compaction_keeps_committed_compaction_receipt(tmp_path, monkeypatch):
@@ -150,6 +150,9 @@ def test_stop_after_native_compaction_keeps_committed_compaction_receipt(tmp_pat
     assert response["contextCompaction"]["applied"] is True, json.dumps(response["contextCompaction"])
     stored = state.native_conversation("native-session", binding=binding)
     assert sum(compactor.summary in str(row.get("content", "")) for row in stored["messages"]) == 1
+    assert "Read this file" not in str(stored["messages"]) and "native-turn" not in stored["handoffArchive"]
+    assert "Read-only fixture note 1." in str(stored["messages"])
+    assert any(row.get("tool_call_id") == "read-after-compact" for row in stored["messages"])
     assert sum(row.get("role") == "user" and row.get("content") == "Keep this instruction"
                for row in stored["messages"]) == 1
     assert response["contextCompaction"].get("failureClass") != "cancelled"
@@ -268,7 +271,7 @@ def test_original_cancelled_response_replays_with_producer_contract_only(tmp_pat
     assert "shellNeeded" not in recorded["plan"]
     assert not _is_valid_agent_response(recorded)
 
-    produced, _, _ = cancelled_response(tmp_path, monkeypatch, 2)
+    produced, _, _ = cancelled_response(tmp_path, monkeypatch, (0, 0))
     # Replay the actual original envelope with only the producer's missing bool;
     # do not normalize write results, steps, timeline, usage or task evidence.
     replay = deepcopy(recorded)

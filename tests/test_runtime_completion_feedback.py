@@ -83,6 +83,69 @@ def test_corrections_count_stalls_and_allow_a_shrinking_checklist(tmp_path):
     assert result["plan"]["reply"] == "Inspected both."
 
 
+def test_partial_readback_progress_only_requests_remaining_evidence(tmp_path):
+    early = {"role": "assistant", "content": "All done."}
+    gateway, model, reads = setup_gateway(tmp_path, [
+        call("start", READER, {"path": "source.txt"}), early, early, call("read-one", READER, {"path": "one.txt"}), early,
+        call("read-two", READER, {"path": "two.txt"}), {"role": "assistant", "content": "Both confirmed."},
+    ])
+    gateway.progress_writes.replace({
+        "sessionId": "native-session", "projectRoot": str(tmp_path),
+        "items": [{"id": "both", "title": "Check both sources", "status": "in_progress",
+                   "completionChecks": [{"tool": READER, "arguments": {"path": path}}
+                                        for path in ("one.txt", "two.txt")]}],
+    })
+    result = run(gateway, tmp_path, maxAgenticTurns=8)
+    assert [item["path"] for item in reads] == ["source.txt", "one.txt", "two.txt"]
+    assert result["plan"]["reply"] == "Both confirmed."
+    correction = _feedback(model.requests[5])[-1]["content"]
+    assert "two.txt" in correction and "one.txt" not in correction
+
+
+def test_incomplete_notice_preserves_completed_work_on_live_and_history_views(tmp_path):
+    early = {"role": "assistant", "content": "Finished."}
+    gateway, _, _ = _checklist_gateway(tmp_path, [
+        call("start", "vrcforge_progress_replace", {"items": [
+            {"id": path, "title": title, "completionChecks": [{"tool": READER, "arguments": {"path": path}}]}
+            for path, title in (("one.txt", "Read the first file"), ("two.txt", "Compare the second file"))]}),
+        call("read", READER, {"path": "one.txt"}), early, early, early,
+    ])
+    result = run(gateway, tmp_path, maxAgenticTurns=8)
+    event = project_runtime_turn_event({**result, "continuationSource": "foreground_completed"})
+    for view in (result, event, project_response(result)):
+        status = view["plan"]["businessStatus"]
+        assert status["completedWork"] == "Read the first file"
+        assert [item["title"] for item in status["issues"]] == ["Compare the second file"]
+
+
+def test_stop_keeps_written_result_and_plan_without_resending_dialogue(tmp_path):
+    from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
+
+    project = tmp_path / "UnityProject"
+    scope = {"sessionId": "native-session", "projectRoot": str(project)}
+
+    def stop(_request):
+        assert gateway.runtime_sessions.mark_cancel_requested(session_id=scope["sessionId"], client_turn_id="native-turn")
+        return call("stopped", "vrcforge_runtime_action", {"action": "reply", "reply": "Discard this draft."})
+
+    gateway, _, invoked = _write_gateway_for_mode(tmp_path, [
+        call("begin", "vrcforge_runtime_action", {"action": "enter_execution"}),
+        call("change", "fixture_write", {"projectRoot": str(project), "value": "retained-value"}), stop,
+    ])
+    _set_mode(gateway, "roslyn_full_auto")
+    gateway.progress_writes.replace({**scope, "items": [{"id": "one", "title": "Initial setup", "status": "completed"}]})
+    response = run(gateway, project, message="Withdraw this request.")
+    assert response["plan"]["nextStep"] == "cancelled" and len(invoked) == 1
+    assert (project / "after.txt").read_text(encoding="utf-8") == "retained-value"
+    restarted, model, later = _write_gateway_for_mode(tmp_path, [{"role": "assistant", "content": "Already applied."}])
+    _set_mode(restarted, "roslyn_full_auto")
+    run(restarted, project, clientTurnId="follow-up", message="Is it done?")
+    messages = model.requests[0]["messages"]
+    assert "Withdraw this request." not in str(messages) and "Discard this draft." not in str(messages)
+    assert any(row["role"] == "tool" and "retained-value" in str(row) for row in messages)
+    assert not later and restarted.progress.list(session_id=scope["sessionId"], project_root=str(project))["items"][0]["status"] == "completed"
+
+
 @pytest.mark.parametrize("citation,status,blocked", [
     ("missing", "failed", False), ("inspect", "superseded", False), ("inspect", "completed", True),
 ])

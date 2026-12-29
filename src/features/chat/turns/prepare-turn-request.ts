@@ -6,6 +6,7 @@ import { persistAttachmentReference, resolveAttachmentPayloadReferences, resolve
 import { appendAttachmentSummary, buildChatHistory } from "../../../lib/conversation-utils";
 import { fingerprintCompactionSource } from "../../../lib/context-compaction";
 import { shouldGenerateChatTitle } from "../../../lib/chat-title";
+import { withoutCancelledTurns } from "../../../lib/chat-cancellations";
 import type { PreparedTurnContext, QueuedTurn, RunSingleTurnOptions } from "./turn-types";
 
 export function plannerRouteForTurn({ agentMode, provider, providerLabel, model, thinkingLevel }: QueuedTurn) {
@@ -26,7 +27,7 @@ export function prepareTurnRequest({
   t: TFunction;
 }) {
   const presentingFollowup = !background && Boolean(turn.queueId);
-  const baseItems = (prepared?.baseItems ?? options?.baseItems ?? chat?.items ?? []).filter(
+  const baseItems = withoutCancelledTurns(prepared?.baseItems ?? options?.baseItems ?? chat?.items ?? []).filter(
     (item) => ((item.type !== "user" && item.type !== "system_trigger") || item.clientTurnId !== turn.id)
       && !(item.type === "user" && (item.composerQueued
         || (item.queuedFrom && item.queueStatus === "delivery_unverified"))),

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { fetchAgentTurnResponse, type AgentRuntimeRun } from "../lib/api";
 import type { SubAgentTask } from "../lib/api/sub-agents";
 import type { ChatAttachment, ChatThread } from "../lib/chat-types";
+import { resolveAttachmentPayloadReferences } from "../lib/attachment-payloads";
 import { agentRelaySource, displayedUserMessageText, isAgentRelayInput, replayInputIdentity } from "../lib/chat-relay-presentation";
 import { normalizeSubAgentRoute, resolveAgentMode } from "../lib/agent-mode";
 import { cloneChatAttachments, isRetryableConversationItem, latestConversationItemId, pendingConversationRetry } from "../lib/conversation-utils";
@@ -13,12 +14,12 @@ import type { ProviderSnapshot } from "../features/providers/use-provider-settin
 type EditingMessageDraft = {
   chatId: string;
   itemId: string;
-  withdrawnRelay?: boolean;
+  withdrawnRelay?: Extract<ChatThread["items"][number], { type: "user" }>;
   draftText: string;
   draftAttachments: ChatAttachment[];
 };
 
-type EditOptions = Pick<ReturnType<typeof useComposerDraft>, "setInput" | "reserveAttachmentAppend"> & {
+type EditOptions = Pick<ReturnType<typeof useComposerDraft>, "returnQueuedDraft"> & {
   endpoint: string;
   activeChatId: string;
   sending: boolean;
@@ -43,7 +44,7 @@ type EditOptions = Pick<ReturnType<typeof useComposerDraft>, "setInput" | "reser
 export function useMessageEdit({
   endpoint, activeChatId, sending, compacting, hasQueue, runtimeRuns, subAgentTasks, providerSnapshot,
   getChatById, readContextChat, loadChatOwner, isChatRunActive, hasUnresolvedRuntimeState,
-  editQueuedTurn, runTurnNow, validateMessageAttachmentCounts, setInput, reserveAttachmentAppend,
+  editQueuedTurn, runTurnNow, validateMessageAttachmentCounts, returnQueuedDraft,
   setRuntimeNotice, setError, actionErrorMessage,
 }: EditOptions) {
   const { t } = useTranslation();
@@ -68,12 +69,12 @@ export function useMessageEdit({
       || Boolean(editingMessage && hasUnresolvedRuntimeState(editingMessage.chatId, getChatById(editingMessage.chatId)?.sessionId || "")),
   };
 
-  async function editConversationMessage(itemId: string, withdrawnRelay = false) {
+  async function editConversationMessage(itemId: string) {
     const chat = await readContextChat(activeChatId).catch(() => undefined);
     if (!chat || messageEditSnapshotRef.current.chatId !== chat.id) {
       return;
     }
-    if (!withdrawnRelay && latestConversationItemId(chat.items, (item) => item.type === "user") !== itemId) {
+    if (latestConversationItemId(chat.items, (item) => item.type === "user") !== itemId) {
       setError(t("chat.latestMessageActionOnly", { defaultValue: "Only the latest message can be changed." }));
       return;
     }
@@ -81,11 +82,13 @@ export function useMessageEdit({
     if (!item || item.type !== "user") {
       return;
     }
-    if (withdrawnRelay && (item.queueStatus !== "cancelled" || agentRelaySource(item) === undefined)) return;
+    beginEdit(chat.id, item);
+  }
+
+  function beginEdit(chatId: string, item: NonNullable<EditingMessageDraft["withdrawnRelay"]>, withdrawn = false) {
     setEditingMessage({
-      chatId: chat.id,
-      itemId,
-      withdrawnRelay,
+      chatId, itemId: item.id,
+      withdrawnRelay: withdrawn ? item : undefined,
       draftText: displayedUserMessageText(item),
       draftAttachments: cloneChatAttachments(item.attachments || []),
     });
@@ -97,14 +100,18 @@ export function useMessageEdit({
     const owner = getChatById(activeChatId) ?? (relayInput ? await loadChatOwner(activeChatId).catch(() => undefined) : undefined);
     const item = owner?.items.find((entry) => entry.type === "user" && entry.clientTurnId === turnId);
     if (relayInput || (item?.type === "user" && agentRelaySource(item) !== undefined)) {
-      if (item && await editQueuedTurn(turnId, activeChatId)) await editConversationMessage(item.id, true);
+      if (item?.type === "user" && await editQueuedTurn(turnId, activeChatId)
+        && messageEditSnapshotRef.current.chatId === activeChatId) {
+        beginEdit(activeChatId, { ...item, composerQueued: false, queueStatus: undefined,
+          attachments: resolveAttachmentPayloadReferences(item.attachments || [], owner?.attachmentPayloads) }, true);
+      }
       return;
     }
-    const appendAttachments = reserveAttachmentAppend();
     const turn = await editQueuedTurn(turnId, activeChatId);
     if (!turn) return;
-    setInput(current => current ? `${current}\n\n${turn.text}` : turn.text);
-    appendAttachments(current => turn.attachments.filter(item => !current.some(existing => existing.id === item.id)));
+    returnQueuedDraft(activeChatId, {
+      ...turn, attachments: resolveAttachmentPayloadReferences(turn.attachments, owner?.attachmentPayloads),
+    }, true);
   }
 
   function cancelMessageEdit() {
@@ -181,7 +188,7 @@ export function useMessageEdit({
         return true;
       }
       const index = chat.items.findIndex((item) => item.id === draft.itemId);
-      const item = index >= 0 ? chat.items[index] : null;
+      const item = draft.withdrawnRelay ?? chat.items[index];
       if (!item || item.type !== "user") return true;
       if (!draft.withdrawnRelay && latestConversationItemId(chat.items, (entry) => entry.type === "user") !== draft.itemId) {
         setError(t("chat.latestMessageActionOnly", { defaultValue: "Only the latest message can be changed." }));

@@ -88,6 +88,8 @@ def project_business_failure(source: Mapping[str, Any], displayed: dict[str, Any
     if source.get("code") == "native_incomplete_reply_limit":
         # Older receipts stored the private correction prompt here.
         displayed.pop("message", None)
+        if completed := public_summary(source.get("completedWork")):
+            displayed["completedWork"] = completed
     elif source.get("code") in ("tool_failed", "verification_failed") and "message" in displayed:
         displayed["message"] = public_summary(source.get("message"))
     if issues := public_issues(source.get("issues")):

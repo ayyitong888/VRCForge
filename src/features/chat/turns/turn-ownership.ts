@@ -4,6 +4,7 @@ import type { AgentApproval, AgentDesktopAction, AgentQuestion, AgentRuntimeRun,
 import type { AgentRuntimeFollowup } from "../../../lib/api/agent-runtime";
 import { AgentTurnDeliveryUnconfirmedError } from "../../../lib/api/http";
 import { isUnstartedChat } from "../../../lib/chat-thread";
+import { isActiveRuntimeRunStatus } from "../../../lib/runtime-run-status";
 import type { ChatThread } from "../../../lib/chat-types";
 
 export function identifyTurnReceipt(
@@ -89,7 +90,7 @@ export function hasUnresolvedTurnWork({
   if (agentQuestions.some((item) => item.status === "pending"
     && questionBelongsToRuntimeScope(item, runtimeScope, { requireSession: true })
     && owns(item))) return true;
-  if (runtimeRuns.some((item) => ["running", "queued", "cancelling", "waiting_for_model", "waiting_for_tool"].includes(String(item.status || "")) && owns(item))) return true;
+  if (runtimeRuns.some(item => !item.dispatchStopped && !item.completedAt && isActiveRuntimeRunStatus(item.status) && owns(item))) return true;
   if (activeDesktopActions.some(owns)) return true;
   return hasRunningChild(chatId, targetSessionId);
 }

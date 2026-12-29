@@ -45,8 +45,7 @@ function Fixture() {
   const editQueuedTurn = async (turnId) => {
     window.withdrawals = (window.withdrawals || 0) + 1;
     const item = current.current.items.find(candidate => candidate.clientTurnId === turnId);
-    updateChat(chat.id, value => ({ ...value, items: value.items.map(candidate => candidate.id === item.id
-      ? { ...candidate, queueStatus: "cancelled" } : candidate) }));
+    updateChat(chat.id, value => ({ ...value, items: value.items.filter(candidate => candidate.id !== item.id) }));
     return { id: turnId, text: item.text, attachments: [] };
   };
   const { runTurnNow, isRunning: isChatRunActive } = useChatRunController({
@@ -75,7 +74,8 @@ function Fixture() {
     updateChat(chat.id, value => ({ ...value, items: [...value.items, queued, { id: "later-human", type: "user", text: "Later human message" }] }));
     await editPendingConversationTurn(queued.clientTurnId);
   };
-  return <main>{chat.items.map(item => <ConversationCard key={item.id} item={item}
+  const displayed = editingMessage?.withdrawnRelay ? [...chat.items, editingMessage.withdrawnRelay] : chat.items;
+  return <main>{displayed.map(item => <ConversationCard key={item.id} item={item}
     canEdit={item.type === "user"} onEditItem={editConversationMessage}
     editing={editingMessage?.itemId === item.id} editingText={editingMessage?.draftText ?? ""}
     onEditTextChange={updateEditingMessageText} onEditItemSave={saveMessageEdit} onEditItemCancel={cancelMessageEdit} />)}</main>;
@@ -157,6 +157,7 @@ try {
   await page.evaluate(() => window.editMissingQueuedRelay());
   assert.equal(await page.evaluate(() => window.withdrawals), undefined, "a relay must be loaded before withdrawing it");
   await page.evaluate(() => window.editQueuedRelay());
+  assert.ok(await page.evaluate(() => !window.chat.items.some(item => item.id === "queued-relay")));
   assert.equal(await editor.inputValue(), originalBody);
   assert.equal(await page.evaluate(() => window.composerText), "Unsent human draft", "a withdrawn queued relay never enters the human composer");
   const queuedEdit = "  Edited queued relay  ";

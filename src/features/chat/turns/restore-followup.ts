@@ -22,7 +22,8 @@ export function restoreRuntimeFollowup(entry: AgentRuntimeFollowup, chat: ChatTh
     !savedItem && attachment.payloadKind !== "vault_file"
   ));
   const pending = entry.status === "pending";
-  const status: QueuedTurn["queueStatus"] = staleBranch ? "paused" : pending
+  // A server-side pending row cannot undo a local Stop with an unconfirmed cancellation.
+  const status: QueuedTurn["queueStatus"] = staleBranch || (pending && existingTurn?.queueStatus === "paused") ? "paused" : pending
     ? (unresolvedAttachment ? "paused" : "queued")
     : entry.status === "paused" ? "paused" : "delivery_unverified";
   const agentMode = resolveAgentMode(

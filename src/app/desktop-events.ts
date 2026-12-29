@@ -142,6 +142,7 @@ export function useDesktopEvents(endpoint: string | null, actions: DesktopEventA
             status: String(nested.alreadyTerminal ? nested.status : nested.status || cancelEvent.status || "cancel_requested"),
             dispatchStopped: nested.dispatchStopped === true || cancelEvent.dispatchStopped === true,
             unityWriteMayHaveExecuted: nested.unityWriteMayHaveExecuted === true || cancelEvent.unityWriteMayHaveExecuted === true,
+            waitingForStep: nested.waitingForStep === true || cancelEvent.waitingForStep === true,
           });
         }
       }

@@ -143,6 +143,7 @@ import { submitComposerTurn } from "./features/chat/turns/submit-composer-turn";
 import { useVisualReviewFollowup } from "./features/chat/turns/use-visual-review-followup";
 import { useFollowupReceipts, useQueueResumption } from "./features/chat/turns/use-queue-resumption";
 import { bindChatQueue } from "./features/chat/turns/chat-queue";
+import { useWithdrawnInputs } from "./features/chat/turns/use-withdrawn-inputs";
 import { createInteractiveStop } from "./features/chat/turns/interactive-stop";
 import { createObservedTurnStop, createQuestionContinuationStop } from "./features/chat/turns/observed-turn-stop";
 import { isUnstartedChat } from "./lib/chat-thread";
@@ -615,6 +616,7 @@ export default function App() {
   const { read: readComposerDraft, setInput, setAttachments, reserveAttachmentAppend, seedNewConversationDraft,
     seedLinkedConversationDraft, reserveUnityCapture, beginSubmission, beginRetainedSubmission } = composerDraft;
   const readComposerInput = () => readComposerDraft().input;
+  useWithdrawnInputs(chats, endpoint, composerDraft.returnQueuedDraft, updateChat, reportChatSaveError);
   const readComposerAttachments = () => readComposerDraft().attachments;
   const {
     openChat, openChatById, openPersistedChat, openLinkedChat, openCreatedConversation, forkConversation,
@@ -1244,7 +1246,7 @@ export default function App() {
   const messageEdit = useMessageEdit({
     endpoint, activeChatId, sending, compacting, hasQueue: visibleQueued.length > 0, runtimeRuns, subAgentTasks, providerSnapshot,
     getChatById, readContextChat, loadChatOwner, isChatRunActive, hasUnresolvedRuntimeState,
-    editQueuedTurn, runTurnNow, validateMessageAttachmentCounts, setInput, reserveAttachmentAppend,
+    editQueuedTurn, runTurnNow, validateMessageAttachmentCounts, returnQueuedDraft: composerDraft.returnQueuedDraft,
     setRuntimeNotice, setError, actionErrorMessage,
   });
   const { editingMessage, editPendingConversationTurn } = messageEdit;
@@ -1372,7 +1374,7 @@ export default function App() {
     reportMissingOwner: () => setError(t("chat.sessionRestoreFailed")),
   });
   const stopObservedRuntimeTurn = createObservedTurnStop({
-    endpoint, chats, updateChat, patchRuntimeRun, refreshRuntimeRuns, loadSubAgents,
+    endpoint, chats, updateChat, patchRuntimeRun, refreshRuntimeRuns, loadSubAgents, cancelQueuedTurns,
     reportFailure: (cause) => setError(actionErrorMessage("appActionError.stopWork", cause)),
   });
   const chatQueue = bindChatQueue(activeChatId, visibleQueued, {
@@ -2023,6 +2025,7 @@ export default function App() {
     }
     activateWorkspace();
     const ownerChatId = ensureActiveChat();
+    if (ownerChatId === activeChatId) conversationScroll.scrollToBottom();
     await submitComposerTurn({
       ownerChatId, owner: owner || getChatById(ownerChatId), deliveryMode, message,
       attachments: composerAttachments,
@@ -2457,7 +2460,8 @@ export default function App() {
             </Suspense>
           ) : (
             <ChatPresentation
-              conversation={previewChat?.items ?? conversation}
+              conversation={previewChat?.items ?? (editingMessage?.withdrawnRelay && editingMessage.chatId === activeChatId
+                ? [...conversation, editingMessage.withdrawnRelay] : conversation)}
               readOnlyHistory={Boolean(previewChat)}
               sessionHandoffSourceChatId={displayChat?.id || activeChatId}
               resourceChatId={activeChatId || undefined}
@@ -2569,7 +2573,7 @@ export default function App() {
                       approvalReveal={approvalReveal?.chatId === displayChat?.id ? approvalReveal : null}
                       {...draftInput(composerDraft, composerFiles, predictionOptions, pendingReplyQuestionId)}
                       {...deliveryControls({
-                        sending, foreground: selectedForeground, activeChat,
+                        sending, foreground: selectedForeground, activeChat: activeChat ?? displayChat, runtimeRuns,
                         pendingParentWork: pendingParentWorkSessionIds.has(activeChat?.sessionId || ""),
                         submitMessage, stopInteractiveActivity,
                       })}

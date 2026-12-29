@@ -2,13 +2,16 @@ import { useCallback, useLayoutEffect, useReducer, useRef, useSyncExternalStore,
 import type { ChatAttachment } from "../lib/chat-types";
 import { normalizeProjectPathKey } from "../lib/project-path";
 
-export type ComposerDraft = { input: string; attachments: ChatAttachment[]; unityCaptureRequested?: boolean };
+type DraftMessage = { input: string; attachments: ChatAttachment[]; unityCaptureRequested?: boolean };
+type ReturnedDraft = DraftMessage & { draftId: string };
+export type ComposerDraft = DraftMessage & { draftId?: string; waiting?: ReturnedDraft[] };
 const PREFIX = "vrcforge_composer_draft:";
 const chatScope = (chatId: string) => `chat:${chatId}`;
 
 export type ComposerDraftStore = {
   read: (scope: string) => ComposerDraft;
   update: (scope: string, draft: ComposerDraft) => void;
+  select: (scope: string, id: string, discard?: boolean) => void;
   subscribe: (scope: string, listener: () => void) => () => void;
 };
 
@@ -18,17 +21,49 @@ function createDraftStore(): ComposerDraftStore {
   const read = (scope: string): ComposerDraft => {
     const existing = drafts.get(scope);
     if (existing) return existing;
-    const draft = { input: readDraftText(scope) ?? "", attachments: [] };
+    const draft: ComposerDraft = { input: readDraftText(scope) ?? "", attachments: [] };
+    const saved = readDraftText(scope + ":unsent");
+    if (saved) {
+      try {
+        const extra: ComposerDraft = JSON.parse(saved);
+        if (Array.isArray(extra.attachments)) draft.attachments = extra.attachments;
+        if (Array.isArray(extra.waiting)) draft.waiting = extra.waiting;
+        draft.draftId = extra.draftId;
+        draft.unityCaptureRequested = extra.unityCaptureRequested;
+      } catch {
+        // The independently saved composer text still belongs to this chat.
+      }
+    }
     drafts.set(scope, draft);
     return draft;
   };
   const update = (scope: string, draft: ComposerDraft) => {
+    const prev = drafts.get(scope);
+    if (prev?.waiting && !draft.waiting) draft = { ...draft, waiting: prev.waiting };
+    if (draft.draftId !== prev?.draftId || draft.waiting !== prev?.waiting
+      || (draft.draftId && (draft.attachments !== prev?.attachments || draft.unityCaptureRequested !== prev?.unityCaptureRequested))) {
+      // Only editable drafts live here. They cannot be picked up by the send queue.
+      const { input: _input, ...extra } = draft;
+      writeDraftText(scope + ":unsent", draft.draftId || draft.waiting?.length ? JSON.stringify(extra) : "");
+    }
     drafts.set(scope, draft);
     listeners.get(scope)?.forEach((listener) => listener());
   };
   return {
     read,
     update,
+    select(scope, id, discard) {
+      const { waiting = [], ...current } = read(scope);
+      const chosen = waiting.find(draft => draft.draftId === id);
+      if (!chosen) return;
+      const rest = waiting.filter(draft => draft !== chosen);
+      if (discard) return update(scope, { ...current, waiting: rest });
+      if (current.input || current.attachments.length || current.unityCaptureRequested) {
+        rest.unshift({ ...current, draftId: current.draftId || crypto.randomUUID() });
+      }
+      writeDraftText(scope, chosen.input);
+      update(scope, { ...chosen, waiting: rest });
+    },
     subscribe(scope: string, listener: () => void) {
       const scoped = listeners.get(scope) || new Set<() => void>();
       scoped.add(listener);
@@ -115,6 +150,21 @@ ${text}` : draft.input || text;
 
   function seedLinkedConversationDraft(chatId: string, text: string) {
     update(chatScope(chatId), { input: text, attachments: [] });
+  }
+
+  function returnQueuedDraft(owner: string, turn: { id: string; text: string; attachments: ChatAttachment[]; unityCaptureRequested?: boolean }, edit = false) {
+    const target = chatScope(owner);
+    const current = read(target);
+    if (current.draftId === turn.id || current.waiting?.some(item => item.draftId === turn.id)) return;
+    const next = { draftId: turn.id, input: turn.text, attachments: turn.attachments, unityCaptureRequested: turn.unityCaptureRequested };
+    if (!current.input && !current.attachments.length && !current.unityCaptureRequested) {
+      submissions.current.delete(target);
+      writeDraftText(target, next.input);
+      update(target, next);
+    } else {
+      update(target, { ...current, waiting: [...current.waiting || [], next] });
+      if (edit) draftStore.current?.select(target, turn.id);
+    }
   }
 
   function setInput(value: SetStateAction<string>) {
@@ -213,7 +263,7 @@ ${text}` : draft.input || text;
 
   const draft = read(scope);
   return { ...draft, scope, store: draftStore.current, read: () => read(scope), readChatDraft: (id: string) => read(chatScope(id)), setInput, setAttachments, seedNewConversationDraft, seedLinkedConversationDraft,
-    reserveAttachmentAppend, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission };
+    returnQueuedDraft, reserveAttachmentAppend, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission };
 }
 
 export function useComposerDraftSubscription(store: ComposerDraftStore | undefined, scope: string, fallback: ComposerDraft): ComposerDraft {

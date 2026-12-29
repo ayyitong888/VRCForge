@@ -204,7 +204,7 @@ def run_turn_body(
     history = [{k: v for k, v in entry.items() if not k.startswith("_")}
                for entry in ensure_list(params.get("history")) if isinstance(entry, dict)]
     history = [{**entry, "role": role} for entry in history if (role := canonical_history_role(entry))]
-    history = self._resolve_adopted_subagent_history(history, session_id=session_id, chat_id=chat_id)
+    history = self._resolve_runtime_history(history, session_id=session_id, chat_id=chat_id)
     attachments = runtime_attachments.normalize_runtime_attachments(params.get("attachments"))
     params["_runtimeAttachments"] = attachments
     project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip()
@@ -373,6 +373,12 @@ def run_turn_body(
                     handoff_terminal = settlement.user_adjustment_wait_plan("The handoff could not be freshly verified: " + str(exc))
     turn_goals = self.goal.turn_goal_snapshot(session_id, project_root, chat_id)
     observe = {} if handoff_terminal else self.runtime_observe(session_id=session_id, project_root=project_root, goal_rows=turn_goals()[0])
+    if not is_child and task_continuation is None and (reason := self._runtime_session_state.consume_cancel_reason(
+        session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+    )):
+        return self.cancellation.settle_before_execution(
+            session_id, turn_id, client_turn_id, identity, reason=reason, task_id=task_loop.task_id,
+        )
     take_session_handoff = params.pop("_takeSessionHandoff", None)
     session_handoff = (
         take_session_handoff() if callable(take_session_handoff) and handoff_terminal is None
@@ -446,7 +452,6 @@ def run_turn_body(
             "turnId": turn_id,
             "clientTurnId": client_turn_id,
             "goalDeliveryId": goal_delivery_id,
-            "messageSummary": summarize_text(message),
             "attachmentCount": len(attachments),
             "provider": params.get("provider") or "",
             "providerLabel": params.get("providerLabel") or params.get("provider_label") or "",
@@ -1979,20 +1984,18 @@ def run_turn_body(
                                                planner_observe.get("activeTodo", []), task_loop, terminal_assessment):
                     last_plan = {**plan, **deferred_review_plan(latest_feedback["questionId"])}
                     break
-                if incomplete_reply_reason == "unfinished_task_todos":
-                    remaining = {item["progressId"] for item in unfinished_todos}
-                    if not previous_unfinished:
-                        previous_unfinished = remaining
-                    elif remaining < previous_unfinished:
-                        previous_unfinished = remaining
-                        native_incomplete_reply_continuations = 0
-                native_incomplete_reply_continuations += 1
-                exhausted_incomplete = native_incomplete_reply_continuations > native_incomplete_reply_limit
                 guidance = completion_feedback.correction(
                     incomplete_reply_reason, assessment=terminal_assessment, observe=planner_observe,
                     goal_id=acceptance_goal_id, task_loop=task_loop, conflicting_writes=conflicting_writes,
                     visual_feedback=visual_feedback, unfinished_todos=unfinished_todos,
                 )
+                remaining = completion_feedback.remaining_checks(incomplete_reply_reason, guidance)
+                if remaining and (not previous_unfinished or remaining < previous_unfinished):
+                    if previous_unfinished:
+                        native_incomplete_reply_continuations = 0
+                    previous_unfinished = remaining
+                native_incomplete_reply_continuations += 1
+                exhausted_incomplete = native_incomplete_reply_continuations > native_incomplete_reply_limit
                 if needs_pagination_reminder and pagination_info:
                     guidance["pagination"] = pagination_info
                     reminded_pagination_ids.add(pagination_key)
@@ -2018,11 +2021,9 @@ def run_turn_body(
                             "status": "pending",
                             "reason": "native_incomplete_reply_limit",
                         },
-                        "businessStatus": {
-                            "code": "native_incomplete_reply_limit",
-                            "blockerReason": incomplete_reply_reason,
-                            "issues": guidance["issues"],
-                        },
+                        "businessStatus": completion_feedback.incomplete_status(
+                            incomplete_reply_reason, guidance, planner_observe, task_loop.task_id,
+                        ),
                         "reason": "native_incomplete_reply_limit",
                         "nextStep": "paused",
                         "continueLoop": False,

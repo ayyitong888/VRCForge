@@ -561,7 +561,6 @@ def test_queue_event_and_grouped_run_projection_preserve_filters(tmp_path: Path)
             "status": "queued",
             "sessionId": "session-1",
             "clientTurnId": "client-1",
-            "messageSummary": "hello run",
             "attachmentCount": 1,
             "provider": "",
             "providerLabel": "Provider",

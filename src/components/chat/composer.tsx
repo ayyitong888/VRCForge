@@ -71,6 +71,7 @@ export function Composer({
   onSteerNow,
   onStop,
   stopDisabled = false,
+  stopState,
   onSwitchMode,
   agentMode,
   onAgentModeChange,
@@ -125,6 +126,7 @@ export function Composer({
   onSteerNow?: (event?: FormEvent) => void;
   onStop?: () => void;
   stopDisabled?: boolean;
+  stopState?: "stopping" | "after_step";
   onSwitchMode: (mode: PermissionState["executionMode"]) => void;
   agentMode?: AgentMode;
   onAgentModeChange?: (mode: AgentMode) => void;
@@ -213,11 +215,12 @@ export function Composer({
   const availableActions: ComposerAction[] = actions.length ? actions : [{ id: "attach", label: t("composerAction.attach"), description: t("composerAction.attachDesc") }];
   const editorInput = input;
   const canSubmit = !disabledReason && !submissionBlocked && (editorInput.trim().length > 0 || attachments.length > 0);
-  const primaryAction = sending ? (queueAllowed && canSubmit ? "queue" : "stop") : "send";
+  const primaryAction = sending ? (queueAllowed && canSubmit && !stopState ? "queue" : "stop") : "send";
+  const stopLabel = stopState === "after_step" ? t("chat.stopAfterStep") : stopState ? t("chat.stopping") : t("chat.stop");
   const primaryActionLabel = primaryAction === "queue"
     ? t("chat.queue")
     : primaryAction === "stop"
-      ? t("chat.stop")
+      ? stopLabel
       : t("chat.send");
   const questionInputRow = attachments.length ? "row-start-2" : "row-start-1";
   const effectiveAgentMode = resolveAgentMode(agentMode, planMode);
@@ -713,7 +716,8 @@ export function Composer({
               </>
             ) : (
               <Button
-                size="icon" className={cn("rounded-full", questionPromptVisible && `col-start-7 ${questionInputRow}`)}
+                size={stopState ? "sm" : "icon"}
+                className={cn("rounded-full", stopState && "whitespace-nowrap disabled:opacity-90", questionPromptVisible && `col-start-7 ${questionInputRow}`)}
                 disabled={primaryAction === "stop" ? stopDisabled : !canSubmit}
                 type={primaryAction === "stop" ? "button" : "submit"}
                 onClick={primaryAction === "stop" ? onStop : undefined}
@@ -724,7 +728,8 @@ export function Composer({
                 data-composer-queue={primaryAction === "queue" ? true : undefined}
                 data-composer-send={primaryAction === "send" ? true : undefined}
               >
-                {primaryAction === "stop" ? <Square className="h-3.5 w-3.5 fill-current" /> : <ArrowUp className="h-4 w-4" />}
+                {primaryAction === "stop" ? stopState ? <span role="status">{stopLabel}</span>
+                  : <Square className="h-3.5 w-3.5 fill-current" /> : <ArrowUp className="h-4 w-4" />}
               </Button>
             )}
           </div>

@@ -45,6 +45,7 @@ import {AgentTurnDeliveryUnconfirmedError,ApiError} from './src/lib/api/http';
 import {createInteractiveStop} from './src/features/chat/turns/interactive-stop';
 import {materializeLiveTurns} from './src/lib/live-chat-turn';
 import {ConversationCard} from './src/components/chat/conversation-card';
+import {ChatInputDock,deliveryControls} from './src/components/chat/chat-input-dock';
 import {runtimeActivityCancelTarget,useRuntimeTurnActivity} from './src/hooks/use-runtime-turn-activity';
 import {useRuntimeTurnContinuationDelivery} from './src/hooks/use-runtime-turn-continuation';
 const initial={id:'owner',sessionId:'session',projectPath:'',title:'Existing',items:[]};
@@ -102,7 +103,12 @@ function Harness(){
  const cancelCompaction=()=>{};
  const stopInteractiveActivity=createInteractiveStop({cancelPrediction:()=>{},activeDesktopActions,foreground,stopCurrentRun,cancelDesktopAction,activeChatId,activeRuntimeCancelTarget,stopObservedRuntimeTurn,compacting,cancelCompaction});
  const outcome=chats[0]?.items.find(i=>i.type==='error'||i.response?.plan?.hardError||i.response?.continuationSource==='foreground_interrupted');
+ const selected=foreground.find(({turn})=>turn.chatId===activeChatId);
  return <div id='mounted' data-provider-status={auth.status} data-credential={apiConfig.credentialFingerprint} data-chat-id={activeChatId}>
+   <ChatInputDock view={{hasHistory:true,attachedApprovalIds:new Set(),isLiveApproval:()=>false}} scopedPendingApprovals={[]}
+     input="" setInput={()=>{}} onSwitchMode={()=>{}} actions={[]} commands={[]}
+     {...deliveryControls({sending:Boolean(selected),foreground:selected,activeChat:chats.find(c=>c.id===activeChatId),
+       pendingParentWork:false,submitMessage:()=>{},stopInteractiveActivity})}/>
    <button id='select-other' onClick={()=>setActiveChatId('other')}>Open other chat</button>
    <button id='stop' onClick={()=>stopInteractiveActivity()}>Stop</button>
    <button id='stop-desktop' onClick={()=>stopInteractiveActivity('desktop-b')}>Stop desktop action</button>
@@ -243,6 +249,7 @@ try{
  assert.equal(await page.evaluate(()=>window.sendCount),0,'Stop before runtime dispatch prevents admission instead of abandoning a pending turn into execution');
  assert.equal(await page.evaluate(()=>window.cancelRequests.length),0,'local preparation Stop does not claim to cancel an unadmitted backend turn');
  assert.equal(await page.evaluate(()=>window.chats[0].items.some(i=>i.type==='agent'&&i.response.status==='cancelled')),false,'local preparation interruption does not invent a backend cancelled receipt');
+ assert.equal(await page.evaluate(()=>window.chats[0].items.some(i=>i.clientTurnId==='cid'||i.response?.clientTurnId==='cid')),false,'a stopped preparation leaves no user input or interrupted reply');
  console.log('PASS Stop during context preparation prevents runtime admission');
  for (const id of ['edit-fixture', 'retry-fixture']) {
    await reload();
@@ -256,11 +263,16 @@ try{
  }
  console.log('PASS edited and retried messages cancel their dispatched session');
  await reload();
- await page.evaluate(()=>window.start());await page.waitForFunction(()=>window.sendCount===1);await page.evaluate(()=>window.controller.stopCurrentRun());await page.waitForTimeout(50);
+ await page.evaluate(()=>window.start());await page.waitForFunction(()=>window.sendCount===1);
+ const stopButton=page.locator('[data-composer-stop]');
+ await stopButton.click();
+ assert.equal(await stopButton.innerText(),'chat.stopping','the clicked button reports Stop before the network response');
+ assert.equal(await stopButton.isDisabled(),true,'the same pending stop cannot be submitted twice');
  assert.equal(await page.evaluate(()=>window.sendSignal.aborted),false,'pending cancel acknowledgement must not abort the owned response reader');
  assert.equal(await page.evaluate(()=>window.chats[0].items.some(i=>i.type==='agent'&&i.response.status==='cancelled')),false,'pending stop cannot invent a cancelled receipt');
  await page.evaluate(()=>window.cancelResolve({ok:false,status:'rejected'}));await page.waitForTimeout(30);
  assert.equal(await page.evaluate(()=>window.sendSignal.aborted),false,'rejected cancellation leaves the real turn and reader active');
+ assert.equal(await stopButton.isEnabled(),true,'a rejected Stop allows another attempt');
  assert.deepEqual(await page.evaluate(()=>window.errors),['chat.stopUnconfirmed'],'rejected cancellation is visible instead of swallowed');
  await page.evaluate(()=>window.controller.stopCurrentRun());await page.evaluate(()=>window.cancelReject(new Error('fixture cancellation identity mismatch')));await page.waitForTimeout(30);
  assert.equal(await page.evaluate(()=>window.sendSignal.aborted),false,'failed cancellation request does not abort the reader');
@@ -271,6 +283,14 @@ try{
  await page.waitForFunction(()=>window.chats[0].items.some(i=>i.type==='agent'&&i.response.plan.nextStep==='cancelled'));
  assert.equal(await page.evaluate(()=>window.sendCount),1,'stop requests never resubmit a write-bearing model turn');
  console.log('PASS pending/rejected/accepted Stop acknowledgements retain the real reader until backend terminal receipt');
+ await reload();await page.evaluate(()=>window.start());await page.waitForFunction(()=>window.sendCount===1);
+ await stopButton.click();
+ await page.evaluate(()=>window.cancelResolve({ok:true,status:'cancel_requested',dispatchStopped:true,unityWriteMayHaveExecuted:true,waitingForStep:true}));
+ await page.waitForFunction(()=>document.querySelector('[data-composer-stop]')?.innerText==='chat.stopAfterStep',null,{timeout:2000});
+ assert.equal(await page.evaluate(()=>window.sendSignal.aborted),false,'a write already in progress keeps its receipt reader');
+ await page.evaluate(()=>window.sendResolve({ok:true,status:'cancelled',...window.identity,observe:{},plan:{reply:'',summary:'',nextStep:'cancelled',planner:'fixture',shellNeeded:false},timeline:[]}));
+ await page.waitForFunction(()=>!window.controller.sending);
+ assert.equal(await stopButton.count(),0,'the actual receipt releases the waiting state');
  await reload();await page.evaluate(()=>window.start());await page.waitForFunction(()=>window.sendCount===1);
  await page.evaluate(()=>{window.holdStopPersistence=true;window.controller.stopCurrentRun();window.cancelResolve({ok:true,status:'cancel_requested',dispatchStopped:true,unityWriteMayHaveExecuted:true});});
  await page.waitForFunction(()=>window.sendSignal.aborted && window.controller.foreground.length===0 && !window.controller.sending,null,{timeout:2000});

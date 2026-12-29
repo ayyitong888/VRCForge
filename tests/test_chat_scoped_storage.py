@@ -526,18 +526,52 @@ def test_cancelled_send_now_retries_do_not_push_conversation_out_of_history(chat
     assert older["chats"][0]["items"] == prior[:1]
     assert older["nextBefore"] is None
     full = client.get("/api/app/chats", params={**scope, "full": "1"}).json()
-    assert full["chats"][0]["items"] == items
+    assert full["chats"][0]["items"] == prior + recent
 
 
-def test_cancelled_queue_receipt_is_visible_but_not_actionable(chat_store):
+def test_cancelled_queue_is_absent_from_saved_and_visible_history(chat_store):
     client, _, _, project, project_path, _ = chat_store
     cancelled = {**user("cancelled"), "clientTurnId": "followup", "queuedFrom": True, "composerQueued": True,
                  "queueStatus": "cancelled", "queueEnvelope": {"queueId": "followup_02"}}
     items = [user("sent"), cancelled]
     write_store(project_path, [{"id": "selected", "title": "Selected", "items": items}])
     page = client.get("/api/app/chats", params={"chatId": "selected", "chatProjectPath": str(project)}).json()
-    assert page["chats"][0]["items"] == items
+    assert page["chats"][0]["items"] == [user("sent")]
     assert page["lastActionable"] == {"editableUser": "sent", "retry": "sent"}
+
+
+def test_cancelled_turn_and_queue_cannot_reappear_via_late_save(chat_store, tmp_path, monkeypatch):
+    from backend.host import composition as server
+    from backend.host.gateway import AgentGateway
+
+    client, app_path, *_ = chat_store
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    owner = {"sessionId": "session", "clientTurnId": "active", "turnId": "server-turn"}
+    gateway.runtime_runs.append({**owner, "event": "runtime_turn_completed", "status": "cancelled", "dispatchStopped": True})
+    queue = gateway.turns.steering
+    entry = queue.enqueue_runtime_followup({"sessionId": "chat", "clientTurnId": "queued", "message": "withdrawn"})
+    assert queue.cancel_runtime_followup(entry["queueId"], "chat")
+    prior = {**user("kept"), "clientTurnId": "prior", "text": "identical"}
+    items = [prior, {**user("cancelled"), "clientTurnId": "active", "text": "identical"},
+             {**user("queued"), "clientTurnId": "queued", "queueStatus": "queued", "text": "withdrawn"},
+             {"type": "agent", "id": "late", "response": {**owner, "plan": {
+                 "summary": "", "reply": "late reply", "shellNeeded": False, "planner": "runtime"}}}]
+    chat = {"id": "chat", "sessionId": "session", "items": items}
+    result = client.post("/api/app/chats/single", json={"chatId": "chat", "chat": chat})
+    assert result.status_code == 200, result.text
+    assert json.loads(app_path.read_text(encoding="utf-8"))["chats"][0]["items"] == [prior]
+    items[-1]["response"]["steps"] = agent("archived")["response"]["steps"]
+    items[-1]["compactionRecovery"] = [{"sourceDigest": "a", "summaryDigest": "b", "summarySource": "model",
+                                       "sourceEntries": [{"role": "agent", "text": "late reply"}]}]
+    packed = write_store(app_path, [chat])
+    stale_ref = packed[0]["items"][-1][archive.REF_FIELD]
+    for query in ({}, {"owner": "1"}, {"full": "1", "context": "1"}):
+        loaded = client.get("/api/app/chats", params={"chatId": "chat", **query})
+        assert loaded.json()["chats"][0]["items"] == [prior]
+    assert json.loads(app_path.read_text(encoding="utf-8"))["chats"][0]["compactionRecoveryRefs"] == []
+    assert transcripts._read_chat_compaction_recovery("chat", "", [stale_ref], session_id="session") == []
+    assert transcripts.sanitize_chat_transcript({**chat, "id": "other", "sessionId": "other"})["items"] == items
 
 
 def test_create_registers_new_project_and_rejects_cross_scope_duplicate(chat_store):
@@ -982,7 +1016,8 @@ def test_linked_chat_restores_continuation_that_parked_for_a_child(chat_store, t
     harness = Harness()
     ledger, _ = make_ledger(tmp_path)
     monkeypatch.setattr(history, "_runtime_history", replace(history._runtime_history,
-                                                           read_terminal_continuation=ledger.read_terminal_continuation))
+                                                           read_terminal_continuation=ledger.read_terminal_continuation,
+                                                           cancelled_inputs=lambda session, _: ledger.cancelled_turns(session)))
     owner = {"sessionId": "offscreen-session", "clientTurnId": "resume", "turnId": "runtime-resume"}
     plan = {"summary": "", "planner": "runtime", "shellNeeded": False,
             "nextStep": "waiting_for_tool", "reason": "sub_agent_pending"}
@@ -1019,13 +1054,10 @@ def test_linked_chat_restores_continuation_that_parked_for_a_child(chat_store, t
     ledger.append({**owner, "event": "runtime_turn_parked", "status": "parked", "continuationEvent": parked})
 
     # A stale archive and a stale parked event can both outlive the stopped turn.
-    response = client.get("/api/app/chats", params={
+    visible = client.get("/api/app/chats", params={
         "chatId": "offscreen", "full": "1", "context": "1",
-    }).json()["chats"][0]["items"][1]["response"]
-    assert response["status"] == "interrupted"
-    assert response["dispatchStopped"] is True
-    assert response["plan"]["nextStep"] == "interrupted"
-    assert response["plan"]["publicMessages"] == public_messages
+    }).json()["chats"][0]["items"]
+    assert visible == [answer]
     assert ledger.read_terminal_continuation(session_id=owner["sessionId"], client_turn_id=owner["clientTurnId"],
                                               turn_id=owner["turnId"], include_parked=True)["status"] == "interrupted"
     assert ledger.list_runtime_continuations()[0]["status"] == "interrupted"
@@ -1038,7 +1070,7 @@ def test_linked_chat_restores_continuation_that_parked_for_a_child(chat_store, t
     untrimmed = {**preview, "response": original}
     restored = history._restore_public_chat_item(untrimmed, owner["sessionId"])
     assert restored["response"]["status"] == "interrupted"
-    assert restored["response"]["plan"]["publicMessages"] == public_messages
+    assert public_messages[0]["text"] not in str(restored)
 
 
 def test_overview_and_background_projection_from_same_large_tools(chat_store, tmp_path, monkeypatch):

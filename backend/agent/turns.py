@@ -42,7 +42,7 @@ from agent_runtime_event_projection import project_runtime_turn_event
 from agent_runtime_skill_executor import AgentRuntimeSkillExecutor
 from agent_general_no_progress import is_visual_checkpoint
 from backend.external.gateway_catalog import ExternalMcpGatewayCatalog
-from unity_mcp_core_client import bind_runtime_core_dispatch
+from unity_mcp_core_client import bind_runtime_core_dispatch, runtime_core_write_settlement
 from backend.external.resources import ExternalResources
 from backend.tools.results import ToolResults
 from backend.workspace.guard import WorkspaceGuard
@@ -166,6 +166,12 @@ class TurnEngine:
     _runtime_subagent_parent_delivery_pending: Callable | None = None
     _runtime_continuation_accepting: bool = True
 
+    def cancelled_inputs(self, session_id: str, chat_id: str) -> dict[str, str]:
+        stopped = self._runtime_run_ledger.cancelled_turns(session_id) if session_id else {}
+        if lane := chat_id or session_id:
+            stopped.update(dict.fromkeys(self._runtime_followup_queue.cancelled_ids(lane), ""))
+        return stopped
+
     def _current_requirement_graph(self, session_id: str, project_root: str) -> dict[str, Any] | None:
         if not session_id:
             return None
@@ -265,6 +271,7 @@ class TurnEngine:
                     client_turn_id=str(owned_params.get("_resolvedRuntimeClientTurnId") or ""),
                     write=write,
                     settlement_read=settlement_read,
+                    write_settlement=runtime_core_write_settlement() if write else None,
                 )
 
             context = ensure_dict(ensure_dict(task_continuation).get("context"))
@@ -590,9 +597,12 @@ class TurnEngine:
                 while True:
                     if waiting_cancelled.is_set():
                         self.cancellation.require_parent_continuation_open(subagent_parent_turn)
-                        self.cancellation.settle_cancelled_queue_entry(
+                        stopped = self.cancellation.settle_before_execution(
                             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
                             lineage=dict(lineage or {}),
+                        )
+                        self._runtime_session_state.record_final_response(
+                            session_id=session_id, client_turn_id=client_turn_id, status="completed", response=stopped,
                         )
                         raise AgentGatewayError("The runtime turn was stopped before execution.", status_code=409)
                     if not self._runtime_continuation_accepting:
@@ -711,13 +721,16 @@ class TurnEngine:
             visible_tool_count=visible_tool_count, skills=self.skills.build_skill_registry(),
         )
 
-    def _resolve_adopted_subagent_history(
+    def _resolve_runtime_history(
         self, history: list[dict[str, Any]], *, session_id: str, chat_id: str,
     ) -> list[dict[str, Any]]:
+        stopped = self.cancelled_inputs(session_id, chat_id) if history else {}
         get_task = self._runtime_subagent_adopted_task
         resolved = []
         seen: set[str] = set()
         for entry in history:
+            if (entry.get("clientTurnId") or entry.get("messageId")) in stopped:
+                continue
             if "subAgentTaskId" not in entry:
                 resolved.append(entry)
                 continue

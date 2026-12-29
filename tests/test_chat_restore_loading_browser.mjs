@@ -31,10 +31,37 @@ import { ChatAttention } from "./src/components/chat/chat-attention";
 import { ChatInputDock } from "./src/components/chat/chat-input-dock";
 import { initializeI18n } from "./src/i18n";
 import { buildChatHistory } from "./src/lib/conversation-utils";
+import { useComposerDraft } from "./src/hooks/use-composer-draft";
+import { useWithdrawnInputs } from "./src/features/chat/turns/use-withdrawn-inputs";
+import { prepareTurnRequest } from "./src/features/chat/turns/prepare-turn-request";
+import { submitComposerTurn } from "./src/features/chat/turns/submit-composer-turn";
 const noop = () => {};
 function Fixture() {
   const [scenario, setScenario] = useState("cold");
-  const [draft, setDraft] = useState("");
+  const [chat, setChat] = useState({ id: "owner", sessionId: "original", items: [] });
+  const draft = useComposerDraft(chat.id, "", true, "", undefined, false);
+  useWithdrawnInputs([chat], "fixture", draft.returnQueuedDraft, (_id, change) => setChat(change), error => { throw error; });
+  window.replaceStoppedItems = items => {
+    setScenario("stopped");
+    setChat(current => ({ ...current, items }));
+  };
+  window.readDraft = draft.read;
+  window.sent = window.sent || [];
+  function submit(event) {
+    event?.preventDefault();
+    const outgoing = draft.read();
+    return submitComposerTurn({
+      ownerChatId: chat.id, owner: chat, message: outgoing.input, attachments: outgoing.attachments, deliveryMode: "steer",
+    }, {
+      getChatById: () => chat, finishSubmission: draft.beginSubmission(outgoing), reportFailure: error => { throw error; },
+      submitTurn: async turn => {
+        const prepared = prepareTurnRequest({ chat, chatId: chat.id, turn, startedAt: Date.now(), background: false, prepared: null, t: key => key });
+        window.sent.push({ text: turn.text, attachments: prepared.requestAttachments.map(file => file.name),
+          id: turn.id, sessionId: prepared.chatSessionId, history: prepared.history });
+        return "started";
+      },
+    });
+  }
   const [reminder, setReminder] = useState({});
   const conversationEndRef = useRef(null);
   window.setChatScenario = setScenario;
@@ -42,7 +69,8 @@ function Fixture() {
   const conversation = scenario === "warm" || scenario === "ready"
     ? [{ id: "warm-user", type: "user", text: "Original cached conversation body" }]
     : scenario === "cancelled" ? [{ id: "cancelled", type: "user", text: "Withdrawn input", queuedFrom: true,
-        composerQueued: true, queueStatus: "cancelled", queueEnvelope: { queueId: "followup_02" } }] : [];
+        composerQueued: true, queueStatus: "cancelled", queueEnvelope: { queueId: "followup_02" } }]
+    : scenario === "stopped" ? chat.items : [];
   window.getModelHistory = () => buildChatHistory(conversation, (key) => key);
   const pending = scenario === "cold" || scenario === "warm";
   return <ChatPresentation
@@ -65,7 +93,8 @@ function Fixture() {
               onReject={noop} onModifyApproval={noop} onOpenDoctor={noop} onSaveOperationAsSkill={noop}
             />}
             dock={<ChatInputDock view={dock}
-              input={draft} setInput={setDraft} sending={false} queueAllowed={false} onSubmit={noop} onSwitchMode={noop}
+              composerDraftStore={draft.store} composerDraftScope={draft.scope} setInput={draft.setInput}
+              sending={false} queueAllowed={false} onSubmit={submit} onSwitchMode={noop}
               commands={[]} actions={[]} onAction={noop} disabledReason={pending ? "Loading" : ""} attachments={[]}
               onAttachFiles={noop} onRemoveAttachment={noop} model="" activeGoal={null} goalEndpoint="" projects={[]}
               onBindProject={noop}
@@ -127,7 +156,9 @@ try {
   const initialModelHistory = await page.evaluate(() => window.getModelHistory());
 
   await page.evaluate(() => window.setChatScenario("cancelled"));
-  await page.locator('[data-conversation-item-id="cancelled"] [data-user-message-status="cancelled"]').waitFor({timeout: 3000});
+  await welcome.waitFor({ timeout: 3000 });
+  assert.equal(await page.locator('[data-conversation-item-id="cancelled"]').count(), 0);
+  assert.equal(await composer.inputValue(), "unsent draft survives transcript changes");
   assert.deepEqual(await page.evaluate(() => window.getModelHistory()), []);
 
   await page.evaluate(() => window.setChatScenario("new"));
@@ -198,6 +229,66 @@ try {
   await pressure.waitFor();
   assert.match(await pressure.innerText(), /95% 发送线/);
 
+  const withdrawn = (id, sequence) => ({
+    type: "user", id: "user-" + id, clientTurnId: id, text: id, queuedFrom: true, composerQueued: true,
+    queueStatus: "cancelled", queueEnvelope: { queueId: "queue-" + id, sessionId: "original", sequence },
+    attachments: [{ id: "file-" + id, name: id + ".txt", type: "text/plain", size: 1, payloadKind: "text", text: id }],
+  });
+  const incident = [
+    withdrawn("second", 2),
+    { id: "user-original", type: "user", text: "stopped input", clientTurnId: "original" },
+    withdrawn("first", 1),
+    { id: "stopped", type: "agent", response: { clientTurnId: "original", status: "cancelled", plan: { nextStep: "cancelled" } } },
+  ];
+  await composer.fill("existing");
+  await page.evaluate(items => window.replaceStoppedItems(items), incident);
+  await page.locator("[data-chat-unsent-drafts]").waitFor();
+  assert.equal(await composer.inputValue(), "existing");
+  const previews = page.locator("[data-chat-pending-turn-preview]");
+  assert.deepEqual(await previews.allInnerTexts(), ["first", "second"]);
+  assert.equal(await page.locator("[data-chat-resume-followups], [data-chat-pending-turn-steer]").count(), 0);
+  assert.equal(await page.locator("[data-user-message-bubble], [data-agent-turn-cancelled]").count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.getModelHistory()), []);
+  await page.locator('[data-chat-pending-turn-edit="first"]').click();
+  assert.equal(await composer.inputValue(), "first");
+  assert.deepEqual(await previews.allInnerTexts(), ["existing", "second"]);
+  await composer.fill("edited");
+  await page.reload();
+  await loading.waitFor();
+  await page.evaluate(() => window.replaceStoppedItems([]));
+  await welcome.waitFor();
+  assert.equal(await composer.inputValue(), "edited");
+  assert.deepEqual(await previews.allInnerTexts(), ["existing", "second"]);
+  assert.deepEqual(await page.evaluate(() => window.sent), []);
+  await composer.press("Enter");
+  await page.waitForFunction(() => window.sent.length === 1);
+  await composer.fill("later");
+  await page.locator('[data-chat-pending-turn-edit="second"]').click();
+  assert.equal(await composer.inputValue(), "second");
+  await page.locator('[data-composer-primary-action="send"]').click();
+  await page.waitForFunction(() => window.sent.length === 2);
+  const sent = await page.evaluate(() => window.sent);
+  assert.deepEqual(sent.map(({ id, ...body }) => body), [
+    { text: "edited", attachments: ["first.txt"], sessionId: "original", history: [] },
+    { text: "second", attachments: ["second.txt"], sessionId: "original", history: [] },
+  ]);
+  assert.notEqual(sent[0].id, sent[1].id);
+  assert.notEqual(sent[0].id, "first");
+  assert.deepEqual(await previews.allInnerTexts(), ["later", "existing"]);
+  const removeDraft = page.locator("[data-chat-pending-turn-remove]");
+  await removeDraft.last().click();
+  assert.deepEqual(await previews.allInnerTexts(), ["later"]);
+  await removeDraft.click();
+  assert.equal(await previews.count(), 0);
+  await page.evaluate(items => window.replaceStoppedItems(items), [withdrawn("single", 3)]);
+  await page.waitForFunction(() => window.readDraft().input === "single");
+  assert.equal(await composer.inputValue(), "single");
+  assert.equal(await page.evaluate(() => window.sent.length), 2);
+  await page.evaluate(() => localStorage.setItem("vrcforge_composer_draft:chat:owner:unsent", "{"));
+  await page.reload();
+  await loading.waitFor();
+  assert.equal(await composer.inputValue(), "single", "unreadable optional draft state does not erase typed text");
+
   const evidenceDirectory = process.env.VRCFORGE_CHAT_CACHE_EVIDENCE_DIR;
   if (evidenceDirectory) {
     const screenshotPath = resolve(evidenceDirectory, "loading-ui.png");
@@ -205,7 +296,7 @@ try {
     await page.screenshot({ path: screenshotPath, fullPage: true });
   }
   assert.deepEqual(errors, [], "real ChatWorkspace renders without browser errors");
-  console.log("PASS ChatWorkspace transcript loading, draft retention, compaction reminder, and writable pressure");
+  console.log("PASS transcript loading, compaction, independent withdrawn drafts and same-session manual resubmission");
 } finally {
   await browser?.close();
   server.closeAllConnections();

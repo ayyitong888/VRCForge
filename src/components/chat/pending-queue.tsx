@@ -85,10 +85,11 @@ function PendingQueuedTurnCard({
 }
 
 export function PendingQueue({
-  queued, sending, onEditQueuedTurn, onRemoveQueuedTurn, onSteerQueuedTurn, onResumeQueue, onCancelQueue,
+  queued, sending, drafts, onEditQueuedTurn, onRemoveQueuedTurn, onSteerQueuedTurn, onResumeQueue, onCancelQueue,
 }: {
   queued: readonly QueuedChatTurn[];
   sending: boolean;
+  drafts?: boolean;
   onEditQueuedTurn?: (turnId: string) => void | Promise<unknown>;
   onRemoveQueuedTurn?: (turnId: string) => void | Promise<unknown>;
   onSteerQueuedTurn?: (turnId: string) => void | Promise<unknown>;
@@ -104,7 +105,8 @@ export function PendingQueue({
     previousQueueSizeRef.current = queued.length;
   }, [queued.length]);
   return queued.length ? (
-    <section className="mx-4 -mb-2 rounded-t-xl border border-b-0 border-border/70 bg-card pb-2" aria-label={t("chat.pendingQueue")} data-chat-pending-queue>
+    <section className="mx-4 -mb-2 rounded-t-xl border border-b-0 border-border/70 bg-card pb-2" aria-label={t(drafts ? "chat.unsentDrafts" : "chat.pendingQueue")} data-chat-pending-queue>
+      {drafts && <p className="px-3 pt-2 text-xs text-muted-foreground" data-chat-unsent-drafts>{t("chat.unsentDrafts")}</p>}
       <div
         ref={pendingQueueScrollRef}
         className="overflow-y-auto overscroll-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
@@ -124,7 +126,7 @@ export function PendingQueue({
           />
         ))}
       </div>
-      {queued.length > 1 && !sending && queued.every((turn) => !turn.queueTransition) ? (
+      {!drafts && queued.length > 1 && !sending && queued.every((turn) => !turn.queueTransition) ? (
         <div className="flex justify-end gap-1 px-2 pb-1 text-muted-foreground" data-chat-followup-controls>
         <Button type="button" variant="ghost" size="icon-sm" className="p-0" data-app-tooltip={t("chat.resumeFollowups")} aria-label={t("chat.resumeFollowups")} onClick={onResumeQueue} data-chat-resume-followups>
             <Play className="h-3.5 w-3.5" aria-hidden="true" />

@@ -18,6 +18,7 @@ from typing import Any, BinaryIO, Callable, NamedTuple
 from backend.common.values import public_runtime_payload
 from backend.context.removed_checks import REMOVAL_RECEIPT_PREFIX, historical_removed_check_text
 from backend.sessions.run_overview import RuntimeRunOverview
+from backend.sessions.turn_history import cancelled, without_dialogue
 from backend.tools.contracts import AgentGatewayError
 from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure
 from agent_task_loop import settled_action_keys, settled_failure
@@ -121,12 +122,13 @@ class _RunIndexEntry(NamedTuple):
     owned_start: bool
     continuation: bool
     shell_session: str
+    stopped: bool
 
 
 class _RunScopeIndex:
     """Byte locations and recovery metadata derived from the authoritative JSONL."""
 
-    _VERSION = 1
+    _VERSION = 2
     _CHECKPOINT_INTERVAL = 8 * 1024 * 1024
 
     def __init__(self, stat: os.stat_result) -> None:
@@ -147,6 +149,7 @@ class _RunScopeIndex:
         self.start_times: dict[tuple[str, str], str] = {}
         self.owned_starts: dict[tuple[str, str, str], _RunRow] = {}
         self.ended_turns: set[tuple[str, str, str]] = set()
+        self.cancelled_turns: dict[str, dict[str, str]] = {}
         self.turn_stops: dict[tuple[str, str, str], list[_RunRow]] = {}
         self.timelines: dict[tuple[str, str, str], list[_RunRow]] = {}
         self.continuations: list[_RunRow] = []
@@ -250,11 +253,12 @@ class _RunScopeIndex:
             str(event.get("createdAt") or "") if name == "runtime_turn_started" else "",
             name == "runtime_turn_started" and bool(event.get("runtimeOwnerNonce")),
             isinstance(event.get("continuationEvent"), dict), shell_session,
+            name in {"runtime_turn_completed", "runtime_turn_interrupted"} and cancelled(event),
         ))
 
     def _add(self, entry: _RunIndexEntry) -> None:
         self.entries.append(entry)
-        row, session, approvals, key, name, started_at, owned_start, continuation, shell_session = entry
+        row, session, approvals, key, name, started_at, owned_start, continuation, shell_session, stopped = entry
         root = row.project_root.strip()
         self.project_rows.setdefault(root, []).append(row)
         if root:
@@ -268,6 +272,11 @@ class _RunScopeIndex:
             self.approvals.setdefault(approval, []).append(row)
             self.approval_project_rows.setdefault(approval, {}).setdefault(root, []).append(row)
         if key:
+            if session and row.client_turn_id and key[1] == "turn":
+                if stopped:
+                    self.cancelled_turns.setdefault(session, {})[row.client_turn_id] = key[2]
+                elif started_at and (old := self.cancelled_turns.get(session, {})).get(row.client_turn_id) != key[2]:
+                    old.pop(row.client_turn_id, None)
             if name in {"runtime_turn_cancel_requested", "runtime_turn_completed", "runtime_turn_interrupted"}:
                 self.turn_stops.setdefault(key, []).append(row)
             if started_at and key[1] == "turn":
@@ -645,6 +654,14 @@ class AgentRuntimeRunLedger:
             self._run_scope_index = index
         return index
 
+    def cancelled_turns(self, session_id: str) -> dict[str, str]:
+        with self._ports.ledger_lock:
+            try:
+                with self.log_path.open("rb") as source:
+                    return dict(self._ensure_scope_index(source).cancelled_turns.get(session_id, {}))
+            except FileNotFoundError:
+                return {}
+
     def read_events(
         self, *, limit: int = 400, contains: str | None = None,
         start_times: dict[tuple[str, str], str] | None = None,
@@ -870,7 +887,7 @@ class AgentRuntimeRunLedger:
                         terminal_captures[(str(row.get("turnId")), str(item.get("id")))] = item
             previous = run or {}
             # Requests made after completion cannot reopen an execution.
-            if not is_stopped_runtime_interruption(previous) and not (previous.get("status") in _COMPLETED_RUN_STATUSES
+            if not cancelled(previous) and not (previous.get("status") in _COMPLETED_RUN_STATUSES
                     and name not in {"runtime_turn_started", "runtime_turn_completed"}):
                 run = {**previous, **{key: row[key] for key in run_fields if key in row}}
                 if name == "runtime_turn_started":
@@ -898,6 +915,8 @@ class AgentRuntimeRunLedger:
             if public_items:
                 events.append(self._ports.redact(public_items[0]))
                 last_sequence = sequence
+        if cancelled(run):
+            events = without_dialogue(events)
         for index, item in enumerate(events):
             captured = terminal_captures.get((str((run or {}).get("turnId")), str(item.get("id"))))
             if (captured and captured.get("payload", {}).get("actionId") == item.get("payload", {}).get("actionId")
@@ -982,6 +1001,9 @@ class AgentRuntimeRunLedger:
                 if live_event in inputs:
                     return {"liveStep": {"arguments": inputs[live_event], "status": "started"}}
             raise LookupError("Runtime tool invocation was not found.")
+        if cancelled(terminal):
+            include_recovery = False
+            timeline = without_dialogue(timeline)
         original_steps = terminal.get("steps") or []
         raw = unpack_turn_fields(terminal.get("chatTurnFields"), original_steps)
         if raw.pop("chatRecoveryUnavailable", False) and include_recovery:
@@ -1026,7 +1048,7 @@ class AgentRuntimeRunLedger:
             event_count += 1
             previous = run
             merged = {**previous, **event}
-            if is_stopped_runtime_interruption(previous):
+            if cancelled(previous) and event.get("event") != "runtime_turn_cancel_requested":
                 merged = dict(previous)
             elif event.get("event") == "runtime_turn_cancel_requested" and previous.get("event") in _RUN_BOUNDARIES:
                 merged = dict(previous)
@@ -1057,7 +1079,7 @@ class AgentRuntimeRunLedger:
         timeline = []
         for row in self._exact_run_events(session_id, client_turn_id):
             row_turn_id = str(row.get("turnId") or "").strip()
-            if current_turn_id == row_turn_id and is_stopped_runtime_interruption(terminal):
+            if current_turn_id == row_turn_id and cancelled(terminal):
                 continue
             if select_latest_turn and row.get("event") == "runtime_turn_started":
                 # A newer invocation with a reused client ID owns recovery. Do
@@ -1093,14 +1115,7 @@ class AgentRuntimeRunLedger:
             ):
                 if chat_boundary is not None:
                     plan = _ensure_dict(continuation.get("plan"))
-                    if is_stopped_runtime_interruption(continuation):
-                        from chat_display_projection import merged_events
-
-                        previous = terminal or {}
-                        messages = _ensure_dict(previous.get("plan")).get("publicMessages")
-                        if messages is not None and "publicMessages" not in plan:
-                            continuation["plan"] = {**plan, "publicMessages": messages}
-                        continuation["timeline"] = merged_events(previous.get("timeline"), continuation.get("timeline"))
+                    if cancelled(continuation):
                         terminal = project_runtime_turn_event(
                             self._ports.redact(_public_event(continuation)), bound_timeline=False,
                         )
@@ -1137,7 +1152,6 @@ class AgentRuntimeRunLedger:
             "status": "queued",
             "sessionId": str(params.get("session_id") or params.get("sessionId") or "").strip(),
             "clientTurnId": client_turn_id,
-            "messageSummary": self._ports.summarize_text(str(params.get("message") or ""), 240),
             "attachmentCount": len(_ensure_list(params.get("attachments"))),
             "provider": params.get("provider") or "",
             "providerLabel": params.get("providerLabel") or params.get("provider_label") or "",
@@ -1236,9 +1250,9 @@ class AgentRuntimeRunLedger:
             event_count_by_key[key] = event_count_by_key.get(key, 0) + 1
             previous = runs_by_key.get(key, {})
             merged = {**previous, **event}
-            if is_stopped_runtime_interruption(previous):
+            if cancelled(previous) and event.get("event") != "runtime_turn_cancel_requested":
                 merged = dict(previous)
-            elif previous.get("status") in {"cancel_requested", "cancelled"} and event.get("status") == "running":
+            elif previous.get("status") == "cancel_requested" and event.get("status") == "running":
                 merged = dict(previous)
             elif event.get("event") == "runtime_turn_cancel_requested":
                 # A cancellation request can arrive after execution has finished.
@@ -1470,7 +1484,7 @@ class AgentRuntimeRunLedger:
             # carrying its timestamp. Retain that same turn's terminal fact;
             # issuing a receipt or reconnecting must never move the clock.
             previous = by_key.get(key, {})
-            if previous.get("turnId") == turn_id and is_stopped_runtime_interruption(previous):
+            if previous.get("turnId") == turn_id and cancelled(previous):
                 continue
             if (event.get("event") == "runtime_turn_journey_receipt_issued"
                     and not continuation.get("completedAt")

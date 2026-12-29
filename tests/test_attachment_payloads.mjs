@@ -315,6 +315,8 @@ function unresolved(work, allowPendingApproval = false) {
 test("terminal needs_user_action history stays editable while live turns block replacement", () => {
   const running = (status) => unresolved({ runtimeRuns: [{ sessionId: "session-A", status }] });
   assert.equal(running("needs_user_action"), false);
+  assert.equal(unresolved({ runtimeRuns: [{ sessionId: "session-A", status: "running", dispatchStopped: true }] }), false);
+  assert.equal(unresolved({ runtimeRuns: [{ sessionId: "session-A", status: "running", completedAt: "2026-01-01" }] }), false);
   for (const status of ["running", "queued", "cancelling", "waiting_for_model", "waiting_for_tool"]) {
     assert.equal(running(status), true, status);
   }
