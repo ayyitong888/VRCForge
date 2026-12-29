@@ -35,7 +35,7 @@ const conversation=chats[id];const scroll=useConversationScroll({chatKey:id,${ba
 window.grow=()=>setChats(s=>({...s,[id]:[mk(s[id][0].text+'\\n\\n'+seed)]}));
 window.switchChat=setId;window.setVisible=setVisible;window.lateGrow=()=>{document.getElementById('late-size').style.height='600px'};
 return <><output id='chat'>{id}</output><output id='pinned'>{String(scroll.pinned)}</output><button id='bottom' onClick={scroll.scrollToBottom}>bottom</button>
-{visible?<main data-chat-history-scroll onScroll={e=>scroll.onScroll(e.currentTarget)} style={{height:400,overflowY:'auto'}}><section>
+{visible?<main data-chat-history-scroll onScroll={e=>scroll.onScroll(e.currentTarget)} style={{height:400,overflowY:'auto',overflowAnchor:'none'}}><section>
 {conversation.map(i=><ConversationCard key={i.id} item={i}/>)}<div id='late-size'/><div ref={endRef}/></section></main>:null}</>}
 ${baseline ? "createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);" : `function TallQuestionFixture(){
   const noop=()=>{};
@@ -122,6 +122,20 @@ try {
   await page.locator('#bottom').click();await page.waitForFunction(()=>document.getElementById('pinned').textContent==='true');
   await page.evaluate(()=>window.lateGrow());await page.waitForTimeout(100);
   m=await metrics();assert.ok(m.max-m.top<2,'late image/layout height changes must follow bottom');
+  // A virtual window can shrink and refill before the browser delivers the clamped scroll position.
+  const clamped = await scroller.evaluate(e => {
+    const row = document.getElementById("late-size");
+    const end = row.nextSibling;
+    row.remove();
+    const top = e.scrollTop;
+    end.before(row);
+    return top;
+  });
+  assert.ok(clamped < m.top, "the shorter window must actually clamp scrollTop");
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  m = await metrics();
+  assert.ok(m.max - m.top < 2, "refilling the virtual window must keep following the bottom");
+  assert.equal(await page.locator("#pinned").textContent(), "true");
   const reading = await scroller.evaluate(e => {
     e.scrollTop -= 115;
     const top = e.scrollTop;

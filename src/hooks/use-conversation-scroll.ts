@@ -100,6 +100,14 @@ function observeLayout(
   // before its box resizes. While reading, only watch the anchored row.
   let item: HTMLElement | undefined;
   const changes = new MutationObserver(records => {
+    // Removing virtual rows can clamp scrollTop before the list fills again.
+    // Account for that drop before the delayed scroll event looks like reader input.
+    if (scroll.pinned && records.some(({ target, removedNodes }) =>
+      removedNodes.length && target instanceof Element && !target.closest(itemSelector))
+      && node.scrollTop < scroll.top) {
+      moveScroll(scroll, node.scrollHeight);
+      return;
+    }
     const anchor = item;
     if (scroll.restoring || (anchor && !anchor.isConnected) || records.some(({ target }) =>
       anchor ? target.contains(anchor) || anchor.contains(target)
