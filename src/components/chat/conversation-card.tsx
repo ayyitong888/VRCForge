@@ -24,7 +24,7 @@ import { buildTimelinePresentation, responseWithItemTimeline, chatRunErrorKey, i
 import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } from "../../lib/chat-relay-presentation";
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
-import { elapsedSecondsSince, providerWaitingWindow, type AgentRuntimePhase } from "../../lib/chat-streaming";
+import { elapsedSecondsSince, providerWaitingWindow, visibleParts, type AgentRuntimePhase } from "../../lib/chat-streaming";
 import { copyableAgentDialogueText, formatPayload, includesQuestionText, isStoppedRuntimeResponse } from "../../lib/conversation-utils";
 import { projectVisionFailureNotice } from "../../lib/vision-failure-notice";
 import { hasEndedTurn, isActiveRuntimeRunStatus, isInterruptedRuntimeTurn, isWaitingForSubAgent } from "../../lib/runtime-run-status";
@@ -1074,6 +1074,22 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
   const waitingWindow = reconnectAttempt === undefined && modelWaiting
     ? providerWaitingWindow(item.providerLastActivityAt, nowMs ?? activityNow)
     : undefined;
+  const parts = visibleParts(item);
+  const summary = parts?.find(part => part.regime === "summary")?.summary.trim();
+  // A waiting phase can precede dispatch. Only a provider request owns a thinking indicator.
+  const thinking = item.providerRequestIndex !== undefined && !parts?.some(part => part.regime === "raw" && !part.done);
+  if (modelWaiting && reconnectAttempt === undefined && waitingWindow === undefined
+    && (summary || thinking)) {
+    return (
+      <div className="chat-current-activity mt-3 min-w-0 px-1 text-chat-detail text-muted-foreground" data-chat-current-activity data-vrcforge-streaming-phase={item.phase}>
+        <div className="chat-current-activity__label" data-active role="status">
+          {summary ? <ChatMarkdown text={summary} allowImages={false}
+            className="text-inherit [&_*]:text-inherit [&_:is(h1,h2,h3,h4,h5,h6,p)]:my-0 [&_:is(h1,h2,h3,h4,h5,h6)]:text-[1em]" />
+            : t("chat.runtimePhase.thinking")}
+        </div>
+      </div>
+    );
+  }
   const effectiveNow = nowMs ?? activityNow;
   const phaseStart = activeOperation && item.phase !== "running_tool"
     ? activeOperation.startedAt : item.phaseStartedAt || activeOperation?.startedAt;

@@ -9,7 +9,8 @@ import tailwindcss from "tailwindcss";
 
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const baseline = process.env.VRCFORGE_TIMELINE_BASELINE_REF;
-const css = (await postcss([tailwindcss("./tailwind.config.ts")]).process((await readFile("src/theme.css", "utf8")) + "\n@tailwind base; @tailwind components; @tailwind utilities;", { from: undefined })).css;
+const style = (await readFile("src/styles.css", "utf8")).replace('@import "./theme.css";',await readFile("src/theme.css", "utf8"));
+const css = (await postcss([tailwindcss("./tailwind.config.ts")]).process(style, {from:"src/styles.css"})).css;
 const result = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
 import {publishRuntimeTurnDelta} from './src/lib/live-chat-turn';
 import {copyableAgentDialogueText} from './src/lib/conversation-utils';
@@ -77,7 +78,8 @@ const statusTools={id:"status-tools",type:"agent",response:{clientTurnId:"status
   e("prep",8,"tool_call",{tool:"vrcforge_open_unity_project",targetLabel:"Fixture",status:"prepared"}),
 ]}};
 const reopened={id:'reopen',type:'agent',response:{clientTurnId:'reopen',plan:{nextStep:'done',reply:'Public answer'},timeline:[
-  reasoningEvent,...['install_unity_core','open_unity_project','core_upgrade_status','doctor_report'].map((name,i)=>
+  reasoningEvent,e('stored-summary',0,'reasoning',{regime:'summary',itemId:'archived',summary:'Saved summary',durationMs:2500}),
+  ...['install_unity_core','open_unity_project','core_upgrade_status','doctor_report'].map((name,i)=>
     e('tool'+i,i+1,'tool_result',{tool:'vrcforge_'+name,targetLabel:'Fixture',status:'ok'})),
   e('answer',6,'assistant',{phase:'final_answer',summary:'Public answer',authorRole:'model'})]}};
 window.copied=copyableAgentDialogueText(reopened.response);
@@ -192,7 +194,7 @@ void ready.then(()=>createRoot(document.getElementById('root')).render(<><sectio
 timeline:['package_install_request','list_avatars','open_unity_project','preview_project_asset_duplicate'].map((name,i)=>
 e('scope'+i,i,'tool_result',{actionId:'scope'+i,tool:'vrcforge_'+name,projectLabel:'Workspace',status:'ok',
  targetLabel:['org.example.package',undefined,undefined,'Example.mat'][i]}))}}}/></section>
-<section id="live-thought"><ConversationCard item={liveThought}/></section>
+<section id="live-thought"><ConversationCard item={liveThought} streamingStatus={{}}/></section>
 <section id="reopen"><ConversationCard item={reopened}/></section>
 <section id="commands"><ConversationCard item={commands}/></section>
 <section id="activities"><ConversationCard item={moreActivities}/></section>
@@ -214,24 +216,48 @@ try {
   };
   const liveThought = page.locator("#live-thought");
   await page.waitForFunction(() => typeof window.sendPart === "function");
-  const send = reasoningDelta => page.evaluate(part => window.sendPart({reasoningDelta: part}), reasoningDelta);
-  await send({itemId:"opaque",regime:"opaque",delta:"private"});
-  await send({itemId:"raw",regime:"raw",delta:"Line of thought\n".repeat(40)});
+  const send = delta => page.evaluate(delta => window.sendPart(delta), delta);
+  const part = reasoningDelta => send({ phase:"waiting_for_model", activity:true, providerRequestIndex:1, reasoningDelta });
+  const activity = liveThought.locator("[data-chat-current-activity]");
+  const label = activity.locator(".chat-current-activity__label[data-active]");
+  await send({phase:"waiting_for_model",providerRequestIndex:1,providerRequestStarted:true});
+  await part({itemId:"opaque",regime:"opaque",delta:"private"});
+  await label.filter({hasText:/^Thinking$/}).waitFor({timeout:3000});
+  assert.equal(await activity.innerText(),"Thinking");
+  assert.doesNotMatch(await liveThought.innerText(),/private/);
+  await part({itemId:"summary",regime:"summary",delta:"# First\n**Checking connection**\n"});
+  await part({itemId:"summary",regime:"summary",delta:"Details"});
+  await label.filter({hasText:"Details"}).waitFor({timeout:3000});
+  assert.deepEqual(await label.locator("strong").allTextContents(), ["Checking connection"]);
+  assert.doesNotMatch(await activity.innerText(), /\*\*|Thinking/);
+  assert.equal(await label.evaluate(el=>getComputedStyle(el).animationName), "chat-status-shimmer");
+  const first = await label.elementHandle();
+  await part({itemId:"next",regime:"summary",delta:"Checking final evidence"});
+  await part({itemId:"next",regime:"summary",done:true});
+  await label.filter({hasText:"Checking final evidence"}).waitFor({timeout:3000});
+  assert.ok(await first.evaluate(el=>el.isConnected),"a new summary replaces the old one in place");
+  assert.doesNotMatch(await liveThought.innerText(),/Checking connection|Details/);
+  await send({phase:"running_tool",runningTool:"vrcforge_read_text_file"});
+  await liveThought.locator('[data-vrcforge-streaming-phase="running_tool"]').waitFor({timeout:3000});
+  assert.doesNotMatch(await liveThought.innerText(),/Checking final evidence|Thinking/);
+  assert.equal(await liveThought.locator("[data-reasoning]").count(),0);
+  await send({phase:"waiting_for_model",providerRequestIndex:2,providerRequestStarted:true});
+  await label.filter({hasText:/^Thinking$/}).waitFor({timeout:3000});
+  await send({reasoningDelta:{itemId:"raw",regime:"raw",delta:"Line of thought\n".repeat(40)}});
   const body = liveThought.locator("[data-agent-process-content]");
   await body.waitFor({timeout:5000});
   assert.equal(await liveThought.locator("[data-reasoning]").count(),1);
   assert.ok(await body.evaluate(el => el.clientHeight <= 160 && el.scrollTop > 0));
   if (process.env.VRCFORGE_UX_SCREENSHOTS) await liveThought.screenshot({path:process.env.VRCFORGE_UX_SCREENSHOTS+"/raw.png"});
-  await page.evaluate(() => window.sendPart({textDelta:"Answer"}));
+  await send({reasoningDelta:{itemId:"mixed",regime:"summary",delta:"Visible alongside the original"}});
+  await label.filter({hasText:"Visible alongside the original"}).waitFor({timeout:3000});
+  assert.ok(await body.isVisible(),"a summary must not hide the provider's visible original text");
+  await send({textDelta:"Answer"});
   await body.waitFor({state:"hidden",timeout:3000});
-  await send({itemId:"summary",regime:"summary",delta:"# First\n**Checking connection**\nDetails"});
-  await liveThought.getByText("Checking connection",{exact:true}).waitFor({timeout:3000});
-  const summary = liveThought.locator('[data-reasoning="summary"]');
-  await summary.locator("button[data-activity-toggle]").click();
-  assert.deepEqual(await summary.locator("strong").allTextContents(), ["Checking connection"]);
-  assert.doesNotMatch(await summary.innerText(), /\*\*/);
+  assert.doesNotMatch(await liveThought.innerText(),/Visible alongside the original/);
   const reopened = page.locator("#reopen");
   assert.equal(await page.evaluate(()=>window.copied),"Public answer");
+  assert.equal(await reopened.locator("[data-reasoning=summary]").count(),0);
   const toggle=reopened.locator("[data-reasoning] button");
   assert.equal(await toggle.getAttribute("aria-expanded"),"false");
   assert.match(await toggle.innerText(),/Thought for 3s/);

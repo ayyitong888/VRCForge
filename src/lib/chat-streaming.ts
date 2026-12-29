@@ -477,6 +477,12 @@ export function applyAgentRuntimeDeltaBatch(
       textPrefix = "";
       textParts = [];
     }
+    const execution = event && ["tool_call", "tool_result", "command", "file_edit", "subagent"].includes(event.kind);
+    // A summary describes the current step. The recorded timeline keeps every item for review.
+    if (next[liveReasoning] && (startingProvider || execution || text || event?.kind === "assistant"
+      || (phase && phase !== "waiting_for_model") || delta.providerRetry || delta.done)) {
+      next[liveReasoning] = next[liveReasoning].filter(p => p.regime === "raw");
+    }
     const part = delta.reasoningDelta;
     if (part && (part.regime === "raw" || part.regime === "summary") && typeof part.itemId === "string"
       && part.itemId.trim() && part.itemId.length <= 180) {
@@ -487,17 +493,17 @@ export function applyAgentRuntimeDeltaBatch(
       if (summary) {
         parts[index < 0 ? parts.length : index] = { itemId: part.itemId, regime: part.regime, summary,
           done: previous?.done || part.done === true };
-        next[liveReasoning] = parts;
+        next[liveReasoning] = part.regime === "summary" && index < 0
+          ? parts.filter(p => p.regime === "raw" || p.itemId === part.itemId) : parts;
       }
     }
-    if (next[liveReasoning] && event?.kind === "reasoning") {
+    if (next[liveReasoning] && event?.kind === "reasoning" && event.payload.regime === "raw") {
       next[liveReasoning] = next[liveReasoning].filter(p => p.itemId !== event.payload.itemId);
     }
     if (next[liveReasoning] && (text || event?.kind === "assistant")) {
       next[liveReasoning] = next[liveReasoning].map(p => p.done ? p : { ...p, done: true });
     }
     if (text) (textParts ??= []).push(text);
-    const execution = event && ["tool_call", "tool_result", "command", "file_edit", "subagent"].includes(event.kind);
     const activity = delta.activity === true || (event && event.kind !== "context_compaction") || Boolean(delta.providerRetry);
     if (execution) next.providerLastActivityAt = undefined;
     else if (effective === "waiting_for_model") {

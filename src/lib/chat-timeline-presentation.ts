@@ -881,6 +881,7 @@ function interleavedTimelineEntries(
       continue;
     }
     if (event.kind === "reasoning") {
+      if (event.payload.regime !== "raw") continue;
       flushBatch();
       entries.push({ type: "reasoning", id: event.id, startedAt: event.timestamp, event });
       continue;
