@@ -158,19 +158,26 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def capture_project_disk_snapshot(project_root: Path, *, links: dict | None = None, excluded=()) -> dict[str, Any]:
+def capture_project_disk_snapshot(project_root: Path, *, links: dict | None = None, excluded=(),
+                                  baseline=None) -> dict[str, Any]:
     """Hash the complete user project surface used by checkpoint restore.
 
     Missing directories and files are represented explicitly.  This is a
     read-only probe; Library and diagnostic evidence are intentionally outside
     the snapshot because they are generated runtime material.
     """
-    from backend.approval.snapshot_store import snapshot_entry_stat
+    from backend.approval.snapshot_store import snapshot_entry_stat, stable_key
 
     root = Path(os.path.abspath(project_root))
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
     omitted = {root / name for name in excluded}
+
+    def current_digest(path, name):
+        row = baseline.get(name) if baseline else None
+        if row and row[1] and stable_key(path) == tuple(row[1]):
+            return row[0]
+        return _sha256_file(path)
 
     def entry_stat(path: Path):
         if links is None:
@@ -248,7 +255,7 @@ def capture_project_disk_snapshot(project_root: Path, *, links: dict | None = No
                             "exists": True,
                             "kind": "file",
                             "bytes": fstat.st_size,
-                            "sha256": _sha256_file(fpath),
+                            "sha256": current_digest(fpath, frel),
                         })
                     except OSError as exc:
                         errors.append(f"{frel}: {type(exc).__name__}")

@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any
 
 from backend.approval.checkpoints import checkpoint_file_path
-from backend.approval.snapshot_store import SnapshotArchive, snapshot_volume_cache, stable_key
+from backend.approval.snapshot_store import SnapshotArchive, check_cancelled, read_tree, snapshot_volume_cache, stable_key
+from backend.common.values import ensure_dict
 from backend.unity.footprint import checkpoint_restore_file_scope
 from shell_operation_checkpoint import _asset_group, asset_change_groups, plan_shell_restore, shell_current_file
 
@@ -72,6 +73,52 @@ def capture_operation(checkpoint: dict, archive_path: Path, project_files) -> di
 
 def _file_parents(files):
     return {parent.as_posix() for name in files for parent in Path(name).parents if len(parent.parts) > 1}
+
+
+def _transaction_sources(checkpoint):
+    """An operation may consume its approved originals, never an entire project replacement."""
+    operation = checkpoint.get("transactionOperation")
+    if (checkpoint.get("restoreMode") == "operation" and checkpoint.get("status") == "ready"
+            and isinstance(operation, dict) and operation.get("terminal") is True):
+        return operation.get("scope")
+    return None
+
+
+def restore_inventory(checkpoint, source):
+    tree = read_tree(source) or {}
+    baseline = tree.get("files") if _transaction_sources(checkpoint) else None
+    return ensure_dict(tree.get("links")), baseline
+
+
+def check_transaction_archive(checkpoint, path):
+    """Scoped checks must neither populate nor rely on the whole-history ZIP cache."""
+    scope = _transaction_sources(checkpoint)
+    if not scope:
+        return None
+    try:
+        with SnapshotArchive(path) as archive:
+            if not all(checkpoint_file_path(name) for name in archive.namelist()):
+                raise ValueError("Unsafe transaction archive member.")
+            _verify_transaction_sources(archive, scope, checkpoint["fileChanges"])
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _verify_transaction_sources(archive, scope, changes):
+    """Verify every original in the sealed footprint, including unchanged companion files."""
+    existing = set(scope["existing"])
+    absent = set(scope["absent"])
+    if (not changes.keys() <= existing | absent or existing & absent
+            or any(archive.digest(name) is not None for name in absent)):
+        raise ValueError("The approved transaction paths differ from the operation archive.")
+    for name in existing:
+        if not archive.digest(name):
+            raise ValueError(f"Missing transaction original: {name}")
+        # SnapshotArchive verifies both the CRC and the content address at EOF.
+        with archive.open(name) as source:
+            while source.read(1024 * 1024):
+                check_cancelled()
 
 
 def operation_plan(checkpoint: dict[str, Any], archive: SnapshotArchive):

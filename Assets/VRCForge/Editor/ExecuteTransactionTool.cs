@@ -200,7 +200,10 @@ namespace VRCForge.Editor
                 Track(Scene.path, false);
             }
             var scope = Scope();
-            scope["saveCallbacksMayAffectOtherAssets"] = sceneChanged && NewSceneSaveAssets.SaveCallbacksMayAffectOtherAssets();
+            saveCallbacks = sceneChanged && NewSceneSaveAssets.SaveCallbacksMayAffectOtherAssets();
+            scope["saveCallbacksMayAffectOtherAssets"] = saveCallbacks;
+            memory = CaptureMemory();
+            scope["memory"] = memory;
             scope["objects"] = identities;
             scope["diff"] = diff;
             scope["scene"] = Scene.path;
@@ -218,6 +221,8 @@ namespace VRCForge.Editor
 
         internal bool AwaitBacking;
         int group;
+        Exception pendingFailure;
+        JObject memory;
 
         void Begin()
         {
@@ -236,10 +241,11 @@ namespace VRCForge.Editor
                 }
                 Undo.FlushUndoRecordObjects();
             }
-            catch
+            catch (Exception error)
             {
+                // The scheduler must retain the write owner until SDK delayCall work has drained.
+                if (AwaitBacking) { pendingFailure = error; return; }
                 Rollback();
-                Release();
                 throw;
             }
         }
@@ -254,6 +260,9 @@ namespace VRCForge.Editor
         {
             try
             {
+                if (pendingFailure != null) throw pendingFailure;
+                Stopped();
+                Need(Undo.GetCurrentGroup() == group, "Undo group changed before transaction save.");
                 foreach (var check in checks) { Stopped(); check(); }
                 Persist();
                 observations.Clear();
@@ -265,8 +274,13 @@ namespace VRCForge.Editor
                     Need(obj, "Output missing: " + pair.Key);
                     values[pair.Key] = new JObject { ["type"] = obj.GetType().FullName, ["globalObjectId"] = Id(obj) };
                 }
+                var persisted = PersistedFiles();
                 Stopped();
+                Need(Undo.GetCurrentGroup() == group, "Undo group changed during transaction save.");
                 Undo.CollapseUndoOperations(group);
+                result["verifiedSteps"] = new JArray(diff.Select(item => (string)item["id"]));
+                result["persistedFiles"] = persisted;
+                result["createdAssetPaths"] = new JArray(createdAssetPaths);
                 if (observations.Count > 0) result["fieldObservations"] = observations;
                 result["outputs"] = values;
                 result["sceneSaved"] = sceneChanged;
@@ -279,25 +293,51 @@ namespace VRCForge.Editor
                 Rollback();
                 throw;
             }
-            finally { Release(); }
         }
 
         void Rollback()
         {
             var errors = new JArray();
-            try { Undo.FlushUndoRecordObjects(); Undo.RevertAllDownToGroup(group); }
+            try
+            {
+                Need(!editingPending, "Asset editing did not finish. Disk and memory recovery are unconfirmed.");
+                Need(Undo.GetCurrentGroup() == group, "Undo group changed. Preserved later edits.");
+                Undo.FlushUndoRecordObjects();
+                Need(Undo.GetCurrentGroup() == group, "Undo group changed while flushing edits.");
+                Undo.RevertAllDownToGroup(group);
+                Restore(errors);
+            }
             catch (Exception error) { errors.Add(error.Message); }
-            Restore(errors);
+
+            result["createdAssetPaths"] = new JArray(createdAssetPaths);
+            foreach (var item in transient)
+            {
+                try
+                {
+                    if (editingPending || !item || EditorUtility.IsPersistent(item)) continue;
+                    Object.DestroyImmediate(item);
+                    Need(!item, "Transient object still present.");
+                }
+                catch (Exception error) { errors.Add("Transient cleanup: " + error.Message); }
+            }
+            try
+            {
+                var current = CaptureMemory();
+                if (!JToken.DeepEquals(memory["live"], current["live"]))
+                    errors.Add("Live object or reference identity changed during transaction.");
+                if (!JToken.DeepEquals(memory["packages"], current["packages"]))
+                    errors.Add("Package manifests or registered packages changed during transaction.");
+                if (!JToken.DeepEquals(memory["scene"], current["scene"]))
+                    errors.Add("Scene identity, hierarchy, references, values or dirty state differ from baseline.");
+                foreach (var pair in ((JObject)memory["assets"]).Properties())
+                    if (!JToken.DeepEquals(pair.Value, current["assets"][pair.Name]))
+                        errors.Add("Asset memory, references or dirty state differ: " + pair.Name);
+            }
+            catch (Exception error) { errors.Add("Memory readback: " + error.Message); }
             result["rollbackErrors"] = errors;
             result["rolledBack"] = errors.Count == 0;
             result["checkpointRecoveryRequired"] = errors.Count != 0;
             result["status"] = errors.Count == 0 ? "rolled_back" : "rollback_failed";
-        }
-
-        void Release()
-        {
-            result["createdAssetPaths"] = new JArray(createdAssetPaths);
-            foreach (var item in transient) if (item && !EditorUtility.IsPersistent(item)) Object.DestroyImmediate(item);
         }
     }
 }

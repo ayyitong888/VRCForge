@@ -7,6 +7,7 @@ import tempfile
 import zipfile
 
 from execution_target import is_lexical_path_within, same_lexical_path
+from backend.approval.import_scope import require_single_package
 from prepared_archive_imports import _entry_manifest
 from backend.unity.package_inventory import embedded_package_roots, is_import_destination
 from outfit_package_inspector import MAX_UNITYPACKAGE_SCAN_INPUT_BYTES, _BoundedArchiveReader
@@ -25,6 +26,7 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
     try:
         evidence = prepared_evidence(arguments)
         calls = build_prepared_execution_plan(arguments)
+        require_single_package(calls)
         project = verify_project(evidence["projectIdentity"])
         if not same_lexical_path(project, project_root):
             raise ValueError("The sealed import targets another project.")

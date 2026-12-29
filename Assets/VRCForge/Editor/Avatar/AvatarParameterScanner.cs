@@ -33,7 +33,7 @@ namespace VRCForge.Editor
         {
             try
             {
-                var avatarPath = (@params?["avatarPath"]?.ToString() ?? string.Empty).Trim();
+                var avatarPath = @params?["avatarPath"]?.ToString() ?? string.Empty;
                 var descriptor = ResolveAvatarDescriptor(avatarPath);
                 var parameters = ReadParameters(descriptor);
                 var referenceFacts = BuildReferenceFacts(descriptor, parameters);
@@ -278,32 +278,7 @@ namespace VRCForge.Editor
 
         private static VRCAvatarDescriptor ResolveAvatarDescriptor(string avatarPath)
         {
-            var descriptors = Resources.FindObjectsOfTypeAll<VRCAvatarDescriptor>()
-                .Where(IsSceneComponent)
-                .OrderBy(item => item.name)
-                .ToList();
-            if (descriptors.Count == 0)
-            {
-                throw new InvalidOperationException("No scene VRChat avatar descriptor was found.");
-            }
-
-            var normalizedAvatarPath = NormalizePath(avatarPath);
-            var matches = string.IsNullOrEmpty(normalizedAvatarPath)
-                ? descriptors
-                : descriptors.Where(item => NormalizePath(GetTransformPath(item.transform)) == normalizedAvatarPath).ToList();
-            if (matches.Count == 0)
-                matches = descriptors.Where(item => item.name.Equals(avatarPath, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (matches.Count != 1)
-                throw new InvalidOperationException($"Avatar descriptor is missing or ambiguous: {avatarPath}");
-            return matches[0];
-        }
-
-        private static bool IsSceneComponent(Component component)
-        {
-            return component != null
-                && component.gameObject.scene.IsValid()
-                && component.gameObject.scene.isLoaded
-                && !EditorUtility.IsPersistent(component);
+            return AvatarAuthoringCrudCore.ResolveAvatarDescriptor(avatarPath);
         }
 
         private static string GetTransformPath(Transform transform)
@@ -317,11 +292,6 @@ namespace VRCForge.Editor
             }
 
             return string.Join("/", segments);
-        }
-
-        private static string NormalizePath(string value)
-        {
-            return (value ?? string.Empty).Replace("\\", "/").Trim().Trim('/');
         }
 
         private static string WriteJsonIfRequested(string outputPath, object payload)

@@ -703,68 +703,24 @@ namespace VRCForge.Editor
                 ?? throw new InvalidOperationException("VRC SDK avatar descriptor type was not found.");
             var descriptors = Resources.FindObjectsOfTypeAll(descriptorType)
                 .OfType<Component>()
-                .Where(IsSceneComponent)
-                .OrderBy(item => item.name)
-                .ToList();
-            if (descriptors.Count == 0)
-            {
-                throw new InvalidOperationException("No scene VRChat avatar descriptor was found.");
-            }
-
-            var normalized = NormalizePath(avatarPath);
-            if (string.IsNullOrEmpty(normalized))
-            {
-                if (descriptors.Count != 1)
-                    throw new InvalidOperationException("Avatar descriptor selection is ambiguous; provide an exact avatarPath.");
-                return descriptors[0];
-            }
-
-            var matches = descriptors.Where(item => NormalizePath(GetTransformPath(item.transform)) == normalized).ToArray();
-            if (matches.Length == 0)
-                matches = descriptors.Where(item => item.name.Equals(avatarPath, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (matches.Length == 0)
-                throw new InvalidOperationException($"Avatar descriptor not found: {avatarPath}");
-            if (matches.Length != 1)
-                throw new InvalidOperationException($"Avatar descriptor selection is ambiguous: {avatarPath}");
-            return matches[0];
+                .Where(IsSceneComponent);
+            return DiagnosticViews.ResolveDescriptor(descriptors, avatarPath);
         }
 
         private static Transform ResolveOutfitTransform(Transform avatarRoot, string outfitPath)
         {
-            var normalized = NormalizePath(outfitPath);
-            if (string.IsNullOrEmpty(normalized))
-            {
-                throw new InvalidOperationException("outfitPath is required.");
-            }
-
-            var avatarPrefix = NormalizePath(GetTransformPath(avatarRoot));
-            var relative = normalized;
-            if (normalized.StartsWith(avatarPrefix + "/", StringComparison.OrdinalIgnoreCase))
-            {
-                relative = normalized.Substring(avatarPrefix.Length + 1);
-            }
-
-            var found = avatarRoot.Find(relative);
-            if (found == null)
-            {
-                found = avatarRoot.GetComponentsInChildren<Transform>(true)
-                    .FirstOrDefault(item => NormalizePath(GetTransformPath(item)) == normalized
-                        || item.name.Equals(outfitPath, StringComparison.OrdinalIgnoreCase));
-            }
-
-            if (found == null)
-            {
-                throw new InvalidOperationException($"Outfit object was not found under the avatar: {outfitPath}");
-            }
-
-            return found;
+            var path = ComponentCrudCore.NormalizePath(outfitPath);
+            if (path.Length == 0) throw new InvalidOperationException("outfitPath is required.");
+            var prefix = GetTransformPath(avatarRoot) + "/";
+            var fullPath = path.StartsWith(prefix, StringComparison.Ordinal) ? path : prefix + path;
+            return DiagnosticViews.Resolve(avatarRoot.gameObject.scene, fullPath).transform;
         }
 
         private static bool IsSceneComponent(Component component)
         {
             return component != null
                 && component.gameObject != null
-                && component.gameObject.scene.IsValid()
+                && component.gameObject.scene.IsValid() && component.gameObject.scene.isLoaded
                 && !EditorUtility.IsPersistent(component.gameObject);
         }
 
@@ -784,11 +740,6 @@ namespace VRCForge.Editor
             }
 
             return string.Join("/", segments);
-        }
-
-        private static string NormalizePath(string path)
-        {
-            return (path ?? string.Empty).Trim().Trim('/').Replace("\\", "/");
         }
 
         private static Type FindType(string fullName)

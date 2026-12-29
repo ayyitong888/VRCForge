@@ -8,6 +8,7 @@ from approved_unity_execution import current_approved_unity_execution
 from backend.approval.policy import saves_scene
 from backend.approval.review import AssignmentReview, review_auto_approval
 from backend.unity import transaction, scene_authoring
+from backend.unity.footprint import created_asset_hashes
 from backend.unity.transaction_contract import CORE, NAME, OPERATIONS
 from tests.test_followup_write_scope import _active_context
 from tests.test_unity_edit_transaction import transaction_service
@@ -19,6 +20,26 @@ def writer(step, op, **arguments):
 
 def materials():
     return [writer(i, "material", materialPath=f"Assets/{i}.mat", shaderName="Standard") for i in ("x", "y")]
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_review_keeps_rotation_witness_local_but_retains_user_edits(grouped):
+    scene = {"digest": "scene-evidence", "dirty": False, "transformState": "binary-rotation-evidence"}
+    edit = {"id": "change", "after": {"values": {"transformState": "requested-value"}}}
+    scope = {"memory": {"scene": scene}, "diff": [edit]}
+    record = {"targetTool": NAME, "arguments": {"_authoring": {"scope": scope}},
+              "preview": {"scope": scope}, "taskContext": {"objective": "Edit the selected field"}}
+    if grouped:
+        record["taskContext"]["_batchWrites"] = [edit]
+        record["preview"]["writeGroup"] = {"writers": [edit]}
+    prompts = []
+    review_auto_approval(record, lambda text: prompts.append(text) or '{"decision":"manual"}')
+    prompt, = prompts
+    assert "binary-rotation-evidence" not in prompt
+    reviewed = json.loads(prompt.splitlines()[-1])["preview"]["scope"]
+    assert reviewed["diff"] == [edit]
+    assert reviewed["memory"]["scene"] == {"digest": "scene-evidence", "dirty": False}
+    assert scene["transformState"] == "binary-rotation-evidence"
 
 
 def test_scene_save_uses_the_authoritative_file_scope():
@@ -119,6 +140,7 @@ def group(transaction_service, monkeypatch):
         diff = [{"id": row["id"], "op": row["op"], "before": {}, "after": row["args"]} for row in plan["steps"]]
         return {"ok": True, "preview": True, "scope": {
             "project": str(project), "existing": [], "directories": [], "objects": {}, "diff": diff,
+            "memory": {"assets": {}}, "files": {},
             "absent": [row["args"]["path"] + suffix for row in plan["steps"] for suffix in ("", ".meta")],
         }}
 
@@ -136,6 +158,8 @@ def group(transaction_service, monkeypatch):
         for path in plan["scope"]["absent"]:
             (project / path).write_text("simulated", encoding="utf-8")
         return {"ok": True, "verified": True, "mutationStarted": True, "changed": True,
+                "verifiedSteps": [row["id"] for row in plan["steps"]],
+                "persistedFiles": created_asset_hashes(project, plan["scope"]["absent"]),
                 "stepsCompleted": len(plan["steps"]), "readback": {"changed": True}}
 
     def review(prompt):

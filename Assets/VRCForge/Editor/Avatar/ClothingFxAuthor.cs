@@ -35,7 +35,7 @@ namespace VRCForge.Editor
             var failurePhase = "preflight";
             try
             {
-                var avatarPath = (@params?["avatarPath"]?.ToString() ?? string.Empty).Trim();
+                var avatarPath = @params?["avatarPath"]?.ToString() ?? string.Empty;
                 var items = @params?["items"] as JArray;
                 if (items == null || items.Count == 0)
                 {
@@ -87,7 +87,8 @@ namespace VRCForge.Editor
                 {
                     var displayName = FirstNonEmpty(item, "displayName", "name");
                     var clipName = FirstNonEmpty(item, "animationClipName");
-                    var objectPath = FirstNonEmpty(item, "sampleObjectPath", "objectPath");
+                    var objectPath = item["sampleObjectPath"]?.ToString();
+                    if (string.IsNullOrEmpty(objectPath)) objectPath = item["objectPath"]?.ToString();
                     if (string.IsNullOrWhiteSpace(displayName))
                     {
                         displayName = "Clothing";
@@ -97,7 +98,7 @@ namespace VRCForge.Editor
                     {
                         clipName = "FX_" + SanitizeName(displayName) + "_Toggle";
                     }
-                    if (string.IsNullOrWhiteSpace(objectPath))
+                    if (string.IsNullOrEmpty(objectPath))
                     {
                         skipped.Add(new { displayName, parameterName = paramName, reason = "No scene object path; existing menu/parameter controls do not need new active-state clips." });
                         continue;
@@ -294,8 +295,9 @@ namespace VRCForge.Editor
             var newParameters = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in items.OfType<JObject>())
             {
-                var objectPath = FirstNonEmpty(item, "sampleObjectPath", "objectPath");
-                if (string.IsNullOrWhiteSpace(objectPath)) { continue; }
+                var objectPath = item["sampleObjectPath"]?.ToString();
+                if (string.IsNullOrEmpty(objectPath)) objectPath = item["objectPath"]?.ToString();
+                if (string.IsNullOrEmpty(objectPath)) { continue; }
                 paths[item] = ResolveRelativeObjectPath(avatarRoot, objectPath);
                 var displayName = FirstNonEmpty(item, "displayName", "name");
                 if (string.IsNullOrWhiteSpace(displayName)) { displayName = "Clothing"; }
@@ -468,26 +470,7 @@ namespace VRCForge.Editor
         }
 
         private static VRCAvatarDescriptor ResolveAvatarDescriptor(string avatarPath)
-        {
-            var descriptors = Resources.FindObjectsOfTypeAll<VRCAvatarDescriptor>()
-                .Where(item => item != null && item.gameObject.scene.IsValid() && item.gameObject.scene.isLoaded && !EditorUtility.IsPersistent(item))
-                .OrderBy(item => item.name)
-                .ToList();
-            if (descriptors.Count == 0)
-            {
-                throw new InvalidOperationException("No scene VRChat avatar descriptor was found.");
-            }
-
-            var normalizedAvatarPath = NormalizePath(avatarPath);
-            var matches = string.IsNullOrEmpty(normalizedAvatarPath)
-                ? descriptors
-                : descriptors.Where(item => NormalizePath(GetTransformPath(item.transform)) == normalizedAvatarPath).ToList();
-            if (matches.Count == 0)
-                matches = descriptors.Where(item => item.name.Equals(avatarPath, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (matches.Count != 1)
-                throw new InvalidOperationException($"Avatar descriptor is missing or ambiguous: {avatarPath}");
-            return matches[0];
-        }
+            => AvatarAuthoringCrudCore.ResolveAvatarDescriptor(avatarPath);
 
         private static string FirstNonEmpty(JObject item, params string[] keys)
         {
@@ -523,7 +506,7 @@ namespace VRCForge.Editor
 
         private static string NormalizePath(string value)
         {
-            return (value ?? string.Empty).Replace("\\", "/").Trim().Trim('/');
+            return (value ?? string.Empty).Replace("\\", "/").Trim('/');
         }
     }
 }

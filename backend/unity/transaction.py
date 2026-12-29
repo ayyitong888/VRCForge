@@ -1,4 +1,6 @@
 """One statically scoped Unity edit, with per-operation policy and a single approved dispatch."""
+from pathlib import Path
+
 from backend.tools.contracts import AgentGatewayError
 from backend.unity import asset_previews, checkpoint_io
 from backend.unity.footprint import validate_asset_footprint
@@ -44,20 +46,74 @@ def checkpoint(root, params):
     return result
 
 
-def group_result(result, steps):
-    """Core Undo success is an observation, not a host checkpoint reconciliation."""
+def validate_baseline(steps, scope, project):
+    """A multi-step write must have a repeatable read-only recovery observation."""
+    memory = scope.get("memory")
+    files = scope.get("files")
+    scene = scope.get("scene")
+    existing = set(scope.get("existing", []))
+    valid = (scope.get("project") and Path(scope["project"]) == Path(project)
+             and isinstance(memory, dict) and isinstance(memory.get("assets"), dict)
+             and isinstance(files, dict) and isinstance(scope.get("objects"), dict)
+             and isinstance(scope.get("diff"), list) and len(scope["diff"]) == len(steps)
+             and bool(existing or scope.get("absent"))
+             and existing == {path + suffix for path in files for suffix in ("", ".meta")}
+             and all(isinstance(identity, list) and len(identity) == 3 and all(identity)
+                     for identity in files.values())  # GUID, asset digest and meta digest.
+             and set(memory["assets"]) == set(files) - {scene} and all(memory["assets"].values()))
+    if valid and scene in existing:
+        witness = memory.get("scene") or {}
+        valid = (witness.get("path") == scene and witness.get("handle") is not None
+                 and witness.get("handle") == scope.get("sceneHandle")
+                 and witness.get("dirty") is False and witness.get("digest"))
+    if not valid:
+        raise AgentGatewayError("The transaction has no complete project, memory and reference baseline.",
+                                status_code=409, mutation_started=False, committed=False, commit_state="not_started")
+
+
+def _complete(result, steps, scope):
+    ids = [step["id"] for step in steps]
+    count = result.get("stepsCompleted")
+    if (result.get("ok") is not True or result.get("verified") is not True or result.get("pending")
+            or type(count) is not int or count != len(ids) or len(set(ids)) != len(ids)
+            or result.get("status") not in (None, "done", "completed", "success")
+            or result.get("failedStep") or result.get("cancelled") or result.get("rolledBack")
+            or result.get("checkpointRecoveryRequired") or result.get("mutationStarted") is False):
+        return False
+    outputs = result.get("outputs", {})
+    if not isinstance(outputs, dict) or any(key.partition(".")[0] not in ids for key in outputs):
+        return False
+    if not scope:
+        return len(steps) == 1
+    if result.get("verifiedSteps") != ids or result.get("mutationStarted") is not True:
+        return False
+    persisted = result.get("persistedFiles")
+    if not isinstance(persisted, dict) or set(persisted) != set(scope["existing"] + scope["absent"]):
+        return False
+    absent = scope["absent"]
+    created = result.get("createdAssetPaths")
+    if created is not None and (not isinstance(created, list) or sorted(created) != sorted(absent)):
+        return False
+    if scope.get("scene") in scope["existing"] and result.get("sceneSaved") is not True:
+        return False
+    return True
+
+
+def group_result(result, steps, *, scope=None, terminal=True):
+    """A completed RPC, successful Undo or matching count alone does not settle a group."""
     if not isinstance(result, dict):
         result = {"error": "No transaction receipt was returned."}
-    if result.get("ok") is True and result.get("verified") is True and result.get("stepsCompleted") == len(steps):
+    if terminal and _complete(result, steps, scope):
         return result
-    if result.get("ok") is False and result.get("mutationStarted") is False:
+    if terminal and result.get("ok") is False and result.get("mutationStarted") is False:
         return result
-    if result.get("status") == "rollback_failed":
-        return {**result, "ok": False, "checkpointRecoveryRequired": True}
     pending = dict(result)
     if "rolledBack" in pending:
         pending["coreReportedRolledBack"] = pending.pop("rolledBack")
-    pending.update(ok=False, status="unknown", commitState="unknown", commitStateKnown=False,
+    status = "rollback_failed" if terminal and result.get("status") == "rollback_failed" else "unknown"
+    pending.update(ok=False, status=status, commitState="unknown", commitStateKnown=False,
                    checkpointRecoveryRequired=True, recoveryVerified=False,
-                   error=result.get("error") or "The transaction did not confirm all steps.")
+                   error=result.get("error") or "The transaction did not confirm all steps and files.")
+    if result.get("ok") is True:
+        pending.update(verified=False, readbackVerified=False, committed=None)
     return pending

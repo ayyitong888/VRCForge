@@ -32,7 +32,7 @@ namespace VRCForge.Editor
         {
             try
             {
-                var avatarPath = (@params?["avatarPath"]?.ToString() ?? string.Empty).Trim();
+                var avatarPath = @params?["avatarPath"]?.ToString() ?? string.Empty;
                 var descriptor = ResolveAvatarDescriptor(avatarPath);
                 var resolvedAvatarPath = GetTransformPath(descriptor.transform);
                 var descriptorConfiguration = new

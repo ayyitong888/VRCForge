@@ -9,7 +9,9 @@ from typing import Any, Callable
 from backend.providers.errors import PlannerProviderNotConfiguredError, RuntimePlannerProviderCancelledError
 from backend.providers.turn_model import PreparedModel, ProviderWorkers, RuntimePlannerProviderTurnBinding
 from backend.common.redaction import copy_planner_value as redact_sensitive
+from backend.common.values import ensure_dict
 from backend.tasks.todo_gates import ACTIVE_STATUSES
+from backend.unity.transaction_contract import NAME as TRANSACTION
 from context_compaction import redact_context_text, redact_user_context_text
 from diagnostic_privacy import _is_secret_key
 
@@ -244,6 +246,11 @@ def review_auto_approval(
     else:
         evidence["arguments"] = _review_value(redact_sensitive(arguments if isinstance(arguments, dict) else {}))
         evidence["preview"] = _review_value(redact_sensitive(preview))
+        if evidence["tool"] == TRANSACTION:
+            # Only the recovery owner compares the packed baseline. Keep all proposed edits and identities.
+            for plan in (evidence["preview"], ensure_dict(evidence["arguments"].get("_authoring"))):
+                memory = ensure_dict(ensure_dict(plan.get("scope")).get("memory"))
+                ensure_dict(memory.get("scene")).pop("transformState", None)
     prompt = (
         "You are an independent approval reviewer. No external capabilities, prior conversation, or execution authority are available. "
         "Return JSON only with exactly one field, decision. Valid values are allow_auto (this operation alone), "

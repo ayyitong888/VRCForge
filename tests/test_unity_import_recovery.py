@@ -125,7 +125,8 @@ def receipt(tmp_path):
                 "arguments": {"packagePath": "intentionally truncated..."}}
     recovery = {"id": "recovery", "status": "needs_recovery", "resolution": "write_failed_after_checkpoint", "approvalId": "approval", "operationId": "approval",
                 "targetTool": context["tool"], "projectRoot": str(project)}
-    status = {**call, "jobId": "a" * 32, "ok": True, "status": "completed", "pending": False, "committed": True,
+    status = {**call, "importCompletedObserved": True, "importCompletionEvidence": "matched_import_package_completed_event",
+              "jobId": "a" * 32, "ok": True, "status": "completed", "pending": False, "committed": True,
               "commitState": "complete", "checkpointRecoveryRequired": False, "createdUtc": "2026-10-23T08:18:01+00:00",
               "completedUtc": "2026-10-23T08:18:11+00:00", "expectedAssets": [{"assetPath": "Assets/Model.prefab", "guid": guid, "assetType": "GameObject"}]}
     result = {"jobId": "a" * 32, "failureLayer": "unity_core_job_polling", "unityImports": [],
@@ -579,7 +580,7 @@ def test_completed_import_readback_failure_leads_from_original_job_to_failed_ass
     from dataclasses import replace
 
     request = {"projectPath": "project", "jobId": "ab" * 16}
-    initial = {**request, "pending": True}
+    initial = {**request, "pending": True, "expectedAssetPaths": ["Assets/Missing.asset"]}
     terminal = {**request, "ok": False, "pending": False, "status": "error",
                 "reason": "unitypackage_completed_readback_failed", "importCompletedObserved": True,
                 "readbackFailurePath": "Assets/Missing.asset", "readbackFailureReason": "assetType=missing",

@@ -72,7 +72,7 @@ namespace VRCForge.Editor
             try
             {
                 @params = @params ?? new JObject();
-                var avatarPath = (@params["avatarPath"]?.ToString() ?? string.Empty).Trim();
+                var avatarPath = @params["avatarPath"]?.ToString() ?? string.Empty;
                 var parameterName = (@params["parameterName"]?.ToString() ?? string.Empty).Trim();
                 var partName = (@params["partName"]?.ToString() ?? @params["displayName"]?.ToString() ?? string.Empty).Trim();
                 var partParameterName = (@params["partParameterName"]?.ToString() ?? @params["boolParameterName"]?.ToString() ?? string.Empty).Trim();

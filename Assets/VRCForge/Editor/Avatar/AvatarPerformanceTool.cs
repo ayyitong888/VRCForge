@@ -386,60 +386,15 @@ namespace VRCForge.Editor
 
         private static GameObject ResolveAvatarObject(string avatarPath)
         {
-            var normalized = ComponentCrudCore.NormalizePath(avatarPath);
-            if (!string.IsNullOrEmpty(normalized))
+            if (!string.IsNullOrEmpty(avatarPath))
             {
-                try
-                {
-                    return ComponentCrudCore.ResolveGameObject(normalized);
-                }
-                catch (ComponentCrudCore.GameObjectNotFoundException)
-                {
-                    // Fall through to descriptor matching for avatar names.
-                }
+                var path = ComponentCrudCore.NormalizePath(avatarPath);
+                var target = ComponentCrudCore.ResolveGameObject(path);
+                if (ComponentCrudCore.GetHierarchyPath(target.transform) != path)
+                    throw new InvalidOperationException($"Expected the full avatar hierarchy path: {avatarPath}");
+                return target;
             }
-
-            var descriptorType = FindType("VRC.SDK3.Avatars.Components.VRCAvatarDescriptor");
-            if (descriptorType == null)
-            {
-                throw new InvalidOperationException("VRC SDK avatar descriptor type was not found.");
-            }
-            var descriptors = Resources.FindObjectsOfTypeAll(descriptorType)
-                .OfType<Component>()
-                .Where(component => component != null
-                    && component.gameObject != null
-                    && component.gameObject.scene.IsValid()
-                    && component.gameObject.scene.isLoaded
-                    && !EditorUtility.IsPersistent(component.gameObject))
-                .OrderBy(item => item.name)
-                .ToList();
-            if (descriptors.Count == 0)
-            {
-                throw new InvalidOperationException("No scene VRChat avatar descriptor was found.");
-            }
-            if (string.IsNullOrEmpty(normalized))
-            {
-                if (descriptors.Count != 1)
-                {
-                    throw new InvalidOperationException("Multiple scene avatars were found; provide a unique avatarPath.");
-                }
-                return descriptors[0].gameObject;
-            }
-
-            var matches = descriptors.Where(item => ComponentCrudCore.NormalizePath(GetTransformPath(item.transform)) == normalized).ToList();
-            if (matches.Count == 0)
-            {
-                matches = descriptors.Where(item => item.name.Equals(avatarPath, StringComparison.OrdinalIgnoreCase)).ToList();
-            }
-            if (matches.Count == 0)
-            {
-                throw new InvalidOperationException($"Avatar descriptor not found: {avatarPath}");
-            }
-            if (matches.Count != 1)
-            {
-                throw new InvalidOperationException($"Avatar descriptor is ambiguous: {avatarPath}. Provide a unique hierarchy path.");
-            }
-            return matches[0].gameObject;
+            return AvatarAuthoringCrudCore.ResolveAvatarDescriptor(avatarPath).gameObject;
         }
 
         private static long ReadLongField(object instance, string fieldName)

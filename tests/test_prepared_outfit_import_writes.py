@@ -386,19 +386,16 @@ def _approved(
 def test_completed_import_reads_back_dependency_and_target(tmp_path, monkeypatch, fault):
     project = _project(tmp_path)
     paths = ["Assets/Coat.mat", "Assets/Coat.prefab"]
-    queue = []
+    package = tmp_path / "bundle.unitypackage"
     receipts = {}
     for index, path in enumerate(paths):
         guid = f"{index + 10:032x}"
-        package = tmp_path / f"{index}.unitypackage"
         meta = f"fileFormatVersion: 2\nguid: {guid}\n".encode()
-        with tarfile.open(package, "w") as archive:
+        with tarfile.open(package, "a" if index else "w") as archive:
             for leaf, data in (("asset", b"original"), ("asset.meta", meta), ("pathname", path.encode())):
                 member = tarfile.TarInfo(f"./{guid}/{leaf}")
                 member.size = len(data)
                 archive.addfile(member, io.BytesIO(data))
-        queue.append(dict(actualPackagePath=str(package), role="target" if index else "dependency",
-                          expectedAssetPaths=[path], expectedAssetPathsComplete=True))
         receipts[path] = dict(assetPath=path, guid=guid, assetType="UnityEngine.GameObject" if index else "UnityEngine.Material")
         if index or fault != "missing":
             (project / path).write_bytes(b"original" if index else b"reserialized")
@@ -410,7 +407,8 @@ def test_completed_import_reads_back_dependency_and_target(tmp_path, monkeypatch
             (project / (path + ".meta")).write_bytes(disk_meta)
     plan = _plan(project, package)
     plan["plan"].update(kind="unitypackage_import_sequence", expectedAssetPaths=paths)
-    plan["plan"]["source"]["importQueue"] = queue
+    plan["plan"]["source"]["importQueue"] = [dict(actualPackagePath=str(package), role="target",
+                                                  expectedAssetPaths=paths, expectedAssetPathsComplete=True)]
     prepared, _ = _prepare(tmp_path, plan, {"packagePath": str(package), "projectPath": str(project)})
     monkeypatch.setattr(composition, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
 
@@ -419,7 +417,7 @@ def test_completed_import_reads_back_dependency_and_target(tmp_path, monkeypatch
             return backend_values.McpResult(0, "", "", {"ok": True})
         path = arguments["expectedAssetPaths"][0]
         row = receipts[path]
-        changes = {"expectedAssets": [row]}
+        changes = {"expectedAssets": list(receipts.values())}
         if path == paths[0]:
             if fault == "wrong_guid":
                 row["guid"] = "f" * 32
@@ -895,8 +893,7 @@ def test_prepared_import_rejects_project_directory_identity_drift_before_core(tm
     assert "identity drifted" in result["error"]
 
 
-@pytest.mark.parametrize("preflight_failed", [False, True])
-def test_prepared_import_second_core_uncertainty_requires_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preflight_failed: bool) -> None:
+def test_prepared_import_refuses_two_packages_before_either_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project = _project(tmp_path)
     support, target = tmp_path / "Support.unitypackage", tmp_path / "Dress.unitypackage"
     support.write_bytes(b"support")
@@ -925,51 +922,11 @@ def test_prepared_import_second_core_uncertainty_requires_recovery(tmp_path: Pat
         {"packagePath": str(target), "projectPath": str(project)},
     )
     monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    call_count = 0
-
-    starts: list[dict] = []
-
-    def invoke(_settings, tool, arguments, **_kwargs):
-        nonlocal call_count
-        if tool != "vrc_import_unitypackage":
-            return backend_values.McpResult(0, "", "", {"ok": True})
-        if set(arguments) == {"jobId"}:
-            return _completed_import(starts[-1], arguments["jobId"])
-        call_count += 1
-        if call_count == 2:
-            if preflight_failed:
-                from vrchat_blendshape_agent import _unity_mcp_pre_route_error
-
-                raise _unity_mcp_pre_route_error(
-                    "VRCForge could not inspect the target Unity editor for a blocking Reload dialog. No Core tool was called.",
-                    cause_code="unity_editor_window_probe_failed",
-                    core_tool=tool,
-                    failure_phase="editor_window_probe",
-                    details={"editorBlocker": {"available": False, "probeError": {"message": "Unity control text timed out"}}},
-                )
-            raise composition.UnityMcpError("lost receipt")
-        starts.append(dict(arguments))
-        return _pending_import(arguments)
-
-    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", lambda *_a, **_kw: pytest.fail("unexpected Unity dispatch"))
     result = _approved().execute(prepared)
-    assert result["ok"] is False
-    assert result["committed"] is True
-    assert result["commitState"] == "unknown"
-    assert result["checkpointRecoveryRequired"] is True
-    assert len(result["unityImports"]) == 1
-    if preflight_failed:
-        from backend.host.gateway import AgentGateway
-
-        gateway = AgentGateway.__new__(AgentGateway)
-        receipt = gateway._external_mcp_write_result("vrcforge_import_outfit_package", {"ok": False, "result": result})
-        outcome = receipt["outcome"]
-        assert outcome["error"]["code"] == "unity_editor_window_probe_failed"
-        assert outcome["status"] == "partial"
-        failed_call = outcome["diagnostics"]["sourceError"]
-        assert failed_call["failurePhase"] == "editor_window_probe"
-        assert failed_call["toolRoutingStarted"] is False
-        assert outcome["diagnostics"]["editorBlocker"]["probeError"]["message"] == "Unity control text timed out"
+    assert not result["ok"] and not result["mutationStarted"] and not result["committed"]
+    assert result["commitState"] == "not_started" and not result["checkpointRecoveryRequired"]
+    assert "Multi-package" in result["error"]
 
 
 def test_archive_preparation_rejection_preserves_core_stack_and_no_dispatch_facts(

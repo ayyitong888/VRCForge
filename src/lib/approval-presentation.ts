@@ -7,6 +7,7 @@ export type ApprovalPresentation = {
   notificationSummary: string;
   project: string;
   rollback: string;
+  transactionPlan?: string;
   technicalDetails: Record<string, unknown>;
   importDetails?: string;
   historyWarning?: string;
@@ -27,11 +28,20 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
   let summary: string;
   let notificationSummary: string;
   let rollback = t("approval.presentation.rollbackDepends");
+  let transactionPlan: string | undefined;
 
   let importDetails: string | undefined;
   let historyWarning: string | undefined;
   let operationSkippedFiles: string[] | undefined;
-  if (approval.targetTool === "vrcforge_import_outfit_package") {
+  if (approval.targetTool === "vrcforge_execute_transaction") {
+    title = t("approval.transaction.title");
+    summary = t("approval.transaction.summary");
+    notificationSummary = title;
+    const checkpoint = approval.preview?.writeGroup?.checkpoint;
+    transactionPlan = t(checkpoint === "full_project" ? "approval.transaction.full"
+      : checkpoint === "exact_files" ? "approval.transaction.exact" : "approval.transaction.unknownPlan");
+    rollback = t("approval.transaction.verify");
+  } else if (approval.targetTool === "vrcforge_import_outfit_package") {
     title = t("approval.presentation.importTitle");
     notificationSummary = title;
     const facts = approval.preview?.importSummary;
@@ -172,6 +182,7 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
     rollback = t("approval.presentation.rollbackSkippedByUser", {
       sourceQuote: checkpointPolicy.sourceQuote,
     });
+    if (transactionPlan) transactionPlan = rollback;
   }
 
   return {
@@ -185,6 +196,7 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
     notificationSummary,
     project,
     rollback,
+    transactionPlan,
     importDetails,
     operationSkippedFiles,
     technicalDetails: importDetails ? {} : compactRecord({

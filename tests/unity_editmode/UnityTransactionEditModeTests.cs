@@ -1,4 +1,8 @@
+using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
+using System.Security.Cryptography;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -97,7 +101,18 @@ namespace VRCForge.Tests.EditMode
                 Assert.AreEqual(0, root.GetComponents<SceneSerializedLeafTestComponent>().Length);
                 var badPayload = Execute(bad, badPreview);
                 Assert.IsFalse((bool)badPayload["ok"]);
-                Assert.IsTrue((bool)badPayload["rolledBack"], badPayload.ToString());
+                Assert.IsFalse((bool)badPreview["scope"]["memory"]["scene"]["dirty"]);
+                Assert.AreEqual(!scene.isDirty, (bool)badPayload["rolledBack"], badPayload.ToString());
+                Assert.AreEqual(scene.isDirty, (bool)badPayload["checkpointRecoveryRequired"]);
+                if (scene.isDirty)
+                {
+                    StringAssert.Contains("dirty", badPayload["rollbackErrors"].ToString());
+                    // Re-open the saved fixture to start the next approved write from a clean scene.
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    scene = EditorSceneManager.OpenScene(path);
+                    root = scene.GetRootGameObjects()[0];
+                    target = GlobalObjectId.GetGlobalObjectIdSlow(root).ToString();
+                }
                 StringAssert.Contains("m_NotAField", (string)badPayload["error"]);
                 Assert.AreEqual(0, root.GetComponents<SceneSerializedLeafTestComponent>().Length);
 
@@ -117,6 +132,191 @@ namespace VRCForge.Tests.EditMode
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 AssetDatabase.DeleteAsset(path);
             }
+        }
+
+        [Test]
+        public void FailedCreateCannotClaimAnExternalAssetOrItsMeta()
+        {
+            var path = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionForeign.mat");
+            var steps = JArray.Parse("[{id:'m',op:'material',args:{shader:'Standard',path:'" + path + "'}}]");
+            var args = new JObject { ["steps"] = steps, ["preview"] = false, ["scope"] = Preview(steps)["scope"] };
+            var plan = new UnityEditPlan(args);
+            var writes = (List<(string, string, Action)>)typeof(UnityEditPlan)
+                .GetField("create", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(plan);
+            Material foreign = null;
+            writes.Add(("m", path, () =>
+            {
+                foreign = new Material(Shader.Find("Standard"));
+                AssetDatabase.CreateAsset(foreign, path);
+                throw new IOException("Injected create failure");
+            }));
+            try
+            {
+                var error = Assert.Throws<IOException>(() => plan.Run(args));
+                var result = plan.Failure(error);
+                Assert.AreSame(foreign, AssetDatabase.LoadMainAssetAtPath(path));
+                Assert.IsTrue(File.Exists(path + ".meta"));
+                Assert.IsEmpty((JArray)result["createdAssetPaths"]);
+                Assert.IsFalse((bool)result["rolledBack"]);
+                Assert.IsTrue((bool)result["checkpointRecoveryRequired"]);
+                StringAssert.Contains(path, result["rollbackErrors"].ToString());
+            }
+            finally
+            {
+                if (foreign && AssetDatabase.GetAssetPath(foreign) == path) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
+        public void SceneReferenceDriftInvalidatesApprovalWithoutSaving()
+        {
+            var path = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionReference.unity");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var go = new GameObject("Owner");
+            var first = new GameObject("Target");
+            var second = new GameObject("Target");
+            var renderer = go.AddComponent<MeshRenderer>();
+            renderer.probeAnchor = first.transform;
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+                var steps = JArray.Parse("[{id:'go',op:'active',args:{active:false,target:'" +
+                    GlobalObjectId.GetGlobalObjectIdSlow(go) + "'}}]");
+                var preview = Preview(steps);
+                Assert.IsTrue((bool)preview["ok"], preview.ToString());
+                var original = File.ReadAllBytes(path);
+                renderer.probeAnchor = second.transform;
+                var outcome = Execute(steps, preview);
+                Assert.IsFalse((bool)outcome["ok"]);
+                Assert.IsFalse((bool)outcome["mutationStarted"]);
+                Assert.IsTrue(go.activeSelf);
+                Assert.AreSame(second.transform, renderer.probeAnchor);
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
+        public void ReloadKeepsPersistentSceneValuesAndReferencesWhileLiveIdsChange()
+        {
+            var path = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionReload.unity");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var owner = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var anchor = new GameObject("Anchor");
+            owner.transform.SetAsFirstSibling();
+            owner.transform.localRotation = new Quaternion(0, 0, 1, 0);
+            owner.GetComponent<MeshRenderer>().probeAnchor = anchor.transform;
+            var sound = owner.AddComponent<AudioSource>();
+            sound.SetCustomCurve(AudioSourceCurveType.CustomRolloff, AnimationCurve.Linear(0, 1, 1, 0));
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+                var steps = JArray.Parse("[{id:'edit',op:'active',args:{active:false,target:'" +
+                    GlobalObjectId.GetGlobalObjectIdSlow(owner) + "'}}]");
+                var before = Preview(steps);
+                Assert.IsTrue((bool)before["ok"], before.ToString());
+                var sceneState = before["scope"]["memory"]["scene"];
+                var raw = Convert.FromBase64String((string)sceneState["transformState"]);
+                using (var reader = new BinaryReader(new MemoryStream(raw)))
+                {
+                    Assert.AreEqual(EditorUtility.IsDirty(owner.transform), reader.ReadBoolean());
+                    Assert.AreEqual(owner.transform.localRotation, new Quaternion(
+                        reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()));
+                }
+                // A one-bit difference in the approved local rotation must stop the first write.
+                var stale = (JObject)before.DeepClone();
+                raw[1] ^= 1;
+                stale["scope"]["memory"]["scene"]["transformState"] = Convert.ToBase64String(raw);
+                var changed = Execute(steps, stale);
+                Assert.IsFalse((bool)changed["mutationStarted"], changed.ToString());
+                Assert.IsFalse((bool)changed["ok"], changed.ToString());
+                Assert.IsTrue(owner.activeSelf);
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                EditorSceneManager.OpenScene(path);
+                var after = Preview(steps);
+                Assert.IsTrue((bool)after["ok"], after.ToString());
+                var first = before["scope"]["memory"];
+                var second = after["scope"]["memory"];
+                Assert.IsNotEmpty((string)first["scene"]["digest"]);
+                Assert.IsNotEmpty((string)first["packages"]);
+                Assert.AreNotEqual((string)first["live"], (string)second["live"]);
+                Assert.AreEqual((string)first["scene"]["digest"], (string)second["scene"]["digest"]);
+                Assert.AreEqual((string)first["packages"], (string)second["packages"]);
+                var rejected = Execute(steps, before);
+                Assert.IsFalse((bool)rejected["mutationStarted"], rejected.ToString());
+                Assert.IsFalse((bool)rejected["ok"], rejected.ToString());
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [Test]
+        public void ExistingClipPreviewBindsBoundsAndDoesNotSaveCurves()
+        {
+            var scenePath = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionClip.unity");
+            var clipPath = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionBounds.anim");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var root = new GameObject("Root");
+            new GameObject("Child").transform.SetParent(root.transform);
+            var clip = new AnimationClip();
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, scenePath));
+                AssetDatabase.CreateAsset(clip, clipPath);
+                var steps = JArray.Parse("[{id:'animate',op:'curve',args:{root:'" +
+                    GlobalObjectId.GetGlobalObjectIdSlow(root) + "',path:'" + clipPath +
+                    "',curves:[{path:'Child',type:'GameObject',property:'m_IsActive',keys:[{time:0,value:1}]}]}}]");
+                var first = Preview(steps);
+                Assert.IsTrue((bool)first["ok"], first.ToString());
+                clip.localBounds = new Bounds(Vector3.one, new Vector3(2, 3, 4));
+                EditorUtility.SetDirty(clip);
+                AssetDatabase.SaveAssetIfDirty(clip);
+                var second = Preview(steps);
+                Assert.IsTrue((bool)second["ok"], second.ToString());
+                Assert.AreNotEqual((string)first["scope"]["memory"]["assets"][clipPath],
+                    (string)second["scope"]["memory"]["assets"][clipPath]);
+                Assert.IsEmpty(AnimationUtility.GetCurveBindings(clip));
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                if (clip && AssetDatabase.GetAssetPath(clip) == clipPath) AssetDatabase.DeleteAsset(clipPath);
+                AssetDatabase.DeleteAsset(scenePath);
+            }
+        }
+
+        [Test]
+        public void DeferredStopPreservesLaterUndoGroup()
+        {
+            var path = AssetDatabase.GenerateUniqueAssetPath("Assets/TransactionDeferred.mat");
+            var steps = JArray.Parse("[{id:'m',op:'material',args:{shader:'Standard',path:'" + path + "'}}]");
+            var args = new JObject { ["steps"] = steps, ["preview"] = false, ["scope"] = Preview(steps)["scope"] };
+            var stop = new RuntimeObservation.BatchStop();
+            args.AddAnnotation(stop);
+            var plan = new UnityEditPlan(args) { AwaitBacking = true };
+            var external = new GameObject("Before");
+            try
+            {
+                Assert.IsNull(plan.Run(args));
+                Undo.IncrementCurrentGroup();
+                Undo.RegisterCompleteObjectUndo(external, "Independent edit");
+                external.name = "After";
+                stop.Request();
+                var result = JObject.FromObject(((VRCForgeToolResult)plan.FinishBacking()).Payload);
+                Assert.AreEqual("After", external.name);
+                Assert.IsTrue((bool)result["cancelled"]);
+                Assert.IsFalse((bool)result["rolledBack"]);
+                Assert.IsTrue((bool)result["checkpointRecoveryRequired"]);
+                Assert.IsFalse(File.Exists(path) || File.Exists(path + ".meta"));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(external); }
         }
 
         [Test]
@@ -187,7 +387,16 @@ namespace VRCForge.Tests.EditMode
                 var result = (VRCForgeToolResult)ExecuteTransactionTool.HandleCommand(new JObject {
                     ["steps"] = JArray.Parse(steps), ["preview"] = false, ["scope"] = approved
                 });
-                Assert.IsTrue((bool)JObject.FromObject(result.Payload)["ok"], result.Payload.ToString());
+                var receipt = JObject.FromObject(result.Payload);
+                Assert.IsTrue((bool)receipt["ok"], result.Payload.ToString());
+                CollectionAssert.AreEqual(new[] { "paint" }, receipt["verifiedSteps"].Values<string>());
+                Assert.IsNotNull(preview["scope"]["memory"]["assets"][path]);
+                foreach (var file in new[] { path, path + ".meta" })
+                {
+                    using var sha = SHA256.Create();
+                    var digest = BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(file))).Replace("-", "").ToLowerInvariant();
+                    Assert.AreEqual(digest, (string)receipt["persistedFiles"][file]);
+                }
                 Assert.AreEqual(Color.red, material.color);
                 CollectionAssert.AreNotEqual(original, File.ReadAllBytes(path));
             }

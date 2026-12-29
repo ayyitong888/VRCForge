@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import subprocess
 
+from test_parameter_writer_runtime import identity_sources
 from test_wardrobe_avatar_identity_runtime import _extract, _public
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,9 +16,7 @@ def source(path):
 
 
 def test_avatar_readers_reject_ambiguous_identity_and_list_shapeless_avatars(tmp_path):
-    shared = source("Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs")
-    component = source("Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs")
-    classes = ["static class ComponentCrudCore {" + _extract(component, "internal static string NormalizePath") + "}"]
+    classes = [identity_sources(os.environ.get("VRCFORGE_AVATAR_READER_GIT_REF"))]
     for label, path, marker in [
         ("Descriptor", "Assets/VRCForge/Editor/Avatar/UnityAvatarPrimitiveCrud.cs", "internal static VRCAvatarDescriptor ResolveAvatarDescriptor"),
         ("Controls", "Assets/VRCForge/Editor/Avatar/AvatarControlScanner.cs", "private static Component ResolveAvatarDescriptor"),
@@ -32,7 +31,6 @@ def test_avatar_readers_reject_ambiguous_identity_and_list_shapeless_avatars(tmp
             text = source("Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs")
             methods += [_extract(text, "internal static string GetTransformPath"), _extract(text, "internal static string NormalizePath")]
         classes.append("static class " + label + " { " + "\n".join(methods) + " }")
-    shared_methods = "\n".join(_extract(shared, s) for s in ["internal static VRCAvatarDescriptor ResolveAvatarDescriptor", "internal static string GetTransformPath", "internal static string NormalizePath"])
     exporter = source("Assets/VRCForge/Editor/BlendshapeExporter.cs")
     items = source("Assets/VRCForge/Editor/GameObjectTools.cs")
     item_methods = "\n".join(_public(items, s) for s in ["private static void AddRootIfMatches", "private static string GetTransformPath", "private static string NormalizePath"])
@@ -49,10 +47,12 @@ using UnityEngine; using UnityEditor; using VRC.SDK3.Avatars.Components;
 namespace UnityEngine {
  public enum HideFlags { None=0, DontSaveInEditor=4 }
  public class Object { public HideFlags hideFlags; public static implicit operator bool(Object o)=>o!=null; }
- public class Scene { public bool isLoaded=true; public string name="Scene",path="Assets/Scene.unity"; public bool IsValid()=>true; }
+ public class Scene { public bool isLoaded=true; public string name="Scene",path="Assets/Scene.unity"; public bool IsValid()=>true; public GameObject root; public GameObject[] GetRootGameObjects()=>new[]{root}; }
  public class GameObject : Object { public Scene scene=new Scene(); public string name; public Transform transform; }
  public class Component : Object { public GameObject gameObject; public Transform transform; public string name=>gameObject.name; }
- public class Transform : Component { public Transform parent; public new string name; public Transform root=>parent==null?this:parent.root;
+ public class Transform : Component, System.Collections.IEnumerable {
+   public List<Transform> children=new List<Transform>();
+   public System.Collections.IEnumerator GetEnumerator()=>children.GetEnumerator(); public Transform parent; public new string name; public Transform root=>parent==null?this:parent.root;
    public object GetComponent(Type t)=>Resources.Items.OfType<Component>().FirstOrDefault(x=>x.transform==this&&t.IsInstanceOfType(x));
    public T GetComponent<T>() where T:class=>GetComponent(typeof(T)) as T;
    public T[] GetComponentsInChildren<T>(bool includeInactive=false) where T:Component=>Resources.Items.OfType<T>().Where(x=>x.transform!=null&&x.transform.root==this.root).ToArray(); }
@@ -68,20 +68,23 @@ namespace UnityEngine {
 }
 namespace UnityEditor { public static class EditorSceneManager { public static bool IsPreviewScene(Scene scene)=>false; } public static class EditorUtility { public static bool IsPersistent(object o)=>false; } }
 namespace VRC.SDK3.Avatars.Components { public class VRCAvatarDescriptor : Component {} }
-''' + "\n".join(classes) + "\nstatic class AvatarAuthoringCrudCore {" + shared_methods + "}\nstatic class Exporter {" + "\n".join(exporter_methods) + r'''}
+''' + "\n".join(classes) + "\nstatic class Exporter {" + "\n".join(exporter_methods) + r'''}
 static class Probe {
  static int failures;
  static void Check(bool v,string label) { if(!v) { Console.WriteLine("FAIL "+label); failures++; } }
  static VRCAvatarDescriptor Avatar(string path,bool shapes=false) {
   Transform parent=null;
-  foreach(var segment in path.Split('/')) { var go=new GameObject {name=segment}; var t=new Transform {name=segment,parent=parent,gameObject=go}; go.transform=t;t.transform=t;parent=t; }
+  foreach(var segment in path.Split('/')) { var go=new GameObject {name=segment}; var t=new Transform {name=segment,parent=parent,gameObject=go}; go.transform=t;t.transform=t;
+    if (parent==null) go.scene.root=go;
+    else {go.scene=parent.gameObject.scene;parent.children.Add(t);}
+    parent=t; }
   var d=new VRCAvatarDescriptor {gameObject=parent.gameObject,transform=parent};Resources.Items.Add(d);
   if(shapes) Resources.Items.Add(new SkinnedMeshRenderer {gameObject=parent.gameObject,transform=parent});return d;
  }
  static void Resolver(string label,Func<string,Component> f) {
-  foreach(var c in new[]{("",new[]{"Root/A","Other/B"},false),("Avatar",new[]{"One/Avatar","Two/Avatar"},false),("Root/Avatar",new[]{"Root/Avatar","Root/Avatar"},false),("",new[]{"Root/Avatar"},true),("Root/Avatar",new[]{"Root/Avatar","Other/Avatar"},true)}) {
+  foreach(var c in new[]{("Root/avatar",new[]{"Root/Avatar"},false),("Avatar",new[]{"Root/Avatar"},false),("",new[]{"Root/A","Other/B"},false),("Avatar",new[]{"One/Avatar","Two/Avatar"},false),("Root/Avatar",new[]{"Root/Avatar","Root/Avatar"},false),("",new[]{"Root/Avatar"},true),("Root/Avatar",new[]{"Root/Avatar","Other/Avatar"},true)}) {
    Resources.Items.Clear();foreach(var path in c.Item2)Avatar(path);
-   try { var resolved=f(c.Item1); Check(c.Item3&&(resolved!=null),label+":"+c.Item1); } catch { Check(!c.Item3,label+":"+c.Item1); }
+   try { var resolved=f(c.Item1); Check(c.Item3&&resolved==Resources.Items[0],label+":"+c.Item1); } catch (InvalidOperationException) { Check(!c.Item3,label+":"+c.Item1); }
   }
  }
  static int Main() {

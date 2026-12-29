@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from agent_approval_policy import resolve_write_risk
+from backend.approval.import_scope import require_single_package
 from backend.tools.contracts import AgentGatewayError, AgentWriteHandler, before_write_facts
 from external_tool_result_contract import build_external_tool_error
 
@@ -12,6 +13,14 @@ def _write_rejection(tool: str, message: str, status_code: int = 400) -> AgentGa
         message, status_code=status_code, tool=tool, operation_kind="write",
         tool_routing_started=False, mutation_started=False, committed=False, commit_state="not_started",
     )
+
+
+def check_import_scope(tool, plan):
+    """Check a built or validated plan, including calls before a resume offset."""
+    try:
+        require_single_package((row["toolName"].strip(), row["arguments"]) for row in plan["calls"])
+    except ValueError as exc:
+        raise _write_rejection(tool, str(exc), 409) from exc
 
 
 @contextmanager

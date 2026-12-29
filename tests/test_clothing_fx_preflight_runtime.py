@@ -27,26 +27,41 @@ class VRCExpressionsMenu{public const int MAX_CONTROLS=8;public List<Control> co
 class Probe{BODIES
 static Descriptor descriptor;static VRCExpressionsMenu menuAsset;static int writes;
 static List<string> Run(JArray items){PREFLIGHT
-var result=new List<string>();foreach(var item in items){var objectPath=FirstNonEmpty(item,"sampleObjectPath","objectPath");BINDING
+var result=new List<string>();foreach(var item in items){BINDING
 writes++;result.Add(binding.path);EnsureMenuToggle(menuAsset,"Hat",FirstNonEmpty(item,"parameterName"));}return result;}
 static JObject Item(string path,string parameter="Hat")=>new JObject{data=new Dictionary<string,string>{{"sampleObjectPath",path},{"parameterName",parameter}}};
 static bool Reject(JArray items){writes=0;try{Run(items);return false;}catch(InvalidOperationException){if(writes!=0)throw new Exception("partial writes before invalid item");return true;}}
 static void Check(bool ok,string m){if(!ok)throw new Exception(m);}
-static void Main(){var root=new Transform{name="Avatar"};var hat=new Transform{name="Hat",parent=root};root.children.Add(hat);descriptor=new Descriptor{transform=root};menuAsset=new VRCExpressionsMenu();if(MENU_ONLY){for(int i=0;i<8;i++)menuAsset.controls.Add(new VRCExpressionsMenu.Control{parameter=new VRCExpressionsMenu.Control.Parameter{name="Existing"+i}});Check(Reject(new JArray{Item("Hat")}),"full menu silently accepted unavailable toggle");return;}Check(Run(new JArray{Item("Avatar/Hat")})[0]=="Hat","full path was not avatar-relative");Check(Run(new JArray{Item("Hat")})[0]=="Hat","relative path regressed");Check(Reject(new JArray{Item("Hat"),Item("OtherAvatar/Hat")}),"outside path accepted");root.children.Add(new Transform{name="Hat",parent=root});Check(Reject(new JArray{Item("Hat")}),"ambiguous sibling accepted");root.children.RemoveAt(1);menuAsset.controls.Clear();for(int i=0;i<8;i++)menuAsset.controls.Add(new VRCExpressionsMenu.Control{parameter=new VRCExpressionsMenu.Control.Parameter{name="P"+i}});Check(Reject(new JArray{Item("Hat")}),"full menu silently accepted unavailable toggle");Check(Run(new JArray{Item("Hat","P0")})[0]=="Hat","existing control rejected on full menu");}}
+static void Main(){var root=new Transform{name="Avatar"};var hat=new Transform{name="Hat",parent=root};root.children.Add(hat);descriptor=new Descriptor{transform=root};menuAsset=new VRCExpressionsMenu();if(MENU_ONLY){for(int i=0;i<8;i++)menuAsset.controls.Add(new VRCExpressionsMenu.Control{parameter=new VRCExpressionsMenu.Control.Parameter{name="Existing"+i}});Check(Reject(new JArray{Item("Hat")}),"full menu silently accepted unavailable toggle");return;}Check(Run(new JArray{Item("Avatar/Hat")})[0]=="Hat","full path was not avatar-relative");Check(Run(new JArray{Item("Hat")})[0]=="Hat","relative path regressed");
+root.children.Add(new Transform{name="Hat ",parent=root});
+Check(Run(new JArray{Item("Avatar/Hat ")})[0]=="Hat ","binding lost trailing space");
+Check(Run(new JArray{Item("Hat")})[0]=="Hat","binding lost plain sibling");
+root.children.RemoveAt(1);
+Check(Reject(new JArray{Item("Hat"),Item("OtherAvatar/Hat")}),"outside path accepted");root.children.Add(new Transform{name="Hat",parent=root});Check(Reject(new JArray{Item("Hat")}),"ambiguous sibling accepted");root.children.RemoveAt(1);menuAsset.controls.Clear();for(int i=0;i<8;i++)menuAsset.controls.Add(new VRCExpressionsMenu.Control{parameter=new VRCExpressionsMenu.Control.Parameter{name="P"+i}});Check(Reject(new JArray{Item("Hat")}),"full menu silently accepted unavailable toggle");Check(Run(new JArray{Item("Hat","P0")})[0]=="Hat","existing control rejected on full menu");}}
 '''.replace('BODIES',bodies).replace('PREFLIGHT',preflight).replace('BINDING',binding).replace('MENU_ONLY','true' if scenario == 'menu' else 'false'))
 
 def test_clothing_avatar_selector_requires_unique_root(tmp_path):
-    path='Assets/VRCForge/Editor/Avatar/ClothingFxAuthor.cs';ref=os.environ.get('VRCFORGE_CLOTHING_BINDING_GIT_REF')
-    raw=subprocess.check_output(['git','show',f'{ref}:{path}'],cwd=ROOT,text=True,encoding='utf-8') if ref else (ROOT/path).read_text(encoding='utf-8-sig')
-    bodies='\n'.join(method(raw,m) for m in ['private static VRCAvatarDescriptor ResolveAvatarDescriptor','private static string GetTransformPath','private static string NormalizePath'])
-    run(tmp_path,r'''using System;using System.Linq;using System.Collections.Generic;
-class Scene{public bool isLoaded=true;public bool IsValid()=>true;}class GameObject{public Scene scene=new Scene();}class Transform{public string name;public Transform parent;}
-class VRCAvatarDescriptor{public string name;public GameObject gameObject=new GameObject();public Transform transform;}
-static class Resources{public static List<VRCAvatarDescriptor> items=new List<VRCAvatarDescriptor>();public static T[] FindObjectsOfTypeAll<T>()=>items.Cast<T>().ToArray();}static class EditorUtility{public static bool IsPersistent(object x)=>false;}
-class Probe{BODIES
-static bool Reject(string p){try{ResolveAvatarDescriptor(p);return false;}catch(InvalidOperationException){return true;}}
-static void Main(){var a=new VRCAvatarDescriptor{name="Avatar",transform=new Transform{name="Avatar"}};var b=new VRCAvatarDescriptor{name="Avatar",transform=new Transform{name="Avatar"}};Resources.items.Add(a);Resources.items.Add(b);if(!Reject("Avatar")||!Reject(""))throw new Exception("ambiguous avatar selected first");Resources.items.Remove(b);if(ResolveAvatarDescriptor("")!=a||ResolveAvatarDescriptor("avatar")!=a)throw new Exception("unique avatar semantics changed");}}
-'''.replace('BODIES',bodies))
+    from test_parameter_writer_runtime import SCENE, SELECTION_CASES, _extract_method, editor_source, identity_sources
+
+    ref = os.environ.get('VRCFORGE_CLOTHING_BINDING_GIT_REF')
+    source = editor_source('Avatar/ClothingFxAuthor.cs', ref)
+    resolver = _extract_method(source, 'private static VRCAvatarDescriptor ResolveAvatarDescriptor')
+    run(tmp_path, SCENE + identity_sources(ref) + SELECTION_CASES + '''
+class Probe {
+''' + resolver + '''
+    static void Main() {
+        Selection.Check(ResolveAvatarDescriptor);
+        var a = Avatar("Avatar");
+        Resources.Items = new List<VRCAvatarDescriptor> { a, Avatar("Avatar") };
+        Reject(() => ResolveAvatarDescriptor("Avatar"));
+        Reject(() => ResolveAvatarDescriptor(""));
+        Resources.Items.RemoveAt(1);
+        Reject(() => ResolveAvatarDescriptor("avatar"));
+        if (ResolveAvatarDescriptor("") != a || ResolveAvatarDescriptor("Avatar") != a)
+            throw new Exception("Unique root selection changed");
+    }
+}
+''')
 
 
 def test_wardrobe_toggle_readback_requires_the_exact_reloaded_curve(tmp_path):

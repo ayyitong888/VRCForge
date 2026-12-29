@@ -6,7 +6,6 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SHARED = ROOT / "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
 WRITERS = {
     "part": "Assets/VRCForge/Editor/Avatar/WardrobeOutfitPartWriter.cs",
     "outfit": "Assets/VRCForge/Editor/Avatar/WardrobeOutfitWriter.cs",
@@ -48,77 +47,22 @@ def _public(source: str, marker: str) -> str:
     )
 
 
-def _program(product: str, shared: str) -> str:
-    shared_resolver = _public(shared, "internal static VRCAvatarDescriptor ResolveAvatarDescriptor")
-    shared_path = _public(shared, "internal static string GetTransformPath")
-    shared_normalize = _public(shared, "internal static string NormalizePath")
-    component_normalize = _public((ROOT / "Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs").read_text(encoding="utf-8-sig"), "internal static string NormalizePath")
-    methods = []
-    for key, relative in WRITERS.items():
-        body = _public(product[key], "private static VRCAvatarDescriptor ResolveAvatarDescriptor")
-        path = _public(product[key], "private static string GetTransformPath")
-        normalize = _public(product[key], "private static string NormalizePath")
-        methods.append(f"public static class {key} {{ {body} {path} {normalize} }}")
-    return f'''
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using UnityEngine;
-using UnityEditor;
-using VRC.SDK3.Avatars.Components;
+def _program(product: dict[str, str]) -> str:
+    from test_parameter_writer_runtime import SCENE, SELECTION_CASES, identity_sources
 
-namespace UnityEngine {{
-    public class Object {{ }}
-    public class Scene {{ public bool IsValid() => true; public bool isLoaded = true; }}
-    public class GameObject : Object {{ public Scene scene = new Scene(); public string name; }}
-    public class Transform : Object {{ public string name; public Transform parent; }}
-    public static class Resources {{
-        public static List<VRCAvatarDescriptor> Items = new List<VRCAvatarDescriptor>();
-        public static T[] FindObjectsOfTypeAll<T>() where T : class => Items.Cast<T>().ToArray();
-    }}
-}}
-namespace UnityEditor {{ public static class EditorUtility {{ public static bool IsPersistent(object value) => false; }} }}
-namespace VRC.SDK3.Avatars.Components {{
-    public class VRCAvatarDescriptor {{
-        public string name; public UnityEngine.GameObject gameObject; public UnityEngine.Transform transform;
-    }}
-}}
-public static class AvatarAuthoringCrudCore {{ {shared_resolver} {shared_path} {shared_normalize} }}
-public static class ComponentCrudCore {{ {component_normalize} }}
-{''.join(methods)}
-public static class Probe {{
-    static int failures;
-    static void Check(bool value, string label) {{ if (!value) {{ Console.WriteLine("FAIL " + label); failures++; }} }}
-    static VRCAvatarDescriptor Avatar(string path) {{
-        UnityEngine.Transform parent = null;
-        foreach (var segment in path.Split('/')) {{
-            var next = new UnityEngine.Transform {{ name = segment, parent = parent }};
-            parent = next;
-        }}
-        return new VRCAvatarDescriptor {{ name = parent.name, transform = parent,
-            gameObject = new UnityEngine.GameObject {{ name = parent.name }} }};
-    }}
-    static void CheckResolver(string label, Func<string, VRCAvatarDescriptor> resolve) {{
-        var cases = new[] {{
-            ("empty-many", "", new[] {{ "Root/A", "Other/B" }}, false),
-            ("same-leaf", "Avatar", new[] {{ "One/Avatar", "Two/Avatar" }}, false),
-            ("duplicate-path", "Root/Avatar", new[] {{ "Root/Avatar", "Root/Avatar" }}, false),
-            ("empty-one", "", new[] {{ "Root/Avatar" }}, true),
-            ("full-path", "Root/Avatar", new[] {{ "Root/Avatar", "Other/Avatar" }}, true),
-        }};
-        foreach (var item in cases) {{
-            UnityEngine.Resources.Items = item.Item3.Select(Avatar).ToList();
-            try {{ var resolved = resolve(item.Item2); Check(item.Item4 == (resolved != null), label + ":" + item.Item1); }}
-            catch {{ Check(!item.Item4, label + ":" + item.Item1); }}
-        }}
-    }}
-    public static int Main() {{
-        CheckResolver("part", part.ResolveAvatarDescriptor);
-        CheckResolver("outfit", outfit.ResolveAvatarDescriptor);
-        CheckResolver("manager", manager.ResolveAvatarDescriptor);
-        return failures == 0 ? 0 : 1;
-    }}
-}}
+    ref = os.environ.get("VRCFORGE_WARDROBE_AVATAR_GIT_REF")
+    methods = []
+    for key in WRITERS:
+        body = _public(product[key], "private static VRCAvatarDescriptor ResolveAvatarDescriptor")
+        methods.append(f"static class {key} {{ {body} }}")
+    return SCENE + identity_sources(ref) + SELECTION_CASES + "\n".join(methods) + '''
+class Probe {
+    static void Main() {
+        Selection.Check(part.ResolveAvatarDescriptor);
+        Selection.Check(outfit.ResolveAvatarDescriptor);
+        Selection.Check(manager.ResolveAvatarDescriptor);
+    }
+}
 '''
 
 
@@ -130,9 +74,7 @@ def _run(tmp_path: Path) -> subprocess.CompletedProcess[str]:
         '<TargetFramework>netcoreapp3.1</TargetFramework></PropertyGroup></Project>',
         encoding="utf-8",
     )
-    (tmp_path / "Program.cs").write_text(_program(product, _git_or_worktree(
-        "Assets/VRCForge/Editor/Avatar/UnityAvatarAuthoringCrud.cs"
-    )), encoding="utf-8")
+    (tmp_path / "Program.cs").write_text(_program(product), encoding="utf-8")
     return subprocess.run(
         ["dotnet", "run", "--project", str(project), "--nologo"],
         capture_output=True,

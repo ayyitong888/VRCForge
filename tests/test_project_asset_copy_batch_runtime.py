@@ -137,7 +137,7 @@ namespace VRCForge.Editor {
 }
 '''
     core=(ROOT/"Assets/VRCForge/Editor/SceneObjectCopyCore.cs").read_text(encoding="utf-8")
-    seam=seam.replace("// PRODUCTION_EVIDENCE_MATCHERS",method(core,"internal static bool StableAssetEvidenceMatches(")+method(core,"private static bool StableFileEvidenceMatches("))
+    seam=seam.replace("// PRODUCTION_EVIDENCE_MATCHERS",method(core,"internal static bool StableAssetEvidenceMatches(")+method(core,"internal static bool StableFileEvidenceMatches("))
     copy=(ROOT/"Assets/VRCForge/Editor/Generic/DuplicateProjectAssetTool.cs").read_text(encoding="utf-8")
     seam=seam.replace("// PRODUCTION_SINGLE_APPLY",method(copy,"private static object Apply("))
     program="using System.Globalization;\nusing System.IO;\n"+source+seam

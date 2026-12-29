@@ -26,6 +26,8 @@ from prepared_outfit_import_workflow_service import (
 )
 
 
+from backend.approval.import_scope import journal_import_call, require_journal_job, require_single_package
+from backend.unity.import_receipts import completed_import, require_matching_observation
 from backend.unity.package_inventory import embedded_package_roots, is_import_destination
 
 
@@ -68,6 +70,7 @@ def import_operation_evidence(arguments: dict) -> dict | None:
     calls = build_prepared_execution_plan(arguments)
     if not any(name == "vrc_import_unitypackage" for name, _ in calls):
         return None
+    require_single_package(calls)
     evidence = prepared_evidence(arguments)
     _require(isinstance(evidence, dict), "Import evidence is missing.")
     if evidence.get("branch") == "unitypackage":
@@ -78,6 +81,7 @@ def import_operation_evidence(arguments: dict) -> dict | None:
         _require(targets == [outer.get("payloadHash")] and bool(outer.get("payloadHash")), "Attachment payload differs from its sealed package.")
     _require(evidence.get("kind") in {"unitypackage_import", "unitypackage_import_sequence"}
              and isinstance(evidence.get("queue"), list) and bool(evidence["queue"]), "Unsupported sealed import semantics.")
+    _require(len(evidence["queue"]) == 1, "The package queue does not match a single approved import.")
     return evidence
 
 
@@ -122,12 +126,11 @@ def _load_import_operation_journal(recovery: dict, audit_path: Path) -> tuple[di
     return journal, evidence
 
 
-def _verify_operation_sources(journal: dict, package: str) -> list[dict]:
+def _verify_operation_sources(journal: dict, package: str) -> tuple[list[dict], str | None]:
     """Revalidate original container identity/manifest and exact owned inputs."""
     evidence = import_operation_evidence({PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: journal["preparedSeal"]})
-    queue = evidence["queue"]
-    _require(len(queue) == 1 and _same_path(queue[0].get("identity", {}).get("path"), package), "Recovery source queue is not the exact single package.")
-    item = queue[0]
+    item, = evidence["queue"]
+    _require(_same_path(item["identity"].get("path"), package), "Recovery source differs from the approved package.")
     facts = evidence.get("materializations") or []
     receipts = journal.get("materializations") or []
     index = item.get("materializationIndex")
@@ -135,10 +138,9 @@ def _verify_operation_sources(journal: dict, package: str) -> list[dict]:
         _require(not facts and not receipts, "Direct import unexpectedly owns temporary sources.")
         if item.get("folderRootIdentity") is not None:
             verify_directory(item["folderRootIdentity"], label="Recovery source folder")
-        return []
+        return [], (item.get("packageSource") or item["identity"]).get("sha256")
     _require(type(index) is int and index == 0 and len(facts) == len(receipts) == 1, "Materialization ownership is incomplete.")
     fact, receipt = facts[0], receipts[0]
-    source = Path(fact["sourceIdentity"]["path"])
     parent = verify_directory(fact["tempParent"], label="Recovery materialization parent")
     selected = fact["selected"]
     _require(len(selected) == 1 and receipt.get("schema") == "vrcforge.zip-materialization-receipt.v1"
@@ -147,7 +149,7 @@ def _verify_operation_sources(journal: dict, package: str) -> list[dict]:
     _require(_same_path(parent / member["targetName"], package) and _same_path(owned.get("path"), package),
              "Owned source differs from its selected archive member.")
     verify_regular_file({k: v for k, v in owned.items() if k != "sha256"}, member["sha256"], label="Recovery owned package", require_digest=True)
-    return receipts
+    return receipts, member["sha256"]
 
 
 def release_verified_import_sources(recovery: dict, audit_path: Path) -> dict:
@@ -162,8 +164,9 @@ def release_verified_import_sources(recovery: dict, audit_path: Path) -> dict:
     journal = load_import_operation_journal(recovery, audit_path)
     if journal is None:
         return {"performed": False, "required": False}
-    call = build_prepared_execution_plan({PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: journal["preparedSeal"]})[0][1]
-    receipts = _verify_operation_sources(journal, call["unityPackagePath"])
+    call = journal_import_call(journal)
+    require_journal_job(journal, call, recovery["resultSummary"]["jobId"])
+    receipts, _ = _verify_operation_sources(journal, call["unityPackagePath"])
     errors = [error for receipt in reversed(receipts) if (error := cleanup_owned_zip_materialization(receipt))]
     return {"performed": bool(receipts) and not errors, "required": bool(errors), "errors": errors}
 
@@ -176,10 +179,20 @@ def release_settled_outfit_sources(recovery: dict, audit_path: Path) -> dict | N
     receipts = journal.get("materializations") if journal else None
     if not receipts or evidence is None:
         return None
-    if recovery["status"] == "restored" and journal.get("importDispatched"):
-        job = journal.get("jobReceipt") or {}
-        if job.get("status") != "completed" or job.get("pending") is not False:
-            return None
+    call = journal_import_call(journal)
+    item, = evidence["queue"]
+    _require(item.get("materializationIndex") == 0 and len(evidence["materializations"]) == len(receipts) == 1
+             and _same_path(item["identity"]["path"], call["unityPackagePath"]), "Staged package is not the approved source.")
+    if journal.get("importDispatched") or "jobReceipt" in journal or "jobTerminal" in journal:
+        try:
+            job = journal.get("jobTerminal", journal.get("jobReceipt")) or {}
+            require_journal_job(journal, call, job.get("jobId"))
+            if not completed_import(job):
+                raise ValueError("The staged package has no confirmed consumer completion.")
+            PreparedOutfitImportApprovedWriteService._job_receipt(job, call, {"path": call["unityPackagePath"]}, call["expectedAssetPaths"])
+            PreparedOutfitImportApprovedWriteService._asset_receipts(job, call["expectedAssetPaths"])
+        except (KeyError, ValueError, TypeError, RuntimeError) as exc:
+            return {"performed": False, "required": True, "errors": [str(exc)[:400]]}
 
     errors = []
     removed = False
@@ -199,7 +212,7 @@ def release_settled_outfit_sources(recovery: dict, audit_path: Path) -> dict | N
             try:
                 path = Path(owned["path"])
                 member = selected.get(str(path))
-                _require(bool(member) and re.fullmatch(r"prepared-[0-9a-f]{32}-[0-9]{4,}\.unitypackage", path.name)
+                _require(bool(member) and path == Path(call["unityPackagePath"]) and re.fullmatch(r"prepared-[0-9a-f]{32}-[0-9]{4,}\.unitypackage", path.name)
                          and member["sha256"] == owned.get("sha256") and member["size"] == owned.get("size"),
                          "Outfit staging file differs from the approved name or content.")
                 info = path.lstat()
@@ -300,10 +313,7 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
              and not recovery.get("restoreSafetyCheckpointIds"), "Recovery already entered another recovery or restore flow.")
     approval_id = recovery.get("approvalId")
     _require(bool(approval_id) and recovery.get("operationId") == approval_id, "Recovery operation differs from its approval.")
-    _require(status.get("ok") is True and status.get("pending") is False
-             and status.get("status") == "completed" and status.get("committed") is True
-             and status.get("commitState") == "complete" and status.get("checkpointRecoveryRequired") is False
-             and not status.get("error") and not status.get("errorCode"), "Import has no successful terminal receipt.")
+    _require(completed_import(status), "Import has no successful terminal receipt with a matching callback.")
     job_id = status.get("jobId")
     _require(isinstance(job_id, str) and re.fullmatch(r"[0-9a-f]{32}", job_id) is not None, "Invalid import job identity.")
     if partial_readback:
@@ -368,8 +378,10 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     call = {"projectPath": project, "unityPackagePath": package,
             "expectedAssetPaths": paths, "interactive": False}
     refresh = {"projectPath": project, "resolvePackages": False, "packageResolveTimeoutSeconds": 120}
-    _require(all(calls[0].arguments.get(key) == value for key, value in call.items())
-             and calls[1].arguments == refresh, "Terminal receipt differs from the approved targets.")
+    package_call, refresh_call = calls
+    _require(all(package_call.arguments.get(key) == value for key, value in call.items())
+             and refresh_call.arguments == refresh, "Terminal receipt differs from the approved targets.")
+    approved_digest = package_call.arguments.get("expectedSha256")
     if journal is None:
         host_steps = []
         for event in _host_entries(runtime_path, context["actionId"]):
@@ -388,33 +400,29 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                  and state.get("startedForThisJob") is True and result.get("failureLayer") == "unity_core_job_polling"
                  and not result.get("unityImports"), "Host receipt is not this interrupted single import.")
     else:
-        _require(journal.get("approvedUnityExecutionPlan") == normalized_plan
-                 and build_approved_unity_execution_plan(build_prepared_execution_plan(
-                     {PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: journal["preparedSeal"]})) == normalized_plan, "Persisted import plan drifted.")
-        initial = journal.get("jobReceipt") or {}
+        _require(journal.get("approvedUnityExecutionPlan") == normalized_plan, "Persisted import plan drifted.")
+        require_journal_job(journal, journal_import_call(journal), job_id)
+        initial = journal["jobReceipt"]
         result = journal.get("handlerResult") or {}
-        _require(journal.get("activeImportIndex") == 0 and journal.get("importDispatched") is True
-                 and initial.get("jobId") == job_id and result.get("jobId") == job_id
-                 and result.get("ok") is False and result.get("failureLayer") == "unity_core_job_polling"
-                 and not result.get("unityImports"), "Journal does not witness this interrupted single import.")
+        _require(result.get("jobId") == job_id and result.get("ok") is False
+                 and result.get("failureLayer") == "unity_core_job_polling" and not result.get("unityImports"),
+                 "Journal does not witness this interrupted single import.")
+        require_matching_observation(initial, status)
+        _require(bool(initial.get("createdUtc")), "The original job creation time is missing.")
         if partial_readback:
             state = result.get("unityJobState") or {}
             _require(completed_import_readback_job(result) == job_id and initial.get("startedForThisJob") is True
-                     and state.get("jobId") == job_id and state.get("startedForThisJob") is True
-                     and _time(initial.get("createdUtc")) == _time(status.get("createdUtc")),
+                     and state.get("jobId") == job_id and state.get("startedForThisJob") is True,
                      "The recovered receipt does not match the journaled import.")
-        PreparedOutfitImportApprovedWriteService._job_receipt(initial, {"projectPath": status["projectPath"]},
-            {"path": status["unityPackagePath"]}, paths)
-        _verify_operation_sources(journal, package)
+        _, sealed_digest = _verify_operation_sources(journal, package)
+        _require(not sealed_digest or not approved_digest or sealed_digest == approved_digest, "Approved import sources disagree.")
+        approved_digest = approved_digest or sealed_digest
     _require(_time(authorized_at) <= _time(status["createdUtc"]) <= _time(failed_at)
              and _time(status["createdUtc"]) <= _time(status["completedUtc"]), "Import job time does not belong to this approval.")
-    identity = {"path": package}
-    PreparedOutfitImportApprovedWriteService._job_receipt(status, {"projectPath": status["projectPath"]},
-                                                        {**identity, "path": status["unityPackagePath"]}, paths)
+    PreparedOutfitImportApprovedWriteService._job_receipt(status, package_call.arguments, {"path": package}, paths)
     assets = PreparedOutfitImportApprovedWriteService._asset_receipts(status, paths)
     before, digest = capture_regular_file(Path(package), label="Recovery import source")
-    approved_digest = calls[0].arguments.get("expectedSha256")
-    _require(approved_digest is None or digest == approved_digest, "Recovery import source differs from the approved SHA-256.")
+    _require(digest == approved_digest, "Recovery import source differs from the approved SHA-256.")
     # Verify receipt GUIDs against both the package and the persisted metadata.
     source_guids = {}
     unmarked_roots = set()
@@ -457,7 +465,8 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     _require(before == after and digest == final_digest and content.get("verified") is True, "Source changed during recovery verification.")
     return {"schema": "vrcforge.verified_partial_import.v1", "jobId": job_id, "operationId": approval_id,
             "approvalId": approval_id, "sessionId": context.get("sessionId", ""), "turnId": context.get("turnId", ""), "actionId": context.get("actionId", ""),
-            "verified": True, "workflowComplete": False,
+            "verified": True, "workflowComplete": False, "importCompletionEvidence": status["importCompletionEvidence"],
+            "sourceSha256": digest, "expectedAssets": assets,
             **({"originalOperationStatus": "failed"} if external else
                {"originalApprovalStatus": "partial" if partial_readback else "failed"}),
             "assetCount": len(assets), "contentReadback": {"verified": True, "checked": content["checked"]},

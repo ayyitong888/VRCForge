@@ -8,6 +8,7 @@ import pytest
 
 import backend.approval.recovery
 from backend.host.gateway import AgentGateway
+from backend.approval.snapshot_store import SnapshotArchive, object_path
 
 
 def _project(root: Path) -> Path:
@@ -39,6 +40,69 @@ def _archive_checkpoint(root: Path) -> tuple[AgentGateway, dict[str, object]]:
     )
     assert checkpoint["ok"] is True
     return gateway, checkpoint
+
+
+def test_operation_undo_reads_its_sources_and_cannot_prime_full_archive_validation(tmp_path, monkeypatch):
+    gateway, checkpoint = _archive_checkpoint(tmp_path)
+    owner = gateway.checkpoint_recovery
+    target = "Assets/avatar.txt"
+    other = "Packages/manifest.json"
+    with SnapshotArchive(checkpoint["archivePath"]) as archive:
+        before = archive.digest(target)
+        source = object_path(archive.directory, before)
+        unrelated = object_path(archive.directory, archive.digest(other))
+    group = {**checkpoint, "restoreMode": "operation", "status": "ready",
+             "fileChanges": {target: {"before": before, "after": None}},
+             "transactionOperation": {"terminal": True, "scope": {"existing": [target], "absent": []}}}
+    reads = []
+    original = SnapshotArchive.open
+
+    def observe(self, name, *args, **kwargs):
+        member = getattr(name, "filename", name)
+        if member in (target, other):
+            reads.append(member)
+        return original(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(SnapshotArchive, "open", observe)
+    assert owner._checkpoint_available(group)["ok"]
+    assert reads == [target]
+    unrelated.write_bytes(b"unreadable")
+    assert not owner._checkpoint_available({**group, "restoreMode": "history"})["ok"]
+    assert owner._checkpoint_available(group)["ok"]
+    source.write_bytes(b"unreadable")
+    assert not owner._checkpoint_available(group)["ok"]
+
+
+def test_restore_disk_snapshot_reuses_only_unchanged_file_identity(tmp_path, monkeypatch):
+    import os
+    import checkpoint_unity_evidence as evidence
+    from backend.approval import snapshot_store
+
+    _, checkpoint = _archive_checkpoint(tmp_path)
+    project = Path(checkpoint["projectRoot"])
+    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
+        baseline = snapshot_store.read_tree(archive)["files"]
+    target = project / "Assets/avatar.txt"
+    previous = target.stat()
+    target.write_bytes(b"change")
+    os.utime(target, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    expected = evidence.capture_project_disk_snapshot(project)
+    hashed = []
+    original = evidence._sha256_file
+
+    def observe(path):
+        hashed.append(path)
+        return original(path)
+
+    monkeypatch.setattr(evidence, "_sha256_file", observe)
+    assert evidence.capture_project_disk_snapshot(project, baseline=baseline) == expected
+    assert target in hashed
+    stable = project / "Packages/manifest.json"
+    if snapshot_store.stable_key(stable):
+        assert stable not in hashed
+    monkeypatch.setattr(snapshot_store, "stable_key", lambda _: None)
+    assert evidence.capture_project_disk_snapshot(project, baseline=baseline) == expected
+    assert stable in hashed
 
 
 def test_repeated_archive_previews_validate_crc_once_until_archive_changes(

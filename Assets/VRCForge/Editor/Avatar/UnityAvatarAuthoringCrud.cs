@@ -152,25 +152,8 @@ namespace VRCForge.Editor
         internal static VRCAvatarDescriptor ResolveAvatarDescriptor(string avatarPath)
         {
             var descriptors = Resources.FindObjectsOfTypeAll<VRCAvatarDescriptor>()
-                .Where(item => item != null && item.gameObject.scene.IsValid() && item.gameObject.scene.isLoaded && !EditorUtility.IsPersistent(item))
-                .OrderBy(item => item.name)
-                .ToList();
-            if (descriptors.Count == 0)
-            {
-                throw new InvalidOperationException("No scene VRChat avatar descriptor was found.");
-            }
-
-            var normalized = ComponentCrudCore.NormalizePath(avatarPath);
-            var matches = string.IsNullOrEmpty(normalized)
-                ? descriptors
-                : descriptors.Where(item => ComponentCrudCore.NormalizePath(GetTransformPath(item.transform)) == normalized).ToList();
-            if (matches.Count == 0 && !normalized.Contains("/"))
-                matches = descriptors.Where(item => item.name.Equals(avatarPath, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (matches.Count != 1)
-                throw new InvalidOperationException(matches.Count > 1
-                    ? $"Avatar descriptor is ambiguous: {avatarPath}. Provide an exact unique hierarchy path."
-                    : $"Avatar descriptor not found: {avatarPath}");
-            return matches[0];
+                .Where(item => item != null && item.gameObject.scene.IsValid() && item.gameObject.scene.isLoaded && !EditorUtility.IsPersistent(item));
+            return DiagnosticViews.ResolveDescriptor(descriptors, avatarPath);
         }
 
         internal static VRCExpressionParameters.ValueType ParseExpressionParameterType(string value)

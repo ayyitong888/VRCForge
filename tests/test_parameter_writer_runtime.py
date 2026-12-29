@@ -6,21 +6,21 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATH = ROOT / "Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs"
+EDITOR = "Assets/VRCForge/Editor/"
 
 
-def _source() -> str:
-    revision = os.environ.get("VRCFORGE_PARAMETER_WRITER_GIT_REF", "").strip()
+def editor_source(relative, revision=None):
+    path = EDITOR + relative
     if revision:
-        return subprocess.check_output(
-            ["git", "show", f"{revision}:Assets/VRCForge/Editor/Avatar/AvatarParameterWriter.cs"],
-            text=True,
-        )
-    return SOURCE_PATH.read_text(encoding="utf-8-sig")
+        return subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT, text=True, encoding="utf-8")
+    return (ROOT / path).read_text(encoding="utf-8-sig")
 
 
 def _extract_method(source: str, marker: str, start: int = 0) -> str:
     begin = source.index(marker, start)
+    # Both writer entry points can be simple expression-bodied delegates.
+    if source[source.index(")", begin) + 1:].lstrip().startswith("=>"):
+        return source[begin:source.index(";", begin) + 1]
     brace = source.index("{", begin)
     depth = 0
     end = brace
@@ -35,104 +35,125 @@ def _extract_method(source: str, marker: str, start: int = 0) -> str:
     raise AssertionError(f"unterminated method: {marker}")
 
 
-def _harness_source(product: str) -> str:
-    resolver_marker = "private static VRCAvatarDescriptor ResolveAvatarDescriptor"
-    first = _extract_method(product, resolver_marker)
-    second = _extract_method(product, resolver_marker, product.index(resolver_marker) + 1)
-    path_method = _extract_method(product, "private static string GetTransformPath")
-    normalize_method = _extract_method(product, "private static string NormalizePath")
-    first = first.replace("private static", "public static", 1).replace(
-        "ResolveAvatarDescriptor", "ResolveAvatarDescriptorApply", 1
-    )
-    second = second.replace("private static", "public static", 1).replace(
-        "ResolveAvatarDescriptor", "ResolveAvatarDescriptorRollback", 1
-    )
-    path_method = path_method.replace("private static", "public static", 1)
-    normalize_method = normalize_method.replace("private static", "public static", 1)
+def identity_sources(revision=None):
+    component = editor_source("Generic/UnityComponentCrud.cs", revision)
+    authoring = editor_source("Avatar/UnityAvatarAuthoringCrud.cs", revision)
+    diagnostics = editor_source("DiagnosticViews.cs", revision)
     return f'''
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using UnityEditor;
-using UnityEngine;
-using VRC.SDK3.Avatars.Components;
-
-namespace UnityEngine {{
-    public class Object {{ }}
-    public class Scene {{ public bool IsValid() => true; public bool isLoaded = true; }}
-    public class GameObject : Object {{ public Scene scene = new Scene(); public string name; }}
-    public class Transform : Object {{ public string name; public Transform parent; }}
-    public static class Resources {{
-        public static List<VRCAvatarDescriptor> Items = new List<VRCAvatarDescriptor>();
-        public static T[] FindObjectsOfTypeAll<T>() where T : class => Items.Cast<T>().ToArray();
-    }}
+static partial class ComponentCrudCore {{
+    {_extract_method(component, "internal static string NormalizePath(")}
+    {_extract_method(component, "internal static string GetHierarchyPath(")}
 }}
-namespace UnityEditor {{ public static class EditorUtility {{ public static bool IsPersistent(object value) => false; }} }}
-namespace VRC.SDK3.Avatars.Components {{
-    public class VRCAvatarDescriptor {{
-        public string name; public UnityEngine.GameObject gameObject; public UnityEngine.Transform transform;
-    }}
+static class DiagnosticViews {{
+    {_extract_method(diagnostics, "internal static GameObject Resolve(")}
+    {_extract_method(diagnostics, "internal static T ResolveDescriptor<")}
 }}
-public static class Harness {{
-    {first}
-    {second}
-    {path_method}
-    {normalize_method}
-
-    private static VRC.SDK3.Avatars.Components.VRCAvatarDescriptor Avatar(string path) {{
-        UnityEngine.Transform parent = null;
-        foreach (var segment in path.Split('/')) {{
-            var next = new UnityEngine.Transform {{ name = segment, parent = parent }};
-            parent = next;
-        }}
-        return new VRC.SDK3.Avatars.Components.VRCAvatarDescriptor {{
-            name = parent.name, transform = parent, gameObject = new UnityEngine.GameObject {{ name = parent.name }}
-        }};
-    }}
-
-    private static int Check(Func<string, VRC.SDK3.Avatars.Components.VRCAvatarDescriptor> resolve) {{
-        var cases = new[] {{
-            ("empty-ambiguous", "", new[] {{ "Root/A", "Other/B" }}, false),
-            ("same-leaf-ambiguous", "Avatar", new[] {{ "One/Avatar", "Two/Avatar" }}, false),
-            ("duplicate-exact-path", "Root/Avatar", new[] {{ "Root/Avatar", "Root/Avatar" }}, false),
-            ("empty-unique", "", new[] {{ "Root/Avatar" }}, true),
-            ("full-path-unique", "Root/Avatar", new[] {{ "Root/Avatar", "Other/Avatar" }}, true),
-        }};
-        foreach (var item in cases) {{
-            UnityEngine.Resources.Items = item.Item3.Select(Avatar).ToList();
-            try {{
-                var result = resolve(item.Item2);
-                if (!item.Item4 || result == null) return 10;
-            }} catch {{ if (item.Item4) return 11; }}
-        }}
-        return 0;
-    }}
-    public static int Main() {{
-        var first = Check(ResolveAvatarDescriptorApply);
-        var second = Check(ResolveAvatarDescriptorRollback);
-        return first == 0 && second == 0 ? 0 : first != 0 ? first : second;
-    }}
+static partial class AvatarAuthoringCrudCore {{
+    {_extract_method(authoring, "internal static VRCAvatarDescriptor ResolveAvatarDescriptor")}
 }}
 '''
 
 
-def _compile_and_run(tmp_path: Path) -> subprocess.CompletedProcess[str]:
-    project = tmp_path / "harness.csproj"
-    project.write_text(
-        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>'
-        '<TargetFramework>netcoreapp3.1</TargetFramework></PropertyGroup></Project>',
-        encoding="utf-8",
-    )
-    (tmp_path / "Program.cs").write_text(_harness_source(_source()), encoding="utf-8")
-    return subprocess.run(
-        ["dotnet", "run", "--project", str(project), "--nologo"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+# Native discovery and scene traversal only. All matching is done by production methods.
+SCENE = r'''
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+using UnityEditor;
+using VRC.SDK3.Avatars.Components;
+using static Hierarchy;
+
+namespace UnityEngine {
+    public class Object { public bool persistent; }
+    public class Scene {
+        public bool IsValid() => true;
+        public bool isLoaded = true;
+        public string path = "Scene";
+        public string name => path;
+        public List<GameObject> roots = new List<GameObject>();
+        public GameObject[] GetRootGameObjects() => roots.ToArray();
+    }
+    public class GameObject : Object { public Scene scene; public Transform transform; public string name => transform.name; }
+    public class Transform : Object, System.Collections.IEnumerable {
+        public string name;
+        public Transform parent;
+        public GameObject gameObject;
+        public List<Transform> children = new List<Transform>();
+        public System.Collections.IEnumerator GetEnumerator() => children.GetEnumerator();
+    }
+    public class Component : Object {
+        public Transform transform;
+        public GameObject gameObject => transform.gameObject;
+        public string name => transform.name;
+    }
+    public static class Resources {
+        public static List<VRCAvatarDescriptor> Items = new List<VRCAvatarDescriptor>();
+        public static T[] FindObjectsOfTypeAll<T>() => Items.OfType<T>().ToArray();
+        public static Object[] FindObjectsOfTypeAll(Type t) => Items.Where(t.IsInstanceOfType).ToArray();
+    }
+}
+namespace UnityEditor { public static class EditorUtility { public static bool IsPersistent(UnityEngine.Object o) => o.persistent; } }
+namespace VRC.SDK3.Avatars.Components { public partial class VRCAvatarDescriptor : Component {} }
+static class Hierarchy {
+    public static Transform Add(string name, Transform parent = null) {
+        var scene = parent == null ? new Scene() : parent.gameObject.scene;
+        var t = new Transform {name=name, parent=parent};
+        t.gameObject = new GameObject {scene=scene, transform=t};
+        if (parent == null) scene.roots.Add(t.gameObject); else parent.children.Add(t);
+        return t;
+    }
+    public static VRCAvatarDescriptor Avatar(string path) {
+        Transform t = null;
+        foreach (var segment in path.Split('/')) t = Add(segment, t);
+        return new VRCAvatarDescriptor {transform=t};
+    }
+    public static void Reject(Func<object> resolve) {
+        try { resolve(); }
+        catch (InvalidOperationException) { return; }
+        throw new Exception("Inexact or ambiguous selector was accepted");
+    }
+}
+'''
+
+
+SELECTION_CASES = r'''
+static class Selection {
+    public static void Check(Func<string, Component> resolve) {
+        var cases = new[] {
+            ("empty-ambiguous", "", new[] { "Root/A", "Other/B" }, false),
+            ("same-leaf-ambiguous", "Avatar", new[] { "One/Avatar", "Two/Avatar" }, false),
+            ("duplicate-exact-path", "Root/Avatar", new[] { "Root/Avatar", "Root/Avatar" }, false),
+            ("empty-unique", "", new[] { "Root/Avatar" }, true),
+            ("full-path-unique", "Root/Avatar", new[] { "Other/Avatar", "Root/Avatar" }, true),
+            ("wrong-case", "Root/avatar", new[] { "Root/Avatar" }, false),
+            ("leaf-only", "Avatar", new[] { "Root/Avatar" }, false),
+        };
+        foreach (var item in cases) {
+            Resources.Items = item.Item3.Select(Avatar).ToList();
+            if (!item.Item4) Reject(() => resolve(item.Item2));
+            else if (resolve(item.Item2) != Resources.Items.Last()) throw new Exception(item.Item1);
+        }
+    }
+}
+'''
 
 
 def test_both_parameter_writer_resolvers_cover_ambiguity_and_unique_selection(tmp_path: Path) -> None:
-    result = _compile_and_run(tmp_path)
-    assert result.returncode == 0, result.stdout + result.stderr
+    from test_constraint_conversion_scope_runtime import run
+
+    ref = os.environ.get("VRCFORGE_PARAMETER_WRITER_GIT_REF")
+    product = editor_source("Avatar/AvatarParameterWriter.cs", ref)
+    marker = "private static VRCAvatarDescriptor ResolveAvatarDescriptor"
+    first = _extract_method(product, marker)
+    second = _extract_method(product, marker, product.index(marker) + 1)
+    run(tmp_path, SCENE + identity_sources(ref) + SELECTION_CASES + f'''
+class Probe {{
+    {first.replace("ResolveAvatarDescriptor", "ResolveAvatarDescriptorApply", 1)}
+    {second.replace("ResolveAvatarDescriptor", "ResolveAvatarDescriptorRollback", 1)}
+    static void Main() {{
+        Selection.Check(ResolveAvatarDescriptorApply);
+        Selection.Check(ResolveAvatarDescriptorRollback);
+    }}
+}}
+''')

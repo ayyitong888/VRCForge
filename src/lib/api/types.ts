@@ -340,6 +340,29 @@ export type AgentApproval = {
   } & Record<string, unknown>;
   taskCompletion?: Record<string, unknown>;
   preview?: {
+    writeGroup?: {
+      writers?: Array<{ id: string; sourceStepId: string; tool: string }>;
+      reads?: Array<{ stepId: string; runtimeTool: string }>;
+      checkpoint?: string;
+      recovery?: string;
+    };
+    scope?: {
+      project?: string;
+      scene?: string;
+      sceneHandle?: number;
+      memory?: { scene?: { dirty?: boolean } };
+      saveCallbacksMayAffectOtherAssets?: boolean;
+      objects?: Record<string, string>;
+      directories?: string[];
+      existing?: string[];
+      absent?: string[];
+      diff?: Array<{
+        id: string;
+        op: string;
+        before: Record<string, unknown>;
+        after: Record<string, unknown>;
+      }>;
+    };
     command?: string;
     cwd?: string;
     workspaceRoot?: string;

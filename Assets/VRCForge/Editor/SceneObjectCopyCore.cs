@@ -946,7 +946,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private static string ReadOwnedFolderMetaDigest(string absoluteFolder, string expectedGuid)
+        internal static string ReadOwnedFolderMetaDigest(string absoluteFolder, string expectedGuid)
         {
             var path = absoluteFolder + ".meta";
             RejectProjectPathReparsePoints(path);
@@ -1233,7 +1233,18 @@ namespace VRCForge.Editor
             return Sha256(value.ToString());
         }
 
-        private static bool StableFileEvidenceMatches(
+        // New assets can exist on disk before StopAssetEditing imports their metadata.
+        internal static StableFileEvidence ReadPendingFile(string assetPath, bool meta)
+        {
+            var absolute = ToAbsoluteAssetPath(assetPath) + (meta ? ".meta" : "");
+            RejectProjectPathReparsePoints(absolute);
+            using var file = File.Open(absolute, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var handle = ReadFileHandleEvidence(file, absolute, "transaction output");
+            using var sha = SHA256.Create();
+            return BuildStableFileEvidence(handle, Hex(sha.ComputeHash(file)));
+        }
+
+        internal static bool StableFileEvidenceMatches(
             StableFileEvidence left,
             StableFileEvidence right)
         {

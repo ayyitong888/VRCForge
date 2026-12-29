@@ -17,12 +17,42 @@ def test_outfit_part_layer_state_identity(tmp_path):
 
 
 def test_setup_avatar_identity(tmp_path):
-    from pathlib import Path
-    import sys,subprocess
-    sys.path.insert(0,'tests');from test_wardrobe_avatar_identity_runtime import _public
-    ref=os.environ.get('VRCFORGE_OUTFIT_SELECTION_GIT_REF');s=subprocess.check_output(['git','show',ref+':Assets/VRCForge/Editor/Avatar/SetupOutfitTool.cs'],text=True) if ref else Path('Assets/VRCForge/Editor/Avatar/SetupOutfitTool.cs').read_text(encoding='utf-8-sig');methods='\n'.join(_public(s,'private static '+x) for x in ['Component ResolveAvatarDescriptor','Type FindType','bool IsSceneComponent','string GetTransformPath','string NormalizePath'])
-    t=Path('tests/test_animation_reader_identity_runtime.py').read_text();prefix=t.split("program=r'''",1)[1].split("'''+",1)[0]
-    program=prefix+'static class Setup {'+methods+'}'+r'''
-    class Probe {static void Main(){foreach(var paths in new[]{new[]{"One/A","Two/B"},new[]{"One/Avatar","Two/Avatar"},new[]{"Root/Avatar","Root/Avatar"}}){Resources.Items.Clear();foreach(var path in paths){Transform t=null;foreach(var part in path.Split('/'))t=new Transform{name=part,parent=t};Resources.Items.Add(new VRCAvatarDescriptor{transform=t,gameObject=new GameObject{name=t.name}});}var selector=paths[0]=="One/A"?"":paths[0]=="One/Avatar"?"Avatar":"Root/Avatar";bool rejected=false;try{Setup.ResolveAvatarDescriptor(selector);}catch(InvalidOperationException){rejected=true;}if(!rejected)throw new Exception("ambiguous setup Avatar accepted");Resources.Items.RemoveAt(1);if(Setup.ResolveAvatarDescriptor("")==null||Setup.ResolveAvatarDescriptor(paths[0])==null)throw new Exception("unique Avatar regressed");Console.WriteLine("PASS setup selector ambiguity and unique identity preserved");}}}
-    '''
-    p=tmp_path/'setup';p.mkdir(exist_ok=True);(p/'Program.cs').write_text(program);(p/'probe.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>netcoreapp3.1</TargetFramework></PropertyGroup></Project>');r=subprocess.run(['dotnet','run','--project',str(p/'probe.csproj')],capture_output=True,text=True);print(r.stdout,r.stderr);assert r.returncode==0
+    from test_constraint_conversion_scope_runtime import run
+    from test_curve_fx_authoring_runtime_contract import method
+    from test_parameter_writer_runtime import SCENE, SELECTION_CASES, editor_source, identity_sources
+
+    ref = os.environ.get('VRCFORGE_OUTFIT_SELECTION_GIT_REF')
+    source = editor_source('Avatar/SetupOutfitTool.cs', ref)
+    methods = '\n'.join(method(source, 'private static ' + name) for name in (
+        'Component ResolveAvatarDescriptor', 'Type FindType', 'bool IsSceneComponent',
+        'string GetTransformPath', 'Transform ResolveOutfitTransform',
+    ))
+    run(tmp_path, SCENE + identity_sources(ref) + SELECTION_CASES + 'class Setup {' + methods + r'''
+    static void RejectOutfit(Transform root, string path) {
+        try { ResolveOutfitTransform(root, path); }
+        catch (ArgumentException) { return; }
+        throw new Exception("Inexact or ambiguous outfit accepted");
+    }
+    static void Main() {
+        Selection.Check(ResolveAvatarDescriptor);
+        foreach (var path in new[] {"One/A", "One/Avatar", "Root/Avatar"}) {
+            var avatar = Avatar(path);
+            Resources.Items = new List<VRCAvatarDescriptor> { avatar };
+            if (ResolveAvatarDescriptor("") != avatar || ResolveAvatarDescriptor(path) != avatar)
+                throw new Exception("Unique avatar regressed");
+        }
+        var root = Resources.Items.Single().transform;
+        var outfit = Add("Outfit", root);
+        if (ResolveOutfitTransform(root, "Outfit") != outfit ||
+            ResolveOutfitTransform(root, "Root/Avatar/Outfit") != outfit)
+            throw new Exception("Relative or full outfit selection changed");
+        RejectOutfit(root, "outfit");
+        Add("Outfit", root);
+        RejectOutfit(root, "Outfit");
+        var spaced = Add("Part ", root);
+        Add("Part", root);
+        if (ResolveOutfitTransform(root, "Part ") != spaced)
+            throw new Exception("Outfit path selected the unspaced sibling");
+    }
+}
+''')

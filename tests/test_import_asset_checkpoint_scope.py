@@ -261,17 +261,29 @@ def test_loose_code_bearing_import_rejects_legacy_plan_before_full_project_prepa
     assert prepared == []
 
 
-def test_package_sequence_scans_every_dependency_queue_asset(tmp_path: Path) -> None:
+def test_multi_package_rejected_before_checkpoint_preparation(tmp_path: Path) -> None:
     project = _project(tmp_path)
     support = _unitypackage(tmp_path / "Support.unitypackage", ["Assets/Support/Base.mat"])
     target = _unitypackage(
         tmp_path / "Target.unitypackage",
         ["Assets/Outfits/Dress.prefab", "Assets/Outfits/Textures/body.png"],
     )
-    result = _prepare(
-        project,
-        _package_fixture(project, [support, target], kind="unitypackage_import_sequence"),
+    result = prepare_import_asset_checkpoint(
+        project, _package_fixture(project, [support, target], kind="unitypackage_import_sequence"),
+        verify_project=lambda identity: project,
+        prepare=lambda *_args, **_kwargs: pytest.fail("Must refuse before preparing the first write"),
     )
+    assert result["ok"] is False and result["blocking"] is True
+    assert result["mutationStarted"] is result["saved"] is False
+    assert "Multi-package" in result["error"]
+
+
+def test_one_package_scans_every_dependency_asset(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    package = _unitypackage(tmp_path / "Bundle.unitypackage", [
+        "Assets/Support/Base.mat", "Assets/Outfits/Dress.prefab", "Assets/Outfits/Textures/body.png",
+    ])
+    result = _prepare(project, _package_fixture(project, [package], kind="unitypackage_import_sequence"))
     assert result["ok"] is True, result
     assert result["assetFootprint"]["archiveFiles"] == []
     assert result["assetFootprint"]["archiveAbsentFiles"] == [

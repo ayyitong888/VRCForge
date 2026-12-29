@@ -31,7 +31,7 @@ namespace VRCForge.Editor
             bool mutationStarted = false;
             try
             {
-                var avatarPath = (@params?["avatarPath"]?.ToString() ?? string.Empty).Trim();
+                var avatarPath = @params?["avatarPath"]?.ToString() ?? string.Empty;
                 var suggestions = @params?["suggestions"] as JArray;
                 if (suggestions == null || suggestions.Count == 0)
                 {
@@ -173,46 +173,7 @@ namespace VRCForge.Editor
         }
 
         private static VRCAvatarDescriptor ResolveAvatarDescriptor(string avatarPath)
-        {
-            var descriptors = Resources.FindObjectsOfTypeAll<VRCAvatarDescriptor>()
-                .Where(item => item != null && item.gameObject.scene.IsValid() && item.gameObject.scene.isLoaded && !EditorUtility.IsPersistent(item))
-                .OrderBy(item => item.name)
-                .ToList();
-            if (descriptors.Count == 0)
-            {
-                throw new InvalidOperationException("No scene VRChat avatar descriptor was found.");
-            }
-
-            var normalizedAvatarPath = NormalizePath(avatarPath);
-            var matches = string.IsNullOrEmpty(normalizedAvatarPath)
-                ? descriptors
-                : descriptors.Where(item => NormalizePath(GetTransformPath(item.transform)) == normalizedAvatarPath).ToList();
-            if (matches.Count == 0 && !normalizedAvatarPath.Contains("/"))
-                matches = descriptors.Where(item => item.name.Equals(avatarPath, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (matches.Count != 1)
-                throw new InvalidOperationException(matches.Count > 1
-                    ? $"Avatar descriptor is ambiguous: {avatarPath}. Provide an exact unique hierarchy path."
-                    : $"Avatar descriptor not found: {avatarPath}");
-            return matches[0];
-        }
-
-        private static string GetTransformPath(Transform transform)
-        {
-            var segments = new Stack<string>();
-            var current = transform;
-            while (current != null)
-            {
-                segments.Push(current.name);
-                current = current.parent;
-            }
-
-            return string.Join("/", segments);
-        }
-
-        private static string NormalizePath(string value)
-        {
-            return (value ?? string.Empty).Replace("\\", "/").Trim().Trim('/');
-        }
+            => AvatarAuthoringCrudCore.ResolveAvatarDescriptor(avatarPath);
     }
 
     [VRCForgeCommand(
@@ -236,7 +197,7 @@ namespace VRCForge.Editor
             bool mutationStarted = false;
             try
             {
-                var avatarPath = (@params?["avatarPath"]?.ToString() ?? string.Empty).Trim();
+                var avatarPath = @params?["avatarPath"]?.ToString() ?? string.Empty;
                 var parameterItems = @params?["parameterNames"] as JArray;
                 if (parameterItems == null)
                 {
@@ -354,45 +315,6 @@ namespace VRCForge.Editor
         }
 
         private static VRCAvatarDescriptor ResolveAvatarDescriptor(string avatarPath)
-        {
-            var descriptors = Resources.FindObjectsOfTypeAll<VRCAvatarDescriptor>()
-                .Where(item => item != null && item.gameObject.scene.IsValid() && item.gameObject.scene.isLoaded && !EditorUtility.IsPersistent(item))
-                .OrderBy(item => item.name)
-                .ToList();
-            if (descriptors.Count == 0)
-            {
-                throw new InvalidOperationException("No scene VRChat avatar descriptor was found.");
-            }
-
-            var normalizedAvatarPath = NormalizePath(avatarPath);
-            var matches = string.IsNullOrEmpty(normalizedAvatarPath)
-                ? descriptors
-                : descriptors.Where(item => NormalizePath(GetTransformPath(item.transform)) == normalizedAvatarPath).ToList();
-            if (matches.Count == 0 && !normalizedAvatarPath.Contains("/"))
-                matches = descriptors.Where(item => item.name.Equals(avatarPath, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (matches.Count != 1)
-                throw new InvalidOperationException(matches.Count > 1
-                    ? $"Avatar descriptor is ambiguous: {avatarPath}. Provide an exact unique hierarchy path."
-                    : $"Avatar descriptor not found: {avatarPath}");
-            return matches[0];
-        }
-
-        private static string GetTransformPath(Transform transform)
-        {
-            var segments = new Stack<string>();
-            var current = transform;
-            while (current != null)
-            {
-                segments.Push(current.name);
-                current = current.parent;
-            }
-
-            return string.Join("/", segments);
-        }
-
-        private static string NormalizePath(string value)
-        {
-            return (value ?? string.Empty).Replace("\\", "/").Trim().Trim('/');
-        }
+            => AvatarAuthoringCrudCore.ResolveAvatarDescriptor(avatarPath);
     }
 }

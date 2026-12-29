@@ -33,9 +33,26 @@ namespace VRCForge.Editor
             return scene;
         }
 
+        internal static T ResolveDescriptor<T>(IEnumerable<T> descriptors, string avatarPath) where T : Component
+        {
+            var requested = avatarPath ?? "";
+            var path = ComponentCrudCore.NormalizePath(requested);
+            var matches = descriptors.Where(item => requested.Length == 0 ||
+                (path.Length != 0 && ComponentCrudCore.GetHierarchyPath(item.transform) == path)).Take(2).ToArray();
+            if (matches.Length != 1)
+                throw new InvalidOperationException(matches.Length == 0
+                    ? $"Avatar descriptor not found: {avatarPath}"
+                    : $"Avatar descriptor is ambiguous: {avatarPath}. Provide a unique hierarchy path.");
+            var target = matches[0];
+            if (requested.Length != 0 && Resolve(target.gameObject.scene, path) != target.gameObject)
+                throw new InvalidOperationException($"Avatar hierarchy does not identify the descriptor: {avatarPath}");
+            return target;
+        }
+
         internal static GameObject Resolve(Scene scene, string path)
         {
-            var parts = (path ?? "").Split('/');
+            var parts = ComponentCrudCore.NormalizePath(path).Split('/');
+            if (parts.Any(string.IsNullOrEmpty)) throw new ArgumentException("Expected a full hierarchy path.");
             var hits = scene.GetRootGameObjects().Where(o => o.name == parts[0]).Select(o => o.transform);
             foreach (var part in parts.Skip(1))
                 hits = hits.SelectMany(t => t.Cast<Transform>()).Where(t => t.name == part);
@@ -326,15 +343,16 @@ namespace VRCForge.Editor
         {
             var views = args["views"] as JArray ?? new JArray();
             var avatarPath = args.Value<string>("avatarPath") ?? string.Empty;
-            var automaticTriptych = views.Count == 0 && !string.IsNullOrWhiteSpace(avatarPath);
+            var automaticTriptych = views.Count == 0 && !string.IsNullOrEmpty(avatarPath);
             var scenePath = args.Value<string>("scenePath");
             if (string.IsNullOrWhiteSpace(scenePath)) scenePath = SceneManager.GetActiveScene().path;
             var width = args["width"] == null ? automaticTriptych ? 960 : 512 : args.Value<int>("width");
             var height = args["height"] == null ? automaticTriptych ? 1280 : 512 : args.Value<int>("height");
             var result = Begin(scenePath, Guid.NewGuid().ToString("N"), width, height);
-            if (!string.IsNullOrWhiteSpace(avatarPath))
+            if (!string.IsNullOrEmpty(avatarPath))
             {
                 var avatar = Resolve(Scene(scenePath), avatarPath).transform;
+                avatarPath = ComponentCrudCore.GetHierarchyPath(avatar);
                 result["avatarPath"] = avatarPath;
                 ReadRuntimeEvidence(result, avatarPath);
                 if (automaticTriptych) CaptureAvatar(result, avatar, width, height);

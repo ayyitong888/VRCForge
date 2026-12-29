@@ -322,7 +322,7 @@ namespace VRCForge.Editor
                 AddAssetPath(paths, AssetDatabase.GetAssetPath(selected));
             }
 
-            if (!string.IsNullOrWhiteSpace(parameters.avatarPath))
+            if (!string.IsNullOrEmpty(parameters.avatarPath))
             {
                 var avatar = ResolveAvatarRoot(parameters.avatarPath);
                 var prefabSource = PrefabUtility.GetCorrespondingObjectFromSource(avatar.gameObject);
@@ -428,27 +428,10 @@ namespace VRCForge.Editor
 
         private static Transform ResolveAvatarRoot(string avatarPath)
         {
-            var normalizedAvatarPath = NormalizePath(avatarPath);
-            var descriptorType = FindType("VRC.SDK3.Avatars.Components.VRCAvatarDescriptor");
-            if (descriptorType != null)
-            {
-                var matches = new List<Component>();
-                foreach (var descriptor in Resources.FindObjectsOfTypeAll(descriptorType).OfType<Component>().Where(IsSceneObject))
-                {
-                    var path = NormalizePath(GetTransformPath(descriptor.transform));
-                    if (string.Equals(path, normalizedAvatarPath, StringComparison.OrdinalIgnoreCase)
-                        || path.EndsWith("/" + normalizedAvatarPath, StringComparison.OrdinalIgnoreCase)
-                        || descriptor.name.Equals(avatarPath, StringComparison.OrdinalIgnoreCase))
-                    {
-                        matches.Add(descriptor);
-                    }
-                }
-                if (matches.Count == 1) return matches[0].transform;
-                if (matches.Count > 1)
-                    throw new InvalidOperationException($"Avatar descriptor is ambiguous: {avatarPath}. Provide a unique hierarchy path.");
-            }
-
-            throw new InvalidOperationException($"Avatar descriptor not found: {avatarPath}");
+            var descriptorType = FindType("VRC.SDK3.Avatars.Components.VRCAvatarDescriptor")
+                ?? throw new InvalidOperationException("VRC SDK avatar descriptor type was not found.");
+            var descriptors = Resources.FindObjectsOfTypeAll(descriptorType).OfType<Component>().Where(IsSceneObject);
+            return DiagnosticViews.ResolveDescriptor(descriptors, avatarPath).transform;
         }
 
         private static ProjectIdentity BuildProjectIdentity(string projectRoot)

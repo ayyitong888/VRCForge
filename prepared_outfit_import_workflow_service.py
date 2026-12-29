@@ -12,11 +12,14 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
+from backend.approval.import_scope import require_single_package
+from backend.unity.import_receipts import matched_completion, require_matching_observation
 from backend.tools.contracts import AgentGatewayError
 from backend.diagnostics.tool_receipt import diagnostic_receipt
 from backend.diagnostics.dispatch_timing import included_cost, job_wait
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
+    build_prepared_execution_plan,
     install_prepared_calls,
     prepared_call,
     prepared_evidence,
@@ -867,7 +870,11 @@ class PreparedOutfitImportApprovedWriteService:
                 break
             try:
                 with included_cost("importReadback"):
-                    payload = self._ports.poll_import(poll_settings, job_id)
+                    observed = self._ports.poll_import(poll_settings, job_id)
+                require_matching_observation(initial_payload, observed)
+                if observed.get("unityJobState") is not None:
+                    require_matching_observation(initial_payload, observed["unityJobState"])
+                payload = observed
             except self._ports.handled_errors as exc:
                 cause = getattr(exc, "cause_code", "")
                 # A blocking AssetDatabase import can delay a read-only poll.
@@ -878,62 +885,35 @@ class PreparedOutfitImportApprovedWriteService:
                 ):
                     last_poll_error = exc
                     continue
-                error = f"Import job {job_id} was already submitted. Status polling failed; the import outcome remains unknown. Poll diagnostic: {exc}"
-                return {
-                    "ok": False,
-                    "failureLayer": "unity_core_job_polling",
-                    "pending": True,
-                    "status": "transport_error",
-                    "jobId": job_id,
-                    "mutationStarted": payload.get("mutationStarted"),
-                    "committed": payload.get("committed"),
-                    "commitState": "unknown",
-                    "checkpointRecoveryRequired": True,
-                    "requestMayHaveCommitted": True,
-                    "safeToRetry": False,
-                    "errorCode": str(
-                        getattr(exc, "cause_code", "")
-                        or "unity_core_job_polling_transport_error"
-                    ),
-                    "retryable": bool(getattr(exc, "retryable", False)),
-                    "unityJobState": self._unity_job_state(payload),
-                    "nextAction": next_read,
-                    "what": "The submitted import's status could not be observed.",
-                    "why": error,
-                    "next": {"action": "call_tool", **next_read},
-                    "error": error,
-                    **_core_failure_diagnostics(exc),
-                }
+                last_poll_error = exc
+                break
             last_poll_error = None
-            if str(payload.get("jobId") or "").strip().lower() != job_id:
-                raise RuntimeError(
-                    "Unity Core import job identity drifted while polling."
-                )
-        if payload.get("pending") is True:
-            unity_job_state = self._unity_job_state(payload)
-            error = f"Import job {job_id} was already submitted; its terminal result was not observed before the polling timeout."
-            if last_poll_error is not None:
-                error += f" Last poll diagnostic: {last_poll_error}"
+        if payload.get("pending") is True or payload.get("status") == "unavailable":
+            unavailable = payload.get("status") == "unavailable"
+            failed = last_poll_error is not None and self._ports.monotonic() < deadline
+            status = "unavailable" if unavailable else "transport_error" if failed else "timeout"
+            reason = payload.get("reason") if unavailable else str(last_poll_error or "polling timeout")
+            error = f"Import job {job_id} was already submitted. Its outcome remains unknown: {reason}"
             return {
-                "ok": False,
-                "failureLayer": "unity_core_job_polling",
-                "pending": True,
-                "status": "timeout",
-                "jobId": job_id,
-                "mutationStarted": payload.get("mutationStarted"),
-                "committed": payload.get("committed"),
-                "commitState": "unknown",
-                "checkpointRecoveryRequired": True,
-                "unityJobState": unity_job_state,
-                "safeToRetry": False,
-                "requestMayHaveCommitted": True,
-                "nextAction": next_read,
-                "what": "The submitted import's status observation timed out.",
-                "why": error,
-                "next": {"action": "call_tool", **next_read},
-                "error": error,
+                "ok": False, "failureLayer": "unity_core_job_polling", "pending": not unavailable,
+                "status": status, "jobId": job_id,
+                "mutationStarted": payload.get("mutationStarted", initial_payload.get("mutationStarted")),
+                "committed": payload.get("committed"), "commitState": "unknown",
+                "checkpointRecoveryRequired": True, "safeToRetry": False, "requestMayHaveCommitted": True,
+                "unityJobState": self._unity_job_state(initial_payload if unavailable else payload),
+                "nextAction": next_read, "next": {"action": "call_tool", **next_read},
+                "what": "The submitted import's status could not be observed.", "why": error, "error": error,
+                **({"errorCode": reason} if unavailable else {}),
+                **({"errorCode": getattr(last_poll_error, "cause_code", "") or "unity_core_job_polling_transport_error",
+                    "retryable": bool(getattr(last_poll_error, "retryable", False))} if failed else {}),
                 **(_core_failure_diagnostics(last_poll_error) if last_poll_error is not None else {}),
             }
+        if payload.get("pending") is False and payload.get("status") in {"completed", "error"}:
+            _journal_import_progress(jobTerminal=payload)
+        if payload.get("pending") is not False:
+            return {**payload, "ok": False, "commitState": "unknown", "checkpointRecoveryRequired": True,
+                    "nextAction": next_read, "safeToRetry": False, "requestMayHaveCommitted": True,
+                    "error": payload.get("error") or "No terminal import receipt was observed."}
         if payload.get("reason") == COMPLETED_IMPORT_READBACK_FAILED:
             return {
                 **payload,
@@ -1123,6 +1103,10 @@ class PreparedOutfitImportApprovedWriteService:
                 or not queue
             ):
                 raise RuntimeError("Prepared outfit import evidence is incomplete.")
+            calls = build_prepared_execution_plan(arguments)
+            require_single_package(calls)
+            if len(queue) != 1 or len(calls) != 2:
+                raise ValueError("The approved package queue does not match its import and refresh.")
             failure_layer = "project_identity_verification"
             project_root = self._ports.verify_project_identity(project_identity)
             self._verify_medium_import_targets_remain_absent(
@@ -1192,7 +1176,7 @@ class PreparedOutfitImportApprovedWriteService:
                             )
                 except ValueError as exc:
                     raise RuntimeError(str(exc)) from exc
-                tool_name, tool_arguments = prepared_call(arguments, index)
+                tool_name, tool_arguments = calls[index]
                 expected_asset_paths = item.get("expectedAssetPaths")
                 if not isinstance(expected_asset_paths, list):
                     raise RuntimeError(
@@ -1324,7 +1308,7 @@ class PreparedOutfitImportApprovedWriteService:
                 write_started = False
             failure_layer = "project_identity_verification"
             self._ports.verify_project_identity(project_identity)
-            refresh_tool, refresh_arguments = prepared_call(arguments, len(queue))
+            refresh_tool, refresh_arguments = calls[len(queue)]
             expected_refresh = {
                 "projectPath": project_identity["projectPath"],
                 "resolvePackages": False,
@@ -1381,10 +1365,7 @@ class PreparedOutfitImportApprovedWriteService:
                     )
                     if not isinstance(readback, dict) or readback.get("verified") is not True:
                         raise RuntimeError(f"UnityPackage content readback failed for job {job['jobId']}.")
-                    if readback["rewrittenOnImport"] and (
-                        job.get("importCompletedObserved") is not True
-                        or job.get("importCompletionEvidence") != "matched_import_package_completed_event"
-                    ):
+                    if readback["rewrittenOnImport"] and not matched_completion(job):
                         raise RuntimeError(f"Imported bytes differ without a matching Unity completion event for job {job['jobId']}.")
                     assets.extend(readback["assets"])
                     rewritten.extend(readback["rewrittenOnImport"])
@@ -1472,12 +1453,14 @@ class PreparedOutfitImportApprovedWriteService:
                 {"error": str(exc)},
             )
             if write_started or imports or loose_copied is not None:
+                lost_dispatch = failure_layer == "unity_core_transport" and not imports
                 return {
                     "ok": False,
                     "failureLayer": failure_layer,
-                    "mutationStarted": True,
-                    "committed": True,
+                    "mutationStarted": None if lost_dispatch else True,
+                    "committed": None if lost_dispatch else True,
                     "commitState": "unknown" if commit_uncertain else "partial",
+                    **({"safeToRetry": False, "requestMayHaveCommitted": True} if commit_uncertain else {}),
                     "checkpointRecoveryRequired": True,
                     "kind": str(locals().get("kind") or ""),
                     **({**loose_outfit_file_receipt(loose_copied["copiedFiles"], loose_copied["notImportedFiles"]),

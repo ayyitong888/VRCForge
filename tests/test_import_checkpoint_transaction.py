@@ -14,7 +14,7 @@ from unity_import_checkpoint import prepare_import_asset_checkpoint
 import pytest
 
 
-@pytest.mark.parametrize("observed", ["matching", "different_bytes", "different_job", "no_callback"])
+@pytest.mark.parametrize("observed", ["matching", "different_bytes", "different_job", "no_callback", "different_owner", "prior_import", "foreign_terminal", "wrong_index"])
 def test_completed_unloadable_package_rollback_checks_source_and_job(tmp_path, observed):
     from approved_unity_execution import build_approved_unity_execution_plan
     from backend.approval.checkpoints import import_progress_writer
@@ -30,7 +30,7 @@ def test_completed_unloadable_package_rollback_checks_source_and_job(tmp_path, o
     calls = build_prepared_execution_plan(sealed)
     prepared = prepare_import_asset_checkpoint(project, sealed, verify_project=lambda x: Path(x["projectPath"]))
     scope = prepared["assetFootprint"]
-    record = {"id": "unloadable", "createdAt": "2026-01-01T00:00:00Z", "targetTool": "vrcforge_import_outfit_package",
+    record = {"id": "unloadable", "operationId": "owner", "approvalId": "owner", "createdAt": "2026-01-01T00:00:00Z", "targetTool": "vrcforge_import_outfit_package",
               "projectRoot": str(project), "assetFootprint": scope,
               **{key: scope[key] for key in ("archiveFiles", "archiveAbsentFiles", "archiveAbsentDirectories")}}
     recovery = AgentGateway(tmp_path/"app/config.json", tmp_path/"app/audit").checkpoint_recovery
@@ -48,13 +48,24 @@ def test_completed_unloadable_package_rollback_checks_source_and_job(tmp_path, o
     job = "a" * 32
     if observed == "different_bytes":
         (project / bad_path).write_bytes(b"different writer")
-    journal = {"approvedUnityExecutionPlan": build_approved_unity_execution_plan(calls), "activeImportIndex": 0,
-               "importDispatched": True, "jobReceipt": {**calls[0][1], "jobId": job}}
+    from unity_import_recovery import make_import_operation_journal
+    operation = {"id": "recovery", "projectRoot": str(project), "approvalId": "owner", "operationId": "owner"}
+    journal = make_import_operation_journal(operation, {
+        "id": "owner", "targetTool": record["targetTool"], "approvedUnityExecutionPlan": build_approved_unity_execution_plan(calls),
+    }, sealed)
+    journal.update(activeImportIndex=0, importDispatched=True, jobReceipt={**calls[0][1], "jobId": job})
+    if observed == "different_owner":
+        checkpoint["approvalId"] = "other"
+    if observed == "foreign_terminal":
+        journal["jobTerminal"] = {"jobId": "b" * 32}
+    if observed == "wrong_index":
+        journal["activeImportIndex"] = False
     state = {"jobId": "b" * 32 if observed == "different_job" else job, "startedForThisJob": True,
              "importCompletedObserved": observed != "no_callback", "readbackFailurePath": bad_path,
              "importCompletionEvidence": "matched_import_package_completed_event"}
     writer = import_progress_writer(tmp_path / "import.json", journal, checkpoint, {}, recovery._append_checkpoint)
-    writer({"handlerResult": {"error": "unitypackage_completed_readback_failed", "failureLayer": "unity_core_job_polling",
+    writer({"handlerResult": {"unityImports": [{"jobId": "b" * 32}] if observed == "prior_import" else [],
+                             "error": "unitypackage_completed_readback_failed", "failureLayer": "unity_core_job_polling",
                              "mutationStarted": True, "commitState": "unknown", "jobId": job, "unityJobState": state}})
     persisted = recovery._load_checkpoint(checkpoint["id"])
     assert persisted["partialImportOwnership"]["verified"] is (observed == "matching")

@@ -84,7 +84,8 @@ def capture_created_asset_post_state(project_root: Path, record: dict[str, Any])
 
 def partial_import_ownership(checkpoint, journal):
     """A completed import may fail to load. Only its approved, byte-matching additions are owned."""
-    from approved_unity_execution import validate_approved_unity_execution_plan
+    from backend.approval.import_scope import journal_import_call, require_journal_job
+    from backend.unity.import_receipts import matched_completion
     from unity_import_recovery import completed_import_readback_job
 
     if not ((checkpoint or {}).get("assetFootprint") or {}).get("embeddedPackageRoots"):
@@ -94,23 +95,21 @@ def partial_import_ownership(checkpoint, journal):
     if not job:
         return None
     state = result.get("unityJobState") or {}
-    initial = journal.get("jobReceipt") or {}
     try:
-        if (state.get("jobId") != job or initial.get("jobId") != job or state.get("startedForThisJob") is not True
-                or state.get("importCompletedObserved") is not True
-                or state.get("importCompletionEvidence") != "matched_import_package_completed_event"
-                or journal.get("activeImportIndex") != 0 or journal.get("importDispatched") is not True):
+        args = journal_import_call(journal)
+        require_journal_job(journal, args, job)
+        if (not checkpoint.get("approvalId") or result.get("unityImports")
+                or any(checkpoint.get(key) != journal.get(key) for key in ("approvalId", "operationId", "targetTool"))
+                or Path(checkpoint["projectRoot"]) != Path(args["projectPath"])):
+            raise ValueError("The package job does not belong to this checkpoint.")
+        terminal = journal.get("jobTerminal", state)
+        if (state.get("jobId") != job or state.get("startedForThisJob") is not True
+                or not matched_completion(state) or not matched_completion(terminal)):
             raise ValueError("The approved import job has no matching completion callback.")
-        calls = validate_approved_unity_execution_plan(journal["approvedUnityExecutionPlan"])
-        if [call.tool_name for call in calls] != ["vrc_import_unitypackage", "vrc_refresh_asset_database"]:
-            raise ValueError("The partial import is not a single approved package.")
-        args = calls[0].arguments
         project = Path(checkpoint["projectRoot"])
         package = Path(args["unityPackagePath"])
         expected = args["expectedAssetPaths"]
-        if (Path(initial["unityPackagePath"]) != package or Path(initial["projectPath"]) != project
-                or Path(args["projectPath"]) != project or initial.get("expectedAssetPaths") != expected
-                or state.get("readbackFailurePath") not in expected):
+        if state.get("readbackFailurePath") not in expected:
             raise ValueError("The observed job targets differ from the approved import.")
         source_hashes = approved_member_hashes(package, args["expectedSha256"], expected)
         scope = validate_asset_footprint(project, checkpoint)

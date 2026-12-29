@@ -109,7 +109,7 @@ namespace VRCForge.Editor
                 @params = @params ?? new JObject();
                 var action = NormalizeAction(@params["action"]?.ToString() ?? "");
                 var preview = @params["preview"]?.Value<bool?>() ?? false;
-                var avatarPath = (@params["avatarPath"]?.ToString() ?? "").Trim();
+                var avatarPath = @params["avatarPath"]?.ToString() ?? "";
                 var parameterName = (@params["parameterName"]?.ToString() ?? "").Trim();
                 var targetName = FirstNonEmpty(
                     @params["outfitName"]?.ToString(),

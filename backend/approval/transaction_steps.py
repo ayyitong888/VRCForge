@@ -100,11 +100,16 @@ def bind_group(context, source, arguments, preview, steps):
         ) != (row["id"], row["op"], row["args"]):
             raise _write_rejection(NAME, f"{row['id']}.arguments: Transaction preview does not match.", 409)
         writers.append(_writer(row, policy, owners))
+    from backend.unity.transaction import validate_baseline
+    validate_baseline(plan, scope, context["projectRoot"])
     context["_batchWrites"] = deepcopy(source["_batchWrites"])
     if source.get("_batchReadReceipts"):
         context["_batchReadReceipts"] = deepcopy(source["_batchReadReceipts"])
     preview["writeGroup"] = {
         "writers": writers,
+        "reads": [{"stepId": row["stepId"], "runtimeTool": row["runtimeTool"]}
+                  for row in context.get("_batchReadReceipts", [])
+                  if isinstance(row, dict) and row.get("stepId") and row.get("runtimeTool")],
         "checkpoint": "full_project" if scope.get("saveCallbacksMayAffectOtherAssets") else "exact_files",
         "recovery": "One checkpoint for the group. Core attempts in-transaction undo on failure or Stop. "
                     "Partial changes may remain. Restoring the checkpoint requires separate approval.",
